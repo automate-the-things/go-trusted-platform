@@ -15,11 +15,13 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"io"
 	"net"
 	"net/http"
@@ -67,6 +69,11 @@ type Config struct {
 	// AuthManager for validating tokens (optional)
 	AuthManager AuthManager
 
+	// PEPClient is the IAM policy enforcement point that decides a tool
+	// permission when the token carries no scope grant (SPEC row 116).
+	// Without it such a call is denied.
+	PEPClient iam.PEPClient
+
 	// PeerAuthenticator authenticates a tokenless request by the verified
 	// client certificate of its TLS connection (mTLS), as REST, gRPC and
 	// QUIC do (optional). A presented bearer token is still validated by the
@@ -102,10 +109,21 @@ type Server struct {
 	// OAuth 2.1 metadata handler
 	oauthMetadata *OAuthMetadataHandler
 
+	// lifecycleMu is held by Start and by Stop from beginning to end, so one
+	// never meets the other's half-made shutdown channel, listener or wait
+	// group.
+	lifecycleMu sync.Mutex
+
 	// Runtime state
 	running  atomic.Bool
 	shutdown chan struct{}
 	wg       sync.WaitGroup
+
+	// Lines of each stdio input, read by one goroutine per reader that
+	// outlives Stop: a blocked read of stdin cannot be interrupted, and a
+	// second goroutine on the same reader would take lines from the first.
+	inputMu    sync.Mutex
+	inputLines map[io.Reader]chan []byte
 
 	// HTTP server for HTTP transport, and the listener it serves TLS on
 	httpServer   *http.Server
@@ -135,7 +153,7 @@ func NewServer(svc ServiceProvider, config *Config, log *logging.Logger) *Server
 
 	// Initialize authorization checker
 	s.authChecker = NewAuthorizationChecker(config.AuthorizationService, config.AuthManager,
-		WithPeerAuthenticator(config.PeerAuthenticator))
+		WithPeerAuthenticator(config.PeerAuthenticator), WithPEPClient(config.PEPClient))
 
 	// Initialize OAuth 2.1 metadata handler
 	s.oauthMetadata = NewOAuthMetadataHandler(config.OAuthMetadata)
@@ -154,10 +172,12 @@ func NewServer(svc ServiceProvider, config *Config, log *logging.Logger) *Server
 func (s *Server) SetAuthorizationService(authService AuthorizationService, authManager AuthManager) {
 	// Keep the certificate authenticator the server was built with.
 	var peers PeerAuthenticator
+	var pep iam.PEPClient
 	if s.authChecker != nil {
 		peers = s.authChecker.peerAuthenticator
+		pep = s.authChecker.pep
 	}
-	s.authChecker = NewAuthorizationChecker(authService, authManager, WithPeerAuthenticator(peers))
+	s.authChecker = NewAuthorizationChecker(authService, authManager, WithPeerAuthenticator(peers), WithPEPClient(pep))
 	s.tools.SetAuthorizationChecker(s.authChecker)
 }
 
@@ -176,9 +196,15 @@ func (s *Server) GetOAuthMetadataHandler() *OAuthMetadataHandler {
 
 // Start starts the MCP server with the configured transport.
 func (s *Server) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Swap(true) {
 		return &mcpwire.MessageError{Msg: "server already running"}
 	}
+
+	// Stop closed the channel of the previous run.
+	s.shutdown = make(chan struct{})
 
 	s.logger.Info("Starting MCP server",
 		"transport", s.config.Transport, "server", s.config.ServerName, "version", s.config.ServerVersion)
@@ -196,6 +222,9 @@ func (s *Server) Start() error {
 
 // Stop gracefully shuts down the MCP server.
 func (s *Server) Stop() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if !s.running.Swap(false) {
 		return &mcpwire.MessageError{Msg: "server not running"}
 	}
@@ -233,30 +262,62 @@ func (s *Server) startStdioTransport() error {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.handleStdioRequests()
+		s.handleStdioRequests(os.Stdin, os.Stdout)
 	}()
 
 	return nil
 }
 
-// handleStdioRequests handles JSON-RPC requests from stdin and writes responses to stdout.
-func (s *Server) handleStdioRequests() {
-	scanner := bufio.NewScanner(os.Stdin)
-	encoder := json.NewEncoder(os.Stdout)
+// readLines returns the lines of in. The channel closes at the end of the
+// input. The first call for a reader starts its goroutine; a line read while
+// the server is stopped waits for the next call with the same reader.
+func (s *Server) readLines(in io.Reader) <-chan []byte {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
 
-	for scanner.Scan() {
+	if lines, ok := s.inputLines[in]; ok {
+		return lines
+	}
+	lines := make(chan []byte)
+	if s.inputLines == nil {
+		s.inputLines = make(map[io.Reader]chan []byte)
+	}
+	s.inputLines[in] = lines
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(in)
+		for scanner.Scan() {
+			lines <- bytes.Clone(scanner.Bytes())
+		}
+		if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
+			s.logger.Errorf("Error reading from stdin: %v", err)
+		}
+	}()
+	return lines
+}
+
+// handleStdioRequests handles JSON-RPC requests from in, one a line, and
+// writes responses to out. It returns at the end of in, or when the server
+// stops, also while in is idle.
+func (s *Server) handleStdioRequests(in io.Reader, out io.Writer) {
+	lines := s.readLines(in)
+	encoder := json.NewEncoder(out)
+
+	for {
 		select {
 		case <-s.shutdown:
 			return
-		default:
-			line := scanner.Bytes()
+		case line, ok := <-lines:
+			if !ok {
+				return
+			}
 			if len(line) == 0 {
 				continue
 			}
 
 			// Parse JSON-RPC request
-			var req mcpwire.JSONRPCRequest
-			if err := json.Unmarshal(line, &req); err != nil {
+			req, err := decodeRequestLine(line)
+			if err != nil {
 				resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 				if err := encoder.Encode(resp); err != nil {
 					s.logger.Errorf("Failed to write error response: %v", err)
@@ -266,8 +327,8 @@ func (s *Server) handleStdioRequests() {
 
 			// stdio has no request to end with its client, so each call
 			// runs for RequestTimeout or its tool's reply window.
-			ctx, cancel := s.stdioContext(&req)
-			resp := s.handleRequest(ctx, &req)
+			ctx, cancel := s.stdioContext(req)
+			resp := s.handleRequest(ctx, req)
 			cancel()
 
 			// Write response
@@ -275,10 +336,6 @@ func (s *Server) handleStdioRequests() {
 				s.logger.Errorf("Failed to write response: %v", err)
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
-		s.logger.Errorf("Error reading from stdin: %v", err)
 	}
 }
 
@@ -383,8 +440,8 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse JSON-RPC request
-	var req mcpwire.JSONRPCRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeRequest(json.NewDecoder(r.Body))
+	if err != nil {
 		resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
@@ -398,7 +455,7 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := channelbind.WithConnectionTLS(ContextWithToken(r.Context(), token), channelbind.TransportMCP, r.TLS)
 
 	// Handle request
-	resp := s.handleRequest(ctx, &req)
+	resp := s.handleRequest(ctx, req)
 
 	// The server's write timeout bounds writing the reply, not the call: a
 	// graceful VM stop waits up to the guest's power-down window, as long as
@@ -528,6 +585,23 @@ func (s *Server) handleToolsCall(ctx context.Context, req *mcpwire.JSONRPCReques
 	}
 
 	arguments, _ := params["arguments"].(map[string]interface{})
+
+	// A name the registry does not list is the caller's error: it answers
+	// MethodNotFound naming the tool, before authorization (#3376). A listed
+	// tool with no permission mapping still fails closed in AuthorizeTool.
+	if !s.tools.hasTool(name) {
+		// error.data carries the requested name as supplied, even when it
+		// is empty: makeErrorResponse would drop an empty data string.
+		return &mcpwire.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error: &mcpwire.JSONRPCError{
+				Code:    mcpwire.MethodNotFound,
+				Message: fmt.Sprintf("unknown tool: %s", name),
+				Data:    name,
+			},
+		}
+	}
 
 	// Extract token from params or context
 	token := extractTokenFromParams(params)

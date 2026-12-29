@@ -53,7 +53,7 @@ func (r *recordingWG) Device(string) (*wgtypes.Device, error) { return nil, os.E
 func hubConfig() WireGuardHubConfig {
 	return WireGuardHubConfig{
 		Name: "wg-vpn0", KeyRef: "kms://platform/vpn/wireguard", ListenPort: 51820,
-		Addresses: []netip.Prefix{netip.MustParsePrefix("10.9.0.1/24")},
+		Addresses: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/24")},
 	}
 }
 
@@ -115,12 +115,102 @@ func TestWireGuardHub_UpKeysDeviceAndKeepsOnlyPublicKey(t *testing.T) {
 	if _, ok := link.(*vnl.Wireguard); !ok || link.Attrs().MTU != DefaultMTU {
 		t.Fatalf("link = %T mtu=%d", link, link.Attrs().MTU)
 	}
-	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "10.9.0.1/24" {
+	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "203.0.113.1/24" {
 		t.Fatalf("addresses = %v", nl.addrs["wg-vpn0"])
 	}
 	// A second Up is a no-op.
 	if err := hub.Up(context.Background()); err != nil || len(wg.calls) != 1 {
 		t.Fatalf("second Up: err=%v calls=%d", err, len(wg.calls))
+	}
+}
+
+// A predecessor killed with SIGKILL leaves its hub device, address and
+// peers in the kernel; the successor's Up replaces that device rather
+// than failing on EEXIST, so none of the predecessor's state survives.
+func TestWireGuardHub_UpReplacesAStaleHubDevice(t *testing.T) {
+	hub, nl, wg, _ := newTestHub(t)
+	stale := &vnl.Wireguard{LinkAttrs: vnl.LinkAttrs{Name: "wg-vpn0", MTU: 1280}}
+	nl.links["wg-vpn0"] = stale
+	nl.addrs["wg-vpn0"] = []vnl.Addr{{IPNet: prefixToIPNet(netip.MustParsePrefix("198.51.100.1/24"))}}
+	if err := hub.Up(context.Background()); err != nil {
+		t.Fatalf("Up over a stale hub: %v", err)
+	}
+	link := nl.links["wg-vpn0"]
+	if link == vnl.Link(stale) {
+		t.Fatal("the stale hub device was kept")
+	}
+	if link.Attrs().MTU != DefaultMTU {
+		t.Fatalf("mtu = %d", link.Attrs().MTU)
+	}
+	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "203.0.113.1/24" {
+		t.Fatalf("addresses = %v", nl.addrs["wg-vpn0"])
+	}
+	if len(wg.calls) != 1 || !wg.calls[0].ReplacePeers {
+		t.Fatalf("device config = %+v", wg.calls)
+	}
+}
+
+// A device of the hub's name that is not a WireGuard device is not the
+// hub's own: Up refuses it and leaves it in place.
+func TestWireGuardHub_UpRefusesAForeignDeviceOfItsName(t *testing.T) {
+	hub, nl, _, _ := newTestHub(t)
+	foreign := &vnl.Dummy{LinkAttrs: vnl.LinkAttrs{Name: "wg-vpn0"}}
+	nl.links["wg-vpn0"] = foreign
+	err := hub.Up(context.Background())
+	var create *ErrTunnelCreateFailed
+	if !errors.As(err, &create) {
+		t.Fatalf("Up over a foreign device: err = %v", err)
+	}
+	if nl.links["wg-vpn0"] != vnl.Link(foreign) {
+		t.Fatal("the foreign device was replaced")
+	}
+}
+
+// TestWireGuardHub_UpStopsOnAFailedStaleLookup covers a lookup of the hub's
+// name that fails for another reason than absence: Up returns it and keys no
+// device, since a predecessor's hub may still be live.
+func TestWireGuardHub_UpStopsOnAFailedStaleLookup(t *testing.T) {
+	hub, nl, _, _ := newTestHub(t)
+	boom := errors.New("netlink: decoding the reply")
+	nl.linkByNameFn = func(string) (vnl.Link, error) { return nil, boom }
+	if err := hub.Up(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("Up after a failed lookup: err = %v, want the lookup failure", err)
+	}
+	if _, ok := nl.links["wg-vpn0"]; ok {
+		t.Fatal("Up created a hub device after a failed lookup")
+	}
+}
+
+// TestWireGuardHub_UpRemovesAStaleHubWhenTheKeyStoreFails covers a
+// restart after an ungraceful exit while the key store is unavailable: the
+// predecessor's device, with every peer it still holds, is removed before
+// the key is resolved, so no stale peer keeps accepting traffic. A foreign
+// device of the hub's name is still left alone.
+func TestWireGuardHub_UpRemovesAStaleHubWhenTheKeyStoreFails(t *testing.T) {
+	boom := errors.New("key store unavailable")
+	for name, tc := range map[string]struct {
+		dev  vnl.Link
+		kept bool
+	}{
+		"stale hub":      {dev: &vnl.Wireguard{LinkAttrs: vnl.LinkAttrs{Name: "wg-vpn0"}}},
+		"foreign device": {dev: &vnl.Dummy{LinkAttrs: vnl.LinkAttrs{Name: "wg-vpn0"}}, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nl := newMockNetlinkOps()
+			nl.links["wg-vpn0"] = tc.dev
+			hub, err := newWireGuardHubWithOps(nil, hubConfig(), &mockKeys{err: boom}, nl, &recordingWG{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var km *ErrKeyMaterial
+			if err := hub.Up(context.Background()); !errors.As(err, &km) {
+				t.Fatalf("err = %v", err)
+			}
+			_, ok := nl.links["wg-vpn0"]
+			if ok != tc.kept {
+				t.Fatalf("device kept = %v, want %v", ok, tc.kept)
+			}
+		})
 	}
 }
 
@@ -130,7 +220,7 @@ func TestWireGuardHub_SetAndRemovePeerTouchOnlyThatPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := peerPub(t)
-	lease := netip.MustParsePrefix("10.9.0.23/32")
+	lease := netip.MustParsePrefix("203.0.113.23/32")
 	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{lease}); err != nil {
 		t.Fatalf("SetPeer: %v", err)
 	}
@@ -139,7 +229,7 @@ func TestWireGuardHub_SetAndRemovePeerTouchOnlyThatPeer(t *testing.T) {
 		t.Fatalf("SetPeer must not replace peers or rekey: %+v", set)
 	}
 	p := set.Peers[0]
-	if !bytes.Equal(p.PublicKey[:], pub) || !p.ReplaceAllowedIPs || p.Remove || len(p.AllowedIPs) != 1 || p.AllowedIPs[0].String() != "10.9.0.23/32" {
+	if !bytes.Equal(p.PublicKey[:], pub) || !p.ReplaceAllowedIPs || p.Remove || len(p.AllowedIPs) != 1 || p.AllowedIPs[0].String() != "203.0.113.23/32" {
 		t.Fatalf("peer = %+v", p)
 	}
 	if err := hub.RemovePeer(context.Background(), pub); err != nil {
@@ -159,7 +249,7 @@ func TestWireGuardHub_PeerValidation(t *testing.T) {
 	ctx := context.Background()
 	cases := map[string]func() error{
 		"short key": func() error {
-			return hub.SetPeer(ctx, []byte("short"), []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")})
+			return hub.SetPeer(ctx, []byte("short"), []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")})
 		},
 		"no allowed":      func() error { return hub.SetPeer(ctx, peerPub(t), nil) },
 		"invalid allowed": func() error { return hub.SetPeer(ctx, peerPub(t), []netip.Prefix{{}}) },
@@ -179,7 +269,7 @@ func TestWireGuardHub_PeerBeforeUpAndKernelRefusal(t *testing.T) {
 	hub, _, wg, _ := newTestHub(t)
 	pub := peerPub(t)
 	var notUp *ErrDeviceNotUp
-	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")}); !errors.As(err, &notUp) {
+	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")}); !errors.As(err, &notUp) {
 		t.Fatalf("SetPeer before Up = %v", err)
 	}
 	if err := hub.Up(context.Background()); err != nil {
@@ -187,7 +277,7 @@ func TestWireGuardHub_PeerBeforeUpAndKernelRefusal(t *testing.T) {
 	}
 	wg.err = errors.New("kernel says no")
 	var failed *ErrPeerConfigureFailed
-	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")}); !errors.As(err, &failed) {
+	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")}); !errors.As(err, &failed) {
 		t.Fatalf("SetPeer with kernel refusal = %v", err)
 	}
 	if err := hub.RemovePeer(context.Background(), pub); !errors.As(err, &failed) {

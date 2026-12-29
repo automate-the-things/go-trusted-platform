@@ -101,6 +101,17 @@ func (e ErrInvalidBridgeID) Error() string {
 	return fmt.Sprintf("invalid bridge ID %s: %s", e.BridgeID, e.Reason)
 }
 
+// ErrInvalidHostID is returned when the host ID of a topology record is
+// invalid.
+type ErrInvalidHostID struct {
+	HostID string
+	Reason string
+}
+
+func (e ErrInvalidHostID) Error() string {
+	return fmt.Sprintf("invalid host ID %s: %s", e.HostID, e.Reason)
+}
+
 // ErrInvalidPortID is returned when a port ID is invalid.
 type ErrInvalidPortID struct {
 	PortID string
@@ -233,6 +244,19 @@ type ErrVersionConflict struct {
 func (e ErrVersionConflict) Error() string {
 	return fmt.Sprintf("version conflict: type=%s id=%s expected=%d actual=%d",
 		e.EntityType, e.EntityID, e.ExpectedVersion, e.ActualVersion)
+}
+
+// ErrNaturalKeyCollision is returned when the record stored under the hash
+// of a natural ID belongs to another natural ID (an FNV-1a hash collision).
+type ErrNaturalKeyCollision struct {
+	EntityType  string
+	RequestedID string
+	StoredID    string
+}
+
+func (e ErrNaturalKeyCollision) Error() string {
+	return fmt.Sprintf("natural key collision: type=%s requested=%s stored=%s",
+		e.EntityType, e.RequestedID, e.StoredID)
 }
 
 // ErrStorageUnavailable is returned when the storage backend is unavailable.

@@ -36,9 +36,9 @@ func addResolveTestZones(dao *mocks.MockZoneDAO) {
 			TenantID: "tenant-1",
 			RecordSet: entities.RecordSet{
 				ARecords: []*entities.ARecord{
-					{Name: "@", Value: "10.0.0.1"},
-					{Name: "www", Value: "10.0.0.2"},
-					{Name: "host.sub", Value: "10.0.0.99"},
+					{Name: "@", Value: "198.51.100.1"},
+					{Name: "www", Value: "198.51.100.2"},
+					{Name: "host.sub", Value: "198.51.100.99"},
 				},
 				AAAARecords: []*entities.AAAARecord{{Name: "www", Value: "fd00::2"}},
 				TXTRecords:  []*entities.TXTRecord{{Name: "www.example.com", Value: "absolute-no-dot"}},
@@ -50,14 +50,33 @@ func addResolveTestZones(dao *mocks.MockZoneDAO) {
 			TenantID: "tenant-1",
 			RecordSet: entities.RecordSet{
 				ARecords: []*entities.ARecord{
-					{Name: "", Value: "10.0.1.1"},
-					{Name: "host", Value: "10.0.1.2"},
+					{Name: "", Value: "203.0.113.1"},
+					{Name: "host", Value: "203.0.113.2"},
 				},
 			},
 		},
 	} {
 		zone.ID = util.NewID([]byte(zone.Name))
 		dao.AddZone(zone)
+	}
+}
+
+// TestResolveName_IPv4ValueIsNoAAAAAnswer checks that a stored AAAA record
+// holding an IPv4 address does not answer, while its valid sibling does.
+func TestResolveName_IPv4ValueIsNoAAAAAnswer(t *testing.T) {
+	svc, dao := createServiceWithMockDAO(t, "tenant-1")
+	addResolveTestZones(dao)
+	zone, err := dao.GetByName(context.Background(), "example.com.")
+	require.NoError(t, err)
+	zone.RecordSet.AAAARecords = append(zone.RecordSet.AAAARecords,
+		&entities.AAAARecord{Name: "www", Value: "192.0.2.10"},
+		&entities.AAAARecord{Name: "www", Value: "::ffff:192.0.2.10"})
+
+	for _, recordType := range []string{"AAAA", ""} {
+		resolution, err := ResolveName(context.Background(), svc, "www.example.com.", recordType)
+		require.NoError(t, err)
+		require.Len(t, resolution.Records.AAAARecords, 1)
+		assert.Equal(t, "fd00::2", resolution.Records.AAAARecords[0].Value)
 	}
 }
 
@@ -95,17 +114,17 @@ func TestResolveName_AnswersOnlyTheQueriedOwner(t *testing.T) {
 		authoritative bool
 		want          []string
 	}{
-		{"OwnerInsideZone", "www.example.com.", "A", "example.com.", true, []string{"A 10.0.0.2"}},
+		{"OwnerInsideZone", "www.example.com.", "A", "example.com.", true, []string{"A 198.51.100.2"}},
 		{"OwnerEveryType", "www.example.com.", "", "example.com.", true,
-			[]string{"A 10.0.0.2", "AAAA fd00::2", "TXT absolute-no-dot"}},
+			[]string{"A 198.51.100.2", "AAAA fd00::2", "TXT absolute-no-dot"}},
 		{"ApexOnlyApexRecords", "example.com.", "", "example.com.", true,
-			[]string{"A 10.0.0.1", "MX mail.example.com."}},
+			[]string{"A 198.51.100.1", "MX mail.example.com."}},
 		{"TypeFilter", "www.example.com.", "AAAA", "example.com.", true, []string{"AAAA fd00::2"}},
 		{"UnknownOwnerInsideZone", "nope.example.com.", "A", "example.com.", true, []string{}},
 		{"OutsideEveryZone", "www.example.org.", "A", "", false, []string{}},
-		{"CaseAndNoTrailingDot", "WWW.Example.COM", "a", "example.com.", true, []string{"A 10.0.0.2"}},
-		{"NestedZoneLongestMatch", "host.sub.example.com.", "A", "sub.example.com.", true, []string{"A 10.0.1.2"}},
-		{"NestedZoneApex", "SUB.example.com", "A", "sub.example.com.", true, []string{"A 10.0.1.1"}},
+		{"CaseAndNoTrailingDot", "WWW.Example.COM", "a", "example.com.", true, []string{"A 198.51.100.2"}},
+		{"NestedZoneLongestMatch", "host.sub.example.com.", "A", "sub.example.com.", true, []string{"A 203.0.113.2"}},
+		{"NestedZoneApex", "SUB.example.com", "A", "sub.example.com.", true, []string{"A 203.0.113.1"}},
 	}
 
 	for _, tc := range cases {
@@ -160,11 +179,11 @@ func TestService_Resolve_AnswersOnlyTheQueriedOwner(t *testing.T) {
 
 	apex, err := svc.Resolve(context.Background(), "Example.com", "A")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"10.0.0.1"}, apex)
+	assert.Equal(t, []string{"198.51.100.1"}, apex)
 
 	nested, err := svc.Resolve(context.Background(), "host.sub.example.com.", "A")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"10.0.1.2"}, nested)
+	assert.Equal(t, []string{"203.0.113.2"}, nested)
 
 	_, err = svc.Resolve(context.Background(), "www.example.org.", "A")
 	assert.ErrorIs(t, err, ErrRecordNotFound)

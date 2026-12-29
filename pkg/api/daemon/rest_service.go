@@ -22,26 +22,37 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
+	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
+	switchapi "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/switch"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -63,12 +74,6 @@ var serviceStatusStringMap = map[platformv1.ServiceStatus]string{
 
 // serviceStatusToString converts an atomic int32 service status value to
 // a human-readable string using the protobuf ServiceStatus enum.
-// restServiceRefusalStatus answers ErrServiceNotControllable. The refusal is
-// FailedPrecondition, which the platform webservice REST mapper
-// (protorest.WriteError) sends as 409 Conflict (#665); this server matches it
-// so both REST surfaces answer the same refusal the same way.
-const restServiceRefusalStatus = http.StatusConflict
-
 func serviceStatusToString(rawStatus int32) string {
 	s, ok := serviceStatusStringMap[platformv1.ServiceStatus(rawStatus)]
 	if !ok {
@@ -79,7 +84,11 @@ func serviceStatusToString(rawStatus int32) string {
 
 // RESTServer wraps the http.Server with daemon-specific functionality
 type RESTServer struct {
+	// lifecycleMu guards server and listener: Start replaces both, and holds
+	// it throughout, so a Stop during a Start stops the server Start made.
+	lifecycleMu           sync.Mutex
 	server                *http.Server
+	listener              net.Listener
 	router                *mux.Router
 	service               *Service
 	logger                *slog.Logger
@@ -93,6 +102,15 @@ type RESTServer struct {
 	gatewayHandlers       *restapi.GatewayHandlers
 	gatewayService        *gatewayRESTService
 	idevidService         *IDevIDGRPCService
+	iamTokens             *IAMTokenService
+	// authFactorHandlers serves the auth-factor routes SetCAHolder mounts;
+	// authFactorPEP is the IAM PEP that decides their certificate issuance
+	// (SetAuthFactorPEP), guarded by authFactorMu.
+	authFactorMu       sync.Mutex
+	authFactorHandlers *restapi.AuthFactorHandlers
+	authFactorPEP      restapi.AuthFactorPEP
+	// registryMaxPushBytes overrides the image push body cap when non-zero.
+	registryMaxPushBytes int64
 }
 
 // NewRESTServer creates a new REST server for the daemon
@@ -135,6 +153,9 @@ func NewRESTServer(config *Config, service *Service, logger *slog.Logger) (*REST
 
 // Start starts the REST server
 func (s *RESTServer) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Load() {
 		return ErrRESTServerAlreadyRunning{}
 	}
@@ -181,8 +202,6 @@ func (s *RESTServer) Start() error {
 			s.logger.Info("REST server mTLS enabled", "addr", s.config.RESTListenAddr)
 		}
 
-		s.server.TLSConfig = tlsConfig
-
 		// Bind synchronously so listener failures (address in use, bad
 		// address) surface as the typed startup error instead of being
 		// logged from a goroutine after Start has already reported
@@ -194,11 +213,25 @@ func (s *RESTServer) Start() error {
 			return ErrRESTServerStartFailed{Reason: "failed to bind " + s.config.RESTListenAddr + ": " + lnErr.Error()}
 		}
 
+		// An http.Server never serves again after Shutdown, so a Start that
+		// follows a Stop or a rolled-back daemon start needs a new one.
+		server := &http.Server{
+			Addr:           s.server.Addr,
+			Handler:        s.server.Handler,
+			TLSConfig:      tlsConfig,
+			ReadTimeout:    s.server.ReadTimeout,
+			WriteTimeout:   s.server.WriteTimeout,
+			IdleTimeout:    s.server.IdleTimeout,
+			MaxHeaderBytes: s.server.MaxHeaderBytes,
+		}
+		s.server = server
+		s.listener = listener
+
 		s.logger.Info("REST server starting with TLS", "addr", s.config.RESTListenAddr)
 		go func() {
-			if err := s.server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
+			if err := server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
 				s.logger.Error("REST server error", "error", err)
-				s.running.Store(false)
+				s.markStopped(server)
 			}
 		}()
 	} else {
@@ -217,34 +250,65 @@ func (s *RESTServer) Start() error {
 
 // Stop gracefully stops the REST server
 func (s *RESTServer) Stop(ctx context.Context) error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Stopping REST server...")
-	if err := s.server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(ctx); err != nil {
 		s.logger.Error("REST server shutdown error", "error", err)
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	s.logger.Info("REST server stopped")
 	return nil
 }
 
 // ForceStop immediately stops the REST server
 func (s *RESTServer) ForceStop() error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Force stopping REST server...")
-	if err := s.server.Close(); err != nil {
+	if err := server.Close(); err != nil {
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	return nil
+}
+
+// runningServer returns the http.Server of the current run. It waits for a
+// Start in flight. The lock is not held while the server drains, so ForceStop
+// can end a Stop that waits for its connections.
+func (s *RESTServer) runningServer() (*http.Server, error) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if !s.running.Load() {
+		return nil, ErrRESTServerNotRunning{}
+	}
+	return s.server, nil
+}
+
+// markStopped records that server no longer serves, unless a later Start
+// already replaced it. It closes the listener too: a server stopped before
+// its goroutine reached Serve does not know the listener, and the address
+// must be free for the next Start.
+func (s *RESTServer) markStopped(server *http.Server) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.server != server {
+		return
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+		s.listener = nil
+	}
+	s.running.Store(false)
 }
 
 // IsRunning returns whether the REST server is running
@@ -270,13 +334,6 @@ func (s *RESTServer) registerRoutes() {
 	api.HandleFunc("/health", s.handleHealth).Methods(http.MethodGet)
 	api.HandleFunc("/status", s.handleStatus).Methods(http.MethodGet)
 	api.HandleFunc("/version", s.handleVersion).Methods(http.MethodGet)
-
-	// Service management endpoints
-	api.HandleFunc("/services", s.handleListServices).Methods(http.MethodGet)
-	api.HandleFunc("/services/{service}", s.handleGetService).Methods(http.MethodGet)
-	api.HandleFunc("/services/{service}/start", s.handleStartService).Methods(http.MethodPost)
-	api.HandleFunc("/services/{service}/stop", s.handleStopService).Methods(http.MethodPost)
-	api.HandleFunc("/services/{service}/restart", s.handleRestartService).Methods(http.MethodPost)
 
 	// Protocol status endpoint
 	api.HandleFunc("/protocols", s.handleProtocols).Methods(http.MethodGet)
@@ -321,34 +378,16 @@ func (s *RESTServer) SetConfigDeliveryHandler(handler configdelivery.RestHandler
 }
 
 // SetBMCHandler sets the BMC handler and registers bare metal management
-// routes on the daemon's REST API.
-func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler) {
+// routes on the daemon's REST API: the same route table the web console
+// mounts. guard checks each route's bmc:* scope; nil refuses every route.
+// A bearer-token caller must also belong to systemTenantID (bmcRESTGuard).
+func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler, guard *restapi.ScopeGuard, systemTenantID string) {
 	if handler == nil {
 		return
 	}
 	s.bmcHandler = handler
 
-	api := s.router.PathPrefix(restBasePath).Subrouter()
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/power", handler.PowerAction).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/power", handler.PowerStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/boot-device", handler.SetBootDevice).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/boot-device", handler.GetBootDevice).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.MountISO).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.UnmountISO).Methods(http.MethodDelete)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.VirtualMediaStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/sensors", handler.GetSensors).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/system-info", handler.GetSystemInfo).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/provision", handler.Provision).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/provision", handler.ProvisionStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/enroll", handler.EnrollBMC).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert/restore", handler.RestoreBMC).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert", handler.GetWebCertificate).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert", handler.ReplaceWebCertificate).Methods(http.MethodPut)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", handler.ListUsers).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", handler.CreateUser).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}", handler.DeleteUser).Methods(http.MethodDelete)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password", handler.SetUserPassword).Methods(http.MethodPut)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege", handler.SetUserPrivilege).Methods(http.MethodPut)
+	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, bmcRESTGuard{guard: guard, systemTenantID: systemTenantID})
 
 	s.logger.Info("BMC management routes registered")
 }
@@ -417,7 +456,7 @@ func (s *RESTServer) SetAppServiceHandlers(servers restapi.AppServiceServers, gu
 //
 // attestSvc is the in-process DeviceService gRPC implementation, which owns
 // the platform's single DeviceQuoteVerifier. Passing it is what makes
-// POST /api/v1/devices/{id}/attest verify a quote; without it the route is
+// POST /api/v1/platform/devices/{id}/attest verify a quote; without it the route is
 // not registered at all. Before #403 the REST package carried its own
 // "verifier" that returned true for any input, so this route reported every
 // device attested.
@@ -458,16 +497,19 @@ func (s *RESTServer) SetDeviceHandlers(deviceSvc restapi.DeviceServiceInterface,
 // Every route runs behind guard and authorizes the caller it verified as the
 // tenant gRPC server does, with systemTenantID as the one tenant allowed to
 // act on every other (restapi.TenantHandlers). A nil guard answers 403.
-func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, guard *restapi.ScopeGuard, systemTenantID string) {
+//
+// opts are applied after the defaults above, e.g. restapi.WithTenantInitialAdmin
+// to serve the owner-invitation route.
+func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, guard *restapi.ScopeGuard, systemTenantID string, opts ...restapi.TenantHandlersOption) {
 	if manager == nil {
 		return
 	}
-	handlers := restapi.NewTenantHandlers(
+	handlers := restapi.NewTenantHandlers(append([]restapi.TenantHandlersOption{
 		restapi.WithTenantManager(manager),
 		restapi.WithTenantLogger(s.logger),
 		restapi.WithTenantGuard(guard),
 		restapi.WithTenantSystemTenant(systemTenantID),
-	)
+	}, opts...)...)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("Tenant REST routes registered")
 }
@@ -495,6 +537,43 @@ func (s *RESTServer) SetComputeHandlers(compute platformv1.ComputeServiceServer,
 		return
 	}
 	restapi.NewComputeHandlers(compute, guard, s.logger).RegisterRoutes(s.router)
+}
+
+// SetRegistryHandlers mounts the image registry REST routes
+// (/api/v1/compute/images) on the daemon listener, each behind the
+// scope its gRPC RegistryService method needs: the reads need
+// registry:read, a push registry:write and a delete registry:delete.
+// A nil service mounts nothing.
+func (s *RESTServer) SetRegistryHandlers(svc grpcapi.RegistryService, guard *restapi.ScopeGuard) {
+	if svc == nil {
+		return
+	}
+	logger := logging.NewFromSlog(s.logger)
+	h := restregistry.NewHandlers(logger, svc, response.NewResponseWriter(logger, nil))
+	if s.registryMaxPushBytes > 0 {
+		h.SetMaxPushBytes(s.registryMaxPushBytes)
+	}
+	// The web listener mounts these routes through gated(ROLE_ADMIN), and
+	// docs/registry/api.md requires the admin role on
+	// /api/v1/compute/images/**: a registry scope alone does not let a
+	// caller read or mutate the platform registry here either.
+	admin := func(scope string, next http.HandlerFunc) http.HandlerFunc {
+		return guard.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+			if caller == nil || !slices.Contains(caller.Roles, common.ROLE_ADMIN) {
+				http.Error(w, "the registry image routes require the admin role", http.StatusForbidden)
+				return
+			}
+			next(w, r)
+		})
+	}
+	sr := s.router.PathPrefix("/api/v1/compute/images").Subrouter()
+	sr.HandleFunc("", admin("registry:read", h.ListImages)).Methods(http.MethodGet)
+	sr.HandleFunc("/", admin("registry:read", h.ListImages)).Methods(http.MethodGet)
+	sr.HandleFunc("", admin("registry:write", h.PushImage)).Methods(http.MethodPost)
+	sr.HandleFunc("/", admin("registry:write", h.PushImage)).Methods(http.MethodPost)
+	sr.HandleFunc("/status", admin("registry:read", h.Status)).Methods(http.MethodGet)
+	sr.HandleFunc("/{repository:.+}", admin("registry:read", h.GetImage)).Methods(http.MethodGet)
+	sr.HandleFunc("/{repository:.+}", admin("registry:delete", h.DeleteImage)).Methods(http.MethodDelete)
 }
 
 // SetOverlayHandlers wires the overlay REST handlers onto the daemon's REST
@@ -529,8 +608,14 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 	if ca == nil {
 		return
 	}
-	adapter := restapi.NewCAAuthorityAdapter(ca)
-	if adapter == nil {
+	s.SetCAHolder(NewCAHolder(ca), guard)
+}
+
+// SetCAHolder mounts the CA REST routes on the CA held by holder, read on
+// every request, so a CA InitCA swaps into the holder is served without a
+// restart. A nil holder mounts nothing.
+func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
+	if holder == nil {
 		return
 	}
 	var caObjStorage objectstorage.Client
@@ -541,16 +626,99 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 			caObjStorage = s.config.App.Storage
 		}
 	}
-	handlers := restapi.NewCAHandlers(adapter, s.logger, caObjStorage).WithKMS(caKMS).WithScopeGuard(guard)
+	source := func() restapi.CAServiceInterface {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil *CAAuthorityAdapter in the
+			// interface would pass the handlers' nil check.
+			return nil
+		}
+		return restapi.NewCAAuthorityAdapter(ca)
+	}
+	handlers := restapi.NewCAHandlers(nil, s.logger, caObjStorage).WithCASource(source).WithKMS(caKMS).WithScopeGuard(guard)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("CA REST routes registered")
 
 	// Wire auth factor endpoints (AAGUID lookup, mTLS probe, cert issuance,
-	// MFA policy). These share the same CA instance as the CA handlers so
-	// certificate issuance goes through the live platform CA.
-	authFactorHandlers := restapi.NewAuthFactorHandlers(ca, s.logger)
-	authFactorHandlers.RegisterRoutes(s.router)
+	// MFA policy). They read the holder on every request, so an empty holder
+	// answers 503 and a CA InitCA swaps in is served without a restart.
+	authFactorSource := func() restapi.AuthFactorCA {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil CA in the interface would pass the
+			// handlers' nil check.
+			return nil
+		}
+		return ca
+	}
+	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).WithCASource(authFactorSource)
+	s.authFactorMu.Lock()
+	authFactorHandlers.SetAuthorization(s.authFactorPEP, authFactorPrincipal)
+	s.authFactorHandlers = authFactorHandlers
+	s.authFactorMu.Unlock()
+	// Issuance runs behind the REST scope guard: authorize authenticates the
+	// platform token, checks scope authfactor:enroll and puts the caller
+	// where authFactorPrincipal reads it; the IAM PEP then decides. Without
+	// a guard the route still refuses every request (no principal).
+	issuer := s.router
+	if guard != nil {
+		issuer = s.router.NewRoute().Subrouter()
+		issuer.Use(s.authFactorAuthorization(guard).authorize)
+	}
+	authFactorHandlers.RegisterRoutesWithIssuer(s.router, issuer)
 	s.logger.Info("Auth factor REST routes registered")
+}
+
+// authFactorEnrollScope is the platform-token scope auth-factor
+// certificate issuance needs before the IAM PEP is asked.
+const authFactorEnrollScope = restapi.AuthFactorResource + ":" + restapi.AuthFactorEnrollAction
+
+// authFactorAuthorization authenticates an auth-factor issuance request
+// through guard and requires scope authfactor:enroll.
+func (s *RESTServer) authFactorAuthorization(guard *restapi.ScopeGuard) restScopeAuthorization {
+	return restScopeAuthorization{
+		guard:      guard,
+		respWriter: response.NewResponseWriter(logging.NewFromSlog(s.logger), nil),
+		routeScope: func(string, string) (string, error) { return authFactorEnrollScope, nil },
+	}
+}
+
+// authFactorPrincipal resolves the caller restScopeAuthorization put on the
+// request as the principal the auth-factor handlers hand the IAM PEP.
+func authFactorPrincipal(r *http.Request) (restapi.AuthFactorPrincipal, bool) {
+	caller, ok := restCaller(r)
+	if !ok || caller.Subject == "" {
+		return restapi.AuthFactorPrincipal{}, false
+	}
+	return restapi.AuthFactorPrincipal{Subject: caller.Subject, TenantID: caller.TenantID, Roles: caller.Roles}, true
+}
+
+// SetAuthFactorPEP hands the auth-factor handlers the IAM PEP that decides
+// certificate issuance. Called before or after SetCAHolder; a nil pep
+// leaves issuance refused.
+func (s *RESTServer) SetAuthFactorPEP(pep restapi.AuthFactorPEP) {
+	s.authFactorMu.Lock()
+	defer s.authFactorMu.Unlock()
+	s.authFactorPEP = pep
+	if s.authFactorHandlers != nil {
+		s.authFactorHandlers.SetPEP(pep)
+	}
+}
+
+// SetCALifecycle mounts POST /api/v1/ca/init, /ca/trust/install and
+// /ca/trust/uninstall on service behind the catalog scope guard (ca:create,
+// trust:write), with or without a loaded CA. A nil service mounts nothing.
+func (s *RESTServer) SetCALifecycle(service platformv1.CAServiceServer, guard *restapi.ScopeGuard) {
+	if service == nil {
+		return
+	}
+	logger := logging.NewFromSlog(s.logger)
+	h := restca.NewCAHandlers(logger, nil, response.NewResponseWriter(logger, nil)).WithService(service)
+	api := s.catalogGuardedAPI(guard)
+	api.HandleFunc("/ca/init", h.InitCA).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/install", h.InstallCACertificates).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/uninstall", h.UninstallCACertificates).Methods(http.MethodPost)
+	s.logger.Info("CA lifecycle REST routes registered")
 }
 
 // SetTPMHandlers mounts the physical TPM routes (/api/v1/tpm/...). Every
@@ -564,6 +732,20 @@ func (s *RESTServer) SetTPMHandlers(tpm platformv1.TPMServiceServer, guard *rest
 		return
 	}
 	restapi.NewTPMHandlers(s.logger).WithTPMService(tpm).WithScopeGuard(guard).RegisterRoutes(s.router)
+}
+
+// SetServiceControlHandlers mounts the service-control routes
+// (/api/v1/services) behind guard with the scopes the gRPC catalog gives
+// their PlatformDaemon twins: platform:read to list or read a service.
+// There are no service verbs (row daemon, #3329). A nil guard mounts nothing.
+func (s *RESTServer) SetServiceControlHandlers(guard *restapi.ScopeGuard) error {
+	if guard == nil {
+		return ErrServiceRESTUnavailable{Reason: "no REST scope guard"}
+	}
+	api := s.catalogGuardedAPI(guard)
+	api.HandleFunc("/services", s.handleListServices).Methods(http.MethodGet)
+	api.HandleFunc("/services/{service}", s.handleGetService).Methods(http.MethodGet)
+	return nil
 }
 
 // applyMiddleware wraps the router with middleware handlers
@@ -729,20 +911,47 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 		BuildTime: appVersion.BuildDate,
 		GitCommit: appVersion.GitHash,
 		GoVersion: runtime.Version(),
+
+		WireVersion: wireversion.WireVersion,
 	}
 
 	s.writeJSON(w, http.StatusOK, versionResp)
 }
 
-// handleListServices handles GET /api/v1/services
+// handleListServices handles GET /api/v1/services. The types and statuses
+// query parameters (repeated or comma-separated service names, "tpm", and
+// lower-case status names, "running") filter the list the way the QUIC and
+// MCP handlers' filters do; a value naming no service type or status is
+// 400 (#3429), and so is a query string that does not parse: r.URL.Query
+// drops what it cannot parse, which widened ?types=%ZZ to every service
+// (#3463).
 func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, errServiceListQuery{err: err})
+		return
+	}
+	filter, err := newServiceListFilter(&platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(restListFilterNames(query["types"])),
+		Statuses: serviceStatusesFromNames(restListFilterNames(query["statuses"])),
+	})
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	s.service.mu.RLock()
 	defer s.service.mu.RUnlock()
 
 	services := make([]ServiceInfoResponse, 0, len(s.service.services))
 	for name, state := range s.service.services {
 		state.mu.RLock()
-		status := serviceStatusToString(int32(state.observedStatus()))
+		observed := state.observedStatus()
+		if !filter.matches(serviceTypeFromName(name), observed) {
+			state.mu.RUnlock()
+			continue
+		}
+		status := serviceStatusToString(int32(observed))
 
 		var uptime string
 		if !state.startedAt.IsZero() {
@@ -767,6 +976,31 @@ func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) 
 		Count:     len(services),
 		Timestamp: time.Now().UTC(),
 	})
+}
+
+// restListFilterNames splits a list filter's query values, each repeated or
+// comma-separated, into names. An empty name is kept: it names no service
+// type or status, so the filter refuses it rather than widening the list.
+// errServiceListQuery is a GET /api/v1/services query string that does not
+// parse.
+type errServiceListQuery struct {
+	err error
+}
+
+// Error implements the error interface.
+func (e errServiceListQuery) Error() string {
+	return "list services: query: " + e.err.Error()
+}
+
+// Unwrap returns the parse error.
+func (e errServiceListQuery) Unwrap() error { return e.err }
+
+func restListFilterNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		names = append(names, strings.Split(v, ",")...)
+	}
+	return names
 }
 
 // handleGetService handles GET /api/v1/services/{service}
@@ -803,160 +1037,6 @@ func (s *RESTServer) handleGetService(w http.ResponseWriter, r *http.Request) {
 	state.mu.RUnlock()
 
 	s.writeJSON(w, http.StatusOK, svcInfo)
-}
-
-// handleStartService handles POST /api/v1/services/{service}/start
-func (s *RESTServer) handleStartService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	state.mu.Lock()
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-		state.mu.Unlock()
-		s.writeError(w, http.StatusConflict, ErrServiceAlreadyRunning{ServiceName: serviceName})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STARTING))
-	state.lastError = ""
-
-	if err := state.service.Start(r.Context()); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
-	state.startedAt = time.Now()
-	state.startCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	})
-}
-
-// handleStopService handles POST /api/v1/services/{service}/stop
-func (s *RESTServer) handleStopService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	state.mu.Lock()
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_STOPPED {
-		state.mu.Unlock()
-		s.writeError(w, http.StatusConflict, ErrServiceNotRunning{ServiceName: serviceName})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPING))
-
-	if err := state.service.Stop(r.Context()); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPED))
-	state.stopCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	})
-}
-
-// handleRestartService handles POST /api/v1/services/{service}/restart
-func (s *RESTServer) handleRestartService(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	s.service.mu.RLock()
-	state, exists := s.service.services[serviceName]
-	s.service.mu.RUnlock()
-
-	if !exists {
-		s.writeError(w, http.StatusNotFound, ErrServiceNotFound{ServiceName: serviceName})
-		return
-	}
-	if refusal, owned := processOwned(state.service); owned {
-		s.writeError(w, restServiceRefusalStatus, refusal)
-		return
-	}
-
-	ctx := r.Context()
-
-	state.mu.Lock()
-	// Stop if running
-	if state.observedStatus() == platformv1.ServiceStatus_SERVICE_STATUS_RUNNING {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STOPPING))
-		if err := state.service.Stop(ctx); err != nil {
-			state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-			state.lastError = err.Error()
-			state.mu.Unlock()
-			s.writeError(w, http.StatusInternalServerError, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-			return
-		}
-		state.stopCount.Add(1)
-	}
-
-	// Start
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_STARTING))
-	state.lastError = ""
-	if err := state.service.Start(ctx); err != nil {
-		state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_ERROR))
-		state.lastError = err.Error()
-		state.mu.Unlock()
-		s.writeError(w, http.StatusInternalServerError, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	state.status.Store(int32(platformv1.ServiceStatus_SERVICE_STATUS_RUNNING))
-	state.startedAt = time.Now()
-	state.startCount.Add(1)
-	state.mu.Unlock()
-
-	s.writeJSON(w, http.StatusOK, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	})
 }
 
 // handleProtocols handles GET /api/v1/protocols
@@ -1072,6 +1152,8 @@ type VersionResponse struct {
 	BuildTime string `json:"build_time"`
 	GitCommit string `json:"git_commit"`
 	GoVersion string `json:"go_version"`
+	// WireVersion is the number of the platform's gRPC API contract.
+	WireVersion uint32 `json:"wire_version"`
 }
 
 // ServiceInfoResponse represents service information
@@ -1090,14 +1172,6 @@ type ServicesListResponse struct {
 	Services  []ServiceInfoResponse `json:"services"`
 	Count     int                   `json:"count"`
 	Timestamp time.Time             `json:"timestamp"`
-}
-
-// ServiceActionResponse represents a service action result
-type ServiceActionResponse struct {
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
 }
 
 // ProtocolStatusResponse represents a protocol's status
@@ -1265,5 +1339,38 @@ func (s *RESTServer) SetClusterService(svc platformv1.ClusterServiceServer, guar
 		return nil
 	}
 	s.logger.Info("Cluster REST routes registered")
+	return nil
+}
+
+// SetSwitchHandlers mounts the switch port routes (the switchapi router) on
+// the daemon REST listener behind the REST scope guard, each route needing
+// the scope of its SwitchService rpc. A nil guard is refused; a nil service
+// mounts nothing, since the node has no switches block.
+func (s *RESTServer) SetSwitchHandlers(svc device.SwitchServiceProvider, guard *restapi.ScopeGuard) error {
+	if guard == nil {
+		return ErrSwitchRESTUnavailable{Reason: "no REST scope guard"}
+	}
+	if svc == nil {
+		return nil
+	}
+	log := logging.NewFromSlog(s.logger)
+	// The web listener mounts the switch routes through gated(ROLE_ADMIN),
+	// and docs/switch/api.md requires the admin role on every switch REST
+	// route: the catalog guard checks switch:read/switch:write only, so the
+	// caller it authorized must also carry the admin role. No caller fails
+	// closed.
+	api := s.catalogGuardedAPI(guard)
+	api.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			caller, ok := restCaller(r)
+			if !ok || !slices.Contains(caller.Roles, common.ROLE_ADMIN) {
+				http.Error(w, "the switch routes require the admin role", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	switchapi.NewSwitchRouter(log, svc, response.NewResponseWriter(log, nil)).RegisterRoutes(api)
+	s.logger.Info("Switch REST routes registered")
 	return nil
 }

@@ -35,8 +35,8 @@ type userFlags struct {
 	profileID string
 	username  string
 	role      string
-	slot      uint32
-	channel   uint32
+	slot      uint8
+	channel   uint8
 }
 
 // newUserCommand creates the user subcommand group for BMC user management.
@@ -93,10 +93,13 @@ Examples:
 
   # Direct standalone
   platformctl bmc user list \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneUserList(cmd, &standalone, getFlags)
 			}
 			return runUserList(&flags, getFlags)
@@ -128,11 +131,14 @@ Examples:
 
   # Direct standalone with specific slot
   platformctl bmc user create \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
     --username operator1 --role operator --slot 5`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneUserCreate(cmd, &standalone, &flags, getFlags)
 			}
 			return runUserCreate(&flags, getFlags)
@@ -142,8 +148,8 @@ Examples:
 	cmd.Flags().StringVar(&flags.profileID, "profile-id", "", "BMC profile ID (required for daemon mode)")
 	cmd.Flags().StringVar(&flags.username, "username", "", "BMC username (required)")
 	cmd.Flags().StringVar(&flags.role, "role", "", "User role: administrator, operator, user, callback, no-access (required)")
-	cmd.Flags().Uint32Var(&flags.slot, "slot", 0, "IPMI user slot (0 = auto-assign)")
-	cmd.Flags().Uint32Var(&flags.channel, "channel", 1, "IPMI channel index")
+	cmd.Flags().Uint8Var(&flags.slot, "slot", 0, "IPMI user slot (0 = auto-assign)")
+	cmd.Flags().Uint8Var(&flags.channel, "channel", 1, "IPMI channel index")
 	addStandaloneFlags(cmd, &standalone)
 
 	return cmd
@@ -166,11 +172,14 @@ Examples:
 
   # Direct standalone
   platformctl bmc user delete \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
     --username operator1`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneUserDelete(cmd, &standalone, &flags, getFlags)
 			}
 			return runUserDelete(&flags, getFlags)
@@ -201,11 +210,14 @@ Examples:
 
   # Direct standalone
   platformctl bmc user update-password \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
     --username operator1`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneUserUpdatePassword(cmd, &standalone, &flags, getFlags)
 			}
 			return runUserUpdatePassword(&flags, getFlags)
@@ -238,11 +250,14 @@ Examples:
 
   # Direct standalone
   platformctl bmc user update-access \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
     --username operator1 --role administrator`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneUserUpdateAccess(cmd, &standalone, &flags, getFlags)
 			}
 			return runUserUpdateAccess(&flags, getFlags)
@@ -252,7 +267,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.profileID, "profile-id", "", "BMC profile ID (required for daemon mode)")
 	cmd.Flags().StringVar(&flags.username, "username", "", "BMC username (required)")
 	cmd.Flags().StringVar(&flags.role, "role", "", "New role: administrator, operator, user, callback, no-access (required)")
-	cmd.Flags().Uint32Var(&flags.channel, "channel", 1, "IPMI channel index")
+	cmd.Flags().Uint8Var(&flags.channel, "channel", 1, "IPMI channel index")
 	addStandaloneFlags(cmd, &standalone)
 
 	return cmd
@@ -338,11 +353,11 @@ func runUserCreate(flags *userFlags, getFlags func() *cli.CommonFlags) error {
 	sdkClient := bmcsvc.NewClientFromGRPC(grpcClient)
 
 	user := &bmcsvc.User{
-		Slot:      flags.slot,
+		Slot:      uint32(flags.slot),
 		Username:  flags.username,
 		Enabled:   true,
 		Privilege: priv,
-		Channel:   flags.channel,
+		Channel:   uint32(flags.channel),
 	}
 
 	ctx := base.Context()
@@ -359,7 +374,7 @@ func runUserCreate(flags *userFlags, getFlags func() *cli.CommonFlags) error {
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -416,7 +431,7 @@ func runUserDelete(flags *userFlags, getFlags func() *cli.CommonFlags) error {
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -477,7 +492,7 @@ func runUserUpdatePassword(flags *userFlags, getFlags func() *cli.CommonFlags) e
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -529,7 +544,7 @@ func runUserUpdateAccess(flags *userFlags, getFlags func() *cli.CommonFlags) err
 		return err
 	}
 
-	if err := sdkClient.SetUserPrivilege(ctx, profileID, slot, flags.channel, priv); err != nil {
+	if err := sdkClient.SetUserPrivilege(ctx, profileID, slot, uint32(flags.channel), priv); err != nil {
 		return err
 	}
 
@@ -542,7 +557,7 @@ func runUserUpdateAccess(flags *userFlags, getFlags func() *cli.CommonFlags) err
 		Message:   "privilege changed to " + flags.role,
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -596,11 +611,11 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 		defer pw.Destroy()
 
 		user := bmc.User{
-			Slot:      uint8(flags.slot),
+			Slot:      flags.slot,
 			Username:  flags.username,
 			Enabled:   true,
 			Privilege: bmcPriv,
-			Channel:   uint8(flags.channel),
+			Channel:   flags.channel,
 		}
 
 		if err := mgr.CreateUser(ctx, user, pw); err != nil {
@@ -611,11 +626,11 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			ProfileID: standalone.host,
 			Action:    "create",
 			Username:  flags.username,
-			Slot:      flags.slot,
+			Slot:      uint32(flags.slot),
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -652,7 +667,7 @@ func runStandaloneUserDelete(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -697,7 +712,7 @@ func runStandaloneUserUpdatePassword(cmd *cobra.Command, standalone *standaloneB
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -730,7 +745,7 @@ func runStandaloneUserUpdateAccess(cmd *cobra.Command, standalone *standaloneBMC
 			return err
 		}
 
-		if err := mgr.SetUserPrivilege(ctx, slot, uint8(flags.channel), bmcPriv); err != nil {
+		if err := mgr.SetUserPrivilege(ctx, slot, flags.channel, bmcPriv); err != nil {
 			return err
 		}
 
@@ -743,7 +758,7 @@ func runStandaloneUserUpdateAccess(cmd *cobra.Command, standalone *standaloneBMC
 			Message:   "privilege changed to " + flags.role,
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -883,8 +898,8 @@ func bmcUsersToSDK(users []bmc.User) []bmcsvc.User {
 
 // printUserList prints the user list in the appropriate format.
 func printUserList(flags *cli.CommonFlags, users []bmcsvc.User) error {
-	if flags != nil && flags.OutputFormat == cli.OutputFormatJSON {
-		return encodeJSON(os.Stdout, users)
+	if wantsStructured(flags) {
+		return printStructured(flags, users)
 	}
 
 	if len(users) == 0 {

@@ -1,6 +1,6 @@
 # iPXE builder for the Trusted Platform network boot.
 #
-# Builds the arm64 EFI iPXE from a pinned upstream release inside a
+# Builds the arm64 and x86-64 EFI iPXE from a pinned upstream release inside a
 # container, with the platform's config/local overrides (configs/*.h)
 # applied. The cache key in output/manifest.json records which inputs
 # produced the output.
@@ -11,7 +11,9 @@
 
 IPXE_VERSION ?= 2.0.0
 IPXE_SHA256  ?= 9ed6d029be901a0ccc87cb2e5f9c774620f30f84ebdd507c6dd3e1e6229b7bd5
-IPXE_TARGETS ?= bin-arm64-efi/snponly.efi
+# The x86-64 program is built with the container's own compiler, so only an
+# x86-64 host builds it by default.
+IPXE_TARGETS ?= bin-arm64-efi/snponly.efi$(if $(filter x86_64,$(shell uname -m)), bin-x86_64-efi/ipxe.efi)
 
 OUTPUT_DIR   ?= $(CURDIR)/output
 # The source tarball cache is a named docker volume, not a host path: the
@@ -66,4 +68,4 @@ verify:
 	@for d in $(OUTPUT_DIR)/*/; do (cd "$$d" && sha256sum -c --quiet SHA256SUMS && echo "$$d: ok"); done
 
 clean:
-	rm -rf $(OUTPUT_DIR)/bin-arm64-efi $(OUTPUT_DIR)/manifest.json
+	rm -rf $(OUTPUT_DIR)/bin-arm64-efi $(OUTPUT_DIR)/bin-x86_64-efi $(OUTPUT_DIR)/manifest.json

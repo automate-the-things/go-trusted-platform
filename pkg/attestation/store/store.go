@@ -15,14 +15,15 @@
 // events so the WebUI's /attestation/manifests, /attestation/verify,
 // and /attestation/eventlogs pages have real data to render.
 //
-// Phase 3 first-ship uses a single-node file-backed store under
-// <PlatformDir>/attestation/{manifests,events}/<id>.json. A
-// QuicBaaS-replicated implementation can land later by satisfying
-// the Store interface; the AttestationService consumes the
-// interface directly.
+// FileStore is the single-node file-backed store under
+// <PlatformDir>/attestation/{manifests,events}/<id>.json. DAOStore is
+// the replicated implementation on the platform's QuicBaaS GenericDAO
+// seam, so every HA node reads the same manifests and events; no
+// node-local files are imported into it. The AttestationService consumes the Store interface directly.
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -190,6 +191,31 @@ func (s *FileStore) manifestPath(id string) string {
 	return filepath.Join(s.manifests, id+".json")
 }
 
+// validManifestID refuses an id that is not one non-empty path segment:
+// empty, "." or "..", or containing "/", "\" or a NUL byte.
+func validManifestID(id string) error {
+	switch {
+	case id == "":
+		return errInvalidStoreConfig{Field: "manifest.id", Reason: "empty"}
+	case id == "." || id == "..", strings.ContainsAny(id, "/\\\x00"):
+		return errInvalidStoreConfig{Field: "manifest.id", Reason: "must be one non-empty path segment"}
+	}
+	return nil
+}
+
+// checkedManifestPath is manifestPath after validManifestID, refusing any
+// path that does not sit directly in the manifest directory.
+func (s *FileStore) checkedManifestPath(id string) (string, error) {
+	if err := validManifestID(id); err != nil {
+		return "", err
+	}
+	p := s.manifestPath(id)
+	if filepath.Dir(p) != filepath.Clean(s.manifests) {
+		return "", errInvalidStoreConfig{Field: "manifest.id", Reason: "outside the manifest directory"}
+	}
+	return p, nil
+}
+
 func (s *FileStore) eventPath(id string) string {
 	return filepath.Join(s.events, id+".json")
 }
@@ -202,11 +228,19 @@ func (s *FileStore) PutManifest(m *manifest.HostManifest) error {
 	if m.ID == "" {
 		return errInvalidStoreConfig{Field: "manifest.id", Reason: "empty"}
 	}
+	// A manifest of a version this build does not read is never written:
+	// the stored record it would replace stays readable.
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := s.manifestPath(m.ID)
+	path, err := s.checkedManifestPath(m.ID)
+	if err != nil {
+		return err
+	}
 	tmp := path + ".tmp"
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -218,18 +252,58 @@ func (s *FileStore) PutManifest(m *manifest.HostManifest) error {
 
 // GetManifest loads a manifest by ID.
 func (s *FileStore) GetManifest(id string) (*manifest.HostManifest, error) {
+	path, err := s.checkedManifestPath(id)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, err := os.ReadFile(s.manifestPath(id))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrManifestNotFound{ID: id}
 		}
 		return nil, err
 	}
+	m, err := decodeManifestFile(id, data)
+	if undecodable := (errUndecodableManifest{}); errors.As(err, &undecodable) {
+		return nil, undecodable.err
+	}
+	return m, err
+}
+
+// errUndecodableManifest marks a stored manifest file that is not JSON or
+// does not match the schema of its version.
+type errUndecodableManifest struct{ err error }
+
+func (e errUndecodableManifest) Error() string { return e.err.Error() }
+
+func (e errUndecodableManifest) Unwrap() error { return e.err }
+
+// errNullManifest is the reason a stored file that holds JSON null is not a
+// manifest: null decodes into any struct without an error.
+type errNullManifest struct{}
+
+func (errNullManifest) Error() string { return "the file holds JSON null" }
+
+// decodeManifestFile decodes a stored manifest file. It reads the Version
+// field first, so a manifest of a version this build does not read is
+// ErrUnsupportedManifestVersion whatever shape its other fields have, and
+// then the full schema of the current version.
+func decodeManifestFile(id string, data []byte) (*manifest.HostManifest, error) {
+	var head *struct{ Version string }
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
+	}
+	if head == nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: errNullManifest{}}}
+	}
+	if err := (&manifest.HostManifest{Version: head.Version}).CheckVersion(); err != nil {
+		return nil, err
+	}
 	var m manifest.HostManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
 	}
 	return &m, nil
 }
@@ -256,29 +330,35 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		if err != nil {
 			continue
 		}
-		var m manifest.HostManifest
-		if err := json.Unmarshal(data, &m); err != nil {
+		// A file that does not decode is skipped; a manifest of a version
+		// this build does not read fails the listing with
+		// ErrUnsupportedManifestVersion rather than vanish from it.
+		id := strings.TrimSuffix(e.Name(), ".json")
+		m, err := decodeManifestFile(id, data)
+		if err != nil {
+			var undecodable errUndecodableManifest
+			if errors.As(err, &undecodable) {
+				continue
+			}
+			return nil, &WrappedError{Msg: "attestation/store: list manifests: manifest " + id, Err: err}
+		}
+		if !matchesManifest(filter, m) {
 			continue
 		}
-		if !matchesManifest(filter, &m) {
-			continue
-		}
-		out = append(out, &m)
+		out = append(out, m)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Timestamp.After(out[j].Timestamp)
-	})
-	if filter.Limit > 0 && len(out) > filter.Limit {
-		out = out[:filter.Limit]
-	}
-	return out, nil
+	return sortLimitManifests(out, filter.Limit), nil
 }
 
 // DeleteManifest removes a manifest.
 func (s *FileStore) DeleteManifest(id string) error {
+	path, err := s.checkedManifestPath(id)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.Remove(s.manifestPath(id)); err != nil {
+	if err := os.Remove(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrManifestNotFound{ID: id}
 		}
@@ -289,6 +369,13 @@ func (s *FileStore) DeleteManifest(id string) error {
 
 // PutEvent persists an event. If e.ID is empty a new ID is assigned.
 func (s *FileStore) PutEvent(e *Event) error {
+	return s.PutEventContext(context.Background(), e)
+}
+
+// PutEventContext writes e like PutEvent, but writes nothing when ctx is done
+// by the time the store lock is held: a caller whose deadline passed while it
+// waited for the lock (a boot delivery past its window) leaves no event.
+func (s *FileStore) PutEventContext(ctx context.Context, e *Event) error {
 	if e == nil {
 		return errInvalidStoreConfig{Field: "event", Reason: "nil"}
 	}
@@ -310,6 +397,9 @@ func (s *FileStore) PutEvent(e *Event) error {
 	tmp := path + ".tmp"
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.WriteFile(tmp, body, 0o600); err != nil {
 		return err
 	}
@@ -346,13 +436,32 @@ func (s *FileStore) ListEvents(filter EventFilter) ([]*Event, error) {
 		}
 		out = append(out, &ev)
 	}
+	return sortLimitEvents(out, filter.Limit), nil
+}
+
+// sortLimitManifests orders manifests newest first and, when limit > 0,
+// keeps the first limit of them. Every Store implementation shares it so
+// the orderings agree.
+func sortLimitManifests(out []*manifest.HostManifest, limit int) []*manifest.HostManifest {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Timestamp.After(out[j].Timestamp)
 	})
-	if filter.Limit > 0 && len(out) > filter.Limit {
-		out = out[:filter.Limit]
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
-	return out, nil
+	return out
+}
+
+// sortLimitEvents orders events newest first and, when limit > 0, keeps
+// the first limit of them.
+func sortLimitEvents(out []*Event, limit int) []*Event {
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Timestamp.After(out[j].Timestamp)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func matchesManifest(f ListFilter, m *manifest.HostManifest) bool {

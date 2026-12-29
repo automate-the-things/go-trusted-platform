@@ -18,8 +18,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // NTPGRPCService implements the platform.v1 NTPService backed by the
@@ -49,11 +47,17 @@ func (s *NTPGRPCService) SetBackend(backend NTPBackend) { s.backend = backend }
 // Backend returns the configured backend.
 func (s *NTPGRPCService) Backend() NTPBackend { return s.backend }
 
+// Configured reports whether the service has an NTP backend. A node with
+// no ntp: section builds the service with a nil backend; the REST registry
+// is handed the service only when this is true, so such a node offers no
+// NTP REST ops instead of listing them enabled and answering 503.
+func (s *NTPGRPCService) Configured() bool { return s != nil && s.backend != nil }
+
 // requireBackend returns a typed Unavailable error when time synchronization
 // is not configured on this node.
 func (s *NTPGRPCService) requireBackend() error {
 	if s.backend == nil {
-		return status.Error(codes.Unavailable, ErrNTPNotConfigured{}.Error())
+		return serviceNotConfigured("ntp", ErrNTPNotConfigured{}.Error())
 	}
 	return nil
 }

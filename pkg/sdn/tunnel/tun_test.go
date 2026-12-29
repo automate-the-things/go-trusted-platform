@@ -58,7 +58,7 @@ func tunPipe(t *testing.T, nl *mockNetlinkOps) *os.File {
 }
 
 func tunConfig() TUNConfig {
-	return TUNConfig{Name: "masque0", Addresses: []netip.Prefix{netip.MustParsePrefix("10.9.0.1/24"), netip.MustParsePrefix("fd00:9::1/64")}}
+	return TUNConfig{Name: "masque0", Addresses: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/24"), netip.MustParsePrefix("2001:db8:9::1/64")}}
 }
 
 func TestOpenTUN_BringsUpAndForwards(t *testing.T) {
@@ -78,7 +78,7 @@ func TestOpenTUN_BringsUpAndForwards(t *testing.T) {
 	if got := len(nl.addrs["masque0"]); got != 2 {
 		t.Fatalf("addresses programmed = %d, want 2", got)
 	}
-	if nl.addrs["masque0"][0].IPNet.String() != "10.9.0.1/24" {
+	if nl.addrs["masque0"][0].IPNet.String() != "203.0.113.1/24" {
 		t.Fatalf("v4 address kept host bits? got %s", nl.addrs["masque0"][0].IPNet)
 	}
 	pkt := []byte{0x45, 0, 0, 20}
@@ -131,7 +131,7 @@ func TestOpenTUN_RoutesThePrefixesIntoTheDevice(t *testing.T) {
 	nl := newMockNetlinkOps()
 	tunPipe(t, nl)
 	cfg := tunConfig()
-	cfg.Routes = []netip.Prefix{netip.MustParsePrefix("10.20.1.1/16"), netip.MustParsePrefix("fd00:20::/48")}
+	cfg.Routes = []netip.Prefix{netip.MustParsePrefix("198.18.1.1/16"), netip.MustParsePrefix("2001:db8:20::/48")}
 
 	dev, err := openTUN(nl, cfg)
 	if err != nil {
@@ -147,7 +147,7 @@ func TestOpenTUN_RoutesThePrefixesIntoTheDevice(t *testing.T) {
 		}
 		got = append(got, r.Dst.String())
 	}
-	if strings.Join(got, ",") != "10.20.0.0/16,fd00:20::/48" {
+	if strings.Join(got, ",") != "198.18.0.0/16,2001:db8:20::/48" {
 		t.Fatalf("routes = %v", got)
 	}
 }
@@ -158,7 +158,7 @@ func TestOpenTUN_ARouteThatFailsRemovesTheDevice(t *testing.T) {
 	tunPipe(t, nl)
 	nl.routeReplaceFn = func(*vnl.Route) error { return boom }
 	cfg := tunConfig()
-	cfg.Routes = []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
+	cfg.Routes = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16")}
 
 	_, err := openTUN(nl, cfg)
 
@@ -248,12 +248,12 @@ func TestOpenTUN_Failures(t *testing.T) {
 }
 
 func TestPrefixToIPNet(t *testing.T) {
-	v4 := prefixToIPNet(netip.MustParsePrefix("10.9.0.7/24"))
-	if v4.String() != "10.9.0.7/24" || len(v4.IP) != 4 {
+	v4 := prefixToIPNet(netip.MustParsePrefix("203.0.113.7/24"))
+	if v4.String() != "203.0.113.7/24" || len(v4.IP) != 4 {
 		t.Fatalf("v4 = %s (len %d)", v4, len(v4.IP))
 	}
-	v6 := prefixToIPNet(netip.MustParsePrefix("fd00:9::7/64"))
-	if v6.String() != "fd00:9::7/64" || len(v6.IP) != 16 {
+	v6 := prefixToIPNet(netip.MustParsePrefix("2001:db8:9::7/64"))
+	if v6.String() != "2001:db8:9::7/64" || len(v6.IP) != 16 {
 		t.Fatalf("v6 = %s (len %d)", v6, len(v6.IP))
 	}
 }

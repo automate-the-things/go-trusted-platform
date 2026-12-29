@@ -40,8 +40,8 @@ func TestPlatformdStaticCIDRShell_AppliesPrefixOnce(t *testing.T) {
 		{name: "IPV4_PREFIX wins over cidr suffix", address: "192.0.2.140/24", prefix: "28", want: "192.0.2.140/28"},
 		{name: "cidr suffix wins over netmask", address: "192.0.2.140/28", netmask: "255.255.255.0", want: "192.0.2.140/28"},
 		{name: "bare address with netmask", address: "192.0.2.140", netmask: "255.255.255.128", want: "192.0.2.140/25"},
-		{name: "bare address with wide netmask", address: "10.1.2.3", netmask: "255.255.0.0", want: "10.1.2.3/16"},
-		{name: "host route netmask", address: "10.1.2.3", netmask: "255.255.255.255", want: "10.1.2.3/32"},
+		{name: "bare address with wide netmask", address: "192.0.2.3", netmask: "255.255.0.0", want: "192.0.2.3/16"},
+		{name: "host route netmask", address: "192.0.2.3", netmask: "255.255.255.255", want: "192.0.2.3/32"},
 		{name: "bare address defaults to /24", address: "192.0.2.140", want: "192.0.2.140/24"},
 		{name: "zero prefix is valid", address: "0.0.0.0", prefix: "0", want: "0.0.0.0/0"},
 	}
@@ -210,4 +210,157 @@ func TestPlatformdInstallNetworkShell_MissingPieces(t *testing.T) {
 			assert.Equal(t, tt.wantStatus, status)
 		})
 	}
+}
+
+// leaseOrder returns the interfaces a boot asked for a lease on, in order.
+func leaseOrder(calls string) []string {
+	var order []string
+	for _, call := range strings.Split(calls, "\n") {
+		if fields := strings.Fields(call); len(fields) > 2 && fields[0] == "udhcpc" {
+			order = append(order, fields[2])
+		}
+	}
+	return order
+}
+
+// TestNetworkUp_TriesEachInterfaceWithALink: the kernel may name the ports
+// differently at each boot, so the order follows their addresses.
+func TestNetworkUp_TriesEachInterfaceWithALink(t *testing.T) {
+	const macA, macB, macC, macD = "02:00:00:00:00:0a", "02:00:00:00:00:0b", "02:00:00:00:00:0c", "02:00:00:00:00:0d"
+
+	t.Run("a lease that brings no root gives way to the next", func(t *testing.T) {
+		node := newHookNode(t, servedCmdline)
+		node.iface("eth0", macD, true)
+		node.iface("eth1", macB, true)
+		node.iface("eth2", macA, false)
+		node.iface("eth3", macC, true)
+		node.write("sys/class/net/lo/type", "772\n", 0o600)
+		node.write("sys/class/net/lo/address", "00:00:00:00:00:00\n", 0o600)
+		node.write("sys/class/net/lo/carrier", "1\n", 0o600)
+		node.lease("eth1", "wrong-network")
+		node.lease("eth0", "node-a")
+		calls, console := node.boot()
+
+		require.True(t, node.booted(), console)
+		assert.Equal(t, []string{"eth1", "eth3", "eth0"}, leaseOrder(calls))
+		assert.Equal(t, 2, strings.Count(calls, "platform-initrd boot --diskless"), "no root is fetched without a lease")
+		assert.Contains(t, calls, "ip addr flush dev eth1", "an address that brought no root is taken off again")
+		assert.NotContains(t, calls, "ip addr flush dev eth0")
+		assert.Contains(t, node.read("sysroot/etc/network/interfaces"), "iface eth0 inet dhcp")
+		assert.NotContains(t, node.read("sysroot/etc/network/interfaces"), "eth1")
+		assert.Equal(t, "node-a\n", node.read("sysroot/etc/hostname"), "the name comes from the lease that brought the root")
+	})
+
+	t.Run("the first root ends the search", func(t *testing.T) {
+		node := newHookNode(t, servedCmdline)
+		node.iface("eth0", macA, true)
+		node.iface("eth1", macB, true)
+		node.lease("eth0", "")
+		node.lease("eth1", "")
+		calls, console := node.boot()
+		require.True(t, node.booted(), console)
+		assert.Equal(t, []string{"eth0"}, leaseOrder(calls))
+	})
+
+	t.Run("the order follows the addresses, not the names", func(t *testing.T) {
+		for _, macs := range [][2]string{{macA, macB}, {macB, macA}} {
+			node := newHookNode(t, servedCmdline)
+			node.iface("eth0", macs[0], true)
+			node.iface("eth1", macs[1], true)
+			calls, _ := node.boot()
+			want := []string{"eth0", "eth1"}
+			if macs[0] == macB {
+				want = []string{"eth1", "eth0"}
+			}
+			assert.Equal(t, want, leaseOrder(calls))
+		}
+	})
+
+	t.Run("no interface brings a root", func(t *testing.T) {
+		node := newHookNode(t, servedCmdline)
+		node.iface("eth1", macB, true)
+		node.lease("eth1", "node-a")
+		calls, console := node.boot()
+		require.False(t, node.booted())
+		assert.Equal(t, []string{"eth1"}, leaseOrder(calls))
+		assert.Contains(t, console, "warn: PLATFORMD: No network interface brought the root; the node has no root to boot")
+		assert.Empty(t, node.read("sysroot/etc/hostname"))
+	})
+
+	t.Run("no interface has a link", func(t *testing.T) {
+		node := newHookNode(t, servedCmdline)
+		node.iface("eth0", macA, false)
+		calls, console := node.boot()
+		require.False(t, node.booted())
+		assert.Empty(t, leaseOrder(calls))
+		assert.Contains(t, console, "warn: PLATFORMD: No network interface brought the root; the node has no root to boot")
+	})
+}
+
+// TestNetworkUp_HostnameFromTheLeaseIsChecked: anyone on the wire can answer a
+// DHCP request, so the name is one DNS label or it is nothing.
+func TestNetworkUp_HostnameFromTheLeaseIsChecked(t *testing.T) {
+	const ignored = "Ignored the host name in the lease"
+	boot := func(t *testing.T, name string) (*hookNode, string, string) {
+		t.Helper()
+		node := newHookNode(t, servedCmdline)
+		node.iface("eth0", "02:00:00:00:00:01", true)
+		node.lease("eth0", name)
+		calls, console := node.boot()
+		require.True(t, node.booted(), "a name never decides whether the node boots: %s", console)
+		return node, calls, console
+	}
+
+	for name, hostname := range map[string]string{
+		"one letter":       "a",
+		"digits":           "42",
+		"an inner hyphen":  "node-01",
+		"upper case":       "Node-A",
+		"63 characters":    strings.Repeat("a", 63),
+		"hyphens together": "a--b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			node, calls, console := boot(t, hostname)
+			assert.Equal(t, hostname+"\n", node.read("sysroot/etc/hostname"))
+			assert.Contains(t, calls, "hostname "+hostname+"\n")
+			assert.NotContains(t, console, ignored)
+		})
+	}
+
+	for name, hostname := range map[string]string{
+		"a space":              "node a",
+		"a double quote":       `node"a`,
+		"a single quote":       "node'a",
+		"a command":            "$(touch ran)",
+		"backquotes":           "`touch ran`",
+		"a slash":              "../node",
+		"a newline":            "node\ntouch ran",
+		"64 characters":        strings.Repeat("a", 64),
+		"a leading hyphen":     "-node",
+		"a trailing hyphen":    "node-",
+		"two labels":           "node.example",
+		"an underscore":        "node_a",
+		"a pattern":            "*",
+		"a letter outside a-z": "nod\u00e9",
+		// busybox puts this word in place of a malformed name.
+		"busybox's bad": "bad",
+	} {
+		t.Run(name, func(t *testing.T) {
+			node, calls, console := boot(t, hostname)
+			assert.Empty(t, node.read("sysroot/etc/hostname"))
+			assert.NotContains(t, "\n"+calls, "\nhostname ")
+			assert.Contains(t, calls, "default.script bound eth0 hostname=unset\n", "the lease script does not see it either")
+			assert.Equal(t, 1, strings.Count(console, ignored), console)
+			assert.NoFileExists(t, filepath.Join(node.dir, "ran"))
+			if hostname != "bad" && hostname != "*" {
+				assert.NotContains(t, console, hostname)
+			}
+		})
+	}
+
+	t.Run("a lease without a name", func(t *testing.T) {
+		node, _, console := boot(t, "")
+		assert.Empty(t, node.read("sysroot/etc/hostname"))
+		assert.NotContains(t, console, ignored)
+	})
 }

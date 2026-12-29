@@ -317,12 +317,12 @@ func TestMediaReadProbe_Snapshot(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(ipxe.MediaStatus{DataDir: "/data", Since: since,
 			Files: []ipxe.MediaOpen{{Path: "/data/platform.iso", Openers: []ipxe.MediaOpener{
-				{Name: "tar", OpenEvents: 5}, {Name: "smbd", Client: "10.0.0.1", OpenEvents: 2, PosChanges: 40},
-				{Name: "smbd", Client: "10.0.0.2", OpenEvents: 1, PosChanges: 9}}}}}); err != nil {
+				{Name: "tar", OpenEvents: 5}, {Name: "smbd", Client: "192.0.2.1", OpenEvents: 2, PosChanges: 40},
+				{Name: "smbd", Client: "192.0.2.2", OpenEvents: 1, PosChanges: 9}}}}}); err != nil {
 			panic(err)
 		}
 	})
-	p := &MediaReadProbe{BaseURL: srv.URL, ISOName: "platform.iso", Client: "10.0.0.1"}
+	p := &MediaReadProbe{BaseURL: srv.URL, ISOName: "platform.iso", Client: "192.0.2.1"}
 	b, err := p.Snapshot(t.Context())
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
@@ -436,8 +436,8 @@ func TestWorkerServesClient(t *testing.T) {
 		// surviving prefix matches, so same-/24 neighbours can vouch
 		// for each other (docs/bootstrap/engineering.md gotcha 8).
 		{"truncated prefix covers the whole subnet", trunc, "198.51.100.104", true},
-		{"truncated mismatch", trunc, "10.0.0.5", false},
-		{"truncated must be a prefix, not a substring", trunc, "10.198.51.100.1", false},
+		{"truncated mismatch", trunc, "192.0.2.5", false},
+		{"truncated must be a prefix, not a substring", trunc, "203.198.51.100.1", false},
 	}
 	for _, tc := range cases {
 		if got := workerServesClient(tc.worker, tc.bmc); got != tc.want {
@@ -458,7 +458,7 @@ func TestMediaReadProbe_TruncatedClientCountsForItsBMC(t *testing.T) {
 	if activity, _, ok := p.observed(open, time.Time{}); !ok || activity != 4 {
 		t.Errorf("a truncated client must vouch for the BMC it prefixes: activity=%d ok=%v", activity, ok)
 	}
-	other := &MediaReadProbe{Client: "10.0.0.9"}
+	other := &MediaReadProbe{Client: "192.0.2.9"}
 	if activity, _, ok := other.observed(open, time.Time{}); ok || activity != 0 {
 		t.Errorf("a truncated client must not vouch for an unrelated BMC: activity=%d ok=%v", activity, ok)
 	}

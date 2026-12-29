@@ -5,11 +5,12 @@
 //
 // go-trusted-platform is dual-licensed:
 //
-//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
-//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
 //
-//  2. Commercial License
-//     Contact licensing@automatethethings.com for commercial licensing options.
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -110,6 +111,14 @@ func TestSDN_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 				return err
 			},
 			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int",
+		},
+		{
+			name: "DeleteBridge with force",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.DeleteBridge(ctx, &platformv1.DeleteBridgeRequest{Id: "br-int", Force: true})
+				return err
+			},
+			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int", query: "force=true",
 		},
 		{
 			name: "AddPort",
@@ -260,6 +269,22 @@ func TestSDN_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 			},
 			method: http.MethodGet, path: "/api/v1/sdn/vlans", query: "bridge_id=br-int",
 		},
+		{
+			name: "DeleteVLAN",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.DeleteVLAN(ctx, &platformv1.DeleteVLANRequest{BridgeId: "br-int", VlanId: 20})
+				return err
+			},
+			method: http.MethodDelete, path: "/api/v1/sdn/vlans/20", query: "bridge_id=br-int",
+		},
+		{
+			name: "DeletePolicy",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.DeletePolicy(ctx, &platformv1.DeletePolicyRequest{PolicyId: "p1"})
+				return err
+			},
+			method: http.MethodDelete, path: "/api/v1/sdn/policies/p1",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -351,6 +376,14 @@ func TestSDN_SDKOverREST_RefusesARequestTheRouteCannotCarry(t *testing.T) {
 		}},
 		{"RevokePortAuth without port", func(c platformv1.SDNServiceClient) error {
 			_, err := c.RevokePortAuth(ctx, &platformv1.RevokePortAuthRequest{BridgeId: "br-int"})
+			return err
+		}},
+		{"DeleteVLAN without vlan id", func(c platformv1.SDNServiceClient) error {
+			_, err := c.DeleteVLAN(ctx, &platformv1.DeleteVLANRequest{BridgeId: "br-int"})
+			return err
+		}},
+		{"DeletePolicy without id", func(c platformv1.SDNServiceClient) error {
+			_, err := c.DeletePolicy(ctx, &platformv1.DeletePolicyRequest{})
 			return err
 		}},
 	}

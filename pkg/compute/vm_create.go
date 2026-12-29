@@ -17,8 +17,10 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
 // ErrInvalidVMSpec is returned when a VMSpec carries a value the
@@ -71,6 +73,17 @@ type VMSpec struct {
 	// orchestrator's bridge.
 	Bridge string
 
+	// Interfaces are the network interfaces, the management interface
+	// first. Empty means the management interface alone, at MACAddress; with
+	// a list, its first entry gives that address and MACAddress stays empty.
+	Interfaces []InterfaceRequest
+
+	// GPUs are the PCI addresses of the host GPUs assigned to the VM. A
+	// GPU is assigned to a trusted VM only (one with a vTPM), to one VM at
+	// a time, and the VM's manifest (Instance.GPUs) records its inventory
+	// and report. A GPU not listed is not visible to the VM.
+	GPUs []string
+
 	// Description, Labels and Metadata are the caller's own; the
 	// orchestrator stores and reports them.
 	Description string
@@ -83,11 +96,13 @@ func (spec VMSpec) IsDefault() bool {
 	return spec.MemoryMB == 0 && spec.CPUs == 0 && spec.DiskSizeGB == 0 &&
 		spec.DiskBus == "" && !spec.SecureBoot && !spec.DisableTPM &&
 		spec.BootMode == "" && spec.MACAddress == "" && spec.Bridge == "" &&
-		spec.Description == "" && len(spec.Labels) == 0 && len(spec.Metadata) == 0
+		spec.Description == "" && len(spec.Labels) == 0 && len(spec.Metadata) == 0 &&
+		len(spec.GPUs) == 0 && len(spec.Interfaces) == 0
 }
 
 // Validate refuses a value no orchestrator can honour: a negative size, an
-// unknown disk bus or boot mode, or a malformed MAC address.
+// unknown disk bus or boot mode, a malformed MAC address, or a list of network
+// interfaces a machine cannot have.
 func (spec VMSpec) Validate() error {
 	switch {
 	case spec.MemoryMB < 0:
@@ -101,10 +116,33 @@ func (spec VMSpec) Validate() error {
 	case spec.BootMode != "" && spec.BootMode != BootModeDisk && spec.BootMode != BootModePXE:
 		return invalidVMSpec("unknown boot mode " + spec.BootMode)
 	}
+	if len(spec.GPUs) > 0 && spec.DisableTPM {
+		return invalidVMSpec("GPU assignment needs a trusted VM, and the VM has no vTPM")
+	}
+	seen := make(map[string]bool, len(spec.GPUs))
+	for _, g := range spec.GPUs {
+		address, err := qemu.NormalizePCIAddress(g)
+		if err != nil {
+			return invalidVMSpec("invalid GPU address " + g)
+		}
+		if seen[address] {
+			return invalidVMSpec("GPU " + address + " is listed twice")
+		}
+		seen[address] = true
+	}
 	if spec.MACAddress != "" {
 		if _, err := net.ParseMAC(spec.MACAddress); err != nil {
 			return invalidVMSpec("invalid MAC address " + spec.MACAddress)
 		}
+		if len(spec.Interfaces) > 0 {
+			return invalidVMSpec("the MAC address is given beside a list of interfaces, which has it")
+		}
+	}
+	if len(spec.Interfaces) > maxInterfaces {
+		return invalidVMSpec("a VM has at most " + strconv.Itoa(maxInterfaces) + " network interfaces")
+	}
+	if _, err := newInterfaces(spec.Interfaces); err != nil {
+		return &SentinelCauseError{Sentinel: ErrInvalidVMSpec, Cause: err}
 	}
 	return nil
 }

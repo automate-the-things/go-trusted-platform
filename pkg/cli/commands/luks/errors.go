@@ -58,12 +58,12 @@ type ErrCredentialIDRequired struct{}
 // Error implements the error interface.
 func (ErrCredentialIDRequired) Error() string { return "luks: --credential-id is required" }
 
-// ErrOutputPathRequired indicates --output was not provided for recovery enrollment.
+// ErrOutputPathRequired indicates --key-file was not provided for recovery enrollment.
 type ErrOutputPathRequired struct{}
 
 // Error implements the error interface.
 func (ErrOutputPathRequired) Error() string {
-	return "luks: --output is required for enroll-recovery"
+	return "luks: --key-file is required for enroll-recovery"
 }
 
 // ErrSlotRequired indicates --slot was not provided.
@@ -71,6 +71,14 @@ type ErrSlotRequired struct{}
 
 // Error implements the error interface.
 func (ErrSlotRequired) Error() string { return "luks: --slot is required" }
+
+// ErrConfirmRequired indicates remove-key was run without --confirm.
+type ErrConfirmRequired struct{}
+
+// Error implements the error interface.
+func (ErrConfirmRequired) Error() string {
+	return "luks: remove-key is destructive; pass --confirm to proceed"
+}
 
 // ErrInvalidSlot indicates --slot was outside the LUKS2 valid range (0-31).
 type ErrInvalidSlot struct {
@@ -82,7 +90,22 @@ func (e ErrInvalidSlot) Error() string {
 	return fmt.Sprintf("luks: invalid --slot %d (must be 0-31)", e.Slot)
 }
 
-// ErrRecoveryKeyWrite indicates writing the recovery key to --output failed.
+// ErrInvalidPCR indicates --pcrs named an index the TPM does not have (outside
+// 0-23), or the same index twice.
+type ErrInvalidPCR struct {
+	PCR      int32
+	Repeated bool
+}
+
+// Error implements the error interface.
+func (e ErrInvalidPCR) Error() string {
+	if e.Repeated {
+		return fmt.Sprintf("luks: invalid --pcrs: %d is given twice", e.PCR)
+	}
+	return fmt.Sprintf("luks: invalid --pcrs: %d (must be 0-%d)", e.PCR, maxPCR)
+}
+
+// ErrRecoveryKeyWrite indicates writing the recovery key to --key-file failed.
 type ErrRecoveryKeyWrite struct {
 	Path  string
 	Cause error

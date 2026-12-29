@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 
@@ -54,7 +53,7 @@ const (
 const (
 	BootModelSD          = "sd"
 	BootModelDiskless    = disklessroot.BootModel
-	BootModelDisklessNBD = nbd.BootModel
+	BootModelDisklessNBD = disklessroot.BootModelNBD
 )
 
 // validPlatforms, validArchitectures and validPiBootModels are the accepted
@@ -92,8 +91,9 @@ func (n *NodeConfig) IsRaspberryPi() bool {
 	return n.Platform == PlatformRaspberryPi
 }
 
-// IsDiskless reports whether the node boots its root from the network
-// (NFS or NBD) rather than from local media.
+// IsDiskless reports whether the node has no root on local media. There are
+// two such models: diskless, whose root is a verified image held in memory,
+// and diskless-nbd, whose root is an NBD export.
 func (n *NodeConfig) IsDiskless() bool {
 	model := n.EffectiveBootModel()
 	return model == BootModelDiskless || model == BootModelDisklessNBD

@@ -18,10 +18,13 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +40,10 @@ import (
 const (
 	defaultSessionTTL   = 30 * time.Minute
 	defaultPollInterval = 5 // seconds
+
+	// disklessConfigKey names the object of a device configuration that holds
+	// a diskless node's overlay and NBD keys (pkg/initrd reads it).
+	disklessConfigKey = "diskless_nbd"
 )
 
 // ProfileResolver resolves device profiles by identity and ID.
@@ -49,6 +56,28 @@ type ProfileResolver interface {
 	// Get retrieves a device profile by its ID.
 	Get(ctx context.Context, id uint64) (*entities.DeviceProfile, error)
 }
+
+// FirstUseEKPinner is the optional part of a ProfileResolver that pins the
+// first EK a bootstrapped node presents (a profile with EKFirstUse and no
+// EKCert). The pin must refuse when the stored profile already holds an EK
+// or no longer carries the flag, so two racing requests cannot both pin.
+// *device.ProfileService implements it. A resolver without it leaves every
+// first-use profile held to the required-EK default.
+type FirstUseEKPinner interface {
+	PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error
+}
+
+var _ FirstUseEKPinner = (*device.ProfileService)(nil)
+
+// RecordedIDevIDChecker checks that leaf, a client certificate the TLS layer
+// verified, is the IDevID recorded for the device profile belongs to. It
+// answers devicewire.ErrBootRefused when it is not; any other error is a fault
+// of the server. *devicewire.ProfileIDevIDChecker implements it.
+type RecordedIDevIDChecker interface {
+	CheckProfileIDevID(ctx context.Context, leaf *x509.Certificate, profile *entities.DeviceProfile) error
+}
+
+var _ RecordedIDevIDChecker = (*devicewire.ProfileIDevIDChecker)(nil)
 
 // ServiceParams contains the dependencies for creating a config delivery Service.
 type ServiceParams struct {
@@ -72,6 +101,11 @@ type ServiceParams struct {
 	// nonce, config resolution, and session endpoints are unaffected. It is
 	// wired in production by the platform daemon's KMS-backed signer.
 	DBKeySigner DBKeySigner
+
+	// IDevIDChecker ties the caller's client certificate to the profile. When
+	// nil every configuration with a diskless_nbd object is refused; other
+	// configurations are unaffected.
+	IDevIDChecker RecordedIDevIDChecker
 }
 
 // Service handles pre-enrollment config delivery for devices.
@@ -85,6 +119,7 @@ type Service struct {
 	baseURL        string
 	requireEKMatch bool
 	dbKeySigner    DBKeySigner
+	idevidChecker  RecordedIDevIDChecker
 	logger         *logging.Logger
 }
 
@@ -123,6 +158,7 @@ func NewService(params ServiceParams) (*Service, error) {
 		baseURL:        params.BaseURL,
 		requireEKMatch: requireEKMatch,
 		dbKeySigner:    params.DBKeySigner,
+		idevidChecker:  params.IDevIDChecker,
 		logger:         params.Logger,
 	}, nil
 }
@@ -198,12 +234,16 @@ func (s *Service) ResolveConfig(ctx context.Context, req *ConfigRequest) (*Confi
 	// When a prestaged EK certificate exists (or EK matching is required) the
 	// presented EK certificate's public key must match before any config is
 	// released. Mismatch or a missing certificate rejects the request.
-	if err := s.verifyEKBinding(profile, req.EKCert); err != nil {
+	if err := s.verifyEKBinding(ctx, profile, req.EKCert); err != nil {
 		s.logger.Warn("configdelivery: ek binding verification failed",
 			slog.Uint64("profile_id", profile.ID),
 			slog.String("ek_serial", req.EKSerial),
 			slog.String("mac_address", req.MACAddress),
 			slog.String("error", err.Error()))
+		return nil, nil, err
+	}
+
+	if err := s.verifyDisklessIDevID(ctx, profile, req.PeerLeaf); err != nil {
 		return nil, nil, err
 	}
 
@@ -244,8 +284,12 @@ type publicKeyEqualer interface {
 //     the EK-serial/MAC match that already resolved this profile (back-compat).
 //   - profile has no prestaged EKCert and requireEKMatch is true: reject with
 //     ErrEKCertRequired because there is nothing to verify against.
-func (s *Service) verifyEKBinding(profile *entities.DeviceProfile, presentedB64DER string) error {
+func (s *Service) verifyEKBinding(ctx context.Context, profile *entities.DeviceProfile, presentedB64DER string) error {
 	hasPrestaged := profile != nil && profile.EKCert != ""
+
+	if !hasPrestaged && profile != nil && profile.EKFirstUse {
+		return s.pinFirstUseEK(ctx, profile, presentedB64DER)
+	}
 
 	if !hasPrestaged {
 		if s.requireEKMatch {
@@ -277,6 +321,59 @@ func (s *Service) verifyEKBinding(profile *entities.DeviceProfile, presentedB64D
 	return nil
 }
 
+// verifyDisklessIDevID refuses a configuration with a diskless_nbd object
+// unless leaf is the IDevID recorded for the device the profile belongs to. Any
+// other configuration passes: a node that installs has no IDevID yet.
+func (s *Service) verifyDisklessIDevID(ctx context.Context, profile *entities.DeviceProfile, leaf *x509.Certificate) error {
+	if !holdsDisklessConfig(profile.Config) {
+		return nil
+	}
+
+	reason := ""
+	switch {
+	case s.idevidChecker == nil:
+		reason = "no IDevID checker is configured"
+	case leaf == nil:
+		reason = "no verified client certificate"
+	default:
+		err := s.idevidChecker.CheckProfileIDevID(ctx, leaf, profile)
+		if err == nil {
+			return nil
+		}
+		var refused devicewire.ErrBootRefused
+		if !errors.As(err, &refused) {
+			return err
+		}
+		reason = err.Error()
+	}
+	s.logger.Warn("configdelivery: diskless configuration refused",
+		slog.Uint64("profile_id", profile.ID),
+		slog.String("reason", reason))
+	return ErrRecordedIDevIDRequired{}
+}
+
+// holdsDisklessConfig reports whether config, in its JSON form, has a
+// diskless_nbd member. The name is matched without regard to case, as the
+// node's decoder matches it. A configuration that cannot be encoded counts as
+// one that has it, so the caller refuses it.
+func holdsDisklessConfig(config any) bool {
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return true
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		// Valid JSON that is not an object has no members.
+		return false
+	}
+	for name, value := range members {
+		if strings.EqualFold(name, disklessConfigKey) && string(value) != "null" {
+			return true
+		}
+	}
+	return false
+}
+
 // parsePrestagedEKCert decodes a PEM-encoded EK certificate via the
 // canonical entities parser (the same validator every transport DTO seam
 // applies at prestage-write time), wrapping failures in the read-side
@@ -300,6 +397,35 @@ func parsePresentedEKCert(b64DER string) (*x509.Certificate, error) {
 		return nil, ErrEKCertParseFailed{Cause: err}
 	}
 	return cert, nil
+}
+
+// pinFirstUseEK accepts the first EK a bootstrapped node presents: the
+// profile carries EKFirstUse and no EKCert because the admin ran the
+// bootstrap that created it. The presented certificate is pinned on the
+// stored profile, which clears the flag, so every later request is checked
+// against it. First use needs an EK to pin and a resolver that can pin it;
+// without either the request is refused as the default refuses it.
+func (s *Service) pinFirstUseEK(ctx context.Context, profile *entities.DeviceProfile, presentedB64DER string) error {
+	if presentedB64DER == "" {
+		return ErrEKCertRequired{}
+	}
+	pinner, ok := s.profileService.(FirstUseEKPinner)
+	if !ok {
+		return ErrEKCertRequired{}
+	}
+	presented, err := parsePresentedEKCert(presentedB64DER)
+	if err != nil {
+		return err
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: presented.Raw}))
+	if err := pinner.PinFirstUseEK(ctx, profile.ID, certPEM); err != nil {
+		return ErrEKFirstUsePinFailed{ProfileID: profile.ID, Cause: err}
+	}
+	profile.EKCert = certPEM
+	profile.EKFirstUse = false
+	s.logger.Info("configdelivery: pinned the first-use ek certificate",
+		slog.Uint64("profile_id", profile.ID))
+	return nil
 }
 
 // ProvisionBaseURL builds the public base URL (https://host[:port]) used to
@@ -409,6 +535,14 @@ func (s *Service) PollSession(ctx context.Context, sessionID string) (*ConfigRes
 	// nil profile.
 	if session.Profile == nil {
 		return nil, ErrSessionProfileMissing{SessionID: sessionID}
+	}
+
+	// A session ID identifies nobody, so it never releases a diskless node's
+	// keys.
+	if holdsDisklessConfig(session.Profile.Config) {
+		s.logger.Warn("configdelivery: diskless configuration refused to a provisioning session",
+			slog.Uint64("profile_id", session.Profile.ID))
+		return nil, ErrRecordedIDevIDRequired{}
 	}
 
 	return &ConfigResponse{

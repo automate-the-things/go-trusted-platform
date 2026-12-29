@@ -37,7 +37,7 @@ func runNBDInstallTarget(t *testing.T, cmdline string) (string, error) {
 
 func TestNBDInstallTarget_DisklessNBDNodeInstallsOntoTheExport(t *testing.T) {
 	out, err := runNBDInstallTarget(t,
-		"console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809")
+		"console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809")
 
 	require.NoError(t, err)
 	assert.Equal(t, "/dev/nbd0", out)
@@ -47,7 +47,7 @@ func TestNBDInstallTarget_OtherNodesScanTheirDisks(t *testing.T) {
 	for name, cmdline := range map[string]string{
 		"disk":                     "console=ttyS0 alpine_start=autoinstall",
 		"diskless":                 "alpine_start=autoinstall platform_boot_model=diskless",
-		"nbd server without model": "alpine_start=autoinstall platform_nbd_server=10.0.0.1:10809",
+		"nbd server without model": "alpine_start=autoinstall platform_nbd_server=192.0.2.1:10809",
 		"model as a substring":     "alpine_start=autoinstall xplatform_boot_model=diskless-nbd",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestAutoinstallScript_NBDTargetBeforeDiskScan(t *testing.T) {
 	pick := strings.Index(script, "if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then")
 	scan := strings.Index(script, "for disk in /dev/sda")
 	noDisk := strings.Index(script, `error "No suitable installation disk found`)
-	install := strings.Index(script, `--disk \"$INSTALL_DISK\"`)
+	install := strings.Index(script, `--disk "$INSTALL_DISK"`)
 	require.GreaterOrEqual(t, pick, 0, "the autoinstall never asks for the NBD target")
 	assert.Contains(t, script, nbdInstallTargetFunction)
 	assert.Less(t, pick, scan)

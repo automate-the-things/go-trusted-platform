@@ -203,24 +203,25 @@ func runImagePushTests(t *testing.T, ctx context.Context, cmd RegistryCommands, 
 		cleanupImage(t, testCtx, cmd, ref)
 	})
 
-	t.Run("PushImageWithEncryption", func(t *testing.T) {
+	t.Run("PushImageWithEncryptionIsRefused", func(t *testing.T) {
+		// SPEC row registry: the daemon holds no registry key on disk and
+		// wires no per-layer envelope. An image arrives already encrypted
+		// in the ocicrypt encrypted-layer format, with its layer keys only
+		// in go-xkms, so a push asking the registry to encrypt is refused
+		// and nothing is stored.
 		ref := GenerateUniqueImageRef(prefix+"-push-encrypted", "v1")
 		layers, config := GenerateTestImage(1, 1024)
 
-		opts := PushOptions{
+		_, err := cmd.Push(testCtx, ref, PushOptions{
 			Layers:  layers,
 			Config:  config,
 			Encrypt: true,
 			KeyID:   "test-encryption-key-1",
-		}
+		})
+		require.Error(t, err, "Push asking the registry to encrypt must be refused")
 
-		result, err := cmd.Push(testCtx, ref, opts)
-		require.NoError(t, err, "Push should succeed with encryption")
-		require.NotNil(t, result, "Push result should not be nil")
-		assert.True(t, result.Encrypted, "Image should be encrypted")
-
-		// Cleanup
-		cleanupImage(t, testCtx, cmd, ref)
+		_, err = cmd.Inspect(testCtx, ref)
+		require.Error(t, err, "a push refused for encryption must store nothing")
 	})
 
 	t.Run("PushImageWithSigning", func(t *testing.T) {

@@ -33,14 +33,11 @@ type recordingDaemon struct {
 
 	err error
 
-	getConfig      *platformv1.GetConfigRequest
-	updateConfig   *platformv1.UpdateConfigRequest
-	reloaded       bool
-	startService   *platformv1.StartServiceRequest
-	stopService    *platformv1.StopServiceRequest
-	restartService *platformv1.RestartServiceRequest
-	serviceStatus  *platformv1.GetServiceStatusRequest
-	health         *platformv1.GetHealthRequest
+	getConfig     *platformv1.GetConfigRequest
+	updateConfig  *platformv1.UpdateConfigRequest
+	reloaded      bool
+	serviceStatus *platformv1.GetServiceStatusRequest
+	health        *platformv1.GetHealthRequest
 }
 
 func (d *recordingDaemon) GetConfig(_ context.Context, req *platformv1.GetConfigRequest) (*platformv1.GetConfigResponse, error) {
@@ -74,30 +71,6 @@ func (d *recordingDaemon) ListServices(_ context.Context, _ *platformv1.ListServ
 		return nil, d.err
 	}
 	return &platformv1.ListServicesResponse{Services: []*platformv1.ServiceInfo{testServiceInfo()}}, nil
-}
-
-func (d *recordingDaemon) StartService(_ context.Context, req *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	d.startService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.StartServiceResponse{Service: testServiceInfo()}, nil
-}
-
-func (d *recordingDaemon) StopService(_ context.Context, req *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	d.stopService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.StopServiceResponse{}, nil
-}
-
-func (d *recordingDaemon) RestartService(_ context.Context, req *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	d.restartService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.RestartServiceResponse{Service: testServiceInfo()}, nil
 }
 
 func (d *recordingDaemon) GetServiceStatus(_ context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
@@ -263,39 +236,6 @@ func daemonCommandCases() []daemonCommandCase {
 			format: cli.OutputFormatJSON, wantOut: "tpm-service",
 		},
 		{
-			name: "service start table", newCmd: NewServiceCommand, args: []string{"start", "tpm"},
-			format: cli.OutputFormatTable, wantOut: "Service tpm started successfully",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.startService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_TPM, d.startService.GetService())
-			},
-		},
-		{
-			name: "service start json", newCmd: NewServiceCommand, args: []string{"start", "tpm"},
-			format: cli.OutputFormatJSON, wantOut: `"action": "start"`,
-		},
-		{
-			name: "service stop forwards force and timeout", newCmd: NewServiceCommand,
-			args:   []string{"stop", "dns", "--force", "--timeout", "7"},
-			format: cli.OutputFormatTable, wantOut: "Service dns stopped successfully",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.stopService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_DNS, d.stopService.GetService())
-				assert.True(t, d.stopService.GetForce())
-				assert.Equal(t, uint32(7), d.stopService.GetTimeoutSeconds())
-			},
-		},
-		{
-			name: "service restart forwards timeout", newCmd: NewServiceCommand,
-			args:   []string{"restart", "sdn", "--timeout", "9"},
-			format: cli.OutputFormatYAML, wantOut: "action: restart",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.restartService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_SDN, d.restartService.GetService())
-				assert.Equal(t, uint32(9), d.restartService.GetTimeoutSeconds())
-			},
-		},
-		{
 			name: "service status table", newCmd: NewServiceCommand, args: []string{"status", "tpm"},
 			format: cli.OutputFormatTable, wantOut: "4.5.6",
 			check: func(t *testing.T, d *recordingDaemon) {
@@ -420,15 +360,15 @@ func TestConfigSet_RejectsAPairWithoutEquals(t *testing.T) {
 	assert.Nil(t, d.updateConfig, "nothing is sent when a pair is malformed")
 }
 
-func TestServiceStart_RejectsAnUnknownServiceType(t *testing.T) {
+func TestServiceStatus_RejectsAnUnknownServiceType(t *testing.T) {
 	d := &recordingDaemon{}
 	getFlags, _ := embeddedDaemonFlags(d, cli.OutputFormatTable)
 
-	_, err := runCommand(t, NewServiceCommand(getFlags), "start", "no-such-service")
+	_, err := runCommand(t, NewServiceCommand(getFlags), "status", "no-such-service")
 
 	var unknown *daemonsvc.ErrUnknownServiceType
 	require.ErrorAs(t, err, &unknown)
-	assert.Nil(t, d.startService, "nothing is sent for an unknown service type")
+	assert.Nil(t, d.serviceStatus, "nothing is sent for an unknown service type")
 }
 
 func TestVersion_ClientOnlyNeedsNoDaemon(t *testing.T) {
@@ -590,6 +530,60 @@ func TestAuthFactorList_SaysWhenNothingIsEnrolled(t *testing.T) {
 	assert.Equal(t, "(no enrolled factors)\n", out)
 }
 
+func TestAuthFactorList_JSONAndYAML(t *testing.T) {
+	const want = `{"enrollments":[{"enrollment_id":"enr-1","factor_name":"mtls","user_id":"alice",
+		"tenant_id":"acme","enrolled_at":"2026-10-01T00:00:00Z"}],"total":1}`
+	var list authsvc.ListResult
+	require.NoError(t, json.Unmarshal([]byte(want), &list))
+	useFactorService(t, &factorService{list: &list})
+	print := func(format cli.OutputFormat) string {
+		out, err := runCommand(t, newAuthFactorCommand(func() *cli.CommonFlags {
+			return &cli.CommonFlags{OutputFormat: format}
+		}), "list")
+		require.NoError(t, err)
+		return out
+	}
+
+	assert.JSONEq(t, want, print(cli.OutputFormatJSON))
+	assert.YAMLEq(t, print(cli.OutputFormatJSON), print(cli.OutputFormatYAML))
+
+	useFactorService(t, &factorService{})
+	assert.True(t, json.Valid([]byte(print(cli.OutputFormatJSON))), "no enrollment is still a JSON document")
+}
+
+func TestContextVerbs_JSONAndYAMLNeverCarryTheToken(t *testing.T) {
+	getConfig := func() (*cli.Config, error) {
+		return &cli.Config{CurrentContext: "prod", Contexts: []*cli.Context{
+			{Name: "here", Type: cli.ContextTypeLocal, Local: &cli.LocalContext{SocketPath: "/run/platformd.sock"}},
+			{Name: "prod", Type: cli.ContextTypeRemote, Protocol: "rest", Remote: &cli.RemoteContext{
+				Server: "https://platform.example.com:8443", CACert: "/etc/ca.pem", ClientCert: "/etc/client.pem",
+				ClientKey: "/etc/client.key", Token: "bearer-secret",
+			}},
+		}}, nil
+	}
+	const prod = `{"name":"prod","type":"remote","protocol":"rest","current":true,
+		"target":"https://platform.example.com:8443","ca_cert":"/etc/ca.pem","client_cert":"/etc/client.pem","token_set":true}`
+	const here = `{"name":"here","type":"local","protocol":"unix","current":false,
+		"target":"/run/platformd.sock","token_set":false}`
+
+	for format, equal := range map[cli.OutputFormat]func(assert.TestingT, string, string, ...any) bool{
+		cli.OutputFormatJSON: assert.JSONEq,
+		cli.OutputFormatYAML: assert.YAMLEq,
+	} {
+		getFlags := func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} }
+
+		out, err := runCommand(t, NewContextCommand(getConfig, getFlags), "list")
+		require.NoError(t, err)
+		equal(t, "["+here+","+prod+"]", out)
+		assert.NotContains(t, out, "bearer-secret")
+
+		out, err = runCommand(t, NewContextCommand(getConfig, getFlags), "current")
+		require.NoError(t, err)
+		equal(t, prod, out)
+		assert.NotContains(t, out, "bearer-secret")
+	}
+}
+
 func TestAuthFactorAdd_ForwardsTheFlagsAndPrintsTheEnrollment(t *testing.T) {
 	svc := &factorService{enrolled: testEnrollment()}
 	useFactorService(t, svc)
@@ -618,6 +612,27 @@ func TestAuthFactorRotate_RevokesTheOldIDAndPrintsTheNewOne(t *testing.T) {
 	assert.Equal(t, "new", svc.addReq.Label)
 	assert.Contains(t, out, "Old factor revoked: enr-0")
 	assert.Contains(t, out, "New enrollment ID:  enr-1")
+}
+
+func TestAuthFactorAddAndRotate_JSONAndYAML(t *testing.T) {
+	useFactorService(t, &factorService{enrolled: testEnrollment()})
+	const enrolled = `"enrollment_id":"enr-1","factor_name":"fido2","user_id":"alice","tenant_id":"acme",
+		"enrolled_at":"2026-10-30T12:00:00Z","label":"yubikey"`
+
+	for format, equal := range map[cli.OutputFormat]func(assert.TestingT, string, string, ...any) bool{
+		cli.OutputFormatJSON: assert.JSONEq,
+		cli.OutputFormatYAML: assert.YAMLEq,
+	} {
+		getFlags := func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} }
+
+		out, err := runCommand(t, newAuthFactorCommand(getFlags), "add", "--type", "fido2", "--label", "yubikey")
+		require.NoError(t, err)
+		equal(t, "{"+enrolled+"}", out)
+
+		out, err = runCommand(t, newAuthFactorCommand(getFlags), "rotate", "enr-0", "--type", "fido2", "--label", "yubikey")
+		require.NoError(t, err)
+		equal(t, "{"+enrolled+`,"revoked_id":"enr-0"}`, out)
+	}
 }
 
 func TestAuthFactorRemoveAndRelabel_ForwardTheirArguments(t *testing.T) {

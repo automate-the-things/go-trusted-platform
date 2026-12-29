@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"strconv"
@@ -32,6 +33,7 @@ import (
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
@@ -373,16 +375,20 @@ func ntsServedCertificate(ctx context.Context, addr string) (*x509.Certificate, 
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 5 * time.Second},
 		Config: &tls.Config{
+			// TLS 1.3 only: a time server without it is refused with
+			// bmc.ErrTLS13Required.
+			MinVersion: tls.VersionTLS13,
+			MaxVersion: tls.VersionTLS13,
 			// Inspection only: the sweep decides trust from the parsed
 			// certificate itself and no data is exchanged on this
 			// connection, so there is nothing for verification to protect.
-			InsecureSkipVerify: true, // #nosec G402
+			InsecureSkipVerify: true, // #nosec G402 -- certificate capture only: no application data is sent, and the sweep judges the captured certificate itself
 			NextProtos:         []string{ntsKEALPN},
 		},
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, &ErrNTSProvision{Stage: "read served certificate", Cause: err}
+		return nil, &ErrNTSProvision{Stage: "read served certificate", Cause: bmc.TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
 	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates
@@ -425,6 +431,13 @@ func (app *App) RegisterNTSCertTarget(ctx context.Context) {
 			return app.reissueNTSCertificateFromCA(ctx, keyPath, certPath)
 		},
 		DueOverride: func(ctx context.Context, cert *x509.Certificate, readErr error) (bool, string) {
+			// An endpoint without TLS 1.3 is refused whatever certificate it
+			// serves, so a new one cannot repair it: not due, and the sweep
+			// reports the refusal as the target's failure.
+			var refused bmc.ErrTLS13Required
+			if errors.As(readErr, &refused) {
+				return false, ""
+			}
 			if readErr != nil || cert == nil {
 				// This target registers only when NTS serving is enabled,
 				// so an unreadable NTS-KE endpoint means the identity was
@@ -534,19 +547,20 @@ func (app *App) ntsExpectedHostnames() []string {
 // would accept, so the sweep repairs it instead of reporting it healthy
 // until expiry.
 func (app *App) ntsServedCertInvalid(cert *x509.Certificate) (string, bool) {
-	if app.CA == nil {
+	ca := app.CurrentCA()
+	if ca == nil {
 		return "platform CA unavailable to verify the served NTS certificate", true
 	}
-	rootCert, err := app.CA.TrustedRoot()
+	rootCert, err := ca.TrustedRoot()
 	if err != nil {
 		return "cannot load the platform CA root: " + err.Error(), true
 	}
-	pool, err := app.CA.TrustedRootCertPool(rootCert)
+	pool, err := ca.TrustedRootCertPool(rootCert)
 	if err != nil {
 		return "cannot build the platform CA pool: " + err.Error(), true
 	}
 	intermediates := x509.NewCertPool()
-	if inter, interErr := app.CA.TrustedIntermediate(); interErr == nil && inter != nil {
+	if inter, interErr := ca.TrustedIntermediate(); interErr == nil && inter != nil {
 		intermediates.AddCert(inter)
 	}
 	// Every name a client may dial must verify. Checking only one would
@@ -587,7 +601,8 @@ func (app *App) reissueNTSCertificateFromCA(ctx context.Context, keyPath, certPa
 // provisionNTSKeys is split: the CSR contents and the deploy handoff are
 // exercisable without a live QuicBaaS.
 func (app *App) reissueNTSCertificate(ctx context.Context, store secretStore, keyPath, certPath string) error {
-	if app.CA == nil {
+	ca := app.CurrentCA()
+	if ca == nil {
 		return &ErrNTSProvision{Stage: "reissue", Cause: &MessageError{Msg: "platform CA not available"}}
 	}
 
@@ -607,7 +622,7 @@ func (app *App) reissueNTSCertificate(ctx context.Context, store secretStore, ke
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
 
-	cert, err := app.CA.SignCSR(ctx, csrPEM, &quicbaasca.SignOptions{ValidityDays: 365})
+	cert, err := ca.SignCSR(ctx, csrPEM, &quicbaasca.SignOptions{ValidityDays: 365})
 	if err != nil {
 		return &ErrNTSProvision{Stage: "CA sign", Cause: err}
 	}

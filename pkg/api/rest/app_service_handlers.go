@@ -26,12 +26,14 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/appservices"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -594,15 +596,49 @@ func (h *AppServiceHandlers) respond(w http.ResponseWriter, successCode int, msg
 	}
 }
 
-// writeError writes the standard REST error envelope.
-func (h *AppServiceHandlers) writeError(w http.ResponseWriter, statusCode int, err error) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
+// notConfiguredService returns the service that err says is not configured on
+// this node: one the daemon has no server for, or one whose status carries the
+// reason response.ReasonServiceNotConfigured.
+func notConfiguredService(err error) (string, bool) {
+	var unavailable ErrAppServiceUnavailable
+	if errors.As(err, &unavailable) {
+		return unavailable.Service, true
+	}
+	switch {
+	case errors.As(err, new(ErrNTPUnavailable)):
+		return "ntp", true
+	case errors.As(err, new(ErrVPNUnavailable)):
+		return "vpn", true
+	}
+	for _, detail := range status.Convert(err).Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata()["service"], true
+		}
+	}
+	return "", false
+}
+
+// newErrorResponse returns the standard REST error envelope of err, with the
+// reason and the service when err says that a service is not configured.
+func newErrorResponse(statusCode int, err error) ErrorResponse {
 	body := ErrorResponse{
 		Error:     err.Error(),
 		Code:      statusCode,
 		Timestamp: time.Now().UTC(),
 	}
+	if service, absent := notConfiguredService(err); absent {
+		body.Reason = response.ReasonServiceNotConfigured
+		body.Service = service
+	}
+	return body
+}
+
+// writeError writes the standard REST error envelope.
+func (h *AppServiceHandlers) writeError(w http.ResponseWriter, statusCode int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	body := newErrorResponse(statusCode, err)
 	if encodeErr := json.NewEncoder(w).Encode(body); encodeErr != nil {
 		h.logger.Error("Failed to write application service error response", "error", encodeErr)
 	}

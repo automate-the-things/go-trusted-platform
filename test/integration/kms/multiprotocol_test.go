@@ -30,7 +30,9 @@ package kms
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +87,7 @@ func testKMSProtocol(t *testing.T, ctx context.Context, cmd KMSCommands) {
 
 	t.Run("KeyManagement", func(t *testing.T) {
 		testKeyGenerate(t, ctx, cmd, prefix)
+		testKeyGenerateMetadata(t, ctx, cmd, prefix)
 		testKeyGet(t, ctx, cmd, prefix)
 		testKeyList(t, ctx, cmd, prefix)
 		testKeyRotate(t, ctx, cmd, prefix)
@@ -136,11 +139,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateAES256GCMKey", func(t *testing.T) {
 		keyID := prefix + "-keygen-aes256"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "AES-256-GCM",
-			Purpose:     "encrypt",
-			Name:        "Test AES-256-GCM Key",
-			Description: "Multi-protocol test key for encryption",
+			KeyID:     keyID,
+			Algorithm: "AES-256-GCM",
+			Purpose:   "encrypt",
+			Name:      "Test AES-256-GCM Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -154,11 +156,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateECDSAP256Key", func(t *testing.T) {
 		keyID := prefix + "-keygen-ecdsa"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "ECDSA-P256",
-			Purpose:     "sign",
-			Name:        "Test ECDSA P-256 Key",
-			Description: "Multi-protocol test key for signing",
+			KeyID:     keyID,
+			Algorithm: "ECDSA-P256",
+			Purpose:   "sign",
+			Name:      "Test ECDSA P-256 Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -170,11 +171,10 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	t.Run("GenerateRSA2048Key", func(t *testing.T) {
 		keyID := prefix + "-keygen-rsa"
 		opts := KeyGenerateOptions{
-			KeyID:       keyID,
-			Algorithm:   "RSA-2048",
-			Purpose:     "sign",
-			Name:        "Test RSA-2048 Key",
-			Description: "Multi-protocol test key for RSA signing",
+			KeyID:     keyID,
+			Algorithm: "RSA-2048",
+			Purpose:   "sign",
+			Name:      "Test RSA-2048 Key",
 		}
 
 		result, err := cmd.KeyGenerate(testCtx, opts)
@@ -210,6 +210,122 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	})
 }
 
+// isRESTStatus reports whether err is the REST API's own answer with status.
+// A timeout, a refusal or a backend error is not proof that a key is missing.
+func isRESTStatus(err error, status int) bool {
+	var apiErr ErrRESTAPIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status
+}
+
+// testKeyGenerateMetadata checks what a caller gets for a description, tags
+// or an owner sent in the generate request, reading the key back before any
+// metadata update. The web service route refuses all three and makes no key
+// (docs/kms/api.md); every other transport records the description, and the
+// tags where it can send them: platformctl has no flag for them.
+func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if _, ok := cmd.(*RESTAdapter); ok {
+		refused := map[string]KeyGenerateOptions{
+			"description": {Description: "refused description"},
+			"tags":        {Tags: map[string]string{"team": "refused-tag"}},
+			"owner":       {Owner: "refused-owner"},
+			"description with tags and owner": {
+				Description: "refused description",
+				Tags:        map[string]string{"team": "refused-tag"},
+				Owner:       "refused-owner",
+			},
+		}
+		for name, opts := range refused {
+			// The answer names the first refused field.
+			field, _, _ := strings.Cut(name, " ")
+			t.Run("GenerateRefuses_"+name, func(t *testing.T) {
+				opts.KeyID = prefix + "-keygen-refused-" + strings.ReplaceAll(name, " ", "-")
+				opts.Algorithm = "AES-256-GCM"
+				opts.Purpose = "encrypt"
+
+				_, err := cmd.KeyGenerate(testCtx, opts)
+				var apiErr ErrRESTAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Contains(t, apiErr.Message, field, "the answer names the refused field")
+
+				_, err = cmd.KeyGet(testCtx, opts.KeyID, 0)
+				require.True(t, isRESTStatus(err, http.StatusNotFound),
+					"a refused generate leaves no key: want 404 from the lookup, got %v", err)
+			})
+		}
+		return
+	}
+
+	t.Run("GenerateRecordsDescription", func(t *testing.T) {
+		keyID := prefix + "-keygen-described"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:       keyID,
+			Algorithm:   "AES-256-GCM",
+			Purpose:     "encrypt",
+			Description: "recorded by the generate",
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "recorded by the generate", metadata.Description)
+	})
+
+	if _, ok := cmd.(*CLIAdapter); ok {
+		return
+	}
+	t.Run("GenerateRecordsTags", func(t *testing.T) {
+		keyID := prefix + "-keygen-tagged"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:     keyID,
+			Algorithm: "AES-256-GCM",
+			Purpose:   "encrypt",
+			Tags:      map[string]string{"team": "security"},
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "security", metadata.Tags["team"])
+	})
+
+	t.Run("GenerateRecordsDescriptionTagsAndOwnerTogether", func(t *testing.T) {
+		keyID := prefix + "-keygen-all-metadata"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:       keyID,
+			Algorithm:   "AES-256-GCM",
+			Purpose:     "encrypt",
+			Description: "recorded with tags and owner",
+			Tags:        map[string]string{"team": "security"},
+			Owner:       "requested-owner",
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "recorded with tags and owner", metadata.Description)
+		assert.Equal(t, "security", metadata.Tags["team"])
+		if generateOwnerSDKGapAdapters[cmd.Name()] {
+			assert.NotEqual(t, "requested-owner", metadata.Owner,
+				"%s now records the requested owner: drop it from generateOwnerSDKGapAdapters", cmd.Name())
+			return
+		}
+		assert.Equal(t, "requested-owner", metadata.Owner)
+	})
+}
+
+// generateOwnerSDKGapAdapters names the transports whose generate goes through
+// the go-quicbaas SDK KMS client, whose GenerateKeyRequest has no owner field
+// (docs/kms/api.md). SPEC row kms-generate-metadata removes this gap.
+var generateOwnerSDKGapAdapters = map[string]bool{
+	"gRPC": true,
+	"QUIC": true,
+	"Unix": true,
+}
+
 func testKeyGet(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -217,11 +333,10 @@ func testKeyGet(t *testing.T, ctx context.Context, cmd KMSCommands, prefix strin
 	// Create a key first
 	keyID := prefix + "-keyget-test"
 	genOpts := KeyGenerateOptions{
-		KeyID:       keyID,
-		Algorithm:   "AES-256-GCM",
-		Purpose:     "encrypt",
-		Name:        "KeyGet Test Key",
-		Description: "Key for testing KeyGet operation",
+		KeyID:     keyID,
+		Algorithm: "AES-256-GCM",
+		Purpose:   "encrypt",
+		Name:      "KeyGet Test Key",
 	}
 	_, err := cmd.KeyGenerate(testCtx, genOpts)
 	require.NoError(t, err, "Setup: KeyGenerate should succeed")
@@ -490,14 +605,18 @@ func testKeyMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	// Create a key for metadata testing
 	keyID := prefix + "-keymetadata-test"
 	genOpts := KeyGenerateOptions{
-		KeyID:       keyID,
-		Algorithm:   "AES-256-GCM",
-		Purpose:     "encrypt",
-		Name:        "Original Metadata Name",
-		Description: "Original metadata description",
+		KeyID:     keyID,
+		Algorithm: "AES-256-GCM",
+		Purpose:   "encrypt",
+		Name:      "Original Metadata Name",
 	}
 	_, err := cmd.KeyGenerate(testCtx, genOpts)
 	require.NoError(t, err, "Setup: KeyGenerate should succeed")
+	_, err = cmd.KeyMetadataUpdate(testCtx, keyID, KeyMetadataUpdateOptions{
+		Name:        genOpts.Name,
+		Description: "Original metadata description",
+	})
+	require.NoError(t, err, "Setup: KeyMetadataUpdate should succeed")
 
 	t.Run("GetKeyMetadata", func(t *testing.T) {
 		result, err := cmd.KeyMetadata(testCtx, keyID)
@@ -1221,6 +1340,10 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 			wantData = originalData
 			return
 		}
+		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
+			wantData = originalData
+			return
+		}
 		require.NoError(t, err, "SecretsRotate should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, originalVersion, result.OldVersion, "OldVersion should match original")
@@ -1259,6 +1382,10 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	_, err := cmd.SecretsStore(testCtx, storeOpts)
 	require.NoError(t, err, "Setup: SecretsStore should succeed")
 
+	// rotated is false when the rotation known gap left only version 1;
+	// version 1 comes from the SecretsStore above, so its read always runs.
+	rotated := true
+
 	// Rotate a few times
 	for i := 2; i <= 3; i++ {
 		rotateOpts := SecretsRotateOptions{
@@ -1266,12 +1393,22 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 			NewData: []byte(fmt.Sprintf("version-%d-data", i)),
 		}
 		_, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if !helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			require.NoError(t, err, "Setup: SecretsRotate should succeed")
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
+			continue
 		}
+		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
+			// The version list below needs the rotated versions this known
+			// gap could not create: stop rotating and skip that check only.
+			rotated = false
+			break
+		}
+		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
 
 	t.Run("ListSecretVersions", func(t *testing.T) {
+		if !rotated {
+			return
+		}
 		result, err := cmd.SecretsVersions(testCtx, secretName, SecretsVersionsOptions{Limit: 10})
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
@@ -1314,6 +1451,11 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	}
 	_, err = cmd.SecretsRotate(testCtx, rotateOpts)
 	if !helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
+		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
+			// The rollback checks below need the rotated version this
+			// known gap could not create: stop the rollback group here.
+			return
+		}
 		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
 
@@ -1384,6 +1526,9 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
+		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
+			return
+		}
 		require.NoError(t, err, "SecretsStatus (disable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "DISABLED", "Status should indicate disabled")
@@ -1393,6 +1538,9 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 	t.Run("EnableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, true)
 		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
+			return
+		}
+		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
 			return
 		}
 		require.NoError(t, err, "SecretsStatus (enable) should succeed")

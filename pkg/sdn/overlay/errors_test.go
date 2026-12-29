@@ -199,14 +199,14 @@ func TestErrTunnelOperationFailed(t *testing.T) {
 	t.Run("with cause", func(t *testing.T) {
 		cause := errors.New("underlying error")
 		err := &ErrTunnelOperationFailed{
-			RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 			VNI:        100000,
 			Operation:  "create",
 			Cause:      cause,
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "10.0.0.2") {
+		if !strings.Contains(msg, "192.0.2.2") {
 			t.Errorf("Error() missing RemoteVTEP")
 		}
 		if !strings.Contains(msg, "100000") {
@@ -220,13 +220,13 @@ func TestErrTunnelOperationFailed(t *testing.T) {
 
 	t.Run("without cause", func(t *testing.T) {
 		err := &ErrTunnelOperationFailed{
-			RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+			RemoteVTEP: netip.MustParseAddr("192.0.2.2"),
 			VNI:        100000,
 			Operation:  "create",
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "10.0.0.2") {
+		if !strings.Contains(msg, "192.0.2.2") {
 			t.Errorf("Error() missing RemoteVTEP")
 		}
 
@@ -406,12 +406,12 @@ func TestErrInvalidIP(t *testing.T) {
 
 	t.Run("with valid IP", func(t *testing.T) {
 		err := &ErrInvalidIP{
-			IP:     netip.MustParseAddr("10.0.0.1"),
+			IP:     netip.MustParseAddr("192.0.2.1"),
 			Reason: "loopback not allowed",
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "10.0.0.1") {
+		if !strings.Contains(msg, "192.0.2.1") {
 			t.Errorf("Error() missing IP")
 		}
 		if !strings.Contains(msg, "loopback not allowed") {
@@ -554,13 +554,13 @@ func TestErrVTEPOperationFailed(t *testing.T) {
 	t.Run("with cause", func(t *testing.T) {
 		cause := errors.New("unreachable")
 		err := &ErrVTEPOperationFailed{
-			VTEP:      netip.MustParseAddr("10.0.0.2"),
+			VTEP:      netip.MustParseAddr("192.0.2.2"),
 			Operation: "ping",
 			Cause:     cause,
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "10.0.0.2") {
+		if !strings.Contains(msg, "192.0.2.2") {
 			t.Errorf("Error() missing VTEP")
 		}
 
@@ -571,12 +571,12 @@ func TestErrVTEPOperationFailed(t *testing.T) {
 
 	t.Run("without cause", func(t *testing.T) {
 		err := &ErrVTEPOperationFailed{
-			VTEP:      netip.MustParseAddr("10.0.0.2"),
+			VTEP:      netip.MustParseAddr("192.0.2.2"),
 			Operation: "ping",
 		}
 
 		msg := err.Error()
-		if !strings.Contains(msg, "10.0.0.2") {
+		if !strings.Contains(msg, "192.0.2.2") {
 			t.Errorf("Error() missing VTEP")
 		}
 

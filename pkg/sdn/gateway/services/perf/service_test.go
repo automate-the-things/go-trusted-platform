@@ -279,6 +279,79 @@ func TestFlowsTeardownFailureSurfaces(t *testing.T) {
 	}
 }
 
+// wantFlowLifetime is the hard timeout, in seconds, that the documentation
+// states. It is written out here so a changed constant fails the tests.
+const wantFlowLifetime = 60
+
+// assertFlowsExpire checks that the client was given want flows and that the
+// switch removes each of them by itself after wantFlowLifetime.
+func assertFlowsExpire(t *testing.T, flows []*ovs.FlowMod, want int) {
+	t.Helper()
+	if len(flows) != want {
+		t.Fatalf("installed flows = %d, want %d", len(flows), want)
+	}
+	for i, flow := range flows {
+		if flow.HardTimeout != wantFlowLifetime {
+			t.Fatalf("flow %d: HardTimeout = %d, want %d", i, flow.HardTimeout, wantFlowLifetime)
+		}
+		if flow.IdleTimeout != 0 {
+			t.Fatalf("flow %d: IdleTimeout = %d, want none", i, flow.IdleTimeout)
+		}
+	}
+}
+
+func TestFlowsCarryAHardTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		batch bool
+	}{
+		{name: "batched", batch: true},
+		{name: "one by one", batch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeFlowClient{bridges: testBridges()}
+			svc, err := New(Deps{OVS: fc})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if _, err := svc.Flows(context.Background(), "br-zeta", 7, tc.batch); err != nil {
+				t.Fatalf("Flows: %v", err)
+			}
+			assertFlowsExpire(t, fc.added, 7)
+		})
+	}
+}
+
+// TestFlowsTeardownFailureLeavesFlowsThatExpire covers the run whose delete
+// fails: the caller is told, and the switch removes what stays behind.
+func TestFlowsTeardownFailureLeavesFlowsThatExpire(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		batch bool
+	}{
+		{name: "batched", batch: true},
+		{name: "one by one", batch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeFlowClient{bridges: testBridges(), deleteErr: errBoom}
+			svc, err := New(Deps{OVS: fc})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			_, err = svc.Flows(context.Background(), "br-zeta", 7, tc.batch)
+			var teardownErr *ErrFlowTeardownFailed
+			if !errors.As(err, &teardownErr) {
+				t.Fatalf("expected ErrFlowTeardownFailed, got %v", err)
+			}
+			if teardownErr.Bridge != "br-zeta" || !errors.Is(err, errBoom) {
+				t.Errorf("teardown error = %+v", teardownErr)
+			}
+			assertFlowsExpire(t, fc.added, 7)
+		})
+	}
+}
+
 func TestFlowsUnknownBridge(t *testing.T) {
 	fc := &fakeFlowClient{bridges: testBridges()}
 	svc, _ := New(Deps{OVS: fc})
@@ -334,9 +407,9 @@ const testOffloadedDump = `recirc_id(0),in_port(2),eth_type(0x0800),ipv4(frag=no
 recirc_id(0),in_port(3),eth_type(0x0800),ipv4(frag=no), packets:11, bytes:900, used:0.1s, offloaded:yes, dp:tc, actions:2
 recirc_id(0),in_port(4),eth_type(0x0800),ipv4(frag=no), packets:12, bytes:950, used:0.1s, offloaded:yes, dp:tc, actions:5`
 
-const testConntrackDump = `tcp,orig=(src=10.0.1.5,dst=10.100.0.10,sport=1,dport=443),reply=(src=10.0.2.7,dst=10.0.1.5,sport=8443,dport=1),zone=12,protoinfo=(state=ESTABLISHED)
-tcp,orig=(src=10.0.1.6,dst=10.100.0.10,sport=2,dport=443),reply=(src=10.0.2.8,dst=10.0.1.6,sport=8443,dport=2),zone=12,protoinfo=(state=ESTABLISHED)
-udp,orig=(src=10.0.1.5,dst=10.0.3.9,sport=5353,dport=53),reply=(src=10.0.3.9,dst=10.0.1.5,sport=53,dport=5353),zone=7`
+const testConntrackDump = `tcp,orig=(src=198.18.1.5,dst=198.19.100.10,sport=1,dport=443),reply=(src=198.18.2.7,dst=198.18.1.5,sport=8443,dport=1),zone=12,protoinfo=(state=ESTABLISHED)
+tcp,orig=(src=198.18.1.6,dst=198.19.100.10,sport=2,dport=443),reply=(src=198.18.2.8,dst=198.18.1.6,sport=8443,dport=2),zone=12,protoinfo=(state=ESTABLISHED)
+udp,orig=(src=198.18.1.5,dst=198.18.3.9,sport=5353,dport=53),reply=(src=198.18.3.9,dst=198.18.1.5,sport=53,dport=5353),zone=7`
 
 func TestDatapath(t *testing.T) {
 	fc := &fakeFlowClient{bridges: testBridges(), otherConfig: map[string]string{"hw-offload": "true"}}

@@ -143,8 +143,9 @@ func createEnrollmentCertificate(t *testing.T, org string) *x509.Certificate {
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{
-			Organization: []string{org},
-			CommonName:   "test-device",
+			OrganizationalUnit: []string{org},
+			Organization:       []string{org},
+			CommonName:         "test-device",
 		},
 		NotBefore:             time.Now(),
 		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
@@ -160,6 +161,86 @@ func createEnrollmentCertificate(t *testing.T, org string) *x509.Certificate {
 	require.NoError(t, err)
 
 	return cert
+}
+
+// createSubjectCertificate issues a self-signed device certificate with the
+// given subject.
+func createSubjectCertificate(t *testing.T, subject pkix.Name) *x509.Certificate {
+	t.Helper()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               subject,
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// TestSDNEnrollmentHook_TenantFromSubjectOU checks SPEC row 122: the device
+// tenant is the subject OU, and a certificate without one gets no tenant and
+// no port assignment.
+func TestSDNEnrollmentHook_TenantFromSubjectOU(t *testing.T) {
+	newHook := func(t *testing.T) (*SDNEnrollmentHook, *MockPolicyEngine) {
+		t.Helper()
+		mockEngine := &MockPolicyEngine{}
+		hook, err := NewSDNEnrollmentHook(SDNEnrollmentHookConfig{
+			Logger:       slog.Default(),
+			PolicyEngine: mockEngine,
+			ProfileDAO:   &MockDeviceProfileDAO{},
+		})
+		require.NoError(t, err)
+		return hook, mockEngine
+	}
+
+	t.Run("OU is the tenant", func(t *testing.T) {
+		hook, _ := newHook(t)
+		cert := createSubjectCertificate(t, pkix.Name{
+			OrganizationalUnit: []string{"tenant-ou"},
+			Organization:       []string{"acme-corp"},
+			CommonName:         "test-device",
+		})
+		profile := createTestDeviceProfile(1, "Test Profile", "52:54:00", "", 100)
+		policy, err := hook.buildPortPolicy(profile, cert)
+		require.NoError(t, err)
+		require.NotNil(t, policy)
+		assert.Equal(t, "tenant-ou", policy.TenantID)
+	})
+
+	for name, subject := range map[string]pkix.Name{
+		"organisation only": {Organization: []string{"acme-corp"}, CommonName: "test-device"},
+		"common name only":  {CommonName: "tenant-42.example.com"},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			hook, mockEngine := newHook(t)
+			cert := createSubjectCertificate(t, subject)
+			profile := createTestDeviceProfile(1, "Test Profile", "52:54:00", "", 100)
+
+			policy, err := hook.buildPortPolicy(profile, cert)
+			require.ErrorIs(t, err, ErrMissingTenantID)
+			assert.Nil(t, policy, "no tenant means no policy")
+
+			hook.pendingActivations.Store("SRV-NO-OU", &PendingActivation{
+				PortID:      "port1",
+				Profile:     profile,
+				Certificate: cert,
+				EnrolledAt:  time.Now(),
+			})
+			plan, err := hook.PrecheckActivation("SRV-NO-OU")
+			require.ErrorIs(t, err, ErrMissingTenantID)
+			assert.Nil(t, plan, "no tenant means no port assignment")
+			mockEngine.AssertNotCalled(t, "ApplyPolicy", mock.Anything, mock.Anything)
+		})
+	}
 }
 
 // Helper function to create a test device profile
@@ -655,7 +736,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:             context.Background(),
 				Certificate:         createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:            "192.168.1.100",
+				ClientIP:            "192.0.2.100",
 				IsTCGCSR:            true,
 				ProductSerial:       "SRV-12345",
 				ProductModel:        "TestModel",
@@ -694,7 +775,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			name: "nil certificate",
 			event: &EnrollmentEvent{
 				Context:  context.Background(),
-				ClientIP: "192.168.1.100",
+				ClientIP: "192.0.2.100",
 				IsTCGCSR: true,
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -707,7 +788,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:       context.Background(),
 				Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:      "192.168.1.100",
+				ClientIP:      "192.0.2.100",
 				ProductSerial: "UNKNOWN-12345",
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -730,7 +811,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:       context.Background(),
 				Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:      "192.168.1.100",
+				ClientIP:      "192.0.2.100",
 				ProductSerial: "SRV-12345",
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -828,7 +909,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_PortMissDefers(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.100.50",
+		ClientIP:      "203.0.113.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-99999",
 	}
@@ -1306,7 +1387,7 @@ func TestSDNEnrollmentHook_ReinstateActivation_RetryWithoutReenrollment(t *testi
 func TestPrecheckActivation_MalformedZoneExtension_FailsClosed(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	mockEngine := &MockPolicyEngine{}
 	hook, err := NewSDNEnrollmentHook(SDNEnrollmentHookConfig{
@@ -1323,7 +1404,7 @@ func TestPrecheckActivation_MalformedZoneExtension_FailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	tmpl := x509.Certificate{
 		SerialNumber: big.NewInt(46),
-		Subject:      pkix.Name{Organization: []string{"org"}, CommonName: "SRV-MALFORMED"},
+		Subject:      pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}, CommonName: "SRV-MALFORMED"},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		ExtraExtensions: []pkix.Extension{{
@@ -1430,7 +1511,7 @@ func TestSDNEnrollmentHook_LockSerial_SerializesReenrollment(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "SRV-12345",
 	}
 
@@ -1549,7 +1630,7 @@ func TestSDNEnrollmentHook_ExtractMACFromARPTable(t *testing.T) {
 		},
 		{
 			name:   "valid IP (may or may not find MAC)",
-			ipAddr: "192.168.1.1",
+			ipAddr: "192.0.2.1",
 			// Don't assert on result since ARP table contents are system-dependent
 		},
 	}
@@ -1612,7 +1693,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_ACLProtocols(t *testing.T) {
 							{
 								Priority: 100,
 								Protocol: tt.protocol,
-								SrcIP:    "10.0.0.0/8",
+								SrcIP:    "198.51.100.0/24",
 								DstIP:    "0.0.0.0/0",
 								SrcPort:  8080,
 								DstPort:  443,
@@ -1631,7 +1712,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_ACLProtocols(t *testing.T) {
 			require.Len(t, policy.ACLs, 1)
 
 			assert.Equal(t, tt.expectedIPProto, policy.ACLs[0].Match.IPProto)
-			assert.Equal(t, "10.0.0.0/8", policy.ACLs[0].Match.IPv4Src)
+			assert.Equal(t, "198.51.100.0/24", policy.ACLs[0].Match.IPv4Src)
 			assert.Equal(t, "0.0.0.0/0", policy.ACLs[0].Match.IPv4Dst)
 		})
 	}
@@ -1658,8 +1739,8 @@ func TestSDNEnrollmentHook_BuildPortPolicy_CarriesACLFields(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN: 200,
 				ACLs: []entities.ACLConfig{
-					{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "10.0.200.2/32", DstPort: 443, Action: "allow"},
-					{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "10.0.200.2/32", DstPort: 53, Action: "allow"},
+					{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "198.51.100.2/32", DstPort: 443, Action: "allow"},
+					{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "198.51.100.2/32", DstPort: 53, Action: "allow"},
 				},
 			},
 		},
@@ -1918,7 +1999,7 @@ func TestSDNEnrollmentHook_ActivateDevice_PortBinderError(t *testing.T) {
 func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	certWithZone := func(t *testing.T, zoneName string) *x509.Certificate {
 		t.Helper()
@@ -1928,7 +2009,7 @@ func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 		require.NoError(t, err)
 		tmpl := x509.Certificate{
 			SerialNumber:    big.NewInt(44),
-			Subject:         pkix.Name{Organization: []string{"org"}, CommonName: "SRV-MISMATCH"},
+			Subject:         pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}, CommonName: "SRV-MISMATCH"},
 			NotBefore:       time.Now().Add(-time.Minute),
 			NotAfter:        time.Now().Add(24 * time.Hour),
 			ExtraExtensions: []pkix.Extension{ext},
@@ -1943,6 +2024,7 @@ func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 	newRealEngineHook := func(t *testing.T) (*SDNEnrollmentHook, *Engine) {
 		t.Helper()
 		engine, err := NewEngine(Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: newMockFlowController(),
 			// No ZoneFlowManager: the VLAN-direct fallback is in force.
@@ -2090,7 +2172,7 @@ func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 func TestActivateDevice_QuarantineStateFailure_IsIndeterminate(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	ext, err := quicbaasca.CreateNetworkZoneExtension("trusted")
 	require.NoError(t, err)
@@ -2098,7 +2180,7 @@ func TestActivateDevice_QuarantineStateFailure_IsIndeterminate(t *testing.T) {
 	require.NoError(t, err)
 	tmpl := x509.Certificate{
 		SerialNumber:    big.NewInt(45),
-		Subject:         pkix.Name{Organization: []string{"org"}, CommonName: "SRV-STATE"},
+		Subject:         pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}, CommonName: "SRV-STATE"},
 		NotBefore:       time.Now().Add(-time.Minute),
 		NotAfter:        time.Now().Add(24 * time.Hour),
 		ExtraExtensions: []pkix.Extension{ext},
@@ -2161,7 +2243,7 @@ func TestBuildPortPolicy_ZoneCrossCheck(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
 
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	buildHook := func(t *testing.T) *SDNEnrollmentHook {
 		t.Helper()
@@ -2186,7 +2268,7 @@ func TestBuildPortPolicy_ZoneCrossCheck(t *testing.T) {
 		require.NoError(t, err)
 		tmpl := x509.Certificate{
 			SerialNumber:    big.NewInt(42),
-			Subject:         pkix.Name{Organization: []string{org}, CommonName: "device-sn"},
+			Subject:         pkix.Name{OrganizationalUnit: []string{org}, Organization: []string{org}, CommonName: "device-sn"},
 			NotBefore:       time.Now().Add(-time.Minute),
 			NotAfter:        time.Now().Add(24 * time.Hour),
 			ExtraExtensions: []pkix.Extension{ext},
@@ -2204,7 +2286,7 @@ func TestBuildPortPolicy_ZoneCrossCheck(t *testing.T) {
 		require.NoError(t, err)
 		tmpl := x509.Certificate{
 			SerialNumber: big.NewInt(43),
-			Subject:      pkix.Name{Organization: []string{org}},
+			Subject:      pkix.Name{OrganizationalUnit: []string{org}, Organization: []string{org}},
 			NotBefore:    time.Now().Add(-time.Minute),
 			NotAfter:     time.Now().Add(24 * time.Hour),
 		}

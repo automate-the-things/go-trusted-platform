@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -223,7 +225,7 @@ func TestNewExtended_WithNilCAService(t *testing.T) {
 	d, err := New(config)
 	require.NoError(t, err)
 
-	assert.Nil(t, d.caService)
+	assert.NotNil(t, d.caService)
 }
 
 func TestNewExtended_WithNilVTPMService(t *testing.T) {
@@ -262,9 +264,9 @@ func TestNewExtended_WithQUICEnabled_CustomConfig_NoTLS(t *testing.T) {
 func TestNewExtended_WithQUICEnabled_AddrOverride_NoTLS(t *testing.T) {
 	config := testConfig("/tmp/test-new-quic-override.sock")
 	config.EnableQUIC = true
-	config.QUICListenAddr = "10.0.0.1:9999"
+	config.QUICListenAddr = "198.18.0.1:9999"
 	config.QUICConfig = quic.DefaultServerConfig()
-	config.QUICConfig.ListenAddr = "192.168.1.1:8888"
+	config.QUICConfig.ListenAddr = "192.0.2.1:8888"
 
 	// QUIC requires TLS configuration, so this should fail
 	_, err := New(config)
@@ -385,9 +387,7 @@ func TestRegisterHealthCheckersExtended_WithCAService(t *testing.T) {
 	require.NoError(t, err)
 
 	d.healthRegistry = health.NewRegistry()
-	d.caService = &CAGRPCService{
-		logger: logging.DefaultLogger(),
-	}
+	d.caService = &CAGRPCService{logger: logging.DefaultLogger(), initCA: func(context.Context) (quicbaasca.CACertificateAuthority, error) { return nil, nil }}
 
 	d.registerHealthCheckers()
 
@@ -448,7 +448,7 @@ func TestRegisterHealthCheckersExtended_WithAllServers(t *testing.T) {
 	d, err := New(config)
 	require.NoError(t, err)
 
-	d.caService = &CAGRPCService{logger: logging.DefaultLogger()}
+	d.caService = &CAGRPCService{logger: logging.DefaultLogger(), initCA: func(context.Context) (quicbaasca.CACertificateAuthority, error) { return nil, nil }}
 	d.healthRegistry = health.NewRegistry()
 
 	d.registerHealthCheckers()
@@ -560,7 +560,7 @@ func TestQUICListenAddrExtended_WithEmptyAddr(t *testing.T) {
 func TestQUICListenAddrExtended_ServerNilWithConfigAddr(t *testing.T) {
 	config := testConfig("/tmp/test-quic-addr-cfg.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.100:9444"
+	config.QUICListenAddr = "192.0.2.100:9444"
 
 	d, err := New(config)
 	require.NoError(t, err)
@@ -568,7 +568,7 @@ func TestQUICListenAddrExtended_ServerNilWithConfigAddr(t *testing.T) {
 	assert.Nil(t, d.quicServer)
 
 	addr := d.QUICListenAddr()
-	assert.Equal(t, "192.168.1.100:9444", addr)
+	assert.Equal(t, "192.0.2.100:9444", addr)
 }
 
 // =============================================================================

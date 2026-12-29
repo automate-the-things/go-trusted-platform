@@ -202,6 +202,10 @@ var requiredSymbols = []string{
 	// hardening
 	"CONFIG_MODULE_SIG_FORCE", "CONFIG_SECURITY_LOCKDOWN_LSM", "CONFIG_IMA_APPRAISE", "CONFIG_SCHED_CORE",
 	"CONFIG_CRYPTO_FIPS", "CONFIG_CRYPTO_DRBG",
+	// LUKS2 unlock: go-luks2 needs the kernel keyring (docs/luks/engineering.md section 10)
+	"CONFIG_KEYS",
+	// shared files: the mount client serves a share through /dev/fuse
+	"CONFIG_FUSE_FS",
 }
 
 func TestPlatformRequiredFragment_CarriesTheRequiredList(t *testing.T) {
@@ -235,5 +239,40 @@ func TestPlatformRequiredFragment_PassesItsOwnCheck(t *testing.T) {
 	fragment := sharedKernelConfig(t, "platform-required.config")
 	if code, out := runRequireConfig(t, fragment, fragment); code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out)
+	}
+}
+
+func TestRequireConfig_AKernelWithoutFUSEFails(t *testing.T) {
+	const line = "CONFIG_FUSE_FS=y\n"
+	fragment := sharedKernelConfig(t, "platform-required.config")
+	body, err := os.ReadFile(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(body), line) != 1 {
+		t.Fatalf("platform-required.config does not carry exactly one %q", line)
+	}
+	dir := t.TempDir()
+	// The rest of the kernel satisfies the fragment, so FUSE is the only miss.
+	for name, replacement := range map[string]string{
+		"unset":  "# CONFIG_FUSE_FS is not set\n",
+		"absent": "",
+	} {
+		config := writeFile(t, dir, name+".config", strings.Replace(string(body), line, replacement, 1))
+		for _, mode := range [][]string{{config, fragment}, {"--enabled", config, fragment}} {
+			code, out := runRequireConfig(t, mode...)
+			if code != 3 || !strings.Contains(out, "CONFIG_FUSE_FS") || !strings.Contains(out, "misses 1 required option(s)") {
+				t.Errorf("%s, %v: exit %d, want 3 naming CONFIG_FUSE_FS alone:\n%s", name, mode, code, out)
+			}
+		}
+	}
+	// As a module it is what every other built-in option is: a miss for the
+	// kernels the platform builds, enough for the ones it only ships.
+	module := writeFile(t, dir, "module.config", strings.Replace(string(body), line, "CONFIG_FUSE_FS=m\n", 1))
+	if code, out := runRequireConfig(t, module, fragment); code != 3 || !strings.Contains(out, "CONFIG_FUSE_FS=y") {
+		t.Errorf("module, exact mode: exit %d, want 3 naming CONFIG_FUSE_FS=y:\n%s", code, out)
+	}
+	if code, out := runRequireConfig(t, "--enabled", module, fragment); code != 0 {
+		t.Errorf("module, --enabled: exit %d, want 0:\n%s", code, out)
 	}
 }

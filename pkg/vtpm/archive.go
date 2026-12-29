@@ -18,14 +18,22 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
+
+// importStagingPrefix names the private directories (and temp archives) an
+// import stages in BundlesDir before publishing; bundle listings skip them.
+const importStagingPrefix = ".import-"
 
 // Archiver handles bundle export/import operations.
 type Archiver struct {
@@ -36,6 +44,8 @@ type Archiver struct {
 	// and write; maxEntries bounds the tar entries it may process.
 	maxExpandedBytes int64
 	maxEntries       int
+	// maxCompressedBytes bounds the archive bytes Import spools to disk.
+	maxCompressedBytes int64
 }
 
 // DefaultMaxImportExpandedBytes and DefaultMaxImportEntries bound a bundle
@@ -45,6 +55,10 @@ type Archiver struct {
 const (
 	DefaultMaxImportExpandedBytes int64 = 256 << 20
 	DefaultMaxImportEntries             = 4096
+	// DefaultMaxImportCompressedBytes bounds the upload Import spools to disk
+	// before it is validated: gzip never compresses a bundle to more than
+	// its expanded size, so the expanded budget bounds the compressed one.
+	DefaultMaxImportCompressedBytes = DefaultMaxImportExpandedBytes
 )
 
 // NewArchiver creates a new bundle archiver.
@@ -57,6 +71,8 @@ func NewArchiver(config *Config, logger *logging.Logger) *Archiver {
 		logger:           logger,
 		maxExpandedBytes: DefaultMaxImportExpandedBytes,
 		maxEntries:       DefaultMaxImportEntries,
+
+		maxCompressedBytes: DefaultMaxImportCompressedBytes,
 	}
 }
 
@@ -70,20 +86,29 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		return ErrBundleNotFound{ID: bundleID}
 	}
 
+	// A manifest of a version this build does not read is refused before
+	// anything is written to w; one that does not parse is exported as stored.
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ErrArchiveOperationFailed{Operation: "export", Cause: err}
+	}
+	var stored Manifest
+	var unsupported ErrUnsupportedManifestVersion
+	if err := decodeManifest(raw, &stored, ""); errors.As(err, &unsupported) {
+		return err
+	}
+
 	a.logger.Info("Exporting bundle", "id", bundleID)
 
-	// Create gzip writer
+	// Both writers are closed only after a complete walk. Closing them writes
+	// the end of the archive, which would make a partial one look whole.
 	gzw := gzip.NewWriter(w)
-	defer gzw.Close()
-
-	// Create tar writer
 	tw := tar.NewWriter(gzw)
-	defer tw.Close()
 
 	// Walk the bundle directory and add files
 	archivePrefix := fmt.Sprintf("vtpm-bundle-%s", bundleID)
 
-	err := filepath.Walk(bundlePath, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(bundlePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -92,6 +117,12 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		relPath, err := filepath.Rel(bundlePath, path)
 		if err != nil {
 			return err
+		}
+
+		// A running vTPM listens in its state directory, and tar has no
+		// representation for a socket. It holds no state, so it is left out.
+		if relPath == filepath.Join("tpm", "swtpm.sock") && info.Mode()&os.ModeSocket != 0 {
+			return nil
 		}
 
 		// Create archive path with prefix
@@ -114,6 +145,19 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 			return nil
 		}
 
+		// The archived manifest carries checksums of the files as exported.
+		// It is made from the bytes the version check read: a file changed
+		// since then must not reach the archive unchecked.
+		if relPath == "manifest.json" {
+			data := exportManifest(bundlePath, raw)
+			header.Size = int64(len(data))
+			if err := tw.WriteHeader(header); err != nil {
+				return err
+			}
+			_, err = tw.Write(data)
+			return err
+		}
+
 		// Write file header
 		if err := tw.WriteHeader(header); err != nil {
 			return err
@@ -133,6 +177,12 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		return nil
 	})
 
+	if err == nil {
+		err = tw.Close()
+	}
+	if err == nil {
+		err = gzw.Close()
+	}
 	if err != nil {
 		return ErrArchiveOperationFailed{Operation: "export", Cause: err}
 	}
@@ -152,14 +202,21 @@ func (a *Archiver) Import(ctx context.Context, r io.Reader) (*Bundle, error) {
 		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: &WrappedError{Msg: "failed to create bundles directory", Err: err}}
 	}
 
-	tmp, err := os.CreateTemp(a.config.BundlesDir(), ".import-*.tar.gz")
+	tmp, err := os.CreateTemp(a.config.BundlesDir(), importStagingPrefix+"*.tar.gz")
 	if err != nil {
 		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: &WrappedError{Msg: "failed to create temp archive", Err: err}}
 	}
 	defer os.Remove(tmp.Name())
 
-	if _, err := io.Copy(tmp, r); err != nil {
+	// The upload is bounded and cancellable while it spools: an oversized
+	// or endless stream must not fill the bundle filesystem.
+	spool := &expansionBudget{ctx: ctx, r: r, remaining: a.maxCompressedBytes, limit: a.maxCompressedBytes}
+	if _, err := io.Copy(tmp, spool); err != nil {
 		tmp.Close()
+		var tooLarge ErrArchiveTooLarge
+		if errors.As(err, &tooLarge) || ctx.Err() != nil {
+			return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+		}
 		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: &WrappedError{Msg: "failed to spool archive", Err: err}}
 	}
 	if err := tmp.Close(); err != nil {
@@ -236,7 +293,7 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
 		}
 
-		if strings.HasSuffix(header.Name, "manifest.json") && !header.FileInfo().IsDir() {
+		if path.Base(cleanArchiveName(header.Name)) == "manifest.json" && !header.FileInfo().IsDir() {
 			data, err := io.ReadAll(io.LimitReader(tr, a.maxExpandedBytes+1))
 			if err != nil {
 				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
@@ -246,11 +303,11 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			}
 
 			manifest = &Manifest{}
-			if err := json.Unmarshal(data, manifest); err != nil {
-				return nil, ErrInvalidManifest{Reason: err.Error()}
+			if err := decodeManifest(data, manifest, ""); err != nil {
+				return nil, err
 			}
 
-			archivePrefix = filepath.Dir(header.Name)
+			archivePrefix = path.Dir(cleanArchiveName(header.Name))
 			break
 		}
 	}
@@ -267,6 +324,9 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 		!filepath.IsLocal(id) || filepath.Base(id) != id {
 		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("bundle ID %q is not a single path component", id)}
 	}
+	if strings.HasPrefix(id, importStagingPrefix) {
+		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("bundle ID %q uses the reserved prefix %q", id, importStagingPrefix)}
+	}
 
 	// Check if bundle exists
 	bundlePath := a.config.BundlePath(id)
@@ -276,6 +336,24 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	if _, err := os.Stat(bundlePath); err == nil {
 		return nil, ErrBundleAlreadyExists{ID: manifest.ID}
 	}
+
+	// Extract into a staging directory this import owns exclusively, next
+	// to bundlePath so the publishing rename stays on one filesystem. A
+	// concurrent import of the same ID extracts into its own staging
+	// directory, and a refused import removes only its own.
+	if err := os.MkdirAll(filepath.Dir(bundlePath), 0700); err != nil {
+		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+	}
+	stagePath, err := os.MkdirTemp(filepath.Dir(bundlePath), importStagingPrefix+""+id+"-")
+	if err != nil {
+		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+	}
+	published := false
+	defer func() {
+		if !published {
+			os.RemoveAll(stagePath)
+		}
+	}()
 
 	// Reopen and extract
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -288,13 +366,17 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	defer gzr2.Close()
 	tr2 := tar.NewReader(&expansionBudget{ctx: ctx, r: gzr2, remaining: a.maxExpandedBytes, limit: a.maxExpandedBytes})
 
-	// refuse removes the partial bundle and reports why the import stopped.
+	// refuse reports why the import stopped; the deferred clean-up removes
+	// the staging directory, never a published bundle.
 	refuse := func(cause error) (*Bundle, error) {
-		os.RemoveAll(bundlePath)
 		return nil, ErrArchiveOperationFailed{Operation: "import", Cause: cause}
 	}
 	remaining := a.maxExpandedBytes
 	entries := 0
+	// Destinations already written: a later entry with the same cleaned
+	// destination would replace the file (a second manifest.json the
+	// validation above never saw), so it is refused.
+	written := make(map[string]bool)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -305,8 +387,7 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			break
 		}
 		if err != nil {
-			os.RemoveAll(bundlePath)
-			return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+			return refuse(err)
 		}
 
 		entries++
@@ -315,37 +396,39 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 		}
 
 		// Calculate destination path
-		relPath := strings.TrimPrefix(header.Name, archivePrefix+"/")
-		if relPath == "" || relPath == header.Name {
+		relPath, ok := archiveRelPath(archivePrefix, header.Name)
+		if !ok {
 			continue
 		}
 
-		destPath := filepath.Join(bundlePath, relPath)
+		destPath := filepath.Join(stagePath, relPath)
 
 		// Security check: prevent path traversal
-		if destPath != bundlePath && !strings.HasPrefix(destPath, bundlePath+string(os.PathSeparator)) {
+		if destPath != stagePath && !strings.HasPrefix(destPath, stagePath+string(os.PathSeparator)) {
 			continue
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(destPath, 0700); err != nil {
-				os.RemoveAll(bundlePath)
-				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+				return refuse(err)
 			}
 
 		case tar.TypeReg:
+			if written[relPath] {
+				return nil, ErrInvalidManifest{Reason: fmt.Sprintf("duplicate archive entry %q", relPath)}
+			}
+			written[relPath] = true
+
 			// Create parent directory
 			if err := os.MkdirAll(filepath.Dir(destPath), 0700); err != nil {
-				os.RemoveAll(bundlePath)
-				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+				return refuse(err)
 			}
 
 			// Create file
 			outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 			if err != nil {
-				os.RemoveAll(bundlePath)
-				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
+				return refuse(err)
 			}
 
 			n, err := io.CopyN(outFile, tr2, remaining+1)
@@ -363,6 +446,37 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			}
 		}
 	}
+
+	if err := ctx.Err(); err != nil {
+		return refuse(err)
+	}
+	// An archive whose entries all fell outside the manifest's prefix would
+	// otherwise publish an empty bundle that GetBundle cannot find (#2021).
+	stagedData, err := os.ReadFile(filepath.Join(stagePath, "manifest.json"))
+	if err != nil {
+		return nil, ErrInvalidManifest{Reason: "manifest.json not extracted"}
+	}
+	// The staged manifest is the one published: validate it, not only the
+	// one the first pass read (#2021 Codex round 5).
+	staged := &Manifest{}
+	if err := decodeManifest(stagedData, staged, ""); err != nil {
+		return nil, err
+	}
+	if staged.ID != id {
+		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("staged manifest ID %q differs from the validated ID %q", staged.ID, id)}
+	}
+	manifest = staged
+	// A refused checksum publishes nothing: the deferred clean-up removes the stage.
+	if err := verifyStagedChecksums(stagePath, manifest.Checksums); err != nil {
+		return nil, err
+	}
+	if err := publishStagedBundle(stagePath, bundlePath); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil, ErrBundleAlreadyExists{ID: manifest.ID}
+		}
+		return refuse(err)
+	}
+	published = true
 
 	a.logger.Info("Bundle imported successfully", "id", manifest.ID)
 
@@ -397,6 +511,116 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	return bundle, nil
 }
 
+// publishStagedBundle moves the fully extracted stagePath to bundlePath
+// without replacing anything there. os.Mkdir claims bundlePath exclusively
+// (it fails with fs.ErrExist when a bundle, or another import's claim, is
+// already there); the rename then replaces only that empty claim, so the
+// bundle appears complete in one step. A failed rename releases the claim.
+// The rename is syscall.Rename: os.Rename refuses any existing directory,
+// while rename(2) atomically replaces an empty one, which is the claim.
+// cleanArchiveName normalises a tar entry name: a leading "./" is dropped
+// and the slash path cleaned, so "./tpm/" and "tpm" compare equal.
+func cleanArchiveName(name string) string {
+	return path.Clean(strings.TrimPrefix(name, "./"))
+}
+
+// archiveRelPath returns name relative to the manifest's directory prefix,
+// both cleaned with cleanArchiveName. With a root-level manifest (prefix
+// ".") the whole cleaned name is returned. It reports false for the prefix
+// itself and for a name outside it.
+func archiveRelPath(prefix, name string) (string, bool) {
+	prefix = cleanArchiveName(prefix)
+	name = cleanArchiveName(name)
+	if name == "." || name == prefix {
+		return "", false
+	}
+	if prefix == "." {
+		return name, true
+	}
+	rel, found := strings.CutPrefix(name, prefix+"/")
+	if !found || rel == "" {
+		return "", false
+	}
+	return rel, true
+}
+
+func publishStagedBundle(stagePath, bundlePath string) error {
+	if err := os.Mkdir(bundlePath, 0700); err != nil {
+		return err
+	}
+	if err := syscall.Rename(stagePath, bundlePath); err != nil {
+		os.Remove(bundlePath)
+		return err
+	}
+	return nil
+}
+
+// verifyStagedChecksums requires every file the manifest checksums to be
+// staged under stagePath with that SHA-256 before the bundle is published.
+// A checksum path outside the bundle is an invalid manifest.
+func verifyStagedChecksums(stagePath string, checksums map[string]string) error {
+	for rel, expected := range checksums {
+		local := filepath.FromSlash(rel)
+		if !filepath.IsLocal(local) {
+			return ErrInvalidManifest{Reason: fmt.Sprintf("checksum path %q is not inside the bundle", rel)}
+		}
+		actual, err := fileChecksum(filepath.Join(stagePath, local))
+		if err != nil {
+			return ErrChecksumMismatch{File: rel, Expected: expected, Actual: "file not found"}
+		}
+		if actual != expected {
+			return ErrChecksumMismatch{File: rel, Expected: expected, Actual: actual}
+		}
+	}
+	return nil
+}
+
+// exportManifest returns the manifest raw with each checksum recomputed from
+// the file now in bundlePath, so state a running VM changed still verifies on
+// import. A checksummed file that is missing keeps its old value; raw is
+// returned unchanged when it does not parse.
+func exportManifest(bundlePath string, raw []byte) []byte {
+	var m Manifest
+	if err := decodeManifest(raw, &m, ""); err != nil {
+		// A manifest this build cannot parse is exported as stored rather
+		// than re-encoded; Export refuses one of another version first.
+		return raw
+	}
+	for key := range m.Checksums {
+		if sum, err := fileChecksum(filepath.Join(bundlePath, filepath.FromSlash(key))); err == nil {
+			m.Checksums[key] = sum
+		}
+	}
+	data, err := json.MarshalIndent(&m, "", "  ")
+	if err != nil {
+		return raw
+	}
+	return data
+}
+
+// decodeManifest parses data into m and checks its format version: every
+// reader of a stored or imported manifest goes through it, so a manifest of a
+// version this build does not read is refused by ErrUnsupportedManifestVersion
+// rather than read as the current one. A parse failure is ErrInvalidManifest,
+// its reason prefixed with parseReason.
+func decodeManifest(data []byte, m *Manifest, parseReason string) error {
+	// The version is read on its own first, so a manifest of another version
+	// whose fields have a different shape is still refused by its version.
+	var head struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return ErrInvalidManifest{Reason: parseReason + err.Error()}
+	}
+	if head.Version != ManifestVersion {
+		return ErrUnsupportedManifestVersion{Found: head.Version, Want: ManifestVersion}
+	}
+	if err := json.Unmarshal(data, m); err != nil {
+		return ErrInvalidManifest{Reason: parseReason + err.Error()}
+	}
+	return nil
+}
+
 // ValidateArchive checks archive integrity without extracting.
 func (a *Archiver) ValidateArchive(ctx context.Context, r io.Reader) (*Manifest, error) {
 	gzr, err := gzip.NewReader(r)
@@ -421,15 +645,15 @@ func (a *Archiver) ValidateArchive(ctx context.Context, r io.Reader) (*Manifest,
 			return nil, ErrArchiveOperationFailed{Operation: "validate", Cause: err}
 		}
 
-		if strings.HasSuffix(header.Name, "manifest.json") && !header.FileInfo().IsDir() {
+		if path.Base(cleanArchiveName(header.Name)) == "manifest.json" && !header.FileInfo().IsDir() {
 			data, err := io.ReadAll(tr)
 			if err != nil {
 				return nil, ErrArchiveOperationFailed{Operation: "validate", Cause: err}
 			}
 
 			manifest = &Manifest{}
-			if err := json.Unmarshal(data, manifest); err != nil {
-				return nil, ErrInvalidManifest{Reason: err.Error()}
+			if err := decodeManifest(data, manifest, ""); err != nil {
+				return nil, err
 			}
 			break
 		}

@@ -334,6 +334,19 @@ export interface DecryptRequest {
 }
 
 /**
+ * Rewrap request. The server rewraps under the key named in the call, from the
+ * version the ciphertext was made with, and keeps the context.
+ */
+export interface RewrapRequest {
+  /** Ciphertext to move to the newest key version (base64) */
+  ciphertext: string;
+  /** Additional authenticated data the ciphertext was made with (base64) */
+  context?: string;
+  /** Nonce the ciphertext was made with (base64) */
+  nonce?: string;
+}
+
+/**
  * Sign request
  */
 export interface SignRequest {
@@ -417,7 +430,10 @@ export interface GenerateDataKeyRequest {
   algorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 
@@ -433,7 +449,10 @@ export interface GenerateWrappedDataKeyRequest {
   keyAlgorithm?: KMSKeyAlgorithm;
   /** Key size in bits */
   keySize?: number;
-  /** Additional context (base64) */
+  /**
+   * Additional context (base64). A nonempty context is refused with
+   * UNSUPPORTED_CONTEXT until the server binds a data key to it.
+   */
   context?: string;
 }
 
@@ -634,6 +653,26 @@ export interface DecryptResponse {
 }
 
 /**
+ * Rewrap response. It never carries the plaintext.
+ */
+export interface RewrapResponse {
+  /** Operation status */
+  status: KMSStatus;
+  /** Key ID */
+  keyId: string;
+  /** Key version the ciphertext was made with */
+  sourceKeyVersion: number;
+  /** Key version the new ciphertext is made with */
+  destKeyVersion: number;
+  /** New ciphertext (base64) */
+  ciphertext: string;
+  /** Nonce of the new ciphertext (base64), when the server answers one */
+  nonce?: string;
+  /** Timestamp (unix epoch) */
+  timestamp: number;
+}
+
+/**
  * Sign response
  */
 export interface SignResponse {
@@ -753,7 +792,7 @@ export interface GenerateWrappedDataKeyResponse {
   wrappedKey: string;
   /** Wrapping key ID */
   wrappingKeyId: string;
-  /** Wrapping algorithm */
+  /** Wrapping algorithm; UNSPECIFIED (the KEK's default) when the server reports none, as the REST route does */
   wrappingAlgorithm: WrappingAlgorithm;
   /** Timestamp (unix epoch) */
   timestamp: number;

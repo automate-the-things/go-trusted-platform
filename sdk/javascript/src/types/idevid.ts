@@ -329,6 +329,27 @@ export interface ActivateCredentialRequest {
   secret: string;
 }
 
+/**
+ * Create LDevID request
+ */
+export interface CreateLDevIDRequest {
+  /** Subject and SAN fields for the LDevID certificate */
+  template?: CSRTemplate;
+  /** LDevID key algorithm (default: ECDSA_P256) */
+  algorithm?: DeviceKeyAlgorithm;
+  /**
+   * Persistent TPM handle for the LDevID key; must differ from the IDevID
+   * and IAK handles (default: 0x81010102)
+   */
+  handle?: number;
+  /** Platform CA certificate profile; empty uses the CA's default end-entity profile */
+  profile?: string;
+  /** Issued certificate validity in days; 0 uses the CA/profile default */
+  validityDays?: number;
+  /** Overwrite an existing LDevID key at the handle */
+  overwrite?: boolean;
+}
+
 // =============================================================================
 // Response Types
 // =============================================================================
@@ -434,39 +455,6 @@ export interface CreateIAKCSRResponse {
 }
 
 /**
- * Create LDevID request: the platform creates an LDevID key, a CSR, and
- * has the platform CA issue the certificate.
- */
-export interface CreateLDevIDRequest {
-  /** Subject and SAN fields for the LDevID certificate */
-  template?: CSRTemplate;
-  /** Key algorithm (default ECDSA-P256) */
-  algorithm?: DeviceKeyAlgorithm;
-  /** Persistent TPM handle, distinct from the IDevID and IAK handles */
-  handle?: number;
-  /** Platform CA certificate profile */
-  profile?: string;
-  /** Validity in days (0 uses the CA/profile default) */
-  validityDays?: number;
-  /** Overwrite an existing key at the handle */
-  overwrite?: boolean;
-}
-
-/**
- * Create LDevID response
- */
-export interface CreateLDevIDResponse {
-  /** Operation status */
-  status: IDevIDStatus;
-  /** CSR signed by the CA (PEM, base64) */
-  csrPem?: string;
-  /** Issued certificate (PEM, base64) */
-  certificatePem?: string;
-  /** Parsed metadata of the issued certificate */
-  certificate?: DeviceIdentityCertificate;
-}
-
-/**
  * Install IDevID certificate response
  */
 export interface InstallIDevIDCertificateResponse {
@@ -540,4 +528,18 @@ export interface ActivateCredentialResponse {
   status: IDevIDStatus;
   /** Decrypted secret (base64) */
   decryptedSecret?: string;
+}
+
+/**
+ * Create LDevID response
+ */
+export interface CreateLDevIDResponse {
+  /** Operation status */
+  status: IDevIDStatus;
+  /** PEM-encoded PKCS#10 CSR the CA signed (base64 of the PEM bytes) */
+  csrPem?: string;
+  /** PEM-encoded LDevID certificate the CA issued (base64 of the PEM bytes) */
+  certificatePem?: string;
+  /** Parsed metadata of the issued LDevID certificate */
+  certificate?: DeviceIdentityCertificate;
 }

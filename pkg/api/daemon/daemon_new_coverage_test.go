@@ -863,7 +863,7 @@ func TestRegisterHealthCheckers_NoOptionalServices(t *testing.T) {
 	assert.Nil(t, d.restServer)
 	assert.Nil(t, d.mcpServer)
 	assert.Nil(t, d.quicServer)
-	assert.Nil(t, d.caService)
+	assert.NotNil(t, d.caService)
 	// sdnService is always a non-nil zone-capable stub; OVSClient is nil when OVSSocketPath is empty.
 	assert.NotNil(t, d.sdnService)
 	assert.Nil(t, d.sdnService.OVSClient())
@@ -904,7 +904,7 @@ func TestDaemon_Accessors(t *testing.T) {
 	assert.NotNil(t, d.MCPServer())
 	assert.NotNil(t, d.MCPServiceProvider())
 
-	assert.Nil(t, d.CAGRPCService())
+	assert.NotNil(t, d.CAGRPCService())
 	// SDNService always returns a non-nil zone-capable stub; OVSClient is nil when no socket is configured.
 	assert.NotNil(t, d.SDNService())
 	assert.Nil(t, d.SDNService().OVSClient())
@@ -1515,13 +1515,13 @@ func TestQUICListenAddr_WithServer(t *testing.T) {
 
 	config := testConfig("/tmp/test-quic-addr-server.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.1:9444"
+	config.QUICListenAddr = "192.0.2.1:9444"
 
 	d, err := New(config)
 	require.NoError(t, err)
 
 	// Server is nil, should return config
-	assert.Equal(t, "192.168.1.1:9444", d.QUICListenAddr())
+	assert.Equal(t, "192.0.2.1:9444", d.QUICListenAddr())
 }
 
 // =============================================================================
@@ -1767,7 +1767,7 @@ func TestSetTPM2Service_AllHandlers(t *testing.T) {
 func TestQUICListenAddr_WithNilServerReturnsConfig(t *testing.T) {
 	config := testConfig("/tmp/test-quic-addr-config.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "10.0.0.1:9444"
+	config.QUICListenAddr = "198.18.0.1:9444"
 
 	d, err := New(config)
 	require.NoError(t, err)
@@ -1777,5 +1777,5 @@ func TestQUICListenAddr_WithNilServerReturnsConfig(t *testing.T) {
 
 	// Should return config value
 	addr := d.QUICListenAddr()
-	assert.Equal(t, "10.0.0.1:9444", addr)
+	assert.Equal(t, "198.18.0.1:9444", addr)
 }

@@ -35,9 +35,9 @@ var goldenVectors = []struct {
 }{
 	{
 		name: "ipv4 single address",
-		adv:  Advertisement{VRID: 1, Priority: 100, MaxAdvertInterval: 100, Addresses: addrs("192.168.10.1")},
-		src:  "192.168.10.2", dst: "224.0.0.18",
-		hex: "310164010064f4b5c0a80a01",
+		adv:  Advertisement{VRID: 1, Priority: 100, MaxAdvertInterval: 100, Addresses: addrs("192.0.2.1")},
+		src:  "192.0.2.2", dst: "224.0.0.18",
+		hex: "3101640100640606c0000201",
 	},
 	{
 		name: "ipv6 single address",
@@ -47,9 +47,9 @@ var goldenVectors = []struct {
 	},
 	{
 		name: "ipv4 two addresses",
-		adv:  Advertisement{VRID: 2, Priority: 200, MaxAdvertInterval: 50, Addresses: addrs("10.4.200.1", "203.0.113.1")},
-		src:  "10.4.200.2", dst: "224.0.0.18",
-		hex: "3102c802003246270a04c801cb007101",
+		adv:  Advertisement{VRID: 2, Priority: 200, MaxAdvertInterval: 50, Addresses: addrs("198.51.100.1", "203.0.113.1")},
+		src:  "198.51.100.2", dst: "224.0.0.18",
+		hex: "3102c802003295c8c6336401cb007101",
 	},
 }
 
@@ -87,7 +87,7 @@ func TestUnmarshal_GoldenRoundTrip(t *testing.T) {
 }
 
 func TestUnmarshal_Rejects(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.168.10.2"), netip.MustParseAddr("224.0.0.18")
+	src, dst := netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("224.0.0.18")
 	good, err := goldenVectors[0].adv.Marshal(src, dst)
 	require.NoError(t, err)
 
@@ -114,7 +114,7 @@ func TestUnmarshal_Rejects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := src
 			if name == "wrong pseudo src" {
-				s = netip.MustParseAddr("192.168.10.3")
+				s = netip.MustParseAddr("198.51.100.3")
 			}
 			_, err := Unmarshal(c.buf, s, dst)
 			var invalid *ErrInvalidPacket
@@ -127,12 +127,12 @@ func TestUnmarshal_Rejects(t *testing.T) {
 }
 
 func TestAdvertisement_MarshalRejects(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.168.10.2"), netip.MustParseAddr("224.0.0.18")
+	src, dst := netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("224.0.0.18")
 	cases := map[string]Advertisement{
-		"interval 0":      {VRID: 1, Priority: 1, MaxAdvertInterval: 0, Addresses: addrs("10.0.0.1")},
-		"interval 4096":   {VRID: 1, Priority: 1, MaxAdvertInterval: 4096, Addresses: addrs("10.0.0.1")},
+		"interval 0":      {VRID: 1, Priority: 1, MaxAdvertInterval: 0, Addresses: addrs("198.51.100.1")},
+		"interval 4096":   {VRID: 1, Priority: 1, MaxAdvertInterval: 4096, Addresses: addrs("198.51.100.1")},
 		"no addresses":    {VRID: 1, Priority: 1, MaxAdvertInterval: 100},
-		"mixed families":  {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("10.0.0.1", "fd00::1")},
+		"mixed families":  {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("198.51.100.1", "fd00::1")},
 		"pseudo mismatch": {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("fd00::1")},
 	}
 	for name, adv := range cases {

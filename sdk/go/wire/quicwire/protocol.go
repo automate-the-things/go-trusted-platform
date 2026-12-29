@@ -203,8 +203,9 @@ const (
 
 	// Compute (0x69). The VM verbs travel as OpVMExtendedCategory
 	// sub-opcodes (vm_opcodes.go). 0x60 is OpObjectStorageCategory
-	// (appservice_opcodes.go) and 0x61 is OpDNSCategory; the rest of
-	// 0x62-0x6A is unassigned.
+	// (appservice_opcodes.go) and 0x61 is OpDNSCategory. 0x66/0x67 are
+	// the attestation manifest list/delete opcodes (attestation_opcodes.go);
+	// 0x62-0x65, 0x68 and 0x6A are unassigned.
 	//
 	// OpVMExtendedCategory multiplexes the VM operations (create, delete,
 	// start, stop, get, list, restart, suspend, resume and the operational
@@ -248,16 +249,16 @@ const (
 	OpCertGetCRL   byte = 0x87
 	OpCertGetOCSP  byte = 0x88
 
-	// Daemon Management Operations (0x89-0x8F, 0x98)
+	// Daemon Management Operations (0x89-0x8C, 0x98)
 	// Uses the gap between Certificate/PKI and JWT/Auth operation ranges.
-	OpDaemonStatus         byte = 0x89
-	OpDaemonVersion        byte = 0x8A
-	OpDaemonListServices   byte = 0x8B
-	OpDaemonGetService     byte = 0x8C
-	OpDaemonStartService   byte = 0x8D
-	OpDaemonStopService    byte = 0x8E
-	OpDaemonRestartService byte = 0x8F
-	OpDaemonListProtocols  byte = 0x98
+	// 0x8D-0x8F were the service verbs Start, Stop and RestartService,
+	// removed by row daemon (#3329) because each one always refused. They
+	// stay reserved: never reuse them for another operation.
+	OpDaemonStatus        byte = 0x89
+	OpDaemonVersion       byte = 0x8A
+	OpDaemonListServices  byte = 0x8B
+	OpDaemonGetService    byte = 0x8C
+	OpDaemonListProtocols byte = 0x98
 
 	// TPM2 Category Opcode (0x99)
 	// Category opcode that multiplexes physical TPM2 sub-operations.
@@ -893,14 +894,16 @@ var opcodeNames = map[byte]string{
 	OpVMExtendedCategory: "VMExtendedCategory",
 
 	// Attestation
-	OpAttestQuote:        "AttestQuote",
-	OpAttestVerify:       "AttestVerify",
-	OpAttestCollectHost:  "AttestCollectHost",
-	OpAttestGetAK:        "AttestGetAK",
-	OpAttestChallenge:    "AttestChallenge",
-	OpAttestPollVerdicts: "AttestPollVerdicts",
-	OpAttestGetReport:    "AttestGetReport",
-	OpAttestGetPCRs:      "AttestGetPCRs",
+	OpAttestQuote:          "AttestQuote",
+	OpAttestVerify:         "AttestVerify",
+	OpAttestCollectHost:    "AttestCollectHost",
+	OpAttestGetAK:          "AttestGetAK",
+	OpAttestChallenge:      "AttestChallenge",
+	OpAttestPollVerdicts:   "AttestPollVerdicts",
+	OpAttestGetReport:      "AttestGetReport",
+	OpAttestGetPCRs:        "AttestGetPCRs",
+	OpAttestListManifests:  "AttestListManifests",
+	OpAttestDeleteManifest: "AttestDeleteManifest",
 
 	// Certificate
 	OpCertIssue:    "CertIssue",
@@ -914,14 +917,11 @@ var opcodeNames = map[byte]string{
 	OpCertGetOCSP:  "CertGetOCSP",
 
 	// Daemon Management
-	OpDaemonStatus:         "DaemonStatus",
-	OpDaemonVersion:        "DaemonVersion",
-	OpDaemonListServices:   "DaemonListServices",
-	OpDaemonGetService:     "DaemonGetService",
-	OpDaemonStartService:   "DaemonStartService",
-	OpDaemonStopService:    "DaemonStopService",
-	OpDaemonRestartService: "DaemonRestartService",
-	OpDaemonListProtocols:  "DaemonListProtocols",
+	OpDaemonStatus:        "DaemonStatus",
+	OpDaemonVersion:       "DaemonVersion",
+	OpDaemonListServices:  "DaemonListServices",
+	OpDaemonGetService:    "DaemonGetService",
+	OpDaemonListProtocols: "DaemonListProtocols",
 
 	// TPM2 Category
 	OpTPM2Category:    "TPM2Category",

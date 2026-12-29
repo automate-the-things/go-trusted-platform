@@ -21,7 +21,7 @@ func TestEvidenceRoundTrip(t *testing.T) {
 		Nonce:     []byte{0x01, 0x02, 0x03},
 		CreatedAt: now,
 		Raw:       []byte("opaque-bytes"),
-		Metadata:  map[string]string{"bmc_host": "10.0.0.1"},
+		Metadata:  map[string]string{"bmc_host": "198.51.100.1"},
 	}
 	b, err := json.Marshal(original)
 	if err != nil {
@@ -43,7 +43,7 @@ func TestEvidenceRoundTrip(t *testing.T) {
 	if !got.CreatedAt.Equal(original.CreatedAt) {
 		t.Errorf("CreatedAt mismatch: %v vs %v", got.CreatedAt, original.CreatedAt)
 	}
-	if got.Metadata["bmc_host"] != "10.0.0.1" {
+	if got.Metadata["bmc_host"] != "198.51.100.1" {
 		t.Errorf("Metadata lost")
 	}
 }

@@ -43,7 +43,7 @@ func unreachableMACDiscovery(_ context.Context, config *bmc.Config, _ *slog.Logg
 func TestOrchestrator_DryRun_AllBMCReachable(t *testing.T) {
 	cfg := &BootstrapConfig{
 		Deployer: DeployerConfig{
-			Host:            "10.4.6.91",
+			Host:            "203.0.113.91",
 			NetbootMediaDir: fleetMedia,
 		},
 		Environment: testEnvironment(),
@@ -113,8 +113,8 @@ func TestOrchestrator_DryRun_AllBMCReachable(t *testing.T) {
 	if result.WorkerCount != 1 {
 		t.Errorf("expected 1 worker, got %d", result.WorkerCount)
 	}
-	if result.DeployerHost != "10.4.6.91" {
-		t.Errorf("expected deployer host 10.4.6.91, got %s", result.DeployerHost)
+	if result.DeployerHost != "203.0.113.91" {
+		t.Errorf("expected deployer host 203.0.113.91, got %s", result.DeployerHost)
 	}
 	if result.SwitchConfigured {
 		t.Error("switch should not be configured")
@@ -612,7 +612,7 @@ func TestDryRunErrors_Unwrap(t *testing.T) {
 
 	err := ErrDryRunBMCUnreachable{
 		Hostname:   "cp-01",
-		BMCAddress: "10.0.0.1",
+		BMCAddress: "192.0.2.1",
 		Cause:      cause,
 	}
 	if !errors.Is(err, cause) {
@@ -699,7 +699,7 @@ network:
 					{
 						Name:        "eth0",
 						Type:        installer.InterfaceTypeStatic,
-						IPv4Address: "10.0.0.5/24",
+						IPv4Address: "192.0.2.5/24",
 					},
 				},
 				Overrides: map[string]interface{}{
@@ -762,7 +762,7 @@ network:
 	if strings.Contains(resolved, "template-host") {
 		t.Error("resolved config should not retain the template hostname placeholder")
 	}
-	if !strings.Contains(resolved, "10.0.0.5/24") {
+	if !strings.Contains(resolved, "192.0.2.5/24") {
 		t.Error("resolved config should contain the injected interface address")
 	}
 }

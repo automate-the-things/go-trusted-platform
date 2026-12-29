@@ -514,10 +514,28 @@ export interface FindMatchingProfileRequest {
 export interface DeviceAttestRequest {
   /** Base64 of `{quote, signature, nonce, pcrs}` */
   evidence: string;
+  /**
+   * The challenge from issueAttestationChallenge; the evidence nonce must be
+   * its nonce (#2136).
+   */
+  challenge_id?: string;
 }
 
 /**
- * Disable device request (`POST /api/v1/devices/{id}/disable`,
+ * A single-use attestation challenge, as `POST /api/v1/platform/devices/{id}/attest/challenge`
+ * answers it (pkg/webservice/v1/device/attest_handler.go AttestChallengeResponse).
+ */
+export interface DeviceAttestChallengeResponse {
+  /** The id attestDevice names in DeviceAttestRequest.challenge_id */
+  challenge_id: string;
+  /** Base64 of the nonce bytes the quote must be made over */
+  nonce: string;
+  /** When the challenge expires (RFC 3339) */
+  expires_at: string;
+}
+
+/**
+ * Disable device request (`POST /api/v1/platform/devices/{id}/disable`,
  * docs/device/api.md). The device id travels in the path only.
  */
 export interface DisableDeviceRequest {
@@ -548,8 +566,8 @@ export interface DeviceLifecycleResponse {
 export interface ActivateDeviceRequest {
   /** Serial number */
   serial: string;
-  /** MAC address */
-  macAddress: string;
+  /** MAC address (the server's mac_address is omitempty) */
+  macAddress?: string;
 }
 
 // =============================================================================
@@ -780,7 +798,7 @@ export type AttestCertSource = 'device' | 'ca' | 'reissued';
 
 /**
  * Options for recording a device's attestation certificate
- * (`POST /api/v1/devices/{id}/attest-cert/record`, docs/device/api.md §4.5).
+ * (`POST /api/v1/platform/devices/{id}/attest-cert/record`, docs/device/api.md §4.5).
  *
  * There is deliberately no override: the server records a candidate only if
  * it chains to the platform CA, carries tcg-cap-verifiedTPMRestricted and
@@ -825,12 +843,12 @@ export interface RecordAttestCertResponse {
  * Activate device response
  */
 export interface ActivateDeviceResponse {
-  /** Activation status */
+  /** Activation status the server reports (e.g. "activated") */
   status: string;
   /** VLAN assigned */
   vlan?: number;
-  /** Transition timestamp */
-  transitioned_at?: string;
+  /** Transition timestamp (RFC 3339) */
+  transitionedAt?: string;
 }
 
 // =============================================================================
@@ -851,8 +869,11 @@ export interface DeviceTemplate {
   description: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
   /** Creation timestamp */
@@ -871,8 +892,11 @@ export interface CreateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
 }
@@ -889,12 +913,13 @@ export interface UpdateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role?: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
-  /** Profile match rules (wire name `match_rules`) */
-  match_rules?: ProfileMatchRules;
-  /** Tenant ID; PUT replaces the stored template, so send it back unchanged */
-  tenant_id?: string;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
+  /** Profile match rules */
+  matchRules?: ProfileMatchRules;
 }
 
 /**
@@ -946,12 +971,17 @@ export interface FindConfigForDeviceRequest {
  * Assign profile to device request
  */
 export interface AssignProfileToDeviceRequest {
-  /** Profile ID, a decimal string: generated ids exceed 2^53 */
+  /**
+   * Profile ID (path parameter, not a body field). A string, like every id
+   * the platform emits: ids are minted above 2^53.
+   */
   profileId: string;
-  /** Endorsement key serial number */
+  /** Endorsement key serial number (wire: ek_serial) */
   ekSerial?: string;
-  /** MAC address */
+  /** MAC address (wire: mac_address) */
   macAddress?: string;
+  /** Device record ID (wire: device_id) */
+  deviceId?: string;
 }
 
 // =============================================================================

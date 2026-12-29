@@ -44,11 +44,11 @@ The enhanced devcontainer provides a complete, isolated environment for running 
 
 ## Running the Suites
 
-Every Go suite under `test/integration` runs through one runner,
+Most Go suites under `test/integration` run through one runner,
 `run-integration-tests.sh`, from a `make integration-test-<key>` target:
 
 ```bash
-make integration-test              # every devcontainer-runnable suite (the runner's ALL_TARGETS)
+make integration-test              # the runner's `all` target (its ALL_TARGETS), in an image it builds itself
 make integration-test-<key>        # one suite; <key> is a TARGET_PACKAGES key in the runner
 ```
 
@@ -59,8 +59,8 @@ shared `platformd`; `TARGET_RUN` narrows a slice with `-run`, and `TARGET_ENV`
 sets the environment a suite needs (`ipxe` and `ipxe-dhcp` get
 `IPXE_DHCP_ENABLED=1`, so their DHCP tests run against a real server instead
 of failing). `docs/test/integration.md` lists the targets, what
-`make integration-test` leaves out, and the four directories no container
-runs (`secureboot/hardware`, `compute-aws`, `diskimage/userspace`, `web`).
+`make integration-test` leaves out, and the three directories this container
+does not run (`secureboot/hardware`, `compute-aws`, `diskimage/userspace`).
 
 The `run-tests.sh` scripts beside some suites predate the runner. No target
 calls them; they derive their tags from `make -s print-build-tags` the same
@@ -94,27 +94,32 @@ make integration-test-sdn-full
 **Example Test**:
 ```go
 func TestBridgeCreation(t *testing.T) {
-    // Test creates OVS bridge, adds ports, validates connectivity
-    bridge := ovs.NewBridge("test-br0")
-    bridge.Create()
-    defer bridge.Delete()
+    requireOVSForTest(t)
 
-    port := bridge.AddPort("tap0", ovs.PortTypeTap)
-    assert.NotNil(t, port)
+    bridgeName := "test-br0"
+    defer cleanupBridge(t, bridgeName)
+
+    err := createBridge(bridgeName)
+    require.NoError(t, err, "Failed to create bridge")
+
+    exists, err := bridgeExists(bridgeName)
+    require.NoError(t, err)
+    assert.True(t, exists, "Bridge should exist after creation")
 }
 ```
 
 ### 2. vTPM Tests (`test/integration/vtpm/`)
 
-**Purpose**: Validate TPM operations in QEMU VMs
+**Purpose**: Validate the vTPM service, swtpm and QEMU VMs with a vTPM
 
 **What's Tested**:
-- swtpm initialization
+- swtpm start, stop and PCR banks
 - VM boot with vTPM attached
-- TPM key generation
-- Attestation flows
-- Sealed secrets
-- PCR measurements
+- vTPM bundles and templates: create, get, list, delete, clone, export, import
+  and validate, through the CLI and the REST, gRPC, QUIC, MCP and Unix socket APIs
+- Seal and unseal, with and without a PCR policy
+- PCR read and extend
+- Quotes
 
 **Run Command**:
 ```bash
@@ -142,17 +147,18 @@ func TestVMWithTPM(t *testing.T) {
 
 ### 3. Device Profile Tests (`test/integration/sdn/network_provisioning_test.go`)
 
-**Purpose**: Validate network state transitions during device lifecycle
+**Purpose**: Validate how a device profile becomes network configuration
 (`TestDeviceProfileToNetworkConfig`). The policy engine's port
 state-machine transitions run in memory as unit tests in
-`pkg/sdn/policy/state_transition_test.go` (#964).
+`pkg/sdn/policy/state_transition_test.go`. `TestNetworkProvisioningFlow`, in
+the same file as the profile test, moves a port from the provisioning to the
+production bridge and to quarantine; the SDN targets run it.
 
 **What's Tested**:
-- Provisioning network setup
-- Device enrollment flow
-- Network transition to production
-- Flow rule updates
-- Policy enforcement across states
+- The profile's provisioning network configuration
+- The profile's production network configuration
+- The profile's ACL rules applied as OpenFlow entries
+- VLAN assignment per phase
 
 **Run Command**:
 ```bash
@@ -164,27 +170,19 @@ make integration-test-device-profile
 - `/dev/net/tun`
 - Privileged mode
 
-**Test Flow**:
-```
-1. Device boots in "provisioning" network
-2. Device enrolls via ACME
-3. Network transitions to "production"
-4. OVS flows updated automatically
-5. Access policies enforced
-6. Connectivity validated
-```
-
 ### 4. E2E Tests (`make integration-test-e2e`)
 
 **Purpose**: Full end-to-end provisioning-to-production workflow
 
-**What's Tested**:
-- Complete VM lifecycle
-- Network provisioning
-- TPM-backed attestation
-- Certificate issuance
-- Network transition
-- Production operation
+**What's Tested**, phase by phase:
+1. Infrastructure: bridges, OVMF, server and client VM setup, policy engine
+2. The server VM boots and prints its boot marker on the serial console
+3. The client VM boots, attests, enrolls through ACME and prints its enrollment
+   marker
+4. The client's port moves from the provisioning to the production network
+5. The port state, its policy, its bridge and the running VMs are checked
+
+A phase that fails stops the ones after it.
 
 **Run Command**:
 ```bash
@@ -194,11 +192,12 @@ make integration-test-e2e
 **Requirements**:
 - All of the above
 - `/dev/kvm` strongly recommended
-- At least 4GB RAM
-- The server and client ISOs for the full run; without them the suite checks
-  the infrastructure only
+- For the full run, the server and client ISOs in `INTEGRATION_TEST_SERVER_ISO`
+  and `INTEGRATION_TEST_CLIENT_ISO`, and the text each prints when it is done in
+  `INTEGRATION_TEST_SERVER_BOOT_MARKER` and `INTEGRATION_TEST_CLIENT_ENROLL_MARKER`.
+  Without the ISOs only phase 1 runs; with the ISOs and no markers the test fails
 
-**Test Duration**: ~5-10 minutes (with KVM), ~30 minutes (without KVM)
+**Time limit**: 45 minutes for the whole provisioning test
 
 ## Test Infrastructure Components
 
@@ -222,35 +221,39 @@ make integration-test-e2e
 
 VMs are created programmatically via `pkg/qemu/`:
 ```go
-vm := qemu.NewVM(&qemu.Config{
-    Name:   "test-vm",
-    Memory: 2048,
-    CPUs:   2,
-    Disks: []qemu.Disk{
-        {Path: "/tmp/test.qcow2", Size: "10G"},
-    },
-    Network: qemu.NetworkConfig{
-        Type:   "tap",
-        Bridge: "provisioning-br",
-    },
-    TPM: qemu.TPMConfig{
-        Enabled: true,
-        Socket:  "/tmp/swtpm.sock",
-    },
-})
+config := qemu.DefaultConfig()
+config.DiskPath = "/tmp/test.qcow2"
+config.DiskSize = "10G"
+config.Memory = 2048 // MB
+config.CPUs = 2
+config.TPMSocket = "/tmp/tpm-state/swtpm.sock"
+
+vm, err := qemu.NewVM(config, logger)
+if err != nil {
+    return err
+}
+if err := vm.CreateDisk(); err != nil {
+    return err
+}
+if err := vm.Start(ctx, "boot"); err != nil {
+    return err
+}
+defer vm.Stop()
 ```
 
 ### swtpm Management
 
 Software TPM instances are created per VM:
 ```go
-tpm := swtpm.New(&swtpm.Config{
-    TPMVersion: "2.0",
-    StateDir:   "/tmp/tpm-state",
-    CtrlSocket: "/tmp/swtpm.sock",
-})
-tpm.Start()
+tpm, err := swtpm.NewSWTPM(&swtpm.Config{StateDir: "/tmp/tpm-state"}, nil)
+if err != nil {
+    return err
+}
+if err := tpm.Start(ctx); err != nil {
+    return err
+}
 defer tpm.Stop()
+// tpm.SocketPath() is the value for qemu.Config.TPMSocket
 ```
 
 ## Docker Compose Multi-Service Testing
@@ -261,19 +264,22 @@ For complex scenarios requiring multiple isolated services:
 Primary development and test execution environment
 - All tools pre-installed
 - OVS auto-started
-- Persistent volumes for caches
+- Persistent volumes for the Go build cache, OVS and swtpm data
 
-### Service: ovs-standalone
-Dedicated OVS instance for distributed testing
+### Service: ovs
+Dedicated OVS instance
 - Independent OVS database
 - Health checks
-- Can be used as remote OVSDB target
+- Its OVSDB server listens on loopback, so other containers cannot reach it
 
-### Service: qemu-coordinator
-Manages QEMU VM pool
+### Service: qemu
+Shell for QEMU work
 - 4GB shared memory
-- Connected to OVS network
-- Can spawn multiple VM instances
+- Its own OVS, auto-started
+- Starts after `ovs` is healthy
+
+### Services: vbmc-supermicro and vbmc-dell
+Virtual BMCs for the BMC tests (`test/integration/bmc/vbmc/`)
 
 **Usage**:
 ```bash
@@ -281,8 +287,8 @@ Manages QEMU VM pool
 make devcontainer-compose-up
 
 # Run a suite inside a service
-docker exec devcontainer bash /workspace/build/docker/devcontainer/run-integration-tests.sh sdn
-docker exec qemu-coordinator bash /workspace/build/docker/devcontainer/run-integration-tests.sh vtpm
+docker exec trusted-platform-devcontainer bash /workspace/build/docker/devcontainer/run-integration-tests.sh sdn
+docker exec trusted-platform-qemu bash /workspace/build/docker/devcontainer/run-integration-tests.sh vtpm
 
 # Cleanup
 make devcontainer-compose-down
@@ -295,8 +301,8 @@ make devcontainer-compose-down
 Each test manages its own resources:
 ```go
 func TestIsolated(t *testing.T) {
-    bridge := createBridge(t, "test-br")
-    defer bridge.Delete()
+    defer cleanupBridge(t, "test-br")
+    require.NoError(t, createBridge("test-br"))
 
     // Test logic
 }
@@ -320,17 +326,16 @@ func TestMain(m *testing.M) {
 **Pros**: Faster (single setup)
 **Cons**: Test failures can cascade, state pollution
 
-### Pattern 3: Hierarchical (Used in Device Profile Tests)
+### Pattern 3: Hierarchical (Used in `network_provisioning_test.go`)
 
-Parent creates infrastructure, children test scenarios:
+Parent holds the shared state, children test the steps in order:
 ```go
-func TestDeviceLifecycle(t *testing.T) {
-    setup := createTestEnvironment(t)
-    defer setup.Cleanup()
+func TestNetworkProvisioningFlow(t *testing.T) {
+    // Shared OVS client and cleanup
 
-    t.Run("Provisioning", func(t *testing.T) { /* ... */ })
-    t.Run("Enrollment", func(t *testing.T) { /* ... */ })
-    t.Run("Production", func(t *testing.T) { /* ... */ })
+    t.Run("CreateProvisioningBridge", func(t *testing.T) { /* ... */ })
+    t.Run("CreateProductionBridge", func(t *testing.T) { /* ... */ })
+    t.Run("TransitionToProductionNetwork", func(t *testing.T) { /* ... */ })
 }
 ```
 
@@ -357,30 +362,29 @@ sudo usermod -a -G kvm $USER
 
 ### Cache Go Modules
 
-Persistent volumes cache downloaded modules:
+The image carries the Go modules in `/gomodcache` and sets `GOPROXY=off`, so
+nothing is downloaded. After a change to `go.mod`, rebuild the image. The compose
+stack keeps the build cache in a named volume:
 ```yaml
 volumes:
-  - go-mod-cache:/go/pkg/mod
-  - go-build-cache:/root/.cache/go-build
+  - trusted-platform-go-build-cache:/root/.cache/go-build
 ```
-
-First run: ~5 minutes (download all modules)
-Subsequent runs: ~30 seconds (use cache)
 
 ### Parallel Test Execution
 
-Independent tests can run in parallel:
+The runner uses `-parallel 1`. Independent tests can run in parallel by hand:
 ```bash
-go test -parallel=4 ./test/integration/sdn/...
+go test -tags "integration $(make -s print-build-tags)" -parallel=4 ./test/integration/sdn/...
 ```
 
 **Note**: OVS tests often share global state (bridges, ports) so parallelism may cause conflicts. Use unique resource names or run serially.
 
 ### Incremental Testing
 
-Test a specific scenario:
+Test a specific scenario. The suites carry the `integration` build tag, so pass
+the tags:
 ```bash
-go test -run TestSpecificScenario ./test/integration/sdn/...
+go test -tags "integration $(make -s print-build-tags)" -run TestSpecificScenario ./test/integration/sdn/...
 ```
 
 ## Debugging Integration Tests
@@ -391,11 +395,8 @@ go test -run TestSpecificScenario ./test/integration/sdn/...
 # Start container with full capabilities
 make devcontainer-shell-full
 
-# Inside container, manually set up test environment
-/usr/local/bin/entrypoint.sh ovs-start
-
-# Run tests with verbose output
-go test -v -run TestBridgeCreation ./test/integration/sdn/...
+# OVS is already running. Run tests with verbose output
+go test -v -tags "integration $(make -s print-build-tags)" -run TestBridgeCreation ./test/integration/sdn/...
 
 # Inspect OVS state
 ovs-vsctl show
@@ -413,19 +414,22 @@ tail -f /var/log/openvswitch/ovsdb-server.log
 ### Attach to Running VM
 
 ```bash
-# QEMU VMs can have a monitor console
-qemu-system-x86_64 -monitor telnet::4444,server,nowait ...
+# pkg/qemu gives a VM a QMP socket when Config.QMPSocketPath is set;
+# for a VM you start by hand:
+qemu-system-x86_64 -monitor unix:/tmp/monitor.sock,server,nowait ...
 
-# Connect to monitor
-telnet localhost 4444
+# Connect to the monitor
+nc -U /tmp/monitor.sock
 ```
 
 ### Inspect TPM State
 
 ```bash
-# Connect to swtpm control socket
-swtpm_ioctl --tcp localhost:2322 -C
-swtpm_ioctl --tcp localhost:2322 -l
+# Read the capabilities of the runner's swtpm through its control socket
+swtpm_ioctl --unix /tmp/swtpm/swtpm.sock.ctrl -c
+
+# Its log
+tail -f /tmp/swtpm/swtpm.log
 ```
 
 ### Debug Network Connectivity
@@ -436,8 +440,9 @@ ip link show
 ovs-vsctl show
 ovs-ofctl dump-ports br0
 ovs-ofctl dump-flows br0
-tcpdump -i br0
 ```
+
+The image has no `tcpdump`.
 
 ## Common Issues
 
@@ -539,8 +544,8 @@ than raising the bound.
 
 Use unique names to avoid conflicts:
 ```go
-testName := fmt.Sprintf("test-%d", time.Now().UnixNano())
-bridge := ovs.NewBridge(testName)
+bridgeName := GenerateUniqueBridgeName("test")
+err := createBridge(bridgeName)
 ```
 
 ### 2. Always Cleanup
@@ -548,8 +553,8 @@ bridge := ovs.NewBridge(testName)
 Use defer for guaranteed cleanup:
 ```go
 func TestExample(t *testing.T) {
-    bridge := createBridge(t, "test-br")
-    defer bridge.Delete()  // Always cleanup
+    defer cleanupBridge(t, "test-br") // Always cleanup
+    require.NoError(t, createBridge("test-br"))
 
     // Test logic
 }
@@ -602,10 +607,10 @@ assert.NotNil(t, result, "Expected VM to boot successfully, but got nil. Check Q
 
 ```bash
 # Run with coverage
-go test -cover ./test/integration/sdn/...
+go test -tags "integration $(make -s print-build-tags)" -cover ./test/integration/sdn/...
 
 # Generate HTML report
-go test -coverprofile=/tmp/coverage.out ./test/integration/sdn/...
+go test -tags "integration $(make -s print-build-tags)" -coverprofile=/tmp/coverage.out ./test/integration/sdn/...
 go tool cover -html=/tmp/coverage.out
 ```
 
@@ -613,10 +618,7 @@ go tool cover -html=/tmp/coverage.out
 
 ```bash
 # Show test durations
-go test -v ./test/integration/... 2>&1 | grep -E "PASS|FAIL"
-
-# Benchmark mode
-go test -bench=. ./test/integration/sdn/...
+go test -v -tags "integration $(make -s print-build-tags)" ./test/integration/sdn/... 2>&1 | grep -E "PASS|FAIL"
 ```
 
 ### Resource Usage
@@ -630,17 +632,7 @@ ovs-appctl memory/show
 ovs-appctl coverage/show
 ```
 
-## Future Enhancements
-
-### Planned Improvements
-
-1. **Distributed Testing**: Run tests across multiple containers in docker-compose
-2. **Performance Benchmarks**: Standardized benchmark suite for OVS operations
-3. **Chaos Testing**: Inject failures (network drops, OVS crashes) and verify recovery
-4. **Visual Testing Reports**: Generate HTML reports with network topology diagrams
-5. **CI/CD Optimization**: Pre-built container images for faster CI runs
-
-### Contributing Tests
+## Contributing Tests
 
 When adding new integration tests:
 
@@ -649,8 +641,9 @@ When adding new integration tests:
    `TARGET_NO_DAEMON` entry if the suite must not share `platformd`, a
    `TARGET_ENV` entry if it reads a variable the runner must set)
 3. Add an `integration-test-<key>` target that calls `run-integration-suite`
-4. Add the key to the runner's `ALL_TARGETS` unless the suite cannot run in
-   the devcontainer, and say why in the comment there
+4. Add the key to the runner's `ALL_TARGETS` and to exactly one entry of
+   `INTEGRATION_LEGS`. If the suite cannot run in the devcontainer, record the
+   key in `OUTSIDE_LEGS` instead and say why in the comment there
 5. Document in this file and in `docs/test/integration.md`
 6. Ensure cleanup is robust
 

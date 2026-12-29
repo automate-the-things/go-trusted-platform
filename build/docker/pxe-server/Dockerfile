@@ -3,13 +3,21 @@ FROM debian:bookworm
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Etc/UTC
 
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
 # Fix for libc-bin on ARM 32-bit architecture
-RUN rm /var/lib/dpkg/info/libc-bin.* && \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    rm /var/lib/dpkg/info/libc-bin.* && \
     apt-get clean && \
     apt-get update && \
-    apt-get install -y libc-bin
+    apt-get install -y libc-bin \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
-RUN apt-get install -y \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get install -y \
     isc-dhcp-server \
     tftpd-hpa \
     nfs-kernel-server \
@@ -34,7 +42,8 @@ RUN apt-get install -y \
     build-essential \
     libssl-dev \
     pkg-config \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+    && apt-get clean && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 RUN ln -s /usr/sbin/dhcpd /usr/sbin/isc-dhcp-server && \
     touch /var/lib/dhcp/dhcpd.leases && \
@@ -54,13 +63,15 @@ RUN mkdir -p /srv/tftp/pxelinux.cfg /var/www/html/isos
 # /usr/lib/syslinux/modules/efi32/libutil.c32
 
 # Copy syslinux files and copy them to TFTP directory
-RUN apt-get update && apt-get install -y syslinux-common && \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y syslinux-common && \
     cp /usr/lib/PXELINUX/pxelinux.0 /srv/tftp/ && \
     cp /usr/lib/syslinux/modules/bios/ldlinux.c32 /srv/tftp/ && \
     cp /usr/lib/syslinux/modules/bios/menu.c32 /srv/tftp/ && \
     cp /usr/lib/syslinux/modules/bios/libutil.c32 /srv/tftp/ && \
     cp /usr/lib/syslinux/modules/bios/libcom32.c32 /srv/tftp/ && \
-    echo "Syslinux boot files copied."
+    echo "Syslinux boot files copied." \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # Configure Apache to serve ISOs
 RUN echo "<VirtualHost *:80>" > /etc/apache2/sites-available/000-default.conf && \

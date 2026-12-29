@@ -25,11 +25,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
@@ -62,6 +66,7 @@ import (
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	restplatform "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
+	v1router "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -157,6 +162,10 @@ type stubVPNServer struct {
 	platformv1.UnimplementedVPNServiceServer
 }
 
+type stubProxyServer struct {
+	platformv1.UnimplementedProxyServiceServer
+}
+
 type stubOverlayServer struct {
 	platformv1.UnimplementedOverlayServiceServer
 }
@@ -186,7 +195,7 @@ type stubAttestationServer struct {
 	platformv1.UnimplementedAttestationServiceServer
 }
 
-// stubDeviceGRPCServer brings POST /devices/{id}/attest under the audit.
+// stubDeviceGRPCServer brings POST /platform/devices/{id}/attest under the audit.
 //
 // Wiring it is the point, not a formality: the route registers only when a
 // DeviceServiceServer is present, so a fixture that left this nil would omit
@@ -298,6 +307,21 @@ func adminClaimFixture(t *testing.T, logger *logging.Logger, respWriter response
 func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router {
 	t.Helper()
 
+	v1Router := newGatedTestV1Router(t, registry)
+
+	// Both halves, as webserver_v1.go mounts them: the root carries the
+	// health probes the SDK's PlatformDaemon claims resolve to.
+	root := mux.NewRouter()
+	require.NoError(t, v1Router.RegisterRootRoutes(root))
+	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	return root
+}
+
+// newGatedTestV1Router fills registry with a stub for every route-producing
+// service and returns the v1 router over it, unmounted.
+func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.RootRouter {
+	t.Helper()
+
 	logger := testLogger()
 	respWriter := response.NewResponseWriter(logger, nil)
 	registry.responseWriter = respWriter
@@ -307,10 +331,14 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	}
 	registry.idevidService = &stubIDevIDServer{}
 	registry.vtpmService = &stubVTPMService{}
-	registry.kmsKeyMgmt = &stubKMSClient{}
-	registry.kmsCrypto = &stubCryptoClient{}
-	registry.kmsDEK = &stubDEKClient{}
-	registry.kmsSecrets = &stubSecretsClient{}
+	// A fixture that sets a KMS client itself configures the KMS clients
+	// it means to (a partially configured server); otherwise all four.
+	if registry.kmsKeyMgmt == nil && registry.kmsCrypto == nil && registry.kmsDEK == nil && registry.kmsSecrets == nil {
+		registry.kmsKeyMgmt = &stubKMSClient{}
+		registry.kmsCrypto = &stubCryptoClient{}
+		registry.kmsDEK = &stubDEKClient{}
+		registry.kmsSecrets = &stubSecretsClient{}
+	}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
 	registry.registryService = &stubRegistryService{}
@@ -318,6 +346,10 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.eabService = &stubEABServer{}
 	registry.ntpService = &stubNTPServer{}
 	registry.vpnService = &stubVPNServer{}
+	registry.proxyService = &stubProxyServer{}
+	if registry.bmcHandler == nil && !registry.withoutBMC {
+		registry.bmcHandler = &countingBMCHandler{}
+	}
 	if registry.appServices == (restapi.AppServiceServers{}) {
 		registry.appServices = restapi.AppServiceServers{
 			Cache:     &countingCacheServer{},
@@ -328,16 +360,19 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.overlayService = &stubOverlayServer{}
 	registry.switchService = &stubSwitchService{}
 	registry.sdnService = &stubSDNServer{}
-	if registry.bmcHandler == nil {
-		registry.bmcHandler = stubBMCHandler{}
+	if registry.gatewayService == nil {
+		registry.gatewayService = &stubGatewayServer{}
 	}
-	registry.gatewayService = &stubGatewayServer{}
-	registry.gatewayStore = &stubGatewayStore{}
+	if registry.gatewayStore == nil {
+		registry.gatewayStore = &stubGatewayStore{}
+	}
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts
-	// the install-completion webhook too; operators turn it on (#238).
+	// the install-completion webhook too; operators turn it on. With a
+	// secret set it still refuses a report that carries no HMAC (#240).
 	registry.pxeWebhookEnabled = true
+	registry.pxeWebhookSecret = "audit-webhook-secret"
 	registry.attestationService = &stubAttestationServer{}
 	registry.deviceGRPCService = &stubDeviceGRPCServer{}
 	registry.deviceTemplateService = &stubDeviceTemplateService{}
@@ -355,14 +390,7 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.adminClaim = adminClaimFixture(t, logger, respWriter)
 	registry.tenantID = "system"
 
-	v1Router := NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
-
-	// Both halves, as webserver_v1.go mounts them: the root carries the
-	// health probes the SDK's PlatformDaemon claims resolve to.
-	root := mux.NewRouter()
-	require.NoError(t, v1Router.RegisterRootRoutes(root))
-	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
-	return root
+	return NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
 }
 
 // probe issues one credential-free request against a route template and
@@ -556,26 +584,16 @@ var pendingRoutes = map[string]string{
 	// than gated, because implementing the ruled seam is that issue's work,
 	// not #165's.
 	//
-	// The second route, POST /devices/templates/{id:[0-9]+}/create-profile,
+	// The second route, POST /platform/devices/templates/{id:[0-9]+}/create-profile,
 	// was believed not to appear in the walk. It does -- it is in the golden
 	// -- and the audit passed it only because the old probe could not reach
 	// a numeric-pattern route (#420). It is reachable, unauthenticated, and
 	// carries the same ruling as the first.
 	//
-	// The seeder's GET /devices/config is not in this table: it is mounted
+	// The seeder's GET /platform/devices/config is not in this table: it is mounted
 	// only on the provisioning surface, never on the full one (#177).
-	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
-	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
-
-	// NOT justified — an open defect, listed here rather than in
-	// publicRoutes precisely because it is not defensible. Its caller is a
-	// booting node, but unlike every other machine-facing route this
-	// campaign left open it presents NO credential and the server checks
-	// none: the device is identified by a MAC address taken from the request
-	// body. Choosing what a booting node should present is an architecture
-	// decision, so #165 could not close it. See #238. Until then it is
-	// mounted only when the operator sets pxe.ServiceConfig.WebhookEnabled.
-	"POST /api/v1/pxe/webhook/complete": "#238 — authenticates nobody; identifies the device by an attacker-supplied MAC.",
+	"POST /api/v1/platform/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
+	"POST /api/v1/platform/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
 
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at
@@ -669,7 +687,7 @@ var pendingRoutes = map[string]string{
 // stops the next one hiding behind the same assumption.
 //
 // Slice 3 additionally wired the bootstrap seeder's template and profile
-// services, which brings /devices/{config,templates} under the assertion.
+// services, which brings /platform/devices/{config,templates} under the assertion.
 // Those are ungated by ruling rather than by omission — see pendingRoutes.
 //
 // The guard those routes register behind — `templateService != nil &&
@@ -921,6 +939,7 @@ var gatedProbes = []struct {
 	{"vtpm pcr extend", http.MethodPost, "/api/v1/vtpm/bundles/b1/pcrs/extend"},
 	{"dns record get", http.MethodGet, "/api/v1/dns/zones/example.com./records/A/www"},
 	{"dns resolve", http.MethodGet, "/api/v1/dns/resolve?fqdn=www.example.com.&type=A"},
+	{"tenant initial-admin invitation", http.MethodPost, "/api/v1/tenants/t1/initial-admin-invitation"},
 }
 
 // TestGatedRoutes_RejectAnonymousCallers is the authentication half of the
@@ -1338,8 +1357,6 @@ var platformProbes = []struct {
 	{"config reload", http.MethodPost, "/api/v1/platform/config/reload"},
 	{"snapshot rollback", http.MethodPost, "/api/v1/platform/config/snapshots/s1/rollback"},
 	{"snapshot delete", http.MethodDelete, "/api/v1/platform/config/snapshots/s1"},
-	{"service stop", http.MethodPost, "/api/v1/platform/services/tpm/stop"},
-	{"service restart", http.MethodPost, "/api/v1/platform/services/tpm/restart"},
 	{"log query", http.MethodGet, "/api/v1/platform/logs"},
 	{"log stream", http.MethodGet, "/api/v1/platform/logs/stream"},
 	{"health detail", http.MethodGet, "/api/v1/platform/health"},
@@ -1362,7 +1379,6 @@ func TestPlatformRoutes_AreRegisteredAndGated(t *testing.T) {
 		"GET /api/v1/platform/config",
 		"POST /api/v1/platform/config/reload",
 		"POST /api/v1/platform/config/snapshots/{id}/rollback",
-		"POST /api/v1/platform/services/{service}/stop",
 		"GET /api/v1/platform/logs/stream",
 		"GET /api/v1/platform/health",
 	} {
@@ -1506,6 +1522,9 @@ var networkProbes = []struct {
 	{"sdn add port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports"},
 	{"sdn authenticate port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
 	{"sdn revoke port auth", http.MethodDelete, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
+	{"sdn delete policy", http.MethodDelete, "/api/v1/sdn/policies/p1"},
+	{"sdn create policy", http.MethodPost, "/api/v1/sdn/policies/create"},
+	{"sdn delete vlan", http.MethodDelete, "/api/v1/sdn/vlans/100"},
 	{"switch list ports", http.MethodGet, "/api/v1/switches/sw1/ports"},
 	{"switch get port status", http.MethodGet, "/api/v1/switches/sw1/ports/1"},
 	{"switch set port vlan", http.MethodPost, "/api/v1/switches/sw1/ports/1/vlan"},
@@ -1535,6 +1554,9 @@ func TestNetworkRoutes_AreRegisteredAndGated(t *testing.T) {
 	}
 	for _, want := range []string{
 		"DELETE /api/v1/sdn/bridges/{name}",
+		"DELETE /api/v1/sdn/policies/{id}",
+		"POST /api/v1/sdn/policies/create",
+		"DELETE /api/v1/sdn/vlans/{vlan_id}",
 		"POST /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"POST /api/v1/switches/{switch}/ports/{port}/vlan",
@@ -1591,6 +1613,364 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))
 		})
 	}
+}
+
+// gatewayLBProbes are the load balancer, NAT64 and datapath status routes
+// (#2052). The load balancer and datapath are one gateway shared by every
+// tenant, with no tenant filter, so only the system tenant's admin reaches
+// them.
+var gatewayLBProbes = []struct {
+	name   string
+	method string
+	path   string
+	route  string
+}{
+	{"lb add vip", http.MethodPost, "/api/v1/sdn/gateway/lb/vips", "POST /api/v1/sdn/gateway/lb/vips"},
+	{"lb list vips", http.MethodGet, "/api/v1/sdn/gateway/lb/vips", "GET /api/v1/sdn/gateway/lb/vips"},
+	{"lb get vip", http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb remove vip", http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443", "DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}"},
+	{"lb set backends", http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends", "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends"},
+	{"lb status", http.MethodGet, "/api/v1/sdn/gateway/lb/status", "GET /api/v1/sdn/gateway/lb/status"},
+	{"nat64 status", http.MethodGet, "/api/v1/sdn/gateway/nat64/status", "GET /api/v1/sdn/gateway/nat64/status"},
+	{"perf flows", http.MethodPost, "/api/v1/sdn/gateway/perf/flows", "POST /api/v1/sdn/gateway/perf/flows"},
+	{"perf datapath", http.MethodGet, "/api/v1/sdn/gateway/perf/datapath", "GET /api/v1/sdn/gateway/perf/datapath"},
+	{"perf conntrack", http.MethodGet, "/api/v1/sdn/gateway/perf/conntrack", "GET /api/v1/sdn/gateway/perf/conntrack"},
+}
+
+// TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers: each route
+// registers, so the refusals below are not vacuous, and an anonymous caller
+// is refused authentication with a valid request, which never reaches the
+// backend.
+func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
+	gw := &countingGatewayServer{}
+	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}, gatewayService: gw})
+
+	registered := map[string]bool{}
+	for _, route := range testutil.WalkRoutes(t, router) {
+		registered[route] = true
+	}
+	for _, tc := range gatewayLBProbes {
+		require.True(t, registered[tc.route], "%s did not register", tc.route)
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusUnauthorized, serveGatewayProbe(router, tc.method, tc.path))
+			assert.Zero(t, gw.calls.Load(), "an anonymous caller reached the backend")
+		})
+	}
+}
+
+// TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole: a
+// valid session of the system tenant holding every sdn scope but not the
+// admin role is refused with a valid request, and the backend gets no call.
+// The role is the only thing missing, so the refusal is the admin gate's.
+func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testing.T) {
+	gw := &countingGatewayServer{}
+	router := gatewayScopedSession(t, gw, "user", gatewaySDNScopes...)
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path))
+			assert.Zero(t, gw.calls.Load(), "a caller without the admin role reached the backend")
+		})
+	}
+}
+
+// TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator
+// holds admin inside their own tenant and must not read or change the
+// shared gateway's load balancer, NAT64 or datapath.
+func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	gw := &countingGatewayServer{}
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		gatewayService: gw,
+		// Every sdn scope, so the refusal comes from the tenant guard.
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+			scopes:      gatewaySDNScopes,
+		},
+	})
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the shared gateway")
+			assert.Zero(t, gw.calls.Load(), "an admin of tenant-a reached the backend")
+		})
+	}
+}
+
+// TestGatewayLBRoutes_AdmitTheSystemTenant: the system tenant's
+// administrator still reaches the shared gateway.
+func TestGatewayLBRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := gatewayScopedAdmin(t, nil, gatewaySDNScopes...)
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the shared gateway")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the route is not registered")
+		})
+	}
+}
+
+// gatewaySDNScopes is every scope the load balancer, NAT64 and perf routes
+// check.
+var gatewaySDNScopes = []string{"sdn:read", "sdn:write", "sdn:delete"}
+
+// gatewayLBProbeRPCs names the GatewayService RPC behind each
+// gatewayLBProbes route, whose gRPC scope the route must check.
+var gatewayLBProbeRPCs = map[string]string{
+	"lb add vip":      "AddVIP",
+	"lb list vips":    "ListVIPs",
+	"lb get vip":      "GetVIP",
+	"lb remove vip":   "RemoveVIP",
+	"lb set backends": "SetVIPBackends",
+	"lb status":       "GetLBStatus",
+	"nat64 status":    "GetNAT64Status",
+	"perf flows":      "GetPerfFlows",
+	"perf datapath":   "GetPerfDatapath",
+	"perf conntrack":  "GetPerfConntrack",
+}
+
+// countingGatewayServer counts the load balancer, NAT64 and perf RPCs that
+// reach it and answers each with Unimplemented.
+type countingGatewayServer struct {
+	platformv1.UnimplementedGatewayServiceServer
+	calls atomic.Int32
+	// absent names the backend ("lb", "nat64" or "perf") that answers
+	// SERVICE_NOT_CONFIGURED, as the daemon does for a backend this node
+	// lacks.
+	absent string
+	// unreachable answers every call with a plain Unavailable, as the daemon
+	// does while the datapath child behind it is down.
+	unreachable atomic.Bool
+}
+
+func (c *countingGatewayServer) answer(ctx context.Context, backend string) error {
+	c.calls.Add(1)
+	// A call whose context has ended never reaches the datapath child, so it
+	// cannot learn that the child lacks the backend.
+	if c.unreachable.Load() || ctx.Err() != nil {
+		return status.Error(codes.Unavailable, backend+" unreachable")
+	}
+	if backend == c.absent {
+		st, err := status.New(codes.Unavailable, backend+" not configured on this node").WithDetails(&errdetails.ErrorInfo{
+			Reason:   response.ReasonServiceNotConfigured,
+			Domain:   response.ErrorInfoDomain,
+			Metadata: map[string]string{"service": "gateway"},
+		})
+		if err != nil {
+			panic(err)
+		}
+		return st.Err()
+	}
+	return status.Error(codes.Unimplemented, "counted")
+}
+
+func (c *countingGatewayServer) AddVIP(ctx context.Context, _ *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) ListVIPs(ctx context.Context, _ *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) GetVIP(ctx context.Context, _ *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) RemoveVIP(ctx context.Context, _ *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) SetVIPBackends(ctx context.Context, _ *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) GetLBStatus(ctx context.Context, _ *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
+	return nil, c.answer(ctx, "lb")
+}
+
+func (c *countingGatewayServer) GetNAT64Status(ctx context.Context, _ *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
+	return nil, c.answer(ctx, "nat64")
+}
+
+func (c *countingGatewayServer) GetPerfFlows(ctx context.Context, _ *platformv1.GetPerfFlowsRequest) (*platformv1.GetPerfFlowsResponse, error) {
+	return nil, c.answer(ctx, "perf")
+}
+
+func (c *countingGatewayServer) GetPerfDatapath(ctx context.Context, _ *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
+	return nil, c.answer(ctx, "perf")
+}
+
+func (c *countingGatewayServer) GetPerfConntrack(ctx context.Context, _ *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
+	return nil, c.answer(ctx, "perf")
+}
+
+// gatewayScopedAdmin is the real router with a system tenant admin holding
+// scopes; gateway, when set, serves the gateway routes.
+func gatewayScopedAdmin(t *testing.T, gateway platformv1.GatewayServiceServer, scopes ...string) *mux.Router {
+	return gatewayScopedSession(t, gateway, common.ROLE_ADMIN, scopes...)
+}
+
+// gatewayScopedSession is gatewayScopedAdmin for a system tenant caller
+// holding role instead of admin.
+func gatewayScopedSession(t *testing.T, gateway platformv1.GatewayServiceServer, role string, scopes ...string) *mux.Router {
+	return newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{role}, tenantID: "system"},
+			scopes:      scopes,
+		},
+		gatewayService: gateway,
+	})
+}
+
+// gatewayProbeBody is a valid VIP, so add and replace reach the backend
+// once the route admits the caller.
+const gatewayProbeBody = `{"address":"192.0.2.10","port":443,"protocol":"tcp",` +
+	`"backends":[{"address":"192.0.2.20","port":8080,"weight":1}]}`
+
+// perfFlowsProbeBody is a valid flow measurement, whose route refuses the
+// fields of a VIP.
+const perfFlowsProbeBody = `{"count":10,"batch":true,"bridge":"br-int"}`
+
+func serveGatewayProbe(router *mux.Router, method, path string) int {
+	body := gatewayProbeBody
+	if strings.HasSuffix(path, "/perf/flows") {
+		body = perfFlowsProbeBody
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return serve(router, req)
+}
+
+func TestGatewayLBRoutes_AdmitTheAdminRoleWithTheRPCScope(t *testing.T) {
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := grpcapi.ScopeForMethod("/platform.v1.GatewayService/" + gatewayLBProbeRPCs[tc.name])
+			require.NotEmpty(t, scope, "%s is not in the gRPC catalog", tc.name)
+			gw := &countingGatewayServer{}
+
+			assert.Equal(t, http.StatusNotImplemented, serveGatewayProbe(gatewayScopedAdmin(t, gw, scope), tc.method, tc.path))
+			assert.EqualValues(t, 1, gw.calls.Load(), "the admitted request did not reach the backend")
+		})
+	}
+}
+
+func TestGatewayLBRoutes_RefuseTheAdminRoleWithoutTheRPCScope(t *testing.T) {
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := grpcapi.ScopeForMethod("/platform.v1.GatewayService/" + gatewayLBProbeRPCs[tc.name])
+			require.NotEmpty(t, scope, "%s is not in the gRPC catalog", tc.name)
+			others := slices.DeleteFunc(slices.Clone(gatewaySDNScopes), func(s string) bool { return s == scope })
+			gw := &countingGatewayServer{}
+
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(gatewayScopedAdmin(t, gw, others...), tc.method, tc.path))
+			assert.Zero(t, gw.calls.Load(), "a refused request reached the backend")
+		})
+	}
+}
+
+func TestGatewayLBRoutes_ReadOnlyAdminCannotChangeAVIP(t *testing.T) {
+	gw := &countingGatewayServer{}
+	router := gatewayScopedAdmin(t, gw, "sdn:read")
+	for _, tc := range gatewayLBProbes {
+		if tc.method == http.MethodGet {
+			continue
+		}
+		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
+	}
+	assert.Zero(t, gw.calls.Load(), "an sdn:read token reached a mutation")
+}
+
+func TestGatewayLBRoutes_WithoutAScopeAuthorizerRefuseEveryRoute(t *testing.T) {
+	// sessionAuth has no RequireScope: no scope authorizer is wired.
+	gw := &countingGatewayServer{}
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		gatewayService: gw,
+	})
+	for _, tc := range gatewayLBProbes {
+		assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path), tc.name)
+	}
+	assert.Zero(t, gw.calls.Load(), "a request reached the backend with no scope authorizer")
+
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		c, found := caps[tc.route]
+		require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+		assert.Falsef(t, c.Enabled, "%s is listed enabled although it refuses every caller", tc.route)
+		assert.Equal(t, "not-configured: platform-token", c.Reason, tc.route)
+	}
+}
+
+// gatewayBackendOf names the backend behind each gatewayLBProbes route.
+func gatewayBackendOf(name string) string {
+	switch {
+	case strings.HasPrefix(name, "lb "):
+		return "lb"
+	case strings.HasPrefix(name, "nat64 "):
+		return "nat64"
+	default:
+		return "perf"
+	}
+}
+
+// TestGatewayLBRoutes_AbsentBackendIsNotConfigured: with one backend absent
+// on this node and the other two present, the absent backend's routes answer
+// 503 SERVICE_NOT_CONFIGURED and are listed disabled with the not-configured
+// reason; the other routes stay enabled.
+func TestGatewayLBRoutes_AbsentBackendIsNotConfigured(t *testing.T) {
+	services := map[string]string{"lb": "gateway-load-balancer", "nat64": "gateway-nat64", "perf": "gateway-perf"}
+	for _, absent := range []string{"lb", "nat64", "perf"} {
+		t.Run(absent, func(t *testing.T) {
+			gw := &countingGatewayServer{absent: absent}
+			router := gatewayScopedAdmin(t, gw, gatewaySDNScopes...)
+			caps := getCapabilities(t, router)
+			for _, tc := range gatewayLBProbes {
+				c, found := caps[tc.route]
+				require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+				code := serveGatewayProbe(router, tc.method, tc.path)
+				if gatewayBackendOf(tc.name) != absent {
+					assert.Truef(t, c.Enabled, "%s is listed disabled although its backend is present (%s)", tc.route, c.Reason)
+					assert.Equal(t, http.StatusNotImplemented, code, tc.name)
+					continue
+				}
+				assert.Falsef(t, c.Enabled, "%s is listed enabled without its backend", tc.route)
+				assert.Equal(t, CapabilityReasonNotConfigured+services[absent], c.Reason, tc.route)
+				assert.Equal(t, http.StatusServiceUnavailable, code, tc.name)
+			}
+		})
+	}
+}
+
+// TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild: the datapath child
+// may start after the router is built. While it is unreachable every route
+// stays enabled, for a transient failure is not a missing backend; once it
+// answers that it runs without perf, every perf route is disabled.
+func TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild(t *testing.T) {
+	gw := &countingGatewayServer{absent: "perf"}
+	gw.unreachable.Store(true)
+	router := gatewayScopedAdmin(t, gw, gatewaySDNScopes...)
+
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		assert.Truef(t, caps[tc.route].Enabled, "%s is listed disabled while its child is unreachable (%s)", tc.route, caps[tc.route].Reason)
+	}
+
+	gw.unreachable.Store(false)
+	caps = getCapabilities(t, router)
+	for _, tc := range gatewayLBProbes {
+		assert.Equalf(t, gatewayBackendOf(tc.name) != "perf", caps[tc.route].Enabled, "%s enabled", tc.route)
+	}
+}
+
+func TestGatewayLBRoutes_AbsentBackendAnswersServiceNotConfigured(t *testing.T) {
+	router := gatewayScopedAdmin(t, &countingGatewayServer{absent: "nat64"}, gatewaySDNScopes...)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/nat64/status", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), response.ReasonServiceNotConfigured)
 }
 
 // TestGatewayFacingRoutes_RefuseACallerWithNoClientCertificate is the
@@ -1798,6 +2178,59 @@ func TestTenantRoutes_AdmitTheSystemTenant(t *testing.T) {
 	}
 }
 
+// kmsProbes are KMS routes that use or change a key through the daemon's
+// KMS clients, which are bound to the platform's own key namespace (#2849
+// Codex P0): the data-key form names its KEK, the crypto routes a key.
+var kmsProbes = []struct {
+	name   string
+	method string
+	path   string
+}{
+	{"kms generate data key", http.MethodPost, "/api/v1/kms/data-keys"},
+	{"kms generate wrapped data key", http.MethodPost, "/api/v1/kms/data-keys/wrapped"},
+	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
+	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
+	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms rewrap", http.MethodPost, "/api/v1/kms/rewrap"},
+	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
+	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
+}
+
+// TestKMSRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator holds
+// the admin role inside their own tenant, and must not use or change the
+// keys the daemon's KMS client holds for the platform (docs/SPEC.md tenant
+// row: no client is shared across tenants).
+func TestKMSRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the platform's KMS keys")
+		})
+	}
+}
+
+// TestKMSRoutes_AdmitTheSystemTenant: the system tenant's administrator
+// still reaches the platform's keys.
+func TestKMSRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the platform's KMS keys")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the KMS route is not registered")
+		})
+	}
+}
+
 // TestTenantRoutes_AdmitATenantReadingItself is the other half of the
 // disjunction, and the sentence in docs/auth/architecture.md §6c that says
 // what this surface is for: "A tenant admin reads their own tenant through
@@ -1843,7 +2276,7 @@ func TestTenantRoutes_CrossTenantOperationsAreSystemOnly(t *testing.T) {
 // attestation route both EXISTS in the finished route table and sits behind
 // the admin gate.
 //
-// The existence half is the one that matters. POST /devices/{id}/attest
+// The existence half is the one that matters. POST /platform/devices/{id}/attest
 // registers only when a DeviceServiceServer is wired, so a fixture that left
 // it nil would produce a route table without the route — and the default-deny
 // walk would then pass by never seeing it. That is precisely the blind spot
@@ -1854,7 +2287,7 @@ func TestTenantRoutes_CrossTenantOperationsAreSystemOnly(t *testing.T) {
 func TestRegisterRoutes_DeviceAttestIsRegisteredAndGated(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
 
-	const route = "POST /api/v1/devices/{id}/attest"
+	const route = "POST /api/v1/platform/devices/{id}/attest"
 
 	var found bool
 	for _, r := range testutil.WalkRoutes(t, router) {
@@ -1978,13 +2411,13 @@ func TestPXEOperatorRoutes_ScopeAloneDoesNotPassTheRoleGate(t *testing.T) {
 // matching only it answers 404).
 //
 // It requires the count rather than merely the presence: rest/iam/router.go
-// registers each capability twice (docs/iam/api.md §2) — 33 flat routes and
+// registers each capability twice (docs/iam/api.md §2) — 34 flat routes and
 // 38 tenant-scoped ones — and a fixture that silently lost one tree would
 // otherwise pass the per-route assertions over the other.
 func iamRoutesUnderAudit(t *testing.T, router *mux.Router) []string {
 	t.Helper()
 
-	const wantIAMRoutes = 71
+	const wantIAMRoutes = 72
 	var routes []string
 	for _, route := range testutil.WalkRoutes(t, router) {
 		_, template := splitRoute(route)
@@ -2092,7 +2525,7 @@ func TestIAMRoutes_TenantGuardsAreWiredToThePlatformSession(t *testing.T) {
 		assert.NotEqualf(t, http.StatusForbidden, code, "%s refused the admin authorization", route)
 	}
 	require.Equal(t, 38, tenantGuarded, "tenant-record plus tenant-scoped routes")
-	require.Equal(t, 33, flat, "flat routes")
+	require.Equal(t, 34, flat, "flat routes")
 }
 
 // TestIAMRoutes_SystemTenantAdminReachesTenantLifecycle is the other half of

@@ -26,6 +26,10 @@ import (
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 )
 
+// errSnapshotBodyTrailingData is the 400 answer to a snapshot request
+// whose body holds more than one JSON value.
+var errSnapshotBodyTrailingData = errors.New("request body holds data after the JSON object")
+
 // ConfigReloader narrows the surface ConfigHandlers needs from the
 // daemon.Service. Defined as an interface so tests can stand in a
 // fake without instantiating the whole daemon.
@@ -86,7 +90,7 @@ func (h *PlatformHandlers) GetConfig(w http.ResponseWriter, r *http.Request) {
 // so the operator can roll back if the new config misbehaves.
 func (h *PlatformHandlers) ReloadConfig(w http.ResponseWriter, r *http.Request) {
 	if h.configReloader == nil {
-		h.respWriter.Error500(w, r, ErrConfigReloaderUnavailable{})
+		h.respWriter.Error503(w, r, ErrConfigReloaderUnavailable{})
 		return
 	}
 	actor := callerActor(r)
@@ -108,7 +112,7 @@ func (h *PlatformHandlers) ReloadConfig(w http.ResponseWriter, r *http.Request) 
 func (h *PlatformHandlers) ListSnapshots(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
-		h.respWriter.Error500(w, r, ErrSnapshotStoreUnavailable{})
+		h.respWriter.Error503(w, r, ErrSnapshotStoreUnavailable{})
 		return
 	}
 	limit := 0
@@ -136,7 +140,7 @@ func (h *PlatformHandlers) ListSnapshots(w http.ResponseWriter, r *http.Request)
 func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
-		h.respWriter.Error500(w, r, ErrSnapshotStoreUnavailable{})
+		h.respWriter.Error503(w, r, ErrSnapshotStoreUnavailable{})
 		return
 	}
 	id := mux.Vars(r)["id"]
@@ -159,19 +163,34 @@ func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 
 // CreateSnapshot handles POST /api/v1/platform/config/snapshots.
 // Captures the current Viper state as a snapshot. Body is JSON:
-// {"reason": "ad-hoc"} (optional). Used by operators who want a
-// rollback handle without reloading.
+// {"reason": "ad-hoc"} (optional). An empty body gives the reason
+// "manual"; a malformed one, or one with data after the JSON object, is
+// answered with 400 and no snapshot is taken. Used by operators who
+// want a rollback handle without reloading.
 func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
-		h.respWriter.Error500(w, r, ErrSnapshotStoreUnavailable{})
+		h.respWriter.Error503(w, r, ErrSnapshotStoreUnavailable{})
 		return
 	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		dec := json.NewDecoder(r.Body)
+		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
+		// Decode reads one JSON value; io.EOF from a second call shows
+		// that nothing but whitespace follows it.
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			if err == nil {
+				err = errSnapshotBodyTrailingData
+			}
+			h.respWriter.Error400(w, r, err)
+			return
+		}
 	}
 	if body.Reason == "" {
 		body.Reason = "manual"
@@ -192,7 +211,7 @@ func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request
 func (h *PlatformHandlers) DeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
-		h.respWriter.Error500(w, r, ErrSnapshotStoreUnavailable{})
+		h.respWriter.Error503(w, r, ErrSnapshotStoreUnavailable{})
 		return
 	}
 	id := mux.Vars(r)["id"]
@@ -218,7 +237,7 @@ func (h *PlatformHandlers) DeleteSnapshot(w http.ResponseWriter, r *http.Request
 // path, and re-reads.
 func (h *PlatformHandlers) Rollback(w http.ResponseWriter, r *http.Request) {
 	if h.configReloader == nil {
-		h.respWriter.Error500(w, r, ErrConfigReloaderUnavailable{})
+		h.respWriter.Error503(w, r, ErrConfigReloaderUnavailable{})
 		return
 	}
 	id := mux.Vars(r)["id"]

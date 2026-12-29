@@ -78,7 +78,7 @@ func piBuild(t *testing.T, kernel string) string {
 		"media/aarch64-rpi/" + container.MediaSetDescriptor: "name: aarch64-rpi\n",
 		"media/aarch64-rpi/vmlinuz-rpi":                     kernel,
 		"rpi-tftp/start4.elf":                               "ELF",
-		"rpi-tftp/9ffefdef/config.txt":                      "kernel=kernel8.img\n",
+		"rpi-tftp/a1b2c3d4/config.txt":                      "kernel=kernel8.img\n",
 		"firmware/snponly-aarch64.efi":                      "MZ",
 	}, "media_sets: [aarch64-rpi]\ntftp_tree: rpi-tftp\narm64_ipxe: firmware/snponly-aarch64.efi\n")
 }
@@ -93,7 +93,7 @@ func TestStageNetbootMedia_UploadsVerifiesAndSkipsWhenCurrent(t *testing.T) {
 	paths, err := stageNetbootMedia(t.Context(), host, build, remote, discard())
 	require.NoError(t, err)
 	assert.Equal(t, netbootMediaPaths{tftpDir: "/data/rpi-tftp", arm64IPXE: "/data/firmware/snponly-aarch64.efi"}, paths)
-	data, err := os.ReadFile(filepath.Join(remote, "rpi-tftp", "9ffefdef", "config.txt"))
+	data, err := os.ReadFile(filepath.Join(remote, "rpi-tftp", "a1b2c3d4", "config.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, "kernel=kernel8.img\n", string(data), "the per-device directory is staged as built")
 	require.NotEmpty(t, host.uploads)
@@ -103,6 +103,38 @@ func TestStageNetbootMedia_UploadsVerifiesAndSkipsWhenCurrent(t *testing.T) {
 	_, err = stageNetbootMedia(t.Context(), host, build, remote, discard())
 	require.NoError(t, err)
 	assert.Empty(t, host.uploads, "an unchanged build is not uploaded again")
+}
+
+// TestStageNetbootMedia_X86_64IPXEOverridesTheDownload: pxeboot does not
+// download a firmware file it has an override for, so the signed iPXE has to
+// reach its command line as ipxe.efi.
+func TestStageNetbootMedia_X86_64IPXEOverridesTheDownload(t *testing.T) {
+	const override = "--firmware-override ipxe.efi="
+	build := writeBuild(t, map[string]string{
+		"media/x86_64-lts/" + container.MediaSetDescriptor: "name: x86_64-lts\n",
+		"firmware/ipxe.efi": "MZ signed",
+	}, "media_sets: [x86_64-lts]\nx86_64_ipxe: firmware/ipxe.efi\n")
+	remote := t.TempDir()
+	paths, err := stageNetbootMedia(t.Context(), &localHost{}, build, remote, discard())
+	require.NoError(t, err)
+	assert.Equal(t, netbootMediaPaths{x86IPXE: "/data/firmware/ipxe.efi"}, paths)
+	data, err := os.ReadFile(filepath.Join(remote, "firmware", "ipxe.efi"))
+	require.NoError(t, err)
+	assert.Equal(t, "MZ signed", string(data))
+
+	flags := bootstrapEnvFlags(&DeployConfig{netboot: paths})
+	assert.Contains(t, flags, "-e BOOTSTRAP_X86_64_IPXE='/data/firmware/ipxe.efi'")
+	args, stderr, err := pxebootArgs(t, "BOOTSTRAP_X86_64_IPXE="+paths.x86IPXE)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, args, override+"/data/firmware/ipxe.efi")
+
+	paths, err = stageNetbootMedia(t.Context(), &localHost{}, piBuild(t, "kernel"), t.TempDir(), discard())
+	require.NoError(t, err)
+	assert.Empty(t, paths.x86IPXE)
+	assert.NotContains(t, bootstrapEnvFlags(&DeployConfig{netboot: paths}), "BOOTSTRAP_X86_64_IPXE")
+	args, stderr, err = pxebootArgs(t)
+	require.NoError(t, err, stderr)
+	assert.NotContains(t, args, override, "without the file the download stays")
 }
 
 func TestStageNetbootMedia_ReplacesAChangedBuildWholesale(t *testing.T) {
@@ -194,7 +226,7 @@ func TestStageNetbootMedia_FileOutsideTheChecksumsIsReplaced(t *testing.T) {
 	require.NoError(t, err)
 	for _, extra := range []string{
 		filepath.Join(remote, "http-boot", "boot.img"),
-		filepath.Join(remote, "rpi-tftp", "9ffefdef", "extra.bin"),
+		filepath.Join(remote, "rpi-tftp", "a1b2c3d4", "extra.bin"),
 		filepath.Join(remote, "media", "aarch64-rpi", "extra.bin"),
 	} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(extra), 0o755))

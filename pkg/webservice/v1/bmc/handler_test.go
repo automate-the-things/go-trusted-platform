@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,6 +48,14 @@ type mockBMCService struct {
 	deleteUserFn        func(ctx context.Context, profileID uint64, slot uint8) error
 	setUserPasswordFn   func(ctx context.Context, profileID uint64, slot uint8, password string) error
 	setUserPrivilegeFn  func(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
+	setUserEnabledFn    func(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
+}
+
+func (m *mockBMCService) SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error {
+	if m.setUserEnabledFn != nil {
+		return m.setUserEnabledFn(ctx, profileID, slot, enabled)
+	}
+	return nil
 }
 
 func (m *mockBMCService) PowerOn(ctx context.Context, profileID uint64) error {
@@ -404,7 +413,7 @@ func TestPowerAction(t *testing.T) {
 			name:           "service_error",
 			profileID:      "42",
 			body:           PowerActionRequest{Action: "on"},
-			powerOnErr:     bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"},
+			powerOnErr:     bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"},
 			expectedStatus: http.StatusInternalServerError,
 		},
 		{
@@ -709,6 +718,54 @@ func TestMountISO(t *testing.T) {
 			t.Errorf("expected status 400, got %d", rw.lastStatus)
 		}
 	})
+
+	t.Run("invalid_iso_url", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			isoURL string
+		}{
+			{name: "no_scheme", isoURL: "os.iso"},
+			{name: "unsupported_scheme", isoURL: "ftp://images.example.com/os.iso"},
+			{name: "blank", isoURL: "   "},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				called := false
+				rw := &mockResponseWriter{}
+				h, err := NewHandler(HandlerParams{
+					Logger: newTestLogger(),
+					BMCService: &mockBMCService{
+						mountISOFn: func(context.Context, uint64, string) error {
+							called = true
+							return nil
+						},
+					},
+					ResponseWriter: rw,
+				})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				body, _ := json.Marshal(MountISORequest{ISOURL: tc.isoURL})
+				req := httptest.NewRequest("POST", "/bmc/42/virtual-media", bytes.NewReader(body))
+				rec := httptest.NewRecorder()
+
+				router := newTestRouter("POST", "/bmc/{profileID}/virtual-media", h.MountISO)
+				router.ServeHTTP(rec, req)
+
+				if rw.lastStatus != http.StatusBadRequest {
+					t.Errorf("expected status 400, got %d", rw.lastStatus)
+				}
+				var invalid ErrInvalidISOURL
+				if !errors.As(rw.lastErr, &invalid) {
+					t.Errorf("expected ErrInvalidISOURL, got %T: %v", rw.lastErr, rw.lastErr)
+				}
+				if called {
+					t.Errorf("BMC MountISO was called for iso_url %q", tc.isoURL)
+				}
+			})
+		}
+	})
 }
 
 func TestUnmountISO(t *testing.T) {
@@ -760,6 +817,128 @@ func TestUnmountISO(t *testing.T) {
 			t.Errorf("expected status 500, got %d", rw.lastStatus)
 		}
 	})
+}
+
+// runSetUserEnabled POSTs to an enable or disable route with no body and
+// returns the status written and what the service saw (#2489).
+func runSetUserEnabled(t *testing.T, path string, enable bool) (status int, calls int, gotProfile uint64, gotSlot uint8, gotEnabled bool) {
+	t.Helper()
+	rw := &mockResponseWriter{}
+	svc := &mockBMCService{
+		setUserEnabledFn: func(_ context.Context, profileID uint64, slot uint8, enabled bool) error {
+			calls++
+			gotProfile, gotSlot, gotEnabled = profileID, slot, enabled
+			return nil
+		},
+	}
+	h, err := NewHandler(HandlerParams{
+		Logger:         newTestLogger(),
+		BMCService:     svc,
+		ResponseWriter: rw,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	fn, tmpl := h.DisableUser, "/bmc/{profileID}/users/{slot}/disable"
+	if enable {
+		fn, tmpl = h.EnableUser, "/bmc/{profileID}/users/{slot}/enable"
+	}
+	req := httptest.NewRequest("POST", path, nil)
+	rec := httptest.NewRecorder()
+	newTestRouter("POST", tmpl, fn).ServeHTTP(rec, req)
+	return rw.lastStatus, calls, gotProfile, gotSlot, gotEnabled
+}
+
+func TestEnableUser_Returns200(t *testing.T) {
+	status, calls, profile, slot, enabled := runSetUserEnabled(t, "/bmc/42/users/3/enable", true)
+	if status != http.StatusOK {
+		t.Errorf("expected status 200, got %d", status)
+	}
+	if calls != 1 || profile != 42 || slot != 3 || !enabled {
+		t.Errorf("service saw calls=%d profile=%d slot=%d enabled=%v, want 1/42/3/true", calls, profile, slot, enabled)
+	}
+}
+
+func TestDisableUser_Returns200(t *testing.T) {
+	status, calls, profile, slot, enabled := runSetUserEnabled(t, "/bmc/42/users/3/disable", false)
+	if status != http.StatusOK {
+		t.Errorf("expected status 200, got %d", status)
+	}
+	if calls != 1 || profile != 42 || slot != 3 || enabled {
+		t.Errorf("service saw calls=%d profile=%d slot=%d enabled=%v, want 1/42/3/false", calls, profile, slot, enabled)
+	}
+}
+
+func TestEnableUser_BadSlot(t *testing.T) {
+	status, calls, _, _, _ := runSetUserEnabled(t, "/bmc/42/users/999/enable", true)
+	if status != http.StatusBadRequest {
+		t.Errorf("expected status 400, got %d", status)
+	}
+	if calls != 0 {
+		t.Errorf("service called %d times, want 0", calls)
+	}
+}
+
+// Profile ID 0 names no profile: both routes answer 400 and the backend
+// is never asked.
+func TestSetUserEnabled_ProfileZeroIs400(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		enabled bool
+	}{
+		{"/bmc/0/users/3/enable", true},
+		{"/bmc/0/users/3/disable", false},
+	} {
+		status, calls, _, _, _ := runSetUserEnabled(t, tc.path, tc.enabled)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", tc.path, status)
+		}
+		if calls != 0 {
+			t.Errorf("%s: service called %d times, want 0", tc.path, calls)
+		}
+	}
+}
+
+// Slots no account can have are a client error: slot 0 is refused by the
+// handler, and the profile's ErrInvalidConfig on the slot field (what the
+// IPMI manager answers for slot 64) is a 400, not a 500.
+func TestEnableUser_InvalidSlotIs400(t *testing.T) {
+	cases := []struct {
+		path      string
+		wantCalls int
+	}{
+		{"/bmc/42/users/0/enable", 0},
+		{"/bmc/42/users/64/enable", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			rw := &mockResponseWriter{}
+			calls := 0
+			svc := &mockBMCService{
+				setUserEnabledFn: func(_ context.Context, _ uint64, _ uint8, _ bool) error {
+					calls++
+					return bmcpkg.ErrInvalidConfig{Field: "slot", Reason: "slot must be in 1..63"}
+				},
+			}
+			h, err := NewHandler(HandlerParams{
+				Logger:         newTestLogger(),
+				BMCService:     svc,
+				ResponseWriter: rw,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			req := httptest.NewRequest("POST", tc.path, nil)
+			rec := httptest.NewRecorder()
+			newTestRouter("POST", "/bmc/{profileID}/users/{slot}/enable", h.EnableUser).ServeHTTP(rec, req)
+			if rw.lastStatus != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", rw.lastStatus)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("service called %d times, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
 }
 
 func TestVirtualMediaStatus(t *testing.T) {
@@ -850,7 +1029,7 @@ func TestGetSensors(t *testing.T) {
 		rw := &mockResponseWriter{}
 		svc := &mockBMCService{
 			getSensorsFn: func(ctx context.Context, profileID uint64) ([]bmcpkg.SensorReading, error) {
-				return nil, bmcpkg.ErrInventory{Cause: bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}}
+				return nil, bmcpkg.ErrInventory{Cause: bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}}
 			},
 		}
 		h, err := NewHandler(HandlerParams{
@@ -1154,7 +1333,7 @@ func TestProvision_GenericError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	bmSvc := &mockBaremetalService{
 		provisionFn: func(ctx context.Context, req baremetal.ProvisionRequest) (*baremetal.ProvisionResult, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1230,7 +1409,7 @@ func TestProvisionStatus_GenericError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	bmSvc := &mockBaremetalService{
 		statusFn: func(ctx context.Context, profileID uint64) (*baremetal.ProvisionResult, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1381,7 +1560,7 @@ func TestPowerStatus_ServiceError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	svc := &mockBMCService{
 		powerStatusFn: func(ctx context.Context, profileID uint64) (bmcpkg.PowerState, error) {
-			return bmcpkg.PowerStateUnknown, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return bmcpkg.PowerStateUnknown, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{
@@ -1452,7 +1631,7 @@ func TestVirtualMediaStatus_ServiceError(t *testing.T) {
 	rw := &mockResponseWriter{}
 	svc := &mockBMCService{
 		virtualMediaStatFn: func(ctx context.Context, profileID uint64) (*bmcpkg.VirtualMediaInfo, error) {
-			return nil, bmcpkg.ErrConnectionFailed{Address: "10.0.0.1"}
+			return nil, bmcpkg.ErrConnectionFailed{Address: "192.0.2.1"}
 		},
 	}
 	h, err := NewHandler(HandlerParams{

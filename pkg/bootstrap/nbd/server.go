@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build nbd
+
 package nbd
 
 import (
@@ -83,6 +85,9 @@ func NewServer(cfg Config) (*Server, error) {
 			// absence reaches VerifyConnection and is refused with
 			// ErrClientCertificateRequired rather than a generic alert.
 			ClientAuth: tls.RequestClientCert,
+			// The certificate is checked on every connection: no session
+			// is resumed.
+			SessionTicketsDisabled: true,
 		},
 		anchor:           cfg.Anchor,
 		identities:       identities,

@@ -64,7 +64,7 @@ type TestEnvConfig struct {
 	// ServerIP is the PXE server IP address (also serves as gateway).
 	ServerIP net.IP
 
-	// Subnet is the network subnet (e.g., 10.99.99.0/24).
+	// Subnet is the network subnet (e.g., 198.51.100.0/24).
 	Subnet *net.IPNet
 
 	// DHCPStart is the start of the DHCP IP range.
@@ -116,17 +116,17 @@ type TestEnvConfig struct {
 }
 
 // DefaultTestEnvConfig returns a TestEnvConfig with sensible defaults for testing.
-// It uses the 10.99.99.0/24 subnet for PXE boot testing.
+// It uses the 198.51.100.0/24 subnet for PXE boot testing.
 func DefaultTestEnvConfig() *TestEnvConfig {
-	_, subnet, _ := net.ParseCIDR("10.99.99.0/24")
+	_, subnet, _ := net.ParseCIDR("198.51.100.0/24")
 	return &TestEnvConfig{
 		BridgeName:    "pxe-br",
 		TapName:       "tap-pxe-client",
-		ServerIP:      net.ParseIP("10.99.99.1"),
+		ServerIP:      net.ParseIP("198.51.100.1"),
 		Subnet:        subnet,
-		DHCPStart:     net.ParseIP("10.99.99.100"),
-		DHCPEnd:       net.ParseIP("10.99.99.200"),
-		Gateway:       net.ParseIP("10.99.99.1"),
+		DHCPStart:     net.ParseIP("198.51.100.100"),
+		DHCPEnd:       net.ParseIP("198.51.100.200"),
+		Gateway:       net.ParseIP("198.51.100.1"),
 		DNS:           "8.8.8.8",
 		HTTPPort:      DefaultHTTPPort,
 		TFTPPort:      DefaultTFTPPort,

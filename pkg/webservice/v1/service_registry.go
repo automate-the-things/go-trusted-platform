@@ -14,9 +14,11 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +66,19 @@ type ServiceRegistry struct {
 	logger  *logging.Logger
 	writer  response.HttpWriter
 	entries map[string]*ServiceEntry
+	// unavailable holds the routes requireService mounted with the
+	// service-unavailable handler, keyed to the missing service's name.
+	unavailable map[*mux.Route]string
+	// backendChecks holds the services whose absence only their backend can
+	// report, checked for each capabilities listing.
+	backendChecks []backendCheck
+}
+
+// backendCheck asks a service's backend whether this node has the service.
+type backendCheck struct {
+	name   string
+	absent func(context.Context) bool
+	routes []*mux.Route
 }
 
 // ServiceEntry is a single service's wire status.
@@ -173,7 +188,86 @@ func (r *ServiceRegistry) requireService(
 		route = route.MatcherFunc(excludeSubtreeMatcher(prefix, excludePrefixes))
 	}
 	route.HandlerFunc(handler)
-	router.HandleFunc(prefix, handler)
+	exact := router.HandleFunc(prefix, handler)
+	r.recordUnavailable(name, route, exact)
+}
+
+// recordUnavailable remembers the routes requireService mounted with the
+// service-unavailable handler, so the capabilities listing reports exactly
+// those routes as not configured.
+func (r *ServiceRegistry) recordUnavailable(name string, routes ...*mux.Route) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unavailable == nil {
+		r.unavailable = map[*mux.Route]string{}
+	}
+	for _, route := range routes {
+		r.unavailable[route] = name
+	}
+}
+
+// recordBackendCheck remembers the routes of a service that may be absent
+// behind a backend in another process, which can start after this one or come
+// back with a different configuration. absent is called for each capabilities
+// listing and may be called concurrently; it reports true only when the
+// backend answered that it does not have the service.
+func (r *ServiceRegistry) recordBackendCheck(name string, absent func(context.Context) bool, routes ...*mux.Route) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.backendChecks = append(r.backendChecks, backendCheck{name: name, absent: absent, routes: routes})
+}
+
+// backendCheckTimeout bounds the checks of recordBackendCheck. It is shorter
+// than capabilitiesCheckDeadline, so a backend that does not answer leaves
+// time for the route checks of the same capabilities request.
+const backendCheckTimeout = 2 * time.Second
+
+// unavailableRoutes returns the routes no request can use on this node,
+// keyed to the missing service's name: those served by the
+// service-unavailable handler, and those whose backend answers that it does
+// not have the service. An absent backend is the more lasting cause, so its
+// name wins. The checks run together until ctx ends or backendCheckTimeout
+// passes; a backend that has not answered by then is not known to be absent,
+// so its routes are not listed.
+func (r *ServiceRegistry) unavailableRoutes(ctx context.Context) map[*mux.Route]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	out := make(map[*mux.Route]string, len(r.unavailable))
+	for route, name := range r.unavailable {
+		out[route] = name
+	}
+	checks := slices.Clone(r.backendChecks)
+	r.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(ctx, backendCheckTimeout)
+	defer cancel()
+
+	// Buffered, so a check that outlives ctx still ends.
+	absent := make(chan *backendCheck, len(checks))
+	for i := range checks {
+		go func(check *backendCheck) {
+			if !check.absent(ctx) {
+				check = nil
+			}
+			absent <- check
+		}(&checks[i])
+	}
+	for range checks {
+		select {
+		case check := <-absent:
+			if check == nil {
+				continue
+			}
+			for _, route := range check.routes {
+				out[route] = check.name
+			}
+		case <-ctx.Done():
+			return out
+		}
+	}
+	return out
 }
 
 // excludeSubtreeMatcher returns a mux matcher that rejects requests

@@ -164,7 +164,7 @@ func NewReporter(cfg ReporterConfig) (*Reporter, error) {
 	}
 	if cfg.HTTPClient == nil {
 		tlsCfg := &tls.Config{
-			MinVersion: tls.VersionTLS12,
+			MinVersion: tls.VersionTLS13,
 			RootCAs:    cfg.RootCAs, // nil → system roots
 		}
 		cfg.HTTPClient = &http.Client{
@@ -272,6 +272,11 @@ func (r *Reporter) DeleteVPNLease(ctx context.Context, tenantID, leaseID string)
 func (r *Reporter) vpnLeasesPath() string {
 	return "/api/v1/gateway/vpn-leases/" + url.PathEscape(r.cfg.GatewayID)
 }
+
+// GatewayID is the gateway identity the reporter is bound to: the
+// certificate CN BuildReporter checks, so it proves which gateway wrote a
+// record.
+func (r *Reporter) GatewayID() string { return r.cfg.GatewayID }
 
 // send makes one request to the control plane and returns the status. A
 // status of 400 or above is a MessageError carrying the CP's answer.

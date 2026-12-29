@@ -16,33 +16,107 @@ package gateway
 import (
 	"context"
 	"errors"
-	"strings"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
-	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
 )
+
+// TestGatewayStartSweepsOnlyInThePrivilegedProcess: the routing, proxy, VPN
+// and parser children drop their credentials before Gateway.Start and hold
+// no FHRP addresses, so they never sweep the VIP inventory, with FHRP on or
+// off and with the root-owned fhrp state directory unreadable to them. The
+// datapath child, which hosts FHRP, sweeps.
+func TestGatewayStartSweepsOnlyInThePrivilegedProcess(t *testing.T) {
+	recorded := netip.MustParsePrefix("198.51.100.1/24")
+	inventory := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+		require.NoError(t, fhrp.NewInventory(path).Record("trusted1", 20, recorded))
+		return path
+	}
+	// unreadable stands in for the 0700 root-owned fhrp/ an unprivileged
+	// child cannot read: the inventory path is a directory, which no
+	// load can read as a file, root included.
+	unreadable := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+		require.NoError(t, os.MkdirAll(path, 0o700))
+		return path
+	}
+	start := func(t *testing.T, cfg *GatewayConfig) error {
+		t.Helper()
+		gw, err := NewGateway(cfg)
+		require.NoError(t, err)
+		err = gw.Start(context.Background())
+		if err == nil {
+			t.Cleanup(func() { _ = gw.Stop(context.Background()) })
+		}
+		return err
+	}
+
+	// The hostfw child keeps CAP_NET_ADMIN but not the fhrp state
+	// directory (#2610 slice 12): it never sweeps either.
+	for _, hosted := range []string{ServiceTransit, ServiceProxy, ServiceManagementVPN, ServiceDHCP, ServiceHostFW} {
+		for _, fhrpOn := range []bool{false, true} {
+			name := hosted + "/fhrp-off"
+			if fhrpOn {
+				name = hosted + "/fhrp-on"
+			}
+			t.Run(name, func(t *testing.T) {
+				for _, path := range []string{unreadable(t), inventory(t)} {
+					programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+					cfg := baseGatewayConfig("fhrp-sweep-child")
+					if fhrpOn {
+						cfg.FHRP = ownerFHRPConfig()
+					}
+					cfg.HostedServices = []string{hosted}
+					cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+
+					require.NoError(t, start(t, cfg), "an unprivileged child never reads the FHRP inventory")
+					assert.Empty(t, programmer.Deleted(), "an unprivileged child never sweeps")
+				}
+			})
+		}
+	}
+
+	t.Run("the datapath child sweeps", func(t *testing.T) {
+		path := inventory(t)
+		programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+		cfg := baseGatewayConfig("fhrp-sweep-datapath")
+		cfg.HostedServices = []string{ServiceFHRP}
+		cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+
+		require.NoError(t, start(t, cfg))
+		assert.Equal(t, []netip.Prefix{recorded}, programmer.Deleted())
+	})
+
+	t.Run("a datapath child cannot start on an unreadable inventory", func(t *testing.T) {
+		cfg := baseGatewayConfig("fhrp-sweep-datapath-unreadable")
+		cfg.HostedServices = []string{ServiceFHRP}
+		cfg.Host = &HostRuntime{FHRPProgrammer: &fakeFHRPProgrammer{}, FHRPInventory: unreadable(t)}
+
+		var startup *ErrStartupFailed
+		require.ErrorAs(t, start(t, cfg), &startup)
+	})
+}
 
 // validConfig is a gateway with one runnable service — the firewall on
 // the fake OVS runtime — so lifecycle tests exercise a real backed handler
 // rather than a stub that flips a bool (#568).
 func validConfig() *GatewayConfig {
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            "test-gateway",
-		NodeID:        12345,
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Firewall:      &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
-		Runtime:       newTestRuntime(),
+		Enabled:  true,
+		ID:       "test-gateway",
+		NodeID:   12345,
+		Firewall: &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
+		Runtime:  newTestRuntime(),
 	}
-}
-
-// validNodeMetrics returns valid metrics that meet all requirements.
-func validNodeMetrics() (float64, time.Duration, float64) {
-	reputation := 0.90
-	age := time.Duration(MinAgeDays+10) * 24 * time.Hour
-	uptime := 99.0
-	return reputation, age, uptime
 }
 
 func TestNewGateway(t *testing.T) {
@@ -73,11 +147,8 @@ func TestNewGateway(t *testing.T) {
 		{
 			name: "valid config - no services enabled",
 			config: &GatewayConfig{
-				Enabled:       true,
-				ID:            "gw-no-services",
-				MinReputation: MinReputation,
-				MinAgeDays:    MinAgeDays,
-				MinUptimePct:  MinUptimePct,
+				Enabled: true,
+				ID:      "gw-no-services",
 			},
 			expectError: nil,
 		},
@@ -124,8 +195,6 @@ func TestGateway_StartStop(t *testing.T) {
 	}
 
 	// Set valid metrics
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	ctx := context.Background()
 
@@ -168,32 +237,6 @@ func TestGateway_StartStop(t *testing.T) {
 	}
 }
 
-func TestGateway_StartWithInvalidMetrics(t *testing.T) {
-	cfg := validConfig()
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-
-	ctx := context.Background()
-
-	// Don't set metrics (default zero values)
-	err = gw.Start(ctx)
-	if err == nil {
-		t.Fatal("expected error when starting with invalid metrics")
-	}
-
-	var startErr *ErrStartupFailed
-	if !errors.As(err, &startErr) {
-		t.Errorf("expected ErrStartupFailed, got %T: %v", err, err)
-	}
-
-	// Verify gateway is not running
-	if gw.IsRunning() {
-		t.Error("gateway should not be running after failed start")
-	}
-}
-
 func TestGateway_ConfigDrivenServiceLoading(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	gw := startGateway(t, cfg)
@@ -213,20 +256,14 @@ func TestGateway_ConfigDrivenServiceLoading(t *testing.T) {
 func TestGateway_MissingConfigSectionNotStarted(t *testing.T) {
 	// Config with no service sections
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "empty-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "empty-gw",
 	}
 
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
@@ -245,14 +282,11 @@ func TestGateway_EnabledFalseNotStarted(t *testing.T) {
 	// Sections present but disabled register no handler at all — neither a
 	// backed one nor a refusal.
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "disabled-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Overlay:       &OverlayServiceConfig{Enabled: false},
-		Edge:          &EdgeConfig{Enabled: false, MaxDevices: 100, MaxServices: 50},
-		Firewall:      &FirewallConfig{Enabled: false},
+		Enabled:  true,
+		ID:       "disabled-gw",
+		Overlay:  &OverlayServiceConfig{Enabled: false},
+		Edge:     &EdgeConfig{Enabled: false, MaxDevices: 100, MaxServices: 50},
+		Firewall: &FirewallConfig{Enabled: false},
 	}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
@@ -272,7 +306,7 @@ func TestGateway_MultipleServicesConfig(t *testing.T) {
 	cfg.ID = "multi-gw"
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
 	cfg.Uplinks = []UplinkConfig{{Name: "eth0", MTU: 1500}}
-	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "10.0.100.0/24"}
+	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "192.0.2.0/24"}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
 
@@ -307,9 +341,6 @@ func TestGateway_GetStatus(t *testing.T) {
 		t.Errorf("status ID = %q, want %q", status.ID, cfg.ID)
 	}
 
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
-
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
 		t.Fatalf("failed to start gateway: %v", err)
@@ -329,46 +360,6 @@ func TestGateway_GetStatus(t *testing.T) {
 	}
 }
 
-func TestGateway_MeetsRequirements(t *testing.T) {
-	cfg := validConfig()
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-
-	// Without setting metrics, should fail
-	if err := gw.MeetsRequirements(); err == nil {
-		t.Error("expected error when requirements not met")
-	}
-
-	// Set valid metrics
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
-
-	// Should pass now
-	if err := gw.MeetsRequirements(); err != nil {
-		t.Errorf("expected requirements to be met: %v", err)
-	}
-
-	// Set low reputation
-	gw.SetNodeMetrics(0.5, age, uptime)
-	if err := gw.MeetsRequirements(); err == nil {
-		t.Error("expected error when reputation too low")
-	}
-
-	// Reset and set low age
-	gw.SetNodeMetrics(rep, 10*24*time.Hour, uptime)
-	if err := gw.MeetsRequirements(); err == nil {
-		t.Error("expected error when age too young")
-	}
-
-	// Reset and set low uptime
-	gw.SetNodeMetrics(rep, age, 50.0)
-	if err := gw.MeetsRequirements(); err == nil {
-		t.Error("expected error when uptime too low")
-	}
-}
-
 func TestGateway_IsOperational(t *testing.T) {
 	cfg := validConfig()
 	gw, err := NewGateway(cfg)
@@ -380,9 +371,6 @@ func TestGateway_IsOperational(t *testing.T) {
 	if gw.IsOperational() {
 		t.Error("gateway should not be operational when stopped")
 	}
-
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
@@ -428,7 +416,7 @@ func TestGateway_GetConfig(t *testing.T) {
 func TestGateway_ActiveServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "active-svc-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
@@ -439,31 +427,6 @@ func TestGateway_ActiveServices(t *testing.T) {
 	}
 	if services[0] != ServiceFirewall || services[1] != ServiceTunnels {
 		t.Errorf("services = %v, want [firewall tunnels] in declared order", services)
-	}
-}
-
-func TestGateway_SetNodeMetrics(t *testing.T) {
-	cfg := validConfig()
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-
-	rep := 0.95
-	age := 200 * 24 * time.Hour
-	uptime := 99.5
-
-	gw.SetNodeMetrics(rep, age, uptime)
-
-	node := gw.GetNode()
-	if node.Reputation != rep {
-		t.Errorf("reputation = %v, want %v", node.Reputation, rep)
-	}
-	if node.Age != age {
-		t.Errorf("age = %v, want %v", node.Age, age)
-	}
-	if node.Uptime != uptime {
-		t.Errorf("uptime = %v, want %v", node.Uptime, uptime)
 	}
 }
 
@@ -478,9 +441,6 @@ func TestGateway_Uptime(t *testing.T) {
 	if gw.Uptime() != 0 {
 		t.Errorf("uptime when stopped = %v, want 0", gw.Uptime())
 	}
-
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
@@ -497,7 +457,7 @@ func TestGateway_Uptime(t *testing.T) {
 func TestGateway_StopCleansUpServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "cleanup-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 
@@ -522,9 +482,6 @@ func TestGateway_ConcurrentOperations(t *testing.T) {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
 
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
-
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
 		t.Fatalf("failed to start gateway: %v", err)
@@ -547,25 +504,6 @@ func TestGateway_ConcurrentOperations(t *testing.T) {
 
 	for i := 0; i < 10; i++ {
 		<-done
-	}
-}
-
-func TestFormatHelpers(t *testing.T) {
-	tests := []struct {
-		input    float64
-		expected string
-	}{
-		{95.0, "95.0%"},
-		{99.9, "99.9%"},
-		{0.0, "0.0%"},
-		{100.0, "100.0%"},
-	}
-
-	for _, tt := range tests {
-		result := formatPercent(tt.input)
-		if result != tt.expected {
-			t.Errorf("formatPercent(%v) = %q, want %q", tt.input, result, tt.expected)
-		}
 	}
 }
 
@@ -595,38 +533,73 @@ func TestGateway_DisabledConfig(t *testing.T) {
 	}
 }
 
-func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "test-gateway",
-		MinReputation: 0.90, // Higher than default
-		MinAgeDays:    200,  // Higher than default
-		MinUptimePct:  98.0, // Higher than default
-		Overlay:       validOverlayServiceConfig(),
-	}
+// A disabled gateway skips validation of its sections, so Start refuses it
+// before any side effect: no FHRP sweep, no handler start, and it stays
+// stopped (#3232). BuildGateway refuses it too; this covers direct callers
+// of NewGateway.
+func TestGateway_DisabledGatewayNeverStarts(t *testing.T) {
+	recorded := netip.MustParsePrefix("198.51.100.1/24")
+	path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+	require.NoError(t, fhrp.NewInventory(path).Record("trusted1", 20, recorded))
+	programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+
+	cfg := baseGatewayConfig("disabled-gateway")
+	cfg.Enabled = false
+	cfg.FHRP = ownerFHRPConfig()
+	cfg.Overlay = validOverlayServiceConfig()
+	cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
 
 	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
+	require.NoError(t, err)
 
-	// Set metrics that meet default but not custom requirements
-	gw.SetNodeMetrics(0.88, 180*24*time.Hour, 96.0)
+	err = gw.Start(context.Background())
+	require.ErrorIs(t, err, ErrConfigurationInvalid)
+	var startup *ErrStartupFailed
+	require.ErrorAs(t, err, &startup)
+	assert.Equal(t, "enabled-check", startup.Phase)
 
-	err = gw.MeetsRequirements()
-	if err == nil {
-		t.Error("expected error when metrics don't meet custom thresholds")
-	}
+	assert.Equal(t, GatewayStateStopped, gw.GetState())
+	assert.False(t, gw.IsRunning())
+	assert.Empty(t, gw.ActiveServices(), "no handler starts on a disabled gateway")
+	assert.Empty(t, programmer.Deleted(), "a disabled gateway never sweeps FHRP addresses")
+	assert.Zero(t, gw.Uptime())
 
-	var reqErr *ErrRequirementsNotMet
-	if !errors.As(err, &reqErr) {
-		t.Errorf("expected ErrRequirementsNotMet, got %T: %v", err, err)
-	}
+	// A second attempt is refused the same way: the gateway never left
+	// the stopped state.
+	require.ErrorIs(t, gw.Start(context.Background()), ErrConfigurationInvalid)
+}
 
-	// Verify there are multiple failed checks
-	if len(reqErr.Checks) == 0 {
-		t.Error("expected failed checks in error")
-	}
+// Enabled set true on the config after a disabled construction does not
+// let the gateway start: its sections, and here its empty ID, were never
+// validated, which NewGateway would refuse for an enabled gateway.
+func TestGateway_EnabledAfterConstructionNeverStarts(t *testing.T) {
+	recorded := netip.MustParsePrefix("198.51.100.1/24")
+	path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+	require.NoError(t, fhrp.NewInventory(path).Record("trusted1", 20, recorded))
+	programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+
+	cfg := baseGatewayConfig("")
+	cfg.Enabled = true
+	_, err := NewGateway(cfg)
+	require.Error(t, err, "an enabled gateway with an empty ID fails validation")
+
+	cfg = baseGatewayConfig("")
+	cfg.Enabled = false
+	cfg.FHRP = ownerFHRPConfig()
+	cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+	gw, err := NewGateway(cfg)
+	require.NoError(t, err)
+
+	gw.GetConfig().Enabled = true
+	err = gw.Start(context.Background())
+	require.ErrorIs(t, err, ErrConfigurationInvalid)
+	var startup *ErrStartupFailed
+	require.ErrorAs(t, err, &startup)
+	assert.Equal(t, "enabled-check", startup.Phase)
+	assert.Equal(t, GatewayStateStopped, gw.GetState())
+	assert.False(t, gw.IsRunning())
+	assert.Empty(t, gw.ActiveServices())
+	assert.Empty(t, programmer.Deleted(), "an unvalidated gateway never sweeps FHRP addresses")
 }
 
 // TestServiceHandler_RefusedSections replaces the three stub-handler tests
@@ -634,15 +607,14 @@ func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
 // cannot run, and their handlers say so with a typed error instead of
 // flipping a bool.
 func TestServiceHandler_RefusedSections(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := baseGatewayConfig("refused-handlers")
-	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
-	cfg.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	for _, name := range []string{ServiceEdge, ServiceDHCP, ServicePXE} {
+	for _, name := range []string{ServiceEdge} {
 		handler, ok := gw.serviceHandlers[name]
 		if !ok {
 			t.Fatalf("%s handler not registered", name)
@@ -671,7 +643,7 @@ func TestGateway_TunnelConfig(t *testing.T) {
 	mgr := &fakeTunnelManager{}
 	cfg := baseGatewayConfig("tunnel-gw")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
+		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw := startGateway(t, cfg)
@@ -687,22 +659,16 @@ func TestGateway_TunnelConfig(t *testing.T) {
 
 func TestGateway_FirewallConfig(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "fw-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		Firewall:      &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
-		Runtime:       newTestRuntime(),
+		Enabled:  true,
+		ID:       "fw-gw",
+		Firewall: &FirewallConfig{Enabled: true, DefaultPolicy: "deny"},
+		Runtime:  newTestRuntime(),
 	}
 
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
@@ -712,26 +678,6 @@ func TestGateway_FirewallConfig(t *testing.T) {
 
 	if !gw.HasService(ServiceFirewall) {
 		t.Error("firewall service should be active")
-	}
-}
-
-func TestGateway_DHCPConfig(t *testing.T) {
-	// DHCP is an enabled section the gateway cannot run yet: no IPAM
-	// allocator exists in gatewayd. Starting must say so, not pretend.
-	cfg := baseGatewayConfig("dhcp-gw")
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-	gw.SetNodeMetrics(validNodeMetrics())
-	err = gw.Start(context.Background())
-	var unavailable *ErrServiceUnavailable
-	if !errors.As(err, &unavailable) || unavailable.Service != ServiceDHCP {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable for dhcp", err)
-	}
-	if !strings.Contains(unavailable.Reason, "IPAM") {
-		t.Errorf("reason should name the missing allocator: %q", unavailable.Reason)
 	}
 }
 
@@ -746,6 +692,94 @@ func (h *registeredTestHandler) Start(ctx context.Context) error { h.active = tr
 func (h *registeredTestHandler) Stop(ctx context.Context) error  { h.active = false; return nil }
 func (h *registeredTestHandler) IsActive() bool                  { return h.active }
 func (h *registeredTestHandler) Health() error                   { return nil }
+
+// flakyStopHandler is a ServiceHandler whose Stop fails failStops times
+// before it succeeds.
+type flakyStopHandler struct {
+	name      string
+	active    bool
+	failStops int
+	stopCalls int
+}
+
+func (h *flakyStopHandler) Name() string                    { return h.name }
+func (h *flakyStopHandler) Start(ctx context.Context) error { h.active = true; return nil }
+func (h *flakyStopHandler) Stop(ctx context.Context) error {
+	h.stopCalls++
+	if h.failStops > 0 {
+		h.failStops--
+		return &ErrServiceUnavailable{Service: h.name, Reason: "test stop failure"}
+	}
+	h.active = false
+	return nil
+}
+func (h *flakyStopHandler) IsActive() bool { return h.active }
+func (h *flakyStopHandler) Health() error  { return nil }
+
+// startFlakyPair starts a gateway with handlers a then b.
+func startFlakyPair(t *testing.T, id string, a, b *flakyStopHandler) *Gateway {
+	t.Helper()
+	gw, err := NewGateway(baseGatewayConfig(id))
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	for _, h := range []*flakyStopHandler{a, b} {
+		if err := gw.RegisterServiceHandler(h); err != nil {
+			t.Fatalf("register %s: %v", h.name, err)
+		}
+	}
+	if err := gw.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	return gw
+}
+
+// TestGatewayStopRetriesAfterAPartialFailure: a Stop that fails part-way
+// keeps only the services not yet stopped, so the next Stop starts with
+// the one that failed and never re-stops the ones already down.
+func TestGatewayStopRetriesAfterAPartialFailure(t *testing.T) {
+	t.Run("the later service fails", func(t *testing.T) {
+		a := &flakyStopHandler{name: "a"}
+		b := &flakyStopHandler{name: "b", failStops: 1}
+		gw := startFlakyPair(t, "stop-partial", a, b)
+
+		var shutdown *ErrShutdownFailed
+		if err := gw.Stop(context.Background()); !errors.As(err, &shutdown) {
+			t.Fatalf("first Stop = %v, want *ErrShutdownFailed", err)
+		}
+		if a.stopCalls != 0 {
+			t.Fatalf("a stopped %d times after b failed, want 0", a.stopCalls)
+		}
+		if err := gw.Stop(context.Background()); err != nil {
+			t.Fatalf("second Stop: %v", err)
+		}
+		if b.stopCalls != 2 || a.stopCalls != 1 {
+			t.Fatalf("stop calls b=%d a=%d, want b=2 a=1", b.stopCalls, a.stopCalls)
+		}
+		if got := gw.ActiveServices(); len(got) != 0 {
+			t.Fatalf("ActiveServices = %v, want none", got)
+		}
+	})
+
+	t.Run("the earlier service fails after the later one stopped", func(t *testing.T) {
+		a := &flakyStopHandler{name: "a", failStops: 1}
+		b := &flakyStopHandler{name: "b"}
+		gw := startFlakyPair(t, "stop-partial-earlier", a, b)
+
+		if err := gw.Stop(context.Background()); err == nil {
+			t.Fatal("first Stop succeeded, want a failure from a")
+		}
+		if got := gw.ActiveServices(); len(got) != 1 || got[0] != "a" {
+			t.Fatalf("ActiveServices after a failed = %v, want [a]", got)
+		}
+		if err := gw.Stop(context.Background()); err != nil {
+			t.Fatalf("second Stop: %v", err)
+		}
+		if b.stopCalls != 1 || a.stopCalls != 2 {
+			t.Fatalf("stop calls b=%d a=%d, want b=1 a=2", b.stopCalls, a.stopCalls)
+		}
+	})
+}
 
 func TestGateway_RegisterServiceHandler(t *testing.T) {
 	gw, err := NewGateway(validConfig())
@@ -766,7 +800,6 @@ func TestGateway_RegisterServiceHandler(t *testing.T) {
 	}
 
 	// The registered handler participates in the start/stop lifecycle.
-	gw.SetNodeMetrics(validNodeMetrics())
 	ctx := context.Background()
 	if err := gw.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

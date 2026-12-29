@@ -60,7 +60,13 @@ type DeviceGRPCService struct {
 	// answers Unavailable.
 	bootCA BootCABundle
 	boot   BootProvider
-	logger *slog.Logger
+	// challenges holds the single-use nonces IssueAttestationChallenge
+	// issues and AttestDevice consumes (#2136).
+	challenges *attestChallengeStore
+	// challengeRequired makes AttestDevice refuse a request without a
+	// challenge_id (WithDeviceAttestChallengeRequired).
+	challengeRequired bool
+	logger            *slog.Logger
 }
 
 // DeviceGRPCOption configures optional dependencies of a DeviceGRPCService.
@@ -91,6 +97,7 @@ func NewDeviceGRPCService(
 	s := &DeviceGRPCService{
 		deviceService:  deviceService,
 		profileService: profileService,
+		challenges:     newAttestChallengeStore(),
 		logger:         logger,
 	}
 	for _, opt := range opts {
@@ -504,7 +511,7 @@ func (s *DeviceGRPCService) CountProfiles(
 	}, nil
 }
 
-// ActivateDevice activates a device and transitions it to production network.
+// ActivateDevice checks the profile and VLAN a device would be admitted to; it changes no state.
 func (s *DeviceGRPCService) ActivateDevice(
 	ctx context.Context,
 	req *platformv1.ActivateDeviceRequest,
@@ -517,6 +524,11 @@ func (s *DeviceGRPCService) ActivateDevice(
 	device, err := s.deviceService.FindBySerial(ctx, req.GetSerial())
 	if err != nil {
 		return nil, s.toGRPCError(err)
+	}
+	// Revoked and suspended devices are refused, as the boot route refuses
+	// them: never report a VLAN the device would not be admitted to.
+	if device.State == entities.DeviceStateRevoked || device.State == entities.DeviceStateSuspended {
+		return nil, status.Errorf(codes.FailedPrecondition, "device cannot be admitted: serial=%s state=%s", device.Serial, device.State)
 	}
 
 	// Find matching profile
@@ -536,7 +548,7 @@ func (s *DeviceGRPCService) ActivateDevice(
 		vlan = uint32(prodNet.VLAN)
 	}
 
-	s.logger.Info("device activated",
+	s.logger.Info("device activation check",
 		"serial", req.GetSerial(),
 		"vlan", vlan,
 	)
@@ -737,6 +749,7 @@ func (s *DeviceGRPCService) pbToProfile(pb *platformv1.DeviceProfile) (*entities
 		MACAddress:            pb.GetMacAddress(),
 		TLSServerName:         pb.GetTlsServerName(),
 		DICEDeviceID:          pb.GetDiceDeviceId(),
+		DeviceClass:           entities.DeviceClass(pb.GetDeviceClass()),
 		GoldenFWHash:          pb.GetGoldenFwHash(),
 		Assigned:              pb.GetAssigned(),
 		// PCRBaseline is deliberately NOT mapped: the baseline is read-only
@@ -846,6 +859,7 @@ func (s *DeviceGRPCService) profileToPb(p *entities.DeviceProfile) *platformv1.D
 		MacAddress:            p.MACAddress,
 		TlsServerName:         p.TLSServerName,
 		DiceDeviceId:          p.DICEDeviceID,
+		DeviceClass:           string(p.DeviceClass),
 		GoldenFwHash:          p.GoldenFWHash,
 		Assigned:              p.Assigned,
 		PcrBaseline:           grpcapi.EntityPCRBaselineToProto(p.PCRBaseline),
@@ -1088,6 +1102,7 @@ func deviceStatusError(err error) error {
 	// Typed validation failures from the service layer are client errors.
 	var (
 		vlans            device.ErrProfileVLANsNotDistinct
+		retiredNetwork   device.ErrRetiredNetworkKey
 		tlsClear         device.ErrTLSServerNameClearConflict
 		identityRequired device.ErrDeviceIdentityRequired
 		templateID       device.ErrInvalidTemplateID
@@ -1096,12 +1111,14 @@ func deviceStatusError(err error) error {
 		badEvidence      ErrInvalidAttestationEvidence
 		diceDeviceID     entities.ErrInvalidDICEDeviceID
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
+		deviceClass      entities.ErrInvalidDeviceClass
 	)
-	if errors.As(err, &vlans) || errors.As(err, &tlsClear) ||
+	if errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
+		errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||
 		errors.As(err, &badEvidence) || errors.As(err, &diceDeviceID) ||
-		errors.As(err, &goldenFWHash) {
+		errors.As(err, &goldenFWHash) || errors.As(err, &deviceClass) {
 		return status.Error(codes.InvalidArgument, errStr)
 	}
 	var noConfig device.ErrNoMatchingConfig
@@ -1169,6 +1186,13 @@ func containsSubstring(s, substr string) bool {
 // rather than parsing a status message. Errors are reserved for calls that
 // could not be evaluated at all — an unknown device, unusable evidence, a
 // device with no trustworthy attestation key.
+//
+// A challenge_id binds the quote to a server-issued single-use nonce
+// (IssueAttestationChallenge, #2136): the challenge is consumed, then must be
+// live, for this device and the caller's tenant, and its nonce must be the
+// evidence nonce, all before the verifier runs. Without a challenge_id the
+// call is refused only when the service was built with
+// WithDeviceAttestChallengeRequired.
 func (s *DeviceGRPCService) AttestDevice(
 	ctx context.Context,
 	req *platformv1.AttestDeviceRequest,
@@ -1179,7 +1203,19 @@ func (s *DeviceGRPCService) AttestDevice(
 	if len(req.GetEvidence()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "evidence is required")
 	}
+	if err := s.checkAttestChallenge(ctx, req); err != nil {
+		return nil, err
+	}
+	return s.attestVerdict(ctx, req)
+}
 
+// attestVerdict runs the quote verifier on req and reports its verdict. The
+// caller has already checked the evidence nonce: AttestDevice against the
+// issued challenge, AttestBootDevice against the connection's channel nonce.
+func (s *DeviceGRPCService) attestVerdict(
+	ctx context.Context,
+	req *platformv1.AttestDeviceRequest,
+) (*platformv1.AttestDeviceResponse, error) {
 	result, err := s.verifier.Verify(ctx, req.GetDeviceId(), req.GetEvidence())
 	if err != nil {
 		return nil, s.toGRPCError(err)

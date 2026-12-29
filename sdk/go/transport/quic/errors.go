@@ -129,6 +129,20 @@ func (e ErrInvalidArgsType) Error() string {
 	return fmt.Sprintf("unexpected request message type for gRPC method %s", e.Method)
 }
 
+// errUnknownDaemonService indicates a GetServiceStatus request names a
+// ServiceType the daemon has no service name for (UNSPECIFIED included),
+// so the request is refused before it is sent. It is unexported: the
+// adapter hands it back as a codes.InvalidArgument status naming the type,
+// so a caller never receives this type.
+type errUnknownDaemonService struct {
+	Service string
+}
+
+// Error implements the error interface.
+func (e errUnknownDaemonService) Error() string {
+	return fmt.Sprintf("unknown daemon service: %s", e.Service)
+}
+
 // ErrDurationClearNotSupported is returned when an IPAM pool update asks to
 // set a duration to zero over QUIC. The QUIC update keeps a zero duration,
 // so a clear cannot be expressed; send -1 to keep the value instead.
@@ -139,4 +153,18 @@ type ErrDurationClearNotSupported struct {
 // Error implements the error interface.
 func (e ErrDurationClearNotSupported) Error() string {
 	return fmt.Sprintf("QUIC cannot set %s to zero: the QUIC pool update keeps a zero duration (send -1 to keep it)", e.Field)
+}
+
+// ErrTPMSelectorUnsupported is returned when a TPM request names a key
+// selector the QUIC sub-operation cannot honour: GetAK reads the platform AK
+// through GetIAK, which takes no handle or algorithm, so a request that sets
+// either is refused before it is sent.
+type ErrTPMSelectorUnsupported struct {
+	Method string
+	Field  string
+}
+
+// Error implements the error interface.
+func (e ErrTPMSelectorUnsupported) Error() string {
+	return fmt.Sprintf("QUIC %s reads the platform AK only and cannot select a %s", e.Method, e.Field)
 }

@@ -130,8 +130,7 @@ type PodmanContainerConfig struct {
 	DNSSearch   []string
 
 	// Resources are the declared CPU, memory and process limits. They are
-	// applied by every launch path — the podman backend and the generated
-	// systemd unit or rc script alike — and are deliberately not measured,
+	// applied by the podman backend and are deliberately not measured,
 	// because a limit bounds what a workload may consume rather than what it
 	// runs or what it can reach. See AttestationSpec.
 	Resources ResourceConfig
@@ -187,12 +186,6 @@ type LifecycleNetworkManager interface {
 type OrchestratorConfig struct {
 	// Logger is the logger to use.
 	Logger *slog.Logger
-
-	// SystemdDir is the directory for systemd service files.
-	SystemdDir string
-
-	// RCDir is the directory for OpenRC service files.
-	RCDir string
 
 	// EnableAttestation enables TPM attestation for containers.
 	EnableAttestation bool
@@ -277,13 +270,6 @@ func WithLifecycleNetworkManager(network LifecycleNetworkManager) OrchestratorOp
 	}
 }
 
-// WithServiceManager sets the service manager.
-func WithServiceManager(service *ServiceManager) OrchestratorOption {
-	return func(o *Orchestrator) {
-		o.service = service
-	}
-}
-
 // WithImageManager sets the image manager.
 func WithImageManager(imageManager *ImageManager) OrchestratorOption {
 	return func(o *Orchestrator) {
@@ -302,14 +288,15 @@ type Orchestrator struct {
 	digests      ImageDigestResolver
 	policy       LifecyclePolicyEvaluator
 	network      LifecycleNetworkManager
-	service      *ServiceManager
 	imageManager *ImageManager
 
 	// launchRefusal, when set, is returned by every Create and Start: see
 	// WithLaunchRefusal.
 	launchRefusal error
 
-	// containers maps container IDs to Container instances.
+	// containers maps container IDs to Container instances. A stored
+	// Container is shared with every caller that looked it up, so it is never
+	// changed in place: see updateContainer.
 	containers sync.Map
 
 	// containersByName maps container names to IDs for fast lookup.
@@ -355,7 +342,6 @@ func NewOrchestrator(config OrchestratorConfig, opts ...OrchestratorOption) (*Or
 // 3. Pull image if not available locally
 // 4. Create container via Podman
 // 5. Record measurement in TPM (if attestation enabled)
-// 6. Setup standalone service (if configured)
 func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSpec) (*Container, error) {
 	if o.closed.Load() {
 		return nil, ErrOrchestratorClosed
@@ -429,28 +415,6 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		Spec:      spec,
 		CreatedAt: time.Now(),
 		Labels:    spec.Labels,
-	}
-
-	// Step 7: Setup standalone service (if configured)
-	if spec.Service.GetMode() == ServiceModeStandalone && o.service != nil {
-		containerConfig := &ContainerConfig{
-			Name:         spec.Name,
-			Image:        spec.Image,
-			Command:      spec.Command,
-			Args:         spec.Args,
-			Env:          spec.Env,
-			Mounts:       spec.Mounts,
-			Resources:    spec.Resources,
-			Network:      spec.Network,
-			Service:      spec.Service,
-			Labels:       spec.Labels,
-			Privileged:   spec.Privileged,
-			Capabilities: spec.Capabilities,
-			Ports:        spec.Ports,
-		}
-		if err := o.service.EnsureService(ctx, containerConfig); err != nil {
-			o.logger.Error("failed to create service", "container", spec.Name, "error", err)
-		}
 	}
 
 	// Store container in maps
@@ -610,17 +574,24 @@ func (o *Orchestrator) Start(ctx context.Context, id string) error {
 
 	// Refresh runtime details (PID) from the backend. A failed inspect is
 	// non-fatal: the container is running, only the PID is unknown.
-	if inspected, inspectErr := o.podman.InspectContainer(ctx, id); inspectErr != nil {
+	inspected, inspectErr := o.podman.InspectContainer(ctx, id)
+	if inspectErr != nil {
 		o.logger.Warn("failed to inspect container after start", "id", id, "error", inspectErr)
-	} else if inspected != nil {
-		container.Pid = inspected.PID
 	}
 
 	// Update container state
-	container.State = StateRunning
-	now := time.Now()
-	container.StartedAt = now
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		// The runtime's start time is the container's; the current time stands
+		// in only when the runtime does not report one.
+		c.StartedAt = time.Now()
+		if inspectErr == nil && inspected != nil {
+			c.Pid = inspected.PID
+			if inspected.StartedAt != nil && !inspected.StartedAt.IsZero() {
+				c.StartedAt = *inspected.StartedAt
+			}
+		}
+		c.State = StateRunning
+	})
 
 	o.logger.Info("started container", "id", id, "name", container.Name)
 	return nil
@@ -676,10 +647,10 @@ func (o *Orchestrator) Stop(ctx context.Context, id string, timeout time.Duratio
 	}
 
 	// Update container state
-	container.State = StateStopped
-	now := time.Now()
-	container.FinishedAt = now
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		c.State = StateStopped
+		c.FinishedAt = time.Now()
+	})
 
 	o.logger.Info("stopped container", "id", id, "name", container.Name)
 	return nil
@@ -731,13 +702,6 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 	if o.measurementRequired() {
 		if err := o.attestor.RecordContainerRemove(ctx, id, container.Name); err != nil {
 			o.logger.Error("failed to record container removal", "id", id, "error", err)
-		}
-	}
-
-	// Remove standalone service (if configured)
-	if container.Spec != nil && container.Spec.Service.GetMode() == ServiceModeStandalone && o.service != nil {
-		if err := o.service.RemoveService(ctx, container.Name); err != nil {
-			o.logger.Error("failed to remove service", "error", err)
 		}
 	}
 
@@ -840,11 +804,12 @@ func (o *Orchestrator) Wait(ctx context.Context, id string) (int, error) {
 		return 0, NewContainerError(id, container.Name, "podman_wait", err)
 	}
 
-	container.State = StateExited
-	container.ExitCode = exitCode
-	container.FinishedAt = time.Now()
-	container.Pid = 0
-	o.containers.Store(id, container)
+	o.updateContainer(container.ID, func(c *Container) {
+		c.State = StateExited
+		c.ExitCode = exitCode
+		c.FinishedAt = time.Now()
+		c.Pid = 0
+	})
 
 	return exitCode, nil
 }
@@ -1075,6 +1040,24 @@ func (o *Orchestrator) Close() error {
 
 	o.logger.Info("orchestrator closed")
 	return nil
+}
+
+// updateContainer replaces the cached container with a changed copy, so that a
+// caller which looked the container up keeps reading an unchanged one. change
+// may run more than once, when another update stores a copy in between. A
+// container that has left the cache is not put back.
+func (o *Orchestrator) updateContainer(id string, change func(*Container)) {
+	for {
+		value, ok := o.containers.Load(id)
+		if !ok {
+			return
+		}
+		updated := *value.(*Container)
+		change(&updated)
+		if o.containers.CompareAndSwap(id, value, &updated) {
+			return
+		}
+	}
 }
 
 // getContainer retrieves a container from the cache by ID or name.

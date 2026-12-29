@@ -15,7 +15,6 @@ package ipsec
 
 import (
 	"encoding/pem"
-	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
@@ -25,41 +24,67 @@ import (
 )
 
 func TestConnNameRoundTrip(t *testing.T) {
-	for _, s := range []string{"10.20.0.1", "fd00:20::1"} {
-		peer := netip.MustParseAddr(s)
-		got, ok := connPeer(connName(peer))
-		if !ok || got != peer {
-			t.Fatalf("connPeer(connName(%v)) = %v, %v", peer, got, ok)
+	overlay4, overlay6 := addr("198.51.100.11"), addr("fd00:20::11")
+	tests := []struct {
+		profile profile
+		pair    endpointPair
+		name    string
+	}{
+		{overlayProfile(overlay4), endpointPair{overlay4, addr("198.51.100.1")}, "vtep-198.51.100.1"},
+		{overlayProfile(overlay6), endpointPair{overlay6, addr("fd00:20::1")}, "vtep-fd00:20::1"},
+		{relayProfile(), endpointPair{addr("198.51.100.6"), addr("203.0.113.100")}, "relay-198.51.100.6-203.0.113.100"},
+		{relayProfile(), endpointPair{addr("192.0.2.6"), addr("203.0.113.100")}, "relay-192.0.2.6-203.0.113.100"},
+		{relayProfile(), endpointPair{addr("fd00:20::6"), addr("fd00:30::100")}, "relay-fd00:20::6-fd00:30::100"},
+	}
+	for _, tt := range tests {
+		if got := tt.profile.connName(tt.pair); got != tt.name {
+			t.Errorf("connName(%v) = %q, want %q", tt.pair, got, tt.name)
+		}
+		if got, ok := tt.profile.connPair(tt.name); !ok || got != tt.pair {
+			t.Errorf("connPair(%q) = %v, %v, want %v", tt.name, got, ok, tt.pair)
 		}
 	}
-	for _, name := range []string{"operator-test", "vtep-", "vtep-not-an-address"} {
-		if _, ok := connPeer(name); ok {
-			t.Fatalf("connPeer(%q) claimed a connection the controller did not name", name)
+
+	foreign := []struct {
+		profile profile
+		names   []string
+	}{
+		{overlayProfile(overlay4), []string{"operator-test", "vtep-", "vtep-not-an-address",
+			"relay-198.51.100.6-203.0.113.100"}},
+		{relayProfile(), []string{"operator-test", "relay-", "relay-not-an-address", "relay-198.51.100.6",
+			"relay-198.51.100.6-", "relay--203.0.113.100", "relay-198.51.100.6-203.0.113.100-1",
+			"vtep-198.51.100.1", "vtep-198.51.100.6-203.0.113.100"}},
+	}
+	for _, tt := range foreign {
+		for _, name := range tt.names {
+			if pair, ok := tt.profile.connPair(name); ok {
+				t.Errorf("the %q profile claimed %q as %v, a connection it did not name", tt.profile.prefix, name, pair)
+			}
 		}
 	}
 }
 
 func TestConnectionRendering(t *testing.T) {
 	s := &settings{
-		local:        netip.MustParseAddr("10.20.0.11"),
+		profile:      overlayProfile(addr("198.51.100.11")),
 		reauthTime:   36 * time.Hour,
 		replayWindow: 4096,
 	}
 	root := newTestPKI(t).ca
-	conn := s.connection(netip.MustParseAddr("10.20.0.30"), root)
+	conn := s.connection(endpointPair{addr("198.51.100.11"), addr("198.51.100.30")}, root)
 	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
 
 	want := &Connection{
 		Version:     "2",
-		LocalAddrs:  []string{"10.20.0.11"},
-		RemoteAddrs: []string{"10.20.0.30"},
+		LocalAddrs:  []string{"198.51.100.11"},
+		RemoteAddrs: []string{"198.51.100.30"},
 		Proposals:   []string{ikeProposal},
 		Unique:      "replace",
 		ReauthTime:  "129600s",
 		DPDDelay:    "30s",
-		Local:       ConnAuth{Auth: "pubkey", ID: "10.20.0.11"},
-		Remote:      ConnAuth{Auth: "pubkey", ID: "10.20.0.30", Revocation: "strict", CACerts: []string{rootPEM}},
-		Children: map[string]ChildSA{childName: {
+		Local:       ConnAuth{Auth: "pubkey", ID: "198.51.100.11"},
+		Remote:      ConnAuth{Auth: "pubkey", ID: "198.51.100.30", Revocation: "strict", CACerts: []string{rootPEM}},
+		Children: map[string]ChildSA{"overlay": {
 			Mode:         "transport",
 			StartAction:  "trap",
 			DPDAction:    "trap",
@@ -79,9 +104,9 @@ func TestConnectionRendering(t *testing.T) {
 // option names, the yes/no and integer encodings, and that an unset
 // option is left out rather than sent empty.
 func TestConnectionMessage(t *testing.T) {
-	s := &settings{local: netip.MustParseAddr("10.20.0.11"), reauthTime: time.Hour, replayWindow: 1024}
+	s := &settings{profile: overlayProfile(addr("198.51.100.11")), reauthTime: time.Hour, replayWindow: 1024}
 	root := newTestPKI(t).ca
-	m, err := govici.MarshalMessage(s.connection(netip.MustParseAddr("10.20.0.30"), root))
+	m, err := govici.MarshalMessage(s.connection(endpointPair{addr("198.51.100.11"), addr("198.51.100.30")}, root))
 	if err != nil {
 		t.Fatalf("MarshalMessage: %v", err)
 	}
@@ -90,7 +115,7 @@ func TestConnectionMessage(t *testing.T) {
 			t.Errorf("%s = %v, want %q", k, got, want)
 		}
 	}
-	if got, _ := m.Get("remote_addrs").([]string); !slices.Equal(got, []string{"10.20.0.30"}) {
+	if got, _ := m.Get("remote_addrs").([]string); !slices.Equal(got, []string{"198.51.100.30"}) {
 		t.Errorf("remote_addrs = %v", got)
 	}
 	local := section(t, m, "local")
@@ -109,9 +134,67 @@ func TestConnectionMessage(t *testing.T) {
 	if got, _ := section(t, m, "remote").Get("cacerts").([]string); !slices.Equal(got, wantCA) {
 		t.Errorf("remote cacerts = %v, want the root's PEM", got)
 	}
-	child := section(t, section(t, m, "children"), childName)
+	child := section(t, section(t, m, "children"), "overlay")
 	if got := child.Get("replay_window"); got != "1024" {
 		t.Errorf("replay_window = %v", got)
+	}
+}
+
+// TestTunnelConnectionMessage checks the load-conn body of a relay tunnel's
+// connection: its CHILD_SA selects the carriers' protocols alone, is made
+// at once, uses the overlay's proposals and has a rekey time.
+func TestTunnelConnectionMessage(t *testing.T) {
+	root := newTestPKI(t).ca
+	pair := endpointPair{addr("192.0.2.6"), addr("203.0.113.100")}
+	base := settings{profile: relayProfile(), reauthTime: 36 * time.Hour}
+	tests := []struct {
+		name      string
+		protocols []uint8
+		selectors []string
+	}{
+		{"one carrier", []uint8{47}, []string{"dynamic[47]"}},
+		{"two carriers", []uint8{4, 47}, []string{"dynamic[4]", "dynamic[47]"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := base.with(childSettings{replayWindow: 2048, rekeyTime: 30 * time.Minute, protocols: tt.protocols})
+			m, err := govici.MarshalMessage(s.connection(pair, root))
+			if err != nil {
+				t.Fatalf("MarshalMessage: %v", err)
+			}
+			if got, _ := m.Get("proposals").([]string); !slices.Equal(got, []string{ikeProposal}) {
+				t.Errorf("proposals = %v, want the overlay's", got)
+			}
+			if got := m.Get("reauth_time"); got != "129600s" {
+				t.Errorf("reauth_time = %v", got)
+			}
+			child := section(t, section(t, m, "children"), "relay")
+			for k, want := range map[string]string{
+				"mode": "transport", "start_action": "trap|start", "dpd_action": "trap", "close_action": "trap",
+				"rekey_time": "1800s", "replay_window": "2048",
+			} {
+				if got := child.Get(k); got != want {
+					t.Errorf("%s = %v, want %q", k, got, want)
+				}
+			}
+			for k, want := range map[string][]string{
+				"esp_proposals": {espProposal}, "local_ts": tt.selectors, "remote_ts": tt.selectors,
+			} {
+				if got, _ := child.Get(k).([]string); !slices.Equal(got, want) {
+					t.Errorf("%s = %v, want %v", k, got, want)
+				}
+			}
+		})
+	}
+
+	// The overlay names no rekey time, and its message says so.
+	overlay := &settings{profile: overlayProfile(pair.local), reauthTime: time.Hour, replayWindow: 1024}
+	m, err := govici.MarshalMessage(overlay.connection(pair, root))
+	if err != nil {
+		t.Fatalf("MarshalMessage: %v", err)
+	}
+	if got := section(t, section(t, m, "children"), "overlay").Get("rekey_time"); got != nil {
+		t.Errorf("overlay rekey_time = %v, want none", got)
 	}
 }
 

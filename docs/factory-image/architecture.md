@@ -1,6 +1,6 @@
 # Factory Image — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`, `virtkernel`, `netboot`, `artifacts`, `fatimage`, `diskimagetest`), `pkg/disklessroot/`, `pkg/cli/commands/diskimage/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/` · Last verified: 2026-09-16
+> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`, `virtkernel`, `netboot`, `artifacts`, `fatimage`, `diskimagetest`), `pkg/disklessroot/`, `pkg/cli/commands/diskimage/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -47,7 +47,7 @@ the device.**
   `/work` (`runner.Container`: create, copy in, start, copy out; no bind
   mounts, because the docker daemon may not share the build's filesystem).
   Under qemu-user there are no keyring syscalls, so go-luks2 cannot open the
-  LUKS volume in a foreign-architecture container (#802): partitioning, LUKS
+  LUKS volume in a foreign-architecture container: partitioning, LUKS
   and mkfs therefore run natively, and only the target-chroot steps (apk,
   dracut, depmod) run under binfmt. For a foreign target the installer is the
   host-architecture `platformctl-static` (`BuildConfig.HostInstallerBinary`,
@@ -110,7 +110,7 @@ reference is fetched from the control plane's CA through the operator's
 platform client (the private key stays in the KMS), a media `file://`
 reference or none is read from `--keys-dir`. The resolved `PK.crt`, `KEK.crt`
 and `DB.crt` land in `<work-dir>/secure-boot-certs` and are what the U-Boot
-build mounts — so a fleet whose DB key lives in the KMS gets a U-Boot whose db
+build preseeds, so a fleet whose DB key lives in the KMS gets a U-Boot whose db
 is that key's certificate.
 
 The TPM is an Infineon SLB9670 on SPI0 CE1. Mainline U-Boot has no BCM2835
@@ -233,8 +233,8 @@ same root hash.
 | Installer seams | `pkg/installer/boot_firmware.go` | `InstallTarget`, `BootFirmwareType`, `imageTargetSkips` — documented in [installer engineering.md](../installer/engineering.md) invariant 3 |
 | Media staging and overrides | `pkg/iso` | `StageInstallMedia` (which drives the `Customizer`'s `StageMedia`), `InstallerOverrides`, `NewPlatformISOConfig`, `EnsureSecureBootKeys`, `ResolveSecureBootMaterial` |
 
-Everything here is platform-owned (docs/00 §R: secure boot, measured boot,
-UKI, installer/ISO/initrd). Secure Boot key generation reaches go-xkms through
+Everything here is platform-owned (secure boot, measured boot, UKI,
+installer/ISO/initrd). Secure Boot key generation reaches go-xkms through
 the quicbaas `sdk/go/xkms` re-exports, as `iso create` does; nothing else
 below the platform is touched. There is no daemon surface ([api.md](api.md)).
 
@@ -251,13 +251,15 @@ platformctl diskimage create --target rpi --model rpi4
   ├─ virtkernel           the platform-built kernel (qemu-virt only)
   ├─ StageBootFirmware    <work>/media/boot-firmware: kernel8.img, config.txt, DTBs, overlays, blobs
   ├─ StageKernel          the platform-built kernel onto the media (qemu-virt only)
-  └─ runner.Container --privileged: create, cp media → /media/cdrom, start, cp /work → out  (linux/<host arch>, private /dev; host-arch installer at /installer when the target is foreign)
-       platformctl-static diskimage assemble --platform-config /media/cdrom/configs/installer.yaml
-         ├─ sparse image → LOOP_CTL_GET_FREE, mknod /dev/loopN if missing, losetup --partscan
-         ├─ installer.Install with Target=image, Boot.Firmware=uboot, Disk.Device=/dev/loopN
-         │    copies /media/cdrom/boot-firmware onto the ESP root, writes the PROVISIONED sentinel
-         └─ sync, losetup --detach
-  ⇒ Result{Image, SHA256, SizeBytes, MediaDir, UBoot, Kernel}
+  ├─ runner.Container --privileged: create, cp media → /media/cdrom, start, cp /work → out  (linux/<host arch>, private /dev; host-arch installer at /installer when the target is foreign)
+  │    platformctl-static diskimage assemble --platform-config /media/cdrom/configs/installer.yaml
+  │      ├─ sparse image → LOOP_CTL_GET_FREE, mknod /dev/loopN if missing, losetup --partscan
+  │      ├─ installer.Install with Target=image, Boot.Firmware=uboot, Disk.Device=/dev/loopN
+  │      │    copies /media/cdrom/boot-firmware onto the ESP root, writes the PROVISIONED sentinel
+  │      └─ sync, losetup --detach
+  ├─ measureImage         the predicted PCR banks, when Secure Boot is on
+  └─ publishManifest      the signed measurement manifest, when a manifest key is named
+  ⇒ Result{Image, SHA256, SizeBytes, MediaDir, UBoot, Kernel, Measurements, Manifest, ...}
 ```
 
 What crosses the container boundary: the media (copied in) and the image
@@ -315,10 +317,11 @@ What persists: the image, the staged media directory, the U-Boot output
   single-node template (the default) and, through `--role compute`, the
   dedicated-profile compute node; `rpi5` ships the same compute node as an
   experimental template (next item); `--role control-plane` builds the
-  standalone control plane on `cm4` and `rpi4`. A Pi gateway has no
-  template ([`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md)
-  says why), and other models fall back to the x86 single-node template with
-  the target's overrides; `--overrides` adjusts anything else, including
+  standalone control plane on `cm4` and `rpi4`, and experimentally on `rpi5`;
+  `--role gateway` builds the gateway on `rpi4` only, with a second Ethernet
+  adapter on USB 3 ([`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md)), and a role with no template for the model is refused. Without `--role`, a
+  model that has no single-node template of its own is built from the general
+  single-node template with the target's overrides; `--overrides` adjusts anything else, including
   `seal-pcrs`.
 - **It does not validate the Pi 5.** `--model rpi5` builds an image with no
   VideoCore firmware on the boot partition (the bootloader EEPROM loads
@@ -328,3 +331,97 @@ What persists: the image, the staged media directory, the U-Boot output
   whether PCRs 0, 4, 7 and 9 are measured — is unknown; the console and the
   RP1 Ethernet are unvalidated too. The detail is in
   [`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md).
+
+## 8. Measurement manifest
+
+A measured image can carry a **measurement manifest**: a signed CoRIM
+([draft-ietf-rats-corim-11](../reference/rats/draft-ietf-rats-corim-11.txt))
+of the PCR values the image determines. A verifier that holds it knows what a
+node booted from that image must quote before the node first boots; it does not
+have to learn the values from the node.
+
+What `diskimage create` does:
+
+- With Secure Boot on, `Create` predicts PCRs 0, 4, 7 and 9
+  (`pkg/diskimage/measure`, `Result.Measurements`). With Secure Boot off the
+  image is not measured.
+- With `--manifest-key`, it signs those values and writes `<image>.corim`. The
+  platform is reached, and the key and certificate are checked, before assembly.
+- It does not register the manifest. `--register` is refused before assembly,
+  because the command has no connection to the reference-values store. A node's
+  quote is checked against its device profile's `PCRBaseline` table.
+
+**What the image determines.** A PCR goes in the manifest only when the
+image fixes every event extended into it. The build has every input that
+the boot chain in §2 measures:
+
+| PCR | Events | Build input |
+|---|---|---|
+| 0 | `EV_S_CRTM_VERSION`, U-Boot's version string | the U-Boot build (`uboot.Build`'s `manifest.json`) |
+| 4 | the Authenticode digests of the UKI and of the db-signed kernel the stub hands to `LoadImage`, and their separators and actions | the signed UKI and kernel |
+| 7 | `SecureBoot`, `PK`, `KEK`, `db`, `dbx` as U-Boot preseeds them, and the `db` entry that verified each image | `<work-dir>/secure-boot-certs` |
+| 9 | the initrd, measured by the Linux EFI stub | the UKI's `.initrd` section |
+| 11 (not in the manifest) | the UKI's sections, measured by systemd-stub | the UKI |
+
+The manifest holds PCRs 0, 4, 7 and 9 (`measure.ManifestPCRs`). PCRs 1, 2 and 5
+hold events that U-Boot's own code fixes: boot variables, drivers, and
+`ExitBootServices`. They and PCR 11 stay out, because no event-log replay has
+shown that every boot of an image gives the predicted value. The manifest never
+carries a PCR that is extended at runtime: 10 (IMA, absent on `linux-rpi`),
+12-15, or 16-23. PCR 0 is in the manifest, but §6 boundary 2 still holds: it
+proves the U-Boot version, not the firmware before it.
+
+**How the values are computed.** The values are predicted, not measured.
+The build replays the event sequence that the boot chain extends, from the
+same bytes it writes to the card, for each configured bank (`sha256` by
+default). The bank list is a build input. A missing input fails the build;
+the build never writes a partial manifest. The prediction has a live check:
+`make integration-test-diskimage-eventlog` boots the image on the QEMU `virt`
+stand-in and checks that the live TCG event log, replayed, gives the signed
+manifest's values (`measure.CheckManifestEventLog`). The same target checks an
+x86 ISO, given through the `DISKIMAGE_X86_*` variables.
+
+**The CoRIM.** One `signed-corim` (`#6.18`, COSE_Sign1, content type
+`application/rim+cbor`) per build, written as `<image>.corim` beside the
+image (`bin/rpi.img.corim`), so images built into one directory keep their own
+manifests; a rebuild that writes none removes the earlier one. It holds one CoMID (`#6.506`):
+
+- `tag-identity`: a UUID derived from the image's SHA-256 (RFC 9562
+  version 8, SHA-256 over a fixed namespace and the digest). The CoRIM's
+  `id` is the same UUID. An upgrade is a new build, so it gets a new tag.
+- one `reference-triple-record`. Its environment is a `class-map` with
+  vendor `go-trusted-platform` and model `<target>/<model>`, for example
+  `rpi/rpi4` or `qemu-virt/virt`.
+- one `measurement-map` per PCR. `mkey` is the PCR index (`uint`), and
+  `mval.digests` holds one digest per bank, its `alg` the IANA Named
+  Information identifier (`sha-256` is 1, `sha-384` 7, `sha-512` 8).
+
+The encoding is deterministic CBOR (RFC 8949 §4.2.1), so one image always
+gives the same bytes to sign.
+
+The COSE protected header carries the algorithm, the content type, `kid`
+(the SHA-256 of the signing certificate), `corim-meta` (signer name and
+signature-validity, epoch times) and the `x5chain`, leaf first. The
+algorithm follows the signing key: ES256, ES384 or ES512 for an ECDSA
+P-256, P-384 or P-521 key, PS256 for an RSA key of 2048 bits or more. A build
+refuses an RSA key, because the platform KMS signs no RSA-PSS. Verification checks the
+chain to the platform CA, the signature with the leaf's key in that key's
+algorithm, both validity windows, and then the payload as above.
+
+**Signed centrally.** The build host never holds the manifest's signing key.
+The key is a KMS key, given as a `kms://` reference, as the DB key in
+`resign-mode: remote` and the HTTP boot fleet key already are. Its
+certificate chains to the platform CA. A media-staged `file://` key is
+refused for the manifest, as `refusePrivateKeys` refuses one for a network
+set.
+
+**Not registered by the command.** `BuildConfig.Register` with a
+`BuildConfig.ReferenceValues` registrar makes `Create` register the manifest
+after it is written; a registration error fails the build and leaves the image
+on disk. `platformctl diskimage create` supplies no registrar, so the command
+refuses `--register` for a measured build and leaves the output untouched.
+Nothing deletes a registered manifest.
+
+**Netboot sets and upgrades carry no manifest.** A netboot media set is staged
+through `diskimage.StageMedia` without an assembled ESP: its UKI is built by the
+installer on the device, so the staging host has no UKI to predict PCR 4 from.

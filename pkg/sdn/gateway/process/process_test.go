@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -38,7 +39,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
+	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 // ---------------------------------------------------------------------------
@@ -77,6 +80,7 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 	for _, service := range datapath.Services {
 		assert.Truef(t, sup.Supervises(service), "%s: datapath is the last process moved out (#557, R14)", service)
 	}
+	assert.True(t, sup.Supervises(gateway.ServiceHostFW), "hostfw runs in a process of its own (#2610 slice 12)")
 	assert.True(t, sup.Supervises(gateway.ServiceManagementVPN), "vpn is the fourth process moved out (#557)")
 	vpn, err := DefinitionByName("vpn")
 	require.NoError(t, err)
@@ -91,8 +95,26 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 		if !def.Supervised {
 			continue
 		}
+		if def.Class == ClassKernel && def.Name == WireGuardProcess {
+			// The WireGuard plane (ruling 942) programs only its hub device:
+			// CAP_NET_ADMIN, and no inet socket.
+			assert.False(t, def.Unprivileged, "wireguard programs the kernel and cannot drop to the service account")
+			assert.Equal(t, []uintptr{unix.CAP_NET_ADMIN}, def.Capabilities)
+			assert.ElementsMatch(t, []uint32{unix.AF_UNIX, unix.AF_NETLINK}, def.AddressFamilies)
+			assert.Equal(t, []string{gateway.ServiceVPNWireGuard}, def.Services)
+			continue
+		}
+		if def.Class == ClassKernel && def.Name == gateway.ServiceHostFW {
+			// The host filter (#2610 slice 12) replaces one nftables table
+			// over netlink: CAP_NET_ADMIN, and no inet socket.
+			assert.False(t, def.Unprivileged, "hostfw programs the kernel and cannot drop to the service account")
+			assert.Equal(t, []uintptr{unix.CAP_NET_ADMIN}, def.Capabilities)
+			assert.ElementsMatch(t, []uint32{unix.AF_UNIX, unix.AF_NETLINK}, def.AddressFamilies)
+			assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
+			continue
+		}
 		if def.Class == ClassKernel {
-			assert.Equal(t, "datapath", def.Name, "datapath is the only kernel-class process")
+			assert.Equal(t, "datapath", def.Name, "datapath, wireguard and hostfw are the only kernel-class processes")
 			assert.False(t, def.Unprivileged, "datapath programs the kernel and cannot drop to the service account")
 			assert.ElementsMatch(t, []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW}, def.Capabilities)
 			continue
@@ -173,7 +195,7 @@ func TestClassTable_OnlyTheKernelClassKeepsNetAdmin(t *testing.T) {
 		assert.NotZerof(t, def.MemoryMax, "process %q needs a memory limit", def.Name)
 		assert.NotEmptyf(t, def.CPUMax, "process %q needs a cpu limit", def.Name)
 	}
-	assert.Equal(t, 1, kernel, "exactly one process programs the kernel")
+	assert.Equal(t, 3, kernel, "three processes program the kernel: datapath, wireguard and hostfw")
 }
 
 func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
@@ -181,7 +203,12 @@ func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
 		// A process with no families could not reach its own supervisor.
 		assert.Containsf(t, def.AddressFamilies, uint32(unix.AF_UNIX),
 			"process %q needs AF_UNIX for its IPC", def.Name)
-		for _, family := range []uint32{unix.AF_PACKET, unix.AF_ALG, unix.AF_VSOCK, unix.AF_KEY} {
+		forbidden := []uint32{unix.AF_ALG, unix.AF_VSOCK, unix.AF_KEY}
+		if def.Name != "datapath" {
+			// Only the datapath, which hosts the FHRP announcer, sends raw frames.
+			forbidden = append(forbidden, unix.AF_PACKET)
+		}
+		for _, family := range forbidden {
 			assert.NotContainsf(t, def.AddressFamilies, family,
 				"process %q opens no family %d socket", def.Name, family)
 		}
@@ -241,11 +268,35 @@ type fakeNode struct {
 	// status question mid-flight; each holds one call.
 	holdApply  *heldCall
 	holdStatus *heldCall
+	// holdStatusAfter, when positive, is how many status questions pass
+	// before holdStatus holds one.
+	holdStatusAfter int
 	// startingPolls, when positive, is how many more status replies come
 	// from a child whose Gateway.Start is still running; starting marks
 	// the reply being built as one of them.
 	startingPolls int
 	starting      bool
+	// server is the current child's IPC server; peersAtStatus records,
+	// for every status question, whether that server had been given its
+	// peers (SetPeers) and which.
+	server        *ipc.Server
+	peersAtStatus []peersSeen
+}
+
+// peersSeen is the registration a child's server held when it answered.
+type peersSeen struct {
+	set   bool
+	peers map[string]peercred.PidfdIdentity
+}
+
+// firstStatusPeers is the registration the current child's server held at
+// its first status question.
+func (f *fakeNode) firstStatusPeers(t *testing.T) peersSeen {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.NotEmpty(t, f.peersAtStatus, "the child was never asked its status")
+	return f.peersAtStatus[0]
 }
 
 // heldCall holds one call to a fake in the child mid-flight, so a test can
@@ -299,8 +350,17 @@ func (f *fakeNode) GetState() gateway.GatewayState {
 
 func (f *fakeNode) ServiceReports() []gateway.ServiceReport {
 	f.mu.Lock()
-	held := f.holdStatus
-	f.holdStatus = nil
+	if f.server != nil {
+		peers, set := f.server.Peers()
+		f.peersAtStatus = append(f.peersAtStatus, peersSeen{set: set, peers: peers})
+	}
+	var held *heldCall
+	if f.holdStatusAfter > 0 {
+		f.holdStatusAfter--
+	} else {
+		held = f.holdStatus
+		f.holdStatus = nil
+	}
 	f.mu.Unlock()
 	held.hold()
 
@@ -337,7 +397,7 @@ func (f *fakeNode) Snapshot() *gwstate.Snapshot {
 		GatewayID: "child",
 		BGP: gwstate.BGPState{
 			PeerCount: 1,
-			Peers:     []gwstate.BGPPeerState{{Address: "10.255.0.2", State: "established"}},
+			Peers:     []gwstate.BGPPeerState{{Address: "192.0.2.2", State: "established"}},
 		},
 	}
 }
@@ -387,9 +447,20 @@ type fakeChild struct {
 	stubborn bool
 	// launcher receives this child's events for the ordered log.
 	launcher *fakeLauncher
+	// seq numbers the launch, so each child has its own identity even
+	// where every child reports one pid.
+	seq uint64
+	// listening is closed once the child has bound its socket, the point
+	// from which a real child may send READY=1.
+	listening chan struct{}
 }
 
 func (c *fakeChild) PID() int { return c.pid }
+
+// Identity stands for the pidfs inode of the child's pidfd: one per child.
+func (c *fakeChild) Identity() peercred.PidfdIdentity {
+	return peercred.PidfdIdentity{Dev: 0xfeed, Ino: c.seq}
+}
 
 func (c *fakeChild) Wait() error {
 	<-c.done
@@ -457,6 +528,13 @@ type fakeLauncher struct {
 	// listenGate, when set, makes the next child listen only once it is
 	// closed; see deferNextListen.
 	listenGate chan struct{}
+	// startErrors, keyed by process name, is the Gateway.Start failure
+	// every child of that process launched from now on reports in Status.
+	startErrors map[string]error
+	// beforeLaunch, when set, runs at the start of every Launch, outside
+	// l.mu, so a test can change what a counted launch sees without racing
+	// the restart loop.
+	beforeLaunch func(spec Spec)
 	// events is an ordered log of what the supervisor did to its children,
 	// so a test can assert the ORDER of a signal and a cancellation rather
 	// than only that both happened.
@@ -507,8 +585,11 @@ func (l *fakeLauncher) node(process string, services []string) *fakeNode {
 
 func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	l.mu.Lock()
-	gate, launched := l.gate, l.launched
+	gate, launched, beforeLaunch := l.gate, l.launched, l.beforeLaunch
 	l.mu.Unlock()
+	if beforeLaunch != nil {
+		beforeLaunch(spec)
+	}
 	if launched != nil {
 		close(launched)
 	}
@@ -526,6 +607,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	}
 	l.nextPID++
 	pid := l.nextPID
+	seq := uint64(l.nextPID)
 	if l.pid != 0 {
 		pid = l.pid
 	}
@@ -545,9 +627,18 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	// The supervisor runs as this test process, so the policy that admits
 	// it is the one naming this uid.
 	uid := uint32(os.Getuid())
-	server := ipc.NewServer(node, ipc.Policy{ControlUIDs: []uint32{uid}, DatapathUIDs: []uint32{uid}})
+	// The wireguard child's socket is the one VPNPlaneService is admitted
+	// on, as in production.
+	server := ipc.NewServer(node, ipc.Policy{
+		ControlUIDs:  []uint32{uid},
+		DatapathUIDs: []uint32{uid},
+		VPNPlane:     spec.Definition.Name == WireGuardProcess,
+	})
 	socket := spec.Socket
 	l.mu.Lock()
+	if startErr := l.startErrors[spec.Definition.Name]; startErr != nil {
+		server.SetStartError(startErr)
+	}
 	mute := l.mute
 	l.mu.Unlock()
 	if mute {
@@ -561,7 +652,10 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	listenGate := l.listenGate
 	l.listenGate = nil
 	l.mu.Unlock()
-	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l}
+	node.mu.Lock()
+	node.server = server
+	node.mu.Unlock()
+	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq, listening: make(chan struct{})}
 	serve := func() {
 		if err := server.Serve(); err != nil {
 			l.t.Errorf("child %s serve: %v", spec.Definition.Name, err)
@@ -571,6 +665,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		if err := server.Listen(socket, 0o600, -1); err != nil {
 			return nil, err
 		}
+		close(child.listening)
 		go serve()
 	} else {
 		// The child is running but listens only once the test opens the
@@ -581,6 +676,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 				l.t.Errorf("child %s late listen: %v", spec.Definition.Name, err)
 				return
 			}
+			close(child.listening)
 			serve()
 		}()
 	}
@@ -650,9 +746,12 @@ func awaitRelaunch(t *testing.T, s *Supervisor, l *fakeLauncher, process string,
 // was asked for, so backoff growth is asserted without waiting for it.
 //
 // It collapses the restart backoff and the readiness poll to a millisecond,
-// and only those; each poll also moves Now forward by readyPollInterval, so
-// a ReadyTimeout expires without being waited out. stopTimeout is the supervisor's configured StopTimeout, and
-// that wait runs in real time: it is the window a child gets to exit after
+// and only those; a poll is due readyPollInterval after the clock's time when
+// it was asked for, and moves Now there when it fires, so a ReadyTimeout
+// expires without being waited out. Polls that overlap, those of several
+// callers waiting at once, overlap in the clock's time too: together they move
+// it by one interval, not by one each (#4091). stopTimeout is the supervisor's
+// configured StopTimeout, and that wait runs in real time: it is the window a child gets to exit after
 // SIGTERM before it is killed. Collapsing it too gave every test a 1ms stop
 // window, so a child that took longer than that to exit -- routine under
 // -race on a loaded runner -- was SIGKILLed, and
@@ -671,21 +770,33 @@ type testClock struct {
 	// ReadyTimeout runs out after its polls rather than its real duration
 	// (#284).
 	elapsed time.Duration
+	// startTimer, when set, takes the place of the millisecond timer behind
+	// a collapsed wait: it is given the function that ends the wait, so a
+	// test decides when each one fires.
+	startTimer func(fire func())
+	// wallSkew is how far the wall clock has moved past time.Now; a test
+	// sets it to stand for the real time a slow runner spends between two
+	// reads of Now.
+	wallSkew time.Duration
+	// virtualFrom, when set, makes Now virtualFrom plus elapsed; see
+	// pollTimeOnly.
+	virtualFrom time.Time
 }
 
 func (c *testClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().Add(c.elapsed)
+	if !c.virtualFrom.IsZero() {
+		return c.virtualFrom.Add(c.elapsed)
+	}
+	return time.Now().Add(c.wallSkew + c.elapsed)
 }
 
 func (c *testClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	c.delays = append(c.delays, d)
-	if d == readyPollInterval {
-		c.elapsed += d
-	}
-	stopTimeout := c.stopTimeout
+	due := c.elapsed + d
+	stopTimeout, startTimer := c.stopTimeout, c.startTimer
 	held := c.held
 	if held != nil && d == c.heldDelay {
 		c.held = nil
@@ -696,17 +807,35 @@ func (c *testClock) After(d time.Duration) <-chan time.Time {
 	if d == stopTimeout {
 		return time.After(d)
 	}
-	if held != nil {
-		fired := make(chan time.Time, 1)
+	fired := make(chan time.Time, 1)
+	fire := func() {
+		if d == readyPollInterval {
+			c.pollFired(due)
+		}
+		fired <- time.Now()
+	}
+	switch {
+	case held != nil:
 		go func() {
 			held.hold()
-			fired <- time.Now()
+			fire()
 		}()
-		return fired
+	case startTimer != nil:
+		startTimer(fire)
+	default:
+		// Restart delays are collapsed so the tests do not sleep; the
+		// recorded value is what the backoff policy chose.
+		time.AfterFunc(time.Millisecond, fire)
 	}
-	// Restart delays are collapsed so the tests do not sleep; the recorded
-	// value is what the backoff policy chose.
-	return time.After(time.Millisecond)
+	return fired
+}
+
+// pollFired moves the clock to due, the elapsed time at which a readiness
+// poll ends, unless an overlapping poll has already moved it there or past.
+func (c *testClock) pollFired(due time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.elapsed = max(c.elapsed, due)
 }
 
 func (c *testClock) restartDelays(minimum time.Duration) []time.Duration {
@@ -731,6 +860,60 @@ func (c *testClock) holdDelay(delay time.Duration) *heldCall {
 	defer c.mu.Unlock()
 	c.heldDelay, c.held = delay, newHeldCall()
 	return c.held
+}
+
+// pollTimeOnly makes the clock move, from now on, only by the readiness
+// polls, never by wall time or wallSkew, so a test that counts the polls of
+// one waiter against ReadyTimeout sees exactly ReadyTimeout/readyPollInterval
+// of them whatever the runner's load (#2337).
+func (c *testClock) pollTimeOnly() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.virtualFrom = time.Now()
+}
+
+func TestTestClock_OverlappingPollsMoveItByOneInterval(t *testing.T) {
+	// The timers fire when the test says so: whether the polls overlap must
+	// not depend on how fast the runner asks for them.
+	var timers []func()
+	clock := &testClock{startTimer: func(fire func()) { timers = append(timers, fire) }}
+	clock.pollTimeOnly()
+	begin := clock.Now()
+
+	// Four waiters ask for a poll at the same clock time.
+	var polls []<-chan time.Time
+	for range 4 {
+		polls = append(polls, clock.After(readyPollInterval))
+	}
+	assert.Equal(t, time.Duration(0), clock.Now().Sub(begin), "a poll moves the clock when it fires, not when it is asked for")
+	require.Len(t, timers, len(polls))
+	for i, fire := range timers {
+		fire()
+		<-polls[i]
+		assert.Equal(t, readyPollInterval, clock.Now().Sub(begin), "after poll %d of four that overlap", i+1)
+	}
+
+	// One waiter's polls follow each other, an interval each.
+	for i := range 3 {
+		timers = nil
+		poll := clock.After(readyPollInterval)
+		require.Len(t, timers, 1)
+		timers[0]()
+		<-poll
+		assert.Equal(t, time.Duration(i+2)*readyPollInterval, clock.Now().Sub(begin), "after poll %d in a row", i+1)
+	}
+
+	// A poll that fires after later ones have does not move the clock back.
+	timers = nil
+	late := clock.After(readyPollInterval)
+	for range 2 {
+		poll := clock.After(readyPollInterval)
+		timers[len(timers)-1]()
+		<-poll
+	}
+	timers[0]()
+	<-late
+	assert.Equal(t, 6*readyPollInterval, clock.Now().Sub(begin), "a late poll leaves the clock where it is")
 }
 
 // waitingContext closes waiting the first time its Done channel is asked
@@ -1026,7 +1209,7 @@ func TestServiceSnapshot_ReadsTheChildOverItsControlSocket(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "child", snap.GatewayID)
 	require.Len(t, snap.BGP.Peers, 1, "the child's BGP peers cross the socket")
-	assert.Equal(t, "10.255.0.2", snap.BGP.Peers[0].Address)
+	assert.Equal(t, "192.0.2.2", snap.BGP.Peers[0].Address)
 }
 
 func TestServiceSnapshot_ReportsAChildWhoseSocketIsGone(t *testing.T) {
@@ -1239,7 +1422,13 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 			close(listen)
 		}
 	}()
-	// The poll never fires on its own: only READY=1 can wake the wait.
+	// The polls after the wake take their real length, and only they move the
+	// clock: gRPC dials the socket again after a reconnect delay of up to
+	// 200ms of real time, so collapsed polls would run ReadyTimeout out
+	// before that dial (#4226).
+	clock.startTimer = func(fire func()) { time.AfterFunc(readyPollInterval, fire) }
+	clock.pollTimeOnly()
+	// The first poll never fires on its own: only READY=1 can wake the wait.
 	held := clock.holdDelay(readyPollInterval)
 	released := false
 	defer func() {
@@ -1253,8 +1442,14 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 	go func() { result <- supervisor.StartService(ctx, gateway.ServiceLoadBalancer) }()
 	held.awaitEntered(t, ctx)
 
+	// A child sends READY=1 only once it has bound its socket.
 	close(listen)
 	listened = true
+	select {
+	case <-launcher.lastChild().listening:
+	case <-ctx.Done():
+		t.Fatal("the child never bound its socket")
+	}
 	t.Setenv(NotifySocketEnv, launcher.lastSpec(t).NotifySocket)
 	require.NoError(t, Notify("READY=1"))
 	select {
@@ -1275,6 +1470,7 @@ func TestSupervisor_ReadyButInactiveTimesOut(t *testing.T) {
 	// stopped when it runs out.
 	const readyTimeout = 200 * time.Millisecond
 	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = readyTimeout })
+	clock.pollTimeOnly()
 	launcher.pid = os.Getpid()
 	node := launcher.node("datapath", nil)
 	node.services = []gateway.ServiceReport{{Name: gateway.ServiceLoadBalancer, Active: true}}
@@ -1288,6 +1484,12 @@ func TestSupervisor_ReadyButInactiveTimesOut(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- supervisor.StartService(ctx, gateway.ServiceLoadBalancer) }()
 	held.awaitEntered(t, ctx)
+	// Three quarters of the timeout passes in real time around READY=1, as
+	// it did on a loaded -race runner (#2337: the test took 0.17s and saw 2
+	// polls, not 4); the deadline must still stand for polls.
+	clock.mu.Lock()
+	clock.wallSkew = readyTimeout * 3 / 4
+	clock.mu.Unlock()
 	clock.mu.Lock()
 	pollsBefore := countDelays(clock.delays, readyPollInterval)
 	clock.mu.Unlock()
@@ -1307,9 +1509,9 @@ func TestSupervisor_ReadyButInactiveTimesOut(t *testing.T) {
 	clock.mu.Lock()
 	pollsAfter := countDelays(clock.delays, readyPollInterval) - pollsBefore
 	clock.mu.Unlock()
-	// Every collapsed poll moves the clock one interval on, so reaching the
-	// deadline after READY=1 took polls; half the timeout's worth leaves
-	// room for the real time the status questions took.
+	// The clock moves only by polls, each one interval, so the deadline
+	// after READY=1 is reached after the polls left in the timeout; a
+	// supervisor that stopped polling after READY=1 falls short of them.
 	assert.GreaterOrEqual(t, pollsAfter, int(readyTimeout/readyPollInterval)/2,
 		"polling goes on after the readiness channel is closed")
 	assert.Contains(t, launcher.lastChild().signalled(), os.Signal(syscall.SIGTERM))
@@ -1467,6 +1669,80 @@ func TestRestart_AChildThatNeverServesIsNotAcceptedAsLive(t *testing.T) {
 	}
 }
 
+func TestRestart_ARestartedChildWhoseServiceFailsToStartIsRestartedAgain(t *testing.T) {
+	// The vpn child itself crashes. Its restart answers the socket, but its
+	// start failed and its VPN service is inactive: the restart loop stops
+	// it and restarts it again until the service comes up. The budget is
+	// explicit because the start error is cleared at a counted restart
+	// launch, which must fall inside it.
+	const restartBudget = 3
+	// One restart fails; the second restart launch comes up inside the
+	// budget. Cleared at a counted launch, not after a poll.
+	const clearAt = 2
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = restartBudget
+	})
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+	vpn := launcher.node("vpn", nil)
+	launcher.mu.Lock()
+	before := len(launcher.children)
+	launcher.mu.Unlock()
+
+	launcher.mu.Lock()
+	launcher.startErrors = map[string]error{"vpn": errors.New("vpn: lease projection: control plane unavailable")}
+	launcher.mu.Unlock()
+	vpn.setHealth(gateway.ServiceManagementVPN, false, nil)
+
+	// The control plane is back at a counted restart launch, not after a
+	// poll the 1 ms restart loop can outrun into a give-up.
+	var vpnRestarts atomic.Int32
+	launcher.mu.Lock()
+	launcher.beforeLaunch = func(spec Spec) {
+		if spec.Definition.Name != "vpn" {
+			return
+		}
+		if vpnRestarts.Add(1) != clearAt {
+			return
+		}
+		launcher.mu.Lock()
+		launcher.startErrors = nil
+		launcher.mu.Unlock()
+		vpn.setHealth(gateway.ServiceManagementVPN, true, nil)
+	}
+	launcher.mu.Unlock()
+
+	vpnChild.exit(errors.New("signal: killed"))
+	require.Eventually(t, func() bool {
+		launcher.mu.Lock()
+		if len(launcher.children) <= before {
+			launcher.mu.Unlock()
+			return false
+		}
+		restarted := launcher.children[before]
+		launcher.mu.Unlock()
+		for _, sig := range restarted.signalled() {
+			if sig == os.Signal(syscall.SIGTERM) {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "the restarted vpn child whose service failed to start is stopped")
+
+	// The stopped child shares the fake node, so the child count is part of
+	// the condition, not only the health.
+	require.Eventually(t, func() bool {
+		launcher.mu.Lock()
+		launches := len(launcher.children)
+		launcher.mu.Unlock()
+		return launches >= before+2 && supervisor.ServiceHealth(gateway.ServiceManagementVPN) == nil
+	}, 5*time.Second, 10*time.Millisecond, "the vpn child is restarted again and comes up")
+	assert.Equal(t, int32(2), vpnRestarts.Load(), "one failed restart, then the one that came up")
+}
+
 func TestCrashedProcess_IsRestartedWithGrowingBackoff(t *testing.T) {
 	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
 		c.RestartBackoff = 100 * time.Millisecond
@@ -1577,6 +1853,375 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 	assert.Equal(t, "routing", exhausted.Process)
 	assert.Contains(t, exhausted.Error(), "restart budget")
 	assert.Equal(t, 3, launcher.launchCount(), "no fourth launch after the budget is gone")
+}
+
+// The report shows a budget-exhausted process as given up, with its
+// restart count, its backoff and the exit that spent the budget (#2610
+// slice 4): the facts only the supervisor holds once no child runs.
+func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 2
+	})
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+
+	child := launcher.lastChild()
+	for i := 0; i < 3; i++ {
+		child.exit(errors.New("signal: killed (crash " + strconv.Itoa(i+1) + ")"))
+		if i < 2 {
+			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+		}
+	}
+
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.State == gateway.ProcessExhausted
+	}, 20*time.Second, 10*time.Millisecond, "the report says the supervisor gave up")
+	assert.Equal(t, "routing", view.Process)
+	assert.Zero(t, view.PID, "no child runs")
+	assert.Equal(t, 3, view.RestartsInWindow)
+	assert.Positive(t, view.Backoff)
+	require.Error(t, view.LastExit)
+	assert.Contains(t, view.LastExit.Error(), "crash 3", "the exit that spent the budget")
+}
+
+// A running child's view carries its pid, its last STATUS= and its leaf's
+// memory accounting; a service no process places has no view.
+func TestSupervisor_ReportCarriesTheRunningChild(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	// The notify socket admits only the child's pid: this test sends as it.
+	launcher.pid = os.Getpid()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+	child := launcher.lastChild()
+
+	notifyChild(t, launcher, "STATUS=announcing 3 prefixes")
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.LastStatus == "announcing 3 prefixes"
+	}, 20*time.Second, 10*time.Millisecond, "the last STATUS= reaches the report")
+	assert.Equal(t, gateway.ProcessRunning, view.State)
+	assert.Equal(t, child.PID(), view.PID)
+	assert.Zero(t, view.RestartsInWindow)
+	assert.NoError(t, view.LastExit)
+
+	root := t.TempDir()
+	leaf := filepath.Join(root, "gatewayd", "routing")
+	require.NoError(t, os.MkdirAll(leaf, 0o750))
+	writeLeafFile(t, leaf, "memory.current", "1048576\n")
+	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\noom_group_kill 0\n")
+	original := supervisor.cfg.Cgroups
+	supervisor.cfg.Cgroups = &CgroupManager{Root: root, Parent: "gatewayd"}
+	view, err := supervisor.ServiceProcessView(gateway.ServiceTransit)
+	supervisor.cfg.Cgroups = original
+	require.NoError(t, err)
+	require.NotNil(t, view.Memory)
+	assert.Equal(t, gateway.ProcessMemory{Current: 1 << 20, Max: 2, OOM: 1, OOMKill: 1}, *view.Memory)
+
+	_, err = supervisor.ServiceProcessView("no-such-service")
+	assert.Error(t, err)
+}
+
+// recordingVPNPlanes is an ipc.VPNPlanes that records every
+// ReconcileVPNPeers request a datapath child is sent.
+type recordingVPNPlanes struct {
+	mu         sync.Mutex
+	reconciles []*ipcv1.ReconcileVPNPeersRequest
+	// refuseWireGuard refuses that many wireguard reconciliations as
+	// UNAVAILABLE before one succeeds; refused counts them.
+	refuseWireGuard int
+	refused         int
+}
+
+func (r *recordingVPNPlanes) InstallVPNPeer(context.Context, *ipcv1.InstallVPNPeerRequest) *ipcv1.InstallVPNPeerResponse {
+	return &ipcv1.InstallVPNPeerResponse{}
+}
+
+func (r *recordingVPNPlanes) RemoveVPNPeer(context.Context, *ipcv1.RemoveVPNPeerRequest) *ipcv1.RemoveVPNPeerResponse {
+	return &ipcv1.RemoveVPNPeerResponse{}
+}
+
+func (r *recordingVPNPlanes) ReconcileVPNPeers(_ context.Context, req *ipcv1.ReconcileVPNPeersRequest) *ipcv1.ReconcileVPNPeersResponse {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if req.GetDataPlane() == "wireguard" && r.refuseWireGuard > 0 {
+		r.refuseWireGuard--
+		r.refused++
+		return &ipcv1.ReconcileVPNPeersResponse{Refusal: &ipcv1.VPNPeerRefusal{
+			Class: ipcv1.VPNPeerRefusalClass_VPN_PEER_REFUSAL_CLASS_UNAVAILABLE}}
+	}
+	r.reconciles = append(r.reconciles, req)
+	return &ipcv1.ReconcileVPNPeersResponse{}
+}
+
+// withdrewAll reports whether plane was reconciled to an empty keep list.
+func (r *recordingVPNPlanes) withdrewAll(plane string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, req := range r.reconciles {
+		if req.GetDataPlane() == plane && len(req.GetLeaseIds()) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// withdrawals counts the reconciliations of plane to an empty keep list.
+func (r *recordingVPNPlanes) withdrawals(plane string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, req := range r.reconciles {
+		if req.GetDataPlane() == plane && len(req.GetLeaseIds()) == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// blockingVPNPlanes holds the first wireguard reconciliation until its
+// context ends or release closes, then calls onReturn. A request whose
+// context ended removes nothing in the real plane, so only a live one is
+// recorded.
+type blockingVPNPlanes struct {
+	recordingVPNPlanes
+	entered  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	onReturn func()
+}
+
+func (b *blockingVPNPlanes) ReconcileVPNPeers(ctx context.Context, req *ipcv1.ReconcileVPNPeersRequest) *ipcv1.ReconcileVPNPeersResponse {
+	first := false
+	if req.GetDataPlane() == "wireguard" {
+		b.once.Do(func() { first = true })
+	}
+	if !first {
+		return b.recordingVPNPlanes.ReconcileVPNPeers(ctx, req)
+	}
+	close(b.entered)
+	select {
+	case <-ctx.Done():
+	case <-b.release:
+	}
+	b.mu.Lock()
+	onReturn := b.onReturn
+	b.mu.Unlock()
+	if onReturn != nil {
+		onReturn()
+	}
+	if ctx.Err() != nil {
+		return &ipcv1.ReconcileVPNPeersResponse{}
+	}
+	return b.recordingVPNPlanes.ReconcileVPNPeers(ctx, req)
+}
+
+func TestSupervisor_ReplacementReplayWaitsForTheWithdrawalHandler(t *testing.T) {
+	// The given-up vpn child's withdrawal may still be in flight when a
+	// replacement is started. The replacement restores its peers into the
+	// datapath, so the server-side withdrawal handler must have returned
+	// before it launches: a cancelled client call is no fence, because the
+	// handler goes on and would remove the restored peers with its old,
+	// empty keep list.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 1
+	})
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+	planes := &blockingVPNPlanes{entered: make(chan struct{}), release: make(chan struct{})}
+	launcher.lastChild().server.SetVPNPlanes(planes)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+
+	vpnChild := launcher.lastChild()
+	vpnChild.exit(errors.New("signal: killed"))
+	vpnChild = awaitRelaunch(t, supervisor, launcher, "vpn", 3)
+	vpnChild.exit(errors.New("signal: killed"))
+
+	var exhausted *ErrRestartBudgetExhausted
+	require.Eventually(t, func() bool {
+		return errors.As(supervisor.ServiceHealth(gateway.ServiceManagementVPN), &exhausted)
+	}, 20*time.Second, 10*time.Millisecond, "the supervisor gives up on the vpn child")
+	select {
+	case <-planes.entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the withdrawal never reached the datapath")
+	}
+
+	before := launcher.launchCount()
+	var (
+		countMu  sync.Mutex
+		atReturn int
+		returned bool
+	)
+	planes.mu.Lock()
+	planes.onReturn = func() {
+		countMu.Lock()
+		defer countMu.Unlock()
+		atReturn, returned = launcher.launchCount(), true
+	}
+	planes.mu.Unlock()
+
+	started := make(chan error, 1)
+	go func() { started <- supervisor.StartService(ctx, gateway.ServiceManagementVPN) }()
+	select {
+	case err := <-started:
+		close(planes.release)
+		t.Fatalf("the replacement launch did not wait for the withdrawal handler: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	assert.Equal(t, before, launcher.launchCount(), "nothing launched while the withdrawal handler runs")
+
+	close(planes.release)
+	select {
+	case err := <-started:
+		require.NoError(t, err, "the replacement launches once the withdrawal handler has returned")
+	case <-time.After(20 * time.Second):
+		t.Fatal("the replacement launch never followed the withdrawal")
+	}
+
+	countMu.Lock()
+	assert.True(t, returned, "the withdrawal handler returned")
+	assert.Equal(t, before, atReturn, "the withdrawal handler returned before the replacement launched")
+	countMu.Unlock()
+	assert.Equal(t, before+1, launcher.launchCount(), "the replacement launched once")
+	withdrawn := planes.withdrawals("wireguard")
+	assert.Equal(t, 1, withdrawn, "the given-up child's peers were withdrawn once")
+	assert.Never(t, func() bool { return planes.withdrawals("wireguard") != withdrawn },
+		300*time.Millisecond, 10*time.Millisecond, "no withdrawal removed the replacement's restored peers")
+}
+
+func TestCrashLoop_AnExhaustedVPNWithdrawsTheWireGuardPlanePeers(t *testing.T) {
+	// Only the vpn child expires leases, but its peers live in the planes
+	// the wireguard child hosts. When the supervisor gives up on the vpn
+	// child, no expiry authority is left, so it withdraws every hosted
+	// peer rather than leave them open with no expiry.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 1
+	})
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+	rec := &recordingVPNPlanes{}
+	launcher.lastChild().server.SetVPNPlanes(rec)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+
+	vpnChild := launcher.lastChild()
+	vpnChild.exit(errors.New("signal: killed"))
+	vpnChild = awaitRelaunch(t, supervisor, launcher, "vpn", 3)
+	assert.False(t, rec.withdrewAll("wireguard"), "a vpn child still within its budget keeps its peers")
+	vpnChild.exit(errors.New("signal: killed"))
+
+	var exhausted *ErrRestartBudgetExhausted
+	require.Eventually(t, func() bool {
+		return errors.As(supervisor.ServiceHealth(gateway.ServiceManagementVPN), &exhausted)
+	}, 20*time.Second, 10*time.Millisecond, "the supervisor gives up on the vpn child")
+	require.Eventually(t, func() bool { return rec.withdrewAll("wireguard") },
+		20*time.Second, 10*time.Millisecond, "every wireguard peer is withdrawn from the datapath")
+	require.Eventually(t, func() bool { return rec.withdrewAll("masque") },
+		20*time.Second, 10*time.Millisecond, "and every masque peer")
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), "the wireguard process itself stays up")
+}
+
+func TestCrashLoop_AReplacementClaimedBeforeTheGiveUpGetsNoWithdrawal(t *testing.T) {
+	// A replacement launch claimed before the give-up decision restores
+	// its own peers: the given-up loop must register no withdrawal and
+	// remove nothing.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 1
+	})
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+	rec := &recordingVPNPlanes{}
+	launcher.lastChild().server.SetVPNPlanes(rec)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+
+	supervisor.mu.Lock()
+	proc := supervisor.processes["vpn"]
+	proc.launching = true
+	proc.restarts = []time.Time{clock.Now()}
+	supervisor.mu.Unlock()
+
+	failure := errors.New("signal: killed")
+	supervisor.restartLoop(ctx, proc, proc.launchGen, failure, failure)
+
+	assert.False(t, rec.withdrewAll("wireguard"), "the claimed replacement's peers are not withdrawn")
+	assert.False(t, rec.withdrewAll("masque"), "nor its masque peers")
+	supervisor.mu.Lock()
+	assert.Nil(t, proc.withdrawal, "no withdrawal is registered behind a claimed replacement")
+	proc.launching = false
+	supervisor.mu.Unlock()
+}
+
+func TestCrashLoop_TheGiveUpRegistersItsWithdrawalUnderTheSameLock(t *testing.T) {
+	// The withdrawal is published in the critical section that decides the
+	// give-up, so a claimant that takes the lock afterwards always sees it.
+	supervisor, _, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 1
+	})
+	ctx := testContext(t)
+
+	def, err := DefinitionForService(gateway.ServiceManagementVPN)
+	require.NoError(t, err)
+	require.Equal(t, WireGuardProcess, def.Follows)
+	proc := &supervised{def: def, wanted: map[string]bool{}, socket: supervisor.socketPath(def.Name)}
+	proc.restarts = []time.Time{clock.Now()}
+	supervisor.mu.Lock()
+	supervisor.processes[def.Name] = proc
+	supervisor.mu.Unlock()
+
+	failure := errors.New("signal: killed")
+	_, over, w := supervisor.noteRestart(ctx, proc, proc.launchGen, failure, failure)
+	require.True(t, over, "the budget is exhausted")
+	require.NotNil(t, w, "an unclaimed follower gets a withdrawal")
+	supervisor.mu.Lock()
+	assert.Same(t, w, proc.withdrawal, "registered before noteRestart returns")
+	supervisor.mu.Unlock()
+	w.cancel()
+}
+
+func TestCrashLoop_AFailedPeerWithdrawalIsRetriedUntilConfirmed(t *testing.T) {
+	// A withdrawal the datapath refuses leaves the peers installed with no
+	// expiry authority, so the supervisor keeps retrying until the datapath
+	// confirms it: a failure followed by recovery ends withdrawn.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 1
+	})
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+	rec := &recordingVPNPlanes{}
+	launcher.lastChild().server.SetVPNPlanes(rec)
+	rec.mu.Lock()
+	rec.refuseWireGuard = 2
+	rec.mu.Unlock()
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+
+	vpnChild := launcher.lastChild()
+	vpnChild.exit(errors.New("signal: killed"))
+	vpnChild = awaitRelaunch(t, supervisor, launcher, "vpn", 3)
+	vpnChild.exit(errors.New("signal: killed"))
+
+	var exhausted *ErrRestartBudgetExhausted
+	require.Eventually(t, func() bool {
+		return errors.As(supervisor.ServiceHealth(gateway.ServiceManagementVPN), &exhausted)
+	}, 20*time.Second, 10*time.Millisecond, "the supervisor gives up on the vpn child")
+	require.Eventually(t, func() bool { return rec.withdrewAll("wireguard") },
+		20*time.Second, 10*time.Millisecond, "the refused wireguard withdrawal is retried until confirmed")
+	require.Eventually(t, func() bool { return rec.withdrewAll("masque") },
+		20*time.Second, 10*time.Millisecond, "and every masque peer is withdrawn")
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, 2, rec.refused, "both refusals were met before the withdrawal was confirmed")
 }
 
 // watchdogClock is a testClock that holds every wait of the watchdog
@@ -1885,6 +2530,11 @@ func TestWatchdog_ConfigGivesProductionChildrenAnInterval(t *testing.T) {
 	env := launchEnv([]string{"PATH=/usr/bin"}, spec)
 	assert.Contains(t, env, WatchdogUsecEnv+"=7000000")
 	for _, def := range Definitions() {
+		if def.Name == WireGuardProcess {
+			// The one row that sets its own interval (ruling 942).
+			assert.Equal(t, 10*time.Second, def.WatchdogInterval, "wireguard: the package definitions are not mutated")
+			continue
+		}
 		assert.Zero(t, def.WatchdogInterval, "%s: the package definitions are not mutated", def.Name)
 	}
 }
@@ -2213,15 +2863,16 @@ func TestRestart_AnUnservingChildsNotifySocketIsClosed(t *testing.T) {
 }
 
 // provisioningConfig enables the three sections the provisioning process
-// hosts. None of them has a backend yet, so in process each one is a
-// refusal; sup is nil for a gateway with the process model off.
+// hosts; sup is nil for a gateway with the process model off.
 func provisioningConfig(sup gateway.ServiceSupervisor) *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:    true,
-		ID:         "gw-provisioning",
-		Edge:       &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
-		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1"},
-		PXE:        &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080},
+		Enabled: true,
+		ID:      "gw-provisioning",
+		Edge:    &gateway.EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 16, MaxServices: 16},
+		DHCP:    &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
+		PXE: &gateway.PXEServiceConfig{
+			Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+		},
 		Supervisor: sup,
 	}
 }
@@ -2230,9 +2881,6 @@ func newProvisioningGateway(t *testing.T, cfg *gateway.GatewayConfig) *gateway.G
 	t.Helper()
 	gw, err := gateway.NewGateway(cfg)
 	require.NoError(t, err)
-	// Admit the node at its own minimums, as BuildGateway does.
-	gwCfg := gw.GetConfig()
-	gw.SetNodeMetrics(gwCfg.MinReputation, time.Duration(gwCfg.MinAgeDays)*24*time.Hour, gwCfg.MinUptimePct)
 	return gw
 }
 
@@ -2240,13 +2888,26 @@ func TestClassTable_ProvisioningKeepsOnlyNetBindService(t *testing.T) {
 	// DHCP (67), TFTP (69) and PXE over HTTP (80) are privileged ports;
 	// nothing the provisioning services do programs the kernel or needs a
 	// raw socket, so a capability beyond the bind is one a parser of
-	// untrusted devices' requests must not hold.
-	def, err := DefinitionByName("provisioning")
-	require.NoError(t, err)
-	assert.Equal(t, []uintptr{unix.CAP_NET_BIND_SERVICE}, def.Capabilities)
-	assert.Equal(t, ClassParser, def.Class)
-	assert.True(t, def.Unprivileged)
-	assert.True(t, def.Supervised)
+	// untrusted devices' requests must not hold. edge binds nothing (its
+	// device verification is outbound only), so it keeps no capability.
+	for _, tc := range []struct {
+		name string
+		caps []uintptr
+	}{
+		{gateway.ServiceDHCP, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServicePXE, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServiceEdge, nil},
+	} {
+		def, err := DefinitionByName(tc.name)
+		require.NoErrorf(t, err, "%s", tc.name)
+		assert.Equalf(t, tc.caps, def.Capabilities, "%s", tc.name)
+		assert.Equalf(t, []string{tc.name}, def.Services, "%s: one process per service", tc.name)
+		assert.Equalf(t, ClassParser, def.Class, "%s", tc.name)
+		assert.Truef(t, def.Unprivileged, "%s", tc.name)
+		assert.Truef(t, def.Supervised, "%s", tc.name)
+	}
+	_, err := DefinitionByName("provisioning")
+	assert.Error(t, err, "the grouped process is gone")
 }
 
 func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
@@ -2265,7 +2926,8 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 		launched = append(launched, spec.Definition.Name)
 	}
 	launcher.mu.Unlock()
-	assert.Equal(t, []string{"provisioning"}, launched, "one child hosts all three sections")
+	assert.ElementsMatch(t, []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge}, launched,
+		"each section has its own child")
 
 	reports := gw.ServiceReports()
 	require.Len(t, reports, 3)
@@ -2275,18 +2937,55 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 	}
 
 	require.NoError(t, gw.Stop(ctx))
-	assert.False(t, supervisor.ServiceActive(gateway.ServiceDHCP), "the child stops with its last service")
+	for _, service := range []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge} {
+		assert.Falsef(t, supervisor.ServiceActive(service), "%s: the child stops with its service", service)
+	}
 }
 
-func TestProvisioning_WithoutTheModelTheSectionsAreRefusedInProcess(t *testing.T) {
+func TestInspection_RunsInAProcessOfItsOwnWithNoCapability(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	gw := newProvisioningGateway(t, &gateway.GatewayConfig{
+		Enabled:    true,
+		ID:         "gw-inspection",
+		Inspection: &gateway.InspectionServiceConfig{Enabled: true},
+		Supervisor: supervisor,
+	})
+
+	// No backend is injected, so built in this process the section would be
+	// refused: the start succeeds only because the parent relays it.
+	require.NoError(t, gw.Start(ctx))
+	require.Equal(t, 1, launcher.launchCount())
+	launcher.mu.Lock()
+	def := launcher.launches[0].Definition
+	launcher.mu.Unlock()
+	assert.Equal(t, gateway.ServiceInspection, def.Name)
+	assert.Equal(t, []string{gateway.ServiceInspection}, def.Services)
+	assert.Equal(t, ClassParser, def.Class)
+	assert.True(t, def.Unprivileged, "it parses untrusted input and drops to the service account")
+	assert.Empty(t, def.Capabilities)
+
+	reports := gw.ServiceReports()
+	require.Len(t, reports, 1)
+	assert.True(t, reports[0].Active, "active is the child's verdict")
+	assert.NoError(t, reports[0].Health)
+
+	require.NoError(t, gw.Stop(ctx))
+	assert.False(t, supervisor.ServiceActive(gateway.ServiceInspection), "the child stops with its service")
+}
+
+func TestProvisioning_WithoutTheModelTheSectionsAreBuiltInProcess(t *testing.T) {
 	gw := newProvisioningGateway(t, provisioningConfig(nil))
 
 	err := gw.Start(testContext(t))
 
+	// With the model off the sections are built in this process; with no
+	// host runtime injected the first one the walk reaches fails its start.
+	var missing *gateway.ErrRuntimeMissing
+	require.ErrorAs(t, err, &missing, "with the model off the section is built in process")
+	assert.Equal(t, gateway.ServiceEdge, missing.Service, "the first provisioning section the walk reaches")
 	var unavailable *gateway.ErrServiceUnavailable
-	require.ErrorAs(t, err, &unavailable, "with the model off the in-process refusal stops the start, as before")
-	assert.Equal(t, gateway.ServiceEdge, unavailable.Service, "the first provisioning section the walk reaches")
-	assert.NotEmpty(t, unavailable.Reason)
+	assert.NotErrorAs(t, err, &unavailable, "no provisioning section is a refusal any more")
 }
 
 func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *testing.T) {
@@ -2297,6 +2996,8 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	ctx := testContext(t)
 	gw := newProvisioningGateway(t, provisioningConfig(supervisor))
 	require.NoError(t, gw.Start(ctx))
+	started := launcher.launchCount()
+	require.Equal(t, 3, started, "one child per provisioning section")
 
 	// Hold the relaunch at the launcher, so the window between the crash
 	// and its replacement can be observed rather than raced.
@@ -2306,26 +3007,31 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	gate, launched := launcher.gate, launcher.launched
 	launcher.mu.Unlock()
 
-	launcher.lastChild().exit(errors.New("signal: killed"))
+	processChild(t, supervisor, gateway.ServiceDHCP).exit(errors.New("signal: killed"))
 	select {
 	case <-launched:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the dead child was never relaunched")
 	}
 	for _, report := range gw.ServiceReports() {
-		assert.Falsef(t, report.Active, "%s: its child is dead", report.Name)
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: only the dhcp child died", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: only the dhcp child died", report.Name)
+			continue
+		}
+		assert.False(t, report.Active, "dhcp: its child is dead")
 		var unhealthy *gateway.ErrServiceUnhealthy
-		require.ErrorAsf(t, report.Health, &unhealthy, "%s", report.Name)
+		require.ErrorAs(t, report.Health, &unhealthy)
 		var down *ErrProcessDown
-		require.ErrorAsf(t, report.Health, &down, "%s", report.Name)
-		assert.Equal(t, "provisioning", down.Process)
+		require.ErrorAs(t, report.Health, &down)
+		assert.Equal(t, gateway.ServiceDHCP, down.Process)
 	}
 
 	launcher.mu.Lock()
 	launcher.gate, launcher.launched = nil, nil
 	launcher.mu.Unlock()
 	close(gate)
-	child := awaitRelaunch(t, supervisor, launcher, "provisioning", 2)
+	child := awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+1)
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
 			if !report.Active || report.Health != nil {
@@ -2333,26 +3039,44 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 			}
 		}
 		return true
-	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same sections")
+	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same section")
 
 	// Two more crashes inside the window: the second is the third against
 	// a budget of two, and the supervisor stops relaunching.
 	child.exit(errors.New("signal: killed"))
-	child = awaitRelaunch(t, supervisor, launcher, "provisioning", 3)
+	child = awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+2)
 	child.exit(errors.New("signal: killed"))
 
 	var exhausted *ErrRestartBudgetExhausted
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
-			if !errors.As(report.Health, &exhausted) {
-				return false
+			if report.Name == gateway.ServiceDHCP && errors.As(report.Health, &exhausted) {
+				return true
 			}
 		}
-		return true
-	}, 20*time.Second, 10*time.Millisecond, "every provisioning section reports the spent budget")
-	assert.Equal(t, "provisioning", exhausted.Process)
-	assert.Equal(t, 3, launcher.launchCount(), "no launch after the budget is gone")
+		return false
+	}, 20*time.Second, 10*time.Millisecond, "the dhcp section reports the spent budget")
+	assert.Equal(t, gateway.ServiceDHCP, exhausted.Process)
+	for _, report := range gw.ServiceReports() {
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: its own child is untouched", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: its own child is untouched", report.Name)
+		}
+	}
+	assert.Equal(t, started+2, launcher.launchCount(), "no launch after the budget is gone")
 	require.NoError(t, gw.Stop(ctx), "a process over its budget still stops cleanly")
+}
+
+// processChild is the child the supervisor currently runs for process.
+func processChild(t *testing.T, s *Supervisor, process string) *fakeChild {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proc, ok := s.processes[process]
+	require.Truef(t, ok, "no process %s", process)
+	child, ok := proc.child.(*fakeChild)
+	require.Truef(t, ok, "process %s runs no fake child", process)
+	return child
 }
 
 func TestLongUptime_ClearsTheCrashHistory(t *testing.T) {
@@ -2414,6 +3138,38 @@ func TestApply_GoesToTheDatapathProcess(t *testing.T) {
 	assert.Equal(t, "child", snap.GatewayID)
 }
 
+// hostfw is a kernel-class process of its own (#2610 slice 12) but not the
+// datapath: it takes no desired document, so with it running beside the
+// datapath the apply and the snapshot still have one owner.
+func TestApply_TheHostFWProcessIsNotTheDatapath(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceHostFW))
+	var noDatapath *ErrNoDatapathProcess
+	_, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw"})
+	require.ErrorAs(t, err, &noDatapath, "hostfw alone is not the datapath")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceFirewall))
+	node := launcher.node("datapath", nil)
+	node.state = gwstate.DesiredConfigState{Version: "v3"}
+	state, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw", Version: "v3"})
+	require.NoError(t, err)
+	assert.Equal(t, "v3", state.Version)
+	node.mu.Lock()
+	applied := node.applied
+	node.mu.Unlock()
+	require.NotNil(t, applied)
+
+	hostfw := launcher.node(gateway.ServiceHostFW, nil)
+	hostfw.mu.Lock()
+	assert.Nil(t, hostfw.applied, "the hostfw child is sent no document")
+	hostfw.mu.Unlock()
+
+	_, err = supervisor.Snapshot(ctx)
+	require.NoError(t, err)
+}
+
 func TestApply_ReportsTheChildFailureWithItsState(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
@@ -2445,6 +3201,215 @@ func TestApply_TheVPNChildIsGivenTheDocumentAtStartAndOnEveryApply(t *testing.T)
 	assert.Equal(t, "v2", state.Version, "the datapath child's state is the one reported")
 	assert.Equal(t, []string{"v1", "v2"}, vpn.appliedVersions())
 	assert.Equal(t, []string{"v1", "v2"}, datapath.appliedVersions())
+}
+
+func TestSupervisor_WireGuardCrashRelaunchesVPNFollower(t *testing.T) {
+	// The VPN's WireGuard peers live in the plane the wireguard child
+	// hosts, so its crash takes them with it. The vpn child reinstalls its
+	// stored leases (Restore) only when it starts, so the supervisor
+	// relaunches it after the wireguard child, and it is reported up only
+	// once that start is done.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) { c.RestartBackoff = time.Millisecond })
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+	vpn := launcher.node("vpn", nil)
+
+	wgChild.exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 4)
+	awaitRelaunch(t, supervisor, launcher, "vpn", 5)
+
+	assert.Contains(t, vpnChild.signalled(), os.Signal(syscall.SIGTERM),
+		"the vpn child whose peers went with the wireguard child is stopped")
+	assert.Equal(t, []string{"v1", "v1"}, vpn.appliedVersions(),
+		"the relaunched vpn child is given the document before it is reported up")
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceManagementVPN))
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard))
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceNAT))
+}
+
+// TestSupervisor_PushesSetPeersBeforeReadiness proves the supervisor gives
+// each child its registrations (docs/gateway/supervisor.md (f), "Caller
+// identity") before it asks the child whether it is ready, and pushes them
+// again on every launch and reap: the wireguard child admits the vpn child
+// it hosts the VPN plane for while that child runs, and no longer once it is
+// reaped.
+func TestSupervisor_PushesSetPeersBeforeReadiness(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "")
+	datapath := launcher.node("datapath", nil).firstStatusPeers(t)
+	require.True(t, datapath.set, "the datapath child was asked its status before it was given its peers")
+
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	wg := launcher.node(WireGuardProcess, nil).firstStatusPeers(t)
+	require.True(t, wg.set, "the wireguard child was asked its status before it was given its peers")
+	assert.Empty(t, wg.peers, "no follower of the wireguard process runs yet")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+	require.True(t, launcher.node("vpn", nil).firstStatusPeers(t).set,
+		"the vpn child was asked its status before it was given its peers")
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && reflect.DeepEqual(peers, map[string]peercred.PidfdIdentity{"vpn": vpnChild.Identity()})
+	}, 5*time.Second, 5*time.Millisecond, "the wireguard child admits the launched vpn child by its identity")
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceManagementVPN))
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && len(peers) == 0
+	}, 5*time.Second, 5*time.Millisecond, "the reaped vpn child's registration is withdrawn")
+}
+
+func TestRelaunch_AVPNRelaunchWhoseServiceFailsToStartIsRetried(t *testing.T) {
+	// The vpn child relaunched after a wireguard crash answers its socket,
+	// but its start failed (it could not fetch its lease projection during
+	// a control-plane outage) and its VPN service is inactive. That is not
+	// a recovery: the supervisor stops it and relaunches it again, and the
+	// VPN comes up once the dependency is back.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) { c.RestartBackoff = time.Millisecond })
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpn := launcher.node("vpn", nil)
+
+	launcher.mu.Lock()
+	launcher.startErrors = map[string]error{"vpn": errors.New("vpn: lease projection: control plane unavailable")}
+	launcher.mu.Unlock()
+	vpn.setHealth(gateway.ServiceManagementVPN, false, nil)
+
+	wgChild.exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 4)
+	require.Eventually(t, func() bool {
+		launcher.mu.Lock()
+		if len(launcher.children) < 5 {
+			launcher.mu.Unlock()
+			return false
+		}
+		relaunched := launcher.children[4]
+		launcher.mu.Unlock()
+		for _, sig := range relaunched.signalled() {
+			if sig == os.Signal(syscall.SIGTERM) {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "the relaunched vpn child whose service failed to start is stopped")
+
+	// The control plane is back.
+	launcher.mu.Lock()
+	launcher.startErrors = nil
+	launcher.mu.Unlock()
+	vpn.setHealth(gateway.ServiceManagementVPN, true, nil)
+
+	// The stopped child shares the fake's vpn node, so until it is reaped
+	// its client can read the healthy status set above. Health alone is not
+	// the verdict: the sixth launch has to be there too.
+	launches := 0
+	require.Eventually(t, func() bool {
+		launcher.mu.Lock()
+		launches = len(launcher.children)
+		launcher.mu.Unlock()
+		return launches >= 6 && supervisor.ServiceHealth(gateway.ServiceManagementVPN) == nil
+	}, 5*time.Second, 10*time.Millisecond, "the vpn child is relaunched again and comes up")
+	assert.GreaterOrEqual(t, launches, 6, "the vpn child is relaunched after the failed start")
+}
+
+func TestRelaunch_AWireGuardCrashDuringTheVPNRelaunchRelaunchesTheVPNAgain(t *testing.T) {
+	// The wireguard child crashes again while the vpn child it caused to
+	// relaunch is still starting: that start may already have restored its
+	// leases into the plane that is gone. The vpn child is relaunched once
+	// more after its start completes, so its leases reach the fresh hub.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) { c.RestartBackoff = time.Millisecond })
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpn := launcher.node("vpn", nil)
+
+	// Hold the relaunched vpn child's start mid-flight: its readiness
+	// answer, which a real vpn child gives once its Restore is done.
+	restore := newHeldCall()
+	vpn.mu.Lock()
+	vpn.holdStatus = restore
+	vpn.mu.Unlock()
+	wgChild.exit(errors.New("signal: killed"))
+	secondWG := awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 4)
+	restore.awaitEntered(t, ctx)
+
+	// The fresh wireguard child crashes while that vpn start is held.
+	secondWG.exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 6)
+	close(restore.release)
+
+	awaitRelaunch(t, supervisor, launcher, "vpn", 7)
+	require.Eventually(t, func() bool {
+		return supervisor.ServiceHealth(gateway.ServiceManagementVPN) == nil
+	}, 5*time.Second, 10*time.Millisecond, "the vpn child is reported up after its second relaunch")
+	assert.Equal(t, []string{"v1", "v1", "v1"}, vpn.appliedVersions(),
+		"each vpn start restores the document, the last one into the third wireguard child")
+}
+
+func TestRelaunch_DesiredApplyDuringAwaitWantedStillReady(t *testing.T) {
+	// A document applied while a relaunched vpn child is past its restore,
+	// waiting for its service, marks it restoring again; the forward that
+	// child answers is what clears that, so its readiness is still read and
+	// it comes up without being stopped and launched once more.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) { c.RestartBackoff = time.Millisecond })
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpn := launcher.node("vpn", nil)
+	vpnChild := launcher.lastChild()
+
+	// The relaunched child answers (awaitProcess, the first status
+	// question) with its service not yet active; hold the second one, the
+	// relaunch's wait for that service.
+	waiting := newHeldCall()
+	vpn.mu.Lock()
+	vpn.holdStatusAfter = 1
+	vpn.holdStatus = waiting
+	vpn.mu.Unlock()
+	vpn.setHealth(gateway.ServiceManagementVPN, false, nil)
+	vpnChild.exit(errors.New("signal: killed"))
+	waiting.awaitEntered(t, ctx)
+
+	// The next status question is held too, so the service comes up only
+	// after the held one has read it inactive.
+	next := newHeldCall()
+	vpn.mu.Lock()
+	vpn.holdStatus = next
+	vpn.mu.Unlock()
+	_, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw", Version: "v2"})
+	require.NoError(t, err)
+	close(waiting.release)
+
+	next.awaitEntered(t, ctx)
+	vpn.setHealth(gateway.ServiceManagementVPN, true, nil)
+	close(next.release)
+
+	relaunched := awaitRelaunch(t, supervisor, launcher, "vpn", 3)
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceManagementVPN))
+	launcher.mu.Lock()
+	launches := len(launcher.children)
+	launcher.mu.Unlock()
+	assert.Equal(t, 3, launches, "the vpn child is not launched again")
+	assert.NotContains(t, relaunched.signalled(), os.Signal(syscall.SIGTERM),
+		"the relaunched vpn child is not stopped")
+}
+
+func TestClassTable_OnlyTheVPNFollowsTheWireGuardProcess(t *testing.T) {
+	for _, def := range Definitions() {
+		want := ""
+		if def.Name == "vpn" {
+			want = WireGuardProcess
+		}
+		assert.Equalf(t, want, def.Follows, "process %q", def.Name)
+	}
 }
 
 func TestApply_AVPNChildFailureIsJoinedToTheDatapathState(t *testing.T) {
@@ -2598,6 +3563,66 @@ func TestStartService_ADataDirectoryAlreadyTraversableKeepsItsMode(t *testing.T)
 	assert.Equal(t, uint32(0o751), st.Mode&0o7777)
 }
 
+func TestStartService_TheDatapathChildCanTraverseTheDataDirectory(t *testing.T) {
+	// The datapath child keeps root's uid but none of the DAC capabilities,
+	// and reads <data-dir>/fhrp at start (#1716). Under a data directory
+	// another account owns (0750, as the gatewayd supervisor integration
+	// tests lay it out) the kernel checks the "other" class, which has no
+	// search bit, and the open fails with EACCES (#2150). The supervisor
+	// grants that one bit; a data directory the child's uid owns is left
+	// alone. rootCredentials stands in for root so no test needs root.
+	// harden skips dropCredentials for the datapath, so the child also keeps
+	// the supervisor's supplementary groups; rootGroups stands in for them.
+	t.Run("another owner", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		require.NoError(t, os.Mkdir(dataDir, 0o750))
+		require.NoError(t, os.Chmod(dataDir, 0o750))
+		supervisor, _, _ := newSupervisor(t, func(cfg *Config) { cfg.Inherited.DataDir = dataDir })
+		supervisor.rootCredentials = func() (uint32, uint32) {
+			return uint32(os.Getuid()) + 1, uint32(os.Getgid()) + 1
+		}
+		// The test process's own groups include the directory's group.
+		supervisor.rootGroups = func() ([]int, error) { return nil, nil }
+
+		require.NoError(t, supervisor.StartService(testContext(t), gateway.ServiceNAT))
+		var st unix.Stat_t
+		require.NoError(t, unix.Stat(dataDir, &st))
+		assert.Equal(t, uint32(0o751), st.Mode&0o7777, "the other class gains search only")
+		require.NoError(t, unix.Stat(filepath.Join(dataDir, "fhrp"), &st))
+		assert.Equal(t, uint32(0o700), st.Mode&0o7777, "the child's own state stays private")
+	})
+	t.Run("own data directory", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		require.NoError(t, os.Mkdir(dataDir, 0o700))
+		supervisor, _, _ := newSupervisor(t, func(cfg *Config) { cfg.Inherited.DataDir = dataDir })
+		supervisor.rootCredentials = func() (uint32, uint32) {
+			return uint32(os.Getuid()), uint32(os.Getgid())
+		}
+
+		require.NoError(t, supervisor.StartService(testContext(t), gateway.ServiceNAT))
+		var st unix.Stat_t
+		require.NoError(t, unix.Stat(dataDir, &st))
+		assert.Equal(t, uint32(0o700), st.Mode&0o7777, "the owner class already traverses; no class is widened")
+	})
+	t.Run("a supplementary group owns it", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		require.NoError(t, os.Mkdir(dataDir, 0o700))
+		require.NoError(t, os.Chmod(dataDir, 0o700))
+		var st unix.Stat_t
+		require.NoError(t, unix.Stat(dataDir, &st))
+		dirGID := st.Gid
+		supervisor, _, _ := newSupervisor(t, func(cfg *Config) { cfg.Inherited.DataDir = dataDir })
+		supervisor.rootCredentials = func() (uint32, uint32) {
+			return uint32(os.Getuid()) + 1, dirGID + 1
+		}
+		supervisor.rootGroups = func() ([]int, error) { return []int{int(dirGID)}, nil }
+
+		require.NoError(t, supervisor.StartService(testContext(t), gateway.ServiceNAT))
+		require.NoError(t, unix.Stat(dataDir, &st))
+		assert.Equal(t, uint32(0o710), st.Mode&0o7777, "the group class the inherited supplementary group selects gains search, not other")
+	})
+}
+
 func TestGrantTraverse_AMissingDirectoryIsAnError(t *testing.T) {
 	err := grantTraverse(filepath.Join(t.TempDir(), "absent"), uint32(os.Getuid()), uint32(os.Getgid()))
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -2639,6 +3664,8 @@ func TestTraverseBit_OwnerThenGroupThenOther(t *testing.T) {
 	assert.Equal(t, uint32(0o100), traverseBit(0, 0, 0, 0), "owner wins even when the group also matches")
 	assert.Equal(t, uint32(0o010), traverseBit(0, 990, 990, 990), "root:<group>: the child's group class")
 	assert.Equal(t, uint32(0o001), traverseBit(0, 0, 990, 990), "root:root: the other class")
+	assert.Equal(t, uint32(0o010), traverseBit(0, 991, 990, 990, 991), "a supplementary group selects the group class")
+	assert.Equal(t, uint32(0o001), traverseBit(0, 0, 990, 990, 991), "no group matches: other")
 }
 
 func TestStartService_AStateDirectoryThatCannotBeMadeRefusesTheLaunch(t *testing.T) {
@@ -2670,6 +3697,438 @@ func startDatapath(t *testing.T, ctx context.Context, supervisor *Supervisor, la
 		require.NoError(t, err)
 	}
 	return launcher.node("datapath", nil)
+}
+
+// startWireGuard starts the `wireguard` process, the VPN plane host the vpn
+// row follows (ruling 942), and returns its child.
+func startWireGuard(t *testing.T, ctx context.Context, supervisor *Supervisor, launcher *fakeLauncher) *fakeChild {
+	t.Helper()
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceVPNWireGuard))
+	child := launcher.lastChild()
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	require.Same(t, Child(child), supervisor.processes[WireGuardProcess].child, "the last launch is the wireguard child")
+	return child
+}
+
+// exitHookRecorder is a Config.OnChildExit that records each call, the
+// launch count at the call, and fails its first failures calls.
+type exitHookRecorder struct {
+	mu       sync.Mutex
+	launcher *fakeLauncher
+	failures int
+	calls    []string
+	launches []int
+	// onCall, when set, runs after a call is recorded, outside r.mu, with
+	// the supervisor's lock not held; call is the 1-based call number.
+	onCall func(call int)
+}
+
+func (r *exitHookRecorder) hook(_ context.Context, def Definition) error {
+	launches := r.launcher.launchCount()
+	r.mu.Lock()
+	r.calls = append(r.calls, def.Name)
+	r.launches = append(r.launches, launches)
+	call := len(r.calls)
+	onCall := r.onCall
+	var err error
+	if r.failures > 0 {
+		r.failures--
+		err = errors.New("wireguard hub: device busy")
+	}
+	r.mu.Unlock()
+	if onCall != nil {
+		onCall(call)
+	}
+	return err
+}
+
+func (r *exitHookRecorder) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
+func newHookedSupervisor(t *testing.T, failures int, tune func(*Config)) (*Supervisor, *fakeLauncher, *exitHookRecorder) {
+	t.Helper()
+	rec := &exitHookRecorder{failures: failures}
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.OnChildExit = rec.hook
+		if tune != nil {
+			tune(c)
+		}
+	})
+	rec.launcher = launcher
+	return supervisor, launcher, rec
+}
+
+func TestSupervisor_OnChildExitRunsAfterACrashBeforeRelaunch(t *testing.T) {
+	// B2 wires the hook to the stale WireGuard hub removal: it must run
+	// after the crashed child is reaped and before its replacement execs.
+	supervisor, launcher, rec := newHookedSupervisor(t, 0, nil)
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	child.exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 2)
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, []string{WireGuardProcess}, rec.calls, "the hook runs once for the crash")
+	assert.Equal(t, []int{1}, rec.launches, "the hook runs before the relaunch")
+}
+
+func TestSupervisor_OnChildExitFailureIsRetriedEachBackoff(t *testing.T) {
+	// A failed hook is reported in health and retried on each backoff
+	// tick; here the relaunch fails twice too, so three ticks pass.
+	supervisor, launcher, rec := newHookedSupervisor(t, 3, func(c *Config) { c.RestartBudget = 10 })
+	ctx := testContext(t)
+
+	// Health is read inside each retried hook call: the child is down and
+	// the previous call's error is still in health there. The test clock
+	// ends a backoff in about a millisecond, so a poll from this goroutine
+	// can miss every backoff.
+	var sawInHealth atomic.Bool
+	rec.mu.Lock()
+	rec.onCall = func(call int) {
+		if call < 2 {
+			return
+		}
+		var hookErr *ErrExitHook
+		if errors.As(supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), &hookErr) {
+			sawInHealth.Store(true)
+		}
+	}
+	rec.mu.Unlock()
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	launcher.mu.Lock()
+	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
+	launcher.failCount = 2
+	launcher.mu.Unlock()
+
+	child.exit(errors.New("signal: killed"))
+	require.Eventually(t, func() bool {
+		return rec.callCount() >= 4
+	}, 20*time.Second, time.Millisecond, "the failed hook is called again on each backoff tick")
+	require.Eventually(t, func() bool {
+		return supervisor.ServiceHealth(gateway.ServiceVPNWireGuard) == nil
+	}, 20*time.Second, 10*time.Millisecond, "the process comes back once the hook and the launch succeed")
+
+	assert.Equal(t, 4, rec.callCount(), "the crash, then one retry per tick until the hook succeeds")
+	assert.True(t, sawInHealth.Load(), "the hook failure is reported in the process's health")
+}
+
+func TestSupervisor_OnChildExitNeverRunsOverAReplacement(t *testing.T) {
+	// The hook fails after the crash, so restartLoop would retry it on
+	// its next backoff tick. A replacement started during that backoff
+	// owns the process now: the retried hook, the stale hub removal in
+	// B2, must not tear down the replacement's device and peers.
+	const backoff = 7 * time.Second
+	rec := &exitHookRecorder{failures: 1}
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = backoff
+		c.RestartBudget = 10
+		c.OnChildExit = rec.hook
+	})
+	rec.launcher = launcher
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	held := clock.holdDelay(backoff)
+	child.exit(errors.New("signal: killed"))
+	held.awaitEntered(t, ctx)
+	require.Equal(t, 1, rec.callCount(), "the hook ran once for the crash")
+	var hookErr *ErrExitHook
+	require.ErrorAs(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), &hookErr, "the hook failure is pending")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceVPNWireGuard), "a replacement starts during the backoff")
+	replacement := launcher.lastChild()
+	require.Equal(t, 2, launcher.launchCount())
+
+	close(held.release)
+	assert.Never(t, func() bool { return rec.callCount() != 1 || launcher.launchCount() != 2 },
+		300*time.Millisecond, 10*time.Millisecond, "the backoff tick neither runs the hook nor relaunches over the replacement")
+	supervisor.mu.Lock()
+	assert.Same(t, Child(replacement), supervisor.processes[WireGuardProcess].child, "the replacement is still the process's child")
+	supervisor.mu.Unlock()
+	assert.NoError(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), "the replacement cleared the stale hook failure")
+}
+
+func TestSupervisor_LaunchWaitsForAnExitHookInFlight(t *testing.T) {
+	// A launch claimed while the hook is cleaning up after the exited
+	// child waits for it: the cleanup never runs over the launch.
+	hook := newHeldCall()
+	var calls atomic.Int32
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.OnChildExit = func(context.Context, Definition) error {
+			if calls.Add(1) == 1 {
+				hook.hold()
+			}
+			return nil
+		}
+	})
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	child.exit(errors.New("signal: killed"))
+	hook.awaitEntered(t, ctx)
+
+	started := make(chan error, 1)
+	go func() { started <- supervisor.StartService(ctx, gateway.ServiceVPNWireGuard) }()
+	select {
+	case err := <-started:
+		close(hook.release)
+		t.Fatalf("StartService did not wait for the exit hook: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	assert.Equal(t, 1, launcher.launchCount(), "nothing launched while the hook runs")
+
+	close(hook.release)
+	select {
+	case err := <-started:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("StartService never followed the exit hook")
+	}
+	assert.Never(t, func() bool { return launcher.launchCount() != 2 },
+		300*time.Millisecond, 10*time.Millisecond, "one replacement, from whichever claim came first")
+	assert.Equal(t, int32(1), calls.Load(), "the hook ran once, for the exited child only")
+}
+
+func TestSupervisor_OnChildExitRunsOnceAfterAGracefulOperatorStop(t *testing.T) {
+	// A child whose plane Stop failed exits with its hub up, so a graceful
+	// operator stop also cleans up (Codex #2336 round 17).
+	supervisor, launcher, rec := newHookedSupervisor(t, 0, nil)
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceVPNWireGuard))
+	assert.Equal(t, 1, rec.callCount(), "the stopped child's hub is cleaned up")
+	assert.Never(t, func() bool { return rec.callCount() != 1 },
+		200*time.Millisecond, 10*time.Millisecond, "once, and no relaunch follows")
+	assert.Equal(t, 1, launcher.launchCount())
+}
+
+// TestSupervisor_OnChildExitRunsAfterAForcedOperatorStop: a child that ignores
+// SIGTERM is SIGKILLed by the stop; its hub, peers and accepts survive it, so
+// the stop runs the exit hook (Codex #2336 round 17).
+func TestSupervisor_OnChildExitRunsAfterAForcedOperatorStop(t *testing.T) {
+	rec := &exitHookRecorder{}
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.StopTimeout = 50 * time.Millisecond
+		c.OnChildExit = rec.hook
+	})
+	rec.launcher = launcher
+	launcher.stubborn = true
+	clock.stopTimeout = 0
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceVPNWireGuard))
+	require.Equal(t, []os.Signal{syscall.SIGTERM, syscall.SIGKILL}, child.signalled(), "the stop was forced")
+	rec.mu.Lock()
+	calls := append([]string(nil), rec.calls...)
+	rec.mu.Unlock()
+	assert.Equal(t, []string{WireGuardProcess}, calls, "the killed child's hub is cleaned up before StopService returns")
+}
+
+func TestSupervisor_AFailedExitHookFailsTheOperatorStop(t *testing.T) {
+	supervisor, launcher, rec := newHookedSupervisor(t, 1, nil)
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+
+	err := supervisor.StopService(ctx, gateway.ServiceVPNWireGuard)
+	var hookErr *ErrExitHook
+	require.ErrorAs(t, err, &hookErr)
+	assert.Positive(t, rec.callCount(), "the stop ran the hook")
+}
+
+// A hub cleanup that fails after an operator stop stays owed and is retried
+// while the service stays stopped, until it succeeds (Codex #2336 round 18).
+func TestSupervisor_AFailedStopCleanupIsRetriedWhileTheServiceStaysStopped(t *testing.T) {
+	supervisor, launcher, rec := newHookedSupervisor(t, 2, nil)
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+
+	err := supervisor.StopService(ctx, gateway.ServiceVPNWireGuard)
+	var hookErr *ErrExitHook
+	require.ErrorAs(t, err, &hookErr, "the failed cleanup fails the stop")
+	require.Eventually(t, func() bool { return rec.callCount() >= 3 }, 5*time.Second, time.Millisecond,
+		"the owed cleanup is retried while the service stays stopped")
+	assert.Never(t, func() bool { return rec.callCount() > 3 }, 100*time.Millisecond, 10*time.Millisecond,
+		"a succeeded cleanup is not retried")
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceVPNWireGuard), "nothing is owed once the retry succeeded")
+	assert.Equal(t, 3, rec.callCount(), "the second stop owes no cleanup")
+	assert.Equal(t, 1, launcher.launchCount(), "a stopped process is not relaunched")
+}
+
+// A later stop finds no child but still owes the failed cleanup: it runs the
+// fenced hook and reports its outcome rather than success (Codex #2336
+// round 18).
+func TestSupervisor_AStopThatFindsNoChildRunsTheOwedCleanup(t *testing.T) {
+	rec := &exitHookRecorder{failures: 1}
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = 7 * time.Millisecond
+		c.OnChildExit = rec.hook
+	})
+	rec.launcher = launcher
+	held := clock.holdDelay(7 * time.Millisecond)
+	t.Cleanup(func() { close(held.release) })
+	ctx := testContext(t)
+	startWireGuard(t, ctx, supervisor, launcher)
+
+	var hookErr *ErrExitHook
+	require.ErrorAs(t, supervisor.StopService(ctx, gateway.ServiceVPNWireGuard), &hookErr)
+	require.Equal(t, 1, rec.callCount())
+	held.awaitEntered(t, ctx)
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceVPNWireGuard), "the owed cleanup ran and succeeded")
+	assert.Equal(t, 2, rec.callCount(), "the stop that found no child ran the hook")
+	assert.Never(t, func() bool { return rec.callCount() > 2 }, 100*time.Millisecond, 10*time.Millisecond,
+		"the cancelled background retry does not run")
+}
+
+func TestSupervisor_OnChildExitRetriedPastTheRestartBudget(t *testing.T) {
+	// WireGuard has no Follows value, so no withdrawal covers a given-up
+	// child: a failed hub cleanup on the crash that exhausts the budget
+	// must still be retried until it succeeds, and stay in health until it
+	// does (#2029 Codex r1).
+	supervisor, launcher, rec := newHookedSupervisor(t, 0, func(c *Config) { c.RestartBudget = 1 })
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	child.exit(errors.New("signal: killed"))
+	child = awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 2)
+	require.Equal(t, 1, rec.callCount(), "the first crash's hook succeeded")
+
+	rec.mu.Lock()
+	rec.failures = 3
+	rec.mu.Unlock()
+	// Health is sampled inside the hook calls, while the previous call's
+	// error is still in health, not from a poll that can miss the window.
+	var samplesMu sync.Mutex
+	samples := map[int]error{}
+	rec.mu.Lock()
+	rec.onCall = func(call int) {
+		if call < 3 {
+			return
+		}
+		health := supervisor.ServiceHealth(gateway.ServiceVPNWireGuard)
+		samplesMu.Lock()
+		samples[call] = health
+		samplesMu.Unlock()
+	}
+	rec.mu.Unlock()
+	child.exit(errors.New("signal: killed"))
+	require.Eventually(t, func() bool {
+		samplesMu.Lock()
+		_, ok := samples[5]
+		samplesMu.Unlock()
+		return ok
+	}, 5*time.Second, 10*time.Millisecond, "the failed hook is retried after the budget is exhausted")
+
+	// The wait is on the fifth recorded sample, not the call count: the
+	// recorder counts a call before it runs onCall, so callCount can reach 5
+	// before the fifth onCall stored its sample. Each hook call runs while
+	// the previous call's error is in health, so calls 3-5 read it at a
+	// counted call, not from a poll.
+	samplesMu.Lock()
+	sampled := make(map[int]error, len(samples))
+	for call, health := range samples {
+		sampled[call] = health
+	}
+	samplesMu.Unlock()
+	for call := 3; call <= 5; call++ {
+		health, ok := sampled[call]
+		require.True(t, ok, "health is sampled at hook call %d", call)
+		var hookErr *ErrExitHook
+		var budget *ErrRestartBudgetExhausted
+		assert.True(t, errors.As(health, &hookErr), "the cleanup failure is reported in health while it lasts (call %d)", call)
+		assert.True(t, errors.As(health, &budget), "joined to the give-up (call %d)", call)
+	}
+	require.Eventually(t, func() bool {
+		var hookErr *ErrExitHook
+		var budget *ErrRestartBudgetExhausted
+		health := supervisor.ServiceHealth(gateway.ServiceVPNWireGuard)
+		return errors.As(health, &budget) && !errors.As(health, &hookErr)
+	}, 5*time.Second, 10*time.Millisecond, "a successful retry clears the cleanup failure, the give-up stays")
+	assert.Never(t, func() bool { return rec.callCount() > 5 },
+		100*time.Millisecond, 10*time.Millisecond, "a succeeded cleanup is not retried")
+	assert.Equal(t, 2, launcher.launchCount(), "a given-up process is not relaunched")
+}
+
+func TestSupervisor_OnChildExitFencesReplacementLaunch(t *testing.T) {
+	// A replacement started while the exit hook runs must not exec until
+	// the hook returns: the hook removes vpn-hub0, and the replacement's
+	// hub would be the one removed (#2029 Codex r1).
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var seen []int
+	var launcher *fakeLauncher
+	supervisor, l, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.OnChildExit = func(context.Context, Definition) error {
+			n := launcher.launchCount()
+			mu.Lock()
+			first := len(seen) == 0
+			seen = append(seen, n)
+			mu.Unlock()
+			if first {
+				<-release
+			}
+			return nil
+		}
+	})
+	launcher = l
+	ctx := testContext(t)
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	child.exit(errors.New("signal: killed"))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == 1
+	}, 5*time.Second, time.Millisecond, "the hook runs for the crash")
+
+	started := make(chan error, 1)
+	go func() { started <- supervisor.StartService(ctx, gateway.ServiceVPNWireGuard) }()
+	assert.Never(t, func() bool { return launcher.launchCount() > 1 },
+		200*time.Millisecond, 10*time.Millisecond, "no replacement execs while the hook runs")
+
+	close(release)
+	select {
+	case err := <-started:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("StartService did not return after the hook")
+	}
+	awaitRelaunch(t, supervisor, launcher, WireGuardProcess, 2)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int{1}, seen, "the hook never sees the replacement's child")
+}
+
+func TestSupervisor_DatapathCrashDoesNotRelaunchVPN(t *testing.T) {
+	// The vpn child's peers live in the wireguard process's plane (ruling
+	// 942), so a datapath crash leaves it running.
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) { c.RestartBackoff = time.Millisecond })
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "v1")
+	datapathChild := launcher.lastChild()
+	startWireGuard(t, ctx, supervisor, launcher)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+
+	datapathChild.exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, "datapath", 4)
+	assert.Never(t, func() bool { return launcher.launchCount() > 4 },
+		300*time.Millisecond, 10*time.Millisecond, "nothing but the datapath is relaunched")
+	assert.NotContains(t, vpnChild.signalled(), os.Signal(syscall.SIGTERM), "the vpn child is left running")
+	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceManagementVPN))
 }
 
 func TestRelaunch_ReappliesTheLastDesiredDocument(t *testing.T) {
@@ -3875,7 +5334,7 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
 
-	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceHostFW}
+	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceNAT64}
 	errs := make(chan error, len(services))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -3907,6 +5366,94 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 	assert.Contains(t, launcher.lastChild().signalled(), os.Signal(unix.SIGTERM))
 }
 
+// joinHeldLaunch starts firewall, whose launch is held, and then nat, which
+// joins that launch. It returns once nat has polled for longer than
+// ReadyTimeout on the clock, or has ended, with the launch still held.
+func joinHeldLaunch(t *testing.T, ctx context.Context, supervisor *Supervisor, launcher *fakeLauncher, clock *testClock) (release func(), claimant, joined chan error) {
+	t.Helper()
+	gate, launched := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	launcher.mu.Lock()
+	launcher.gate, launcher.launched = gate, launched
+	launcher.mu.Unlock()
+
+	claimant, joined = make(chan error, 1), make(chan error, 1)
+	go func() { claimant <- supervisor.StartService(ctx, gateway.ServiceFirewall) }()
+	select {
+	case <-launched:
+	case <-ctx.Done():
+		t.Fatalf("the first caller never launched: %v", ctx.Err())
+	}
+	polls := func() int {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		return countDelays(clock.delays, readyPollInterval)
+	}
+	// The claimant is inside Launch, so every poll from here is nat's.
+	before := polls()
+	go func() { joined <- supervisor.StartService(ctx, gateway.ServiceNAT) }()
+	require.Eventually(t, func() bool {
+		return len(joined) > 0 || polls()-before > int(supervisor.cfg.ReadyTimeout/readyPollInterval)+1
+	}, 20*time.Second, time.Millisecond, "the second caller waits for the launch")
+	return release, claimant, joined
+}
+
+func TestStartService_JoiningASlowLaunchDoesNotSpendReadyTimeoutOnIt(t *testing.T) {
+	// The launch takes longer than ReadyTimeout and then succeeds. The
+	// caller that joined it must succeed with the one that launched.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the second caller waits for the child, not for its launch")
+	assert.Equal(t, 1, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningAReplacementLaunchIgnoresThePredecessorsFailure(t *testing.T) {
+	// The first child crashed and its restart is backing off, so the process
+	// still carries that crash as its failure while a new start launches the
+	// replacement. A caller joining that launch waits for the replacement.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = restartBackoff
+		c.ReadyTimeout = 200 * time.Millisecond
+	})
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceLoadBalancer))
+	backoff := crashIntoBackoff(t, ctx, launcher, clock)
+	defer close(backoff.release)
+
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the predecessor's crash is not the outcome of this launch")
+	assert.Equal(t, 2, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningALaunchEndsWithItsContext(t *testing.T) {
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, supervisor.StartService(cancelled, gateway.ServiceLoadBalancer), context.Canceled)
+
+	release()
+	require.NoError(t, <-claimant, "the cancelled caller does not take the launch down")
+	require.NoError(t, <-joined)
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	assert.Equal(t, map[string]bool{gateway.ServiceFirewall: true, gateway.ServiceNAT: true},
+		supervisor.processes["datapath"].wanted, "the cancelled start is no longer wanted")
+}
+
 func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
 	// The class table has one kernel-class process today, but it is data,
 	// not a type. A second one must be a loud refusal rather than an
@@ -3918,7 +5465,7 @@ func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
 	supervisor.mu.Lock()
 	live := supervisor.processes["datapath"]
 	second := &supervised{
-		def:    Definition{Name: "datapath-2", Class: ClassKernel},
+		def:    Definition{Name: "datapath-2", Class: ClassKernel, ReconcilesDesired: true},
 		wanted: map[string]bool{},
 		client: live.client,
 	}

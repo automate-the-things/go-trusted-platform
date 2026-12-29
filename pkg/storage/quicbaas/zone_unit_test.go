@@ -189,6 +189,29 @@ func TestZoneDAO_GetByName_NotFound_Mock(t *testing.T) {
 	assert.ErrorAs(t, err, &notFoundErr)
 }
 
+// A stored zone that cannot be decoded may hold the wanted name, so a scan
+// that finds no readable match reports it and does not answer a miss.
+func TestZoneDAO_GetByName_UnreadableZoneIsNoMiss_Mock(t *testing.T) {
+	dao, mock := setupMockZoneDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	mock.SetData(entityTypeZone, 7, []byte("not-json"))
+	require.NoError(t, dao.Save(ctx, &entities.Zone{ID: 8, Name: "example.com."}))
+
+	// Force scan
+	mock.QueryError = errors.New("no index")
+
+	_, err := dao.GetByName(ctx, "nonexistent.com.")
+
+	var unreadable ErrDeserializationFailed
+	require.ErrorAs(t, err, &unreadable)
+	assert.Equal(t, entityTypeZone, unreadable.EntityType)
+	assert.Contains(t, err.Error(), "zone id 7")
+	var notFoundErr ErrNotFoundByIndex
+	assert.False(t, errors.As(err, &notFoundErr), "an unreadable zone is not a miss")
+}
+
 func TestZoneDAO_GetByName_WithIndex_Mock(t *testing.T) {
 	dao, mock := setupMockZoneDAO(t)
 	defer mock.Stop(context.Background())
@@ -326,7 +349,7 @@ func TestZoneDAO_WithRecordSet_Mock(t *testing.T) {
 		TTL:         3600,
 		Description: "Zone with records",
 	}
-	zone.AddARecord(&entities.ARecord{Name: "www", Value: "192.168.1.1", TTL: 3600})
+	zone.AddARecord(&entities.ARecord{Name: "www", Value: "203.0.113.1", TTL: 3600})
 	zone.AddAAAARecord(&entities.AAAARecord{Name: "www", Value: "::1", TTL: 3600})
 	zone.AddMXRecord(&entities.MXRecord{Name: "mail", Priority: 10, Value: "mail.example.com", TTL: 3600})
 
@@ -337,7 +360,7 @@ func TestZoneDAO_WithRecordSet_Mock(t *testing.T) {
 
 	assert.Len(t, retrieved.RecordSet.ARecords, 1)
 	assert.Equal(t, "www", retrieved.RecordSet.ARecords[0].Name)
-	assert.Equal(t, "192.168.1.1", retrieved.RecordSet.ARecords[0].Value)
+	assert.Equal(t, "203.0.113.1", retrieved.RecordSet.ARecords[0].Value)
 
 	assert.Len(t, retrieved.RecordSet.AAAARecords, 1)
 	assert.Equal(t, "::1", retrieved.RecordSet.AAAARecords[0].Value)
@@ -439,8 +462,8 @@ func TestZoneDAO_NewZoneRecordSetReadBySecondInstance_Mock(t *testing.T) {
 				TTL:        3600,
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 300},
-				{Name: "api", Value: "192.168.1.2", TTL: 300},
+				{Name: "www", Value: "203.0.113.1", TTL: 300},
+				{Name: "api", Value: "203.0.113.2", TTL: 300},
 			},
 			AAAARecords: []*entities.AAAARecord{
 				{Name: "www", Value: "2001:db8::1", TTL: 300},
@@ -478,7 +501,7 @@ func TestZoneDAO_NewZoneRecordSetReadBySecondInstance_Mock(t *testing.T) {
 	assert.Equal(t, zone.RecordSet.SOARecord.Serial, retrieved.RecordSet.SOARecord.Serial)
 	require.Len(t, retrieved.RecordSet.ARecords, 2)
 	assert.Equal(t, "www", retrieved.RecordSet.ARecords[0].Name)
-	assert.Equal(t, "192.168.1.1", retrieved.RecordSet.ARecords[0].Value)
+	assert.Equal(t, "203.0.113.1", retrieved.RecordSet.ARecords[0].Value)
 	require.Len(t, retrieved.RecordSet.AAAARecords, 1)
 	assert.Equal(t, "2001:db8::1", retrieved.RecordSet.AAAARecords[0].Value)
 	require.Len(t, retrieved.RecordSet.CNAMERecords, 1)
@@ -504,14 +527,14 @@ func TestZoneDAO_AddRemoveARecordPersists_Mock(t *testing.T) {
 		TTL:  3600,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www.modify-records.com.", Value: "192.168.1.10", TTL: 3600},
-				{Name: "mail.modify-records.com.", Value: "192.168.1.20", TTL: 3600},
+				{Name: "www.modify-records.com.", Value: "203.0.113.10", TTL: 3600},
+				{Name: "mail.modify-records.com.", Value: "203.0.113.20", TTL: 3600},
 			},
 		},
 	}
 	require.NoError(t, dao.Save(ctx, zone))
 
-	zone.AddARecord(&entities.ARecord{Name: "new-host", Value: "192.168.1.200", TTL: 600})
+	zone.AddARecord(&entities.ARecord{Name: "new-host", Value: "203.0.113.200", TTL: 600})
 	require.NoError(t, dao.Save(ctx, zone))
 
 	retrieved, err := dao.Get(ctx, zone.ID)

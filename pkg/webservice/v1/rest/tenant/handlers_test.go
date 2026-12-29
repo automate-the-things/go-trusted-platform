@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -104,6 +105,11 @@ func (f *fakeTenantServer) SealTenantBarrier(_ context.Context, r *platformv1.Se
 func (f *fakeTenantServer) GetTenantBarrierStatus(_ context.Context, r *platformv1.GetTenantBarrierStatusRequest) (*platformv1.GetTenantBarrierStatusResponse, error) {
 	return &platformv1.GetTenantBarrierStatusResponse{}, f.reply(r)
 }
+func (f *fakeTenantServer) CreateInitialAdminInvitation(_ context.Context, r *platformv1.CreateInitialAdminInvitationRequest) (*platformv1.CreateInitialAdminInvitationResponse, error) {
+	return &platformv1.CreateInitialAdminInvitationResponse{
+		Invitation: &platformv1.Invitation{TenantId: r.GetTenantId(), Email: r.GetEmail()},
+	}, f.reply(r)
+}
 
 func newRouterWithServer(t *testing.T, srv platformv1.TenantServiceServer) *mux.Router {
 	t.Helper()
@@ -143,6 +149,7 @@ var tenantRoutes = []tenantRoute{
 	{http.MethodPost, "/api/v1/tenants/t1/barrier/unseal", `{}`, false, "t1"},
 	{http.MethodPost, "/api/v1/tenants/t1/barrier/seal", "", false, "t1"},
 	{http.MethodGet, "/api/v1/tenants/t1/barrier", "", false, "t1"},
+	{http.MethodPost, "/api/v1/tenants/t1/initial-admin-invitation", `{"email":"owner@example.com"}`, true, "t1"},
 }
 
 func serve(router *mux.Router, method, path, body string) *httptest.ResponseRecorder {
@@ -269,5 +276,65 @@ func TestHandlers_ListTenantsRejectsBadPaging(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.Nil(t, srv.last, "bad paging must not reach the server")
 		})
+	}
+}
+
+// classedTenantServer answers every read with one tenant of the given class.
+type classedTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	class platformv1.TenantIsolationClass
+}
+
+func (c *classedTenantServer) tenant() *platformv1.Tenant {
+	return &platformv1.Tenant{Id: "t1", Name: "acme", IsolationClass: c.class}
+}
+
+func (c *classedTenantServer) GetTenant(context.Context, *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: c.tenant()}, nil
+}
+
+func (c *classedTenantServer) GetTenantByName(context.Context, *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	return &platformv1.GetTenantByNameResponse{Tenant: c.tenant()}, nil
+}
+
+func (c *classedTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{c.tenant()}, Total: 1}, nil
+}
+
+// TestHandlers_TenantReadsShowIsolationClass checks the raw JSON of each tenant
+// read: isolationClass holds the enum name, and is written for a tenant with no
+// class too.
+func TestHandlers_TenantReadsShowIsolationClass(t *testing.T) {
+	classes := []struct {
+		name  string
+		class platformv1.TenantIsolationClass
+		want  string
+	}{
+		{"shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, `"TENANT_ISOLATION_CLASS_SHARED_NETWORK"`},
+		{"dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, `"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"`},
+		{"no class", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, `"TENANT_ISOLATION_CLASS_UNSPECIFIED"`},
+	}
+	for _, path := range []string{"/api/v1/tenants/t1", "/api/v1/tenants/by-name/acme", "/api/v1/tenants"} {
+		for _, tc := range classes {
+			t.Run(path+" "+tc.name, func(t *testing.T) {
+				rec := serve(newRouterWithServer(t, &classedTenantServer{class: tc.class}), http.MethodGet, path, "")
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				var body struct {
+					Payload struct {
+						Tenant  map[string]json.RawMessage   `json:"tenant"`
+						Tenants []map[string]json.RawMessage `json:"tenants"`
+					} `json:"payload"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				got := body.Payload.Tenant
+				if got == nil {
+					require.Len(t, body.Payload.Tenants, 1, rec.Body.String())
+					got = body.Payload.Tenants[0]
+				}
+				assert.Equal(t, tc.want, string(got["isolationClass"]), rec.Body.String())
+				assert.NotContains(t, got, "isolation_class")
+			})
+		}
 	}
 }

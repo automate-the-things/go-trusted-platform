@@ -37,7 +37,7 @@ func TestLeaseStore_Add(t *testing.T) {
 	t.Run("adds valid lease", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:        ip,
@@ -74,7 +74,7 @@ func TestLeaseStore_Add(t *testing.T) {
 
 	t.Run("invalid MAC returns error", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:     ip,
@@ -88,8 +88,8 @@ func TestLeaseStore_Add(t *testing.T) {
 	t.Run("updates existing lease for same MAC", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip1 := netip.MustParseAddr("192.168.1.100")
-		ip2 := netip.MustParseAddr("192.168.1.101")
+		ip1 := netip.MustParseAddr("192.0.2.100")
+		ip2 := netip.MustParseAddr("192.0.2.101")
 
 		lease1 := &Lease{
 			IP:       ip1,
@@ -127,7 +127,7 @@ func TestLeaseStore_GetByMAC(t *testing.T) {
 	t.Run("returns lease for existing MAC", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:       ip,
@@ -163,7 +163,7 @@ func TestLeaseStore_GetByMAC(t *testing.T) {
 	t.Run("returns clone not original", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:       ip,
@@ -188,7 +188,7 @@ func TestLeaseStore_GetByIP(t *testing.T) {
 	t.Run("returns lease for existing IP", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:     ip,
@@ -207,7 +207,7 @@ func TestLeaseStore_GetByIP(t *testing.T) {
 
 	t.Run("returns false for non-existent IP", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		_, ok := ls.GetByIP(ip)
 		assert.False(t, ok)
@@ -224,7 +224,7 @@ func TestLeaseStore_Remove(t *testing.T) {
 	t.Run("removes existing lease by IP", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,
@@ -249,7 +249,7 @@ func TestLeaseStore_Remove(t *testing.T) {
 
 	t.Run("returns error for non-existent IP", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.Remove(ip)
 		assert.ErrorIs(t, err, ErrLeaseNotFound)
@@ -266,7 +266,7 @@ func TestLeaseStore_RemoveByMAC(t *testing.T) {
 	t.Run("removes existing lease by MAC", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,
@@ -301,7 +301,7 @@ func TestLeaseStore_Renew(t *testing.T) {
 	t.Run("renews active lease", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		now := time.Now()
 		lease := &Lease{
@@ -326,7 +326,7 @@ func TestLeaseStore_Renew(t *testing.T) {
 	t.Run("returns error for expired lease", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:        ip,
@@ -344,7 +344,7 @@ func TestLeaseStore_Renew(t *testing.T) {
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.Renew(ip, 24*time.Hour)
 		assert.ErrorIs(t, err, ErrLeaseNotFound)
@@ -355,7 +355,7 @@ func TestLeaseStore_SetState(t *testing.T) {
 	t.Run("sets lease state", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,
@@ -375,7 +375,7 @@ func TestLeaseStore_SetState(t *testing.T) {
 
 	t.Run("returns error for non-existent lease", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.SetState(ip, LeaseStateReleased)
 		assert.ErrorIs(t, err, ErrLeaseNotFound)
@@ -388,7 +388,7 @@ func TestLeaseStore_ExpireOld(t *testing.T) {
 
 		// Add active lease
 		mac1, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip1 := netip.MustParseAddr("192.168.1.100")
+		ip1 := netip.MustParseAddr("192.0.2.100")
 		lease1 := &Lease{
 			IP:        ip1,
 			MAC:       mac1,
@@ -399,7 +399,7 @@ func TestLeaseStore_ExpireOld(t *testing.T) {
 
 		// Add expired lease
 		mac2, _ := net.ParseMAC("00:11:22:33:44:66")
-		ip2 := netip.MustParseAddr("192.168.1.101")
+		ip2 := netip.MustParseAddr("192.0.2.101")
 		lease2 := &Lease{
 			IP:        ip2,
 			MAC:       mac2,
@@ -424,7 +424,7 @@ func TestLeaseStore_Count(t *testing.T) {
 
 		// Add 3 leases
 		macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03"}
-		ips := []string{"192.168.1.101", "192.168.1.102", "192.168.1.103"}
+		ips := []string{"192.0.2.101", "192.0.2.102", "192.0.2.103"}
 
 		for i := 0; i < 3; i++ {
 			mac, _ := net.ParseMAC(macs[i])
@@ -443,7 +443,7 @@ func TestLeaseStore_CountActive(t *testing.T) {
 
 		// Add active lease
 		mac1, _ := net.ParseMAC("00:11:22:33:44:01")
-		ip1 := netip.MustParseAddr("192.168.1.101")
+		ip1 := netip.MustParseAddr("192.0.2.101")
 		lease1 := &Lease{
 			IP:        ip1,
 			MAC:       mac1,
@@ -454,7 +454,7 @@ func TestLeaseStore_CountActive(t *testing.T) {
 
 		// Add released lease
 		mac2, _ := net.ParseMAC("00:11:22:33:44:02")
-		ip2 := netip.MustParseAddr("192.168.1.102")
+		ip2 := netip.MustParseAddr("192.0.2.102")
 		lease2 := &Lease{
 			IP:    ip2,
 			MAC:   mac2,
@@ -464,7 +464,7 @@ func TestLeaseStore_CountActive(t *testing.T) {
 
 		// Add expired lease
 		mac3, _ := net.ParseMAC("00:11:22:33:44:03")
-		ip3 := netip.MustParseAddr("192.168.1.103")
+		ip3 := netip.MustParseAddr("192.0.2.103")
 		lease3 := &Lease{
 			IP:        ip3,
 			MAC:       mac3,
@@ -483,7 +483,7 @@ func TestLeaseStore_All(t *testing.T) {
 		ls := NewLeaseStore()
 
 		macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02"}
-		ips := []string{"192.168.1.101", "192.168.1.102"}
+		ips := []string{"192.0.2.101", "192.0.2.102"}
 
 		for i := 0; i < 2; i++ {
 			mac, _ := net.ParseMAC(macs[i])
@@ -499,7 +499,7 @@ func TestLeaseStore_All(t *testing.T) {
 	t.Run("returns clones", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:       ip,
@@ -524,7 +524,7 @@ func TestLeaseStore_AllActive(t *testing.T) {
 
 		// Add active lease
 		mac1, _ := net.ParseMAC("00:11:22:33:44:01")
-		ip1 := netip.MustParseAddr("192.168.1.101")
+		ip1 := netip.MustParseAddr("192.0.2.101")
 		lease1 := &Lease{
 			IP:        ip1,
 			MAC:       mac1,
@@ -535,7 +535,7 @@ func TestLeaseStore_AllActive(t *testing.T) {
 
 		// Add released lease
 		mac2, _ := net.ParseMAC("00:11:22:33:44:02")
-		ip2 := netip.MustParseAddr("192.168.1.102")
+		ip2 := netip.MustParseAddr("192.0.2.102")
 		lease2 := &Lease{
 			IP:    ip2,
 			MAC:   mac2,
@@ -554,7 +554,7 @@ func TestLeaseStore_Clear(t *testing.T) {
 		ls := NewLeaseStore()
 
 		macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03"}
-		ips := []string{"192.168.1.101", "192.168.1.102", "192.168.1.103"}
+		ips := []string{"192.0.2.101", "192.0.2.102", "192.0.2.103"}
 
 		for i := 0; i < 3; i++ {
 			mac, _ := net.ParseMAC(macs[i])
@@ -575,7 +575,7 @@ func TestLeaseStore_Close(t *testing.T) {
 		ls := NewLeaseStore()
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{IP: ip, MAC: mac, State: LeaseStateActive}
 		ls.Add(lease)
 
@@ -612,7 +612,7 @@ func TestLeaseStore_ConcurrentAccess(t *testing.T) {
 				defer func() { done <- struct{}{} }()
 				for j := 0; j < 100; j++ {
 					mac, _ := net.ParseMAC("00:11:22:33:44:" + string(rune('0'+idx)))
-					ip := netip.MustParseAddr("192.168." + string(rune('0'+idx)) + "." + string(rune('0'+(j%10))))
+					ip := netip.MustParseAddr("192.0.2.1" + string(rune('0'+idx)) + string(rune('0'+(j%10))))
 					if !ip.IsValid() {
 						continue
 					}

@@ -41,6 +41,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -61,7 +62,8 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 			cert := createTestCertificate(t, x509.Certificate{
 				SerialNumber: big.NewInt(12345),
 				Subject: pkix.Name{
-					Organization: []string{"tenant-1"},
+					OrganizationalUnit: []string{"tenant-1"},
+					Organization:       []string{"tenant-1"},
 				},
 			})
 
@@ -121,6 +123,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			controller := newMockFlowController()
 			config := Config{
+				Decider:          testPortDecider(),
 				BridgeName:       "br0",
 				FlowController:   controller,
 				EnableMonitoring: true,
@@ -180,6 +183,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -246,6 +250,7 @@ func TestCertificateMonitor_HandleRevocation(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -340,6 +345,7 @@ func TestCertificateMonitor_HandleRevocation(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -406,6 +412,7 @@ func TestCertificateMonitor_HandleExpiryErrors(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			controller := newMockFlowController()
 			config := Config{
+				Decider:          testPortDecider(),
 				BridgeName:       "br0",
 				FlowController:   controller,
 				EnableMonitoring: true,

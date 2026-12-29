@@ -151,10 +151,11 @@ func (a *UnixAdapter) Name() string {
 // CreateTenant creates a new tenant via gRPC over Unix socket.
 func (a *UnixAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*CreateTenantResult, error) {
 	req := &platformv1.CreateTenantRequest{
-		Name:        opts.Name,
-		DisplayName: opts.DisplayName,
-		Labels:      opts.Labels,
-		Annotations: opts.Annotations,
+		Name:           opts.Name,
+		DisplayName:    opts.DisplayName,
+		IsolationClass: isolationClassToPb(opts.IsolationClass),
+		Labels:         opts.Labels,
+		Annotations:    opts.Annotations,
 	}
 
 	resp, err := a.client.CreateTenant(ctx, req)
@@ -591,6 +592,24 @@ func (a *UnixAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 		Success: resp.GetStatus().GetSuccess(),
 		Message: resp.GetStatus().GetMessage(),
 	}, nil
+}
+
+// CreateInitialAdminInvitation calls TenantService.CreateInitialAdminInvitation
+// over the daemon socket for the tenant with the given ID (system tenant only).
+// A zero opts.ExpiresIn keeps the service's default lifetime.
+func (a *UnixAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	resp, err := a.client.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
+		TenantId:         tenantID,
+		Email:            opts.Email,
+		ExpiresInSeconds: int64(opts.ExpiresIn / time.Second),
+	})
+	if err != nil {
+		return nil, ErrUnixRPCFailed{Method: "CreateInitialAdminInvitation", Err: err}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrUnixRPCFailed{Method: "CreateInitialAdminInvitation", Err: errNoInvitation}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
 }
 
 // TenantBarrierStatus reports the current sealed/initialized state of a per-tenant

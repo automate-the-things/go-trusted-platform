@@ -255,6 +255,26 @@ func TestRunClaimStatus(t *testing.T) {
 	assert.Contains(t, out.String(), "system")
 }
 
+func TestRunClaimStatus_JSONAndYAML(t *testing.T) {
+	daemon := newFakeDaemon(t)
+	daemon.claimed = true
+	print := func(format cli.OutputFormat) string {
+		var out bytes.Buffer
+		require.NoError(t, runClaimStatus(context.Background(), &out, &claimOptions{
+			api:      daemon.server.URL,
+			getFlags: func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} },
+		}))
+		return out.String()
+	}
+
+	var status statusResponse
+	require.NoError(t, json.Unmarshal([]byte(print(cli.OutputFormatJSON)), &status))
+	assert.True(t, status.Claimed)
+	assert.Equal(t, "system", status.TenantID)
+	assert.NotEmpty(t, status.Username)
+	assert.YAMLEq(t, print(cli.OutputFormatJSON), print(cli.OutputFormatYAML))
+}
+
 func TestLoadBundle_Failures(t *testing.T) {
 	dir := t.TempDir()
 
@@ -548,14 +568,14 @@ func TestClaimOptionsResolve_FallsBackToLoopback(t *testing.T) {
 // server name reaches the TLS handshake — a context that verifies against a
 // different name than it dials is exactly why the override exists.
 func TestNewClaimClient_HonoursTheServerNameOverride(t *testing.T) {
-	client, err := newClaimClient("https://10.0.0.5:8443", "", "cp.internal")
+	client, err := newClaimClient("https://198.51.100.5:8443", "", "cp.internal")
 	require.NoError(t, err)
 
 	transport, ok := client.http.Transport.(*http.Transport)
 	require.True(t, ok)
 	assert.Equal(t, "cp.internal", transport.TLSClientConfig.ServerName)
 
-	client, err = newClaimClient("https://10.0.0.5:8443", "", "")
+	client, err = newClaimClient("https://198.51.100.5:8443", "", "")
 	require.NoError(t, err)
 	transport, ok = client.http.Transport.(*http.Transport)
 	require.True(t, ok)

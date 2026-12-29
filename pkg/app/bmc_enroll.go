@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ import (
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -47,6 +49,64 @@ type BMCEnrollOptions struct {
 
 	// DANEPublish overrides bmc.EnrollmentConfig.DANEPublish.
 	DANEPublish *bool
+
+	// DeviceID names the device the enrollment is stamped on. Zero means
+	// the device already enrolled at the profile's BMC host (a
+	// re-enrollment); with none the enrollment is refused.
+	DeviceID uint64
+}
+
+// ErrBMCEnrollNoDevice is returned when an enrollment names no device and
+// no device is enrolled at the profile's BMC host.
+type ErrBMCEnrollNoDevice struct {
+	Host string
+}
+
+func (e ErrBMCEnrollNoDevice) Error() string {
+	return fmt.Sprintf("bmc enroll: no device named and none enrolled at BMC host %q; name the device to enroll", e.Host)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition (no
+// device is enrolled at the BMC host), not a server fault, so a transport
+// that cannot import this package answers it as a conflict.
+func (e ErrBMCEnrollNoDevice) BMCCallerPrecondition() bool { return true }
+
+// resolveEnrollDevice returns the device a BMC enrollment is stamped on:
+// the one deviceID names, or with zero the device whose BMC enrollment
+// names host. The enroll routes carry a BMC profile ID, which never
+// selects a device.
+func resolveEnrollDevice(
+	ctx context.Context,
+	load func(ctx context.Context, id uint64) (*entities.Device, error),
+	list func(ctx context.Context) ([]*entities.Device, error),
+	deviceID uint64,
+	host string,
+) (*entities.Device, error) {
+	if deviceID != 0 {
+		dev, err := load(ctx, deviceID)
+		if err != nil {
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: err}
+		}
+		if dev == nil {
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: fmt.Errorf("device not found: %w", datastore.ErrRecordNotFound)}
+		}
+		// A device already enrolled at another BMC host is refused: the
+		// stamp would silently move its enrollment to this host.
+		if dev.BMCEnrollment != nil && dev.BMCEnrollment.Host != "" && dev.BMCEnrollment.Host != host {
+			return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: dev.BMCEnrollment.Host, Host: host}
+		}
+		return dev, nil
+	}
+	devs, err := list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, dev := range devs {
+		if dev != nil && dev.BMCEnrollment != nil && host != "" && dev.BMCEnrollment.Host == host {
+			return dev, nil
+		}
+	}
+	return nil, ErrBMCEnrollNoDevice{Host: host}
 }
 
 // BMCEnrollStep records the outcome of a single ceremony step.
@@ -150,6 +210,11 @@ type enrollCore struct {
 	// available, in which case the credentials step is skipped.
 	credStore bmc.CredentialStore
 
+	// initialCreds returns a new copy of the profile's account on each call,
+	// or nil when the profile has no password. May be nil. The credentials
+	// step stores it when the credential store holds no record for the BMC.
+	initialCreds func() *bmc.Credentials
+
 	// dnsRegister registers an A record for the BMC host in the internal DNS
 	// zone and returns the FQDN that was registered. May be nil when DNS is
 	// disabled.
@@ -186,20 +251,44 @@ var _ bmc.TLSProvider = (*resolverTLSProvider)(nil)
 // resolver construction fails — callers should check for nil and gate
 // trust-dependent operations accordingly.
 func (app *App) TrustResolver() trust.Resolver {
-	if app.trustResolver != nil {
-		return app.trustResolver
-	}
-	if app.TrustConfig == nil {
-		return nil
-	}
-	resolverOpts := app.buildTOFUResolverOpts()
-	r, err := trust.NewResolver(app.TrustConfig, app.Logger, resolverOpts...)
+	r, err := app.buildTrustResolver()
 	if err != nil {
 		app.Logger.Warn("TrustResolver: failed to build trust resolver", "error", err)
 		return nil
 	}
-	app.trustResolver = r
 	return r
+}
+
+// buildTrustResolver returns the cached trust Resolver or builds and caches
+// it. It returns nil and no error when TrustConfig is nil.
+func (app *App) buildTrustResolver() (trust.Resolver, error) {
+	if app.trustResolver != nil {
+		return app.trustResolver, nil
+	}
+	if app.TrustConfig == nil {
+		return nil, nil
+	}
+	resolverOpts := app.buildTOFUResolverOpts()
+	r, err := trust.NewResolver(app.TrustConfig, app.Logger, resolverOpts...)
+	if err != nil {
+		return nil, err
+	}
+	app.trustResolver = r
+	return r, nil
+}
+
+// enrollmentTrustResolver returns the trust Resolver the BMC ceremonies need.
+// Its error tells a missing trust configuration from one that is present and
+// cannot be used.
+func (app *App) enrollmentTrustResolver() (trust.Resolver, error) {
+	r, err := app.buildTrustResolver()
+	if err != nil {
+		return nil, bmcTrustResolverError{cause: err}
+	}
+	if r == nil {
+		return nil, ErrBMCEnrollNoTrustResolver{}
+	}
+	return r, nil
 }
 
 // BMCTLSProvider returns a bmc.TLSProvider that produces a *tls.Config
@@ -234,10 +323,23 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		return nil, bmc.ErrNilConfig{}
 	}
 
-	resolver := app.TrustResolver()
-	if resolver == nil {
-		return nil, ErrBMCEnrollNoTrustResolver{}
+	resolver, err := app.enrollmentTrustResolver()
+	if err != nil {
+		return nil, err
 	}
+
+	// deviceID is the BMC profile ID the REST and gRPC routes carry. The
+	// device to stamp is resolved before the BMC is touched, so an
+	// enrollment with no device to record it is refused up front.
+	var optDeviceID uint64
+	if opts != nil {
+		optDeviceID = opts.DeviceID
+	}
+	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.listDevicesForBMCTrust, optDeviceID, bmcCfg.Address)
+	if err != nil {
+		return nil, err
+	}
+	deviceID = dev.ID
 
 	// Wire the resolver-backed TLS provider onto the config so all
 	// BMC connections during enrollment use the class-BMC trust chain.
@@ -251,13 +353,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	endpoint := bmc.HTTPSEndpoint(bmcCfg)
 
 	// Wire credential store from the platform's SecretsService.
-	var credStore bmc.CredentialStore
-	if svc := app.Secrets(); svc != nil {
-		cs, err := bmccredentials.NewQuicBaaSStore(svc)
-		if err == nil {
-			credStore = cs
-		}
-	}
+	credStore := app.BMCCredentialStore()
 
 	// Determine internal zone name for DNS registration.
 	internalZone := ""
@@ -268,8 +364,8 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	// Build the cert-replace closure that calls the existing
 	// issueBMCCertificateCore pipeline.
 	var localCA LocalCAIssuer
-	if app.CA != nil {
-		localCA = app.CA
+	if ca := app.CurrentCA(); ca != nil {
+		localCA = ca
 	}
 
 	core := &enrollCore{
@@ -277,9 +373,19 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		pinUpdater: func(ctx context.Context, host string, port int, spkiPin string, certFP string) error {
 			return app.updateTOFUPin(ctx, host, port, spkiPin, certFP)
 		},
-		credStore:    credStore,
-		deviceLoader: app.loadDeviceForEnroll,
-		deviceSaver:  app.saveDeviceForEnroll,
+		credStore: credStore,
+		initialCreds: func() *bmc.Credentials {
+			if bmcCfg.Password == "" {
+				return nil
+			}
+			return bmc.NewCredentialsFromStrings(bmcCfg.Username, bmcCfg.Password)
+		},
+		// Re-read the resolved device at stamp time so the stamp lands on
+		// its current record.
+		deviceLoader: func(ctx context.Context, _ uint64) (*entities.Device, error) {
+			return app.loadDeviceForEnroll(ctx, dev.ID)
+		},
+		deviceSaver: app.saveDeviceForEnroll,
 	}
 
 	// Wire AutoCertManager as the factory-cert fetcher when Certificate config
@@ -316,16 +422,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 			leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: newLeaf.Raw})
 
 			// Fetch the issuing CA cert for chain verification and DANE.
-			var caPEM []byte
-			if app.CA != nil {
-				var ca *x509.Certificate
-				if ca, err = app.CA.TrustedIntermediate(); err != nil || ca == nil {
-					ca, _ = app.CA.TrustedRoot()
-				}
-				if ca != nil {
-					caPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
-				}
-			}
+			caPEM := app.bmcIssuerCAPEM()
 			return newLeaf, leafPEM, caPEM, nil
 		}
 	}
@@ -359,6 +456,41 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	}
 
 	return runEnrollCore(ctx, deviceID, host, endpoint, internalZone, effective, core)
+}
+
+// BMCCredentialStore returns the store of BMC accounts kept in the
+// platform's secrets service, the store enrollment writes and the daemon's
+// profile operations read. It returns an untyped nil when the App has no
+// secrets service, so a caller's nil check holds.
+func (app *App) BMCCredentialStore() bmc.CredentialStore {
+	svc := app.Secrets()
+	if svc == nil {
+		return nil
+	}
+	cs, err := bmccredentials.NewQuicBaaSStore(svc)
+	if err != nil {
+		return nil
+	}
+	return cs
+}
+
+// bmcIssuerCAPEM returns the PEM of the platform CA certificate that issues
+// BMC leaves (the intermediate, or the root when there is none), or nil when
+// no CA is published. It runs while InitCA may publish the CA, so it reads
+// the CA once through CurrentCA.
+func (app *App) bmcIssuerCAPEM() []byte {
+	ca := app.CurrentCA()
+	if ca == nil {
+		return nil
+	}
+	issuer, err := ca.TrustedIntermediate()
+	if err != nil || issuer == nil {
+		issuer, _ = ca.TrustedRoot()
+	}
+	if issuer == nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Raw})
 }
 
 // runEnrollCore executes the ordered enrollment ceremony steps using the
@@ -450,7 +582,8 @@ func runEnrollCore(
 			Detail: "skipped (no credential store available)",
 		})
 	} else {
-		if credErr := enrollCredentials(ctx, deviceID, host, effective, core); credErr != nil {
+		credDetail, credErr := enrollCredentials(ctx, host, core)
+		if credErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "credentials",
 				OK:     false,
@@ -461,7 +594,7 @@ func runEnrollCore(
 		result.Steps = append(result.Steps, BMCEnrollStep{
 			Name:   "credentials",
 			OK:     true,
-			Detail: "credentials recorded",
+			Detail: credDetail,
 		})
 	}
 
@@ -541,14 +674,14 @@ func runEnrollCore(
 			})
 			return result, ErrBMCEnrollNoInternalZone{DeviceID: deviceID}
 		}
-		dnsName, regErr := core.dnsRegister(ctx, host, host, internalZone)
+		dnsName, regErr := core.dnsRegister(ctx, bmcDNSLabel(host), host, internalZone)
 		if regErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "dns-register",
 				OK:     false,
 				Detail: regErr.Error(),
 			})
-			return result, ErrBMCEnrollCredStore{DeviceID: deviceID, Cause: regErr}
+			return result, bmcDNSRegisterError{deviceID: deviceID, host: host, cause: regErr}
 		}
 		result.DNSName = dnsName
 		result.Steps = append(result.Steps, BMCEnrollStep{
@@ -621,22 +754,7 @@ func runEnrollCore(
 		return result, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: loadErr}
 	}
 
-	enrollment := &entities.BMCEnrollment{
-		EnrolledAt:    time.Now().UTC(),
-		Host:          result.Hostname,
-		PinSPKISHA256: result.PinSPKISHA256,
-		DNSName:       result.DNSName,
-		TLSAPublished: tlsaPublished,
-	}
-	if result.FactoryCertMeta.SHA256 != "" {
-		enrollment.FactoryCertSHA256 = result.FactoryCertMeta.SHA256
-	}
-	if newLeafCert != nil {
-		enrollment.CertSerial = newLeafCert.SerialNumber.String()
-		enrollment.CertNotAfter = newLeafCert.NotAfter
-	}
-
-	dev.BMCEnrollment = enrollment
+	dev.BMCEnrollment = nextBMCEnrollment(dev.BMCEnrollment, result, newLeafCert, tlsaPublished)
 	dev.UpdatedAt = time.Now().UTC()
 
 	if saveErr := core.deviceSaver(ctx, dev); saveErr != nil {
@@ -655,6 +773,14 @@ func runEnrollCore(
 	})
 
 	return result, nil
+}
+
+// bmcDNSLabel returns the BMC address as one DNS label: dots and colons
+// become hyphens. An address used as it is, 192.0.2.10 for example, adds
+// labels to the record name, and DNS registration takes the last of them for
+// a zone of its own.
+func bmcDNSLabel(host string) string {
+	return strings.NewReplacer(".", "-", ":", "-").Replace(host)
 }
 
 // enrollmentFlags is the resolved boolean set after merging profile defaults
@@ -697,29 +823,42 @@ func effectiveEnrollmentOpts(cfg *bmc.Config, opts *BMCEnrollOptions) enrollment
 	return flags
 }
 
-// enrollCredentials records current BMC credentials in the credential store.
-// When RotatePassword is true, the intention is noted here; actual rotation
-// is performed by the daemon-layer RotationEngine (which holds the
-// UserManagerFactory required to issue the new password and apply it to the
-// BMC). The App layer's responsibility is only persistence of the current
-// state so operators have an audit trail of when credentials were last
-// confirmed during enrollment.
-func enrollCredentials(ctx context.Context, deviceID uint64, name string, flags enrollmentFlags, core *enrollCore) error {
-	_ = deviceID
-	// Probe whether a credential record already exists.
-	_, err := core.credStore.Get(ctx, name)
-	if err != nil {
-		// No stored credential yet. We have no cleartext password at this
-		// layer to persist (the operator supplies credentials via config at
-		// enrollment call sites). Return nil so the step succeeds — the
-		// credential store will be populated on first rotation cycle.
-		return nil
+// enrollCredentials stores the profile's account under name when the
+// credential store holds none, and returns the step detail. A record that is
+// already stored is left as it is. A store that cannot be read (other than
+// not-found) or written is an error. Neither the detail nor the error carries
+// the password. Rotation is not done here.
+func enrollCredentials(ctx context.Context, name string, core *enrollCore) (string, error) {
+	existing, err := core.credStore.Get(ctx, name)
+	if err == nil {
+		// A stored account is the record of truth: never replace it with
+		// the profile's.
+		existing.Destroy()
+		return "already stored", nil
 	}
-	// Credential exists. RotatePassword schedules rotation via the daemon;
-	// at the App layer we do not have the new password yet, so we simply
-	// confirm the record is present and return.
-	_ = flags.RotatePassword
-	return nil
+	var notFound bmc.ErrCredentialsNotFound
+	if !errors.As(err, &notFound) {
+		return "", err
+	}
+	var creds *bmc.Credentials
+	if core.initialCreds != nil {
+		creds = core.initialCreds()
+	}
+	if creds == nil {
+		return "skipped (no password on the profile)", nil
+	}
+	// Create writes only when the name has no account, so a concurrent
+	// enrollment that stored first is never replaced. It takes ownership
+	// of creds only when it succeeds; every other path destroys them.
+	if err := core.credStore.Create(ctx, name, creds); err != nil {
+		creds.Destroy()
+		var exists bmc.ErrCredentialsExist
+		if errors.As(err, &exists) {
+			return "already stored", nil
+		}
+		return "", err
+	}
+	return "stored", nil
 }
 
 // updateTOFUPin persists an updated TOFU pin for a BMC endpoint into the

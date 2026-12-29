@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -190,7 +191,9 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		// The quicbaas DAO answers a miss with its typed ErrNotFound,
+		// which device.ProfileService wraps.
+		return nil, &device.WrappedError{Msg: "profile not found", Err: quicbaas.ErrNotFound{EntityType: "profile", ID: id}}
 	}
 	return profile, nil
 }
@@ -1300,6 +1303,46 @@ func TestDeviceGRPCService_ActivateDevice_NoProductionNetwork(t *testing.T) {
 	assert.Equal(t, uint32(0), resp.Vlan) // No VLAN when no production network
 }
 
+// TestDeviceGRPCService_ActivateDevice_RefusesRevokedAndSuspended: the gRPC
+// activation check refuses the two states the boot route refuses, instead of
+// reporting a VLAN the device would never be admitted to.
+func TestDeviceGRPCService_ActivateDevice_RefusesRevokedAndSuspended(t *testing.T) {
+	for _, state := range []entities.DeviceState{
+		entities.DeviceStateRevoked,
+		entities.DeviceStateSuspended,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			deviceSvc := newMockDeviceService()
+			deviceSvc.devices[1] = &entities.Device{
+				ID:     1,
+				Model:  "TestModel",
+				Serial: "SN001",
+				State:  state,
+			}
+			profileSvc := newMockProfileService()
+			profileSvc.profiles[1] = &entities.DeviceProfile{
+				ID:   1,
+				Name: "TestProfile",
+				MatchRules: &entities.ProfileMatchRules{
+					Model: "TestModel",
+				},
+				Networks: map[string]*entities.NetworkPhaseConfig{
+					entities.DefaultPostEnrollmentNetwork: {
+						VLAN: 100,
+					},
+				},
+			}
+			svc := NewDeviceGRPCService(deviceSvc, profileSvc, nil)
+
+			resp, err := svc.ActivateDevice(context.Background(), &platformv1.ActivateDeviceRequest{Serial: "SN001"})
+			assert.Nil(t, resp)
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, status.Convert(err).Message(), "state="+string(state))
+		})
+	}
+}
+
 func TestDeviceGRPCService_ConversionHelpers(t *testing.T) {
 	deviceSvc := newMockDeviceService()
 	profileSvc := newMockProfileService()
@@ -1432,22 +1475,22 @@ func TestDeviceGRPCService_pbToProfile_WithAllNetworkConfigs(t *testing.T) {
 		Networks: map[string]*platformv1.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				Vlan:       10,
-				StaticIp:   "192.168.1.100",
-				Gateway:    "192.168.1.1",
+				StaticIp:   "192.0.2.100",
+				Gateway:    "192.0.2.1",
 				AuthMethod: platformv1.AuthMethod_AUTH_METHOD_802_1X,
-				Subnet:     "192.168.1.0/24",
+				Subnet:     "192.0.2.0/24",
 				Dhcp:       true,
 				DhcpPool: &platformv1.DHCPPoolConfig{
-					Network:    "192.168.1.0/24",
-					RangeStart: "192.168.1.10",
-					RangeEnd:   "192.168.1.50",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.50",
 					LeaseTime:  3600,
 				},
 				Acls: []*platformv1.ACLConfig{
 					{
 						Priority: 1,
 						Protocol: "tcp",
-						SrcIp:    "192.168.1.0/24",
+						SrcIp:    "192.0.2.0/24",
 						DstIp:    "0.0.0.0/0",
 						SrcPort:  0,
 						DstPort:  443,
@@ -1457,7 +1500,7 @@ func TestDeviceGRPCService_pbToProfile_WithAllNetworkConfigs(t *testing.T) {
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				Vlan:    20,
-				Gateway: "10.0.0.1",
+				Gateway: "198.18.0.1",
 			},
 			entities.DefaultFailureNetwork: {
 				Vlan: 999,
@@ -1495,12 +1538,12 @@ func TestDeviceGRPCService_pbToProfile_WithAllNetworkConfigs(t *testing.T) {
 	// Check provisioning network
 	require.NotNil(t, result.GetEnrollmentNetworkConfig())
 	assert.Equal(t, uint16(10), result.GetEnrollmentNetworkConfig().VLAN)
-	assert.Equal(t, "192.168.1.100", result.GetEnrollmentNetworkConfig().StaticIP)
-	assert.Equal(t, "192.168.1.1", result.GetEnrollmentNetworkConfig().Gateway)
+	assert.Equal(t, "192.0.2.100", result.GetEnrollmentNetworkConfig().StaticIP)
+	assert.Equal(t, "192.0.2.1", result.GetEnrollmentNetworkConfig().Gateway)
 	assert.Equal(t, entities.AuthMethod802_1X, result.GetEnrollmentNetworkConfig().AuthMethod)
 	assert.True(t, result.GetEnrollmentNetworkConfig().DHCP)
 	require.NotNil(t, result.GetEnrollmentNetworkConfig().DHCPPool)
-	assert.Equal(t, "192.168.1.0/24", result.GetEnrollmentNetworkConfig().DHCPPool.Network)
+	assert.Equal(t, "192.0.2.0/24", result.GetEnrollmentNetworkConfig().DHCPPool.Network)
 	assert.Equal(t, 3600, result.GetEnrollmentNetworkConfig().DHCPPool.LeaseTime)
 	require.Len(t, result.GetEnrollmentNetworkConfig().ACLs, 1)
 	assert.Equal(t, 1, result.GetEnrollmentNetworkConfig().ACLs[0].Priority)
@@ -1544,24 +1587,24 @@ func TestDeviceGRPCService_profileToPb_WithAllNetworkConfigs(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:       30,
-				StaticIP:   "10.0.0.100",
-				Gateway:    "10.0.0.1",
+				StaticIP:   "198.18.0.100",
+				Gateway:    "198.18.0.1",
 				DNS:        []string{"8.8.8.8"},
 				AuthMethod: entities.AuthMethod802_1X,
-				Subnet:     "10.0.0.0/24",
+				Subnet:     "198.18.0.0/24",
 				DNSServers: []string{"8.8.4.4"},
 				DHCP:       false,
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.0.0/24",
-					RangeStart: "10.0.0.10",
-					RangeEnd:   "10.0.0.100",
+					Network:    "198.18.0.0/24",
+					RangeStart: "198.18.0.10",
+					RangeEnd:   "198.18.0.100",
 					LeaseTime:  7200,
 				},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 10,
 						Protocol: "udp",
-						SrcIP:    "10.0.0.0/24",
+						SrcIP:    "198.18.0.0/24",
 						DstIP:    "0.0.0.0/0",
 						SrcPort:  0,
 						DstPort:  53,
@@ -1572,7 +1615,7 @@ func TestDeviceGRPCService_profileToPb_WithAllNetworkConfigs(t *testing.T) {
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:    40,
-				Gateway: "172.16.0.1",
+				Gateway: "198.19.16.1",
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN: 888,
@@ -1611,10 +1654,10 @@ func TestDeviceGRPCService_profileToPb_WithAllNetworkConfigs(t *testing.T) {
 	provNet := result.Networks[entities.DefaultEnrollmentNetwork]
 	require.NotNil(t, provNet)
 	assert.Equal(t, uint32(30), provNet.Vlan)
-	assert.Equal(t, "10.0.0.100", provNet.StaticIp)
+	assert.Equal(t, "198.18.0.100", provNet.StaticIp)
 	assert.Equal(t, entities.AuthMethod802_1X.String(), svc.pbToAuthMethod(provNet.AuthMethod).String())
 	require.NotNil(t, provNet.DhcpPool)
-	assert.Equal(t, "10.0.0.0/24", provNet.DhcpPool.Network)
+	assert.Equal(t, "198.18.0.0/24", provNet.DhcpPool.Network)
 	require.Len(t, provNet.Acls, 1)
 	assert.Equal(t, "allow", provNet.Acls[0].Action)
 
@@ -1888,7 +1931,7 @@ func TestDeviceGRPCService_pbToNetworkPhaseConfig_WithDHCPPool(t *testing.T) {
 				Priority: 5,
 				Protocol: "tcp",
 				SrcIp:    "198.51.100.0/24",
-				DstIp:    "10.0.0.0/8",
+				DstIp:    "198.18.0.0/15",
 				SrcPort:  1024,
 				DstPort:  80,
 				Action:   "deny",
@@ -1917,7 +1960,7 @@ func TestDeviceGRPCService_pbToNetworkPhaseConfig_WithDHCPPool(t *testing.T) {
 	assert.Equal(t, 5, result.ACLs[0].Priority)
 	assert.Equal(t, "tcp", result.ACLs[0].Protocol)
 	assert.Equal(t, "198.51.100.0/24", result.ACLs[0].SrcIP)
-	assert.Equal(t, "10.0.0.0/8", result.ACLs[0].DstIP)
+	assert.Equal(t, "198.18.0.0/15", result.ACLs[0].DstIP)
 	assert.Equal(t, uint16(1024), result.ACLs[0].SrcPort)
 	assert.Equal(t, uint16(80), result.ACLs[0].DstPort)
 	assert.Equal(t, "deny", result.ACLs[0].Action)
@@ -1939,17 +1982,17 @@ func TestDeviceGRPCService_networkPhaseConfigToPb_WithDHCPPool(t *testing.T) {
 
 	config := &entities.NetworkPhaseConfig{
 		VLAN:       60,
-		StaticIP:   "172.16.60.10",
-		Gateway:    "172.16.60.1",
+		StaticIP:   "203.0.113.10",
+		Gateway:    "203.0.113.1",
 		DNS:        []string{"8.8.8.8"},
 		AuthMethod: entities.AuthMethodNone,
-		Subnet:     "172.16.60.0/24",
+		Subnet:     "203.0.113.0/24",
 		DNSServers: []string{"1.1.1.1", "1.0.0.1"},
 		DHCP:       false,
 		DHCPPool: &entities.DHCPPoolConfig{
-			Network:    "172.16.60.0/24",
-			RangeStart: "172.16.60.50",
-			RangeEnd:   "172.16.60.150",
+			Network:    "203.0.113.0/24",
+			RangeStart: "203.0.113.50",
+			RangeEnd:   "203.0.113.150",
 			LeaseTime:  86400,
 		},
 		Zone: "internal",
@@ -1958,7 +2001,7 @@ func TestDeviceGRPCService_networkPhaseConfigToPb_WithDHCPPool(t *testing.T) {
 				Priority: 100,
 				Protocol: "icmp",
 				SrcIP:    "0.0.0.0/0",
-				DstIP:    "172.16.60.0/24",
+				DstIP:    "203.0.113.0/24",
 				SrcPort:  0,
 				DstPort:  0,
 				Action:   "allow",
@@ -1969,14 +2012,14 @@ func TestDeviceGRPCService_networkPhaseConfigToPb_WithDHCPPool(t *testing.T) {
 	result := svc.networkPhaseConfigToPb(config)
 	require.NotNil(t, result)
 	assert.Equal(t, uint32(60), result.Vlan)
-	assert.Equal(t, "172.16.60.10", result.StaticIp)
-	assert.Equal(t, "172.16.60.1", result.Gateway)
+	assert.Equal(t, "203.0.113.10", result.StaticIp)
+	assert.Equal(t, "203.0.113.1", result.Gateway)
 	assert.Equal(t, platformv1.AuthMethod_AUTH_METHOD_NONE, result.AuthMethod)
 	assert.False(t, result.Dhcp)
 	assert.Equal(t, "internal", result.Zone)
 
 	require.NotNil(t, result.DhcpPool)
-	assert.Equal(t, "172.16.60.0/24", result.DhcpPool.Network)
+	assert.Equal(t, "203.0.113.0/24", result.DhcpPool.Network)
 	assert.Equal(t, int32(86400), result.DhcpPool.LeaseTime)
 
 	require.Len(t, result.Acls, 1)

@@ -585,7 +585,7 @@ func TestListSuppressedRoutes(t *testing.T) {
 	// Add flaps to trigger suppression
 	prefixes := []netip.Prefix{
 		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.51.100.0/24"),
 	}
 
 	for _, prefix := range prefixes {
@@ -715,8 +715,8 @@ func TestClearAllDampening(t *testing.T) {
 		// Add some routes
 		for _, prefix := range []netip.Prefix{
 			netip.MustParsePrefix("192.0.2.0/24"),
-			netip.MustParsePrefix("10.0.0.0/8"),
-			netip.MustParsePrefix("172.16.0.0/12"),
+			netip.MustParsePrefix("198.51.100.0/24"),
+			netip.MustParsePrefix("203.0.113.0/24"),
 		} {
 			dm.RecordFlap(prefix)
 		}
@@ -900,13 +900,13 @@ func TestRouteCounts(t *testing.T) {
 	// Add some routes
 	for _, prefix := range []netip.Prefix{
 		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("198.51.100.0/24"),
 	} {
 		dm.RecordFlap(prefix)
 	}
 
 	// Suppress one
-	prefix := netip.MustParsePrefix("172.16.0.0/12")
+	prefix := netip.MustParsePrefix("203.0.113.0/24")
 	for i := 0; i < 3; i++ {
 		dm.RecordFlap(prefix)
 	}
@@ -995,7 +995,7 @@ func TestGetStats(t *testing.T) {
 		dm.RecordFlap(prefix1)
 		dm.RecordFlap(prefix1)
 
-		prefix2 := netip.MustParsePrefix("10.0.0.0/8")
+		prefix2 := netip.MustParsePrefix("198.51.100.0/24")
 		for i := 0; i < 3; i++ {
 			dm.RecordFlap(prefix2)
 		}
@@ -1035,8 +1035,8 @@ func TestListAllRoutes(t *testing.T) {
 	// Add some routes
 	prefixes := []netip.Prefix{
 		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
 	}
 
 	for _, prefix := range prefixes {

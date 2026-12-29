@@ -385,6 +385,28 @@ func TestVLANDAO_Delete_VersionConflict(t *testing.T) {
 	assert.ErrorAs(t, err, &conflictErr)
 }
 
+// TestVLANDAO_VersionConflict_EntityIDIsDecimal pins the EntityID a VLAN
+// version conflict reports to the decimal VLAN ID (Refs #2417): the hand
+// optimistic CAS used string(rune(vlanID)), so VLAN 100 was reported as "d".
+func TestVLANDAO_VersionConflict_EntityIDIsDecimal(t *testing.T) {
+	dao, mock := setupMockVLANDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	require.NoError(t, dao.Create(ctx, &VLANState{ID: 100, Name: "production"}))
+
+	var conflictErr ErrVersionConflict
+	err := dao.Update(ctx, 100, &VLANState{Name: "updated"}, 99)
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Equal(t, entityTypeVLAN, conflictErr.EntityType)
+	assert.Equal(t, "100", conflictErr.EntityID)
+
+	err = dao.Delete(ctx, 100, 99)
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Equal(t, entityTypeVLAN, conflictErr.EntityType)
+	assert.Equal(t, "100", conflictErr.EntityID)
+}
+
 func TestVLANDAO_List_Empty(t *testing.T) {
 	dao, mock := setupMockVLANDAO(t)
 	defer mock.Stop(context.Background())

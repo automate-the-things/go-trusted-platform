@@ -106,6 +106,10 @@ type ProfileRequest struct {
 	// device's hardware EK. A non-empty value must parse as a PEM
 	// X.509 certificate or the request is rejected with 400.
 	EKCert string `json:"ek_cert,omitempty"`
+	// EKFirstUse marks a profile whose node's EK is not known: config
+	// delivery accepts the first EK the node presents, pins it and clears
+	// the flag. Only the admin-gated routes take it.
+	EKFirstUse bool `json:"ek_first_use,omitempty"`
 	// MACAddress is the exact MAC address for non-TPM device identification.
 	MACAddress string `json:"mac_address,omitempty"`
 	// Config is the full merged platform config delivered to the device.
@@ -123,6 +127,10 @@ type ProfileRequest struct {
 	// DICEDeviceID is the hex DICE device identifier the registry resolves
 	// this profile by (#1699); same JSON name as the protobuf field.
 	DICEDeviceID string `json:"dice_device_id,omitempty"`
+	// DeviceClass is the MCU board family the device enrolls as (avr,
+	// rp2350, esp32-c6, nrf54l15, stm32h5; #1095); empty on update keeps
+	// the stored class. Same JSON name as the protobuf field.
+	DeviceClass string `json:"device_class,omitempty"`
 	// GoldenFWHash is the hex expected firmware measurement (FWHash) of the
 	// device bound to this profile; same JSON name as the protobuf field.
 	GoldenFWHash string `json:"golden_fw_hash,omitempty"`
@@ -220,6 +228,9 @@ type ProfileFullResponse struct {
 	// material (an X.509 certificate carrying no secrets), so exposing
 	// it lets operators audit which certificate is prestaged.
 	EKCert string `json:"ek_cert,omitempty"`
+	// EKFirstUse reports that the profile still waits for its node's first
+	// EK; it clears when config delivery pins one.
+	EKFirstUse bool `json:"ek_first_use,omitempty"`
 	// MACAddress is the exact MAC address bound to this profile.
 	MACAddress string `json:"mac_address,omitempty"`
 	// Config is the full merged platform config for this device.
@@ -233,6 +244,7 @@ type ProfileFullResponse struct {
 	// verifies a node of this profile against (#430).
 	TLSServerName string `json:"tls_server_name,omitempty"`
 	DICEDeviceID  string `json:"dice_device_id,omitempty"`
+	DeviceClass   string `json:"device_class,omitempty"`
 	GoldenFWHash  string `json:"golden_fw_hash,omitempty"`
 }
 

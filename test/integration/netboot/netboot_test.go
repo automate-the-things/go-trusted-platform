@@ -105,7 +105,7 @@ func TestAArch64NetbootFromUBoot(t *testing.T) {
 
 // The PXE test environment's server, as ipxe.DefaultTestEnvConfig builds it.
 const (
-	serverBaseURL  = "http://10.99.99.1:8080"
+	serverBaseURL  = "http://198.51.100.1:8080"
 	serverFilesURL = serverBaseURL + "/files"
 )
 

@@ -20,8 +20,8 @@ func TestNewValidatesConfig(t *testing.T) {
 
 func TestNewFailClosed(t *testing.T) {
 	serverTLS := &tls.Config{MinVersion: tls.VersionTLS13}
-	authed := authConfig("http://10.0.0.1:8080")
-	trustPool := publicConfig("https://10.0.0.1:8443")
+	authed := authConfig("http://192.0.2.1:8080")
+	trustPool := publicConfig("https://192.0.2.1:8443")
 	trustPool.Pools[0].TLS.TrustClass = "internal"
 	tests := []struct {
 		name    string
@@ -32,7 +32,7 @@ func TestNewFailClosed(t *testing.T) {
 		{"auth chain required", authed, Deps{ServerTLS: serverTLS}, ErrAuthChainRequired},
 		{"tls required for auth", authed, Deps{Auth: &fakeAuth{}}, ErrTLSRequiredForAuth},
 		{"trust resolver required", trustPool, Deps{}, ErrTrustResolverRequired},
-		{"public without tls allowed", publicConfig("http://10.0.0.1:8080"), Deps{}, nil},
+		{"public without tls allowed", publicConfig("http://192.0.2.1:8080"), Deps{}, nil},
 		{"authed fully composed", authed, Deps{Auth: &fakeAuth{}, ServerTLS: serverTLS}, nil},
 		{"trust class composed", trustPool, Deps{Trust: &fakeTrust{cfg: &tls.Config{MinVersion: tls.VersionTLS13}}}, nil},
 	}
@@ -57,7 +57,7 @@ func TestNewFailClosed(t *testing.T) {
 }
 
 func TestNewDefaultsAuditAndLogger(t *testing.T) {
-	e, err := New(publicConfig("http://10.0.0.1:8080"), Deps{})
+	e, err := New(publicConfig("http://192.0.2.1:8080"), Deps{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

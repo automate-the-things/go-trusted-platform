@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net/http"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 )
 
 // AuthDecision is the result of an AuthChain evaluation for one request.
@@ -99,6 +101,9 @@ type Deps struct {
 	Audit     AuditSink
 	ServerTLS *tls.Config
 	Logger    *slog.Logger
+	// Meter counts the traffic of every listener that names a tenant
+	// (ListenerConfig.Tenant). Required when any listener names one.
+	Meter *metering.Meter
 }
 
 // withDefaults fills the optional collaborators that have safe defaults.
@@ -131,6 +136,11 @@ func checkFailClosed(cfg *Config, deps Deps) error {
 	if needsAuth {
 		if err := checkRouteCapabilities(cfg, deps); err != nil {
 			return err
+		}
+	}
+	for i := range cfg.Listeners {
+		if cfg.Listeners[i].Tenant != "" && deps.Meter == nil {
+			return &ConfigError{Kind: "listener", ID: cfg.Listeners[i].ID, Err: ErrMeterRequired}
 		}
 	}
 	for i := range cfg.Pools {

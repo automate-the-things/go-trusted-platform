@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -60,6 +61,7 @@ type idevIDTestTPM struct {
 	// Creation results
 	createIAKResult    *xkmssdk.KeyAttributes
 	createIAKErr       error
+	createIAKCalls     int
 	createIDevIDResult *xkmssdk.KeyAttributes
 	createIDevIDErr    error
 
@@ -129,6 +131,7 @@ func newIDevIDTestTPM() *idevIDTestTPM {
 			FwMajor:      1,
 			FwMinor:      0,
 		},
+		ekCertResult:       &x509.Certificate{},
 		activateCredResult: []byte("decrypted-secret"),
 		configResult:       &xkmssdk.TPMConfig{IDevID: &xkmssdk.IDevIDConfig{}},
 	}
@@ -153,10 +156,15 @@ func (m *idevIDTestTPM) IDevIDAttributes() (*xkmssdk.KeyAttributes, error) {
 }
 
 func (m *idevIDTestTPM) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData []byte) (*xkmssdk.KeyAttributes, error) {
+	m.createIAKCalls++
 	return m.createIAKResult, m.createIAKErr
 }
 
 func (m *idevIDTestTPM) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCert *x509.Certificate, qualifyingData []byte) (*xkmssdk.KeyAttributes, *xkmssdk.TCG_CSR_IDEVID, error) {
+	// The SDK embeds the EK certificate in the TCG CSR and fails without it.
+	if ekCert == nil || ekCert != m.ekCertResult {
+		return nil, nil, errors.New("CreateIDevID was not given the TPM's EK certificate")
+	}
 	return m.createIDevIDResult, nil, m.createIDevIDErr
 }
 
@@ -392,7 +400,7 @@ func TestIDevIDGRPCService_GetIDevIDInfo(t *testing.T) {
 
 	t.Run("returns not found when IDevID not present", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("IDevID not found")
+		tpm.idevidAttributesErr = fmt.Errorf("read public: %w", tpm2.TPMRCHandle)
 
 		resp, err := svc.GetIDevIDInfo(ctx, &platformv1.GetIDevIDInfoRequest{})
 
@@ -446,13 +454,53 @@ func TestIDevIDGRPCService_HasIDevID(t *testing.T) {
 
 	t.Run("returns false when IDevID does not exist", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("not found")
+		tpm.idevidAttributesErr = tpm2.TPMRCHandle
 
 		resp, err := svc.HasIDevID(ctx, &platformv1.HasIDevIDRequest{})
 
 		require.NoError(t, err)
 		assert.False(t, resp.Exists)
 	})
+}
+
+// A read that failed says nothing about whether the node has an IDevID, so no
+// call reports it as a missing one.
+func TestIDevIDGRPCService_FailedReadIsNotAMissingIDevID(t *testing.T) {
+	ctx := context.Background()
+	noIDevID := &xkmssdk.TPMConfig{}
+	configured := &xkmssdk.TPMConfig{IDevID: &xkmssdk.IDevIDConfig{}}
+	for name, tc := range map[string]struct {
+		err    error
+		config *xkmssdk.TPMConfig
+		want   codes.Code
+	}{
+		"no key at the handle":  {fmt.Errorf("read public: %w", tpm2.TPMRCHandle), configured, codes.NotFound},
+		"no IDevID configured":  {errors.New("tpm: IDevID config is nil"), noIDevID, codes.NotFound},
+		"TPM locked out":        {fmt.Errorf("read public: %w", tpm2.TPMRCLockout), configured, codes.Unavailable},
+		"TPM failure":           {tpm2.TPMRCFailure, configured, codes.Internal},
+		"broken pipe":           {errors.New("write /dev/tpmrm0: broken pipe"), configured, codes.Internal},
+		"the device is missing": {errors.New("open /dev/tpmrm0: no such file or directory"), configured, codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, tpm := createIDevIDTestServiceWithTPM(t)
+			tpm.idevidAttributesResult = nil
+			tpm.idevidAttributesErr = tc.err
+			tpm.configResult = tc.config
+
+			_, infoErr := svc.GetIDevIDInfo(ctx, &platformv1.GetIDevIDInfoRequest{})
+			assert.Equal(t, tc.want, status.Code(infoErr), "GetIDevIDInfo: %v", infoErr)
+			_, csrErr := svc.CreateIDevIDCSR(ctx, &platformv1.CreateIDevIDCSRRequest{})
+			assert.Equal(t, tc.want, status.Code(csrErr), "CreateIDevIDCSR: %v", csrErr)
+
+			has, hasErr := svc.HasIDevID(ctx, &platformv1.HasIDevIDRequest{})
+			if tc.want == codes.NotFound {
+				require.NoError(t, hasErr)
+				assert.False(t, has.GetExists())
+				return
+			}
+			assert.Equal(t, tc.want, status.Code(hasErr), "HasIDevID: %v", hasErr)
+		})
+	}
 }
 
 // =============================================================================
@@ -504,13 +552,26 @@ func TestIDevIDGRPCService_GenerateIAK(t *testing.T) {
 	})
 
 	t.Run("generates IAK successfully", func(t *testing.T) {
-		svc, _ := createIDevIDTestServiceWithTPM(t)
+		svc, tpm := createIDevIDTestServiceWithTPM(t)
+		tpm.iakAttributesErr = errors.New("IAK not found")
 
 		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})
 
 		require.NoError(t, err)
 		assert.NotNil(t, resp)
 		assert.True(t, resp.Status.Success)
+		assert.Equal(t, 1, tpm.createIAKCalls)
+	})
+
+	t.Run("answers AlreadyExists when an IAK is already held", func(t *testing.T) {
+		svc, tpm := createIDevIDTestServiceWithTPM(t)
+
+		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})
+
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.Equal(t, codes.AlreadyExists, status.Code(err))
+		assert.Zero(t, tpm.createIAKCalls, "CreateIAK must not run when an IAK is held")
 	})
 
 	t.Run("handles EK attributes error", func(t *testing.T) {
@@ -525,6 +586,7 @@ func TestIDevIDGRPCService_GenerateIAK(t *testing.T) {
 
 	t.Run("handles IAK creation error", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
+		tpm.iakAttributesErr = errors.New("IAK not found")
 		tpm.createIAKErr = errors.New("IAK creation failed")
 
 		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})
@@ -1187,7 +1249,7 @@ func TestIDevIDGRPCService_CreateIDevIDCSR(t *testing.T) {
 
 	t.Run("returns error when IDevID attributes not found", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("IDevID not found")
+		tpm.idevidAttributesErr = fmt.Errorf("read public: %w", tpm2.TPMRCHandle)
 
 		resp, err := svc.CreateIDevIDCSR(ctx, &platformv1.CreateIDevIDCSRRequest{})
 

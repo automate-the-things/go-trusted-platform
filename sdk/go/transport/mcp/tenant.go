@@ -41,25 +41,26 @@ import (
 func init() {
 	// Tool routing — mirrors pkg/api/mcp/tenant_tools.go registrations.
 	for method, tool := range map[string]string{
-		platformv1.TenantService_CreateTenant_FullMethodName:           "tenant_create",
-		platformv1.TenantService_DeleteTenant_FullMethodName:           "tenant_delete",
-		platformv1.TenantService_GetTenant_FullMethodName:              "tenant_get",
-		platformv1.TenantService_GetTenantByName_FullMethodName:        "tenant_get_by_name",
-		platformv1.TenantService_ListTenants_FullMethodName:            "tenant_list",
-		platformv1.TenantService_UpdateTenant_FullMethodName:           "tenant_update",
-		platformv1.TenantService_SuspendTenant_FullMethodName:          "tenant_suspend",
-		platformv1.TenantService_ResumeTenant_FullMethodName:           "tenant_resume",
-		platformv1.TenantService_GetQuotas_FullMethodName:              "tenant_get_quotas",
-		platformv1.TenantService_UpdateQuotas_FullMethodName:           "tenant_update_quotas",
-		platformv1.TenantService_GetUsage_FullMethodName:               "tenant_get_usage",
-		platformv1.TenantService_CheckQuota_FullMethodName:             "tenant_check_quota",
-		platformv1.TenantService_Sync_FullMethodName:                   "tenant_sync",
-		platformv1.TenantService_RotateTenantDEK_FullMethodName:        "tenant_rotate_dek",
-		platformv1.TenantService_GetTenantDEKStatus_FullMethodName:     "tenant_get_dek_status",
-		platformv1.TenantService_InitTenantBarrier_FullMethodName:      "platform_tenant_barrier_init",
-		platformv1.TenantService_UnsealTenantBarrier_FullMethodName:    "platform_tenant_barrier_unseal",
-		platformv1.TenantService_SealTenantBarrier_FullMethodName:      "platform_tenant_barrier_seal",
-		platformv1.TenantService_GetTenantBarrierStatus_FullMethodName: "platform_tenant_barrier_status",
+		platformv1.TenantService_CreateTenant_FullMethodName:                 "tenant_create",
+		platformv1.TenantService_DeleteTenant_FullMethodName:                 "tenant_delete",
+		platformv1.TenantService_GetTenant_FullMethodName:                    "tenant_get",
+		platformv1.TenantService_GetTenantByName_FullMethodName:              "tenant_get_by_name",
+		platformv1.TenantService_ListTenants_FullMethodName:                  "tenant_list",
+		platformv1.TenantService_UpdateTenant_FullMethodName:                 "tenant_update",
+		platformv1.TenantService_SuspendTenant_FullMethodName:                "tenant_suspend",
+		platformv1.TenantService_ResumeTenant_FullMethodName:                 "tenant_resume",
+		platformv1.TenantService_GetQuotas_FullMethodName:                    "tenant_get_quotas",
+		platformv1.TenantService_UpdateQuotas_FullMethodName:                 "tenant_update_quotas",
+		platformv1.TenantService_GetUsage_FullMethodName:                     "tenant_get_usage",
+		platformv1.TenantService_CheckQuota_FullMethodName:                   "tenant_check_quota",
+		platformv1.TenantService_Sync_FullMethodName:                         "tenant_sync",
+		platformv1.TenantService_RotateTenantDEK_FullMethodName:              "tenant_rotate_dek",
+		platformv1.TenantService_GetTenantDEKStatus_FullMethodName:           "tenant_get_dek_status",
+		platformv1.TenantService_InitTenantBarrier_FullMethodName:            "platform_tenant_barrier_init",
+		platformv1.TenantService_UnsealTenantBarrier_FullMethodName:          "platform_tenant_barrier_unseal",
+		platformv1.TenantService_SealTenantBarrier_FullMethodName:            "platform_tenant_barrier_seal",
+		platformv1.TenantService_GetTenantBarrierStatus_FullMethodName:       "platform_tenant_barrier_status",
+		platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName: "tenant_create_initial_admin_invitation",
 	} {
 		grpcMethodToMCPToolMap[method] = tool
 	}
@@ -72,6 +73,8 @@ func init() {
 			platformv1.TenantService_UpdateQuotas_FullMethodName, buildTenantUpdateQuotasArgs),
 		platformv1.TenantService_CheckQuota_FullMethodName: argBuilder(
 			platformv1.TenantService_CheckQuota_FullMethodName, buildTenantCheckQuotaArgs),
+		platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName: protoJSONArgs(
+			platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName),
 	} {
 		mcpArgBuilders[method] = build
 	}
@@ -99,6 +102,8 @@ func init() {
 			platformv1.TenantService_GetTenantDEKStatus_FullMethodName, decodeTenantDEKStatusJSON),
 		platformv1.TenantService_GetTenantBarrierStatus_FullMethodName: wireDecoder(
 			platformv1.TenantService_GetTenantBarrierStatus_FullMethodName, decodeTenantBarrierStatusJSON),
+		platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName: protoJSONReply(
+			platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName),
 
 		platformv1.TenantService_DeleteTenant_FullMethodName:        decodeTenantStatusResult,
 		platformv1.TenantService_SuspendTenant_FullMethodName:       decodeTenantStatusResult,
@@ -136,6 +141,13 @@ func tenantStateFromName(name string) (platformv1.TenantState, error) {
 	return platformv1.TenantState_TENANT_STATE_UNSPECIFIED, ErrUnknownTenantState{State: name}
 }
 
+// tenantIsolationClassesByName maps the isolation class words the tenant tools
+// render back onto the pb enum. A word it does not hold reads as no class.
+var tenantIsolationClassesByName = map[string]platformv1.TenantIsolationClass{
+	"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK,
+	"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER,
+}
+
 // buildTenantCreateArgs builds the tenant_create arguments: the quotas the
 // caller set travel as flat max_* arguments.
 func buildTenantCreateArgs(req *platformv1.CreateTenantRequest) (map[string]interface{}, error) {
@@ -145,8 +157,22 @@ func buildTenantCreateArgs(req *platformv1.CreateTenantRequest) (map[string]inte
 		"labels":       req.GetLabels(),
 		"annotations":  req.GetAnnotations(),
 	}
+	if class := req.GetIsolationClass(); class != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		out["isolation_class"] = tenantIsolationClassWord(class)
+	}
 	addQuotaArgs(out, req.GetComputeQuota(), req.GetNetworkQuota(), req.GetStorageQuota())
 	return out, nil
+}
+
+// tenantIsolationClassWord is the word tenant_create takes for class. A number
+// that names no class travels as itself, and the tool refuses it.
+func tenantIsolationClassWord(class platformv1.TenantIsolationClass) string {
+	for word, known := range tenantIsolationClassesByName {
+		if class == known {
+			return word
+		}
+	}
+	return class.String()
 }
 
 // buildTenantUpdateQuotasArgs builds the tenant_update_quotas arguments. The
@@ -204,18 +230,19 @@ func unmarshalTenantResult(data []byte, wire interface{}) error {
 
 // tenantWire is a tenant as the tools render it.
 type tenantWire struct {
-	ID           string                   `json:"id"`
-	Name         string                   `json:"name"`
-	DisplayName  string                   `json:"display_name"`
-	State        string                   `json:"state"`
-	DekPath      string                   `json:"dek_path"`
-	ComputeQuota *platformv1.ComputeQuota `json:"compute_quota"`
-	NetworkQuota *platformv1.NetworkQuota `json:"network_quota"`
-	StorageQuota *platformv1.StorageQuota `json:"storage_quota"`
-	Labels       map[string]string        `json:"labels"`
-	Annotations  map[string]string        `json:"annotations"`
-	CreatedAt    optionalTime             `json:"created_at"`
-	UpdatedAt    optionalTime             `json:"updated_at"`
+	ID             string                   `json:"id"`
+	Name           string                   `json:"name"`
+	DisplayName    string                   `json:"display_name"`
+	State          string                   `json:"state"`
+	IsolationClass string                   `json:"isolation_class"`
+	DekPath        string                   `json:"dek_path"`
+	ComputeQuota   *platformv1.ComputeQuota `json:"compute_quota"`
+	NetworkQuota   *platformv1.NetworkQuota `json:"network_quota"`
+	StorageQuota   *platformv1.StorageQuota `json:"storage_quota"`
+	Labels         map[string]string        `json:"labels"`
+	Annotations    map[string]string        `json:"annotations"`
+	CreatedAt      optionalTime             `json:"created_at"`
+	UpdatedAt      optionalTime             `json:"updated_at"`
 }
 
 // toPb maps a rendered tenant onto the pb message; nil stays nil.
@@ -228,18 +255,19 @@ func (w *tenantWire) toPb() (*platformv1.Tenant, error) {
 		return nil, err
 	}
 	return &platformv1.Tenant{
-		Id:           w.ID,
-		Name:         w.Name,
-		DisplayName:  w.DisplayName,
-		State:        state,
-		DekPath:      w.DekPath,
-		ComputeQuota: w.ComputeQuota,
-		NetworkQuota: w.NetworkQuota,
-		StorageQuota: w.StorageQuota,
-		Labels:       w.Labels,
-		Annotations:  w.Annotations,
-		CreatedAt:    timestampOrNil(w.CreatedAt.Time),
-		UpdatedAt:    timestampOrNil(w.UpdatedAt.Time),
+		Id:             w.ID,
+		Name:           w.Name,
+		DisplayName:    w.DisplayName,
+		State:          state,
+		IsolationClass: tenantIsolationClassesByName[w.IsolationClass],
+		DekPath:        w.DekPath,
+		ComputeQuota:   w.ComputeQuota,
+		NetworkQuota:   w.NetworkQuota,
+		StorageQuota:   w.StorageQuota,
+		Labels:         w.Labels,
+		Annotations:    w.Annotations,
+		CreatedAt:      timestampOrNil(w.CreatedAt.Time),
+		UpdatedAt:      timestampOrNil(w.UpdatedAt.Time),
 	}, nil
 }
 

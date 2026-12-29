@@ -238,6 +238,15 @@ func TestServerTLSConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("issues no session tickets", func(t *testing.T) {
+		bundle := GenerateTestTLSBundle(t)
+		cfg := bundle.ServerTLSConfig()
+
+		if !cfg.SessionTicketsDisabled {
+			t.Error("a listener that checks client certificates issues session tickets")
+		}
+	})
+
 	t.Run("includes server certificate", func(t *testing.T) {
 		bundle := GenerateTestTLSBundle(t)
 		cfg := bundle.ServerTLSConfig()

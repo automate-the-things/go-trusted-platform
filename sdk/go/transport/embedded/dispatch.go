@@ -54,6 +54,7 @@ func buildHandlerMap(reg *ServiceRegistry) map[string]handlerFunc {
 	registerNTPHandlers(m, reg)
 	registerLUKSHandlers(m, reg)
 	registerBarrierHandlers(m, reg)
+	registerVPNHandlers(m, reg)
 	registerSwitchHandlers(m, reg)
 	registerCacheHandlers(m, reg)
 	registerSchedulerHandlers(m, reg)
@@ -126,15 +127,6 @@ func registerDaemonHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.PlatformDaemon_ReloadConfig_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ReloadConfig(ctx, req.(*platformv1.ReloadConfigRequest))
-	}
-	m[platformv1.PlatformDaemon_StartService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.StartService(ctx, req.(*platformv1.StartServiceRequest))
-	}
-	m[platformv1.PlatformDaemon_StopService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.StopService(ctx, req.(*platformv1.StopServiceRequest))
-	}
-	m[platformv1.PlatformDaemon_RestartService_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.RestartService(ctx, req.(*platformv1.RestartServiceRequest))
 	}
 	m[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetServiceStatus(ctx, req.(*platformv1.GetServiceStatusRequest))
@@ -451,6 +443,9 @@ func registerDeviceHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.DeviceService_AttestDevice_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.AttestDevice(ctx, req.(*platformv1.AttestDeviceRequest))
 	}
+	m[platformv1.DeviceService_IssueAttestationChallenge_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.IssueAttestationChallenge(ctx, req.(*platformv1.IssueAttestationChallengeRequest))
+	}
 	m[platformv1.DeviceService_RecordAttestationCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.RecordAttestationCertificate(ctx, req.(*platformv1.RecordAttestationCertificateRequest))
 	}
@@ -757,6 +752,27 @@ func registerSDNHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.SDNService_ListNetworkZones_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ListNetworkZones(ctx, req.(*platformv1.ListNetworkZonesRequest))
 	}
+	m[platformv1.SDNService_GetNetworkTopology_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetNetworkTopology(ctx, req.(*platformv1.GetNetworkTopologyRequest))
+	}
+	m[platformv1.SDNService_SetPortState_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SetPortState(ctx, req.(*platformv1.SetPortStateRequest))
+	}
+	m[platformv1.SDNService_ApplyPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ApplyPolicy(ctx, req.(*platformv1.ApplyPolicyRequest))
+	}
+	m[platformv1.SDNService_CreatePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.CreatePolicy(ctx, req.(*platformv1.CreatePolicyRequest))
+	}
+	m[platformv1.SDNService_GetPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetPolicy(ctx, req.(*platformv1.GetPolicyRequest))
+	}
+	m[platformv1.SDNService_ListPolicies_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPolicies(ctx, req.(*platformv1.ListPoliciesRequest))
+	}
+	m[platformv1.SDNService_DeletePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DeletePolicy(ctx, req.(*platformv1.DeletePolicyRequest))
+	}
 	// Note: StreamFlowLogs is server-streaming and not supported by Invoke.
 }
 
@@ -860,6 +876,9 @@ func registerComputeHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.ComputeService_VerifyVMAttestation_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.VerifyVMAttestation(ctx, req.(*platformv1.VerifyVMAttestationRequest))
 	}
+	m[platformv1.ComputeService_AttestContainer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.AttestContainer(ctx, req.(*platformv1.AttestContainerRequest))
+	}
 	// Note: AttachVMConsole, GetVMLogs, AttachContainer, GetContainerLogs
 	// are server-streaming and not supported by Invoke.
 }
@@ -949,6 +968,18 @@ func registerAttestationHandlers(m map[string]handlerFunc, reg *ServiceRegistry)
 	m[platformv1.AttestationService_VerifyManifest_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.VerifyManifest(ctx, req.(*platformv1.VerifyManifestRequest))
 	}
+	m[platformv1.AttestationService_GetDeviceReport_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetDeviceReport(ctx, req.(*platformv1.GetDeviceReportRequest))
+	}
+	m[platformv1.AttestationService_ListDeviceReports_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListDeviceReports(ctx, req.(*platformv1.ListDeviceReportsRequest))
+	}
+	m[platformv1.AttestationService_RefreshDeviceReport_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.RefreshDeviceReport(ctx, req.(*platformv1.RefreshDeviceReportRequest))
+	}
+	m[platformv1.AttestationService_DescribeCallerPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DescribeCallerPolicy(ctx, req.(*platformv1.DescribeCallerPolicyRequest))
+	}
 	m[platformv1.AttestationService_ListManifests_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ListManifests(ctx, req.(*platformv1.ListManifestsRequest))
 	}
@@ -1028,6 +1059,21 @@ func registerTenantHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.TenantService_GetTenantDEKStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetTenantDEKStatus(ctx, req.(*platformv1.GetTenantDEKStatusRequest))
+	}
+	m[platformv1.TenantService_InitTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.InitTenantBarrier(ctx, req.(*platformv1.InitTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_UnsealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.UnsealTenantBarrier(ctx, req.(*platformv1.UnsealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_SealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SealTenantBarrier(ctx, req.(*platformv1.SealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_GetTenantBarrierStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetTenantBarrierStatus(ctx, req.(*platformv1.GetTenantBarrierStatusRequest))
+	}
+	m[platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.CreateInitialAdminInvitation(ctx, req.(*platformv1.CreateInitialAdminInvitationRequest))
 	}
 }
 
@@ -1214,6 +1260,18 @@ func registerGatewayHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.GatewayService_GetPerfConntrack_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetPerfConntrack(ctx, req.(*platformv1.GetPerfConntrackRequest))
+	}
+	m[platformv1.GatewayService_GetGatewaySnapshot_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetGatewaySnapshot(ctx, req.(*platformv1.GetGatewaySnapshotRequest))
+	}
+	m[platformv1.GatewayService_ListGatewaySnapshots_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListGatewaySnapshots(ctx, req.(*platformv1.ListGatewaySnapshotsRequest))
+	}
+	m[platformv1.GatewayService_GetGatewayAdmittedVTEP_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetGatewayAdmittedVTEP(ctx, req.(*platformv1.GetGatewayAdmittedVTEPRequest))
+	}
+	m[platformv1.GatewayService_ListGatewayAdmittedVTEPs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListGatewayAdmittedVTEPs(ctx, req.(*platformv1.ListGatewayAdmittedVTEPsRequest))
 	}
 }
 
@@ -1500,6 +1558,12 @@ func registerBMCHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.BMCService_SetUserPassword_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPassword(ctx, req.(*platformv1.BMCSetUserPasswordRequest))
 	}
+	m[platformv1.BMCService_EnableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.EnableUser(ctx, req.(*platformv1.BMCEnableUserRequest))
+	}
+	m[platformv1.BMCService_DisableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DisableUser(ctx, req.(*platformv1.BMCDisableUserRequest))
+	}
 	m[platformv1.BMCService_SetUserPrivilege_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPrivilege(ctx, req.(*platformv1.BMCSetUserPrivilegeRequest))
 	}
@@ -1580,6 +1644,38 @@ func registerBarrierHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.BarrierService_Rekey_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.Rekey(ctx, req.(*platformv1.BarrierRekeyRequest))
+	}
+}
+
+func registerVPNHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
+	if reg.VPN == nil {
+		return
+	}
+	svc := reg.VPN
+
+	m[platformv1.VPNService_EnrolPeer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.EnrolPeer(ctx, req.(*platformv1.EnrolVPNPeerRequest))
+	}
+	m[platformv1.VPNService_ListPeers_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPeers(ctx, req.(*platformv1.ListVPNPeersRequest))
+	}
+	m[platformv1.VPNService_RevokePeer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.RevokePeer(ctx, req.(*platformv1.RevokeVPNPeerRequest))
+	}
+	m[platformv1.VPNService_GetStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetStatus(ctx, req.(*platformv1.GetVPNStatusRequest))
+	}
+	m[platformv1.VPNService_GetPosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetPosturePolicy(ctx, req.(*platformv1.GetVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_SetPosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SetPosturePolicy(ctx, req.(*platformv1.SetVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_DeletePosturePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DeletePosturePolicy(ctx, req.(*platformv1.DeleteVPNPosturePolicyRequest))
+	}
+	m[platformv1.VPNService_ListPosturePolicies_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPosturePolicies(ctx, req.(*platformv1.ListVPNPosturePoliciesRequest))
 	}
 }
 

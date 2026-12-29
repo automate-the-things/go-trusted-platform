@@ -12,7 +12,7 @@ it.
 ## Build
 
 ```bash
-make pxeboot-container   # builds bin/pxeboot, then platform-pxeboot:latest and :<version>
+make pxeboot-container   # builds build/docker/bootstrap/pxeboot, then platform-pxeboot:latest and :<version>
 make netboot-media       # the media sets the container serves (bin/netboot-media)
 ```
 
@@ -46,6 +46,12 @@ VLAN's broadcast traffic directly.
 
 Nothing listens on port 80.
 
+The NBD server needs a volume size, a CA bundle, a certificate and a key
+(`BOOTSTRAP_NBD_VOLUME_SIZE`, `BOOTSTRAP_NBD_CA_FILE`, `BOOTSTRAP_NBD_CERT`,
+`BOOTSTRAP_NBD_KEY`). bootstrap.yaml has no key for them and the deployer does
+not pass them, so `pxeboot` in a deployed container does not start when the
+manifest has a `diskless-nbd` node.
+
 ## Volumes
 
 | Host path | Container path | Lifetime |
@@ -75,7 +81,8 @@ this image supervisord and `pxeboot` run as root, which covers both.
 ## Boot-node mode
 
 By default the container lives for one bootstrap: Phase 7 waits for the
-cluster health gate and then removes it.
+control-plane health gate and then removes the container and `data_dir`. When
+the gate fails, both stay, so the network keeps its DHCP server.
 
 `deployer.boot_node: true` makes it a long-running boot server, for a host that
 keeps serving a netboot VLAN:
@@ -93,11 +100,12 @@ keeps serving a netboot VLAN:
 - `platformctl bootstrap teardown` still removes the container and `data_dir`,
   and leaves the firmware cache.
 
-`data_dir` and `firmware_cache_dir` must be absolute, must not be under `/tmp`,
-`/run` or `/dev/shm`, and must not overlap. Setting `firmware_cache_dir`
+In this mode `data_dir` and `firmware_cache_dir` must be absolute, must not be
+`/` or under `/tmp`, `/run` or `/dev/shm`, and must not overlap. The default
+`data_dir` is `/tmp/bootstrap`, so a boot node must set its own. Setting `firmware_cache_dir`
 without `boot_node` is an error.
 
-[`configs/bootstrap/edge-01-vlan405.example.yaml`](../../../configs/bootstrap/edge-01-vlan405.example.yaml)
+[`configs/bootstrap/pi-netboot.example.yaml`](../../../configs/bootstrap/pi-netboot.example.yaml)
 is a boot node with no router: edge-01 serving the Raspberry Pi rack on VLAN 405,
 netbooting the Pis diskless, with platformd standalone on edge-01 as their
 control plane until the CM4 is proven.

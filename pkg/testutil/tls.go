@@ -109,8 +109,9 @@ func GenerateTestTLSBundle(t *testing.T) *TestTLSBundle {
 	clientCert := generateLeafCert(t, caCert, caKey, &x509.Certificate{
 		SerialNumber: big.NewInt(3),
 		Subject: pkix.Name{
-			Organization: []string{"Test Platform Client"},
-			CommonName:   "test-client",
+			Organization:       []string{"Test Platform Client"},
+			OrganizationalUnit: []string{"Test Platform Client"},
+			CommonName:         "test-client",
 		},
 		NotBefore: notBefore,
 		NotAfter:  notAfter,
@@ -137,6 +138,8 @@ func (b *TestTLSBundle) ServerTLSConfig() *tls.Config {
 		ClientCAs:    b.CAPool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		MinVersion:   tls.VersionTLS13,
+		// A listener that checks client certificates resumes no session.
+		SessionTicketsDisabled: true,
 	}
 }
 

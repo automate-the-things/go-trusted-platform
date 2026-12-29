@@ -100,7 +100,7 @@ func newSelfSignedTestCert() (*x509.Certificate, error) {
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "vm:test@host:test"},
+		Subject:      pkix.Name{CommonName: "guest.example.internal"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
@@ -322,7 +322,7 @@ func TestVMAttestorDevice_GetEKCertificate(t *testing.T) {
 
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	assert.Equal(t, "vm:test@host:test", cert.Subject.CommonName)
+	assert.Equal(t, "guest.example.internal", cert.Subject.CommonName)
 }
 
 func TestVMAttestorDevice_GetEKCertificate_Errors(t *testing.T) {
@@ -391,6 +391,7 @@ func TestVMAttestorDevice_WorksWithVMAttestor(t *testing.T) {
 	t.Cleanup(func() { _ = attestor.Close() })
 
 	require.NoError(t, attestor.Initialize(context.Background(), &vm.AttestorConfig{
+		VMID:                 "vm-1",
 		VTPMDevicePath:       "/tmp/fake-swtpm.sock",
 		DefaultHashAlgorithm: vm.HashAlgorithmSHA256,
 	}))
@@ -405,4 +406,10 @@ func TestVMAttestorDevice_WorksWithVMAttestor(t *testing.T) {
 	assert.Equal(t, []byte("signature-data"), quote.Signature)
 	assert.Equal(t, x509.SHA256WithRSA.String(), quote.SignatureAlgorithm)
 	assert.Len(t, quote.PCRs, 2) // PCRs 0 and 7 (workload PCR not enabled)
+
+	identity, err := attestor.GetIdentity(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "vm-1", identity.VMID)
+	require.NotNil(t, identity.EKCertificate)
+	assert.Equal(t, "guest.example.internal", identity.EKCertificate.Subject.CommonName)
 }

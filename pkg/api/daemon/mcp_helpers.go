@@ -73,10 +73,11 @@ func mcpStatusResponseMap(resp *platformv1.GetStatusResponse) map[string]interfa
 // mcpVersionResponseMap converts a GetVersionResponse proto to an MCP-compatible map.
 func mcpVersionResponseMap(resp *platformv1.GetVersionResponse) map[string]interface{} {
 	return map[string]interface{}{
-		"version":   resp.GetVersion(),
-		"buildTime": resp.GetBuildTime(),
-		"gitCommit": resp.GetGitCommit(),
-		"goVersion": resp.GetGoVersion(),
+		"version":     resp.GetVersion(),
+		"buildTime":   resp.GetBuildTime(),
+		"gitCommit":   resp.GetGitCommit(),
+		"goVersion":   resp.GetGoVersion(),
+		"wireVersion": resp.GetWireVersion(),
 	}
 }
 
@@ -91,6 +92,9 @@ func mcpServiceInfoMap(info *platformv1.ServiceInfo) map[string]interface{} {
 
 	if info.GetStartedAt() != nil {
 		result["startedAt"] = mcpTimestampMillis(info.GetStartedAt().AsTime())
+		// The sub-second nanoseconds, so a client rebuilds the full
+		// timestamp the gRPC handlers answer (#3429).
+		result["startedAtNanos"] = info.GetStartedAt().GetNanos()
 	}
 
 	if info.GetUptimeSeconds() > 0 {
@@ -115,16 +119,6 @@ func mcpListServicesResponseMap(resp *platformv1.ListServicesResponse) map[strin
 		"services":  services,
 		"count":     len(resp.GetServices()),
 		"timestamp": mcpTimestampMillis(time.Now()),
-	}
-}
-
-// mcpServiceActionMap creates an MCP-compatible service action response map.
-func mcpServiceActionMap(serviceName string, action string, success bool, message string) map[string]interface{} {
-	return map[string]interface{}{
-		"service": serviceName,
-		"action":  action,
-		"success": success,
-		"message": message,
 	}
 }
 

@@ -34,7 +34,7 @@ import (
 // =============================================================================
 
 func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
-	return &SDNService{
+	svc := &SDNService{
 		ovsClient:      mockClient,
 		netlinkManager: nil, // Not used in mock tests
 		bridges:        make(map[string]*bridgeResource),
@@ -43,6 +43,10 @@ func newTestSDNService(mockClient *ConfigurableMockOVSClient) *SDNService {
 		vlans:          make(map[string]*vlanResource),
 		policies:       make(map[string]*policyResource),
 	}
+	if mockClient != nil {
+		mockClient.liveCache = svc
+	}
+	return svc
 }
 
 // =============================================================================
@@ -225,6 +229,42 @@ func TestSDNServiceUnit_DeleteBridge_Success(t *testing.T) {
 	assert.NotContains(t, svc.bridges, "br0")
 
 	// Verify mock was called
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
+// An occupied bridge is refused without force and deleted with it; the
+// bridge's own internal port does not count as an attachment.
+func TestSDNServiceUnit_DeleteBridge_OccupiedNeedsForce(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}, {Name: "vnet0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), "vnet0")
+	assert.Zero(t, mockClient.GetCallCount("DeleteBridge"))
+	assert.Contains(t, svc.bridges, "br0")
+
+	resp, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0", Force: true})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
+}
+
+func TestSDNServiceUnit_DeleteBridge_OnlyInternalPort(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(ctx context.Context, bridgeName string) ([]*ovs.Port, error) {
+		return []*ovs.Port{{Name: "br0"}}, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+
+	_, err := svc.DeleteBridge(context.Background(), &platformv1.DeleteBridgeRequest{Id: "br0"})
+	require.NoError(t, err)
 	assert.Equal(t, 1, mockClient.GetCallCount("DeleteBridge"))
 }
 
@@ -793,6 +833,22 @@ func TestSDNServiceUnit_SetPortState_IngressPolicingErrors(t *testing.T) {
 	}
 }
 
+// A port whose admin_state update matched no Interface row (a bond has no
+// interface of its own name) is refused, never reported as set.
+func TestSDNServiceUnit_SetPortState_BondNotUpdatedRefused(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnSetPortState(func(context.Context, string, ovs.PortState) error {
+		return ovs.ErrInterfaceNotFound
+	})
+	svc := newSetPortStateTestService(mockClient)
+
+	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+		BridgeId: "br0", PortId: "port0", AdminState: "down",
+	})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "no interface")
+}
+
 func TestSDNServiceUnit_SetPortState_AppliesEgressShaping(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
@@ -845,6 +901,118 @@ func TestSDNServiceUnit_SetPortState_EgressShapingErrors(t *testing.T) {
 				BridgeId: "br0", PortId: "port0", AdminState: "up", EgressRate: 1000,
 			})
 			assert.Equal(t, tt.wantCode, status.Code(err))
+		})
+	}
+}
+
+// The switch fails at each step in turn: a port coming up gets its rates
+// first and stays down without them, a port going down goes down first, and
+// the error says what was applied.
+func TestSDNServiceUnit_SetPortState_StepsAndFailures(t *testing.T) {
+	rates := ovs.PortRates{
+		IngressRate: 10_000_000, IngressBurst: 1_000_000,
+		EgressRate: 20_000_000, EgressBurst: 2_000_000,
+	}
+	down := errors.New("ovsdb down")
+	tests := []struct {
+		name      string
+		state     string
+		rates     ovs.PortRates
+		failStep  string
+		err       error
+		wantSteps []string
+		wantCode  codes.Code
+		wantMsg   string
+	}{
+		{name: "up", state: "up", rates: rates, wantSteps: []string{"rates", "state", "read"}},
+		{name: "down", state: "down", rates: rates, wantSteps: []string{"state", "rates", "read"}},
+		{name: "up without rates", state: "up", wantSteps: []string{"state", "read"}},
+		{name: "down without rates", state: "down", wantSteps: []string{"state", "read"}},
+		{
+			name: "up, rates fail", state: "up", rates: rates, failStep: "rates", err: down,
+			wantSteps: []string{"rates"}, wantCode: codes.Internal,
+			wantMsg: "the port was not brought up: failed to set port rates: ovsdb down",
+		},
+		{
+			name: "up, interface gone", state: "up", rates: rates, failStep: "rates", err: ovs.ErrInterfaceNotFound,
+			wantSteps: []string{"rates"}, wantCode: codes.NotFound,
+			wantMsg: "the port was not brought up: port interface not found",
+		},
+		{
+			name: "up, state fails", state: "up", rates: rates, failStep: "state", err: down,
+			wantSteps: []string{"rates", "state"}, wantCode: codes.Internal,
+			wantMsg: "the port rates were set, but the port was not brought up: failed to set port state: ovsdb down",
+		},
+		{
+			name: "up, a bond", state: "up", rates: ovs.PortRates{EgressRate: 1000}, failStep: "state", err: ovs.ErrInterfaceNotFound,
+			wantSteps: []string{"rates", "state"}, wantCode: codes.FailedPrecondition,
+			wantMsg: "the port rates were set, but the port was not brought up: " +
+				"port port0 has no interface of its own name (a bond?); admin state was not set",
+		},
+		{
+			name: "up without rates, state fails", state: "up", failStep: "state", err: down,
+			wantSteps: []string{"state"}, wantCode: codes.Internal,
+			wantMsg: "failed to set port state: ovsdb down",
+		},
+		{
+			name: "down, state fails", state: "down", rates: rates, failStep: "state", err: down,
+			wantSteps: []string{"state"}, wantCode: codes.Internal,
+			wantMsg: "the port rates were not set: failed to set port state: ovsdb down",
+		},
+		{
+			name: "down, rates fail", state: "down", rates: rates, failStep: "rates", err: down,
+			wantSteps: []string{"state", "rates"}, wantCode: codes.Internal,
+			wantMsg: "the port was taken down, but its rates were not set: failed to set port rates: ovsdb down",
+		},
+		{
+			name: "down, port gone", state: "down", rates: rates, failStep: "rates", err: ovs.ErrPortNotFound,
+			wantSteps: []string{"state", "rates"}, wantCode: codes.NotFound,
+			wantMsg: "the port was taken down, but its rates were not set: port not found",
+		},
+		{
+			name: "read back fails", state: "up", rates: rates, failStep: "read", err: down,
+			wantSteps: []string{"rates", "state", "read"}, wantCode: codes.Internal,
+			wantMsg: "the change to the port was applied, but the port was not read back: " +
+				"failed to get updated port: ovsdb down",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var steps []string
+			step := func(name string) error {
+				steps = append(steps, name)
+				if name == tt.failStep {
+					return tt.err
+				}
+				return nil
+			}
+			mockClient := NewConfigurableMockOVSClient()
+			mockClient.OnSetPortRates(func(_ context.Context, name string, got ovs.PortRates) error {
+				assert.Equal(t, "port0", name)
+				assert.Equal(t, tt.rates, got)
+				return step("rates")
+			})
+			mockClient.OnSetPortState(func(context.Context, string, ovs.PortState) error {
+				return step("state")
+			})
+			mockClient.OnGetPort(func(_ context.Context, name string) (*ovs.Port, error) {
+				if err := step("read"); err != nil {
+					return nil, err
+				}
+				return &ovs.Port{UUID: "uuid-" + name, Name: name}, nil
+			})
+			svc := newSetPortStateTestService(mockClient)
+
+			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+				BridgeId: "br0", PortId: "port0", AdminState: tt.state,
+				IngressRate: tt.rates.IngressRate, IngressBurst: tt.rates.IngressBurst,
+				EgressRate: tt.rates.EgressRate, EgressBurst: tt.rates.EgressBurst,
+			})
+			assert.Equal(t, tt.wantSteps, steps)
+			assert.Equal(t, tt.wantCode, status.Code(err))
+			if tt.wantCode != codes.OK {
+				assert.Equal(t, tt.wantMsg, status.Convert(err).Message())
+			}
 		})
 	}
 }

@@ -578,7 +578,7 @@ func TestBGPCapabilities_Validate(t *testing.T) {
 }
 
 func TestBGPConfig_Validate(t *testing.T) {
-	validRouterID := netip.MustParseAddr("10.0.0.1")
+	validRouterID := netip.MustParseAddr("198.51.100.1")
 
 	tests := []struct {
 		name    string
@@ -701,7 +701,7 @@ func TestBGPConfig_IsPrivateASN(t *testing.T) {
 }
 
 func TestNeighborConfig_Validate(t *testing.T) {
-	validAddr := netip.MustParseAddr("10.0.0.2")
+	validAddr := netip.MustParseAddr("198.51.100.2")
 
 	tests := []struct {
 		name    string
@@ -812,8 +812,8 @@ func TestTransitRoute_Validate(t *testing.T) {
 		{
 			name: "valid route",
 			route: TransitRoute{
-				Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
-				NextHop: netip.MustParseAddr("10.0.0.1"),
+				Prefix:  netip.MustParsePrefix("198.51.100.0/24"),
+				NextHop: netip.MustParseAddr("198.51.100.1"),
 				Origin:  OriginIGP,
 			},
 			wantErr: false,
@@ -822,7 +822,7 @@ func TestTransitRoute_Validate(t *testing.T) {
 			name: "invalid prefix",
 			route: TransitRoute{
 				Prefix:  netip.Prefix{},
-				NextHop: netip.MustParseAddr("10.0.0.1"),
+				NextHop: netip.MustParseAddr("198.51.100.1"),
 				Origin:  OriginIGP,
 			},
 			wantErr: true,
@@ -830,7 +830,7 @@ func TestTransitRoute_Validate(t *testing.T) {
 		{
 			name: "invalid next hop",
 			route: TransitRoute{
-				Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
+				Prefix:  netip.MustParsePrefix("198.51.100.0/24"),
 				NextHop: netip.Addr{},
 				Origin:  OriginIGP,
 			},
@@ -839,8 +839,8 @@ func TestTransitRoute_Validate(t *testing.T) {
 		{
 			name: "invalid origin",
 			route: TransitRoute{
-				Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
-				NextHop: netip.MustParseAddr("10.0.0.1"),
+				Prefix:  netip.MustParsePrefix("198.51.100.0/24"),
+				NextHop: netip.MustParseAddr("198.51.100.1"),
 				Origin:  OriginType(100),
 			},
 			wantErr: true,
@@ -1029,7 +1029,7 @@ func TestWatchOptions(t *testing.T) {
 
 	t.Run("WithPeerFilter", func(t *testing.T) {
 		opts := &watchOptions{}
-		addr := netip.MustParseAddr("10.0.0.1")
+		addr := netip.MustParseAddr("198.51.100.1")
 		WithPeerFilter(addr)(opts)
 		if opts.peerAddress != addr {
 			t.Errorf("expected peerAddress %v, got %v", addr, opts.peerAddress)

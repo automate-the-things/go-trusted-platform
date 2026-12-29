@@ -4,7 +4,7 @@
  * Provides operations for VM and container lifecycle management.
  */
 
-import type { ApiClient } from '../client/api-client.js';
+import type { ApiClient, RequestOptions } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse, QueryParams } from '../types/api.js';
 import { appendQueryParams } from '../types/api.js';
@@ -21,7 +21,13 @@ import type {
   CreateSnapshotRequest,
   RestoreSnapshotRequest,
   DeleteSnapshotRequest,
+  GetSnapshotRequest,
+  GetSnapshotResponse,
+  SuspendVMResponse,
+  ResumeVMResponse,
   MigrateVMRequest,
+  PrepareMigrationRequest,
+  FinalizeMigrationRequest,
   CreateContainerRequest,
   StopContainerRequest,
   DeleteContainerRequest,
@@ -46,6 +52,8 @@ import type {
   DeleteSnapshotResponse,
   ListSnapshotsResponse,
   MigrateVMResponse,
+  PrepareMigrationResponse,
+  FinalizeMigrationResponse,
   CreateContainerResponse,
   StartContainerResponse,
   StopContainerResponse,
@@ -57,13 +65,6 @@ import type {
   AttestVMResponse,
   AttestContainerResponse,
   VerifyVMAttestationResponse,
-  SuspendVMResponse,
-  ResumeVMResponse,
-  GetSnapshotResponse,
-  PrepareMigrationRequest,
-  PrepareMigrationResponse,
-  FinalizeMigrationRequest,
-  FinalizeMigrationResponse,
 } from '../types/compute.js';
 
 /**
@@ -186,6 +187,26 @@ export class ComputeService extends BaseService {
     return this.client.post<RebootVMResponse>(
       this.buildUrl(`/vms/${this.encodePathSegment(request.id)}/reboot`),
       { force: request.force }
+    );
+  }
+
+  /**
+   * Suspend a running VM (POST /vms/{id}/suspend).
+   */
+  async suspendVM(id: string): Promise<ApiResponse<SuspendVMResponse>> {
+    return this.client.post<SuspendVMResponse>(
+      this.buildUrl(`/vms/${this.encodePathSegment(id)}/suspend`),
+      {}
+    );
+  }
+
+  /**
+   * Resume a suspended VM (POST /vms/{id}/resume).
+   */
+  async resumeVM(id: string): Promise<ApiResponse<ResumeVMResponse>> {
+    return this.client.post<ResumeVMResponse>(
+      this.buildUrl(`/vms/${this.encodePathSegment(id)}/resume`),
+      {}
     );
   }
 
@@ -335,6 +356,15 @@ export class ComputeService extends BaseService {
     );
   }
 
+  /**
+   * Get one snapshot of a VM (GET /vms/{id}/snapshots/{snapshotId}).
+   */
+  async getSnapshot(request: GetSnapshotRequest): Promise<ApiResponse<GetSnapshotResponse>> {
+    return this.client.get<GetSnapshotResponse>(
+      this.buildUrl(`/vms/${this.encodePathSegment(request.vmId)}/snapshots/${this.encodePathSegment(request.snapshotId)}`)
+    );
+  }
+
   // =========================================================================
   // VM Migration
   // =========================================================================
@@ -343,12 +373,12 @@ export class ComputeService extends BaseService {
    * Migrate VM to another host
    *
    * @param request - Migration request
+   * @param options - Request options; a migration copies the guest's memory
+   *   and disks, so callers pass a long timeout and turn retry off (a retry
+   *   would start a second migration)
    * @returns Migration result
    */
-  async migrateVM(
-    request: MigrateVMRequest,
-    options?: { timeoutMs?: number }
-  ): Promise<ApiResponse<MigrateVMResponse>> {
+  async migrateVM(request: MigrateVMRequest, options?: RequestOptions): Promise<ApiResponse<MigrateVMResponse>> {
     return this.client.post<MigrateVMResponse>(
       this.buildUrl(`/vms/${this.encodePathSegment(request.vmId)}/migrate`),
       {
@@ -356,67 +386,33 @@ export class ComputeService extends BaseService {
         liveMigration: request.liveMigration,
         bandwidthLimitMbps: request.bandwidthLimitMbps,
       },
-      options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : undefined
+      options
     );
   }
 
-  /**
-   * Prepare a migration receiver on this (destination) host
-   */
-  async prepareMigration(request: PrepareMigrationRequest): Promise<ApiResponse<PrepareMigrationResponse>> {
-    return this.client.post<PrepareMigrationResponse>(
-      this.buildUrl('/migrations/prepare'),
-      {
-        vmId: request.vmId,
-        vmName: request.vmName,
-        mode: request.mode,
-        spec: request.spec,
-      },
-      // No retries: each prepare launches a QEMU receiver, and a resend after
-      // a lost response leaks one whose token the caller never saw.
-      { retry: { enabled: false } }
-    );
+
+  /** PrepareMigration: POST /api/v1/compute/migrations/prepare readies a receiver on this host. */
+  async prepareMigration(
+    request: PrepareMigrationRequest
+  ): Promise<ApiResponse<PrepareMigrationResponse>> {
+    const body: Record<string, unknown> = {
+      vmId: request.vmId,
+      vmName: request.vmName,
+      mode: request.mode,
+    };
+    if (request.spec !== undefined) {
+      body.spec = request.spec;
+    }
+    return this.client.post<PrepareMigrationResponse>(this.buildUrl('/migrations/prepare'), body);
   }
 
-  /**
-   * Finalize (commit or abort) a prepared migration receiver
-   */
-  async finalizeMigration(request: FinalizeMigrationRequest): Promise<ApiResponse<FinalizeMigrationResponse>> {
+  /** FinalizeMigration: POST /api/v1/compute/migrations/{receiverId}/finalize commits or aborts a receiver. */
+  async finalizeMigration(
+    request: FinalizeMigrationRequest
+  ): Promise<ApiResponse<FinalizeMigrationResponse>> {
     return this.client.post<FinalizeMigrationResponse>(
       this.buildUrl(`/migrations/${this.encodePathSegment(request.receiverId)}/finalize`),
-      { commit: request.commit },
-      // No retries: the daemon drops the receiver token before it commits,
-      // so a resend after a lost response answers 404 for a resumed guest.
-      { retry: { enabled: false } }
-    );
-  }
-
-  /**
-   * Suspend a running virtual machine
-   */
-  async suspendVM(id: string): Promise<ApiResponse<SuspendVMResponse>> {
-    return this.client.post<SuspendVMResponse>(
-      this.buildUrl(`/vms/${this.encodePathSegment(id)}/suspend`),
-      {}
-    );
-  }
-
-  /**
-   * Resume a suspended virtual machine
-   */
-  async resumeVM(id: string): Promise<ApiResponse<ResumeVMResponse>> {
-    return this.client.post<ResumeVMResponse>(
-      this.buildUrl(`/vms/${this.encodePathSegment(id)}/resume`),
-      {}
-    );
-  }
-
-  /**
-   * Get one snapshot of a virtual machine
-   */
-  async getSnapshot(vmId: string, snapshotId: string): Promise<ApiResponse<GetSnapshotResponse>> {
-    return this.client.get<GetSnapshotResponse>(
-      this.buildUrl(`/vms/${this.encodePathSegment(vmId)}/snapshots/${this.encodePathSegment(snapshotId)}`)
+      { commit: request.commit }
     );
   }
 
@@ -560,21 +556,22 @@ export class ComputeService extends BaseService {
     );
   }
 
-
   /**
-   * Attest a container: a TPM quote over its measured image and config
-   *
-   * The daemon's container attestation takes no caller nonce, PCR selection
-   * or PCR bank: it chooses them itself, so the report is not bound to a
-   * caller challenge. The request body is empty.
+   * Attest a container: a TPM quote of it (POST /containers/{id}/attest).
+   * AttestContainer does not bind the quote to the request nonce yet; the
+   * server takes its own evidence. A nonce given here is still forwarded.
    *
    * @param request - Attestation request
-   * @returns Quote, PCR values and the container digests
+   * @returns Attestation result
    */
   async attestContainer(request: AttestContainerRequest): Promise<ApiResponse<AttestContainerResponse>> {
     return this.client.post<AttestContainerResponse>(
       this.buildUrl(`/containers/${this.encodePathSegment(request.id)}/attest`),
-      {}
+      {
+        nonce: request.nonce,
+        pcrIndices: request.pcrIndices,
+        pcrBank: request.pcrBank === undefined ? undefined : protoEnumName('PCR_BANK_', request.pcrBank),
+      }
     );
   }
 }

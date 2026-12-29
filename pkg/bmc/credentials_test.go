@@ -16,10 +16,67 @@ package bmc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
+
+// TestMemoryStore_CreateIsCreateOnly: of concurrent creates of one name
+// exactly one succeeds and its account stays; the others answer
+// ErrCredentialsExist and keep ownership of their credentials.
+func TestMemoryStore_CreateIsCreateOnly(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	const n = 16
+	creds := make([]*Credentials, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		creds[i] = NewCredentialsFromStrings(fmt.Sprintf("user-%d", i), "pw")
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = s.Create(ctx, "bmc1", creds[i])
+		}(i)
+	}
+	wg.Wait()
+	winner := -1
+	for i, err := range errs {
+		var exists ErrCredentialsExist
+		switch {
+		case err == nil:
+			if winner >= 0 {
+				t.Fatalf("creates %d and %d both succeeded", winner, i)
+			}
+			winner = i
+		case errors.As(err, &exists):
+			if !creds[i].IsAlive() {
+				t.Errorf("refused create %d destroyed the caller's credentials", i)
+			}
+			creds[i].Destroy()
+		default:
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no create succeeded")
+	}
+	got, err := s.Get(ctx, "bmc1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer got.Destroy()
+	if want := fmt.Sprintf("user-%d", winner); got.Username != want {
+		t.Errorf("stored %q, want the winner's %q", got.Username, want)
+	}
+	spare := NewCredentialsFromStrings("u", "p")
+	defer spare.Destroy()
+	if err := s.Create(ctx, "", spare); err == nil {
+		t.Error("Create with an empty name: want error")
+	}
+}
 
 func TestNewCredentials(t *testing.T) {
 	src := []byte("hunter2")
@@ -85,7 +142,7 @@ func TestCredentialPath(t *testing.T) {
 	}{
 		{"bmc01", "bmc/bmc01"},
 		{"", "bmc/"},
-		{"192.168.1.10", "bmc/192.168.1.10"},
+		{"192.0.2.10", "bmc/192.0.2.10"},
 	}
 	for _, tc := range cases {
 		if got := CredentialPath(tc.name); got != tc.want {
@@ -99,7 +156,7 @@ func TestNameFromCredentialPath(t *testing.T) {
 		path, want string
 	}{
 		{"bmc/bmc01", "bmc01"},
-		{"bmc/192.168.1.10", "192.168.1.10"},
+		{"bmc/192.0.2.10", "192.0.2.10"},
 		{"other/path", ""},
 		{"bmc", ""},
 		{"", ""},
@@ -356,7 +413,7 @@ func TestValidateName(t *testing.T) {
 		ok   bool
 	}{
 		{"bmc01", true},
-		{"192.168.1.10", true},
+		{"192.0.2.10", true},
 		{"", false},
 		{"has space", false},
 		{"has\ttab", false},

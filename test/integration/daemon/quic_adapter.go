@@ -70,14 +70,11 @@ const (
 	OpQUICDaemonHealth byte = 0x00
 
 	// Daemon Management Operations (0x89-0x8F, 0x98)
-	OpQUICDaemonStatus         byte = 0x89
-	OpQUICDaemonVersion        byte = 0x8A
-	OpQUICDaemonListServices   byte = 0x8B
-	OpQUICDaemonGetService     byte = 0x8C
-	OpQUICDaemonStartService   byte = 0x8D
-	OpQUICDaemonStopService    byte = 0x8E
-	OpQUICDaemonRestartService byte = 0x8F
-	OpQUICDaemonListProtocols  byte = 0x98
+	OpQUICDaemonStatus        byte = 0x89
+	OpQUICDaemonVersion       byte = 0x8A
+	OpQUICDaemonListServices  byte = 0x8B
+	OpQUICDaemonGetService    byte = 0x8C
+	OpQUICDaemonListProtocols byte = 0x98
 )
 
 // =============================================================================
@@ -143,13 +140,6 @@ type quicServiceInfo struct {
 
 type quicServiceRequest struct {
 	Name string `codec:"name"`
-}
-
-type quicServiceActionResponse struct {
-	Service string `codec:"service"`
-	Action  string `codec:"action"`
-	Success bool   `codec:"success"`
-	Message string `codec:"message"`
 }
 
 type quicListProtocolsResponse struct {
@@ -434,12 +424,6 @@ func opcodeToString(opcode byte) string {
 		return "ListServices"
 	case OpQUICDaemonGetService:
 		return "GetService"
-	case OpQUICDaemonStartService:
-		return "StartService"
-	case OpQUICDaemonStopService:
-		return "StopService"
-	case OpQUICDaemonRestartService:
-		return "RestartService"
 	case OpQUICDaemonListProtocols:
 		return "ListProtocols"
 	default:
@@ -592,72 +576,6 @@ func (q *QUICAdapter) GetService(ctx context.Context, serviceName string) (*Serv
 	}
 
 	return info, nil
-}
-
-// StartService starts a service via QUIC.
-func (q *QUICAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	req := &quicServiceRequest{Name: serviceName}
-
-	resp, err := q.sendRequest(ctx, OpQUICDaemonStartService, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var result quicServiceActionResponse
-	if err := decodePayload(resp.Payload, &result); err != nil {
-		return nil, ErrQUICDecodeFailed{Operation: "StartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: result.Service,
-		Action:  result.Action,
-		Success: result.Success,
-		Message: result.Message,
-	}, nil
-}
-
-// StopService stops a service via QUIC.
-func (q *QUICAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	req := &quicServiceRequest{Name: serviceName}
-
-	resp, err := q.sendRequest(ctx, OpQUICDaemonStopService, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var result quicServiceActionResponse
-	if err := decodePayload(resp.Payload, &result); err != nil {
-		return nil, ErrQUICDecodeFailed{Operation: "StopService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: result.Service,
-		Action:  result.Action,
-		Success: result.Success,
-		Message: result.Message,
-	}, nil
-}
-
-// RestartService restarts a service via QUIC.
-func (q *QUICAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	req := &quicServiceRequest{Name: serviceName}
-
-	resp, err := q.sendRequest(ctx, OpQUICDaemonRestartService, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var result quicServiceActionResponse
-	if err := decodePayload(resp.Payload, &result); err != nil {
-		return nil, ErrQUICDecodeFailed{Operation: "RestartService", Err: err}
-	}
-
-	return &ServiceActionResult{
-		Service: result.Service,
-		Action:  result.Action,
-		Success: result.Success,
-		Message: result.Message,
-	}, nil
 }
 
 // =============================================================================

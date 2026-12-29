@@ -120,7 +120,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_DenyAction(t *testing.T) {
 					{
 						Priority: 100,
 						Protocol: "tcp",
-						SrcIP:    "10.0.0.0/8",
+						SrcIP:    "198.51.100.0/24",
 						DstIP:    "any",
 						DstPort:  22,
 						Action:   "deny", // Test deny action
@@ -176,10 +176,10 @@ func TestSDNEnrollmentHook_BuildPortPolicy_NoOrganization(t *testing.T) {
 
 	profile := createTestDeviceProfile(1, "Test Profile", "52:54:00", "", 100)
 
-	policy, _ := hook.buildPortPolicy(profile, cert)
-	require.NotNil(t, policy)
-	// Verify default tenant ID is used when Organization is empty
-	assert.Equal(t, "default", policy.TenantID)
+	policy, err := hook.buildPortPolicy(profile, cert)
+	// SPEC row 122: no subject OU means no tenant, never a "default" one.
+	require.ErrorIs(t, err, ErrMissingTenantID)
+	assert.Nil(t, policy)
 }
 
 // TestSDNEnrollmentHook_PrecheckActivation_NilPolicyBuild tests that a
@@ -349,7 +349,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_ProfileNotFoundBySerial(t *testi
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "UNKNOWN-12345", // Serial that won't match
 	}
 
@@ -386,7 +386,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_NoProfileBySerialOrMAC(t *testin
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "UNKNOWN-12345",
 	}
 
@@ -416,7 +416,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_NilProfile(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "", // No serial
 	}
 
@@ -468,6 +468,7 @@ func TestEngine_AuthenticatePort_FromProvisioning(t *testing.T) {
 func TestEngine_ApplyPolicy_FromEnrolledState(t *testing.T) {
 	controller := newMockFlowController()
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: controller,
 	}

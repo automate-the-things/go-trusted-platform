@@ -380,11 +380,20 @@ func TestDeviceProfileCreate_DICEFields(t *testing.T) {
 		"role":           "server",
 		"dice_device_id": "a1b2c3d4e5f60718",
 		"golden_fw_hash": mcpTestGoldenFWHash,
+		"device_class":   "rp2350",
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	obj := result.(map[string]interface{})
+	if obj["device_class"] != "rp2350" {
+		t.Errorf("result missing device_class: %v", obj["device_class"])
+	}
+	for _, stored := range stub.profiles {
+		if stored.DeviceClass != entities.DeviceClassRP2350 {
+			t.Errorf("stored profile missing device class: %+v", stored)
+		}
+	}
 	if obj["dice_device_id"] != "a1b2c3d4e5f60718" || obj["golden_fw_hash"] != mcpTestGoldenFWHash {
 		t.Errorf("result missing DICE fields: %v / %v", obj["dice_device_id"], obj["golden_fw_hash"])
 	}
@@ -408,6 +417,7 @@ func TestDeviceProfileUpdate_DICEFields(t *testing.T) {
 		"id":             43,
 		"dice_device_id": "00ff",
 		"golden_fw_hash": mcpTestGoldenFWHash,
+		"device_class":   "stm32h5",
 	}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -428,6 +438,9 @@ func TestDeviceProfileUpdate_DICEFields(t *testing.T) {
 	stored = stub.profiles[43]
 	if stored.DICEDeviceID != "00ff" || stored.GoldenFWHash != mcpTestGoldenFWHash {
 		t.Errorf("an update without DICE fields must keep them: %+v", stored)
+	}
+	if stored.DeviceClass != entities.DeviceClassSTM32H5 {
+		t.Errorf("an update without device_class must keep it: %+v", stored)
 	}
 }
 
@@ -669,7 +682,7 @@ func TestDeviceProfileFindConfig_Errors(t *testing.T) {
 func TestDeviceProfileSchemas_PrestageFields(t *testing.T) {
 	registry := NewToolRegistry(newMockServiceProvider(), newTestLogger())
 
-	wantFields := []string{"ek_serial", "ek_cert", "mac_address", "config", "assigned", "assigned_at"}
+	wantFields := []string{"ek_serial", "ek_cert", "mac_address", "config", "assigned", "assigned_at", "dice_device_id", "device_class"}
 	for _, toolName := range []string{"profile_create", "profile_update_by_id"} {
 		var schema map[string]interface{}
 		for _, tool := range registry.ListTools() {

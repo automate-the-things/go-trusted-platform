@@ -37,27 +37,32 @@ type ConfigurableMockOVSClient struct {
 	calls map[string][]ConfigurableMockCall
 
 	// Configurable return values and errors per method
-	connectFunc              func(ctx context.Context) error
-	disconnectFunc           func() error
-	isConnectedFunc          func() bool
-	closeFunc                func() error
-	createBridgeFunc         func(ctx context.Context, name string) (*ovs.Bridge, error)
-	deleteBridgeFunc         func(ctx context.Context, name string) error
-	getBridgeFunc            func(ctx context.Context, name string) (*ovs.Bridge, error)
-	listBridgesFunc          func(ctx context.Context) ([]*ovs.Bridge, error)
-	updateBridgeFunc         func(ctx context.Context, name string, updates map[string]interface{}) error
-	setBridgeFailModeFunc    func(ctx context.Context, name string, failMode string) error
-	setBridgeProtocolsFunc   func(ctx context.Context, name string, protocols []string) error
-	addPortFunc              func(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
-	deletePortFunc           func(ctx context.Context, bridgeName, portName string) error
-	getPortFunc              func(ctx context.Context, name string) (*ovs.Port, error)
-	listPortsFunc            func(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
+	connectFunc            func(ctx context.Context) error
+	disconnectFunc         func() error
+	isConnectedFunc        func() bool
+	closeFunc              func() error
+	createBridgeFunc       func(ctx context.Context, name string) (*ovs.Bridge, error)
+	deleteBridgeFunc       func(ctx context.Context, name string) error
+	getBridgeFunc          func(ctx context.Context, name string) (*ovs.Bridge, error)
+	listBridgesFunc        func(ctx context.Context) ([]*ovs.Bridge, error)
+	updateBridgeFunc       func(ctx context.Context, name string, updates map[string]interface{}) error
+	setBridgeFailModeFunc  func(ctx context.Context, name string, failMode string) error
+	setBridgeProtocolsFunc func(ctx context.Context, name string, protocols []string) error
+	addPortFunc            func(ctx context.Context, bridgeName, portName string) (*ovs.Port, error)
+	deletePortFunc         func(ctx context.Context, bridgeName, portName string) error
+	getPortFunc            func(ctx context.Context, name string) (*ovs.Port, error)
+	listPortsFunc          func(ctx context.Context, bridgeName string) ([]*ovs.Port, error)
+	// liveCache, when set and no listPortsFunc is, makes ListPorts answer
+	// with the ports the service's cache holds on the bridge: the fixture's
+	// switch carries exactly the ports a test seeded.
+	liveCache                *SDNService
 	updatePortFunc           func(ctx context.Context, name string, updates map[string]interface{}) error
 	setPortVLANFunc          func(ctx context.Context, portName string, tag int64) error
 	setPortTrunksFunc        func(ctx context.Context, portName string, trunks []int64) error
 	setPortStateFunc         func(ctx context.Context, portName string, state ovs.PortState) error
 	setIngressPolicingFunc   func(ctx context.Context, name string, rateBps, burstBits uint64) error
 	setEgressShapingFunc     func(ctx context.Context, name string, rateBps, burstBits uint64) error
+	setPortRatesFunc         func(ctx context.Context, name string, rates ovs.PortRates) error
 	getInterfaceFunc         func(ctx context.Context, name string) (*ovs.Interface, error)
 	getOFPortFunc            func(ctx context.Context, portName string) (int32, error)
 	getInterfaceOptionsFunc  func(ctx context.Context, name string) (map[string]string, error)
@@ -81,6 +86,7 @@ type ConfigurableMockOVSClient struct {
 	addFlowsFunc             func(ctx context.Context, bridgeName string, flows []*ovs.FlowMod) error
 	deleteFlowFunc           func(ctx context.Context, bridgeName string, match string) error
 	deleteFlowsByCookieFunc  func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error
+	deleteFlowStrictFunc     func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	listFlowsFunc            func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error)
 	deleteAllFlowsFunc       func(ctx context.Context, bridgeName string) error
 	modifyFlowFunc           func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
@@ -287,7 +293,28 @@ func (m *ConfigurableMockOVSClient) ListPorts(ctx context.Context, bridgeName st
 	if m.listPortsFunc != nil {
 		return m.listPortsFunc(ctx, bridgeName)
 	}
+	if m.liveCache != nil {
+		return m.liveCache.cachedPortsOn(bridgeName), nil
+	}
 	return []*ovs.Port{}, nil
+}
+
+// cachedPortsOn lists the cached ports whose bridge is bridgeName (by the
+// bridge's name or its cached UUID): test fixtures only.
+func (s *SDNService) cachedPortsOn(bridgeName string) []*ovs.Port {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []*ovs.Port{}
+	for name, p := range s.ports {
+		on := p.bridgeID == bridgeName
+		if br, ok := s.bridges[bridgeName]; ok && p.bridgeID != "" && p.bridgeID == br.id {
+			on = true
+		}
+		if on {
+			out = append(out, &ovs.Port{UUID: p.id, Name: name, ExternalIDs: map[string]string{}})
+		}
+	}
+	return out
 }
 
 func (m *ConfigurableMockOVSClient) UpdatePort(ctx context.Context, name string, updates map[string]interface{}) error {
@@ -334,6 +361,24 @@ func (m *ConfigurableMockOVSClient) SetEgressShaping(ctx context.Context, name s
 	m.recordCall("SetEgressShaping", name, rateBps, burstBits)
 	if m.setEgressShapingFunc != nil {
 		return m.setEgressShapingFunc(ctx, name, rateBps, burstBits)
+	}
+	return nil
+}
+
+// SetPortRates is, unless a test replaces it, SetIngressPolicing and
+// SetEgressShaping for the rates asked for, so a test can look at one limit.
+func (m *ConfigurableMockOVSClient) SetPortRates(ctx context.Context, name string, rates ovs.PortRates) error {
+	m.recordCall("SetPortRates", name, rates)
+	if m.setPortRatesFunc != nil {
+		return m.setPortRatesFunc(ctx, name, rates)
+	}
+	if rates.IngressRate > 0 {
+		if err := m.SetIngressPolicing(ctx, name, rates.IngressRate, rates.IngressBurst); err != nil {
+			return err
+		}
+	}
+	if rates.EgressRate > 0 {
+		return m.SetEgressShaping(ctx, name, rates.EgressRate, rates.EgressBurst)
 	}
 	return nil
 }
@@ -526,8 +571,8 @@ func (m *ConfigurableMockOVSClient) GetVXLANPort(ctx context.Context, bridgeName
 			Name:        portName,
 			ExternalIDs: map[string]string{},
 		},
-		RemoteIP: netip.MustParseAddr("10.0.0.2"),
-		LocalIP:  netip.MustParseAddr("10.0.0.1"),
+		RemoteIP: netip.MustParseAddr("198.18.0.2"),
+		LocalIP:  netip.MustParseAddr("198.18.0.1"),
 		Key:      100,
 		DstPort:  4789,
 		Options:  map[string]string{},
@@ -545,13 +590,13 @@ func (m *ConfigurableMockOVSClient) GetVXLANPortWithOptions(ctx context.Context,
 			Name:        portName,
 			ExternalIDs: map[string]string{},
 		},
-		RemoteIP: netip.MustParseAddr("10.0.0.2"),
-		LocalIP:  netip.MustParseAddr("10.0.0.1"),
+		RemoteIP: netip.MustParseAddr("198.18.0.2"),
+		LocalIP:  netip.MustParseAddr("198.18.0.1"),
 		Key:      100,
 		DstPort:  4789,
 		Options: map[string]string{
-			"remote_ip": "10.0.0.2",
-			"local_ip":  "10.0.0.1",
+			"remote_ip": "198.18.0.2",
+			"local_ip":  "198.18.0.1",
 			"key":       "100",
 			"dst_port":  "4789",
 		},
@@ -610,6 +655,9 @@ func (m *ConfigurableMockOVSClient) DeleteFlowsByCookie(ctx context.Context, bri
 
 func (m *ConfigurableMockOVSClient) DeleteFlowStrict(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error {
 	m.recordCall("DeleteFlowStrict", bridgeName, flow)
+	if m.deleteFlowStrictFunc != nil {
+		return m.deleteFlowStrictFunc(ctx, bridgeName, flow)
+	}
 	return nil
 }
 
@@ -803,6 +851,11 @@ func (m *ConfigurableMockOVSClient) OnSetEgressShaping(fn func(ctx context.Conte
 	return m
 }
 
+func (m *ConfigurableMockOVSClient) OnSetPortRates(fn func(ctx context.Context, name string, rates ovs.PortRates) error) *ConfigurableMockOVSClient {
+	m.setPortRatesFunc = fn
+	return m
+}
+
 func (m *ConfigurableMockOVSClient) OnGetInterface(fn func(ctx context.Context, name string) (*ovs.Interface, error)) *ConfigurableMockOVSClient {
 	m.getInterfaceFunc = fn
 	return m
@@ -915,6 +968,11 @@ func (m *ConfigurableMockOVSClient) OnDeleteFlow(fn func(ctx context.Context, br
 
 func (m *ConfigurableMockOVSClient) OnDeleteFlowsByCookie(fn func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error) *ConfigurableMockOVSClient {
 	m.deleteFlowsByCookieFunc = fn
+	return m
+}
+
+func (m *ConfigurableMockOVSClient) OnDeleteFlowStrict(fn func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error) *ConfigurableMockOVSClient {
+	m.deleteFlowStrictFunc = fn
 	return m
 }
 

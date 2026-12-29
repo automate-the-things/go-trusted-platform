@@ -29,12 +29,12 @@ import (
 // #428): the address the collector will dial when platform DNS has none.
 func TestDeviceToResponse_CarriesLastHeartbeatAddr(t *testing.T) {
 	handler, _, _ := newTestHandler()
-	resp := handler.deviceToResponse(&entities.Device{ID: 1, LastHeartbeatAddr: "10.4.6.103:49152"})
-	assert.Equal(t, "10.4.6.103:49152", resp.LastHeartbeatAddr)
+	resp := handler.deviceToResponse(&entities.Device{ID: 1, LastHeartbeatAddr: "198.18.6.103:49152"})
+	assert.Equal(t, "198.18.6.103:49152", resp.LastHeartbeatAddr)
 
 	raw, err := json.Marshal(resp)
 	require.NoError(t, err)
-	assert.Contains(t, string(raw), `"last_heartbeat_addr":"10.4.6.103:49152"`)
+	assert.Contains(t, string(raw), `"last_heartbeat_addr":"198.18.6.103:49152"`)
 }
 
 // TestDeviceToResponse_NoHeartbeatAddrOmitted proves a device that has never
@@ -50,7 +50,7 @@ func TestDeviceToResponse_NoHeartbeatAddrOmitted(t *testing.T) {
 // TestRequestToDevice_CannotSetLastHeartbeatAddr pins that the address is
 // server-recorded: a body naming it reaches the entity with none.
 func TestRequestToDevice_CannotSetLastHeartbeatAddr(t *testing.T) {
-	d, err := device.DecodeRequest(strings.NewReader(`{"serial":"SN","last_heartbeat_addr":"10.0.0.1:1"}`))
+	d, err := device.DecodeRequest(strings.NewReader(`{"serial":"SN","last_heartbeat_addr":"192.0.2.1:1"}`))
 	require.NoError(t, err)
 	assert.Empty(t, d.LastHeartbeatAddr)
 }

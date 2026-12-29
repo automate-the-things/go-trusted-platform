@@ -318,11 +318,8 @@ func (f *fakeHostFWApplier) Installed(context.Context) (bool, error) {
 // no service section.
 func baseGatewayConfig(id string) *GatewayConfig {
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            id,
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      id,
 	}
 }
 
@@ -332,7 +329,7 @@ func transitGatewayConfig(server bgp.BGPServerInterface) *GatewayConfig {
 		RouterID: netip.MustParseAddr("203.0.113.4"),
 		ASN:      64512,
 		Neighbors: []bgp.NeighborConfig{{
-			Address:         netip.MustParseAddr("10.255.0.2"),
+			Address:         netip.MustParseAddr("203.0.113.2"),
 			ASN:             64512,
 			EnabledFamilies: []bgp.AddressFamily{bgp.AFamilyIPv4Unicast},
 		}},
@@ -358,7 +355,8 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		Overlay:       validOverlayServiceConfig(),
 		Edge:          &EdgeConfig{Enabled: true},
 		DHCP:          &DHCPServiceConfig{Enabled: true},
-		PXE:           &PXEServiceConfig{Enabled: true, HTTPPort: 8069},
+		PXE:           &PXEServiceConfig{Enabled: true, Interface: "zone405", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8069},
+		Inspection:    &InspectionServiceConfig{Enabled: true},
 		ManagementVPN: validVPNServiceConfig(),
 		NAT64: &NAT64Config{
 			Enabled:        true,
@@ -371,10 +369,10 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		},
 	}
 	names := cfg.EnabledServices()
-	require.Len(t, names, 12)
+	require.Len(t, names, 13)
 	assert.Equal(t, []string{
 		ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceTunnels, ServiceTransit,
-		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceManagementVPN,
+		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceInspection, ServiceManagementVPN,
 	}, names, "datapath services first, then host services, then the edge sections")
 
 	built := map[string]bool{}
@@ -389,8 +387,9 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 			refused[name] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true}, built)
-	assert.Equal(t, map[string]bool{ServiceEdge: true, ServiceDHCP: true, ServicePXE: true}, refused)
+	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceInspection: true, ServiceEdge: true}, built)
+	assert.Empty(t, refused, "every section the row names is a running backend")
+	assert.Empty(t, serviceRefusals, "the refusal table stays, empty")
 	for name := range refused {
 		reason := serviceRefusals[name]
 		assert.NotEmpty(t, reason, "refusal for %s names no blocker", name)
@@ -405,7 +404,7 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 }
 
 func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
-	tunnels := []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	tunnels := []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 
 	cfg := firewallGatewayConfig()
 	cfg.Tunnels = tunnels
@@ -430,11 +429,28 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 // an enabled section with no builder fails Start with an error naming the
 // section and the blocker, and the gateway is left in the error state with
 // no pipeline behind.
+// refuseSectionForTest moves a section from the builder table to the
+// refusal table for one test, so the refusal path keeps its coverage while
+// every real section has a builder. Never use it in a parallel test.
+func refuseSectionForTest(t *testing.T, name string) {
+	t.Helper()
+	build, hadBuilder := serviceBuilders[name]
+	delete(serviceBuilders, name)
+	serviceRefusals[name] = "the " + name + " service is planned, not implemented in this test"
+	t.Cleanup(func() {
+		delete(serviceRefusals, name)
+		if hadBuilder {
+			serviceBuilders[name] = build
+		}
+	})
+}
+
 func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	sections := map[string]func(*GatewayConfig){
-		ServiceEdge: func(c *GatewayConfig) { c.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50} },
-		ServiceDHCP: func(c *GatewayConfig) { c.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"} },
-		ServicePXE:  func(c *GatewayConfig) { c.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069} },
+		ServiceEdge: func(c *GatewayConfig) {
+			c.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
+		},
 	}
 	for name, enable := range sections {
 		t.Run(name, func(t *testing.T) {
@@ -442,7 +458,6 @@ func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
 			enable(cfg)
 			gw, err := NewGateway(cfg)
 			require.NoError(t, err, "construction stays inspectable; the refusal is at Start")
-			gw.SetNodeMetrics(validNodeMetrics())
 			err = gw.Start(context.Background())
 			var startup *ErrStartupFailed
 			require.True(t, errors.As(err, &startup), "got %v", err)
@@ -458,11 +473,11 @@ func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
 }
 
 func TestGatewayStart_RefusedSectionRollsBackTheStartedOnes(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := firewallGatewayConfig()
-	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var unavailable *ErrServiceUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
@@ -484,7 +499,6 @@ func TestGatewayStart_RollbackStopFailureIsLoggedNotLost(t *testing.T) {
 		gateway: gw, name: "stuck", build: func(*Gateway) (backedService, error) { return stuck, nil },
 	}))
 	require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
-	gw.SetNodeMetrics(validNodeMetrics())
 
 	err = gw.Start(context.Background())
 	var unavailable *ErrServiceUnavailable
@@ -492,6 +506,173 @@ func TestGatewayStart_RollbackStopFailureIsLoggedNotLost(t *testing.T) {
 	assert.Contains(t, logs.String(), "rollback stop failed")
 	assert.Contains(t, logs.String(), "backend will not stop")
 	assert.Empty(t, gw.ActiveServices())
+}
+
+// startWithFailedRollback starts a gateway whose first service starts and
+// then cannot be stopped by the rollback a later refusal triggers.
+func startWithFailedRollback(t *testing.T, id string, stuck *fakeBacked) *Gateway {
+	t.Helper()
+	gw, err := NewGateway(baseGatewayConfig(id))
+	require.NoError(t, err)
+	require.NoError(t, gw.RegisterServiceHandler(&backedServiceHandler{
+		gateway: gw, name: "stuck", build: func(*Gateway) (backedService, error) { return stuck, nil },
+	}))
+	require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
+
+	err = gw.Start(context.Background())
+	var unavailable *ErrServiceUnavailable
+	require.True(t, errors.As(err, &unavailable), "the start error is the refusal, got %v", err)
+	return gw
+}
+
+func TestGatewayStop_RetriesARollbackStopThatFailed(t *testing.T) {
+	t.Run("the next Stop finishes it", func(t *testing.T) {
+		stuck := &fakeBacked{stopErr: errors.New("release failed")}
+		gw := startWithFailedRollback(t, "rollback-retry", stuck)
+
+		stuck.mu.Lock()
+		stuck.stopErr = nil
+		stuck.mu.Unlock()
+		require.NoError(t, gw.Stop(context.Background()))
+		stuck.mu.Lock()
+		defer stuck.mu.Unlock()
+		assert.Equal(t, 2, stuck.stopCalls, "the rollback Stop and the retry")
+		assert.False(t, stuck.started)
+	})
+
+	t.Run("a Stop that still fails keeps it for the next", func(t *testing.T) {
+		stuck := &fakeBacked{stopErr: errors.New("release failed")}
+		gw := startWithFailedRollback(t, "rollback-retry-twice", stuck)
+
+		var shutdown *ErrShutdownFailed
+		require.True(t, errors.As(gw.Stop(context.Background()), &shutdown), "a rollback cleanup that fails again is a shutdown failure")
+
+		stuck.mu.Lock()
+		stuck.stopErr = nil
+		stuck.mu.Unlock()
+		require.NoError(t, gw.Stop(context.Background()))
+		stuck.mu.Lock()
+		defer stuck.mu.Unlock()
+		assert.Equal(t, 3, stuck.stopCalls)
+	})
+}
+
+// startWithRetainedCleanup registers one handler whose Start fails with a
+// release still pending and starts the gateway, which must fail.
+func startWithRetainedCleanup(t *testing.T, id string, svc *fakeBacked) *Gateway {
+	t.Helper()
+	gw, err := NewGateway(baseGatewayConfig(id))
+	require.NoError(t, err)
+	require.NoError(t, gw.RegisterServiceHandler(&backedServiceHandler{
+		gateway: gw, name: "retained", build: func(*Gateway) (backedService, error) { return svc, nil },
+	}))
+
+	err = gw.Start(context.Background())
+	var startFailed *ErrServiceStartFailed
+	require.True(t, errors.As(err, &startFailed), "the start error is the handler's, got %v", err)
+	return gw
+}
+
+func TestGatewayStop_FinishesARetainedCleanupAfterAFailedStart(t *testing.T) {
+	svc := &fakeBacked{startErr: errors.New("start failed"), releasePending: true}
+	gw := startWithRetainedCleanup(t, "retained-stop", svc)
+
+	require.NoError(t, gw.Stop(context.Background()))
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	assert.Equal(t, 1, svc.stopCalls, "Stop finishes the cleanup the failed Start left")
+}
+
+func TestGatewayStop_KeepsARetainedCleanupThatFailsToStop(t *testing.T) {
+	svc := &fakeBacked{startErr: errors.New("start failed"), releasePending: true, stopErr: errors.New("release still failing")}
+	gw := startWithRetainedCleanup(t, "retained-stop-fail", svc)
+
+	var shutdown *ErrShutdownFailed
+	require.True(t, errors.As(gw.Stop(context.Background()), &shutdown), "a cleanup that fails to stop is a shutdown failure")
+
+	svc.mu.Lock()
+	svc.stopErr = nil
+	svc.mu.Unlock()
+	require.NoError(t, gw.Stop(context.Background()), "the kept entry is stopped on the next Stop")
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	assert.Equal(t, 2, svc.stopCalls)
+}
+
+// A start rollback that leaves cleanup pending keeps the services started
+// before it (the host firewall among them) up until Stop finishes that
+// cleanup: a VIP still installed must not lose the filter guarding it.
+func TestGatewayStart_PendingCleanupKeepsEarlierServicesUp(t *testing.T) {
+	backed := func(gw *Gateway, name string, svc *fakeBacked) ServiceHandler {
+		return &backedServiceHandler{gateway: gw, name: name, build: func(*Gateway) (backedService, error) { return svc, nil }}
+	}
+
+	t.Run("a failed start that keeps its cleanup", func(t *testing.T) {
+		gw, err := NewGateway(baseGatewayConfig("pending-keeps-dep"))
+		require.NoError(t, err)
+		dep := &fakeBacked{}
+		svc := &fakeBacked{startErr: errors.New("start failed"), releasePending: true, stopErr: errors.New("release failed")}
+		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "dep", dep)))
+		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "retained", svc)))
+
+		var startFailed *ErrServiceStartFailed
+		require.True(t, errors.As(gw.Start(context.Background()), &startFailed), "the start error is the handler's")
+		dep.mu.Lock()
+		assert.Equal(t, 0, dep.stopCalls, "the earlier service is not rolled back while cleanup is pending")
+		assert.True(t, dep.started)
+		dep.mu.Unlock()
+		assert.Equal(t, []string{"dep"}, gw.ActiveServices())
+
+		var shutdown *ErrShutdownFailed
+		require.True(t, errors.As(gw.Stop(context.Background()), &shutdown), "the pending cleanup still fails")
+		dep.mu.Lock()
+		assert.Equal(t, 0, dep.stopCalls, "the earlier service outlives a failed cleanup")
+		dep.mu.Unlock()
+
+		svc.mu.Lock()
+		svc.stopErr = nil
+		svc.mu.Unlock()
+		require.NoError(t, gw.Stop(context.Background()))
+		dep.mu.Lock()
+		assert.Equal(t, 1, dep.stopCalls)
+		assert.False(t, dep.started)
+		dep.mu.Unlock()
+		assert.Equal(t, GatewayStateStopped, gw.GetState())
+	})
+
+	t.Run("a rollback stop that fails", func(t *testing.T) {
+		gw, err := NewGateway(baseGatewayConfig("rollback-keeps-dep"))
+		require.NoError(t, err)
+		dep := &fakeBacked{}
+		stuck := &fakeBacked{stopErr: errors.New("release failed")}
+		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "dep", dep)))
+		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "stuck", stuck)))
+		require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
+
+		var unavailable *ErrServiceUnavailable
+		require.True(t, errors.As(gw.Start(context.Background()), &unavailable), "the start error is the refusal")
+		stuck.mu.Lock()
+		assert.Equal(t, 1, stuck.stopCalls)
+		stuck.mu.Unlock()
+		dep.mu.Lock()
+		assert.Equal(t, 0, dep.stopCalls, "the rollback stops at the service that would not stop")
+		assert.True(t, dep.started)
+		dep.mu.Unlock()
+		assert.Equal(t, []string{"dep"}, gw.ActiveServices())
+
+		stuck.mu.Lock()
+		stuck.stopErr = nil
+		stuck.mu.Unlock()
+		require.NoError(t, gw.Stop(context.Background()))
+		stuck.mu.Lock()
+		assert.Equal(t, 2, stuck.stopCalls)
+		assert.False(t, stuck.started)
+		stuck.mu.Unlock()
+		dep.mu.Lock()
+		assert.Equal(t, 1, dep.stopCalls)
+		assert.False(t, dep.started)
+		dep.mu.Unlock()
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +686,16 @@ type fakeBacked struct {
 	startErr   error
 	stopErr    error
 	startCalls int
+	stopCalls  int
+	// releasePending makes the fake report a release still outstanding,
+	// as an FHRP speaker does when its startup rollback failed.
+	releasePending bool
+}
+
+func (f *fakeBacked) ReleasePending() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.releasePending
 }
 
 func (f *fakeBacked) Start(context.Context) error {
@@ -521,6 +712,7 @@ func (f *fakeBacked) Start(context.Context) error {
 func (f *fakeBacked) Stop(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stopCalls++
 	if f.stopErr != nil {
 		return f.stopErr
 	}
@@ -610,7 +802,7 @@ func TestBuilders_RefuseWithoutTheirRuntime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := baseGatewayConfig("no-runtime")
 			cfg.Firewall = &FirewallConfig{Enabled: true}
-			cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10, InternalCIDR: "10.0.0.0/24"}
+			cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10, InternalCIDR: "192.0.2.0/24"}
 			cfg.LoadBalancer = &LoadBalancerConfig{Enabled: true}
 			cfg.NAT64 = &NAT64Config{
 				Enabled:        true,
@@ -638,8 +830,8 @@ func TestTunnelsService_Lifecycle(t *testing.T) {
 	mgr := &fakeTunnelManager{down: map[string]bool{}}
 	cfg := baseGatewayConfig("tunnel-gw")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
-		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "10.255.0.5/30"},
+		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
+		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "203.0.113.5/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw := startGateway(t, cfg)
@@ -666,13 +858,12 @@ func TestTunnelsService_RollsBackOnEnsureFailure(t *testing.T) {
 	mgr := &fakeTunnelManager{ensureErr: map[string]error{"gre-alt": errors.New("EPERM")}}
 	cfg := baseGatewayConfig("tunnel-gw-fail")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
-		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "10.255.0.5/30"},
+		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
+		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "203.0.113.5/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var failed *ErrServiceStartFailed
 	require.True(t, errors.As(err, &failed), "got %v", err)
@@ -685,13 +876,12 @@ func twoTunnelGateway(t *testing.T, mgr *fakeTunnelManager) *Gateway {
 	t.Helper()
 	cfg := baseGatewayConfig("tunnel-gw-sweep")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
-		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "10.255.0.5/30"},
+		{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
+		{Name: "gre-alt", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.2", TunnelIP: "203.0.113.5/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	return gw
 }
 
@@ -728,7 +918,7 @@ func TestHostFWService_Lifecycle(t *testing.T) {
 		Extra:   []hostfw.Listener{{Interface: "eth0", Protocol: hostfw.ProtocolTCP, Port: 22, Comment: "sshd"}},
 		Tunnels: []string{"gre-pri"},
 	}
-	cfg.Tunnels = []TunnelConfig{{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre-pri", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{
 		HostFWApplier: applier,
 		Listeners:     hostfw.StaticInventory{{Protocol: hostfw.ProtocolTCP, Port: 8443, Comment: "proxy edge"}},
@@ -799,7 +989,6 @@ func TestTransitService_SecretReferenceNeedsAResolver(t *testing.T) {
 	}}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var required bgp.ErrSecretResolverRequired
 	require.True(t, errors.As(err, &required), "got %v", err)
@@ -811,7 +1000,6 @@ func TestTransitService_SecretReferenceNeedsAResolver(t *testing.T) {
 	cfg.Host.SecretResolver = func(context.Context, string) ([]byte, error) { return []byte("s3cret"), nil }
 	gw, err = NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	assert.Empty(t, cfg.BGP.Keychains[0].Keys[0].MasterKey, "the configured keychain keeps only its reference")
 	require.NoError(t, gw.Stop(context.Background()))
@@ -821,7 +1009,6 @@ func TestTransitService_ServerStartFailure(t *testing.T) {
 	server := &fakeBGPServer{startErr: errors.New("port 179 busy")}
 	gw, err := NewGateway(transitGatewayConfig(server))
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var failed *ErrServiceStartFailed
 	require.True(t, errors.As(err, &failed), "got %v", err)
@@ -846,14 +1033,14 @@ func TestProxyListenerInventory(t *testing.T) {
 	require.Len(t, ephemeral, 1, "a kernel-assigned port cannot be opened ahead of the bind")
 	assert.Equal(t, uint16(443), ephemeral[0].Port)
 
-	for _, bad := range []string{"no-port", "10.0.0.1:70000", "10.0.0.1:x", "10.0.0.1:-1"} {
+	for _, bad := range []string{"no-port", "192.0.2.1:70000", "192.0.2.1:x", "192.0.2.1:-1"} {
 		_, err := ProxyListenerInventory(map[string]string{"bad": bad})
 		var inventoryErr *ErrListenerInventory
 		require.True(t, errors.As(err, &inventoryErr), "%s: got %v", bad, err)
 		assert.Contains(t, err.Error(), "bad")
 	}
 	var portErr *ErrListenerPort
-	_, err = ProxyListenerInventory(map[string]string{"bad": "10.0.0.1:70000"})
+	_, err = ProxyListenerInventory(map[string]string{"bad": "192.0.2.1:70000"})
 	require.True(t, errors.As(err, &portErr))
 	assert.Equal(t, "70000", portErr.Port)
 }
@@ -892,7 +1079,7 @@ func TestBuildTunnels_AdaptsTheSecretResolverAsTheKeyProvider(t *testing.T) {
 	cfg := baseGatewayConfig("keyed-tunnels")
 	cfg.Tunnels = []TunnelConfig{{
 		Name: "ipsec-a", Type: "gre", Transport: tunnel.TransportIPsec,
-		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30",
+		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30",
 		IPsec: &tunnel.IPsecConfig{KeyRef: "kms://tunnel/pop-a/out", SPIOut: 0x100, SPIIn: 0x101},
 	}}
 	cfg.Host = &HostRuntime{
@@ -917,7 +1104,7 @@ func TestBuildTunnels_WithoutAResolverRefusesAKeyedTransport(t *testing.T) {
 	cfg := baseGatewayConfig("unkeyed-tunnels")
 	cfg.Tunnels = []TunnelConfig{{
 		Name: "ipsec-a", Type: "gre", Transport: tunnel.TransportIPsec,
-		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30",
+		Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30",
 		IPsec: &tunnel.IPsecConfig{KeyRef: "kms://tunnel/pop-a/out", SPIOut: 0x100, SPIIn: 0x101},
 	}}
 	cfg.Host = &HostRuntime{Logger: slog.Default()}
@@ -943,7 +1130,6 @@ func TestTransitService_ZeroizesTheResolvedMasterKey(t *testing.T) {
 	}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	require.NoError(t, gw.Stop(context.Background()))
 
@@ -976,7 +1162,6 @@ func TestTransitService_ZeroizesWhatItResolvedBeforeAFailure(t *testing.T) {
 	}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	require.Error(t, err, "a keychain whose key cannot be resolved must not start the speaker")
 	assert.False(t, server.started, "no session starts on a half-resolved keychain set")

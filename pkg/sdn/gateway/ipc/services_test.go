@@ -118,7 +118,7 @@ func serveServices(t *testing.T, fake *fakeServices, policy Policy) *Client {
 	return client
 }
 
-var testVIP = netip.MustParseAddrPort("10.0.0.10:443")
+var testVIP = netip.MustParseAddrPort("192.0.2.10:443")
 
 func TestServices_LiveReadsRoundTrip(t *testing.T) {
 	client := serveServices(t, &fakeServices{}, selfPolicy())
@@ -163,7 +163,7 @@ func TestServices_ControlActionsReachTheService(t *testing.T) {
 	fake := &fakeServices{}
 	client := serveServices(t, fake, selfPolicy())
 	ctx := testContext(t)
-	backend := loadbalancer.Backend{Address: netip.MustParseAddr("10.0.1.5"), Port: 8443, Weight: 2}
+	backend := loadbalancer.Backend{Address: netip.MustParseAddr("198.51.100.5"), Port: 8443, Weight: 2}
 
 	add := loadbalancer.VIP{Address: testVIP.Addr(), Port: testVIP.Port(), Protocol: "tcp", Backends: []loadbalancer.Backend{backend}}
 	if err := client.AddVIP(ctx, add); err != nil {
@@ -215,8 +215,8 @@ func TestServices_AProcessHostingNoneRefusesNotActive(t *testing.T) {
 	_, checks[PerfService] = client.Conntrack(ctx, 0)
 	for service, err := range checks {
 		var notActive *gateway.ErrServiceNotActive
-		if !errors.As(err, &notActive) || notActive.Service != service {
-			t.Errorf("%s err = %v, want *gateway.ErrServiceNotActive{%s}", service, err, service)
+		if !errors.As(err, &notActive) || notActive.Service != service || !notActive.NotConfigured {
+			t.Errorf("%s err = %#v, want *gateway.ErrServiceNotActive{%s}, not configured", service, err, service)
 		}
 	}
 }
@@ -264,6 +264,9 @@ func TestServices_AnUnreachableChildIsServiceNotActive(t *testing.T) {
 	var notActive *gateway.ErrServiceNotActive
 	if !errors.As(err, &notActive) || notActive.Service != gateway.ServiceLoadBalancer {
 		t.Fatalf("LBStatus err = %v, want it to read as the load balancer not active", err)
+	}
+	if notActive.NotConfigured {
+		t.Fatal("an unreachable child reads as one without a load balancer")
 	}
 }
 
@@ -325,6 +328,14 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 		got := errorForRefusal(refusalFor(sent))
 		if got == nil || got.Error() == "" {
 			t.Errorf("%s: rebuilt %v", name, got)
+		}
+	}
+
+	for _, notConfigured := range []bool{false, true} {
+		sent := &gateway.ErrServiceNotActive{Service: gateway.ServiceNAT64, NotConfigured: notConfigured}
+		var got *gateway.ErrServiceNotActive
+		if !errors.As(errorForRefusal(refusalFor(sent)), &got) || *got != *sent {
+			t.Errorf("not active refusal rebuilt as %+v, want %+v", got, sent)
 		}
 	}
 

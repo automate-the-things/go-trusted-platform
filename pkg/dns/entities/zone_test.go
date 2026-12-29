@@ -36,15 +36,15 @@ func TestZone_ARecords(t *testing.T) {
 
 	// Test SetARecords
 	records := []*ARecord{
-		{Name: "www", Value: "192.168.1.1", TTL: 3600},
-		{Name: "mail", Value: "192.168.1.2", TTL: 3600},
+		{Name: "www", Value: "192.0.2.1", TTL: 3600},
+		{Name: "mail", Value: "192.0.2.2", TTL: 3600},
 	}
 	zone.SetARecords(records)
 	assert.Len(t, zone.RecordSet.ARecords, 2)
 	assert.Equal(t, "www", zone.RecordSet.ARecords[0].Name)
 
 	// Test AddARecord
-	newRecord := &ARecord{Name: "api", Value: "192.168.1.3", TTL: 3600}
+	newRecord := &ARecord{Name: "api", Value: "192.0.2.3", TTL: 3600}
 	zone.AddARecord(newRecord)
 	assert.Len(t, zone.RecordSet.ARecords, 3)
 	assert.Equal(t, "api", zone.RecordSet.ARecords[2].Name)
@@ -240,7 +240,7 @@ func TestZone_RemoveNonExistentRecords(t *testing.T) {
 	zone := &Zone{}
 
 	// Add some records
-	zone.AddARecord(&ARecord{Name: "www", Value: "192.168.1.1", TTL: 3600})
+	zone.AddARecord(&ARecord{Name: "www", Value: "192.0.2.1", TTL: 3600})
 	zone.AddAAAARecord(&AAAARecord{Name: "www", Value: "2001:db8::1", TTL: 3600})
 	zone.AddCNAMERecord(&CNAMERecord{Name: "blog", Value: "example.com.", TTL: 3600})
 	zone.AddMXRecord(&MXRecord{Name: "example.com.", Value: "mail.example.com.", Priority: 10, TTL: 3600})

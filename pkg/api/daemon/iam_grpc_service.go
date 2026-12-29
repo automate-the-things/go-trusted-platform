@@ -794,10 +794,37 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 		return nil, s.wrapError(err)
 	}
 
+	// The group record carries no members: groupWithMembers answers them,
+	// or why they could not be listed.
+	group := s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId())
+
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     group,
 		Timestamp: timestamppb.Now(),
 	}, nil
+}
+
+// IAMGroupListMembersNotListed is members_unavailable on every group a
+// ListGroups reply carries: a listing looks up no members, so an empty
+// member list there never reads as a group with no members. GetGroup and
+// UpdateGroup answer the members.
+const IAMGroupListMembersNotListed = "members are not listed by ListGroups; GetGroup answers them"
+
+// groupWithMembers converts g and answers its members from the same lookup
+// REST GetGroup uses, so both transports agree. A backend that cannot list
+// them keeps the group readable and says why in members_unavailable.
+func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
+	group := restiam.GroupToProto(g)
+	if group == nil {
+		return nil
+	}
+	members, unavailable, cause := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if cause != nil {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
+	}
+	group.Members = members
+	group.MembersUnavailable = unavailable
+	return group
 }
 
 // ListGroups returns a paginated list of groups.
@@ -833,7 +860,11 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 
 	groups := make([]*platformv1.IAMGroup, 0, len(resp.Groups))
 	for i := range resp.Groups {
-		groups = append(groups, restiam.GroupToProto(&resp.Groups[i]))
+		g := restiam.GroupToProto(&resp.Groups[i])
+		// A listing looks up no members: say so, so an empty member list
+		// is never read as a group with no members.
+		g.MembersUnavailable = IAMGroupListMembersNotListed
+		groups = append(groups, g)
 	}
 
 	totalCount := int64(resp.Pagination.TotalCount)
@@ -880,7 +911,7 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 	}
 
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId()),
 		Timestamp: timestamppb.Now(),
 	}, nil
 }
@@ -1159,6 +1190,20 @@ func iamTokenErrorCode(err error) codes.Code {
 // Tenant Operations
 // =============================================================================
 
+// tenantSettingsToSDK returns the settings map the SDK stores for a tenant,
+// with the keys and values the REST adapter sends. A max_users of zero or
+// below is left out; settings that are absent or empty give an empty map.
+func tenantSettingsToSDK(settings *platformv1.IAMTenantSettings) map[string]string {
+	out := make(map[string]string)
+	if maxUsers := settings.GetMaxUsers(); maxUsers > 0 {
+		out["max_users"] = fmt.Sprintf("%d", maxUsers)
+	}
+	if settings.GetMfaRequired() {
+		out["mfa_required"] = "true"
+	}
+	return out
+}
+
 // CreateTenant creates a new tenant.
 //
 // Tenants represent isolated organizations within the platform. Each tenant
@@ -1181,18 +1226,10 @@ func (s *IAMGRPCService) CreateTenant(ctx context.Context, req *platformv1.Creat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.CreateTenantRequest{
 		ID:       req.GetId(),
 		Name:     req.GetName(),
-		Settings: settings,
+		Settings: tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Create(ctx, sdkReq)
@@ -1300,17 +1337,9 @@ func (s *IAMGRPCService) UpdateTenant(ctx context.Context, req *platformv1.Updat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.UpdateTenantRequest{
 		DisplayName: req.GetName(),
-		Settings:    settings,
+		Settings:    tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Update(ctx, req.GetTenantId(), sdkReq)
@@ -1626,6 +1655,11 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	}, nil
 }
 
+// testPolicyEvaluationFailed is the fixed message a TestPolicy caller gets
+// when the IAM service could not evaluate the test case: the upstream's own
+// error text stays in the daemon log.
+const testPolicyEvaluationFailed = "IAM policy test evaluation failed"
+
 // TestPolicy tests a policy against a simulated request.
 //
 // This method evaluates all tenant policies against the provided subject,
@@ -1700,20 +1734,33 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, s.wrapError(err)
 	}
 
-	// Extract result from the first test case
-	var allowed bool
-	var matchedRule string
-	var evalTimeNs int64
-	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].Passed
-		matchedRule = resp.Results[0].MatchedRule
-		evalTimeNs = resp.Results[0].EvaluationTimeNs
+	// The decision is the first case's actual effect: Passed only says the
+	// effect met the case's expected result (which this request never
+	// sets), not that access is allowed. A reply with no result, a case
+	// that failed to evaluate or an effect outside allow/deny carries no
+	// decision and is an error, as in the REST mapper, never a deny.
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, status.Error(codes.Internal, "IAM policy test returned no result for the test case")
+	}
+	first := resp.Results[0]
+	// The upstream's evaluation error and effect can carry its internal
+	// detail: they are logged here, and the caller gets a fixed message,
+	// as the REST path answers.
+	if first.Error != "" {
+		s.logger.Error("IAM policy test evaluation failed", "error", first.Error, "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
+	}
+	switch first.ActualResult {
+	case sdkiam.EffectAllow, sdkiam.EffectDeny:
+	default:
+		s.logger.Error("IAM policy test returned an unrecognised effect", "effect", fmt.Sprint(first.ActualResult), "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
 	}
 
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          allowed,
-		MatchedRule:      matchedRule,
-		EvaluationTimeNs: evalTimeNs,
+		Allowed:          first.ActualResult == sdkiam.EffectAllow,
+		MatchedRule:      first.MatchedRule,
+		EvaluationTimeNs: first.EvaluationTimeNs,
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

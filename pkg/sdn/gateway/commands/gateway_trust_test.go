@@ -39,6 +39,8 @@ var shippedGatewayTemplates = []string{
 		"dedicated", "supermicro", "x10", "gateway.yaml"),
 	filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
 		"dedicated", "dell", "r640", "gateway.yaml"),
+	filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
+		"dedicated", "raspberrypi", "rpi4", "gateway.yaml"),
 }
 
 // projectGatewaydSections reduces a platform template to the sections

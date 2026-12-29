@@ -315,7 +315,7 @@ func (v *CIDRValidator) Validate(value any) error {
 
 	_, _, err := net.ParseCIDR(str)
 	if err != nil {
-		return ErrInvalidFormat{Field: v.field, Expected: "CIDR notation (e.g., 192.168.1.0/24)"}
+		return ErrInvalidFormat{Field: v.field, Expected: "CIDR notation (e.g., 198.51.100.0/24)"}
 	}
 
 	return nil

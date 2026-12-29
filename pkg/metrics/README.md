@@ -341,8 +341,7 @@ if err := collector.Start(ctx); err != nil {
 Run tests with coverage:
 
 ```bash
-make test-metrics
-make coverage-metrics
+make test-pkg PKG=./pkg/metrics/ TESTFLAGS='-cover'
 ```
 
 ## Performance

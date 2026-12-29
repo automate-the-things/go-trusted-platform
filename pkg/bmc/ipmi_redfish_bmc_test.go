@@ -18,7 +18,7 @@ func redfishDelegateClient(mock *MockClient) *ipmiClient {
 func TestIPMIClient_MountVirtualMedia_DelegatesToRedfish(t *testing.T) {
 	mock := NewMockClient()
 	c := redfishDelegateClient(mock)
-	spec := &MediaSpec{URL: "https://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTPS}
+	spec := &MediaSpec{URL: "https://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTPS}
 
 	if err := c.MountVirtualMedia(context.Background(), spec); err != nil {
 		t.Fatalf("MountVirtualMedia: %v", err)
@@ -42,7 +42,7 @@ func TestIPMIClient_VirtualMediaDelegates_PropagateRedfishErrors(t *testing.T) {
 	mock.MountISOErr = mountErr
 	mock.UnmountISOErr = unmountErr
 	c := redfishDelegateClient(mock)
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 
 	if err := c.MountVirtualMedia(context.Background(), spec); !errors.Is(err, mountErr) {
 		t.Errorf("MountVirtualMedia error = %v, want %v", err, mountErr)
@@ -54,7 +54,7 @@ func TestIPMIClient_VirtualMediaDelegates_PropagateRedfishErrors(t *testing.T) {
 
 func TestIPMIClient_RedfishDelegates_ClosedClient(t *testing.T) {
 	ctx := context.Background()
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 	tests := []struct {
 		name string
 		call func(*ipmiClient) error
@@ -79,7 +79,7 @@ func TestIPMIClient_RedfishDelegates_ClosedClient(t *testing.T) {
 
 func TestIPMIClient_RedfishDelegates_FallbackInitFails(t *testing.T) {
 	ctx := context.Background()
-	spec := &MediaSpec{URL: "http://10.0.0.5/boot.iso", Protocol: MediaProtocolHTTP}
+	spec := &MediaSpec{URL: "http://198.51.100.5/boot.iso", Protocol: MediaProtocolHTTP}
 	tests := []struct {
 		name string
 		call func(*ipmiClient) error
@@ -161,9 +161,9 @@ func TestIPMIClient_ClearUEFIBootEntries_NoRedfishFallback(t *testing.T) {
 }
 
 // fullSDR builds an IPMI 2.0 Full Sensor Record (§43.1) carrying the
-// fields GetSensors reads: the sensor number, base unit, the M factor and
-// an 8-bit ASCII id string. B and both exponents are zero, so a raw
-// reading converts to M*raw.
+// fields GetSensors reads: the sensor number, the threshold event type, the
+// base unit, the M factor and an 8-bit ASCII id string. B and both exponents
+// are zero, so a raw reading converts to M*raw.
 func fullSDR(recordID uint16, sensorNum, baseUnit, m byte, name string) []byte {
 	data := make([]byte, 5+43+len(name))
 	binary.LittleEndian.PutUint16(data[0:2], recordID)
@@ -172,10 +172,18 @@ func fullSDR(recordID uint16, sensorNum, baseUnit, m byte, name string) []byte {
 	data[4] = byte(len(data) - 5)
 	body := data[5:]
 	body[2] = sensorNum
+	body[8] = eventTypeThreshold
 	body[16] = baseUnit
 	body[19] = m
 	body[42] = 0xC0 | byte(len(name))
 	copy(body[43:], name)
+	return data
+}
+
+// discreteSDR is fullSDR for a sensor-specific discrete sensor (event type 0x6F).
+func discreteSDR(recordID uint16, sensorNum byte, name string) []byte {
+	data := fullSDR(recordID, sensorNum, 0, 1, name)
+	data[5+8] = 0x6F
 	return data
 }
 
@@ -223,14 +231,23 @@ func TestIPMIClient_GetSensors_ReadsEveryFullRecord(t *testing.T) {
 		// A record too short to carry a type byte is skipped.
 		0x0003: {next: 0x0004, record: []byte{0x03, 0x00}},
 		0x0004: {next: 0x0005, record: fullSDR(0x0004, 0x30, 1, 1, "Dead Sensor")},
-		0x0005: {next: 0xFFFF, record: fullSDR(0x0005, 0x40, 1, 1, "Scan Off")},
+		0x0005: {next: 0x0006, record: fullSDR(0x0005, 0x40, 1, 1, "Scan Off")},
+		0x0006: {next: 0x0007, record: discreteSDR(0x0006, 0x50, "PS State")},
+		0x0007: {next: 0x0008, record: discreteSDR(0x0007, 0x60, "Drive Slot")},
+		0x0008: {next: 0xFFFF, record: fullSDR(0x0008, 0x70, 18, 1, "FAN1")},
 	}
 	readings := map[byte][]byte{
-		0x10: {42, 0x00, 0x00, 0x00},
-		// Upper critical threshold asserted (bit 4 of the high byte).
-		0x20: {6, 0x00, 0x00, 0x10},
-		// Bit 6 of the event status: reading unavailable.
-		0x40: {0, 0x40},
+		0x10: {42, 0xC0, 0x00, 0x00},
+		// Upper critical threshold asserted (bit 4 of the first assertion byte).
+		0x20: {6, 0xC0, 0x10, 0x00},
+		// Bit 6 of the flags is clear: scanning is disabled.
+		0x40: {0, 0x80},
+		// A discrete sensor in state 12 (bit 4 of the second assertion byte).
+		0x50: {0, 0xC0, 0x00, 0x10},
+		// A discrete sensor in state 4 (bit 4 of the first assertion byte).
+		0x60: {0, 0xC0, 0x10, 0x00},
+		// The second byte carries no flag of a threshold sensor.
+		0x70: {9, 0xC0, 0x00, 0x3F},
 	}
 	c := oemTestClient(sdrSession(chain, readings))
 
@@ -242,6 +259,9 @@ func TestIPMIClient_GetSensors_ReadsEveryFullRecord(t *testing.T) {
 		{Name: "CPU Temp", Value: 42, Units: "degrees C", Status: "ok"},
 		{Name: "12V", Value: 12, Units: "Volts", Status: "critical"},
 		{Name: "Scan Off", Value: 0, Units: "degrees C", Status: "unknown"},
+		{Name: "PS State", Value: 0, Units: "unspecified", Status: "ok"},
+		{Name: "Drive Slot", Value: 0, Units: "unspecified", Status: "ok"},
+		{Name: "FAN1", Value: 9, Units: "RPM", Status: "ok"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("GetSensors returned %d readings %+v, want %d (failed sensor skipped)", len(got), got, len(want))
@@ -410,9 +430,9 @@ func TestHTTPSEndpoint_Exported(t *testing.T) {
 		cfg  *Config
 		want string
 	}{
-		{"IPMI port maps to 443", &Config{Address: "10.0.0.5", Port: ipmiBMCPort}, "10.0.0.5:443"},
-		{"unset port maps to 443", &Config{Address: "10.0.0.5"}, "10.0.0.5:443"},
-		{"explicit port kept", &Config{Address: "10.0.0.5", Port: 8443}, "10.0.0.5:8443"},
+		{"IPMI port maps to 443", &Config{Address: "198.51.100.5", Port: ipmiBMCPort}, "198.51.100.5:443"},
+		{"unset port maps to 443", &Config{Address: "198.51.100.5"}, "198.51.100.5:443"},
+		{"explicit port kept", &Config{Address: "198.51.100.5", Port: 8443}, "198.51.100.5:8443"},
 		{"IPv6 literal bracketed", &Config{Address: "fd00::5", Port: ipmiBMCPort}, "[fd00::5]:443"},
 	}
 	for _, tt := range tests {

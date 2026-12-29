@@ -87,9 +87,13 @@ func quicClientCertOptional(req *quicwire.Request) bool {
 // method but BootCertificate. BootDelivery and everything else still arrive
 // with a verified leaf, on the same listener (#690). Fails closed: mTLS with
 // no resolvable client CA pool is a typed error (#550).
-func grpcTCPServerTLS(config *Config, logger *logging.Logger) ([]grpc.ServerOption, error) {
+func grpcTCPServerTLS(config *Config, logger *logging.Logger, bootStats *bootConnStats) ([]grpc.ServerOption, error) {
 	if !config.grpcTLSMaterialPresent() {
 		return nil, nil
+	}
+	if bootStats == nil {
+		// The listener is then not stamped: windows start at TagConn.
+		bootStats = newBootConnStats()
 	}
 	// Prefer a USABLE in-memory certificate, fall back to files. This
 	// mirrors grpcTLSMaterialPresent: keying on mere non-nilness would
@@ -119,7 +123,7 @@ func grpcTCPServerTLS(config *Config, logger *logging.Logger) ([]grpc.ServerOpti
 			grpc.ChainStreamInterceptor(ClientCertGateStreamInterceptor()))
 		logger.Info("gRPC TCP server mTLS enabled", "addr", config.GRPCListenAddr)
 	}
-	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig))), nil
+	return append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)), grpc.StatsHandler(bootStats)), nil
 }
 
 // quicServerMTLS turns on mTLS for the QUIC listener when the configuration
@@ -146,13 +150,34 @@ func quicServerMTLS(config *Config, tlsConfig *tls.Config, clientCAPool *x509.Ce
 			Reason:    "mTLS is enabled but no client CA pool is available to verify client certificates",
 		}
 	}
-	tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
-	tlsConfig.ClientCAs = clientCAPool
+	quicClientCertPolicy(tlsConfig, clientCAPool)
+	// A per-client configuration replaces this one for the handshake, so it
+	// gets the same policy.
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			clientConfig, err := perClient(hello)
+			if err != nil || clientConfig == nil {
+				return nil, err
+			}
+			clientConfig = clientConfig.Clone()
+			quicClientCertPolicy(clientConfig, clientCAPool)
+			return clientConfig, nil
+		}
+	}
 	if handler != nil {
 		handler.RequireClientCert()
 	}
 	logger.Info("QUIC server mTLS enabled on TLS config")
 	return nil
+}
+
+// quicClientCertPolicy makes tlsConfig verify a client certificate against
+// clientCAPool if one is given, and resume no session: every connection proves
+// its certificate in a full handshake.
+func quicClientCertPolicy(tlsConfig *tls.Config, clientCAPool *x509.CertPool) {
+	tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	tlsConfig.ClientCAs = clientCAPool
+	tlsConfig.SessionTicketsDisabled = true
 }
 
 // clientCertRefusal is the response for a request that needed a verified client

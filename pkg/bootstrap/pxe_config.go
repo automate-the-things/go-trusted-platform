@@ -22,8 +22,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/deployer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -273,9 +275,10 @@ type DeployerConfig struct {
 	KnownHostsPath string `yaml:"known_hosts_path"`
 
 	// Transport selects how the orchestrator reaches the deployer host:
-	// "ssh" (the default when empty: user, ssh_key and known_hosts_path)
-	// or "quic", the QUIC deploy agent (cmd/deploy-agent) with no SSH on
-	// the host (agent_cert, agent_key and agent_ca).
+	// "ssh" (user, ssh_key and known_hosts_path) or "quic", the QUIC
+	// deploy agent (cmd/deploy-agent) with no SSH on the host (agent_cert,
+	// agent_key and agent_ca). Empty means "ssh", except in a FIPS process
+	// (crypto/fips140 enabled), where it means "quic" and "ssh" is refused.
 	Transport string `yaml:"transport,omitempty"`
 
 	// AgentPort is the deploy agent's UDP port. Empty means 7443.
@@ -300,7 +303,7 @@ type DeployerConfig struct {
 	// container's SMB share for virtual-media boot. Defaults to Host when
 	// unset. Override when the orchestrator and the BMC reach the deployer
 	// on different interfaces -- e.g. orchestrator SSHes via mgmt
-	// (10.4.6.91) but the BMC's L3 path lands on the bootstrap-net
+	// (198.18.6.91) but the BMC's L3 path lands on the bootstrap-net
 	// interface (198.51.100.91). The SMB URL becomes
 	// smb://<smb_host>/boot/<iso>.
 	SMBHost string `yaml:"smb_host,omitempty"`
@@ -400,7 +403,7 @@ type DeployerConfig struct {
 	BootstrapDNS string `yaml:"bootstrap_dns,omitempty"`
 
 	// BootstrapAPKMirror is the install-time APK repository base URL
-	// advertised to PXE clients (e.g. http://10.4.6.11:8080). It is
+	// advertised to PXE clients (e.g. http://198.18.6.11:8080). It is
 	// threaded to the bootstrap container as BOOTSTRAP_APK_MIRROR, which the
 	// PXE boot cmdline turns into alpine_repo=<url>/vX.Y/main (diskless live
 	// root) and platform_apk_mirror=<url> (post-switch-root install repo).
@@ -586,14 +589,26 @@ func (d *DeployerConfig) validateRouter() error {
 
 // validateTransport checks the deploy transport at config-load time:
 // transport is "ssh" (or empty) or "quic", and quic names the agent's
-// client certificate, key and CA bundle. The SSH fields are checked when
-// the deployer is built (NewLinuxDeployerAdapter).
+// client certificate, key and CA bundle. In a FIPS process empty means
+// "quic" and "ssh" is refused (validateTransportForMode). The SSH fields
+// are checked when the deployer is built (NewLinuxDeployerAdapter).
 func (d *DeployerConfig) validateTransport() error {
+	return d.validateTransportForMode(fipsmode.Enabled())
+}
+
+// validateTransportForMode is validateTransport with the FIPS mode as a
+// parameter, so both modes are tested in one process. In a FIPS process an
+// empty transport means quic and ssh is refused; outside FIPS an empty
+// transport means ssh.
+func (d *DeployerConfig) validateTransportForMode(fips bool) error {
 	if err := validateExplicitPort("deployer.agent_port", d.AgentPort); err != nil {
 		return err
 	}
-	switch d.Transport {
-	case "", deployer.TransportSSH:
+	switch d.effectiveTransportForMode(fips) {
+	case deployer.TransportSSH:
+		if fips {
+			return ErrInvalidConfig{Field: "deployer.transport", Reason: "\"" + deployer.TransportSSH + "\" is not a FIPS 140-3 transport: a FIPS build deploys over \"" + deployer.TransportQUIC + "\" (set deployer.agent_cert, agent_key and agent_ca)"}
+		}
 		return nil
 	case deployer.TransportQUIC:
 		for _, f := range []struct{ name, value string }{
@@ -611,10 +626,25 @@ func (d *DeployerConfig) validateTransport() error {
 	}
 }
 
+// effectiveTransport is the transport this process deploys over: the
+// configured one, or for an empty one deployer.DefaultTransportForMode.
+func (d *DeployerConfig) effectiveTransport() string {
+	return d.effectiveTransportForMode(fipsmode.Enabled())
+}
+
+// effectiveTransportForMode is effectiveTransport with the FIPS mode as a
+// parameter.
+func (d *DeployerConfig) effectiveTransportForMode(fips bool) string {
+	if d.Transport == "" {
+		return deployer.DefaultTransportForMode(fips)
+	}
+	return d.Transport
+}
+
 // IsQUIC reports whether the deployer host is reached over the QUIC
 // deploy agent rather than SSH.
 func (d *DeployerConfig) IsQUIC() bool {
-	return d.Transport == deployer.TransportQUIC
+	return d.effectiveTransport() == deployer.TransportQUIC
 }
 
 // remoteConfig is the deployer.DeployConfig connection part of this
@@ -625,7 +655,7 @@ func (d *DeployerConfig) remoteConfig() deployer.DeployConfig {
 		User:            d.User,
 		SSHKeyPath:      expandUserHome(d.SSHKey),
 		KnownHostsPath:  expandUserHome(d.KnownHostsPath),
-		Transport:       d.Transport,
+		Transport:       d.effectiveTransport(),
 		AgentPort:       d.AgentPort,
 		AgentCertPath:   expandUserHome(d.AgentCert),
 		AgentKeyPath:    expandUserHome(d.AgentKey),
@@ -806,11 +836,55 @@ type NodeConfig struct {
 	Serial       string `yaml:"serial,omitempty" json:"serial,omitempty"`
 	BootModel    string `yaml:"boot_model,omitempty" json:"boot_model,omitempty"`
 
+	// Storage is the node's storage beyond the root it boots; see
+	// node_state_volume.go for the values and rules.
+	Storage *NodeStorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
+
 	// SwitchPort is the physical switch port this node is connected to
 	// (e.g., "Ethernet1/36"), recorded for operator verification. The port
 	// carries its class from the switch phase onward: a hypervisor trunk's
 	// native VLAN is provisioning, so no post-enrollment move is needed.
 	SwitchPort string `yaml:"switch_port,omitempty" json:"switch_port,omitempty"`
+
+	// EKCert is the PEM-encoded Endorsement Key certificate of the node's
+	// TPM, when the operator has it (read on the device with `platformctl
+	// tpm ek`, or from the vendor). EKCertFile names a file holding it
+	// instead, relative to bootstrap.yaml; LoadBootstrapConfig makes the
+	// path absolute and ResolveEKCert reads it. One of the two at most.
+	// Discovery takes this EK before asking the BMC for one.
+	EKCert     string `yaml:"ek_cert,omitempty"`
+	EKCertFile string `yaml:"ek_cert_file,omitempty"`
+}
+
+// ResolveEKCert returns the node's EK certificate PEM from ek_cert or the
+// file ek_cert_file names, or "" when the node has neither.
+func (n *NodeConfig) ResolveEKCert() (string, error) {
+	if n.EKCert != "" || n.EKCertFile == "" {
+		return n.EKCert, nil
+	}
+	raw, err := os.ReadFile(n.EKCertFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrConfigFileNotFound{Path: n.EKCertFile}
+		}
+		return "", ErrInvalidEKCert{Hostname: n.Hostname, Cause: err}
+	}
+	return string(raw), nil
+}
+
+// validateEKCert holds ek_cert and ek_cert_file to one at most, and an
+// inline ek_cert to a parseable certificate. A file is checked when it is
+// read: ValidateDefinition reads no files.
+func (n *NodeConfig) validateEKCert() error {
+	if n.EKCert != "" && n.EKCertFile != "" {
+		return ErrEKCertConflict{Hostname: n.Hostname}
+	}
+	if n.EKCert != "" {
+		if _, err := entities.ParseEKCertPEM(n.EKCert); err != nil {
+			return ErrInvalidEKCert{Hostname: n.Hostname, Cause: err}
+		}
+	}
+	return nil
 }
 
 // EffectiveBootMethod returns the BootMethod with empty normalised to "pxe".
@@ -902,7 +976,10 @@ type nodeConfigYAML struct {
 	Architecture     string                      `yaml:"architecture,omitempty"`
 	Serial           string                      `yaml:"serial,omitempty"`
 	BootModel        string                      `yaml:"boot_model,omitempty"`
+	Storage          yaml.Node                   `yaml:"storage,omitempty"`
 	SwitchPort       string                      `yaml:"switch_port,omitempty"`
+	EKCert           string                      `yaml:"ek_cert,omitempty"`
+	EKCertFile       string                      `yaml:"ek_cert_file,omitempty"`
 }
 
 // UnmarshalYAML accepts both the new `macs:` slice and the legacy `mac:`
@@ -913,6 +990,11 @@ func (n *NodeConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&shadow); err != nil {
 		return err
 	}
+	storage, err := decodeNodeStorage(shadow.Hostname, &shadow.Storage)
+	if err != nil {
+		return err
+	}
+	n.Storage = storage
 	n.BMCAddress = shadow.BMCAddress
 	n.BMCUser = shadow.BMCUser
 	n.BMCPassword = shadow.BMCPassword
@@ -934,6 +1016,8 @@ func (n *NodeConfig) UnmarshalYAML(value *yaml.Node) error {
 	n.Architecture = shadow.Architecture
 	n.Serial = shadow.Serial
 	n.BootModel = shadow.BootModel
+	n.EKCert = shadow.EKCert
+	n.EKCertFile = shadow.EKCertFile
 	n.MACs = append([]string(nil), shadow.MACs...)
 	if shadow.MAC != "" {
 		found := false
@@ -1154,6 +1238,12 @@ func LoadBootstrapConfig(path string) (*BootstrapConfig, error) {
 			return nil, err
 		}
 
+		// An EK certificate file is named relative to bootstrap.yaml,
+		// like an overrides file; it is read when discovery needs it.
+		if node.EKCertFile != "" && !filepath.IsAbs(node.EKCertFile) {
+			node.EKCertFile = filepath.Join(bootstrapDir, node.EKCertFile)
+		}
+
 		if node.OverridesFile == "" {
 			continue
 		}
@@ -1309,6 +1399,12 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 		}
 
 		if err := node.validatePlatform(); err != nil {
+			return err
+		}
+		if err := node.validateEKCert(); err != nil {
+			return err
+		}
+		if err := node.validateStateVolume(); err != nil {
 			return err
 		}
 

@@ -47,8 +47,8 @@ func vlanErrorCases() []struct {
 
 // TestDeviceHandlers_writeProfileError_VLANsNotDistinct asserts REST reports
 // the typed validation failure as 400. Before #133 it reached the default
-// arm and returned 500: the error message carries no "ID", so the
-// string-matching isInvalidIDError arm never fired for it.
+// arm and returned 500: the error message carries no "ID", so
+// isInvalidIDError, which matched the text then, never fired for it.
 func TestDeviceHandlers_writeProfileError_VLANsNotDistinct(t *testing.T) {
 	h := &DeviceHandlers{logger: vlanErrTestLogger()}
 

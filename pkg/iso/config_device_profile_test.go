@@ -35,8 +35,8 @@ func TestISOBuildConfig_DeviceProfile(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:    100,
-					Gateway: "10.0.100.1",
-					DNS:     []string{"10.0.100.2"},
+					Gateway: "192.0.2.1",
+					DNS:     []string{"192.0.2.2"},
 				},
 			},
 		}
@@ -65,9 +65,9 @@ func TestISOBuildConfig_DeviceProfile(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultPostEnrollmentNetwork: {
 					VLAN:     200,
-					StaticIP: "10.0.200.50/24",
-					Gateway:  "10.0.200.1",
-					DNS:      []string{"10.0.200.2"},
+					StaticIP: "198.51.100.50/24",
+					Gateway:  "198.51.100.1",
+					DNS:      []string{"198.51.100.2"},
 				},
 			},
 		}
@@ -150,25 +150,25 @@ func TestLoadDeviceProfileFromFile(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:    100,
-					Gateway: "10.0.100.1",
-					DNS:     []string{"10.0.100.2", "10.0.100.3"},
+					Gateway: "192.0.2.1",
+					DNS:     []string{"192.0.2.2", "192.0.2.3"},
 					DHCPPool: &entities.DHCPPoolConfig{
-						Network:    "10.0.100.0/24",
-						RangeStart: "10.0.100.10",
-						RangeEnd:   "10.0.100.250",
+						Network:    "192.0.2.0/24",
+						RangeStart: "192.0.2.10",
+						RangeEnd:   "192.0.2.250",
 						LeaseTime:  3600,
 					},
 				},
 				entities.DefaultPostEnrollmentNetwork: {
 					VLAN:     200,
-					StaticIP: "10.0.200.50/24",
-					Gateway:  "10.0.200.1",
-					DNS:      []string{"10.0.200.2"},
+					StaticIP: "198.51.100.50/24",
+					Gateway:  "198.51.100.1",
+					DNS:      []string{"198.51.100.2"},
 				},
 				entities.DefaultFailureNetwork: {
 					VLAN:    300,
-					Gateway: "10.0.300.1",
-					DNS:     []string{"10.0.300.2"},
+					Gateway: "203.0.113.1",
+					DNS:     []string{"203.0.113.2"},
 				},
 			},
 		}
@@ -188,15 +188,15 @@ func TestLoadDeviceProfileFromFile(t *testing.T) {
 		// Verify provisioning network
 		require.NotNil(t, loaded.GetEnrollmentNetworkConfig())
 		assert.Equal(t, uint16(100), loaded.GetEnrollmentNetworkConfig().VLAN)
-		assert.Equal(t, "10.0.100.1", loaded.GetEnrollmentNetworkConfig().Gateway)
+		assert.Equal(t, "192.0.2.1", loaded.GetEnrollmentNetworkConfig().Gateway)
 		assert.Len(t, loaded.GetEnrollmentNetworkConfig().DNS, 2)
 		require.NotNil(t, loaded.GetEnrollmentNetworkConfig().DHCPPool)
-		assert.Equal(t, "10.0.100.0/24", loaded.GetEnrollmentNetworkConfig().DHCPPool.Network)
+		assert.Equal(t, "192.0.2.0/24", loaded.GetEnrollmentNetworkConfig().DHCPPool.Network)
 
 		// Verify admitted network
 		require.NotNil(t, loaded.GetPostEnrollmentNetworkConfig())
 		assert.Equal(t, uint16(200), loaded.GetPostEnrollmentNetworkConfig().VLAN)
-		assert.Equal(t, "10.0.200.50/24", loaded.GetPostEnrollmentNetworkConfig().StaticIP)
+		assert.Equal(t, "198.51.100.50/24", loaded.GetPostEnrollmentNetworkConfig().StaticIP)
 
 		// Verify quarantine network
 		require.NotNil(t, loaded.GetFailureNetworkConfig())
@@ -217,7 +217,7 @@ func TestLoadDeviceProfileFromFile(t *testing.T) {
 							Priority: 100,
 							Protocol: "tcp",
 							SrcIP:    "0.0.0.0/0",
-							DstIP:    "10.0.100.2/32",
+							DstIP:    "192.0.2.2/32",
 							DstPort:  443,
 							Action:   "allow",
 						},
@@ -225,7 +225,7 @@ func TestLoadDeviceProfileFromFile(t *testing.T) {
 							Priority: 90,
 							Protocol: "udp",
 							SrcIP:    "0.0.0.0/0",
-							DstIP:    "10.0.100.2/32",
+							DstIP:    "192.0.2.2/32",
 							DstPort:  53,
 							Action:   "allow",
 						},
@@ -317,15 +317,15 @@ func TestSaveDeviceProfileToFile(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:    100,
-					Gateway: "10.0.100.1",
+					Gateway: "192.0.2.1",
 				},
 				entities.DefaultPostEnrollmentNetwork: {
 					VLAN:    200,
-					Gateway: "10.0.200.1",
+					Gateway: "198.51.100.1",
 				},
 				entities.DefaultFailureNetwork: {
 					VLAN:    300,
-					Gateway: "10.0.300.1",
+					Gateway: "203.0.113.1",
 				},
 			},
 		}
@@ -450,12 +450,12 @@ func TestDeviceProfileYAMLSerialization(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:    100,
-					Gateway: "10.0.100.1",
-					DNS:     []string{"10.0.100.2"},
+					Gateway: "192.0.2.1",
+					DNS:     []string{"192.0.2.2"},
 					DHCPPool: &entities.DHCPPoolConfig{
-						Network:    "10.0.100.0/24",
-						RangeStart: "10.0.100.10",
-						RangeEnd:   "10.0.100.250",
+						Network:    "192.0.2.0/24",
+						RangeStart: "192.0.2.10",
+						RangeEnd:   "192.0.2.250",
 						LeaseTime:  3600,
 					},
 					ACLs: []entities.ACLConfig{
@@ -463,7 +463,7 @@ func TestDeviceProfileYAMLSerialization(t *testing.T) {
 							Priority: 100,
 							Protocol: "tcp",
 							SrcIP:    "0.0.0.0/0",
-							DstIP:    "10.0.100.2/32",
+							DstIP:    "192.0.2.2/32",
 							DstPort:  443,
 							Action:   "allow",
 						},
@@ -484,7 +484,7 @@ func TestDeviceProfileYAMLSerialization(t *testing.T) {
 		assert.Contains(t, yamlStr, "model: YAMLModel")
 		assert.Contains(t, yamlStr, "role: server")
 		assert.Contains(t, yamlStr, "vlan: 100")
-		assert.Contains(t, yamlStr, "gateway: 10.0.100.1")
+		assert.Contains(t, yamlStr, "gateway: 192.0.2.1")
 
 		// Unmarshal back
 		var unmarshaled entities.DeviceProfile

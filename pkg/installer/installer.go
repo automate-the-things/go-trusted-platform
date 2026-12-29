@@ -33,9 +33,9 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
@@ -96,10 +96,6 @@ type installer struct {
 	// tests; empty means /proc/cmdline.
 	cmdlineFile string
 
-	// sysfsRoot overrides where a diskless-nbd target's attachment is read
-	// for tests; empty means /sys.
-	sysfsRoot string
-
 	// bootModel is the boot model Install's step 0 read from the live
 	// command line: "" (disk), diskless or diskless-nbd.
 	bootModel string
@@ -107,6 +103,10 @@ type installer struct {
 	// enroller is the enrollment client a diskless-nbd install runs before
 	// it uses its export (WithIdentityEnroller); nil refuses that install.
 	enroller IdentityEnroller
+	// nbdOverlay is the diskless-nbd attach the live environment runs before
+	// it takes the export (WithNBDOverlaySteps); nil keeps the export
+	// attached by whoever booted the live environment.
+	nbdOverlay *initrd.NBDOverlaySteps
 }
 
 // InstallerOption customises a newly constructed installer. The primary use is
@@ -263,8 +263,8 @@ func (i *installer) Install(ctx context.Context) (err error) {
 		return err
 	}
 	i.bootModel = bootModel
-	if bootModel == nbd.BootModel {
-		if err := i.enrollNBDIdentity(ctx); err != nil {
+	if bootModel == disklessroot.BootModelNBD {
+		if err := i.attachNBDExport(ctx); err != nil {
 			return err
 		}
 		if err := i.useNBDTarget(); err != nil {
@@ -1135,43 +1135,9 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 
 	mountPoint := "/mnt"
 
-	// Detect kernel version from /mnt/lib/modules/
-	modulesPath := filepath.Join(mountPoint, "lib", "modules")
-	entries, err := os.ReadDir(modulesPath)
+	kernelVersion, kernelPath, err := i.installedKernel(mountPoint)
 	if err != nil {
-		return ErrUKIBuild("failed to read kernel modules directory", err)
-	}
-
-	if len(entries) == 0 {
-		return ErrUKIBuild("no kernel modules found", nil)
-	}
-
-	kernelVersion := entries[0].Name()
-	i.logger.Debug("[UKI] Detected kernel version", "version", kernelVersion)
-
-	// Determine kernel path - prioritize FIPS kernel if FIPS mode is enabled
-	var kernelPath string
-	if i.config.OS != nil && i.config.OS.FIPS {
-		// FIPS mode: use the FIPS-capable kernel
-		kernelPath = filepath.Join(mountPoint, "boot", "vmlinuz-fips")
-		if _, err := os.Stat(kernelPath); err != nil {
-			return ErrUKIBuild("FIPS kernel not found (expected at /boot/vmlinuz-fips). FIPS mode is enabled but FIPS kernel was not installed.", err)
-		}
-		i.logger.Info("[UKI] Using FIPS-capable kernel", "path", kernelPath)
-	} else {
-		// Non-FIPS mode: the kernel the configured package installed. Alpine
-		// names it after the package flavour (linux-lts -> vmlinuz-lts,
-		// linux-rpi -> vmlinuz-rpi), not after the modules directory, which
-		// carries the full version (6.12.85-0-rpi); the version-named path is
-		// tried first for kernels that install one.
-		kernelPath = filepath.Join(mountPoint, "boot", fmt.Sprintf("vmlinuz-%s", kernelVersion))
-		if _, err := os.Stat(kernelPath); err != nil {
-			kernelPath = filepath.Join(mountPoint, "boot", "vmlinuz-"+i.kernelFlavor())
-			if _, err := os.Stat(kernelPath); err != nil {
-				return ErrUKIBuild(fmt.Sprintf("kernel not found: %s", kernelPath), err)
-			}
-		}
-		i.logger.Debug("[UKI] Using kernel", "path", kernelPath)
+		return err
 	}
 
 	// The live command line comes from the boot server, so only the debug
@@ -1266,34 +1232,6 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 	cmdline := strings.Join(cmdlineParts, " ")
 	i.logger.Debug("[UKI] Kernel command line", "cmdline", cmdline)
 
-	// Write kernel cmdline to /etc/kernel/cmdline in chroot
-	// This is embedded in the initramfs by the platformd dracut module and parsed
-	// by our cmdline hook as a fallback when getarg fails.
-	kernelCmdlineDir := filepath.Join(mountPoint, "etc", "kernel")
-	if err := os.MkdirAll(kernelCmdlineDir, 0755); err != nil {
-		return ErrUKIBuild("failed to create /etc/kernel directory", err)
-	}
-	kernelCmdlinePath := filepath.Join(kernelCmdlineDir, "cmdline")
-	if err := os.WriteFile(kernelCmdlinePath, []byte(cmdline+"\n"), 0644); err != nil {
-		return ErrUKIBuild("failed to write /etc/kernel/cmdline", err)
-	}
-	i.logger.Info("[UKI] Wrote kernel cmdline to chroot", "path", kernelCmdlinePath, "cmdline", cmdline)
-
-	// Write dracut.conf.d config to force kernel_cmdline in the UKI .cmdline section.
-	// Alpine's dracut ignores the --kernel-cmdline CLI flag and falls back to
-	// /proc/cmdline from the bind-mounted host, embedding the wrong root= UUID.
-	// The kernel_cmdline conf variable cannot be ignored — dracut always reads it.
-	dracutConfDir := filepath.Join(mountPoint, "etc", "dracut.conf.d")
-	if err := os.MkdirAll(dracutConfDir, 0755); err != nil {
-		return ErrUKIBuild("failed to create /etc/dracut.conf.d directory", err)
-	}
-	dracutConfPath := filepath.Join(dracutConfDir, "99-platformd-cmdline.conf")
-	dracutConfContent := fmt.Sprintf("kernel_cmdline=%q\n", cmdline)
-	if err := os.WriteFile(dracutConfPath, []byte(dracutConfContent), 0644); err != nil {
-		return ErrUKIBuild("failed to write dracut.conf.d/99-platformd-cmdline.conf", err)
-	}
-	i.logger.Info("[UKI] Wrote dracut kernel_cmdline config", "path", dracutConfPath)
-
 	// Create output directory for UKI at the UEFI spec removable media boot path.
 	// \EFI\BOOT\BOOTX64.EFI is the standard path that ALL UEFI firmware discovers
 	// automatically — works on VMs, bare metal, and removable media without needing
@@ -1307,153 +1245,10 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 	i.logger.Info("[UKI] Building UKI", "output", ukiPath)
 
 	// Build UKI using two-step approach: dracut (initramfs) + objcopy (UKI assembly)
-	// dracut must be run in chroot to use the target system's configuration
-	i.logger.Info("[UKI] Running dracut in chroot to build initramfs")
-
-	// Mount required filesystems for dracut to work in chroot
-	i.logger.Debug("[UKI] Mounting /proc, /sys, /dev in chroot")
-
-	// Create mount points
-	mountDirs := []string{
-		filepath.Join(mountPoint, "proc"),
-		filepath.Join(mountPoint, "sys"),
-		filepath.Join(mountPoint, "dev"),
-	}
-
-	for _, dir := range mountDirs {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return ErrUKIBuild(fmt.Sprintf("failed to create mount point %s", dir), err)
-		}
-	}
-
-	// Load required kernel modules for dracut
-	i.logger.Debug("[UKI] Loading kernel modules for dracut")
-	modules := []string{"dm_mod", "dm_crypt"}
-	for _, mod := range modules {
-		modprobeCmd := exec.CommandContext(ctx, "modprobe", mod)
-		if err := modprobeCmd.Run(); err != nil {
-			i.logger.Warnf("[UKI] Failed to load module %s: %v (may already be loaded)", mod, err)
-		}
-	}
-
-	// Mount filesystems (proc and sys need proper mounts, not bind mounts)
-	mounts := []struct{ fstype, source, target, options string }{
-		{"proc", "proc", filepath.Join(mountPoint, "proc"), ""},
-		{"sysfs", "sysfs", filepath.Join(mountPoint, "sys"), ""},
-		{"", "/dev", filepath.Join(mountPoint, "dev"), "bind"},
-	}
-
-	for _, m := range mounts {
-		var mountCmd *exec.Cmd
-		if m.options == "bind" {
-			mountCmd = exec.CommandContext(ctx, "mount", "--bind", m.source, m.target)
-		} else {
-			mountCmd = exec.CommandContext(ctx, "mount", "-t", m.fstype, m.source, m.target)
-		}
-		if err := mountCmd.Run(); err != nil {
-			i.logger.Warnf("[UKI] Failed to mount %s: %v", m.target, err)
-		}
-	}
-
-	// Ensure umount happens even if dracut fails
-	defer func() {
-		// Unmount in reverse order
-		for i := len(mounts) - 1; i >= 0; i-- {
-			umountCmd := exec.Command("umount", mounts[i].target)
-			_ = umountCmd.Run() // Ignore errors during cleanup
-		}
-	}()
-
-	// Create symlinks for Alpine-specific binary paths
-	// On Alpine, some binaries are in /bin instead of /usr/bin, but dracut
-	// modules (like 95ima) expect them in /usr/bin.
-	alpineSymlinks := []struct {
-		src, dst string
-	}{
-		{"/bin/keyctl", filepath.Join(mountPoint, "usr", "bin", "keyctl")},
-	}
-	for _, link := range alpineSymlinks {
-		srcInChroot := filepath.Join(mountPoint, link.src)
-		if _, err := os.Stat(srcInChroot); err == nil {
-			// Source exists in chroot, check if symlink destination exists
-			if _, err := os.Lstat(link.dst); err != nil {
-				// Destination doesn't exist, create symlink
-				if err := os.Symlink(link.src, link.dst); err != nil {
-					i.logger.Warnf("[UKI] Failed to create symlink %s -> %s: %v", link.dst, link.src, err)
-				} else {
-					i.logger.Debug("[UKI] Created symlink for Alpine compatibility", "symlink", link.dst, "target", link.src)
-				}
-			}
-		}
-	}
-
-	// Step 1: Build initramfs with dracut (WITHOUT --uefi)
-	// Alpine's dracut ignores --kernel-cmdline and kernel_cmdline conf when building
-	// UKI, always reading /proc/cmdline from the bind-mounted host instead.
-	// Solution: build initramfs separately, then assemble UKI manually with objcopy.
-	initramfsPath := filepath.Join(mountPoint, "boot", fmt.Sprintf("initramfs-%s", kernelVersion))
-	initramfsRelPath := strings.TrimPrefix(initramfsPath, mountPoint)
-
-	dracutArgs := []string{
-		"chroot", mountPoint,
-		"dracut",
-		"--force",
-		"--no-hostonly",
-		"--kver", kernelVersion,
-		"--add", "platformd lvm dm",
-		"--install", "modprobe insmod",
-		"--add-drivers", i.dracutDrivers(),
-		// dracut's own network and nbd modules stay out for every boot
-		// model: the platformd module brings up the network itself
-		// (platformd_install_network), and a diskless-nbd node's
-		// platform-initrd attaches its export without nbd-client.
-		"--omit", "crypt network network-legacy nbd nfs",
-		// CRITICAL: dracut by default prepends an early-microcode cpio
-		// archive (uncompressed AuthenticAMD.bin / GenuineIntel.bin) to
-		// the main initramfs. The kernel decoder concatenates them at
-		// boot time, but our injectPlatformInitrdIntoInitramfs step has
-		// to extract / modify / repack the initramfs and the standard
-		// `cat | cpio -idm` only consumes the FIRST archive (microcode),
-		// missing the actual rootfs initramfs entirely. With
-		// --no-early-microcode dracut produces a SINGLE-archive initramfs
-		// our shell-based extract+repack pipeline can handle. The
-		// downside is the CPU loads its microcode from disk later in
-		// boot rather than during the EFI handover, which is fine for
-		// our deployment because we're running production-built systems
-		// where late microcode updates are acceptable.
-		"--no-early-microcode",
-		initramfsRelPath,
-	}
-
-	i.logger.Debug("[UKI] Dracut command (initramfs only)", "args", strings.Join(dracutArgs, " "))
-
-	cmd := exec.CommandContext(ctx, dracutArgs[0], dracutArgs[1:]...)
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		return ErrUKIBuild(fmt.Sprintf("dracut failed: %v", err), err)
-	}
-
-	// Verify initramfs was created
-	initramfsInfo, err := os.Stat(initramfsPath)
+	initramfsPath, err := i.buildInitramfs(ctx, mountPoint, kernelVersion, cmdline, nil)
 	if err != nil {
-		return ErrUKIBuild("initramfs not found after dracut", err)
+		return err
 	}
-	if initramfsInfo.Size() == 0 {
-		return ErrUKIBuild("dracut produced empty initramfs", nil)
-	}
-	i.logger.Info("[UKI] Initramfs built", "path", initramfsPath, "size", initramfsInfo.Size())
-
-	// CRITICAL: Inject platform-initrd binary directly into the initramfs.
-	// Dracut's inst_binary/inst_simple silently fails for statically linked Go binaries.
-	// We work around this by appending a cpio archive containing platform-initrd
-	// to the gzipped initramfs. The Linux kernel concatenates multiple cpio archives
-	// during decompression, so this adds the binary without rebuilding the whole thing.
-	if err := i.injectPlatformInitrdIntoInitramfs(ctx, mountPoint, initramfsPath); err != nil {
-		return ErrUKIBuild("failed to inject platform-initrd into initramfs", err)
-	}
-	i.logger.Info("[UKI] platform-initrd injected into initramfs")
 
 	// Build UKI as BOOTX64.EFI for direct UEFI boot
 	i.logger.Info("[UKI] Assembling UKI with native PE builder (correct cmdline)")
@@ -2470,7 +2265,7 @@ func (i *installer) findPlatformConfig() ([]byte, error) {
 				if !bytes.Contains(data, []byte("seal-pcrs:")) {
 					i.logger.Warn("[TPM] Config found but missing seal-pcrs",
 						"path", testPath,
-						"HINT", "Config MUST have 'seal-pcrs: [7, 9]' at root level for TPM sealing")
+						"HINT", "Config MUST have 'seal-pcrs: [7, 11]' (DefaultSealPCRs) at root level for TPM sealing")
 					continue // Try next config file
 				}
 
@@ -2877,12 +2672,18 @@ func (i *installer) injectPlatformInitrdIntoInitramfs(ctx context.Context, mount
 	compressor := decompressorToCompressor(decompressor)
 	i.logger.Info("[UKI] Repacking initramfs", "compressor", compressor)
 	newInitramfsPath := initramfsPath + ".new"
-	repackCmd := fmt.Sprintf("cd %s && find . | cpio -o -H newc 2>/dev/null | %s > %s",
-		extractDir, compressor, newInitramfsPath)
+	// A pipeline reports only its last command, so the archiver leaves a marker
+	// when it succeeds: without it the archive is truncated and must never
+	// replace the working initramfs.
+	fileList := filepath.Join(workDir, "files")
+	archived := filepath.Join(workDir, "archived")
+	repackCmd := fmt.Sprintf("cd %s && find . > %s && { cpio -o -H newc < %s && : > %s; } | %s > %s && test -e %s",
+		extractDir, fileList, fileList, archived, compressor, newInitramfsPath, archived)
 	cmd = exec.CommandContext(ctx, "sh", "-c", repackCmd)
 	stderr.Reset()
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		_ = os.Remove(newInitramfsPath)
 		return &CommandOutputError{Msg: "failed to repack initramfs", Err: err, Detail: fmt.Sprintf(" (stderr: %s)", stderr.String())}
 	}
 

@@ -3,6 +3,7 @@ package diskimage
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -67,20 +68,36 @@ type createFlags struct {
 	sizeMB      int
 	output      string
 	binariesDir string
+	// manifestKey and manifestCert are BuildConfig.ManifestKey and
+	// ManifestCert: the KMS key that signs <image>.corim.
+	manifestKey  string
+	manifestCert string
+	// register is BuildConfig.Register: register the signed manifest in
+	// the reference-values store. Off by default.
+	register bool
+}
+
+// applyManifest sets the build's manifest signing key, certificate and
+// registration request from the create flags.
+func (f *createFlags) applyManifest(build *pkgdiskimage.BuildConfig) {
+	build.ManifestKey = f.manifestKey
+	build.ManifestCert = f.manifestCert
+	build.Register = f.register
 }
 
 // defaultPlatformConfigPaths mirror `iso create`: the single-node template
 // first. The Raspberry Pi template under templates/single-node/raspberrypi
-// is preferred for the rpi target when it exists.
+// is preferred for the rpi target when it exists. Both sit under the
+// PLATFORM_CONFIG_DIR root (cli.PlatformTemplatePath).
 func defaultPlatformConfigPaths(target, model string) []string {
 	paths := []string{}
 	if target == rpi.Name {
 		if model == "" {
 			model = rpi.DefaultModel
 		}
-		paths = append(paths, filepath.Join("configs", "platform", "templates", "single-node", "raspberrypi", model, "default.yaml"))
+		paths = append(paths, cli.PlatformTemplatePath("single-node", "raspberrypi", model, "default.yaml"))
 	}
-	return append(paths, "configs/platform/templates/single-node/default.yaml")
+	return append(paths, cli.PlatformTemplatePath("single-node", "default.yaml"))
 }
 
 func newCreateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
@@ -95,6 +112,11 @@ pre-fetched for the target architecture, platform binaries, platform
 configuration, Secure Boot keys, CA bundle) and runs the installer inside
 an arm64 container against a loop-mounted image. U-Boot is built (or
 located with --uboot-dir) with the Secure Boot keys preseeded.
+
+Without --platform-config the default and --role templates come from the
+templates/ tree under PLATFORM_CONFIG_DIR (a platform-configs checkout);
+unset, they are the in-tree public templates under configs/platform. A set
+PLATFORM_CONFIG_DIR without the template fails instead of falling back.
 
 Examples:
   # Raspberry Pi 4 image with the defaults
@@ -116,10 +138,13 @@ Examples:
 	f := cmd.Flags()
 	f.StringVar(&flags.target, "target", pkgdiskimage.DefaultTarget, "Image target: rpi or qemu-virt")
 	f.StringVar(&flags.model, "model", "", "Board model for the rpi target (default "+rpi.DefaultModel+"): "+joinModels())
-	f.StringVar(&flags.role, "role", "", "Dedicated-profile role for the rpi target, built from dedicated/raspberrypi/<model>/<role>.yaml (compute on rpi4 and rpi5, control-plane on cm4 and rpi4); empty builds the single-node image")
+	f.StringVar(&flags.role, "role", "", "Dedicated-profile role for the rpi target, built from dedicated/raspberrypi/<model>/<role>.yaml (compute on rpi4 and rpi5, control-plane on cm4, rpi4 and rpi5, gateway on rpi4); empty builds the single-node image")
 	f.IntVar(&flags.sizeMB, "size", pkgdiskimage.DefaultSizeMB, "Image size in MB")
 	f.StringVar(&flags.output, "output", "", "Output image path (default <work-dir>/trusted-platform-<target>.img)")
 	f.StringVar(&flags.binariesDir, "binaries-dir", "", "Directory holding the target-architecture platformd, platformctl, platform-initrd and gatewayd (default: aarch64/ next to this binary)")
+	f.StringVar(&flags.manifestKey, "manifest-key", "", "kms:// reference of the key that signs the image's measurement manifest, <image>.corim beside the image, e.g. kms://release-signer; the platform is reached before the build starts (default: none, no manifest is signed and no platform is needed)")
+	f.StringVar(&flags.manifestCert, "manifest-cert", "", "The manifest key's certificate on the platform CA, optionally pinned with #sha256:<hex> (default: the key's ID)")
+	f.BoolVar(&flags.register, "register", false, "Register the signed measurement manifest in the reference-values store (off: a build host may have no control plane yet; the manifest is always written beside the image)")
 	addMediaFlags(f, &flags.mediaFlags)
 	return cmd
 }
@@ -219,11 +244,17 @@ func (m *mediaFlags) isoConfig(target, model string) (*pkgiso.ISOBuildConfig, er
 
 	platformConfig := m.platformConfig
 	if platformConfig == "" {
-		for _, p := range defaultPlatformConfigPaths(target, model) {
+		defaults := defaultPlatformConfigPaths(target, model)
+		for _, p := range defaults {
 			if _, err := os.Stat(p); err == nil {
 				platformConfig = p
 				break
 			}
+		}
+		// A set PLATFORM_CONFIG_DIR must hold the template: never fall
+		// back to the in-tree public templates.
+		if _, set := cli.PlatformConfigDir(); set && platformConfig == "" {
+			return nil, &cli.ErrPlatformTemplateMissing{Path: defaults[len(defaults)-1]}
 		}
 	}
 	if m.overrides != "" {
@@ -253,6 +284,7 @@ func (m *mediaFlags) imageBuild(iso *pkgiso.ISOBuildConfig, platformClient *cli.
 		UBootDir:              m.ubootDir,
 		UBootCacheVolume:      m.ubootCacheVolume,
 		KMSClients:            kmsClients(platformClient),
+		ReferenceValues:       referenceValues(platformClient),
 		Logger:                logger,
 		SkipPreflight:         m.skipPreflight,
 	}
@@ -352,9 +384,9 @@ func roleTemplate(target, model, role, platformConfig string) (string, error) {
 	if _, ok := templateRoles[installer.HostRole(role)]; !ok {
 		return refuse("not a host role: want gateway, control-plane or compute")
 	}
-	path := filepath.Join("configs", "platform", "templates", "dedicated", "raspberrypi", model, role+".yaml")
+	path := cli.PlatformTemplatePath("dedicated", "raspberrypi", model, role+".yaml")
 	if _, err := os.Stat(path); err != nil {
-		return refuse("no template: " + err.Error())
+		return refuse("no template at " + path + " (the templates/ tree under PLATFORM_CONFIG_DIR, or configs/platform when unset): " + err.Error())
 	}
 	return path, nil
 }
@@ -380,6 +412,7 @@ func runCreate(common *cli.CommonFlags, flags *createFlags) (err error) {
 	build.SizeMB = flags.sizeMB
 	build.Output = flags.output
 	build.BinariesDir = filepath.Dir(cfg.PlatformdBinary)
+	flags.applyManifest(build)
 	if build.HostInstallerBinary, err = hostInstallerBinary(); err != nil {
 		return err
 	}
@@ -388,7 +421,23 @@ func runCreate(common *cli.CommonFlags, flags *createFlags) (err error) {
 		return ErrBuildFailed{Reason: err.Error()}
 	}
 	fmt.Printf("\nImage: %s\n  SHA256: %s\n  Size: %d MB\n  U-Boot: %s\n  Media: %s\n", result.Image, result.SHA256, result.SizeBytes/(1024*1024), result.UBoot.Binary, result.MediaDir)
+	printManifestLine(os.Stdout, result)
 	return nil
+}
+
+// printManifestLine reports the build's measurement manifest, claiming
+// registration only when the build registered it (result.Registered).
+func printManifestLine(w io.Writer, result *pkgdiskimage.Result) {
+	switch {
+	case result.Manifest != "" && result.Registered:
+		fmt.Fprintf(w, "  Measurement manifest: %s (registered in the reference-values store)\n", result.Manifest)
+	case result.Manifest != "":
+		fmt.Fprintf(w, "  Measurement manifest: %s (NOT registered in the reference-values store)\n", result.Manifest)
+	case result.Unmeasured != "":
+		fmt.Fprintf(w, "  Measurement manifest: none (%s)\n", result.Unmeasured)
+	case result.Unsigned != "":
+		fmt.Fprintf(w, "  Measurement manifest: none (%s)\n", result.Unsigned)
+	}
 }
 
 // kmsClients reaches kms:// Secure Boot references through the operator's
@@ -401,4 +450,17 @@ func kmsClients(client *cli.LazyClient) pkgiso.KMSClientsFunc {
 		}
 		return &pkgiso.KMSClients{KMS: cl.KMS(), CA: cl.CA()}, nil
 	}
+}
+
+// referenceValues resolves the reference-values registrar a measured build
+// registers its signed manifest through: the go-quicbaas reference-values
+// store the verifier reads, reached through the platform client. The pinned
+// go-quicbaas SDK (v0.12.0-alpha) carries no reference-values verb
+// (PutReferenceValues ships in a later SDK; the adoption is #906/#937), so
+// it yields no registrar until that adoption: a build run with --register
+// is refused before assembly, the output left untouched; a build with
+// --manifest-key writes its signed manifest beside the image, unregistered.
+// A variable so the command's tests can supply a registrar.
+var referenceValues = func(_ *cli.LazyClient) pkgdiskimage.ReferenceValueRegistrar {
+	return nil
 }

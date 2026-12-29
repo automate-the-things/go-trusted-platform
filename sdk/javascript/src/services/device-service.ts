@@ -10,6 +10,7 @@ import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
 import type { ListOptions } from './base-service.js';
 import type {
+  Device,
   CreateDeviceRequest,
   UpdateDeviceRequest,
   ListDevicesRequest,
@@ -19,6 +20,7 @@ import type {
   FindMatchingProfileRequest,
   ActivateDeviceRequest,
   DeviceAttestRequest,
+  DeviceAttestChallengeResponse,
   DeviceAttestResponse,
   DisableDeviceRequest,
   DeviceLifecycleResponse,
@@ -33,7 +35,6 @@ import type {
   GetProfileResponse,
   DeleteProfileResponse,
   ListProfilesResponse,
-  Device,
   CountProfilesResponse,
   ActivateDeviceResponse,
   DeviceTemplate,
@@ -50,7 +51,7 @@ import type {
 
 /**
  * The server's device surface has one name per resource (docs/device/api.md
- * §3.1, #266): device RECORDS live under the plural base path `/v1/devices`,
+ * §3.1, #266): device RECORDS live under the plural base path `/v1/platform/devices`,
  * and profiles, templates and the machine-facing routes under the singular
  * `/v1/device`. No route is served under both.
  */
@@ -99,6 +100,38 @@ function toWireProfile(profile: Partial<DeviceProfile>): WireProfile {
 }
 
 /**
+ * The body of `POST /v1/device/profiles/{id}/assign` as the server decodes it
+ * (`AssignProfileToDeviceRequest`, pkg/webservice/v1/device/template_types.go).
+ * The profile id travels in the path only: the server's `profile_id` is a
+ * uint64, which a string id would fail to decode.
+ */
+function toWireAssignProfile(request: AssignProfileToDeviceRequest): Record<string, string> {
+  const wire: Record<string, string> = {};
+  if (request.ekSerial !== undefined) {
+    wire.ek_serial = request.ekSerial;
+  }
+  if (request.macAddress !== undefined) {
+    wire.mac_address = request.macAddress;
+  }
+  if (request.deviceId !== undefined) {
+    wire.device_id = request.deviceId;
+  }
+  return wire;
+}
+
+/**
+ * The body of `PUT /v1/device/templates/{id}`: `matchRules` goes out as the
+ * server's `match_rules`; every other field is sent as it is given.
+ */
+function toWireTemplateUpdate(request: UpdateDeviceTemplateRequest): Record<string, unknown> {
+  const { matchRules, ...rest } = request;
+  if (matchRules === undefined) {
+    return rest;
+  }
+  return { ...rest, match_rules: matchRules };
+}
+
+/**
  * Device Service class
  *
  * @example
@@ -124,7 +157,7 @@ export class DeviceService extends BaseService {
    * @param client - The API client to use for requests
    */
   constructor(client: Transport | ApiClient) {
-    super(client, '/v1/devices');
+    super(client, '/v1/platform/devices');
   }
 
   /**
@@ -167,7 +200,7 @@ export class DeviceService extends BaseService {
    * Update a device
    *
    * @param request - Device update request
-   * @returns Updated device
+   * @returns The updated device as the server sends it (flat, not wrapped)
    */
   async updateDevice(request: UpdateDeviceRequest): Promise<ApiResponse<Device>> {
     return this.client.put<Device>(
@@ -179,9 +212,11 @@ export class DeviceService extends BaseService {
   /**
    * Verify quote evidence submitted for a device.
    *
-   * `POST /api/v1/devices/{id}/attest` (docs/device/api.md §4.4). The
+   * `POST /api/v1/platform/devices/{id}/attest` (docs/device/api.md §4.4). The
    * response reports each check separately; a negative verdict is a 200 with
    * `verified: false`, so callers read the result rather than catching.
+   * The evidence is single-use, so the call never retries: a replay after a
+   * lost response would be refused for a consumed challenge.
    *
    * @param id - Device ID
    * @param request - Base64 quote evidence
@@ -191,7 +226,24 @@ export class DeviceService extends BaseService {
     id: number | string,
     request: DeviceAttestRequest
   ): Promise<ApiResponse<DeviceAttestResponse>> {
-    return this.client.post<DeviceAttestResponse>(this.buildUrl(`/${id}/attest`), request);
+    return this.client.post<DeviceAttestResponse>(this.buildUrl(`/${id}/attest`), request, {
+      retry: { enabled: false },
+    });
+  }
+
+  /**
+   * Issue a single-use attestation challenge for a device
+   * (`POST /api/v1/platform/devices/{id}/attest/challenge`). The quote evidence must be
+   * made over the returned nonce, and the next attestDevice that names its
+   * challenge_id consumes it.
+   */
+  async issueAttestationChallenge(
+    id: number | string
+  ): Promise<ApiResponse<DeviceAttestChallengeResponse>> {
+    return this.client.post<DeviceAttestChallengeResponse>(
+      this.buildUrl(`/${this.encodePathSegment(String(id))}/attest/challenge`),
+      {}
+    );
   }
 
   /**
@@ -227,7 +279,7 @@ export class DeviceService extends BaseService {
    * Record (or re-record) the device's attestation certificate without
    * re-enrolling it.
    *
-   * `POST /api/v1/devices/{id}/attest-cert/record` (docs/device/api.md §4.5).
+   * `POST /api/v1/platform/devices/{id}/attest-cert/record` (docs/device/api.md §4.5).
    * The verb fails closed and has no override: a refusal is an HTTP 400 whose
    * message names every candidate and why it was refused, returned verbatim
    * in `error.message`. Nothing is written on refusal.
@@ -264,7 +316,7 @@ export class DeviceService extends BaseService {
   async listDevices(request?: ListDevicesRequest): Promise<ApiResponse<ListDevicesResponse>> {
     return this.client.get<ListDevicesResponse>(this.buildUrl('', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
@@ -272,7 +324,7 @@ export class DeviceService extends BaseService {
    * Find device by serial number
    *
    * @param serial - Serial number
-   * @returns Found device
+   * @returns The device as the server sends it (flat, not wrapped)
    */
   async findDeviceBySerial(serial: string): Promise<ApiResponse<Device>> {
     return this.client.get<Device>(
@@ -301,12 +353,29 @@ export class DeviceService extends BaseService {
    * @returns Activation result
    */
   async activateDevice(request: ActivateDeviceRequest): Promise<ApiResponse<ActivateDeviceResponse>> {
-    // The server decodes snake_case: map the MAC and omit it when empty.
-    const body: { serial: string; mac_address?: string } = { serial: request.serial };
-    if (request.macAddress !== undefined && request.macAddress !== '') {
-      body.mac_address = request.macAddress;
+    // The server decodes serial and mac_address (omitempty); a camelCase
+    // macAddress key is silently ignored. It answers a flat
+    // { status, vlan, transitioned_at }, mapped here to the camel-case type.
+    const body = {
+      serial: request.serial,
+      ...(request.macAddress && { mac_address: request.macAddress }),
+    };
+    const res = await this.client.post<{ status: string; vlan?: number; transitioned_at?: string }>(
+      this.singularUrl('/activate-json'),
+      body
+    );
+    if (!res.data) {
+      return res as unknown as ApiResponse<ActivateDeviceResponse>;
     }
-    return this.client.post<ActivateDeviceResponse>(this.singularUrl('/activate-json'), body);
+    const { status, vlan, transitioned_at: transitionedAt } = res.data;
+    return {
+      ...res,
+      data: {
+        status,
+        ...(vlan !== undefined && { vlan }),
+        ...(transitionedAt !== undefined && { transitionedAt }),
+      },
+    };
   }
 
   // =========================================================================
@@ -340,8 +409,7 @@ export class DeviceService extends BaseService {
    * @returns Updated profile
    */
   async updateProfile(request: UpdateProfileRequest): Promise<ApiResponse<DeviceProfile>> {
-    // The server decodes a flat profile and replaces every field the body
-    // omits: send the whole profile, not the request envelope.
+    // The server answers with the flat profile, not a { status, profile } envelope.
     return this.client.put<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profile.id}`),
       toWireProfile(request.profile)
@@ -367,7 +435,7 @@ export class DeviceService extends BaseService {
   async listProfiles(request?: ListProfilesRequest): Promise<ApiResponse<ListProfilesResponse>> {
     return this.client.get<ListProfilesResponse>(this.singularUrl('/profiles', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
@@ -375,7 +443,7 @@ export class DeviceService extends BaseService {
    * Find profile by MAC address
    *
    * @param macAddress - MAC address
-   * @returns Found profile
+   * @returns The profile as the server sends it (flat, not wrapped)
    */
   async findProfileByMACAddress(macAddress: string): Promise<ApiResponse<DeviceProfile>> {
     return this.client.get<DeviceProfile>(
@@ -387,7 +455,7 @@ export class DeviceService extends BaseService {
    * Find profile by serial number
    *
    * @param serial - Serial number
-   * @returns Found profile
+   * @returns The profile as the server sends it (flat, not wrapped)
    */
   async findProfileBySerial(serial: string): Promise<ApiResponse<DeviceProfile>> {
     return this.client.get<DeviceProfile>(
@@ -399,21 +467,20 @@ export class DeviceService extends BaseService {
    * Find matching profile for a device
    *
    * @param request - Match request
-   * @returns Matched profile
+   * @returns The profile as the server sends it (flat, not wrapped)
    */
   async findMatchingProfile(request: FindMatchingProfileRequest): Promise<ApiResponse<DeviceProfile>> {
-    // The server decodes snake_case: map the MAC and omit empty criteria.
-    const body: { mac_address?: string; serial?: string; model?: string } = {};
-    if (request.macAddress !== undefined && request.macAddress !== '') {
-      body.mac_address = request.macAddress;
-    }
-    if (request.serial !== undefined && request.serial !== '') {
-      body.serial = request.serial;
-    }
-    if (request.model !== undefined && request.model !== '') {
-      body.model = request.model;
-    }
-    return this.client.post<DeviceProfile>(this.singularUrl('/profiles/match'), body);
+    // The server decodes mac_address, serial and model; a camelCase
+    // macAddress key is silently ignored.
+    const body = {
+      ...(request.macAddress && { mac_address: request.macAddress }),
+      ...(request.serial && { serial: request.serial }),
+      ...(request.model && { model: request.model }),
+    };
+    return this.client.post<DeviceProfile>(
+      this.singularUrl('/profiles/match'),
+      body
+    );
   }
 
   /**
@@ -432,7 +499,7 @@ export class DeviceService extends BaseService {
   /**
    * Create a device template
    *
-   * `POST /api/v1/device/templates`. The plural `POST /api/v1/devices/templates`
+   * `POST /api/v1/device/templates`. The plural `POST /api/v1/platform/devices/templates`
    * is the bootstrap seeder's route and takes a different body
    * (`{role, template}`, docs/device/api.md §4.1).
    *
@@ -462,7 +529,7 @@ export class DeviceService extends BaseService {
   async updateTemplate(request: UpdateDeviceTemplateRequest): Promise<ApiResponse<DeviceTemplate>> {
     return this.client.put<DeviceTemplate>(
       this.singularUrl(`/templates/${request.id}`),
-      request
+      toWireTemplateUpdate(request)
     );
   }
 
@@ -485,7 +552,7 @@ export class DeviceService extends BaseService {
   async listTemplates(request?: ListDeviceTemplatesRequest): Promise<ApiResponse<DeviceTemplate[]>> {
     return this.client.get<DeviceTemplate[]>(this.singularUrl('/templates', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
@@ -569,35 +636,20 @@ export class DeviceService extends BaseService {
   async assignProfileToDevice(
     request: AssignProfileToDeviceRequest
   ): Promise<ApiResponse<DeviceProfile>> {
-    // The server's AssignProfileToDeviceRequest decodes snake_case names. The
-    // profile id travels in the path only: its body field is a plain uint64,
-    // so a string fails decoding and a number loses precision above 2^53.
-    const body: Record<string, string> = {};
-    if (request.ekSerial !== undefined && request.ekSerial !== '') {
-      body.ek_serial = request.ekSerial;
-    }
-    if (request.macAddress !== undefined && request.macAddress !== '') {
-      body.mac_address = request.macAddress;
-    }
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
-      body
+      toWireAssignProfile(request)
     );
   }
 
   /**
-   * Unassign a profile from its device
+   * Unassign a profile from the device it is bound to
    *
-   * Server route: `POST /api/v1/device/profiles/{id}/unassign`. The route
-   * reads no body; it clears the profile's device binding and returns the
-   * updated profile.
-   * @param profileId - Profile ID
-   * @returns The updated profile
+   * `POST /v1/device/profiles/{id}/unassign`, with no body.
    */
-  async unassignProfileFromDevice(profileId: number | string): Promise<ApiResponse<DeviceProfile>> {
+  async unassignProfileFromDevice(profileId: string): Promise<ApiResponse<DeviceProfile>> {
     return this.client.post<DeviceProfile>(
-      this.singularUrl(`/profiles/${profileId}/unassign`),
-      {}
+      this.singularUrl(`/profiles/${profileId}/unassign`)
     );
   }
 
@@ -612,8 +664,8 @@ export class DeviceService extends BaseService {
    */
   async listProvisioningSessions(): Promise<ApiResponse<ProvisioningSession[]>> {
     // Provisioning sessions live under /api/v1/provisioning/sessions on
-    // the server (not /api/v1/devices/sessions). Use an absolute path so
-    // the device service's /v1/devices base doesn't get prepended.
+    // the server (not /api/v1/platform/devices/sessions). Use an absolute path so
+    // the device service's /v1/platform/devices base doesn't get prepended.
     return this.client.get<ProvisioningSession[]>('/v1/provisioning/sessions');
   }
 
@@ -625,7 +677,7 @@ export class DeviceService extends BaseService {
    */
   async getProvisioningSession(sessionId: string): Promise<ApiResponse<ProvisioningSession>> {
     // Absolute path because provisioning sessions are at /api/v1/provisioning,
-    // not /api/v1/devices/.
+    // not /api/v1/platform/devices/.
     return this.client.get<ProvisioningSession>(
       `/v1/provisioning/sessions/${this.encodePathSegment(sessionId)}`
     );

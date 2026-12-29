@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -44,7 +45,8 @@ func (e ErrBMCProfileNilConfig) Error() string {
 // and optionally wires in a TLS provider from the app's trust resolver.
 type deviceProfileStore struct {
 	profileSvc  device.DeviceProfileService
-	tlsProvider bmc.TLSProvider // may be nil
+	tlsProvider bmc.TLSProvider     // may be nil
+	credStore   bmc.CredentialStore // may be nil
 }
 
 // Compile-time check.
@@ -53,11 +55,25 @@ var _ bmc.ProfileStore = (*deviceProfileStore)(nil)
 // newDeviceProfileStore constructs a deviceProfileStore. tlsProvider may be
 // nil; when non-nil it is injected into every *bmc.Config returned by Get so
 // daemon-mode BMC operations route TLS through the platform trust resolver.
-func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider bmc.TLSProvider) *deviceProfileStore {
+// credStore may be nil; when non-nil the account stored for the profile's
+// BMC address replaces the profile's own (see profileBMCConfig).
+func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) *deviceProfileStore {
 	return &deviceProfileStore{
 		profileSvc:  profileSvc,
 		tlsProvider: tlsProvider,
+		credStore:   credStore,
 	}
+}
+
+// bmcProfileLookupError classifies a device.ProfileService.Get failure: a
+// real miss (or an ID that names no profile) is bmc.ErrProfileNotFound, any
+// other failure is bmc.ErrProfileLookup carrying the storage error, so an
+// outage never reaches the caller as a 404.
+func bmcProfileLookupError(id uint64, err error) error {
+	if device.IsProfileNotFound(err) {
+		return bmc.ErrProfileNotFound{ProfileID: id}
+	}
+	return bmc.ErrProfileLookup{ProfileID: id, Cause: err}
 }
 
 // Get retrieves the DeviceProfile by id, extracts its BMC sub-config, and
@@ -66,12 +82,51 @@ func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider b
 func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, error) {
 	profile, err := s.profileSvc.Get(ctx, id)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: id}
+		return nil, bmcProfileLookupError(id, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: id}
 	}
-	return profileBMCToConfig(profile, s.tlsProvider), nil
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
+// profileBMCConfig is the one place a device profile becomes the *bmc.Config
+// a BMC operation or an enrollment uses. It maps the profile with
+// profileBMCToConfig and, when credStore is non-nil, replaces the account
+// with the one stored under the profile's BMC address: the name enrollment
+// stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
+// own account stays. Any other store failure is bmc.ErrProfileLookup and
+// never falls back to the profile's password, which can be an old one. The
+// error carries the store's error, never a password.
+func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
+	cfg := profileBMCToConfig(profile, tlsProvider)
+	if credStore == nil || cfg.Address == "" {
+		return cfg, nil
+	}
+	creds, err := credStore.Get(ctx, cfg.Address)
+	if err != nil {
+		var notFound bmc.ErrCredentialsNotFound
+		if errors.As(err, &notFound) {
+			return cfg, nil
+		}
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	}
+	if creds == nil {
+		return cfg, nil
+	}
+	defer creds.Destroy()
+	cfg.Username = creds.Username
+	if creds.Password == nil {
+		cfg.Password = ""
+		return cfg, nil
+	}
+	if err := creds.Password.Open(func(pw []byte) error {
+		cfg.Password = string(pw)
+		return nil
+	}); err != nil {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	}
+	return cfg, nil
 }
 
 // profileBMCToConfig maps entities.BMCConfig into *bmc.Config. The tlsProvider
@@ -127,6 +182,7 @@ func (ErrBMCEnrollerNotConfigured) Error() string {
 // *bmc.Config from a profileID without importing device directly.
 type profileLookupAdapter struct {
 	profileSvc device.DeviceProfileService
+	credStore  bmc.CredentialStore // may be nil
 }
 
 // BMCConfig implements bmcwebsvc.ProfileLookup.
@@ -136,12 +192,12 @@ func (a *profileLookupAdapter) BMCConfig(ctx context.Context, profileID uint64, 
 	}
 	profile, err := a.profileSvc.Get(ctx, profileID)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
+		return nil, bmcProfileLookupError(profileID, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
 	}
-	return profileBMCToConfig(profile, tlsProvider), nil
+	return profileBMCConfig(ctx, profileID, profile, tlsProvider, a.credStore)
 }
 
 // =============================================================================
@@ -191,6 +247,7 @@ func restEnrollOptsToApp(opts *bmcwebsvc.EnrollOptions) *app.BMCEnrollOptions {
 		RotatePassword:     opts.RotatePassword,
 		DNSRegister:        opts.DNSRegister,
 		DANEPublish:        opts.DANEPublish,
+		DeviceID:           opts.DeviceID,
 	}
 }
 

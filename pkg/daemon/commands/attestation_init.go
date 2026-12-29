@@ -15,6 +15,7 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 
@@ -23,6 +24,8 @@ import (
 	attestationsvc "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/service"
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
 )
@@ -48,8 +51,15 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 	if a == nil || a.PlatformDir == "" {
 		return nil, ErrAttestationStoreUnavailable{Cause: ErrAttestationPlatformDirUnset{}}
 	}
+	return initAttestationServicesWith(logger, a, a.DAOFactory())
+}
+
+// initAttestationServicesWith is initAttestationServices with the DAO
+// factory passed in, so the backend choice is testable without a started
+// app. a must be non-nil with PlatformDir set.
+func initAttestationServicesWith(logger *logging.Logger, a *app.App, factory datastore.Factory) (*attestationServices, error) {
 	root := filepath.Join(a.PlatformDir, "attestation")
-	store, err := attestationstore.NewFileStore(root)
+	store, err := openAttestationBackend(logger, root, factory)
 	if err != nil {
 		return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
 	}
@@ -61,11 +71,73 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 	if a.TPM != nil {
 		opts = append(opts, attestationsvc.WithTPM(a.TPM))
 	}
+	if seedAttestationStore != nil {
+		if err := seedAttestationStore(logger, store); err != nil {
+			return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
+		}
+	}
 	svc := attestationsvc.NewService(store, opts...)
 	grpcSvc := daemon.NewAttestationServiceServer(svc, slog.Default())
-	logger.Info("attestation service wired", "root", root, "quote_production", a.TPM != nil)
+	logger.Info("attestation service wired", "root", root, "store", fmt.Sprintf("%T", store), "quote_production", a.TPM != nil)
 	return &attestationServices{GRPC: grpcSvc, Service: svc}, nil
 }
+
+// openAttestationBackend opens the attestation store for the app's DAO
+// factory. A QuicBaaS factory whose storage has not been started is an
+// error: serving the node-local FileStore there would record manifests and
+// events no other HA node sees, so attestation init fails closed instead.
+// Only a daemon with no QuicBaaS factory at all gets the FileStore.
+func openAttestationBackend(logger *logging.Logger, root string, factory datastore.Factory) (attestationstore.Store, error) {
+	shared, err := attestationStorageFromFactory(factory)
+	if err != nil {
+		return nil, err
+	}
+	return openAttestationStore(logger, root, shared)
+}
+
+// ErrAttestationSharedStorageNotStarted reports that the daemon's DAO
+// factory is a QuicBaaS factory whose shared storage has not been started.
+type ErrAttestationSharedStorageNotStarted struct{}
+
+func (ErrAttestationSharedStorageNotStarted) Error() string {
+	return "attestation: QuicBaaS storage is not started"
+}
+
+// attestationStorageFromFactory returns the shared QuicBaaS storage behind
+// factory. With no QuicBaaS factory at all (nil or another factory type) it
+// returns nil and no error: the node-local FileStore is the intended
+// backend. A QuicBaaS factory whose storage has not been started is
+// ErrAttestationSharedStorageNotStarted.
+func attestationStorageFromFactory(factory datastore.Factory) (storagequicbaas.Storage, error) {
+	f, ok := factory.(*storagequicbaas.Factory)
+	if !ok || f == nil {
+		return nil, nil
+	}
+	shared := f.Storage()
+	if shared == nil {
+		return nil, ErrAttestationSharedStorageNotStarted{}
+	}
+	return shared, nil
+}
+
+// openAttestationStore picks the attestation store backend. With no shared
+// storage the node-local FileStore under root is served. With shared
+// storage the DAO store is served, so every HA node reads the same
+// manifests and events (#2425). No node-local files are imported into it:
+// the platform is in development and keeps no backward compatibility.
+func openAttestationStore(logger *logging.Logger, root string, shared storagequicbaas.Storage) (attestationstore.Store, error) {
+	if shared == nil {
+		return attestationstore.NewFileStore(root)
+	}
+	return attestationstore.NewDAOStore(shared, logger)
+}
+
+// seedAttestationStore, when set, writes test manifests into the store
+// attestation init serves. It is nil in every default build: only the
+// e2e_seed build tag (attestation_seed_e2e.go, used by the real-server web
+// E2E daemon) sets it, so the production binary never reads a seed
+// directory and never trusts manifests that bypassed BuildManifest.
+var seedAttestationStore func(*logging.Logger, attestationstore.Store) error
 
 // attachAttestationServiceToDaemonConfig sets daemonConfig.AttestationService
 // to the platform Service so daemon.New wires it into the gRPC

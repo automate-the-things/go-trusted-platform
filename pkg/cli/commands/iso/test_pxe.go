@@ -70,7 +70,7 @@ func newTestPXECommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Test PXE boot in isolated network",
 		Long: `Test PXE boot using an isolated network environment.
 
-Creates an isolated 10.99.99.0/24 network with bridge, TAP device, and NAT.
+Creates an isolated 198.51.100.0/24 network with bridge, TAP device, and NAT.
 Starts a PXE server (HTTP, TFTP, DHCP) and boots a VM via network boot.
 
 The test environment provides complete isolation using:
@@ -201,7 +201,7 @@ func runTestPXE(commonFlags *cli.CommonFlags, cmd *cobra.Command, args []string)
 	}
 
 	// The isolated network and the PXE server on it are the package's own
-	// test environment (ipxe.DefaultTestEnvConfig: pxe-br, 10.99.99.0/24,
+	// test environment (ipxe.DefaultTestEnvConfig: pxe-br, 198.51.100.0/24,
 	// leases .100-.200), so the bridge's subnet is the one the leases are
 	// in. A hand-rolled copy here once put the bridge on a /28, and every
 	// unicast reply to a leased client — the TFTP data — left through the

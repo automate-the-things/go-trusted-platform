@@ -18,16 +18,16 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // redfishTransport is the HTTP/JSON plumbing shared by Redfish-backed
@@ -40,7 +40,7 @@ type redfishTransport struct {
 	httpClient *http.Client
 	baseURL    string
 	username   string
-	password   *memguard.MemoryEnclave
+	password   Secret
 	logger     *slog.Logger
 }
 
@@ -111,16 +111,39 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	for _, opt := range opts {
 		opt(tlsConfig)
 	}
+	transport := NewTLS13Transport(tlsConfig)
+	transport.IdleConnTimeout = 90 * time.Second
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: tlsConfig},
+			Timeout:       30 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseWriteRedirect,
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
-		password: memguard.NewMemoryEnclaveFromString(cfg.Password),
+		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
+}
+
+// refuseWriteRedirect is the Redfish client's CheckRedirect: a write is
+// never redirected. Go turns a 301, 302 or 303 answer to a POST into a GET
+// of the new location, whose 200 would read as the write's success, so a
+// request chain that began with anything but GET or HEAD stops at the
+// redirect, which reaches the caller as a 3xx response and is reported as
+// a Redfish error. A redirected read is followed, up to Go's limit of 10.
+func refuseWriteRedirect(_ *http.Request, via []*http.Request) error {
+	if len(via) > 0 {
+		switch via[0].Method {
+		case http.MethodGet, http.MethodHead:
+		default:
+			return http.ErrUseLastResponse
+		}
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // HTTPClient returns the underlying HTTP client for paths that need
@@ -135,8 +158,13 @@ func (t *redfishTransport) BaseURL() string {
 	return t.baseURL
 }
 
-// Close releases the transport's password material.
+// Close releases the transport's password material and closes the HTTP
+// client's idle keep-alive connections, so a short-lived transport leaves
+// no socket or connection goroutine behind.
 func (t *redfishTransport) Close() error {
+	if t.httpClient != nil {
+		t.httpClient.CloseIdleConnections()
+	}
 	if t.password != nil {
 		t.password.Destroy()
 	}
@@ -157,6 +185,12 @@ func (t *redfishTransport) applyAuth(req *http.Request) error {
 // response. Caller closes resp.Body. body may be nil. Non-2xx responses
 // are still returned (no error) so the caller can inspect the status.
 func (t *redfishTransport) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	return t.doRequestHeader(ctx, method, path, body, nil)
+}
+
+// doRequestHeader is doRequest with extra request headers (If-Match for a
+// conditional account write).
+func (t *redfishTransport) doRequestHeader(ctx context.Context, method, path string, body any, header http.Header) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
@@ -171,6 +205,11 @@ func (t *redfishTransport) doRequest(ctx context.Context, method, path string, b
 	}
 	if err := t.applyAuth(req); err != nil {
 		return nil, ErrRedfishRequest{Method: method, Path: path, Cause: err}
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -213,9 +252,10 @@ func (t *redfishTransport) doJSON(ctx context.Context, method, path string, body
 // through Redfish (which doesn't expose the leaf cert directly).
 func peerCertificate(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.ConnectionState, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", fmt.Sprintf("%s:%d", host, port), tlsCfg)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, TLS13Only(tlsCfg))
 	if err != nil {
-		return nil, ErrConnectionFailed{Address: host, Cause: err}
+		return nil, ErrConnectionFailed{Address: host, Cause: TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
 	state := conn.ConnectionState()
@@ -292,8 +332,19 @@ func isRedfishServiceRoot(root *redfishServiceRoot) bool {
 
 // parseRedfishError decodes a Redfish-style error body into a typed
 // error. Falls back to the raw body if the JSON shape doesn't match.
+// redfishMaxErrorBody bounds how much of a non-success reply is read;
+// redfishMaxErrorText bounds the raw excerpt of a non-Redfish error body
+// carried in ErrRedfishRequest.
+const (
+	redfishMaxErrorBody = 64 << 10
+	redfishMaxErrorText = 1 << 10
+)
+
 func parseRedfishError(resp *http.Response, method, path string) error {
-	body, err := io.ReadAll(resp.Body)
+	// A controller's error reply is read only up to redfishMaxErrorBody: a
+	// faulty or hostile controller must not make the daemon buffer an
+	// unbounded body.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redfishMaxErrorBody))
 	if err != nil {
 		return ErrRedfishRequest{
 			Method: method, Path: path,
@@ -319,6 +370,11 @@ func parseRedfishError(resp *http.Response, method, path string) error {
 			Method: method, Path: path,
 			StatusCode: resp.StatusCode, Message: msg,
 		}
+	}
+	if len(body) > redfishMaxErrorText {
+		// A body that is not a Redfish error is copied into the error
+		// (and so into logs) only as a bounded excerpt.
+		body = body[:redfishMaxErrorText]
 	}
 	msg := string(body)
 	if msg == "" {

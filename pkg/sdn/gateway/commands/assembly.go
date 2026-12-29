@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec"
 	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
@@ -220,9 +222,31 @@ func BuildSupervisor(cfg *ServeConfig, inherited process.Inherited, logger *slog
 	if err != nil {
 		return nil, &ErrConfigSection{Section: "process", Cause: err}
 	}
-	supervisor := process.New(processCfg)
+	processCfg.OnChildExit = childExitHook(logger)
+	supervisor := newProcessSupervisor(processCfg)
 	cfg.Gateway.Supervisor = supervisor
 	return supervisor, nil
+}
+
+// supervisorRemoveVPNHub is the hub remover the supervisor's exit hook
+// calls; a package var so the tests swap in a fake.
+var supervisorRemoveVPNHub = removeStaleVPNHub
+
+// newProcessSupervisor builds the supervisor from its configuration; a
+// package var so the tests read the configuration BuildSupervisor passes.
+var newProcessSupervisor = process.New
+
+// childExitHook is the supervisor's OnChildExit: when the wireguard child
+// exits, however it exits, the hub device it owned is removed with its
+// peers, so no peer passes traffic past its lease while no process enforces
+// it (#1698). Every other row has nothing to clean up.
+func childExitHook(logger *slog.Logger) func(context.Context, process.Definition) error {
+	return func(_ context.Context, def process.Definition) error {
+		if def.Name != process.WireGuardProcess {
+			return nil
+		}
+		return supervisorRemoveVPNHub(logger)
+	}
 }
 
 // enabledServices are the services this gatewayd configuration runs: the
@@ -333,23 +357,23 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !assembled {
+			closeHostRuntime(host, logger)
+		}
+	}()
+	if err := wireProvisioningRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
+	if err := wireAnycastRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
 	gwCfg.Host = host
 
 	gw, err := gateway.NewGateway(gwCfg)
 	if err != nil {
 		return nil, err
 	}
-
-	// The reputation/age/uptime requirement gates are DHT-mesh admission
-	// criteria whose live values are fed by the control-plane telemetry
-	// loop. A locally provisioned gatewayd admits itself at its configured
-	// minimums so a fresh daemon can start; mesh admission still re-checks
-	// against control-plane-reported metrics.
-	gw.SetNodeMetrics(
-		gwCfg.MinReputation,
-		time.Duration(gwCfg.MinAgeDays)*24*time.Hour,
-		gwCfg.MinUptimePct,
-	)
 
 	switch {
 	case proxyEnabled && proxySupervised:
@@ -429,10 +453,12 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		return nil, &proxysvc.ErrClientCARequired{}
 	}
 
+	meter := metering.New()
 	deps := proxy.Deps{
 		ServerTLS: serverTLS,
 		Logger:    logger,
 		Audit:     buildAuditSink(pcfg.Audit, logger),
+		Meter:     meter,
 	}
 
 	var matrixProvider *proxysvc.ZoneMatrixProvider
@@ -488,6 +514,7 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		Engine: engine,
 		Syncer: syncer,
 		Logger: logger,
+		Meter:  meter,
 	})
 }
 
@@ -590,6 +617,8 @@ func buildServerTLS(pcfg *proxysvc.Config, clientCAs *x509.CertPool) (*tls.Confi
 	if clientCAs != nil {
 		cfg.ClientCAs = clientCAs
 		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+		// A listener that checks client certificates resumes no session.
+		cfg.SessionTicketsDisabled = true
 	}
 	return cfg, nil
 }
@@ -876,7 +905,7 @@ func overlayPlatformdConfig(cfg *ServeConfig) proxysvc.PlatformdConfig {
 // A proxy listener address that cannot be turned into a rule is a
 // configuration error, not a silently open port.
 func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logger) (*gateway.HostRuntime, error) {
-	host := &gateway.HostRuntime{Logger: logger, IPsecInventory: ipsecInventoryPath(cfg.DataDir)}
+	host := &gateway.HostRuntime{Logger: logger, IPsecInventory: ipsecInventoryPath(cfg.DataDir), FHRPInventory: fhrpInventoryPath(cfg.DataDir)}
 	if cfg.Proxy != nil && cfg.Proxy.Enabled && len(cfg.Proxy.Listeners) > 0 {
 		addresses := make(map[string]string, len(cfg.Proxy.Listeners))
 		for _, l := range cfg.Proxy.Listeners {
@@ -893,6 +922,18 @@ func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logge
 		return nil, err
 	}
 	host.SecretResolver = resolver
+	// The datapath's WireGuard hub is a daemon-owned listener too.
+	if hub := vpnHubListeners(cfg, resolver != nil); len(hub) > 0 {
+		inventory, _ := host.Listeners.(hostfw.StaticInventory)
+		host.Listeners = append(inventory, hub...)
+	}
+	// So are the dhcp section's server port, the pxe section's boot ports and
+	// the edge section's onboarding port.
+	served := append(dhcpListeners(cfg), pxeListeners(cfg)...)
+	if served = append(served, edgeListeners(cfg)...); len(served) > 0 {
+		inventory, _ := host.Listeners.(hostfw.StaticInventory)
+		host.Listeners = append(inventory, served...)
+	}
 	return host, nil
 }
 
@@ -999,6 +1040,16 @@ func ipsecInventoryPath(dataDir string) string {
 		return ""
 	}
 	return filepath.Join(dataDir, gatewayIPsecInventory)
+}
+
+// fhrpInventoryPath is the FHRP speaker's VIP inventory under dataDir (the
+// datapath process's fhrp state directory), or "" without a data
+// directory: nothing is recorded, so nothing is swept.
+func fhrpInventoryPath(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, gateway.FHRPStateDir, gateway.FHRPInventoryFile)
 }
 
 // tofuScopes reports whether any configured class lists the tofu strategy.

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,15 +48,32 @@ const (
 	ServiceProxy   = "proxy"
 	// ServiceHostFW is the nftables host packet filter (#569).
 	ServiceHostFW = "hostfw"
+	// ServiceFHRP is the VRRPv3 first-hop redundancy speaker (pkg/sdn/fhrp).
+	ServiceFHRP = "fhrp"
 	// ServiceManagementVPN is the attested remote-access VPN (docs/vpn/).
 	// It runs over the assembly's VPNRuntime; without one it is refused.
 	ServiceManagementVPN = "management-vpn"
+	// ServiceVPNWireGuard is the management VPN's WireGuard data plane, run
+	// by its own supervised `wireguard` process (ruling 942): it owns the
+	// hub device and serves VPNPlaneService. EnabledServices enables it with
+	// the management VPN when its data-planes offer wireguard (#1698).
+	ServiceVPNWireGuard = "vpn-wireguard"
+	// ServiceInspection is the inspection of a tenant's outbound TLS
+	// (docs/gateway-inspection/). It runs the backend the assembly injects;
+	// without one it is refused.
+	ServiceInspection = "inspection"
 )
 
 // Gateway manages the lifecycle and operations of a gateway node.
 type Gateway struct {
 	config *GatewayConfig
-	node   *GatewayNode
+
+	// validatedEnabled records whether config passed NewGateway's
+	// validation with Enabled true. GetConfig hands out the same pointer,
+	// so Enabled set afterwards must not let a gateway whose sections were
+	// never validated start.
+	validatedEnabled bool
+	node             *GatewayNode
 
 	// Service handlers keyed by service name
 	serviceHandlers map[string]ServiceHandler
@@ -68,6 +86,11 @@ type Gateway struct {
 
 	// Ordered list of active service names for deterministic start/stop
 	activeOrder []string
+
+	// Handlers whose Start failed but left cleanup outstanding (a
+	// retained FHRP speaker still announcing, for one). They are not
+	// active, so the rollback does not see them; Stop finishes them.
+	cleanupPending []string
 
 	// State
 	state     atomic.Uint32
@@ -97,6 +120,45 @@ type Gateway struct {
 }
 
 // NewGateway creates a new gateway with the given configuration.
+// fhrpDatapathServices are the services of the process that holds the
+// datapath and the FHRP speaker: the datapath row of the supervisor's class
+// table (process/class.go), the one supervised process that keeps
+// CAP_NET_ADMIN and owns the fhrp state directory. hostfw runs in a
+// kernel-class process of its own (#2610 slice 12) with no fhrp state
+// directory, so it is not listed.
+var fhrpDatapathServices = []string{
+	ServiceFirewall,
+	ServiceNAT,
+	ServiceLoadBalancer,
+	ServiceNAT64,
+	ServiceTunnels,
+	ServiceFHRP,
+	ServiceOverlay,
+}
+
+// ownsFHRPAddresses reports whether this process holds the FHRP virtual
+// addresses, and so sweeps the VIP inventory at Start: a single-process
+// gateway does; a supervisor parent does when no datapath child will start
+// (no enabled, hosted service of the datapath's row), and leaves the sweep
+// to that child when one will; a child does only when it hosts the
+// datapath's services. The routing, proxy, VPN and parser children drop
+// their credentials before Start and never touch the inventory.
+func (g *Gateway) ownsFHRPAddresses() bool {
+	if g.supervises(ServiceFHRP) {
+		// Supervises reads the static class table, not the config: what
+		// is enabled decides whether a datapath child will run.
+		return !slices.ContainsFunc(g.config.EnabledServices(), func(s string) bool {
+			return slices.Contains(fhrpDatapathServices, s) && g.config.Hosts(s)
+		})
+	}
+	if len(g.config.HostedServices) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(g.config.HostedServices, func(s string) bool {
+		return slices.Contains(fhrpDatapathServices, s)
+	})
+}
+
 func NewGateway(config *GatewayConfig) (*Gateway, error) {
 	if config == nil {
 		return nil, ErrConfigNil
@@ -114,10 +176,11 @@ func NewGateway(config *GatewayConfig) (*Gateway, error) {
 	}
 
 	g := &Gateway{
-		config:          config,
-		node:            node,
-		serviceHandlers: make(map[string]ServiceHandler),
-		stopCh:          make(chan struct{}),
+		config:           config,
+		validatedEnabled: config.Enabled,
+		node:             node,
+		serviceHandlers:  make(map[string]ServiceHandler),
+		stopCh:           make(chan struct{}),
 	}
 
 	// Register one handler per enabled config section: a real, backed
@@ -156,7 +219,12 @@ func (g *Gateway) RegisterServiceHandler(handler ServiceHandler) error {
 	return nil
 }
 
-// Start starts the gateway and activates all configured services.
+// Start starts the gateway and activates all configured services. When a
+// handler fails to start, the services already started are rolled back; a
+// failed handler that still holds cleanup (CleanupPending), and a started
+// one whose rollback Stop fails, is recorded so that Stop finishes it. While
+// such cleanup is pending, the services started earlier (the host firewall
+// among them) and the pipeline stay up until Stop finishes the cleanup.
 func (g *Gateway) Start(ctx context.Context) error {
 	if !g.state.CompareAndSwap(uint32(GatewayStateStopped), uint32(GatewayStateInitializing)) {
 		currentState := GatewayState(g.state.Load())
@@ -166,10 +234,26 @@ func (g *Gateway) Start(ctx context.Context) error {
 		return &ErrInvalidState{Expected: GatewayStateStopped, Actual: currentState}
 	}
 
-	// Check requirements
-	if err := g.MeetsRequirements(); err != nil {
+	// A disabled gateway skipped validation of every section, so it does
+	// nothing: no sweep, no pipeline, no handler. BuildGateway refuses it
+	// too; this guards direct callers of NewGateway. Enabled set true after
+	// construction does not count: only a config validated as enabled starts.
+	if !g.config.Enabled || !g.validatedEnabled {
 		g.state.Store(uint32(GatewayStateStopped))
-		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "requirements-check", Cause: err}
+		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "enabled-check", Cause: ErrConfigurationInvalid}
+	}
+
+	// VIPs a crashed predecessor left for FHRP groups since removed go
+	// before any service starts, so neither ARP/ND nor the host firewall
+	// ever sees an address no runner owns. Only the process that owns the
+	// datapath and FHRP sweeps, or the supervisor parent when no datapath
+	// child runs: the other children have dropped the credentials the
+	// inventory and the addresses need.
+	if g.ownsFHRPAddresses() {
+		if err := sweepRemovedFHRPGroups(g.config); err != nil {
+			g.state.Store(uint32(GatewayStateStopped))
+			return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "fhrp-sweep", Cause: err}
+		}
 	}
 
 	// The base pipeline goes in before any service handler: every datapath
@@ -190,10 +274,18 @@ func (g *Gateway) Start(ctx context.Context) error {
 	for _, name := range order {
 		handler := g.serviceHandlers[name]
 		if err := handler.Start(ctx); err != nil {
+			if cp, ok := handler.(cleanupPendingHandler); ok && cp.CleanupPending() {
+				g.recordCleanupPending(name)
+			}
 			// Rollback: stop already started services
-			g.rollbackStartedServices(ctx)
+			kept := g.rollbackStartedServices(ctx)
 			g.state.Store(uint32(GatewayStateError))
 			startErr := namedStartError(name, err)
+			if kept {
+				// The kept services gate out of the pipeline; Stop removes
+				// it after them.
+				return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "service-start", Cause: startErr}
+			}
 			if rmErr := g.removePipeline(ctx); rmErr != nil {
 				// The service failure is the cause the operator acts on; the
 				// pipeline left behind is reported beside it, not instead.
@@ -228,23 +320,48 @@ func namedStartError(name string, err error) error {
 	return &ErrServiceStartFailed{Service: name, Cause: err}
 }
 
-// rollbackStartedServices stops any services that were already started during a failed Start.
-func (g *Gateway) rollbackStartedServices(ctx context.Context) {
+// rollbackStartedServices stops any services that were already started
+// during a failed Start, in reverse order. When cleanup is pending (the
+// failed handler kept some, or a rollback Stop fails), it stops nothing more:
+// the services started earlier stay up, and kept is true, until Stop
+// finishes the pending cleanup and then stops them.
+func (g *Gateway) rollbackStartedServices(ctx context.Context) (kept bool) {
 	g.mu.Lock()
 	order := make([]string, len(g.activeOrder))
 	copy(order, g.activeOrder)
+	pending := len(g.cleanupPending) > 0
 	g.mu.Unlock()
+
+	// The failed handler still holds cleanup (an FHRP VIP still installed):
+	// the services started before it, the host firewall among them, stay up
+	// until Stop finishes that cleanup.
+	if pending {
+		return true
+	}
 
 	// Stop in reverse order. The start error is what the caller sees; a
 	// backend that will not stop during rollback is logged so the failure is
-	// still visible.
+	// still visible, and the rollback stops there.
 	logger := g.config.hostRuntime().Logger
 	for i := len(order) - 1; i >= 0; i-- {
 		name := order[i]
-		if handler, ok := g.serviceHandlers[name]; ok {
-			if err := handler.Stop(ctx); err != nil {
-				logger.Warn("gateway: rollback stop failed", slog.String("service", name), slog.Any("error", err))
+		handler, ok := g.serviceHandlers[name]
+		if !ok {
+			continue
+		}
+		if err := handler.Stop(ctx); err != nil {
+			logger.Warn("gateway: rollback stop failed", slog.String("service", name), slog.Any("error", err))
+			// The handler keeps what it could not release; Stop retries
+			// it, then stops the services started before it.
+			g.recordCleanupPending(name)
+			g.mu.Lock()
+			g.activeOrder = append([]string(nil), order[:i]...)
+			g.node.ActiveServices = make(map[string]bool, i)
+			for _, earlier := range g.activeOrder {
+				g.node.ActiveServices[earlier] = true
 			}
+			g.mu.Unlock()
+			return true
 		}
 	}
 
@@ -252,9 +369,44 @@ func (g *Gateway) rollbackStartedServices(ctx context.Context) {
 	g.node.ActiveServices = make(map[string]bool)
 	g.activeOrder = nil
 	g.mu.Unlock()
+	return false
 }
 
-// Stop gracefully shuts down the gateway.
+// recordCleanupPending adds a handler whose failed Start, or whose failed
+// rollback Stop, left cleanup outstanding to the list Stop finishes, once.
+func (g *Gateway) recordCleanupPending(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !slices.Contains(g.cleanupPending, name) {
+		g.cleanupPending = append(g.cleanupPending, name)
+	}
+}
+
+// finishPendingCleanups stops every handler left holding cleanup by a
+// failed Start. An entry is dropped when its Stop succeeds and kept when it
+// fails, so the next Stop tries it again.
+func (g *Gateway) finishPendingCleanups(ctx context.Context) error {
+	g.mu.Lock()
+	pending := append([]string(nil), g.cleanupPending...)
+	g.mu.Unlock()
+
+	for _, name := range pending {
+		if handler, ok := g.serviceHandlers[name]; ok {
+			if err := handler.Stop(ctx); err != nil {
+				return &ErrShutdownFailed{GatewayID: g.config.ID, Phase: "service-cleanup", Cause: &ErrServiceStopFailed{Service: name, Cause: err}}
+			}
+		}
+		g.mu.Lock()
+		g.cleanupPending = slices.DeleteFunc(g.cleanupPending, func(n string) bool { return n == name })
+		g.mu.Unlock()
+	}
+	return nil
+}
+
+// Stop gracefully shuts down the gateway. It first finishes the cleanup a
+// failed Start left with a handler, then stops the active services in
+// reverse start order, then removes the pipeline. A cleanup that fails to
+// stop is kept for the next Stop and reported as ErrShutdownFailed.
 func (g *Gateway) Stop(ctx context.Context) error {
 	currentState := GatewayState(g.state.Load())
 	if currentState == GatewayStateStopped || currentState == GatewayStateStopping {
@@ -277,6 +429,13 @@ func (g *Gateway) Stop(ctx context.Context) error {
 	copy(order, g.activeOrder)
 	g.mu.Unlock()
 
+	// A handler whose Start failed holds no active service but may still
+	// hold cleanup (an FHRP group still announcing); finish it first.
+	if err := g.finishPendingCleanups(ctx); err != nil {
+		g.state.Store(uint32(GatewayStateError))
+		return err
+	}
+
 	// Stop services in reverse order
 	for i := len(order) - 1; i >= 0; i-- {
 		name := order[i]
@@ -288,6 +447,13 @@ func (g *Gateway) Stop(ctx context.Context) error {
 			g.state.Store(uint32(GatewayStateError))
 			return &ErrShutdownFailed{GatewayID: g.config.ID, Phase: "service-stop", Cause: &ErrServiceStopFailed{Service: name, Cause: err}}
 		}
+		// A stopped service leaves the active set at once, so a Stop that
+		// fails further on is retried from the service that failed (an FHRP
+		// VIP still to release), not from one already down.
+		g.mu.Lock()
+		g.activeOrder = slices.DeleteFunc(g.activeOrder, func(n string) bool { return n == name })
+		delete(g.node.ActiveServices, name)
+		g.mu.Unlock()
 	}
 
 	// The pipeline comes out after the last service gate is gone, so no
@@ -357,63 +523,6 @@ func (g *Gateway) GetStatus() *GatewayStatus {
 	return status
 }
 
-// MeetsRequirements checks if the node meets all gateway requirements.
-func (g *Gateway) MeetsRequirements() error {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	var checks []RequirementCheck
-
-	// Check reputation
-	minRep := g.config.MinReputation
-	if minRep == 0 {
-		minRep = MinReputation
-	}
-	if g.node.Reputation < minRep {
-		checks = append(checks, RequirementCheck{
-			Name:     "reputation",
-			Required: formatFloat(minRep),
-			Actual:   formatFloat(g.node.Reputation),
-			Passed:   false,
-		})
-	}
-
-	// Check age
-	minAgeDays := g.config.MinAgeDays
-	if minAgeDays == 0 {
-		minAgeDays = MinAgeDays
-	}
-	minAge := time.Duration(minAgeDays) * 24 * time.Hour
-	actualDays := int(g.node.Age.Hours() / 24)
-	if g.node.Age < minAge {
-		checks = append(checks, RequirementCheck{
-			Name:     "age",
-			Required: formatDays(minAgeDays),
-			Actual:   formatDays(actualDays),
-			Passed:   false,
-		})
-	}
-
-	// Check uptime
-	minUptime := g.config.MinUptimePct
-	if minUptime == 0 {
-		minUptime = MinUptimePct
-	}
-	if g.node.Uptime < minUptime {
-		checks = append(checks, RequirementCheck{
-			Name:     "uptime",
-			Required: formatPercent(minUptime),
-			Actual:   formatPercent(g.node.Uptime),
-			Passed:   false,
-		})
-	}
-
-	if len(checks) > 0 {
-		return &ErrRequirementsNotMet{GatewayID: g.config.ID, Checks: checks}
-	}
-	return nil
-}
-
 // IsRunning returns true if the gateway is running.
 func (g *Gateway) IsRunning() bool {
 	state := GatewayState(g.state.Load())
@@ -471,16 +580,6 @@ func (g *Gateway) ActiveServices() []string {
 	return result
 }
 
-// SetNodeMetrics updates the node metrics used for requirement checks.
-func (g *Gateway) SetNodeMetrics(reputation float64, age time.Duration, uptime float64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.node.Reputation = reputation
-	g.node.Age = age
-	g.node.Uptime = uptime
-	g.node.UpdatedAt = time.Now()
-}
-
 // Uptime returns how long the gateway has been running.
 func (g *Gateway) Uptime() time.Duration {
 	g.mu.RLock()
@@ -489,35 +588,6 @@ func (g *Gateway) Uptime() time.Duration {
 		return 0
 	}
 	return time.Since(g.startedAt)
-}
-
-// formatFloat formats a float64 with 2 decimal places.
-func formatFloat(v float64) string {
-	return formatPercent(v * 100)[0 : len(formatPercent(v*100))-1]
-}
-
-// formatDays formats days as a string.
-func formatDays(days int) string {
-	return string(rune('0'+days/100)) + string(rune('0'+(days%100)/10)) + string(rune('0'+days%10)) + " days"
-}
-
-// formatPercent formats a percentage.
-func formatPercent(pct float64) string {
-	whole := int(pct)
-	frac := int((pct - float64(whole)) * 10)
-	if frac < 0 {
-		frac = -frac
-	}
-	result := ""
-	if whole == 0 {
-		result = "0"
-	} else {
-		for whole > 0 {
-			result = string(rune('0'+whole%10)) + result
-			whole /= 10
-		}
-	}
-	return result + "." + string(rune('0'+frac)) + "%"
 }
 
 // FirewallHealth returns the firewall service health snapshot, or false
@@ -582,7 +652,7 @@ func (g *Gateway) LBService() (*loadbalancer.Service, bool) {
 func (g *Gateway) lbService() (*loadbalancer.Service, error) {
 	svc, ok := g.LBService()
 	if !ok {
-		return nil, &ErrServiceNotActive{Service: ServiceLoadBalancer}
+		return nil, g.serviceNotActive(ServiceLoadBalancer)
 	}
 	return svc, nil
 }
@@ -686,7 +756,7 @@ func (g *Gateway) NAT64Service() (*nat64.Service, bool) {
 func (g *Gateway) NAT64Status(ctx context.Context) (nat64.Health, error) {
 	svc, ok := g.NAT64Service()
 	if !ok {
-		return nat64.Health{}, &ErrServiceNotActive{Service: ServiceNAT64}
+		return nat64.Health{}, g.serviceNotActive(ServiceNAT64)
 	}
 	return svc.Health(), nil
 }

@@ -43,6 +43,7 @@ service SDNService {
 
   // Policy operations
   rpc ApplyPolicy(ApplyPolicyRequest) returns (ApplyPolicyResponse);
+  rpc CreatePolicy(CreatePolicyRequest) returns (CreatePolicyResponse);
   rpc GetPolicy(GetPolicyRequest) returns (GetPolicyResponse);
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
@@ -52,6 +53,13 @@ service SDNService {
   rpc UpdateNetworkZone(UpdateNetworkZoneRequest) returns (UpdateNetworkZoneResponse);
   rpc DeleteNetworkZone(DeleteNetworkZoneRequest) returns (DeleteNetworkZoneResponse);
   rpc ListNetworkZones(ListNetworkZonesRequest) returns (ListNetworkZonesResponse);
+
+  // GetNetworkTopology returns how the networks of the host that is asked
+  // hang together: its bridges and ports, what is behind them, and the links
+  // between them, read at the call. The system tenant gets all of it; a
+  // caller of another tenant gets the ports that carry its tenant's id,
+  // their bridges and the links between them.
+  rpc GetNetworkTopology(GetNetworkTopologyRequest) returns (GetNetworkTopologyResponse);
 
   // Streaming logs
   rpc StreamFlowLogs(StreamFlowLogsRequest) returns (stream FlowLogEntry);
@@ -618,6 +626,17 @@ message ApplyPolicyResponse {
   Policy policy = 2;
 }
 
+// CreatePolicyRequest creates a policy only when its ID has no record.
+message CreatePolicyRequest {
+  string policy_id = 1;
+  PolicyConfig config = 2;
+}
+
+message CreatePolicyResponse {
+  Status status = 1;
+  Policy policy = 2;
+}
+
 message GetPolicyRequest {
   string policy_id = 1;
 }
@@ -781,4 +800,110 @@ message ListNetworkZonesRequest {
 
 message ListNetworkZonesResponse {
   repeated NetworkZone zones = 1;
+}
+
+// GetNetworkTopology request/response
+message GetNetworkTopologyRequest {
+  // pagination pages by host; sort_by is "id" (the default) or "name".
+  PaginationRequest pagination = 1;
+}
+
+message GetNetworkTopologyResponse {
+  NetworkTopology topology = 1;
+}
+
+// NetworkTopology is a snapshot of the network as it is built.
+message NetworkTopology {
+  repeated TopologyHost hosts = 1;
+  // links are the links with an end on one of hosts. A link names both of
+  // its ends, so a page stands alone.
+  repeated TopologyLink links = 2;
+  PaginationResponse pagination = 3;
+}
+
+// TopologyHostState says whether a host answered.
+enum TopologyHostState {
+  TOPOLOGY_HOST_STATE_UNSPECIFIED = 0;
+  TOPOLOGY_HOST_STATE_ANSWERING = 1;
+  // The host is a member of the cluster whose record is absent or more than
+  // 90 seconds old. It has what its last record had.
+  TOPOLOGY_HOST_STATE_NOT_ANSWERING = 2;
+}
+
+// TopologyHost is one host's part of the network.
+message TopologyHost {
+  // id is the host's cluster node id, or its name when it is in no cluster.
+  string id = 1;
+  // name is the host's name; empty for a caller outside the system tenant.
+  string name = 2;
+  TopologyHostState state = 3;
+  // read_at is when the host's switch was read.
+  google.protobuf.Timestamp read_at = 4;
+  repeated TopologyBridge bridges = 5;
+}
+
+// TopologyBridge is a bridge with its ports. The counts are absent for a
+// caller outside the system tenant.
+message TopologyBridge {
+  string id = 1;
+  string name = 2;
+  repeated TopologyPort ports = 3;
+  optional uint32 port_count = 4;
+  optional uint32 flow_count = 5;
+}
+
+// TopologyPort is a port and what is behind it. The instance and tenant
+// fields come from the port's external_ids and are empty when it has none.
+message TopologyPort {
+  string id = 1;
+  string name = 2;
+  // type is the Open vSwitch interface type (system, internal, patch,
+  // vxlan, ...), or "bond".
+  string type = 3;
+  PortStatus status = 4;
+  // vlan is the port's access VLAN, 0 when it has none.
+  uint32 vlan = 5;
+  string instance_id = 6;
+  // instance_kind is "vm", "container" or "device".
+  string instance_kind = 7;
+  string tenant_id = 8;
+}
+
+// TopologyLinkKind is what makes a link.
+enum TopologyLinkKind {
+  TOPOLOGY_LINK_KIND_UNSPECIFIED = 0;
+  TOPOLOGY_LINK_KIND_PATCH = 1;    // a pair of patch ports
+  TOPOLOGY_LINK_KIND_TUNNEL = 2;   // a tunnel port of the switch
+  TOPOLOGY_LINK_KIND_OVERLAY = 3;  // a tunnel of the platform's overlay
+}
+
+// TopologyLinkState is the state of a link.
+enum TopologyLinkState {
+  TOPOLOGY_LINK_STATE_UNSPECIFIED = 0;  // the switch does not tell
+  TOPOLOGY_LINK_STATE_UP = 1;
+  TOPOLOGY_LINK_STATE_DOWN = 2;         // one of the ends is down
+  TOPOLOGY_LINK_STATE_OPEN = 3;         // one end only is known
+}
+
+// TopologyLink joins two ends.
+message TopologyLink {
+  TopologyLinkKind kind = 1;
+  // segment is the tunnel's segment (VNI or key), 0 when it has none.
+  uint32 segment = 2;
+  TopologyLinkState state = 3;
+  // a is a known end.
+  TopologyLinkEnd a = 4;
+  // b is the other end. On an open link it holds only what a says of it:
+  // the port a patch port names as its peer, or a tunnel's far address.
+  TopologyLinkEnd b = 5;
+}
+
+// TopologyLinkEnd is one end of a link.
+message TopologyLinkEnd {
+  string host_id = 1;
+  string bridge = 2;
+  string port = 3;
+  // address is a tunnel's end address; empty for a patch port and for a
+  // caller outside the system tenant.
+  string address = 4;
 }

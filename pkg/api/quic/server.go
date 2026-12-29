@@ -25,6 +25,7 @@ import (
 
 	quicgo "github.com/quic-go/quic-go"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -130,6 +131,8 @@ func (s *Server) Start() error {
 
 	// Configure QUIC transport
 	quicConfig := &quicgo.Config{
+		// Owner ruling 369 d: no early data where boot delivery is served.
+		Allow0RTT:                      false,
 		MaxIdleTimeout:                 s.config.MaxIdleTimeout,
 		MaxIncomingStreams:             s.config.MaxIncomingStreams,
 		MaxIncomingUniStreams:          s.config.MaxIncomingUniStreams,
@@ -234,7 +237,10 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 	// handlers that bind a request to its own connection (diskless boot)
 	// read the handshake's exporter.
 	tlsState := conn.ConnectionState().TLS
-	connCtx := WithConnectionTLS(s.ctx, &tlsState)
+	// Accept returns after the handshake: the boot delivery window starts
+	// here, and the connection carries at most one delivery (owner ruling
+	// 369 d).
+	connCtx := channelbind.WithBootConn(WithConnectionTLS(s.ctx, &tlsState), channelbind.NewBootConn(time.Now()))
 
 	for s.running.Load() {
 		stream, err := conn.AcceptStream(s.ctx)
@@ -253,6 +259,7 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 
 		if s.activeStreams.Load() >= int64(s.config.MaxStreams) {
 			s.logger.Warn("Maximum concurrent streams reached")
+			stream.CancelRead(0)
 			if err := stream.Close(); err != nil {
 				slog.Debug("QUIC stream close failed (max-streams reject)",
 					slog.Int64("stream_id", int64(stream.StreamID())),
@@ -286,16 +293,30 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		slog.Int64("active_streams", s.activeStreams.Load()),
 	)
 
+	defer func() {
+		// A request is one frame and nothing after it is read. Without
+		// CancelRead the client's later FIN stays unread, the stream never
+		// completes and keeps counting against MaxIncomingStreams.
+		stream.CancelRead(0)
+		if cerr := stream.Close(); cerr != nil {
+			slog.Debug("QUIC stream close error",
+				slog.String("remote_addr", remoteAddr),
+				slog.Int64("stream_id", streamID),
+				slog.String("error", cerr.Error()),
+			)
+		}
+	}()
 	// Goroutine-level panic guard: write an error response before the stream
 	// closes so the client never sees a bare EOF from a panicking handler.
-	var panicResp *quicwire.Response
+	// Deferred after the close above, so it runs first. The panic value goes
+	// to the log, not to the client.
 	defer func() {
 		if r := recover(); r != nil {
 			s.totalErrors.Add(1)
 			s.logger.Errorf("QUIC stream handler panic: %v\n%s", r, debug.Stack())
-			panicResp = &quicwire.Response{
+			panicResp := &quicwire.Response{
 				Status:  quicwire.StatusInternalError,
-				Payload: []byte(fmt.Sprintf("internal server error: %v", r)),
+				Payload: []byte("internal server error"),
 			}
 			if werr := quicwire.WriteResponse(stream, panicResp); werr != nil {
 				slog.Debug("QUIC WriteResponse failed after panic recovery",
@@ -303,15 +324,6 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 					slog.String("error", werr.Error()),
 				)
 			}
-		}
-	}()
-	defer func() {
-		if cerr := stream.Close(); cerr != nil {
-			slog.Debug("QUIC stream close error",
-				slog.String("remote_addr", remoteAddr),
-				slog.Int64("stream_id", streamID),
-				slog.String("error", cerr.Error()),
-			)
 		}
 	}()
 
@@ -359,6 +371,8 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		}
 	}
 
+	resp = boundedResponse(resp)
+
 	respPayloadLen := 0
 	if resp != nil {
 		respPayloadLen = len(resp.Payload)
@@ -391,6 +405,20 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		slog.String("status", quicwire.StatusToString(resp.Status)),
 		slog.Int64("elapsed_us", elapsed.Microseconds()),
 	)
+}
+
+// boundedResponse returns resp, or a StatusResourceExhausted response in its
+// place when its payload is larger than a frame carries: WriteResponse writes
+// nothing of such a response, so the client would see the stream close with no
+// status.
+func boundedResponse(resp *quicwire.Response) *quicwire.Response {
+	if resp == nil || len(resp.Payload) <= int(quicwire.MaxPayloadSize) {
+		return resp
+	}
+	return &quicwire.Response{
+		Status:  quicwire.StatusResourceExhausted,
+		Payload: []byte(ErrResponseTooLarge{Size: len(resp.Payload)}.Error()),
+	}
 }
 
 // ctxErrString returns the context error string, or "nil" if the context has

@@ -1,0 +1,24 @@
+version: "1.0"
+disk:
+  device: /dev/vda
+  partition_table: gpt
+  efi_size: 600
+  filesystem: lvm
+  lvm:
+    volume_group: vgfixture
+    logical_volume: lvroot
+os:
+  name: alpine
+  version: "3.22.2"
+  architecture: x86_64
+  hostname: fixture-node
+  mirror: https://mirror.example.com/alpine
+  filesystem_type: lvm
+  packages:
+    - openssh
+security:
+  tpm:
+    enabled: true
+    seal_pcrs: [7, 11]
+  secure_boot:
+    enabled: false

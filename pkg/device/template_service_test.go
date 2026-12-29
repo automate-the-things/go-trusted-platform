@@ -66,7 +66,7 @@ network:
   interfaces:
     - name: eth0
       type: static
-      ipv4-address: 10.4.200.3/24
+      ipv4-address: 192.0.2.3/24
 `)
 }
 
@@ -148,6 +148,22 @@ func TestTemplateService_Save_NameRequired(t *testing.T) {
 	count, err := service.Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, count)
+}
+
+func TestTemplateService_Update_NameRequired(t *testing.T) {
+	ds := testTemplateServiceDatastore(t)
+	ctx := context.Background()
+
+	service, err := NewTemplateService(ds)
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceTemplate{ID: 1, Name: "workers"}))
+
+	err = service.Update(ctx, &entities.DeviceTemplate{ID: 1})
+	assert.IsType(t, ErrTemplateNameRequired{}, err)
+
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "workers", stored.Name, "a refused update keeps the stored name")
 }
 
 func TestTemplateService_Save_DAOError(t *testing.T) {
@@ -738,15 +754,17 @@ func TestTemplateService_ToProfile_CarriesDICEOverrides(t *testing.T) {
 	const diceID = "a1b2c3d4e5f60718"
 	fwHash := strings.Repeat("ab", entities.GoldenFWHashBytes)
 	profile, err := service.ToProfileWithConfigOverrides(ctx, template.ID,
-		&entities.DeviceProfile{Name: "dice-node", DICEDeviceID: diceID, GoldenFWHash: fwHash}, nil)
+		&entities.DeviceProfile{Name: "dice-node", DICEDeviceID: diceID, GoldenFWHash: fwHash, DeviceClass: entities.DeviceClassNRF54L15}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, diceID, profile.DICEDeviceID)
+	assert.Equal(t, entities.DeviceClassNRF54L15, profile.DeviceClass)
 	assert.Equal(t, fwHash, profile.GoldenFWHash)
 
 	bare, err := service.ToProfile(ctx, template.ID, &entities.DeviceProfile{Name: "plain"})
 	require.NoError(t, err)
 	assert.Empty(t, bare.DICEDeviceID)
 	assert.Empty(t, bare.GoldenFWHash)
+	assert.Empty(t, bare.DeviceClass)
 }
 
 func TestTemplateService_ToProfile_NoConfig(t *testing.T) {
@@ -928,11 +946,11 @@ func TestTemplateService_ToProfile_OverrideNetworkConfig(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:     100,
-				StaticIP: "192.168.1.10",
+				StaticIP: "192.0.2.10",
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
-				StaticIP: "10.0.0.10",
+				StaticIP: "198.51.100.10",
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN: 999,
@@ -982,7 +1000,7 @@ func TestTemplateService_ToProfileWithConfigOverrides(t *testing.T) {
 				map[string]interface{}{
 					"name":         "eth0",
 					"type":         "static",
-					"ipv4-address": "10.4.200.104/24",
+					"ipv4-address": "192.0.2.104/24",
 				},
 			},
 		},
@@ -1174,7 +1192,7 @@ func TestTemplateService_ToProfile_OverrideIdentityAndZone(t *testing.T) {
 		MACAddress: "52:54:00:aa:bb:cc",
 		Zone:       "lab",
 		Networks: map[string]*entities.NetworkPhaseConfig{
-			"lab-dmz": {VLAN: 42, StaticIP: "10.42.0.7"},
+			"lab-dmz": {VLAN: 42, StaticIP: "203.0.113.7"},
 		},
 		PostEnrollmentNetwork: "lab-dmz",
 	})
@@ -1185,7 +1203,7 @@ func TestTemplateService_ToProfile_OverrideIdentityAndZone(t *testing.T) {
 	assert.Equal(t, "lab", profile.Zone)
 	// The network beside them still arrives, and the selector resolves to it.
 	require.NotNil(t, profile.GetPostEnrollmentNetworkConfig())
-	assert.Equal(t, "10.42.0.7", profile.GetPostEnrollmentNetworkConfig().StaticIP)
+	assert.Equal(t, "203.0.113.7", profile.GetPostEnrollmentNetworkConfig().StaticIP)
 }
 
 // TestTemplateService_ToProfile_EmptyIdentityLeavesZeroValues is the negative:

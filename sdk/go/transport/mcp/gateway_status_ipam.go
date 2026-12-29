@@ -255,7 +255,6 @@ type gatewayStatusWire struct {
 	NodeID        string     `json:"node_id"`
 	ModeBitmask   uint32     `json:"mode_bitmask"`
 	Tier          string     `json:"tier"`
-	Reputation    float64    `json:"reputation"`
 	UptimeSeconds uint64     `json:"uptime_seconds"`
 	Healthy       bool       `json:"healthy"`
 	StartedAt     *time.Time `json:"started_at"`
@@ -267,7 +266,6 @@ func (w *gatewayStatusWire) toPb() *platformv1.GatewayStatus {
 		NodeId:        w.NodeID,
 		Modes:         w.ModeBitmask,
 		Tier:          w.Tier,
-		Reputation:    w.Reputation,
 		UptimeSeconds: w.UptimeSeconds,
 		Healthy:       w.Healthy,
 	}
@@ -326,6 +324,7 @@ type ipAllocationWire struct {
 	Hostname    string    `json:"hostname"`
 	AllocatedAt time.Time `json:"allocated_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
+	Status      string    `json:"status"`
 }
 
 func (w *ipAllocationWire) toPb() *platformv1.IPAllocation {
@@ -336,6 +335,7 @@ func (w *ipAllocationWire) toPb() *platformv1.IPAllocation {
 		Hostname:    w.Hostname,
 		AllocatedAt: timestampOrNil(w.AllocatedAt),
 		ExpiresAt:   timestampOrNil(w.ExpiresAt),
+		Status:      w.Status,
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -541,7 +542,7 @@ func TestRegisterHealthCheckersMock_WithCAService(t *testing.T) {
 	}
 
 	// Set a mock CA service
-	d.caService = &CAGRPCService{}
+	d.caService = &CAGRPCService{logger: logging.DefaultLogger(), initCA: func(context.Context) (quicbaasca.CACertificateAuthority, error) { return nil, nil }}
 
 	// Re-register health checkers
 	d.registerHealthCheckers()
@@ -565,7 +566,7 @@ func TestRegisterHealthCheckersMock_WithAllServices(t *testing.T) {
 	}
 
 	// Manually set some services for testing
-	d.caService = &CAGRPCService{}
+	d.caService = &CAGRPCService{logger: logging.DefaultLogger(), initCA: func(context.Context) (quicbaasca.CACertificateAuthority, error) { return nil, nil }}
 	d.sdnService = &SDNService{}
 	d.kmsService = &KMSService{}
 	d.iamService = &IAMService{}
@@ -596,7 +597,7 @@ func TestRegisterHealthCheckersMock_VerifyLogOnFailure(t *testing.T) {
 	}
 
 	// Set services
-	d.caService = &CAGRPCService{}
+	d.caService = &CAGRPCService{logger: logging.DefaultLogger(), initCA: func(context.Context) (quicbaasca.CACertificateAuthority, error) { return nil, nil }}
 
 	// Re-register should log warnings but not panic
 	d.registerHealthCheckers()
@@ -637,7 +638,7 @@ func TestQUICListenAddrMock_WithServerAvailable(t *testing.T) {
 func TestQUICListenAddrMock_FallbackToConfig(t *testing.T) {
 	config := testConfig("/tmp/test-daemon-mock-quic-addr-fallback.sock")
 	config.EnableQUIC = false
-	config.QUICListenAddr = "192.168.1.1:9444"
+	config.QUICListenAddr = "192.0.2.1:9444"
 
 	d, err := New(config)
 	if err != nil {
@@ -645,8 +646,8 @@ func TestQUICListenAddrMock_FallbackToConfig(t *testing.T) {
 	}
 
 	addr := d.QUICListenAddr()
-	if addr != "192.168.1.1:9444" {
-		t.Errorf("QUICListenAddr() = %q, want %q", addr, "192.168.1.1:9444")
+	if addr != "192.0.2.1:9444" {
+		t.Errorf("QUICListenAddr() = %q, want %q", addr, "192.0.2.1:9444")
 	}
 }
 

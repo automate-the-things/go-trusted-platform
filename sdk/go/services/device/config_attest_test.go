@@ -66,12 +66,13 @@ func TestClient_AttestDevice(t *testing.T) {
 	fake := &fakeConfigAttestClient{attestResp: &platformv1.AttestDeviceResponse{DeviceId: 42, Verified: true}}
 	evidence := []byte{0x01, 0x02, 0x03}
 
-	resp, err := NewClientFromGRPC(fake).AttestDevice(context.Background(), 42, evidence)
+	resp, err := NewClientFromGRPC(fake).AttestDeviceWithChallenge(context.Background(), 42, "c1", evidence)
 	if err != nil {
-		t.Fatalf("AttestDevice: %v", err)
+		t.Fatalf("AttestDeviceWithChallenge: %v", err)
 	}
-	if fake.attestReq.GetDeviceId() != "42" || !bytes.Equal(fake.attestReq.GetEvidence(), evidence) {
-		t.Errorf("request = %+v, want device 42 with the evidence", fake.attestReq)
+	if fake.attestReq.GetDeviceId() != "42" || fake.attestReq.GetChallengeId() != "c1" ||
+		!bytes.Equal(fake.attestReq.GetEvidence(), evidence) {
+		t.Errorf("request = %+v, want device 42, challenge c1 and the evidence", fake.attestReq)
 	}
 	if !resp.GetVerified() {
 		t.Error("the verified result was not reported")
@@ -88,10 +89,10 @@ func TestClient_ConfigAttestErrors(t *testing.T) {
 		t.Fatalf("FindConfigForDevice err = %v, want ErrFindConfigForDeviceFailed wrapping the cause", err)
 	}
 
-	_, err = client.AttestDevice(context.Background(), 7, nil)
+	_, err = client.AttestDeviceWithChallenge(context.Background(), 7, "c1", nil)
 	var attest *ErrAttestDeviceFailed
 	if !errors.As(err, &attest) || attest.ID != 7 || !errors.Is(err, cause) {
-		t.Fatalf("AttestDevice err = %v, want ErrAttestDeviceFailed for 7 wrapping the cause", err)
+		t.Fatalf("AttestDeviceWithChallenge err = %v, want ErrAttestDeviceFailed for 7 wrapping the cause", err)
 	}
 	if !strings.Contains(err.Error(), "7") {
 		t.Errorf("message %q does not name the device", err.Error())

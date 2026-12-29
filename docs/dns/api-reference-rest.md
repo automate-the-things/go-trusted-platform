@@ -1,6 +1,6 @@
 # DNS REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-26
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `/api/v1/dns` routes as served by `pkg/webservice/v1/rest/dns/`. The
 > cross-transport matrix and authorization are [api.md](api.md).
 
@@ -82,8 +82,9 @@ POST /api/v1/dns/zones
 ```
 
 Only `name` is required. The response is `CreateZoneResponse`,
-`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. There is
-no conflict check: creating a name that already exists saves over it.
+`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. A name
+that is already a zone, in any letter case, with or without its trailing dot
+and whichever tenant holds it, answers 409 and the stored zone is unchanged.
 
 A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `RecordSet`: `soa` plus one list per type (`aRecords`, `aaaaRecords`,
@@ -91,11 +92,6 @@ A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `caaRecords`, `tlsaRecords`, `dnskeyRecords`, `dsRecords`, `rrsigRecords`,
 `nsecRecords`, `nsec3Records`, `nsec3paramRecords`). An unset message field
 (`records`, `soa`) is `null`. The zone carries no timestamps.
-
-The web console reads these messages typed as the SDK's `Zone`,
-`ListZonesResponse` and `GetZoneResponse` (`web/src/lib/dns-wire.ts`); until
-#445 it read them untyped, accepting both the lowercase per-type keys the old
-REST document used (`a`, `mx`, `soa`) and the camelCase ones.
 
 ### ListZones
 
@@ -209,7 +205,8 @@ POST /api/v1/dns/register
 ```
 
 Returns `{"status": {"success": true, "message": "registration successful"}, "zone": { ... }}`.
-Registration checks only that the zone name is free ([api.md](api.md) §6).
+Which names may be registered is set by the `allow-*registration` keys
+([configuration.md](configuration.md)).
 
 ## Errors
 
@@ -218,12 +215,13 @@ status and `error` set to the message.
 
 | Status | Cause |
 |--------|-------|
-| 400 | Malformed body, missing zone name, record type, record name, `fqdn` or `ip`, or an unsupported record type |
+| 400 | Malformed body, missing zone name, record type, record name, `fqdn` or `ip`, an unsupported record type, or an FQDN or IP that registration refuses |
 | 401 | Not authenticated |
-| 403 | Caller lacks the `admin` role, or (daemon REST listener) is bound to a tenant other than the DNS backend's tenant (`platform_tenant_id`); the request never reaches the DNS service, and with no backend tenant configured only an untenanted caller is served |
+| 403 | Caller lacks the `admin` role, or (daemon REST listener) is bound to a tenant other than the DNS backend's tenant; the request never reaches the DNS service, and with no backend tenant configured only an untenanted caller is served |
 | 404 | Unknown zone or record |
+| 409 | Registration of a zone name that is taken, or of a kind the configuration does not allow |
 | 500 | Store, signing or registration failure |
-| 503 | No DNS backend: the daemon has no `dns:` section (code `SERVICE_NOT_CONFIGURED`) |
+| 503 | No DNS backend: the daemon has no `dns:` section. The body carries `reason` `SERVICE_NOT_CONFIGURED` and `service` `dns` |
 
 ## curl Examples
 

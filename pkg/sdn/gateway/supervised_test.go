@@ -18,12 +18,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
 
@@ -47,6 +50,17 @@ type fakeSupervisor struct {
 
 	// unsupervised are the services that have not moved out of process.
 	unsupervised map[string]bool
+
+	// views are the supervisor views ServiceProcessView returns.
+	views map[string]ProcessView
+}
+
+func (f *fakeSupervisor) ServiceProcessView(service string) (ProcessView, error) {
+	view, ok := f.views[service]
+	if !ok {
+		return ProcessView{}, errors.New("no process places " + service)
+	}
+	return view, nil
 }
 
 func newFakeSupervisor() *fakeSupervisor {
@@ -59,6 +73,8 @@ func newFakeSupervisor() *fakeSupervisor {
 		snapshots: map[string]*gwstate.Snapshot{},
 
 		unsupervised: map[string]bool{},
+
+		views: map[string]ProcessView{},
 	}
 }
 
@@ -99,14 +115,13 @@ func (f *fakeSupervisor) Apply(_ context.Context, desired *gwstate.DesiredConfig
 	return f.applyState, f.applyErr
 }
 
-// newSupervisedGateway builds a supervised gateway that already meets its
-// admission gates, the way gatewayd's assembly does with SetNodeMetrics.
+// newSupervisedGateway builds a supervised gateway the way gatewayd's
+// assembly does.
 func newSupervisedGateway(t *testing.T, sup ServiceSupervisor) *Gateway {
 	t.Helper()
 	cfg := supervisedConfig(sup)
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(cfg.MinReputation, time.Duration(cfg.MinAgeDays)*24*time.Hour, cfg.MinUptimePct)
 	return gw
 }
 
@@ -116,7 +131,7 @@ func newSupervisedGateway(t *testing.T, sup ServiceSupervisor) *Gateway {
 func supervisedConfig(sup ServiceSupervisor) *GatewayConfig {
 	cfg := baseGatewayConfig("supervised-gw")
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
-	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "10.0.100.0/24"}
+	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "192.0.2.0/24"}
 	cfg.ManagementVPN = validVPNServiceConfig()
 	cfg.Supervisor = sup
 	return cfg
@@ -218,7 +233,7 @@ func TestSupervisedSnapshot_CarriesTheChildsBGPPeers(t *testing.T) {
 		RouterID:         "203.0.113.4",
 		PeerCount:        1,
 		EstablishedPeers: 1,
-		Peers:            []gwstate.BGPPeerState{{Address: "10.255.0.2", ASN: 64512, State: "established"}},
+		Peers:            []gwstate.BGPPeerState{{Address: "203.0.113.2", ASN: 64512, State: "established"}},
 	}
 	sup.snapshots[ServiceTransit] = &gwstate.Snapshot{BGP: childBGP}
 	gw := supervisedTransitGateway(t, sup)
@@ -388,6 +403,48 @@ func TestSupervisedStart_StartsEverySectionThroughTheSupervisor(t *testing.T) {
 	assert.ElementsMatch(t, []string{ServiceFirewall, ServiceNAT, ServiceManagementVPN}, sup.stopped)
 }
 
+// The supervisor parent sweeps a crashed predecessor's recorded VIPs when
+// no datapath child will start, and leaves them to that child when one
+// will (#1716 Codex round 4).
+func TestSupervisedStart_SweepsRecordedVIPsWhenNoDatapathChildStarts(t *testing.T) {
+	vip := netip.MustParsePrefix("192.0.2.1/24")
+	for _, tc := range []struct {
+		name     string
+		firewall bool
+		swept    bool
+	}{
+		{name: "no datapath child", firewall: false, swept: true},
+		{name: "datapath child", firewall: true, swept: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+			require.NoError(t, fhrp.NewInventory(path).Record("trusted0", 10, vip))
+			programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{vip: true}}
+			cfg := supervisedConfig(newFakeSupervisor())
+			cfg.NAT = nil
+			if !tc.firewall {
+				cfg.Firewall = nil
+			}
+			cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+			gw, err := NewGateway(cfg)
+			require.NoError(t, err)
+
+			require.NoError(t, gw.Start(context.Background()))
+			t.Cleanup(func() { _ = gw.Stop(context.Background()) })
+			entries, err := fhrp.NewInventory(path).Entries()
+			require.NoError(t, err)
+			if tc.swept {
+				assert.Equal(t, []netip.Prefix{vip}, programmer.Deleted())
+				assert.Empty(t, entries)
+			} else {
+				assert.Empty(t, programmer.Deleted())
+				assert.True(t, programmer.holds(vip))
+				assert.Len(t, entries, 1)
+			}
+		})
+	}
+}
+
 func TestSupervisedStart_AFailedServiceRollsBackTheStartedOnes(t *testing.T) {
 	sup := newFakeSupervisor()
 	sup.startErr[ServiceNAT] = errors.New("datapath process exited: signal killed")
@@ -501,4 +558,46 @@ func TestServiceReports_OneEntryPerHandlerInRegistrationOrder(t *testing.T) {
 	assert.True(t, reports[0].Active)
 	assert.NoError(t, reports[0].Health)
 	assert.Error(t, reports[2].Health)
+}
+
+// The row's "restart with backoff, sd_notify-style readiness and health"
+// is only visible to an operator through the report: a supervised service
+// carries its process's supervisor view (#2610 slice 4), and a service
+// that still runs in-process carries none rather than an invented one.
+func TestServiceReports_CarrySupervisorView(t *testing.T) {
+	sup := newFakeSupervisor()
+	sup.unsupervised[ServiceManagementVPN] = true
+	view := ProcessView{
+		Process:          "datapath",
+		State:            ProcessBackoff,
+		PID:              0,
+		RestartsInWindow: 2,
+		Backoff:          4 * time.Second,
+		LastExit:         errors.New("signal: killed"),
+		LastStatus:       "programming flows",
+		Memory:           &ProcessMemory{Current: 1 << 20, Peak: 8 << 20, HasPeak: true, OOMKill: 1},
+	}
+	sup.views[ServiceFirewall] = view
+	sup.views[ServiceNAT] = ProcessView{Process: "datapath", State: ProcessRunning, PID: 4242}
+	gw := newSupervisedGateway(t, sup)
+
+	byName := map[string]ServiceReport{}
+	for _, report := range gw.ServiceReports() {
+		byName[report.Name] = report
+	}
+	require.NotNil(t, byName[ServiceFirewall].Process)
+	assert.Equal(t, view, *byName[ServiceFirewall].Process)
+	require.NotNil(t, byName[ServiceNAT].Process)
+	assert.Equal(t, ProcessRunning, byName[ServiceNAT].Process.State)
+	assert.Equal(t, 4242, byName[ServiceNAT].Process.PID)
+	assert.Nil(t, byName[ServiceManagementVPN].Process, "an in-process service has no supervisor view")
+
+	// A supervisor that cannot say (an unplaced service) leaves the view
+	// out; the report's Active and Health still say what is known.
+	delete(sup.views, ServiceNAT)
+	for _, report := range gw.ServiceReports() {
+		if report.Name == ServiceNAT {
+			assert.Nil(t, report.Process)
+		}
+	}
 }

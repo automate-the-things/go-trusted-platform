@@ -42,13 +42,13 @@ func TestPXEErrors_ErrorMessages(t *testing.T) {
 		},
 		{
 			name:     "ErrMACDiscoveryFailed",
-			err:      ErrMACDiscoveryFailed{BMCAddress: "10.0.0.1", Cause: errors.New("conn refused")},
-			contains: "10.0.0.1",
+			err:      ErrMACDiscoveryFailed{BMCAddress: "192.0.2.1", Cause: errors.New("conn refused")},
+			contains: "192.0.2.1",
 		},
 		{
 			name:     "ErrMACDiscoveryFailed_NilCause",
-			err:      ErrMACDiscoveryFailed{BMCAddress: "10.0.0.1"},
-			contains: "10.0.0.1",
+			err:      ErrMACDiscoveryFailed{BMCAddress: "192.0.2.1"},
+			contains: "192.0.2.1",
 		},
 		{
 			name:     "ErrDuplicateMAC",
@@ -98,7 +98,7 @@ func TestPXEErrors_Unwrap(t *testing.T) {
 	})
 
 	t.Run("ErrMACDiscoveryFailed", func(t *testing.T) {
-		err := ErrMACDiscoveryFailed{BMCAddress: "10.0.0.1", Cause: cause}
+		err := ErrMACDiscoveryFailed{BMCAddress: "192.0.2.1", Cause: cause}
 		if !errors.Is(err, cause) {
 			t.Error("expected Unwrap to return cause")
 		}

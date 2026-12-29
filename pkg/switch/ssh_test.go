@@ -60,7 +60,7 @@ func TestNewSSHExecutor_NilConfig(t *testing.T) {
 
 func TestNewSSHExecutor_MissingKeyFile(t *testing.T) {
 	config := &Config{
-		Host:           "10.0.0.1",
+		Host:           "192.0.2.1",
 		Port:           22,
 		User:           "admin",
 		SSHKey:         "/nonexistent/path/to/key",
@@ -74,8 +74,8 @@ func TestNewSSHExecutor_MissingKeyFile(t *testing.T) {
 	if !errors.As(err, &connErr) {
 		t.Fatalf("expected ErrSSHConnectionFailed, got: %T %v", err, err)
 	}
-	if connErr.Host != "10.0.0.1" {
-		t.Fatalf("expected host '10.0.0.1', got: %s", connErr.Host)
+	if connErr.Host != "192.0.2.1" {
+		t.Fatalf("expected host '192.0.2.1', got: %s", connErr.Host)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestNewSSHExecutor_InvalidKeyContent(t *testing.T) {
 	}
 
 	config := &Config{
-		Host:           "10.0.0.1",
+		Host:           "192.0.2.1",
 		Port:           22,
 		User:           "admin",
 		SSHKey:         tmpFile,
@@ -108,7 +108,7 @@ func TestNewSSHExecutor_InvalidKeyContent(t *testing.T) {
 // rejection happens before any network I/O.
 func TestNewSSHExecutor_MissingKnownHostsPath(t *testing.T) {
 	config := &Config{
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		Port:   22,
 		User:   "admin",
 		SSHKey: writeTestSSHKey(t),

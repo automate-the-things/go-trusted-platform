@@ -274,7 +274,7 @@ func TestCiscoNexus_Configure_VLANsOnly(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		VLANs: []VLANConfig{
@@ -302,7 +302,7 @@ func TestCiscoNexus_Configure_PortsOnly(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		Ports: []PortConfig{
@@ -329,7 +329,7 @@ func TestCiscoNexus_Configure_EmptyConfig(t *testing.T) {
 
 	switchConfig := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -354,7 +354,7 @@ func TestCiscoNexus_Configure_NilConfig(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -379,7 +379,7 @@ func TestCiscoNexus_Configure_VLANError(t *testing.T) {
 
 	switchConfig := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -407,7 +407,7 @@ func TestCiscoNexus_Configure_PortError(t *testing.T) {
 
 	switchConfig := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -451,7 +451,7 @@ func TestCiscoNexus_ConfigureVLANs_SSHError(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -477,7 +477,7 @@ func TestCiscoNexus_ConfigureVLANs_ErrorOutput(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -499,7 +499,7 @@ func TestCiscoNexus_ConfigurePorts_SSHError(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -525,7 +525,7 @@ func TestCiscoNexus_ConfigurePorts_ErrorOutput(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -550,7 +550,7 @@ func TestCiscoNexus_ConfigurePorts_InvalidRange(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -575,7 +575,7 @@ func TestCiscoNexus_Verify_Success(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		VLANs:  []VLANConfig{{ID: 10, Name: "production"}},
@@ -597,7 +597,7 @@ func TestCiscoNexus_Verify_MissingVLAN(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		VLANs:  []VLANConfig{{ID: 10, Name: "production"}},
@@ -623,7 +623,7 @@ func TestCiscoNexus_Verify_MissingPort(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		Ports:  []PortConfig{{Port: "Eth1/1", Mode: "trunk", VLANs: []int{10}}},
@@ -655,7 +655,7 @@ func TestCiscoNexus_Verify_PortSSHError(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		VLANs:  []VLANConfig{{ID: 10, Name: "production"}},
@@ -677,7 +677,7 @@ func TestCiscoNexus_Verify_NilConfig(t *testing.T) {
 
 	switchConfig := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -698,7 +698,7 @@ func TestCiscoNexus_Verify_SSHError(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 		VLANs:  []VLANConfig{{ID: 10, Name: "test"}},
@@ -719,7 +719,7 @@ func TestCiscoNexus_Verify_NoVLANsOrPorts(t *testing.T) {
 
 	switchConfig := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -767,7 +767,7 @@ func TestCiscoNexus_Close(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -787,7 +787,7 @@ func TestCiscoNexus_Close_NilExecutor(t *testing.T) {
 
 	config := &Config{
 		Vendor: VendorCiscoNexus,
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -803,7 +803,7 @@ func TestCiscoNexus_Close_NilExecutor(t *testing.T) {
 
 func TestValidateConfig_Valid(t *testing.T) {
 	config := &Config{
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/tmp/key",
 	}
@@ -825,8 +825,8 @@ func TestValidateConfig_MissingField(t *testing.T) {
 		config *Config
 	}{
 		{"host", &Config{User: "admin", SSHKey: "/tmp/key"}},
-		{"user", &Config{Host: "10.0.0.1", SSHKey: "/tmp/key"}},
-		{"ssh_key", &Config{Host: "10.0.0.1", User: "admin"}},
+		{"user", &Config{Host: "192.0.2.1", SSHKey: "/tmp/key"}},
+		{"ssh_key", &Config{Host: "192.0.2.1", User: "admin"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.field, func(t *testing.T) {

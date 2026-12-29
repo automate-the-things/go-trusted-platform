@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -953,26 +954,45 @@ func TestListManifests_StorageError(t *testing.T) {
 	}
 }
 
+// TestListManifests_Filters lists manifests stored under a repository
+// and checks the filter matches the stored key path,
+// <ns>/manifests/<repo>:<tag> (#2483): a repository returns its own tags
+// and no others, "myrepo/app" does not match "myrepo/apps", and a tag
+// prefix only narrows a named repository.
 func TestListManifests_Filters(t *testing.T) {
-	tests := map[string]ListOptions{
-		"repository":            {Repository: "myrepo"},
-		"prefix":                {Prefix: "app"},
-		"repository and prefix": {Repository: "myrepo", Prefix: "app"},
+	refs := []string{"myrepo/app:latest", "myrepo/app:v1", "myrepo/apps:latest", "other:v1"}
+	tests := map[string]struct {
+		opts ListOptions
+		want []string
+	}{
+		"no filter":             {ListOptions{}, refs},
+		"repository":            {ListOptions{Repository: "myrepo/app"}, []string{"myrepo/app:latest", "myrepo/app:v1"}},
+		"repository and prefix": {ListOptions{Repository: "myrepo/app", Prefix: "v"}, []string{"myrepo/app:v1"}},
+		"prefix alone":          {ListOptions{Prefix: "v"}, refs},
+		"unknown repository":    {ListOptions{Repository: "myrepo"}, nil},
 	}
-	for name, opts := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			storage, _ := NewQuicBaaSStorage(newMockStorageClient())
 			ctx := context.Background()
-			for _, ref := range []string{"myrepo/app/image1:latest", "myrepo/other/image:latest", "app/image:v1"} {
-				_ = storage.StoreManifest(ctx, ref, &ImageManifest{SchemaVersion: 2})
+			for _, ref := range refs {
+				// MediaType carries the ref so the result names what was listed.
+				if err := storage.StoreManifest(ctx, ref, &ImageManifest{SchemaVersion: 2, MediaType: ref}); err != nil {
+					t.Fatalf("store %s: %v", ref, err)
+				}
 			}
 
-			result, err := storage.ListManifests(ctx, opts)
+			result, err := storage.ListManifests(ctx, tc.opts)
 			if err != nil {
 				t.Fatalf("expected no error, got: %v", err)
 			}
-			if result == nil {
-				t.Fatal("expected non-nil result")
+			var got []string
+			for _, m := range result.Manifests {
+				got = append(got, m.MediaType)
+			}
+			sort.Strings(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("listed %v, want %v", got, tc.want)
 			}
 		})
 	}

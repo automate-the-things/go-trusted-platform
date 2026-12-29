@@ -30,11 +30,11 @@
 //
 //	config := &QuarantineFlowConfig{
 //	    QuarantineVLAN:       100,
-//	    ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10")},
-//	    RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20")},
-//	    DNSServerIP:          net.ParseIP("10.0.0.1"),
-//	    NotificationServerIP: net.ParseIP("10.0.0.30"),
-//	    Gateway:              net.ParseIP("10.0.0.254"),
+//	    ScanningServerIPs:    []net.IP{net.ParseIP("192.0.2.10")},
+//	    RemediationServerIPs: []net.IP{net.ParseIP("192.0.2.20")},
+//	    DNSServerIP:          net.ParseIP("192.0.2.1"),
+//	    NotificationServerIP: net.ParseIP("192.0.2.30"),
+//	    Gateway:              net.ParseIP("192.0.2.254"),
 //	    AllowedPorts:         []uint16{443, 8443},
 //	}
 //
@@ -71,8 +71,9 @@
 package policy
 
 import (
-	"fmt"
 	"net"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 )
 
 const (
@@ -417,6 +418,6 @@ func (g *QuarantineFlowGenerator) generateDefaultDropRule(portID string) FlowRul
 		Priority: g.generator.BasePriority + priorityDropOffset,
 		Match:    g.generator.buildMatch(match),
 		Actions:  "drop",
-		Cookie:   fmt.Sprintf("quarantine:%s", portID),
+		Cookie:   zoneflows.QuarantineCookie,
 	}
 }

@@ -17,7 +17,6 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -32,10 +31,10 @@ import (
 // ClusterServicer: an MCP platform_cluster_status runs the exact code path of
 // a gRPC GetStatus.
 //
-// That servicer answers Unavailable today: no ClusterServicer is wired in ANY
-// build. A build-tagged implementation exists (`-tags cluster`) but nothing
-// constructs it or injects it via Daemon.SetClusterService, so the tag does
-// not change what any transport answers. See #334.
+// serve sets the ClusterServicer through appbackends.WireSDKBackends over the
+// embedded go-quicbaas service, so status and node reads answer from the Raft
+// cluster that service runs. Join and Leave still answer Unavailable until
+// runtime membership is wired. See #334.
 
 // ErrClusterNotConfigured indicates that no cluster service is wired into a
 // daemon surface. Callers should treat this the same way the gRPC
@@ -47,10 +46,10 @@ func (ErrClusterNotConfigured) Error() string {
 	return "cluster service not configured"
 }
 
-// GRPCStatus classifies the error as Unavailable, the class the gRPC
-// ClusterService answers with while no servicer is set.
+// GRPCStatus classifies the error as Unavailable with the reason
+// SERVICE_NOT_CONFIGURED for service "cluster".
 func (e ErrClusterNotConfigured) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "cluster", Detail: e.Error()}.GRPCStatus()
 }
 
 // =============================================================================
@@ -58,9 +57,8 @@ func (e ErrClusterNotConfigured) GRPCStatus() *status.Status {
 // =============================================================================
 
 // ClusterStatusInfo is the protocol-agnostic snapshot of cluster state the
-// ClusterServicer reports. It mirrors the *cluster.ClusterStatus shape used
-// by the build-tagged ClusterService while keeping this file free of any
-// dependency on pkg/cluster (which is only compiled with -tags cluster).
+// ClusterServicer reports. serve's servicer (pkg/app/backends/cluster.go)
+// fills it from the ClusterStatus of the embedded go-quicbaas service.
 type ClusterStatusInfo struct {
 	State        string    `json:"state"`
 	NodeCount    int       `json:"node_count"`
@@ -74,7 +72,8 @@ type ClusterStatusInfo struct {
 }
 
 // ClusterNodeInfo is the protocol-agnostic projection of a cluster member
-// surfaced by ListNodes. Mirrors *cluster.Node minus build-tagged types.
+// surfaced by ListNodes. serve's servicer (pkg/app/backends/cluster.go) fills
+// it from the Raft membership the embedded go-quicbaas service reports.
 type ClusterNodeInfo struct {
 	ID          uint64            `json:"id"`
 	Address     string            `json:"address"`
@@ -95,10 +94,10 @@ type ClusterNodesInfo struct {
 }
 
 // ClusterServicer defines the cluster service operations the gRPC
-// ClusterService delegates to. The interface is tag-agnostic so the daemon
-// can hold a ClusterServicer without pulling in pkg/cluster when building
-// without -tags cluster. The build-tagged adapter wires
-// *cluster.ClusterService to satisfy this interface.
+// ClusterService delegates to. serve and every embedded host set the servicer
+// of pkg/app/backends/cluster.go, over the embedded go-quicbaas service,
+// through appbackends.WireSDKBackends. While none is set, every transport
+// answers Unavailable.
 type ClusterServicer interface {
 	// Bootstrap initializes a new cluster with this node as the first
 	// member. Should only be called once on the first node in a new

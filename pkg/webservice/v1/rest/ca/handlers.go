@@ -20,7 +20,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +30,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -40,10 +40,6 @@ import (
 )
 
 const (
-	defaultLimit  int32 = 50
-	maxLimit      int32 = 1000
-	defaultCursor       = ""
-
 	// contentTypePEM is the MIME type for PEM certificate chains.
 	contentTypePEM = "application/pem-certificate-chain"
 )
@@ -67,6 +63,11 @@ const (
 	RenewScope  = "certs:generate"
 	RevokeScope = "certs:revoke"
 	VerifyScope = "certs:read"
+
+	// InitScope and TrustWriteScope are the gRPC catalog scopes for the same
+	// RPCs (InitCA; Install/UninstallCACertificates).
+	InitScope       = "ca:create"
+	TrustWriteScope = "trust:write"
 )
 
 // NewCAHandlers creates a new CAHandlers instance.
@@ -122,29 +123,6 @@ func (h *CAHandlers) pathSerial(r *http.Request) (string, error) {
 		}
 	}
 	return serial, nil
-}
-
-func (h *CAHandlers) getPaginationParams(r *http.Request) (int32, string) {
-	limit := defaultLimit
-	cursor := defaultCursor
-
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.ParseInt(l, 10, 32); err == nil {
-			limit = int32(parsed)
-			if limit > maxLimit {
-				limit = maxLimit
-			}
-			if limit < 1 {
-				limit = defaultLimit
-			}
-		}
-	}
-
-	if c := r.URL.Query().Get("cursor"); c != "" {
-		cursor = c
-	}
-
-	return limit, cursor
 }
 
 // Algorithm conversion helpers
@@ -628,69 +606,17 @@ func (h *CAHandlers) ListCertificates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, _ := h.getPaginationParams(r)
-
-	certStore := h.ca.CertStore()
-	if certStore == nil {
-		protorest.WriteError(w, r, h.respWriter,
-			status.Error(codes.FailedPrecondition, "certificate store not available"))
+	req, err := certlist.RequestFromQuery(r.URL.Query())
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
-
-	var certificates []*platformv1.CertificateSummary
-	seen := make(map[string]struct{})
-
-	addCert := func(c *x509.Certificate) {
-		if c == nil {
-			return
-		}
-		key := hex.EncodeToString(c.SerialNumber.Bytes())
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		certificates = append(certificates, h.certToSummaryProto(c))
+	resp, err := certlist.List(h.ca, h.ca.CertStore(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
 	}
-
-	if rootCert, err := h.ca.TrustedRoot(); err == nil {
-		addCert(rootCert)
-	}
-	if intermediateCert, err := h.ca.TrustedIntermediate(); err == nil {
-		addCert(intermediateCert)
-	}
-
-	// Fan out to the underlying certificate store for issued leaf certs.
-	type listAll interface {
-		ListCertificates() ([]*x509.Certificate, error)
-	}
-	if l, ok := certStore.(listAll); ok {
-		if all, err := l.ListCertificates(); err == nil {
-			for _, c := range all {
-				addCert(c)
-			}
-		}
-	}
-
-	totalItems := uint64(len(certificates))
-	if int32(len(certificates)) > limit {
-		certificates = certificates[:limit]
-	}
-	pageSize := uint32(limit)
-	totalPages := uint32(0)
-	if pageSize > 0 {
-		totalPages = uint32((totalItems + uint64(pageSize) - 1) / uint64(pageSize))
-	}
-
-	protorest.WriteSuccess(w, r, h.respWriter, &platformv1.ListCertificatesResponse{
-		Certificates: certificates,
-		Pagination: &platformv1.PaginationResponse{
-			Page:       1,
-			PageSize:   pageSize,
-			TotalPages: totalPages,
-			TotalItems: totalItems,
-		},
-		Timestamp: timestamppb.Now(),
-	})
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
 }
 
 // GetCertificate handles GET /api/v1/ca/certificates/{serial}.
@@ -980,7 +906,7 @@ func (h *CAHandlers) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := &platformv1.RevokeCertificateRequest{}
-	if r.Body != nil && r.ContentLength > 0 {
+	if r.Body != nil && r.ContentLength != 0 {
 		if err := protorest.DecodeRequest(r, req); err != nil {
 			h.respWriter.Error400(w, r, err)
 			return
@@ -1042,7 +968,7 @@ func (h *CAHandlers) RenewCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := &platformv1.RenewCertificateRequest{}
-	if r.Body != nil && r.ContentLength > 0 {
+	if r.Body != nil && r.ContentLength != 0 {
 		if err := protorest.DecodeRequest(r, req); err != nil {
 			protorest.WriteError(w, r, h.respWriter, status.Error(codes.InvalidArgument, err.Error()))
 			return
@@ -1051,6 +977,71 @@ func (h *CAHandlers) RenewCertificate(w http.ResponseWriter, r *http.Request) {
 	req.Serial = serial
 
 	resp, err := h.service.RenewCertificate(r.Context(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
+// InitCA initialises the node CA (POST /ca/init, scope ca:create).
+func (h *CAHandlers) InitCA(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: "ca"})
+		return
+	}
+	req := &platformv1.InitCARequest{}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := protorest.DecodeRequest(r, req); err != nil {
+			protorest.WriteError(w, r, h.respWriter, status.Error(codes.InvalidArgument, err.Error()))
+			return
+		}
+	}
+	resp, err := h.service.InitCA(r.Context(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
+// InstallCACertificates installs the CA bundle into the system trust store
+// (POST /ca/trust/install, scope trust:write).
+func (h *CAHandlers) InstallCACertificates(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: "ca"})
+		return
+	}
+	req := &platformv1.InstallCACertificatesRequest{}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := protorest.DecodeRequest(r, req); err != nil {
+			protorest.WriteError(w, r, h.respWriter, status.Error(codes.InvalidArgument, err.Error()))
+			return
+		}
+	}
+	resp, err := h.service.InstallCACertificates(r.Context(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
+// UninstallCACertificates removes the CA bundle from the system trust store
+// (POST /ca/trust/uninstall, scope trust:write).
+func (h *CAHandlers) UninstallCACertificates(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: "ca"})
+		return
+	}
+	req := &platformv1.UninstallCACertificatesRequest{}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := protorest.DecodeRequest(r, req); err != nil {
+			protorest.WriteError(w, r, h.respWriter, status.Error(codes.InvalidArgument, err.Error()))
+			return
+		}
+	}
+	resp, err := h.service.UninstallCACertificates(r.Context(), req)
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)
 		return

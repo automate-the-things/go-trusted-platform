@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
 type fakeDiskMon struct {
@@ -33,6 +35,10 @@ type fakeDiskMon struct {
 	resizeDevice []string
 	resizeSize   []int64
 
+	deviceAddPort []string
+	portsInUse    []string
+	portsErr      error
+
 	addErr    error
 	devAddErr error
 	devDelErr error
@@ -43,8 +49,12 @@ func (f *fakeDiskMon) BlockdevAddQcow2(ctx context.Context, nodeName, filename s
 	f.blockdevAdd = append(f.blockdevAdd, nodeName)
 	return f.addErr
 }
-func (f *fakeDiskMon) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName string) error {
+func (f *fakeDiskMon) RootPortsInUse(ctx context.Context) ([]string, error) {
+	return f.portsInUse, f.portsErr
+}
+func (f *fakeDiskMon) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName, rootPort string) error {
 	f.deviceAdd = append(f.deviceAdd, deviceID)
+	f.deviceAddPort = append(f.deviceAddPort, rootPort)
 	return f.devAddErr
 }
 func (f *fakeDiskMon) DeviceDel(ctx context.Context, deviceID string) error {
@@ -165,6 +175,24 @@ func TestAttachDisk_Errors(t *testing.T) {
 	}
 }
 
+// A directory as a disk is the way to a shared folder: it is refused before
+// an image is made or QEMU is asked.
+func TestAttachDisk_DirectoryIsASharedFolder(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+	mon := &fakeDiskMon{}
+	imgCalls := installDiskSeams(t, mon, nil)
+
+	for _, path := range []string{wd, "fat:" + wd, "fat:rw:" + wd} {
+		_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{Path: path, SizeGB: 1})
+		require.ErrorIs(t, err, ErrSharedFolderRefused, path)
+	}
+	assert.Empty(t, *imgCalls)
+	assert.Empty(t, mon.blockdevAdd)
+	assert.Empty(t, mon.deviceAdd)
+}
+
 func TestAttachDisk_Duplicate(t *testing.T) {
 	orch := newOpsOrchestrator(t)
 	wd := t.TempDir()
@@ -191,6 +219,44 @@ func TestAttachDisk_DeviceAddRollback(t *testing.T) {
 	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d1", Path: diskPath})
 	require.Error(t, err)
 	assert.Equal(t, []string{"node-d1"}, mon.blockdevDel, "orphaned node must be rolled back")
+}
+
+func TestAttachDisk_TakesARootPort(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	diskPath := filepath.Join(wd, "d.qcow2")
+	require.NoError(t, os.WriteFile(diskPath, []byte("x"), 0o644))
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+
+	// QEMU says which ports are taken: rp1 by an interface, and rp2 by a disk
+	// already detached that the guest has not let go of.
+	mon := &fakeDiskMon{portsInUse: []string{"rp1", "rp2"}}
+	installDiskSeams(t, mon, nil)
+
+	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d1", Path: diskPath})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"rp3"}, mon.deviceAddPort)
+}
+
+func TestAttachDisk_NoRootPortLeft(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+
+	mon := &fakeDiskMon{portsInUse: []string{"rp1", "rp2", "rp3", "rp4", "rp5", "rp6", "rp7", "rp8"}}
+	imgCalls := installDiskSeams(t, mon, nil)
+
+	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d9", Path: filepath.Join(wd, "new.qcow2"), SizeGB: 1})
+	var full qemu.ErrNoRootPort
+	require.ErrorAs(t, err, &full)
+	assert.Equal(t, 8, full.Ports)
+	assert.ErrorIs(t, err, ErrInvalidState, "the transports answer a failed precondition")
+	assert.Empty(t, *imgCalls, "no image is made for a disk that cannot be attached")
+	assert.Empty(t, mon.blockdevAdd)
+
+	mon.portsInUse, mon.portsErr = nil, errors.New("qom-list boom")
+	_, err = orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d9", Path: filepath.Join(wd, "new.qcow2"), SizeGB: 1})
+	assert.ErrorIs(t, err, mon.portsErr)
 }
 
 func TestDetachDisk(t *testing.T) {
@@ -262,6 +328,35 @@ func TestResizeDisk_OfflineBootDisk(t *testing.T) {
 	require.NoError(t, orch.ResizeDisk(context.Background(), "vm1", "", 30))
 	assert.Equal(t, []string{"resize"}, *imgCalls)
 	assert.Empty(t, mon.resizeNode)
+}
+
+// TestResizeDisk_BootDiskSizeReadsBack pins that resizing the boot disk
+// records its new size in Config.DiskSize, the size the API reports for hd0.
+func TestResizeDisk_BootDiskSizeReadsBack(t *testing.T) {
+	cases := []struct {
+		name    string
+		running bool
+		diskID  string
+		sizeGB  uint64
+		want    string
+	}{
+		{"running", true, "hd0", 20, "20G"},
+		{"stopped", false, "", 30, "30G"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orch := newOpsOrchestrator(t)
+			insertVMInstance(t, orch, "vm1", tc.running, &InstanceConfig{WorkDir: t.TempDir(), DiskPath: "/boot.qcow2", DiskSize: "10G"})
+			installDiskSeams(t, &fakeDiskMon{}, nil)
+
+			require.NoError(t, orch.ResizeDisk(context.Background(), "vm1", tc.diskID, tc.sizeGB))
+
+			inst, err := orch.Get(context.Background(), "vm1")
+			require.NoError(t, err)
+			require.NotNil(t, inst.Config)
+			assert.Equal(t, tc.want, inst.Config.DiskSize)
+		})
+	}
 }
 
 func TestResizeDisk_Errors(t *testing.T) {

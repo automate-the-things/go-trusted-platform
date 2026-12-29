@@ -409,8 +409,8 @@ func TestEVPNManager_LeaveVNI(t *testing.T) {
 	t.Run("withdraws the EVI's routes and the unused IP-VRF's", func(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
-		require.NoError(t, f.manager.AdvertiseMACIP(ctx, &MACIPEntry{MAC: codecHostMAC, IP: netip.MustParseAddr("10.1.0.10"), VNI: codecL2VNI}))
-		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("10.1.0.0/24")))
+		require.NoError(t, f.manager.AdvertiseMACIP(ctx, &MACIPEntry{MAC: codecHostMAC, IP: netip.MustParseAddr("198.51.100.10"), VNI: codecL2VNI}))
+		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("198.51.100.0/24")))
 		f.receive(remoteIMET(vtepB, 1))
 
 		require.NoError(t, f.manager.LeaveVNI(ctx, codecL2VNI))
@@ -420,20 +420,20 @@ func TestEVPNManager_LeaveVNI(t *testing.T) {
 		}
 		assert.Equal(t, map[EVPNRouteType]int{EVPNTypeInclusiveMulticast: 1, EVPNTypeMACIPAdvertisement: 1, EVPNTypeIPPrefix: 1}, types)
 		assert.Empty(t, f.manager.RemoteVTEPs(codecL2VNI))
-		_, ok := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("10.1.0.10"))
+		_, ok := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("198.51.100.10"))
 		assert.False(t, ok)
 		var notJoined ErrVNINotJoined
-		assert.ErrorAs(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("10.1.0.0/24")), &notJoined)
+		assert.ErrorAs(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("198.51.100.0/24")), &notJoined)
 	})
 
 	t.Run("a shared IP-VRF keeps its prefixes", func(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI+1, codecL3VNI))
-		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("10.1.0.0/24")))
+		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("198.51.100.0/24")))
 		require.NoError(t, f.manager.LeaveVNI(ctx, codecL2VNI))
 		assert.Len(t, f.speaker.deletedRoutes(), 1, "only the Type-3 route")
-		require.NoError(t, f.manager.WithdrawPrefix(ctx, codecL3VNI, netip.MustParsePrefix("10.1.0.0/24")))
+		require.NoError(t, f.manager.WithdrawPrefix(ctx, codecL3VNI, netip.MustParsePrefix("198.51.100.0/24")))
 	})
 
 	t.Run("errors", func(t *testing.T) {
@@ -453,7 +453,7 @@ func TestEVPNManager_LeaveVNI(t *testing.T) {
 
 func TestEVPNManager_AdvertiseMACIP(t *testing.T) {
 	ctx := context.Background()
-	hostIP := netip.MustParseAddr("10.1.0.10")
+	hostIP := netip.MustParseAddr("198.51.100.10")
 
 	t.Run("symmetric IRB route", func(t *testing.T) {
 		f := newEVPNFixture(t)
@@ -511,7 +511,7 @@ func TestEVPNManager_AdvertiseMACIP(t *testing.T) {
 
 func TestEVPNManager_WithdrawMACIP(t *testing.T) {
 	ctx := context.Background()
-	hostIP := netip.MustParseAddr("10.1.0.10")
+	hostIP := netip.MustParseAddr("198.51.100.10")
 
 	t.Run("withdraws each route of the MAC", func(t *testing.T) {
 		f := newEVPNFixture(t)
@@ -627,12 +627,12 @@ func TestEVPNManager_WithdrawMACIP(t *testing.T) {
 
 func TestEVPNManager_Prefixes(t *testing.T) {
 	ctx := context.Background()
-	prefix := netip.MustParsePrefix("10.1.0.0/24")
+	prefix := netip.MustParsePrefix("198.51.100.0/24")
 
 	t.Run("interface-less Type-5 route in the IP-VRF", func(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
-		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("10.1.0.77/24")))
+		require.NoError(t, f.manager.AdvertisePrefix(ctx, codecL3VNI, netip.MustParsePrefix("198.51.100.77/24")))
 
 		route := f.speaker.lastAdded(t)
 		assert.Equal(t, EVPNTypeIPPrefix, route.Type)
@@ -676,7 +676,7 @@ func TestEVPNManager_Import(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
 
-		foreign := remoteMACRoute(vtepB, "10.1.0.20", 0)
+		foreign := remoteMACRoute(vtepB, "198.51.100.20", 0)
 		foreign.RouteTargets = []RouteTarget{{AS: 65000, Value: 1<<28 | 999}}
 		f.receive(foreign)
 		other := remoteMACRoute(vtepB, "", 0)
@@ -684,7 +684,7 @@ func TestEVPNManager_Import(t *testing.T) {
 		f.receive(other)
 		assert.Empty(t, f.notified.take())
 
-		irb := remoteMACRoute(vtepB, "10.1.0.20", 0)
+		irb := remoteMACRoute(vtepB, "198.51.100.20", 0)
 		irb.MACIP.L3VNI = codecL3VNI
 		irb.RouteTargets = append(irb.RouteTargets, mustRT(t, codecL3VNI))
 		irb.RouterMAC = codecRouterMAC
@@ -694,7 +694,7 @@ func TestEVPNManager_Import(t *testing.T) {
 		assert.Equal(t, codecRouterMAC, got[0].RouterMAC)
 		assert.Equal(t, codecL3VNI, got[0].MACIP.L3VNI)
 
-		mac, ok := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("10.1.0.20"))
+		mac, ok := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("198.51.100.20"))
 		assert.True(t, ok, "ARP suppression learns the remote binding")
 		assert.Equal(t, codecHostMAC, mac)
 		vtep, ok := f.manager.RemoteMAC(codecL2VNI, codecHostMAC)
@@ -706,7 +706,7 @@ func TestEVPNManager_Import(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
 		// RFC 9135 §5.1: the label names an IP-VRF only with its route target.
-		bridged := remoteMACRoute(vtepB, "10.1.0.20", 0)
+		bridged := remoteMACRoute(vtepB, "198.51.100.20", 0)
 		bridged.MACIP.L3VNI = codecL3VNI
 		bridged.RouterMAC = codecRouterMAC
 		f.receive(bridged)
@@ -741,7 +741,7 @@ func TestEVPNManager_Import(t *testing.T) {
 			Type:         EVPNTypeIPPrefix,
 			RD:           RouteDistinguisher{Admin: vtepB, Index: 2},
 			RouteTargets: []RouteTarget{mustRT(t, codecL3VNI)},
-			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("10.9.0.0/16"), VNI: codecL3VNI, VTEPIP: vtepB},
+			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("203.0.113.0/24"), VNI: codecL3VNI, VTEPIP: vtepB},
 			NextHop:      vtepB,
 			RouterMAC:    codecRouterMAC,
 		})
@@ -812,7 +812,7 @@ func TestEVPNManager_NextHopChange(t *testing.T) {
 			Type:         EVPNTypeIPPrefix,
 			RD:           RouteDistinguisher{Admin: vtepB, Index: 2},
 			RouteTargets: []RouteTarget{mustRT(t, codecL3VNI)},
-			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("10.9.0.0/16"), VNI: codecL3VNI, VTEPIP: vtepB},
+			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("203.0.113.0/24"), VNI: codecL3VNI, VTEPIP: vtepB},
 			NextHop:      vtepB,
 			RouterMAC:    codecRouterMAC,
 		}
@@ -835,7 +835,7 @@ func TestEVPNManager_NextHopChange(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
 		f.receive(remoteMACRoute(vtepB, "", 0))
-		binding := remoteMACRoute(vtepB, "10.1.0.20", 0)
+		binding := remoteMACRoute(vtepB, "198.51.100.20", 0)
 		f.receive(binding)
 		f.notified.take()
 
@@ -847,7 +847,7 @@ func TestEVPNManager_NextHopChange(t *testing.T) {
 		require.Len(t, got, 1, "the MAC stays at B, its lower VTEP; the binding at B is gone")
 		assert.True(t, got[0].IsWithdraw)
 		assert.Equal(t, vtepB, got[0].MACIP.VTEPIP)
-		_, bound := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("10.1.0.20"))
+		_, bound := f.manager.LookupMACForIP(codecL2VNI, netip.MustParseAddr("198.51.100.20"))
 		assert.False(t, bound, "ARP suppression forgets the binding at B")
 	})
 
@@ -882,7 +882,7 @@ func TestEVPNManager_NextHopChange(t *testing.T) {
 
 func TestEVPNManager_MACMobility(t *testing.T) {
 	ctx := context.Background()
-	hostIP := netip.MustParseAddr("10.1.0.10")
+	hostIP := netip.MustParseAddr("198.51.100.10")
 
 	join := func(t *testing.T) *evpnFixture {
 		f := newEVPNFixture(t)
@@ -894,7 +894,7 @@ func TestEVPNManager_MACMobility(t *testing.T) {
 		f := join(t)
 		require.NoError(t, f.manager.AdvertiseMACIP(ctx, &MACIPEntry{MAC: codecHostMAC, IP: hostIP, VNI: codecL2VNI}))
 
-		f.receive(remoteMACRoute(vtepB, "10.1.0.10", 1))
+		f.receive(remoteMACRoute(vtepB, "198.51.100.10", 1))
 		deleted := f.speaker.deletedRoutes()
 		require.Len(t, deleted, 1, "our route is withdrawn")
 		assert.Equal(t, vtepA, deleted[0].MACIP.VTEPIP)
@@ -957,10 +957,10 @@ func TestEVPNManager_MACMobility(t *testing.T) {
 	t.Run("withdrawing one of the active VTEP's routes reports that binding gone", func(t *testing.T) {
 		f := join(t)
 		f.receive(remoteMACRoute(vtepB, "", 0))
-		f.receive(remoteMACRoute(vtepB, "10.1.0.10", 0))
+		f.receive(remoteMACRoute(vtepB, "198.51.100.10", 0))
 		require.Len(t, f.notified.take(), 2)
 
-		f.receive(withdrawn(remoteMACRoute(vtepB, "10.1.0.10", 0)))
+		f.receive(withdrawn(remoteMACRoute(vtepB, "198.51.100.10", 0)))
 		gone := f.notified.take()
 		require.Len(t, gone, 1)
 		assert.True(t, gone[0].IsWithdraw)
@@ -1187,7 +1187,7 @@ func TestEVPNManager_ReplayVTEP(t *testing.T) {
 			Type:         EVPNTypeIPPrefix,
 			RD:           RouteDistinguisher{Admin: vtep, Index: 2},
 			RouteTargets: []RouteTarget{mustRT(t, codecL3VNI)},
-			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("10.9.0.0/16"), VNI: codecL3VNI, VTEPIP: vtep},
+			PrefixData:   &PrefixRoute{Prefix: netip.MustParsePrefix("203.0.113.0/24"), VNI: codecL3VNI, VTEPIP: vtep},
 			NextHop:      vtep,
 			RouterMAC:    codecRouterMAC,
 		}
@@ -1203,7 +1203,7 @@ func TestEVPNManager_ReplayVTEP(t *testing.T) {
 		f := newEVPNFixture(t)
 		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, codecL3VNI))
 		f.receive(remoteIMET(vtepB, 1))
-		f.receive(remoteMACRoute(vtepB, "10.1.0.10", 0))
+		f.receive(remoteMACRoute(vtepB, "198.51.100.10", 0))
 		f.receive(prefixOf(t, vtepB))
 		f.receive(remoteIMET(vtepC, 1))
 		f.notified.take()

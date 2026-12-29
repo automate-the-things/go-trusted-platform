@@ -19,12 +19,14 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 
 	tpmgo "github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -43,6 +45,9 @@ type IDevIDGRPCService struct {
 	tpm2Service xkmssdk.TrustedPlatformModule
 	// ca issues LDevID (802.1AR) certificates from the platform CA.
 	ca quicbaasca.CACertificateAuthority
+	// caSource, when set, answers the CA per call (the shared CAHolder), so
+	// a CA InitCA brings up issues LDevIDs without a restart.
+	caSource func() quicbaasca.CACertificateAuthority
 }
 
 // NewIDevIDGRPCService creates a new IDevID gRPC service instance.
@@ -57,6 +62,21 @@ func (s *IDevIDGRPCService) SetTPM2Service(svc xkmssdk.TrustedPlatformModule) {
 	s.tpm2Service = svc
 }
 
+// lockTPM takes the device's process-wide TPM command lock, the
+// tpmlock.Lock the TPM gRPC service, the MCP TPM tools and the QUIC TPM
+// handler share, so identity commands never interleave with theirs on the
+// one TPM command transport. A caller whose ctx ends before or while it
+// waits gets Canceled or DeadlineExceeded and never reaches the TPM. The
+// caller has checked that tpm2Service is set; the release must be called
+// exactly once.
+func (s *IDevIDGRPCService) lockTPM(ctx context.Context) (func(), error) {
+	unlock, err := tpmlock.For(s.tpm2Service).Acquire(ctx)
+	if err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	return unlock, nil
+}
+
 // =============================================================================
 // IDevID Operations
 // =============================================================================
@@ -66,12 +86,25 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Get EK attributes for IAK creation (needed before IDevID)
 	ekAttrs, err := s.tpm2Service.EKAttributes()
 	if err != nil {
 		s.logger.Error(err, "Failed to get EK attributes")
 		return nil, s.mapTPM2Error(err, "get EK attributes")
+	}
+
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error(err, "Failed to read EK certificate")
+		return nil, s.mapTPM2Error(err, "read EK certificate")
 	}
 
 	// Create IAK first (required for IDevID creation)
@@ -82,7 +115,7 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error(err, "Failed to create IDevID")
 		return nil, s.mapTPM2Error(err, "create IDevID")
@@ -103,19 +136,24 @@ func (s *IDevIDGRPCService) GetIDevIDInfo(ctx context.Context, req *platformv1.G
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	attrs, err := s.tpm2Service.IDevIDAttributes()
 	if err != nil {
-		return nil, status.Error(codes.NotFound, "IDevID not found")
+		return nil, s.idevidReadError(err)
 	}
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -139,13 +177,21 @@ func (s *IDevIDGRPCService) HasIDevID(ctx context.Context, req *platformv1.HasID
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
-	_, err := s.tpm2Service.IDevIDAttributes()
-	exists := err == nil
+	if _, err := s.tpm2Service.IDevIDAttributes(); err != nil {
+		readErr := s.idevidReadError(err)
+		if status.Code(readErr) != codes.NotFound {
+			return nil, readErr
+		}
+		return &platformv1.HasIDevIDResponse{Exists: false}, nil
+	}
 
-	return &platformv1.HasIDevIDResponse{
-		Exists: exists,
-	}, nil
+	return &platformv1.HasIDevIDResponse{Exists: true}, nil
 }
 
 // DeleteIDevID refuses with ErrDeviceIdentityKeyNotDeletable (FailedPrecondition)
@@ -164,6 +210,18 @@ func (s *IDevIDGRPCService) DeleteIDevID(ctx context.Context, req *platformv1.De
 func (s *IDevIDGRPCService) GenerateIAK(ctx context.Context, req *platformv1.GenerateIAKRequest) (*platformv1.GenerateIAKResponse, error) {
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
+	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
+
+	// An IAK the daemon already holds (the platform provisions one at
+	// start-up) is not created twice: the caller is told it exists, the
+	// same test HasIAK answers with.
+	if _, heldErr := s.tpm2Service.IAKAttributes(); heldErr == nil {
+		return nil, status.Error(codes.AlreadyExists, "IAK already exists")
 	}
 
 	// Get EK attributes for IAK creation
@@ -195,6 +253,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	attrs, err := s.tpm2Service.IAKAttributes()
 	if err != nil {
@@ -203,11 +266,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -231,6 +294,11 @@ func (s *IDevIDGRPCService) HasIAK(ctx context.Context, req *platformv1.HasIAKRe
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	_, err := s.tpm2Service.IAKAttributes()
 	exists := err == nil
@@ -257,12 +325,17 @@ func (s *IDevIDGRPCService) CreateIDevIDCSR(ctx context.Context, req *platformv1
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Get IDevID attributes
 	idevidAttrs, err := s.tpm2Service.IDevIDAttributes()
 	if err != nil {
 		s.logger.Error(err, "Failed to get IDevID attributes")
-		return nil, status.Error(codes.NotFound, "IDevID not found")
+		return nil, s.idevidReadError(err)
 	}
 
 	// Get IAK attributes for CSR creation
@@ -309,6 +382,11 @@ func (s *IDevIDGRPCService) CreateIAKCSR(ctx context.Context, req *platformv1.Cr
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// The TPM library's TCG CSR builder reads the IDevID configuration
 	// unconditionally; refuse here rather than let it dereference nil.
@@ -364,6 +442,11 @@ func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *p
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	certPEM := req.GetCertificatePem()
 	if len(certPEM) == 0 {
@@ -402,6 +485,11 @@ func (s *IDevIDGRPCService) InstallIAKCertificate(ctx context.Context, req *plat
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	certPEM := req.GetCertificatePem()
 	if len(certPEM) == 0 {
@@ -440,6 +528,11 @@ func (s *IDevIDGRPCService) GetIDevIDCertificate(ctx context.Context, req *platf
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	cert, err := s.tpm2Service.IDevIDCertificate()
 	if err != nil {
@@ -457,6 +550,11 @@ func (s *IDevIDGRPCService) GetIAKCertificate(ctx context.Context, req *platform
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	cert, err := s.tpm2Service.IAKCertificate()
 	if err != nil {
@@ -474,6 +572,11 @@ func (s *IDevIDGRPCService) DeleteIDevIDCertificate(ctx context.Context, req *pl
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	if err := s.tpm2Service.DeleteIDevIDCertificate(); err != nil {
 		s.logger.Error(err, "Failed to delete IDevID certificate")
@@ -495,6 +598,11 @@ func (s *IDevIDGRPCService) DeleteIAKCertificate(ctx context.Context, req *platf
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	if err := s.tpm2Service.DeleteIAKCertificate(); err != nil {
 		s.logger.Error(err, "Failed to delete IAK certificate")
@@ -520,6 +628,11 @@ func (s *IDevIDGRPCService) GetDeviceAttributes(ctx context.Context, req *platfo
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// Use go-xkms's platform discovery (package-level function)
 	platformAttrs := xkmssdk.DiscoverPlatformAttributes()
@@ -560,6 +673,11 @@ func (s *IDevIDGRPCService) FlushTransientContexts(ctx context.Context, req *pla
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	tr := s.tpm2Service.Transport()
 	if tr == nil {
@@ -632,6 +750,11 @@ func (s *IDevIDGRPCService) ActivateCredential(ctx context.Context, req *platfor
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	credentialBlob := req.GetCredentialBlob()
 	secret := req.GetSecret()
@@ -710,6 +833,26 @@ func (s *IDevIDGRPCService) certToProto(cert *x509.Certificate) *platformv1.Devi
 	}
 }
 
+// idevidReadError maps an error of IDevIDAttributes. NotFound is for an
+// identity that is known to be missing: the TPM has no key at the handle
+// (TPM_RC_HANDLE), or the node is configured without an IDevID. Any other error
+// is a failed read, and stays one even when its text says that something else,
+// such as the TPM device, was not found.
+func (s *IDevIDGRPCService) idevidReadError(err error) error {
+	const operation = "read the IDevID"
+	if errors.Is(err, tpmgo.TPMRCHandle) {
+		return status.Error(codes.NotFound, "IDevID not found")
+	}
+	if config := s.tpm2Service.Config(); config != nil && config.IDevID == nil {
+		return status.Error(codes.NotFound, "the node is configured without an IDevID")
+	}
+	mapped := s.mapTPM2Error(err, operation)
+	if status.Code(mapped) == codes.NotFound {
+		return status.Error(codes.Internal, operation+" failed: "+err.Error())
+	}
+	return mapped
+}
+
 // mapTPM2Error maps TPM2 errors to appropriate gRPC status codes.
 func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 	if err == nil {
@@ -717,6 +860,14 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 	}
 
 	errStr := err.Error()
+
+	// A typed TPM response code decides the status before any message text.
+	if code, ok := tpm2ResponseCodeStatus(err); ok {
+		if code == codes.Internal {
+			return status.Error(code, operation+" failed: "+errStr)
+		}
+		return status.Error(code, operation+": "+errStr)
+	}
 
 	// Check for common TPM2 error patterns
 	switch {
@@ -735,4 +886,43 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 	default:
 		return status.Error(codes.Internal, operation+" failed: "+errStr)
 	}
+}
+
+// tpm2ResponseCodeStatus maps a typed TPM response code carried by err (a
+// go-tpm TPMRC, wrapped or not) to the gRPC code both transports answer
+// with. ok is false when err carries no TPM response code this mapping
+// knows, and the caller falls back to its message patterns.
+func tpm2ResponseCodeStatus(err error) (codes.Code, bool) {
+	var rc tpmgo.TPMRC
+	if !errors.As(err, &rc) {
+		return codes.Unknown, false
+	}
+	is := func(targets ...tpmgo.TPMRC) bool {
+		for _, target := range targets {
+			if errors.Is(err, target) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case is(tpmgo.TPMRCNVDefined):
+		return codes.AlreadyExists, true
+	case is(tpmgo.TPMRCInitialize, tpmgo.TPMRCNVUninitialized, tpmgo.TPMRCNVLocked,
+		tpmgo.TPMRCHierarchy, tpmgo.TPMRCDisabled, tpmgo.TPMRCReboot,
+		tpmgo.TPMRCNeedsTest, tpmgo.TPMRCUpgrade):
+		return codes.FailedPrecondition, true
+	case is(tpmgo.TPMRCBadAuth, tpmgo.TPMRCAuthFail, tpmgo.TPMRCNVAuthorization):
+		return codes.PermissionDenied, true
+	case is(tpmgo.TPMRCLockout, tpmgo.TPMRCRetry, tpmgo.TPMRCYielded,
+		tpmgo.TPMRCTesting, tpmgo.TPMRCNVRate, tpmgo.TPMRCNVUnavailable,
+		tpmgo.TPMRCCanceled):
+		return codes.Unavailable, true
+	case is(tpmgo.TPMRCObjectMemory, tpmgo.TPMRCSessionMemory, tpmgo.TPMRCMemory,
+		tpmgo.TPMRCNVSpace, tpmgo.TPMRCObjectHandles, tpmgo.TPMRCSessionHandles):
+		return codes.ResourceExhausted, true
+	case is(tpmgo.TPMRCFailure):
+		return codes.Internal, true
+	}
+	return codes.Unknown, false
 }

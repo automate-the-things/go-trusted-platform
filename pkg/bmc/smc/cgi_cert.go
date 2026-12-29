@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // CGI endpoint paths on X10/X11 ATEN BMC firmware.
@@ -60,7 +59,7 @@ const (
 type CertManager struct {
 	cfg        *bmc.Config
 	username   string
-	password   *memguard.MemoryEnclave
+	password   bmc.Secret
 	httpClient *http.Client
 	logger     *slog.Logger
 
@@ -95,12 +94,10 @@ func NewCertManager(cfg *bmc.Config, logger *slog.Logger) (*CertManager, error) 
 	return &CertManager{
 		cfg:      cfg,
 		username: cfg.Username,
-		password: memguard.NewMemoryEnclaveFromString(cfg.Password),
+		password: bmc.NewSecretFromString(cfg.Password),
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: tlsCfg,
-			},
+			Timeout:   60 * time.Second,
+			Transport: bmc.NewTLS13Transport(tlsCfg),
 		},
 		logger:         logger,
 		resetWaitCheck: 2 * time.Second,
@@ -144,7 +141,7 @@ func (m *CertManager) GetWebCertificate(ctx context.Context) (*x509.Certificate,
 // ReplaceWebCertificate uploads a new SSL cert+key to the BMC via the
 // CGI upload endpoint, optionally validates the pair via op.cgi, and
 // resets the BMC to activate the new certificate.
-func (m *CertManager) ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (m *CertManager) ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM bmc.Secret) error {
 	if len(certPEM) == 0 {
 		return ErrInvalidInput{Field: "certPEM", Reason: "certificate PEM is empty"}
 	}
@@ -228,7 +225,7 @@ func (m *CertManager) login(ctx context.Context) (string, error) {
 // uploadSSL performs the multipart POST to /cgi/upload_ssl.cgi. The
 // assembled multipart body is wiped from memory after the request
 // completes.
-func (m *CertManager) uploadSSL(ctx context.Context, sid string, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (m *CertManager) uploadSSL(ctx context.Context, sid string, certPEM []byte, keyPEM bmc.Secret) error {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 
@@ -397,17 +394,18 @@ func (m *CertManager) log(msg string, args ...any) {
 // dialTLS opens a TLS connection respecting ctx cancellation.
 func dialTLS(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	raw, err := d.DialContext(ctx, "tcp", fmt.Sprintf("%s:%d", host, port))
+	addr := fmt.Sprintf("%s:%d", host, port)
+	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, ErrTransport{Op: "dial", Cause: err}
 	}
-	conn := tls.Client(raw, tlsCfg)
+	conn := tls.Client(raw, bmc.TLS13Only(tlsCfg))
 	// Run the handshake under the caller's deadline.
 	hsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := conn.HandshakeContext(hsCtx); err != nil {
 		_ = raw.Close()
-		return nil, ErrTransport{Op: "tls handshake", Cause: err}
+		return nil, ErrTransport{Op: "tls handshake", Cause: bmc.TLS13Refusal(addr, err)}
 	}
 	return conn, nil
 }

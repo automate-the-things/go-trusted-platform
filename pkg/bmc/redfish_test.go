@@ -24,13 +24,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 )
 
 // mockRedfishServer creates an httptest.Server that simulates a Redfish BMC API.
 // It returns the server and a mutable state struct for controlling responses.
 func mockRedfishServer(t *testing.T) (*httptest.Server, *mockRedfishState) {
+	t.Helper()
+	mux, state := mockRedfishMux(t)
+	return httptest.NewTLSServer(mux), state
+}
+
+// mockRedfishMux is the handler of mockRedfishServer, for a test that wraps
+// it before the server starts.
+func mockRedfishMux(t *testing.T) (*http.ServeMux, *mockRedfishState) {
 	t.Helper()
 	state := &mockRedfishState{
 		powerState:   "On",
@@ -290,8 +297,7 @@ func mockRedfishServer(t *testing.T) (*httptest.Server, *mockRedfishState) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	server := httptest.NewTLSServer(mux)
-	return server, state
+	return mux, state
 }
 
 // mockRedfishState holds mutable state for the mock Redfish server.
@@ -323,7 +329,7 @@ func newTestRedfishClient(t *testing.T, server *httptest.Server) *redfishClient 
 			httpClient: server.Client(),
 			baseURL:    server.URL,
 			username:   "admin",
-			password:   memguard.NewMemoryEnclaveFromString("password"),
+			password:   NewSecretFromString("password"),
 			logger:     logger,
 		},
 	}

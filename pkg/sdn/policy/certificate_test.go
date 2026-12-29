@@ -32,7 +32,7 @@ import (
 
 func TestNewX509PolicyExtractor(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 	assert.NotNil(t, e)
 }
 
@@ -49,29 +49,50 @@ func TestNewX509PolicyExtractor_WithOptions(t *testing.T) {
 // TestExtractTenantID verifies tenant extraction from org and CN.
 func TestX509PolicyExtractor_ExtractTenantID(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 
 	t.Run("nil cert", func(t *testing.T) {
 		_, err := e.ExtractTenantID(nil)
 		assert.ErrorIs(t, err, ErrInvalidCertificate)
 	})
 
-	t.Run("from organisation", func(t *testing.T) {
+	t.Run("organisational unit wins over O and CN", func(t *testing.T) {
+		cert := selfSignedCert(t, x509.Certificate{
+			Subject: pkix.Name{
+				OrganizationalUnit: []string{"tenant-ou"},
+				Organization:       []string{"acme-corp"},
+				CommonName:         "tenant-42.example.com",
+			},
+		})
+		got, err := e.ExtractTenantID(cert)
+		require.NoError(t, err)
+		assert.Equal(t, "tenant-ou", got)
+	})
+
+	t.Run("organisation only gives no tenant", func(t *testing.T) {
 		cert := selfSignedCert(t, x509.Certificate{
 			Subject: pkix.Name{Organization: []string{"acme-corp"}},
 		})
 		got, err := e.ExtractTenantID(cert)
-		require.NoError(t, err)
-		assert.Equal(t, "acme-corp", got)
+		assert.ErrorIs(t, err, ErrMissingTenantID)
+		assert.Empty(t, got)
 	})
 
-	t.Run("from common name", func(t *testing.T) {
+	t.Run("common name only gives no tenant", func(t *testing.T) {
 		cert := selfSignedCert(t, x509.Certificate{
 			Subject: pkix.Name{CommonName: "tenant-42.example.com"},
 		})
 		got, err := e.ExtractTenantID(cert)
-		require.NoError(t, err)
-		assert.Equal(t, "tenant-42", got)
+		assert.ErrorIs(t, err, ErrMissingTenantID)
+		assert.Empty(t, got)
+	})
+
+	t.Run("empty organisational unit gives no tenant", func(t *testing.T) {
+		cert := selfSignedCert(t, x509.Certificate{
+			Subject: pkix.Name{OrganizationalUnit: []string{""}, Organization: []string{"acme-corp"}},
+		})
+		_, err := e.ExtractTenantID(cert)
+		assert.ErrorIs(t, err, ErrMissingTenantID)
 	})
 
 	t.Run("missing", func(t *testing.T) {
@@ -84,7 +105,7 @@ func TestX509PolicyExtractor_ExtractTenantID(t *testing.T) {
 // TestExtractZone verifies zone extraction using the canonical OIDTPNetworkZone extension.
 func TestX509PolicyExtractor_ExtractZone(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 
 	t.Run("nil cert", func(t *testing.T) {
 		_, err := e.ExtractZone(nil)
@@ -116,14 +137,15 @@ func TestX509PolicyExtractor_ExtractPolicy_HappyPath(t *testing.T) {
 	t.Parallel()
 
 	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	ext, err := quicbaasca.CreateNetworkZoneExtension(string(zone.ZoneControlPlane))
 	require.NoError(t, err)
 
 	cert := selfSignedCert(t, x509.Certificate{
 		Subject: pkix.Name{
-			Organization: []string{"corp"},
+			OrganizationalUnit: []string{"corp"},
+			Organization:       []string{"corp"},
 		},
 		ExtraExtensions: []pkix.Extension{ext},
 	})
@@ -140,9 +162,9 @@ func TestX509PolicyExtractor_ExtractPolicy_HappyPath(t *testing.T) {
 func TestX509PolicyExtractor_ExtractPolicy_MissingExtension(t *testing.T) {
 	t.Parallel()
 
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 	cert := selfSignedCert(t, x509.Certificate{
-		Subject: pkix.Name{Organization: []string{"org"}},
+		Subject: pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}},
 	})
 
 	pol, err := e.ExtractPolicy(cert)
@@ -153,7 +175,7 @@ func TestX509PolicyExtractor_ExtractPolicy_MissingExtension(t *testing.T) {
 // TestExtractPolicy_NilCert verifies the nil guard.
 func TestX509PolicyExtractor_ExtractPolicy_NilCert(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 	_, err := e.ExtractPolicy(nil)
 	assert.ErrorIs(t, err, ErrInvalidCertificate)
 }
@@ -164,14 +186,15 @@ func TestX509PolicyExtractor_ExtractPolicy_UndeclaredZone_FailClosed(t *testing.
 	t.Parallel()
 
 	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	ext, err := quicbaasca.CreateNetworkZoneExtension("totally-unknown-zone")
 	require.NoError(t, err)
 
 	cert := selfSignedCert(t, x509.Certificate{
 		Subject: pkix.Name{
-			Organization: []string{"tenant"},
+			OrganizationalUnit: []string{"tenant"},
+			Organization:       []string{"tenant"},
 		},
 		ExtraExtensions: []pkix.Extension{ext},
 	})
@@ -191,7 +214,7 @@ func TestX509PolicyExtractor_ExtractPolicy_UndeclaredZone_FailClosed(t *testing.
 // TestExtractACLs verifies default ACL behaviour.
 func TestX509PolicyExtractor_ExtractACLs(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 
 	t.Run("nil cert", func(t *testing.T) {
 		_, err := e.ExtractACLs(nil)

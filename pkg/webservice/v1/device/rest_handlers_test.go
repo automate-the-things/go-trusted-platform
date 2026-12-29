@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,7 +85,7 @@ func (m *mockDeviceService) Get(ctx context.Context, id uint64) (*entities.Devic
 	}
 	device, ok := m.devices[id]
 	if !ok {
-		return nil, errors.New("device not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device", ID: id}
 	}
 	return device, nil
 }
@@ -102,7 +103,7 @@ func (m *mockDeviceService) Update(ctx context.Context, device *entities.Device)
 		return m.updateErr
 	}
 	if _, ok := m.devices[device.ID]; !ok {
-		return errors.New("failed to get device for update")
+		return &devicepkg.WrappedError{Msg: "failed to get device for update", Err: quicbaas.ErrNotFound{EntityType: "device", ID: device.ID}}
 	}
 	m.devices[device.ID] = device
 	return nil
@@ -140,7 +141,7 @@ func (m *mockDeviceService) FindBySerial(ctx context.Context, serial string) (*e
 			return d, nil
 		}
 	}
-	return nil, errors.New("device not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: serial}
 }
 
 // FindByHostname finds a device by its IDevID hostname.
@@ -189,7 +190,7 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device_profile", ID: id}
 	}
 	return profile, nil
 }
@@ -207,7 +208,7 @@ func (m *mockProfileService) Update(ctx context.Context, profile *entities.Devic
 		return m.updateErr
 	}
 	if _, ok := m.profiles[profile.ID]; !ok {
-		return errors.New("failed to get profile for update")
+		return &devicepkg.WrappedError{Msg: "failed to get profile for update", Err: quicbaas.ErrNotFound{EntityType: "device_profile", ID: profile.ID}}
 	}
 	m.profiles[profile.ID] = profile
 	return nil
@@ -245,7 +246,7 @@ func (m *mockProfileService) FindByMACAddress(ctx context.Context, macAddr strin
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*entities.DeviceProfile, error) {
@@ -257,7 +258,7 @@ func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, serial, model string) (*entities.DeviceProfile, error) {
@@ -271,7 +272,7 @@ func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, s
 			}
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
@@ -417,7 +418,7 @@ func TestCRUDHandler_CreateDevice(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"id": 1, "model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -436,7 +437,7 @@ func TestCRUDHandler_CreateDevice_MissingID(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -460,7 +461,7 @@ func TestCRUDHandler_CreateDevice_NoSerialIsRefused(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"model": "TestTPM"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -479,7 +480,7 @@ func TestCRUDHandler_CreateDevice_StorageFailureIsNotA201(t *testing.T) {
 	deviceSvc.saveErr = errors.New("storage write failed")
 
 	body := `{"model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -494,7 +495,7 @@ func TestCRUDHandler_CreateDevice_InvalidJSON(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
 	body := `{"invalid json`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -508,7 +509,7 @@ func TestCRUDHandler_CreateDevice_NilService(t *testing.T) {
 	handler.deviceService = nil
 
 	body := `{"id": 1, "model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -525,7 +526,7 @@ func TestCRUDHandler_GetDevice(t *testing.T) {
 		Serial: "SN001",
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -543,7 +544,7 @@ func TestCRUDHandler_GetDevice(t *testing.T) {
 func TestCRUDHandler_GetDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/invalid", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/invalid", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	w := httptest.NewRecorder()
 
@@ -555,7 +556,7 @@ func TestCRUDHandler_GetDevice_InvalidID(t *testing.T) {
 func TestCRUDHandler_GetDevice_NotFound(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/999", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/999", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "999"})
 	w := httptest.NewRecorder()
 
@@ -573,7 +574,7 @@ func TestCRUDHandler_UpdateDevice(t *testing.T) {
 	}
 
 	body := `{"model": "NewModel", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -588,7 +589,7 @@ func TestCRUDHandler_UpdateDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
 	body := `{"model": "NewModel"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/invalid", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/invalid", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -602,7 +603,7 @@ func TestCRUDHandler_DeleteDevice(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -616,7 +617,7 @@ func TestCRUDHandler_DeleteDevice(t *testing.T) {
 func TestCRUDHandler_DeleteDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/invalid", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/invalid", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	w := httptest.NewRecorder()
 
@@ -630,7 +631,7 @@ func TestCRUDHandler_ListDevices(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1, Model: "TPM1"}
 	deviceSvc.devices[2] = &entities.Device{ID: 2, Model: "TPM2"}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices?page=1&page_size=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices?page=1&page_size=10", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -649,7 +650,7 @@ func TestCRUDHandler_ListDevices_WithPagination(t *testing.T) {
 		deviceSvc.devices[i] = &entities.Device{ID: i}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices?page=2&page_size=5&sort_order=desc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices?page=2&page_size=5&sort_order=desc", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -661,7 +662,7 @@ func TestCRUDHandler_FindDeviceBySerial(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.devices[1] = &entities.Device{ID: 1, Serial: "SN001"}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/SN001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/SN001", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": "SN001"})
 	w := httptest.NewRecorder()
 
@@ -673,7 +674,7 @@ func TestCRUDHandler_FindDeviceBySerial(t *testing.T) {
 func TestCRUDHandler_FindDeviceBySerial_EmptySerial(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": ""})
 	w := httptest.NewRecorder()
 
@@ -687,7 +688,7 @@ func TestCRUDHandler_CountDevices(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 	deviceSvc.devices[2] = &entities.Device{ID: 2}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/count", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/count", nil)
 	w := httptest.NewRecorder()
 
 	handler.CountDevices(w, req)
@@ -809,6 +810,53 @@ func TestCRUDHandler_ListProfiles(t *testing.T) {
 	handler.ListProfiles(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// pageCappingProfileService honours the query's page size the way the
+// datastore does, so a handler that drops page_size caps at the default.
+type pageCappingProfileService struct {
+	*mockProfileService
+}
+
+func (m pageCappingProfileService) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	result, err := m.mockProfileService.Page(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	if len(result.Entities) > query.PageSize {
+		result.Entities = result.Entities[:query.PageSize]
+		result.HasMore = true
+	}
+	return result, nil
+}
+
+// TestCRUDHandler_ListProfiles_PageSize asks for page_size=30 over 30 stored
+// profiles and gets all 30, not the default page of 25 (the SDK's wire name).
+func TestCRUDHandler_ListProfiles_PageSize(t *testing.T) {
+	handler, _, profileSvc := newTestHandler()
+	for i := uint64(1); i <= 30; i++ {
+		profileSvc.profiles[i] = &entities.DeviceProfile{ID: i, Name: fmt.Sprintf("P%d", i)}
+	}
+	handler.profileService = pageCappingProfileService{profileSvc}
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/device/profiles?page=1&page_size=30", 30},
+		{"/device/profiles?page=1", datastore.NewPageQuery().PageSize},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		w := httptest.NewRecorder()
+
+		handler.ListProfiles(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.target)
+		var resp ProfileListResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), tc.target)
+		assert.Len(t, resp.Profiles, tc.want, tc.target)
+		assert.Equal(t, tc.want, resp.Pagination.PageSize, tc.target)
+	}
 }
 
 func TestCRUDHandler_FindProfileByMAC(t *testing.T) {
@@ -936,6 +984,62 @@ func TestCRUDHandler_ActivateDevice(t *testing.T) {
 	assert.Equal(t, uint16(100), resp.VLAN)
 }
 
+// TestCRUDHandler_ActivateDevice_RefusesRevokedAndSuspended: the activation
+// check refuses the two states the boot route refuses, instead of reporting a
+// VLAN the device would never be admitted to.
+func TestCRUDHandler_ActivateDevice_RefusesRevokedAndSuspended(t *testing.T) {
+	tests := []struct {
+		name     string
+		state    entities.DeviceState
+		wantCode int
+	}{
+		{name: "revoked", state: entities.DeviceStateRevoked, wantCode: http.StatusConflict},
+		{name: "suspended", state: entities.DeviceStateSuspended, wantCode: http.StatusConflict},
+		{name: "registered", state: entities.DeviceStateRegistered, wantCode: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, deviceSvc, profileSvc := newTestHandler()
+			deviceSvc.devices[1] = &entities.Device{
+				ID:     1,
+				Model:  "TestModel",
+				Serial: "SN001",
+				State:  tt.state,
+			}
+			profileSvc.profiles[1] = &entities.DeviceProfile{
+				ID:   1,
+				Name: "TestProfile",
+				MatchRules: &entities.ProfileMatchRules{
+					Model: "TestModel",
+				},
+				Networks: map[string]*entities.NetworkPhaseConfig{
+					entities.DefaultPostEnrollmentNetwork: {
+						VLAN: 100,
+					},
+				},
+			}
+
+			body := `{"serial": "SN001"}`
+			req := httptest.NewRequest(http.MethodPost, "/device/activate-json", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+
+			handler.ActivateDevice(w, req)
+
+			require.Equal(t, tt.wantCode, w.Code, w.Body.String())
+			if tt.wantCode == http.StatusOK {
+				var resp ActivationResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, uint16(100), resp.VLAN)
+				return
+			}
+			got := w.Body.String()
+			assert.Contains(t, got, "state="+string(tt.state))
+			assert.NotContains(t, got, `"vlan":100`)
+		})
+	}
+}
+
 func TestCRUDHandler_ActivateDevice_MissingSerial(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
@@ -1034,14 +1138,14 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 	t.Run("not found error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("device not found"))
+		handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "get", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 9}})
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("invalid ID error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("invalid device ID"))
+		handler.handleServiceError(w, req, devicepkg.ErrInvalidDeviceID)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
@@ -1060,6 +1164,16 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 		handler.handleServiceError(w, req, errors.New("some other error"))
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+
+	// The text of a storage fault never picks the status.
+	for _, text := range []string{"leader not found", "failed to get page", "invalid device ID in log entry"} {
+		t.Run("storage fault: "+text, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "failed to get device", Err: errors.New(text)})
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+		})
+	}
 }
 
 // TestCRUDHandler_InvalidDICEFields_Are400 pins that a malformed
@@ -1194,13 +1308,13 @@ func TestNetworkPhaseConversions(t *testing.T) {
 	t.Run("networkPhaseRequestToEntity", func(t *testing.T) {
 		req := &NetworkPhaseRequest{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
-			Gateway:  "192.168.1.1",
-			DNS:      []string{"8.8.8.8"},
+			StaticIP: "198.51.100.100",
+			Gateway:  "198.51.100.1",
+			DNS:      []string{"192.0.2.53"},
 			DHCPPool: &DHCPPoolRequest{
-				Network:    "192.168.1.0/24",
-				RangeStart: "192.168.1.10",
-				RangeEnd:   "192.168.1.50",
+				Network:    "198.51.100.0/24",
+				RangeStart: "198.51.100.10",
+				RangeEnd:   "198.51.100.50",
 				LeaseTime:  3600,
 			},
 			ACLs: []ACLRequest{
@@ -1215,18 +1329,18 @@ func TestNetworkPhaseConversions(t *testing.T) {
 
 		entity := networkPhaseRequestToEntity(req)
 		assert.Equal(t, uint16(100), entity.VLAN)
-		assert.Equal(t, "192.168.1.100", entity.StaticIP)
+		assert.Equal(t, "198.51.100.100", entity.StaticIP)
 		assert.NotNil(t, entity.DHCPPool)
-		assert.Equal(t, "192.168.1.0/24", entity.DHCPPool.Network)
+		assert.Equal(t, "198.51.100.0/24", entity.DHCPPool.Network)
 		assert.Len(t, entity.ACLs, 1)
 	})
 
 	t.Run("networkPhaseEntityToResponse", func(t *testing.T) {
 		entity := &entities.NetworkPhaseConfig{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
+			StaticIP: "198.51.100.100",
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network: "192.168.1.0/24",
+				Network: "198.51.100.0/24",
 			},
 			ACLs: []entities.ACLConfig{
 				{Priority: 100, Action: "allow"},
