@@ -79,8 +79,8 @@ func postChallengeRoute(router *mux.Router, path, body string) *httptest.Respons
 }
 
 func TestDeviceHandlers_AttestChallenge(t *testing.T) {
-	const challengePath = "/api/v1/devices/42/attest/challenge"
-	const attestPath = "/api/v1/devices/42/attest"
+	const challengePath = "/api/v1/platform/devices/42/attest/challenge"
+	const attestPath = "/api/v1/platform/devices/42/attest"
 
 	t.Run("issues a challenge", func(t *testing.T) {
 		nonce := bytes.Repeat([]byte{0x01}, 32)
@@ -183,7 +183,7 @@ func TestDeviceHandlers_AttestChallenge(t *testing.T) {
 		h := NewDeviceHandlers(newMockDeviceService(), newMockProfileService(), slog.Default(),
 			WithDeviceAttestService(svc))
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices//attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices//attest/challenge", nil)
 		req = mux.SetURLVars(req, map[string]string{"id": ""})
 		w := httptest.NewRecorder()
 		h.handleIssueAttestationChallenge(w, req)

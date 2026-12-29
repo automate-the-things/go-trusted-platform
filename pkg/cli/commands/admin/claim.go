@@ -117,6 +117,17 @@ func (o *claimOptions) activeRemote() *cli.RemoteContext {
 	return active.Remote
 }
 
+// outputFlags returns the caller's common flags, or the defaults when a test
+// left getFlags unset.
+func (o *claimOptions) outputFlags() *cli.CommonFlags {
+	if o.getFlags != nil {
+		if flags := o.getFlags(); flags != nil {
+			return flags
+		}
+	}
+	return &cli.CommonFlags{}
+}
+
 // isRESTEndpoint reports whether addr is an HTTP(S) URL, which is the only
 // shape the claim ceremony can dial. It mirrors the test
 // `Context.ResolveProtocol` uses to tell a REST server from a gRPC one, so
@@ -176,6 +187,9 @@ func runClaimStatus(ctx context.Context, out io.Writer, opts *claimOptions) erro
 	status, err := client.status(ctx)
 	if err != nil {
 		return err
+	}
+	if o := opts.outputFlags(); o.OutputFormat == cli.OutputFormatJSON || o.OutputFormat == cli.OutputFormatYAML {
+		return cli.NewPrinterWithWriter(o.OutputFormat, o.NoColor, out).Print(status)
 	}
 	state := "unclaimed"
 	if status.Claimed {

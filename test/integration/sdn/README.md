@@ -62,6 +62,9 @@ docker compose up
 docker compose down -v
 ```
 
+The compose file starts OVS but not platformd. Use `make integration-test-sdn`
+for the tests that call platformd.
+
 ### Manual Docker Commands
 
 Run ARP tests only, from the repository root:
@@ -123,6 +126,26 @@ docker run --rm --privileged \
 - Error handling (invalid IP, invalid MAC, not found)
 - Convenience function testing
 
+### Other Tests
+
+| Files | What they test |
+| --- | --- |
+| `multiprotocol_test.go`, `overlay_multiprotocol_test.go`, `ipam_test.go` | SDN, overlay and address pool operations through platformd's transports |
+| `network_provisioning_test.go`, `policy_engine_integration_test.go`, `bridge_port_management_test.go`, `openflow_rules_test.go` | Network phases, see [SDN/OVS Integration Tests](SDN_INTEGRATION_TESTS.md) |
+| `openflow_native_test.go`, `flow_batch_test.go` | The Go OpenFlow client |
+| `gateway_*_test.go`, `ct_firewall_test.go`, `nat_dual_uplink_test.go`, `group_lb_test.go`, `service_vip_test.go` | Gateway pipeline, firewall, NAT and load balancing |
+| `overlay_nd_test.go`, `overlay_relaunch_test.go`, `tunnel_netns_test.go` | Overlay and tunnels |
+| `bgp_graceful_restart_test.go`, `anycast_origination_test.go`, `fhrp_netns_test.go` | Routing and gateway failover |
+| `zone_test.go`, `workload_policy_test.go`, `hostfw_netns_test.go` | Zones, workload policy and the host firewall |
+| `nat64_jool_test.go`, `nat64_datapath_test.go` | NAT64; built only with the `nat64vm` tag |
+
+Subdirectories:
+- `mock_bgp/`: a BGP peer for tests; its own tests run with
+  `make integration-test-sdn`
+- `stress/`: load generators, run with `make integration-test-sdn-stress`
+- `topology/`: multi-node suite, run on the host with
+  `make integration-test-sdn-topology`; needs `docker-compose`
+
 ## Container Details
 
 ### Privileged Mode
@@ -148,65 +171,71 @@ Tests require privileged mode for:
 
 ## Troubleshooting
 
+The `docker exec` commands below use the OVS container of the compose file,
+`go-trusted-platform-sdn-ovs`. It keeps running after the test container has
+ended.
+
 ### OVS Not Starting
 
 Check OVS logs:
 ```bash
-docker exec go-trusted-platform-sdn-test cat /var/log/openvswitch/ovsdb-server.log
-docker exec go-trusted-platform-sdn-test cat /var/log/openvswitch/ovs-vswitchd.log
+docker exec go-trusted-platform-sdn-ovs cat /var/log/openvswitch/ovsdb-server.log
+docker exec go-trusted-platform-sdn-ovs cat /var/log/openvswitch/ovs-vswitchd.log
 ```
 
 Verify OVS is running:
 ```bash
-docker exec go-trusted-platform-sdn-test ovs-vsctl show
+docker exec go-trusted-platform-sdn-ovs ovs-vsctl show
 ```
 
 ### TAP Device Creation Fails
 
 Ensure container is running in privileged mode:
 ```bash
-docker inspect go-trusted-platform-sdn-test | grep Privileged
+docker inspect go-trusted-platform-sdn-ovs | grep Privileged
 ```
 
 Check /dev/net/tun is available:
 ```bash
-docker exec go-trusted-platform-sdn-test ls -la /dev/net/tun
+docker exec go-trusted-platform-sdn-ovs ls -la /dev/net/tun
 ```
 
 ### ARP Table Not Accessible
 
 Verify /proc/net/arp exists:
 ```bash
-docker exec go-trusted-platform-sdn-test cat /proc/net/arp
+docker exec go-trusted-platform-sdn-ovs cat /proc/net/arp
 ```
 
 Check network interfaces are up:
 ```bash
-docker exec go-trusted-platform-sdn-test ip link show
+docker exec go-trusted-platform-sdn-ovs ip link show
 ```
 
 Test connectivity to gateway:
 ```bash
-docker exec go-trusted-platform-sdn-test ping -c 1 $(ip route show default | awk '{print $3}')
+docker exec go-trusted-platform-sdn-ovs ping -c 1 $(ip route show default | awk '{print $3}')
 ```
 
 ### Test Timeouts
 
-Increase test timeout:
+`make integration-test-sdn` allows 15 minutes and the compose file 10. For a
+longer run, start the tests yourself in the devcontainer. Without the
+`integration` tag no test is built:
 ```bash
-go test -v -timeout 30m ./...
+go test -v -timeout 30m -tags "integration $(make -s -C /workspace print-build-tags)" .
 ```
 
 ### Connection Refused (OVSDB)
 
 Verify OVSDB is listening:
 ```bash
-docker exec go-trusted-platform-sdn-test netstat -tlnp | grep 6640
+docker exec go-trusted-platform-sdn-ovs ss -tln | grep 6640
 ```
 
 Check OVSDB socket:
 ```bash
-docker exec go-trusted-platform-sdn-test ls -la /var/run/openvswitch/db.sock
+docker exec go-trusted-platform-sdn-ovs ls -la /var/run/openvswitch/db.sock
 ```
 
 ## Development
@@ -254,8 +283,10 @@ ARP test helpers:
 
 ## Performance Considerations
 
-- Tests run sequentially to avoid resource conflicts
-- Each test creates isolated bridges with unique names
+- Most tests run sequentially to avoid resource conflicts; the zone tests and
+  some overlay tests call `t.Parallel()`
+- Tests create their own bridges. Some use fixed names, such as `br-prov` and
+  `br-prod`, so do not run two copies of the suite on one OVS
 - Cleanup happens in defer statements to prevent resource leaks
 - Timeouts are set to prevent hanging tests
 - Use `t.Parallel()` cautiously - network operations may conflict
@@ -269,14 +300,7 @@ ARP test helpers:
 - TAP devices can affect host networking if misconfigured
 - ARP table access reveals network topology information
 
-## Future Enhancements
+## Not Covered
 
-- [ ] Integration with OVN (Open Virtual Network)
-- [ ] Distributed virtual switch tests
-- [ ] Network performance benchmarks
-- [ ] Security group rule testing
-- [ ] NAT and routing table tests
-- [ ] Quality of Service (QoS) tests
-- [ ] DPDK integration tests
-- [ ] ARP cache manipulation tests
-- [ ] IPv6 neighbor discovery tests
+- OVN (Open Virtual Network)
+- Traffic through a DPDK datapath

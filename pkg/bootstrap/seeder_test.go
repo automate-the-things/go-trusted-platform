@@ -97,14 +97,14 @@ func TestSeeder_Seed(t *testing.T) {
 	// Mock control plane server.
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			templateCalls++
 			resp := templateResponse{ID: "tmpl-001"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(resp)
 
-		case r.Method == http.MethodPost && len(r.URL.Path) > len("/api/v1/devices/templates/"):
+		case r.Method == http.MethodPost && len(r.URL.Path) > len("/api/v1/platform/devices/templates/"):
 			profileCalls++
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -176,7 +176,7 @@ network:
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			var req templateRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("failed to decode request: %v", err)
@@ -326,7 +326,7 @@ func TestSeeder_Seed_MultipleRoles(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			var req templateRequest
 			json.NewDecoder(r.Body).Decode(&req)
 			templateCalls++
@@ -513,7 +513,7 @@ func TestSeeder_Seed_ProfileCreateServerError(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			resp := templateResponse{ID: "tmpl-001"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -729,7 +729,7 @@ func TestSeeder_Seed_SkipsNodeWithNoTemplate(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			resp := templateResponse{ID: "tmpl-cp"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)

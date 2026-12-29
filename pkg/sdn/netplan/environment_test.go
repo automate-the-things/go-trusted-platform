@@ -46,7 +46,7 @@ func TestEnvironment_Validate_Errors(t *testing.T) {
 	require.True(t, errors.As(netplan.Environment{}.Validate(), &envErr), "the environment number is required")
 
 	var baseErr netplan.ErrBase
-	require.True(t, errors.As(netplan.Environment{ID: 4, Base: netip.MustParsePrefix("10.0.0.0/12")}.Validate(), &baseErr))
+	require.True(t, errors.As(netplan.Environment{ID: 4, Base: netip.MustParsePrefix("198.18.0.0/15")}.Validate(), &baseErr))
 
 	var ulaErr netplan.ErrULA
 	require.True(t, errors.As(netplan.Environment{ID: 4, ULA: netip.MustParsePrefix("fc00:1:2::/48")}.Validate(), &ulaErr),
@@ -59,8 +59,8 @@ func TestEnvironment_Validate_Errors(t *testing.T) {
 		{netplan.Override{VLAN: 10}, "zone is required"},
 		{netplan.Override{Zone: zone.ZoneFabric}, "overrides nothing"},
 		{netplan.Override{Zone: zone.ZoneFabric, VLAN: 4095}, "1-4094"},
-		{netplan.Override{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("10.4.1.0/30")}, "/16 to /26"},
-		{netplan.Override{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("10.4.1.7/24")}, "masked"},
+		{netplan.Override{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("192.0.2.0/30")}, "/16 to /26"},
+		{netplan.Override{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("192.0.2.7/24")}, "masked"},
 		{netplan.Override{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("fd00::/24")}, "IPv4"},
 		{netplan.Override{Zone: zone.ZoneFabric, Subnet6: netip.MustParsePrefix("fd00::/56")}, "/64"},
 	}
@@ -86,7 +86,7 @@ id: 4
 base: 10.0.0.0/8
 ula: fd12:3456:789a::/48
 overrides:
-  - {zone: fabric, subnet: 10.4.100.0/22}
+  - {zone: fabric, subnet: 198.18.100.0/22}
   - {zone: control-plane, vlan: 50}
 `
 	var env netplan.Environment
@@ -95,7 +95,7 @@ overrides:
 	assert.Equal(t, uint16(4), env.ID)
 	assert.Equal(t, ula, env.ULA)
 	require.Len(t, env.Overrides, 2)
-	assert.Equal(t, "10.4.100.0/22", env.Overrides[0].Subnet.String())
+	assert.Equal(t, "198.18.100.0/22", env.Overrides[0].Subnet.String())
 	assert.Equal(t, uint16(50), env.Overrides[1].VLAN)
 }
 
@@ -106,7 +106,7 @@ func TestErrorMessages(t *testing.T) {
 		want []string
 	}{
 		{netplan.ErrEnvironmentID{ID: 1}, []string{"netplan:", "environment 1", "2-40"}},
-		{netplan.ErrBase{Base: netip.MustParsePrefix("10.0.0.0/12")}, []string{"10.0.0.0/12", "/8"}},
+		{netplan.ErrBase{Base: netip.MustParsePrefix("198.18.0.0/15")}, []string{"198.18.0.0/15", "/8"}},
 		{netplan.ErrULA{ULA: ula}, []string{"/48", "fd00::/8"}},
 		{netplan.ErrVLANOutOfRange{VLAN: 4095}, []string{"4095", "1-4094"}},
 		{netplan.ErrVLANOutOfRange{Zone: "lab", VLAN: 4095}, []string{`"lab"`, "4095"}},
@@ -114,9 +114,9 @@ func TestErrorMessages(t *testing.T) {
 		{netplan.ErrVNIOutOfRange{Network: 0}, []string{"network 0", "99999"}},
 		{netplan.ErrOverride{Zone: "fabric", Reason: "x"}, []string{`"fabric"`, "x"}},
 		{netplan.ErrDuplicateVLAN{VLAN: 401, Zones: [2]zone.Zone{"a", "b"}}, []string{"401", `"a"`, `"b"`}},
-		{netplan.ErrOverlap{Zone: "a", Subnet: netip.MustParsePrefix("10.4.1.0/24"), Other: "zone b"}, []string{`"a"`, "10.4.1.0/24", "zone b"}},
+		{netplan.ErrOverlap{Zone: "a", Subnet: netip.MustParsePrefix("192.0.2.0/24"), Other: "zone b"}, []string{`"a"`, "192.0.2.0/24", "zone b"}},
 		{netplan.ErrUnknownZone{Zone: "lab"}, []string{`"lab"`}},
-		{netplan.ErrHostNumber{Prefix: netip.MustParsePrefix("10.4.1.0/28"), Host: 20}, []string{".20", "10.4.1.0/28"}},
+		{netplan.ErrHostNumber{Prefix: netip.MustParsePrefix("192.0.2.0/28"), Host: 20}, []string{".20", "192.0.2.0/28"}},
 		{netplan.ErrUnknownPortClass{Class: "x"}, []string{`"x"`}},
 		{netplan.ErrEmptyPortClass{Class: zone.PortClassBMC}, []string{`"bmc"`}},
 	}

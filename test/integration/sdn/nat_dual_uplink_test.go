@@ -37,18 +37,18 @@ import (
 // ISP B side on its external address.
 const (
 	natDUBridge   = "tp-nat-du"
-	natDUInternal = "10.232.1.0/24"
-	natDUClientIP = "10.232.1.5"
-	natDUStaticIP = "10.232.1.10"
+	natDUInternal = "198.18.21.0/24"
+	natDUClientIP = "198.18.21.5"
+	natDUStaticIP = "198.18.21.10"
 
-	natDUIspANet    = "10.232.2.0/24"
-	natDUIspAServer = "10.232.2.5"
-	natDUIspAPool   = "10.232.2.250"
+	natDUIspANet    = "198.18.22.0/24"
+	natDUIspAServer = "198.18.22.5"
+	natDUIspAPool   = "198.18.22.250"
 
-	natDUIspBNet    = "10.232.3.0/24"
-	natDUIspBServer = "10.232.3.5"
-	natDUIspBPool   = "10.232.3.250"
-	natDUStaticExt  = "10.232.3.240"
+	natDUIspBNet    = "198.18.23.0/24"
+	natDUIspBServer = "198.18.23.5"
+	natDUIspBPool   = "198.18.23.250"
+	natDUStaticExt  = "198.18.23.240"
 
 	natDUPort = 9292
 )

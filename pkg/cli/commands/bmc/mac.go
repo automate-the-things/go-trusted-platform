@@ -85,7 +85,7 @@ func runStandaloneMAC(ctx context.Context, standalone *standaloneBMCFlags, getFl
 	}
 
 	resp := macResponse{Host: standalone.host, MACs: macs}
-	done, err := emitJSON(getFlags, resp)
+	done, err := emitStructured(getFlags, resp)
 	if err != nil || done {
 		return err
 	}

@@ -66,7 +66,7 @@ platform's connections use `auth = pubkey` only.
 - **Settings:** `/etc/strongswan.d/trusted-platform.conf` sets `make_before_break = yes`, `cookie_threshold`, `init_limit_half_open`, loads only the plugin set above (templated from `STRONGSWAN_PLUGINS`) and fixes the VICI socket path. `strongswan.d/charon/pkcs11.conf` points the pkcs11 plugin at `/usr/lib/pkcs11/p11-kit-client.so`.
 - **VICI socket:** `/run/charon.vici`. The vici plugin creates it as `strongswan`; `socket-takeover` hands it to the account platformd runs as, `root:root` by default (`CHARON_VICI_USER`, `CHARON_VICI_GROUP`), at mode 0600 on every (re)start. platformd runs as root on installer-built nodes and refuses a socket its uid does not own, so change the owner only together with platformd's account. The service refuses to start if that user or group is missing.
 - **`socket-takeover`:** both services run their daemon through it. It removes a stale socket, `exec`s the daemon (so `supervise-daemon` signals and reaps the daemon itself) and leaves a detached watcher that, once the daemon's own user owns the socket, sets the mode and then the owner. A daemon that does not serve the socket within `CHARON_TAKEOVER_TRIES` / `XKMS_P11_TAKEOVER_TRIES` tenths of a second, or whose socket cannot be handed over, is stopped and respawned.
-- **`charon` service:** `/etc/init.d/charon` runs charon under `supervise-daemon`, which restarts it, and `need`s `xkms-p11-kit`. `P11_KIT_SERVER_ADDRESS` (`unix:path=/run/p11-kit/xkms.sock`) is in `/etc/conf.d/charon`.
+- **`charon` service:** `/etc/init.d/charon` runs charon under `supervise-daemon`, which restarts it, and `need`s `xkms-p11-kit`. The supervisor also runs `swanctl --stats` as a health check every `CHARON_HEALTHCHECK_INTERVAL` seconds (30 by default). `rc-service charon reload` reloads the settings. `P11_KIT_SERVER_ADDRESS` (`unix:path=/run/p11-kit/xkms.sock`) is in `/etc/conf.d/charon`.
 - **`xkms-p11-kit` service:** unpacks the module-host root filesystem under `/var/lib/xkms-p11-host`, bind-mounts `/proc`, `/dev`, `/run/p11-kit` and `/var/lib/xkms` into it and runs `p11-kit server` in a chroot hosting `libxkms_pkcs11.so` on `/run/p11-kit/xkms.sock`; `socket-takeover` sets it to mode 0660, `xkms-p11:strongswan`, on every (re)start. The server runs as `xkms-p11` (created by the apk; it owns `/var/lib/xkms`), dropped to with `setpriv` inside the chroot, and exports only `pkcs11:token=trusted-platform-ipsec`. `rc-service xkms-p11-kit init_token` labels that token as root, with the service stopped, from the SO PIN in the root-only `/run/xkms-p11-kit.so-pin`. Its module environment (`XKMS_PKCS11_*`) is in `/etc/conf.d/xkms-p11-kit`.
 - **p11-kit pin:** 0.26 or newer, on both ends. A 0.26 client against an older server corrupts CKA_ID and labels without an error. Both apks depend on `p11-kit-server>=0.26`; `modulehost/Dockerfile`, the module-host `APKBUILD` and the service start each run the check on the host's recorded version (`aport-p11-host/p11-kit-pin-check`). It is not configurable.
 
@@ -88,10 +88,10 @@ output/aarch64/  (same)
 output/keys/     <key>.rsa.pub
 ```
 
-Each `<arch>` directory is an apk repository (`apk add --repository
-output/<repo-root>`). The suite's peer image installs the apks this way, with
+`output/` is an apk repository with one directory per architecture
+(`apk add --repository <path to output>`). The suite's peer image installs the apks this way, with
 signature checks on. The install media take the same directory:
-`platformctl iso create --platform-apk-dir output` (and `diskimage create`)
+`platformctl iso create --pre-fetch --platform-apk-dir output` (and `diskimage create`)
 copies the four platform apks, plus `p11-kit-server` from the Alpine mirror, into
 the offline repository (`docs/installer/cli.md`). The names are checked against
 `pkg/iso` by `TestPlatformPackages_MatchTheBuilder`.

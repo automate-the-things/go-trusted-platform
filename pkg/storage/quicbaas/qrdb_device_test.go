@@ -117,13 +117,15 @@ func TestQRDBDeviceDAO_GetByModel(t *testing.T) {
 	if len(got) != 2 || !ids[31] || !ids[32] {
 		t.Fatalf("GetByModel(r650) = %v, want devices 31 and 32", ids)
 	}
-	if _, err := dao.GetByModel(ctx, "r999"); !deviceQRDBIsNotFound(err, "Model") {
-		t.Fatalf("GetByModel(missing) = %v, want ErrNotFoundByIndex", err)
-	}
-	if _, err := dao.GetByModel(ctx, ""); !deviceQRDBIsNotFound(err, "Model") {
-		t.Fatalf("GetByModel(empty) = %v, want ErrNotFoundByIndex", err)
+	if got, err := dao.GetByModel(ctx, "r999"); err != nil || len(got) != 0 {
+		t.Fatalf("GetByModel(missing) = %v, %v; want an empty result and no error, as DeviceDAO answers", got, err)
 	}
 	assertNoScan(t, store, before, "GetByModel")
+	deviceQRDBSave(t, dao, &entities.Device{ID: 34, TenantID: "tenant-a"})
+	got, err = dao.GetByModel(ctx, "")
+	if err != nil || len(got) != 1 || got[0].ID != 34 {
+		t.Fatalf("GetByModel(empty) = %v, %v; want device 34, the one without a model, as DeviceDAO answers", got, err)
+	}
 }
 
 // A serial is unique across all tenants.

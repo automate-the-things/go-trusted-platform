@@ -141,3 +141,54 @@ func TestLUKSFIDO2EnrollmentUnlocksAtBoot(t *testing.T) {
 		t.Fatalf("boot opened slot %d, want the enrolled slot %d", bootLUKS.openedSlot, res.Slot)
 	}
 }
+
+// TestLUKSFIDO2Enrollment_WrongAuthenticatorRefused: a FIDO2 slot enrolled
+// through platformd does not open at boot with another authenticator, even
+// one that answers for the same credential ID.
+func TestLUKSFIDO2Enrollment_WrongAuthenticatorRefused(t *testing.T) {
+	ctx := context.Background()
+	device := newLUKSImage(t)
+	auth := &hmacSecretAuthenticator{
+		credentialID: []byte("platformd-enrolled-credential-01"),
+		seed:         []byte("enrolled-authenticator"),
+	}
+	handler, err := NewLUKSFIDO2Handler(nil, auth, "")
+	if err != nil {
+		t.Fatalf("NewLUKSFIDO2Handler: %v", err)
+	}
+	if _, err := newTestLUKSBackend(t, WithLUKSFIDO2Handler(handler)).EnrollFIDO2(ctx, &daemon.LUKSEnrollFIDO2Request{
+		Device:             device,
+		ExistingPassphrase: testLUKSPassphrase,
+		CredentialID:       hex.EncodeToString(auth.credentialID),
+	}); err != nil {
+		t.Fatalf("EnrollFIDO2: %v", err)
+	}
+
+	cryptsetup, err := storageluks.NewCryptsetupHandlerImpl(storageluks.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("NewCryptsetupHandlerImpl: %v", err)
+	}
+	bootLUKS := &keyCheckingLUKS{CryptsetupHandler: cryptsetup, openedSlot: -1}
+	volume := &storageluks.VolumeConfig{DevicePath: device, MappingName: "root"}
+	unlock := func(a *hmacSecretAuthenticator) error {
+		return initrd.NewFIDO2Strategy(&initrd.Platform{
+			LUKS:   bootLUKS,
+			FIDO2:  a,
+			Config: &initrd.Config{RootDevice: device},
+		}, logging.DefaultLogger()).Unlock(ctx, volume)
+	}
+
+	other := &hmacSecretAuthenticator{credentialID: auth.credentialID, seed: []byte("another-authenticator")}
+	if err := unlock(other); err == nil {
+		t.Fatal("boot opened the slot with another authenticator")
+	}
+	if other.calls == 0 {
+		t.Fatal("boot refused without asking the authenticator")
+	}
+	if bootLUKS.openedSlot != -1 {
+		t.Fatalf("boot opened slot %d with another authenticator", bootLUKS.openedSlot)
+	}
+	if err := unlock(auth); err != nil {
+		t.Fatalf("boot Unlock with the enrolled authenticator: %v", err)
+	}
+}

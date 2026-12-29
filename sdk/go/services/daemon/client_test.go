@@ -250,10 +250,11 @@ func TestNewClientFromGRPC(t *testing.T) {
 func TestClient_GetVersion(t *testing.T) {
 	t.Run("returns version info successfully", func(t *testing.T) {
 		expectedResp := &platformv1.GetVersionResponse{
-			Version:   "1.0.0",
-			BuildTime: "2025-01-01T00:00:00Z",
-			GitCommit: "abc123",
-			GoVersion: "go1.25",
+			Version:     "1.0.0",
+			BuildTime:   "2025-01-01T00:00:00Z",
+			GitCommit:   "abc123",
+			GoVersion:   "go1.25",
+			WireVersion: 7,
 		}
 		mockGRPC := &mockPlatformDaemonClient{getVersionResp: expectedResp}
 		client := NewClientFromGRPC(mockGRPC)
@@ -264,6 +265,9 @@ func TestClient_GetVersion(t *testing.T) {
 		}
 		if resp.Version != expectedResp.Version {
 			t.Errorf("Version = %v, want %v", resp.Version, expectedResp.Version)
+		}
+		if resp.WireVersion != expectedResp.WireVersion {
+			t.Errorf("WireVersion = %v, want %v", resp.WireVersion, expectedResp.WireVersion)
 		}
 	})
 

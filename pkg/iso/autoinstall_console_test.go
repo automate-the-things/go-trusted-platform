@@ -17,7 +17,7 @@ const startLine = `log "Starting platformd system installation..."`
 // of the line holding through, then runs then, then marks that it got past
 // both. The guest it runs in has a default route to 192.0.2.1 and no debug
 // sink: curl, wget and nc are stubs that cannot connect, as in the ISO test
-// install where nothing listens on 10.0.2.2:8080. The script's stdout and
+// install where nothing listens on the QEMU user network's host port 8080. The script's stdout and
 // stderr are console, and its /tmp files land in a test directory.
 //
 // It returns whether the script reached the mark and the shell's error.

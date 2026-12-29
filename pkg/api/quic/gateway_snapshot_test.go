@@ -41,7 +41,7 @@ func snapshotFixture(id string) *GatewaySnapshotInfo {
 		BGP: &SnapshotBGPInfo{
 			LocalAS: 64512, PeerCount: 1, EstablishedPeers: 1,
 			Peers: []SnapshotBGPPeerInfo{{
-				Address: "10.255.0.2", State: "Established", PrefixesAccepted: 118,
+				Address: "192.0.2.2", State: "Established", PrefixesAccepted: 118,
 				BFD: &SnapshotBFDInfo{State: "up", DetectionMultiplier: 3},
 			}},
 		},

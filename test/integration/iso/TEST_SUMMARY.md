@@ -2,67 +2,77 @@
 
 ## Overview
 
-This document summarizes the integration tests created to verify the end-to-end flow from device profile network configuration to SDN policy enforcement and ISO embedding.
+This document summarizes the tests of the ISO builder and of the path from device profile network configuration to network config files and SDN policy.
 
-## Test Files Created
+## Test Files
 
-### 1. Device profile network checks (moved, #964 step b)
+### 1. Device profile network checks (unit suite)
 
-The seven service-layer tests that lived in
-`network_integration_test.go` asserted nothing a live service was needed
-for. Profile-to-policy conversion is now
+These checks need no live service. Profile-to-policy conversion is
 `TestSDNEnrollmentHook_BuildPortPolicy_CarriesACLFields` in
 `pkg/sdn/policy/enrollment_hook_test.go`; role, auth-method and ACL
 validity are `TestDeviceRole_IsValid`, `TestAuthMethod_IsValid` and
 `TestACLConfig_IsValid` in `pkg/device/entities/profile_test.go`.
 
-### 1a. ISO runner and GRUB detector (unit suite, #964 step b)
+### 1a. ISO runner and GRUB detector (unit suite)
 
 `runner.go` (`CLIAdapter`, `runCommand`, `runCommandWithTimeout` and their
 error types) and `grub_detector.go` carry no build tag. Their tests,
 `runner_test.go` and `grub_detector_test.go`, need no daemon and run in
-`make test` through the Makefile's `TEST_UNIT_PKGS`. `cli_adapter.go`,
-`commands.go`, `helpers.go` and `multiprotocol_test.go` keep the
-`integration` tag.
+`make test` through the Makefile's `TEST_UNIT_PKGS`. Every other Go file in
+the directory carries the `integration` tag.
 
-### 2. SDN port state transitions (moved, #964 step b)
+### 1b. ISO integration suite (`integration` tag)
 
-The eight state-transition tests that lived in
-`test/integration/sdn/state_transition_integration_test.go` drove the
-policy engine against an in-memory flow controller and touched no OVS.
-They are now unit tests in `pkg/sdn/policy/state_transition_test.go`
+- `multiprotocol_test.go`:
+  - `TestISOMultiProtocol` drives the profile, download, extract, customize,
+    build and create commands through the CLI. No other transport is tested.
+  - `TestISOVMTests` installs and boots an ISO in a virtual machine.
+    `make integration-test-iso` skips it; `make integration-test-iso-vm`
+    runs only it.
+  - `TestISOErrorHandling` covers a create timeout and an invalid mirror.
+  - The `TestEnsureBuiltISO_*`, `TestRequireOfflineRepository_*` and
+    `TestSeededISOKeptDetectsReplacement` tests check the suite's own helpers.
+- `cli_adapter_create_test.go`: the arguments of the create command and the
+  static installer check.
+- `apk_cache_test.go`: the package cache that the suite keeps between runs.
+- `shared_iso_test.go`: the shared ISO and its fallback mirror.
+
+### 2. SDN port state transitions (unit suite)
+
+The state-transition tests drive the policy engine against an in-memory
+flow controller and touch no OVS. They are unit tests in
+`pkg/sdn/policy/state_transition_test.go`
 (`TestProvisioningToEnrolledTransition` through
-`TestStateTransitionValidation`) and run in `make test`.
+`TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled`) and run in
+`make test`.
 
 ### 3. `/pkg/iso/network_config_integration_test.go`
 
 Tests network configuration generation and embedding in ISO:
 
 #### Test: TestNetworkConfigGenerationFromDeviceProfile
-- **Status**: PASSING (when run in isolation)
 - **Purpose**: Verifies network config generation from device profiles
 - **Coverage**:
   - Provisioning network configuration generation
-  - Production network configuration generation
+  - Admitted network configuration generation
   - YAML serialization
 
 #### Test: TestNetworkConfigEmbeddingInISO
-- **Status**: SKIPPED (requires full ISO build environment)
-- **Purpose**: Verifies network configs can be embedded in ISO overlays
+- **Purpose**: Verifies that generated network configs survive a write to an
+  overlay directory. The test writes the files itself and builds no ISO.
 - **Coverage**:
-  - Provisioning config embedding
-  - Production config embedding
+  - Provisioning config (`etc/platformd/network/provisioning.yaml`)
+  - Admitted config (`etc/platformd/network/admitted.yaml`)
   - File persistence and readback
 
 #### Test: TestVLANExtractionFromProfile
-- **Status**: PASSING (when run in isolation)
 - **Purpose**: Verifies VLAN IDs can be extracted from profiles
 - **Coverage**:
   - All networks configured
   - Partial network configuration
 
 #### Test: TestACLExtractionFromProfile
-- **Status**: PASSING (when run in isolation)
 - **Purpose**: Verifies ACL rules can be extracted from profiles
 - **Coverage**:
   - Allow rules (HTTPS, DNS)
@@ -70,22 +80,27 @@ Tests network configuration generation and embedding in ISO:
   - ACL validation
 
 #### Test: TestNetworkConfigWithDHCP
-- **Status**: PASSING (when run in isolation)
 - **Purpose**: Verifies DHCP configuration generation
 - **Coverage**:
   - DHCP pool configuration
   - dnsmasq config generation
 
 #### Test: TestNetworkConfigWithStaticIP
-- **Status**: PASSING (when run in isolation)
 - **Purpose**: Verifies static IP configuration
 - **Coverage**:
   - Static IP configuration
   - systemd-networkd config generation
 
+#### Test: TestCustomizerWithNetworkConfig
+- **Purpose**: Verifies that a customizer starts with its configuration and
+  that its overlay directory can be created
+
+These tests carry the `integration` tag and need no ISO build tools. None of
+them is skipped.
+
 ## Test Coverage Summary
 
-### Device Profile Entity Tests (PASSING)
+### Device Profile Entity Tests
 - Network phase configuration extraction
 - ACL validation
 - Authentication method validation
@@ -93,59 +108,49 @@ Tests network configuration generation and embedding in ISO:
 - DHCP pool configuration
 
 ### SDN Policy Engine Tests
-- State transitions: unit suite, `pkg/sdn/policy/state_transition_test.go`
-- Policy application: All passing
-- Flow management: All passing
-- VLAN transitions: All passing
+- State transitions, policy application, flow installation and VLAN
+  transitions: unit suite, `pkg/sdn/policy/state_transition_test.go`
 
-### ISO Network Config Tests (MOSTLY PASSING)
-- Config generation: All passing
-- VLAN extraction: All passing
-- ACL extraction: All passing
-- ISO embedding: Skipped (requires full environment)
+### ISO Network Config Tests
+- Config generation, VLAN extraction and ACL extraction
+- Writing the configs to an overlay directory
 
 ## Integration Flow Verification
 
-The tests verify the following end-to-end flow:
+No test runs the whole flow from profile to ISO to port. The tests check its
+parts separately:
 
 ```
-1. Device Profile Creation
-   - Provisioning Network: VLAN 100, restrictive ACLs
-   - Production Network: VLAN 200, permissive ACLs
-   - Quarantine Network: VLAN 300, restricted access
+1. Device Profile (pkg/iso and pkg/sdn/policy tests)
+   - Provisioning Network: VLAN 100, ACLs for HTTPS and DNS
+   - Production Network: VLAN 200, permissive ACL
+   - Quarantine Network: VLAN 300
 
-2. ISO Customization
-   - Network configs extracted from device profile
-   - Configs embedded in ISO overlay
-   - DHCP/Static IP configuration generated
+2. Network Configs (pkg/iso/network_config_integration_test.go)
+   - Configs generated from the device profile
+   - Configs written to an overlay directory
+   - dnsmasq and systemd-networkd configuration generated
 
-3. Device Boot & Provisioning
-   - Device boots from ISO
-   - Connects to provisioning network (VLAN 100)
-   - Limited access (HTTPS to enrollment server, DNS only)
+3. Provisioning (pkg/sdn/policy/state_transition_test.go, as are 4 to 7)
+   - Port state set to Provisioning
+   - Applying a policy moves the port to Authorized, so the port is held in
+     Provisioning without a policy until the device is enrolled
 
-4. Enrollment Process
-   - Device enrolls via ACME/platform server
-   - SDN policy engine transitions: Provisioning -> Enrolled
-   - Certificate issued with embedded network policy
+4. Enrollment
+   - Port state: Provisioning -> Enrolled
 
 5. Production Activation
-   - Client activates production network
-   - SDN policy engine transitions: Enrolled -> Authorized
-   - VLAN changes from 100 to 200
-   - ACLs updated to allow full production traffic
+   - Production policy applied
+   - Port state: Enrolled -> Authorized
+   - Policy VLAN is 200
 
-6. Quarantine (if needed)
-   - Device moved to quarantine for scanning
-   - SDN policy engine transitions: Authorized -> Quarantined
-   - VLAN changes to 300
-   - Restricted access to quarantine server only
+6. Quarantine
+   - Port state: Authorized -> Quarantined
+   - Quarantine policy applied, policy VLAN is 300
 
 7. Return to Production
-   - After successful remediation
-   - SDN policy engine transitions: Quarantined -> Authorized
-   - VLAN restored to 200
-   - Full production access restored
+   - Quarantine policy removed, production policy applied again
+   - Port state is Authorized, policy VLAN is 200
 ```
 
 ## Mock Components
@@ -156,12 +161,6 @@ Implements the `policy.FlowController` interface for testing:
 - Tracks deleted flows
 - Provides flow listing
 - Supports reset for clean test state
-
-## Known Issues
-
-1. **Build Dependencies**: ISO network config tests require full build environment:
-   - Tests are skipped in short mode
-   - Would benefit from lighter-weight mocking
 
 ## Test Execution
 
@@ -175,33 +174,32 @@ make test-pkg PKG=./test/integration/iso/
 make integration-test-iso
 ```
 
+### Run the ISO VM tests (install and boot):
+```bash
+make integration-test-iso-vm
+```
+
 ### Run all SDN integration tests:
 ```bash
-cd test/integration/sdn && go test -v
+make integration-test-sdn
 ```
 
-### Run specific test:
+### Run the network config tests:
 ```bash
-go test -v ./test/integration/iso/... -run TestDeviceProfileNetworkConfigExtraction
+go test -v -tags "integration $(make -s print-build-tags)" \
+  -run 'NetworkConfig|ExtractionFromProfile' ./pkg/iso/
 ```
 
-## Recommendations
+## Not Covered
 
-1. **Fix State Machine Test Alignment**: Update SDN tests to match actual allowed state transitions
-2. **Add Certificate Extension Tests**: When certificate extensions are defined for VLAN/ACL embedding
-3. **Add Network Config Persistence Tests**: Verify configs persist across ISO rebuilds
-4. **Add End-to-End Flow Tests**: With real OVS bridge (requires privileged environment)
-5. **Add Performance Tests**: Verify flow installation performance with many ports
+- A run of the whole flow, from a device profile through a booted ISO to a
+  switch port
+- Persistence of the network configs across ISO rebuilds
 
 ## Conclusion
 
-The integration tests successfully verify:
+The tests verify:
 - Device profile network configurations can be extracted and validated
 - Network configs can be converted to SDN policies
-- VLAN assignments change correctly during phase transitions
-- ACL rules are properly translated and applied
-- The state machine enforces proper transition sequences
-
-**Overall Test Status**: 23 tests passing, 2 tests with state machine issues, 1 test skipped
-
-The tests provide comprehensive coverage of the integration between ISO building, device profiles, and SDN policy enforcement, demonstrating that device network configurations properly flow from profile definition through ISO embedding to runtime SDN policy application.
+- The policy VLAN changes at each phase transition
+- The state machine refuses the invalid transitions the tests try

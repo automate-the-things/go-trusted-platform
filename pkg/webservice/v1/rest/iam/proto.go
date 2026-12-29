@@ -102,8 +102,10 @@ func TenantToProto(t *iamsdk.Tenant) *platformv1.IAMTenant {
 		UpdatedAt: timestamppb.New(t.UpdatedAt),
 	}
 	if t.Settings != nil {
-		tenant.Settings = &platformv1.IAMTenantSettings{
-			MfaRequired: t.Settings["mfa_required"] == "true",
+		tenant.Settings = &platformv1.IAMTenantSettings{}
+		if settings := decodeTenantSettings(t.Settings); settings != nil {
+			tenant.Settings.MaxUsers = settings.MaxUsers
+			tenant.Settings.MfaRequired = settings.MFARequired
 		}
 	}
 	return tenant
