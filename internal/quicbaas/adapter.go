@@ -208,6 +208,7 @@ func (a *Adapter) createGRPCClient() (quicbaas.Client, error) {
 		opts = append(opts, quicbaas.WithTimeout(a.config.RequestTimeout))
 	}
 	a.appendTLSOptions(&opts)
+	a.appendPoolOptions(&opts)
 
 	// gRPC is the default transport
 	return a.clientFactory(a.config.Address, opts...)
@@ -274,6 +275,19 @@ func (a *Adapter) appendTLSOptions(opts *[]quicbaas.Option) {
 		CertFile: a.config.TLS.ClientCert,
 		KeyFile:  a.config.TLS.ClientKey,
 	}))
+}
+
+// appendPoolOptions passes the configured pool to the SDK client, which refuses
+// connection counts it cannot use when the client factory applies the options.
+func (a *Adapter) appendPoolOptions(opts *[]quicbaas.Option) {
+	pool := a.config.Pool
+	if pool == nil {
+		return
+	}
+	*opts = append(*opts, quicbaas.WithConnectionPool(pool.MinConnections, pool.MaxConnections))
+	if pool.MaxIdleTime != 0 {
+		*opts = append(*opts, quicbaas.WithPoolMaxAge(pool.MaxIdleTime))
+	}
 }
 
 // Client returns the underlying SDK client.

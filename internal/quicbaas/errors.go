@@ -44,6 +44,9 @@ var (
 
 	// ErrMissingTLSCACert is returned when a remote transport is used without a TLS CA certificate.
 	ErrMissingTLSCACert = newAdapterError("validate", "tls.ca_cert is required for remote transport")
+
+	// ErrPoolNeedsGRPC is returned when a pool is configured for a transport without one.
+	ErrPoolNeedsGRPC = newAdapterError("validate", "pool is supported by the grpc transport only")
 )
 
 // AdapterError is the shared transport adapter error type. Construct it
