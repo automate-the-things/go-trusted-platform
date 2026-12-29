@@ -113,7 +113,7 @@ func serveGatewaySocket(t *testing.T, path string, speaker ipc.BGP) {
 // supervisor is what gatewayd's supervisor answers about BGP.
 func newRoutedGatewayService(t *testing.T, supervisor, routing *fakeRouting) *GatewayService {
 	t.Helper()
-	dir := t.TempDir()
+	dir := shortSocketDir(t)
 	if supervisor != nil {
 		serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
 	}
@@ -143,7 +143,7 @@ func TestGatewayBackendOptions_AnImpostorOfTheRoutingProcessIsNotCalled(t *testi
 		"bgp not configured": {&gateway.ErrBGPNotConfigured{}, response.ReasonServiceNotConfigured},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := shortSocketDir(t)
 			impostor, supervisor := &fakeRouting{}, &fakeRouting{err: tc.supervisor}
 			serveGatewaySocket(t, filepath.Join(dir, routingSocketName), impostor)
 			serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
