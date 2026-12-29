@@ -1051,6 +1051,7 @@ secure-boot.pk.signature-algorithm string
 secure-boot.pk.store string
 secure-boot.resign-mode string
 secure-wipe-passes int
+seed-trust-key string
 switches[].host string
 switches[].known_hosts_path string
 switches[].name string
