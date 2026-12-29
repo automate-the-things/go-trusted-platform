@@ -362,14 +362,18 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //   - table 20: the request divert into the connection zone, which also
 //     puts the VIP's mark into register 1;
 //   - table 26: the dispatch of new connections to the select group;
-//   - table 28: per hairpin prefix, the source NAT to the VIP in the
-//     hairpin zone (committed on the first packet, applied to the rest);
+//   - table 28: per hairpin prefix of the VIP's family, the source NAT to
+//     the VIP in the hairpin zone (committed on the first packet, applied to
+//     the rest);
 //   - table 20: per backend, the reply divert matching the backend's
 //     source address:port, through ct(nat) in the hairpin zone, which
 //     reverses a hairpin connection's source NAT;
 //   - table 29: per backend, for a packet back from the hairpin zone,
 //     ct(nat) in the connection zone, which reverses the DNAT so the
 //     reply's source is the VIP.
+//
+// The match names follow the family of the VIP's address, which is also
+// that of its backends.
 //
 // The hairpin flows match the mark: after the DNAT the packet's destination
 // is the backend, so the mark is what still says which VIP it is for. Both
@@ -378,7 +382,9 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 // one VIP only, so the connections of two VIPs stay apart.
 func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 	proto := ipProtocols[vip.Protocol]
-	match := fmt.Sprintf("dl_type=0x0800,nw_proto=%d,nw_dst=%s,tp_dst=%d", proto, vip.Address, vip.Port)
+	family := flowFamilyOf(vip.Address)
+	match := fmt.Sprintf("%s,nw_proto=%d,%s=%s,tp_dst=%d",
+		family.ethType, proto, family.destination, vip.Address, vip.Port)
 	rules := []zoneflows.FlowRule{
 		{
 			Table:    int(modes.TableCTGate),
@@ -395,15 +401,18 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		},
 	}
 	for _, prefix := range s.cfg.HairpinPrefixes {
-		source := fmt.Sprintf("reg1=0x%x/0x%x,dl_type=0x0800,nw_src=%s",
-			vipMark(groupID)<<vipMarkShift, vipMarkMask, prefix.Masked())
+		if !sameFamily(prefix.Addr(), vip.Address) {
+			continue
+		}
+		source := fmt.Sprintf("reg1=0x%x/0x%x,%s,%s=%s",
+			vipMark(groupID)<<vipMarkShift, vipMarkMask, family.ethType, family.source, prefix.Masked())
 		rules = append(rules,
 			zoneflows.FlowRule{
 				Table:    int(modes.TableLBHairpin),
 				Priority: prioLBHairpin,
 				Match:    "ct_state=+new+trk," + source,
 				Actions: fmt.Sprintf("ct(commit,zone=%d,nat(src=%s),table=%d)",
-					s.hairpinZone, vip.Address, modes.TableMACLearning),
+					s.hairpinZone, natAddress(vip.Address), modes.TableMACLearning),
 			},
 			zoneflows.FlowRule{
 				Table:    int(modes.TableLBHairpin),
@@ -414,7 +423,8 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		)
 	}
 	for _, b := range vip.Backends {
-		source := fmt.Sprintf("dl_type=0x0800,nw_proto=%d,nw_src=%s,tp_src=%d", proto, b.Address, b.Port)
+		source := fmt.Sprintf("%s,nw_proto=%d,%s=%s,tp_src=%d",
+			family.ethType, proto, family.source, b.Address, b.Port)
 		rules = append(rules,
 			zoneflows.FlowRule{
 				Table:    int(modes.TableCTGate),
@@ -488,8 +498,9 @@ func (s *Service) groupIDFor(key vipKey) (uint32, error) {
 	return 0, ErrGroupIDExhausted
 }
 
-// effectiveAlgorithm resolves a VIP's algorithm against the service default.
-func (s *Service) effectiveAlgorithm(vip VIP) string {
+// EffectiveAlgorithm resolves a VIP's algorithm against the service default:
+// the algorithm a VIPStatus reports.
+func (s *Service) EffectiveAlgorithm(vip VIP) string {
 	if vip.Algorithm != "" {
 		return vip.Algorithm
 	}
@@ -1103,7 +1114,7 @@ func (s *Service) Health() Health {
 // statusLocked builds the status snapshot for a VIP. The caller holds s.mu.
 func (s *Service) statusLocked(state *vipState) VIPStatus {
 	vip := state.vip
-	vip.Algorithm = s.effectiveAlgorithm(vip)
+	vip.Algorithm = s.EffectiveAlgorithm(vip)
 	status := VIPStatus{
 		VIP:      vip,
 		CTZone:   s.connectionZone,

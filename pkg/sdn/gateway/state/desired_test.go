@@ -94,11 +94,17 @@ func TestDesiredConfig_Validate(t *testing.T) {
 		mutate func(*DesiredConfig)
 		field  string
 	}{
-		"bad vip address":   {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Address = "x" }, "load_balancer.vips[0].address"},
-		"zero vip port":     {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Port = 0 }, "load_balancer.vips[0].port"},
-		"bad protocol":      {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Protocol = "sctp" }, "load_balancer.vips[0].protocol"},
-		"no backends":       {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Backends = nil }, "load_balancer.vips[0].backends"},
-		"bad backend":       {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Backends[1].Address = "" }, "load_balancer.vips[0].backends[1].address"},
+		"bad vip address": {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Address = "x" }, "load_balancer.vips[0].address"},
+		"zero vip port":   {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Port = 0 }, "load_balancer.vips[0].port"},
+		"bad protocol":    {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Protocol = "sctp" }, "load_balancer.vips[0].protocol"},
+		"no backends":     {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Backends = nil }, "load_balancer.vips[0].backends"},
+		"bad backend":     {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Backends[1].Address = "" }, "load_balancer.vips[0].backends[1].address"},
+		"ipv6 backend of an ipv4 vip": {func(c *DesiredConfig) {
+			c.LoadBalancer.VIPs[0].Backends[1].Address = "2001:db8::5"
+		}, "load_balancer.vips[0].backends[1].address"},
+		"ipv4 backend of an ipv6 vip": {func(c *DesiredConfig) {
+			c.LoadBalancer.VIPs[0].Address = "2001:db8::10"
+		}, "load_balancer.vips[0].backends[0].address"},
 		"zero backend port": {func(c *DesiredConfig) { c.LoadBalancer.VIPs[0].Backends[0].Port = 0 }, "load_balancer.vips[0].backends[0].port"},
 		"duplicate vip": {func(c *DesiredConfig) {
 			c.LoadBalancer.VIPs = append(c.LoadBalancer.VIPs, c.LoadBalancer.VIPs[0])

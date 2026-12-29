@@ -52,9 +52,10 @@ var (
 	// ("hash", "round-robin") is supported.
 	ErrAlgorithmUnsupported = errors.New("loadbalancer: algorithm not supported by the OVS select-group datapath (supported: hash, round-robin)")
 
-	// ErrInvalidVIPAddress is returned when a VIP address is missing or not
-	// a valid IPv4 address.
-	ErrInvalidVIPAddress = errors.New("loadbalancer: VIP address must be a valid IPv4 address")
+	// ErrInvalidVIPAddress is returned when a VIP address is missing, or
+	// is an IPv6 address that is not a routable unicast one (unspecified,
+	// loopback, multicast, link-local, IPv4-mapped or with a zone).
+	ErrInvalidVIPAddress = errors.New("loadbalancer: VIP address must be a valid IPv4 address or a routable IPv6 unicast address")
 
 	// ErrInvalidVIPPort is returned when a VIP port is zero.
 	ErrInvalidVIPPort = errors.New("loadbalancer: VIP port must be non-zero")
@@ -70,9 +71,14 @@ var (
 	// MaxBackends limit.
 	ErrTooManyBackends = errors.New("loadbalancer: VIP backend count exceeds max backends")
 
-	// ErrInvalidBackend is returned when a backend address is missing, not
-	// IPv4, or the backend port is zero.
-	ErrInvalidBackend = errors.New("loadbalancer: backend must have a valid IPv4 address and non-zero port")
+	// ErrInvalidBackend is returned when a backend address is missing or
+	// is an IPv6 address a VIP could not have either, or the backend port
+	// is zero.
+	ErrInvalidBackend = errors.New("loadbalancer: backend must have a valid IPv4 address or a routable IPv6 unicast address, and a non-zero port")
+
+	// ErrBackendFamily is returned when a backend's address is not of the
+	// family of its VIP's address.
+	ErrBackendFamily = errors.New("loadbalancer: backend address must be of the same family as the VIP address")
 
 	// ErrDuplicateBackend is returned when a VIP lists the same
 	// address:port backend twice.
@@ -99,8 +105,8 @@ var (
 	ErrBackendInUse = errors.New("loadbalancer: backend already serves another VIP of the same protocol")
 
 	// ErrInvalidHairpinPrefix is returned when a hairpin prefix is not a
-	// valid IPv4 prefix.
-	ErrInvalidHairpinPrefix = errors.New("loadbalancer: hairpin prefix must be a valid IPv4 prefix")
+	// valid IPv4 or IPv6 prefix.
+	ErrInvalidHairpinPrefix = errors.New("loadbalancer: hairpin prefix must be a valid IPv4 or IPv6 prefix")
 )
 
 // OpError wraps a transport or controller failure with the load balancer
