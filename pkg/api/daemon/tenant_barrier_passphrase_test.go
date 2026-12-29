@@ -190,7 +190,7 @@ func TestTenantBarrier_PassphraseOnEveryTransport(t *testing.T) {
 // carries the passphrase, whether the call succeeds, is refused, fails in the
 // backend or cannot be decoded, and the server wipes the buffers it was sent.
 func TestTenantBarrier_PassphraseReachesNoLogOrReply(t *testing.T) {
-	const secret = "Zq7-hunter2-Zq7-passphrase"
+	const secret = "correct horse barrier staple"
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	previous := slog.Default()
@@ -234,7 +234,7 @@ func TestTenantBarrier_PassphraseReachesNoLogOrReply(t *testing.T) {
 		// The first byte of a secret sent bare is a part of it.
 		reply, code := postBarrier(router, b, "init", secret)
 		assert.Equal(t, codes.InvalidArgument, code)
-		assert.NotContains(t, reply, "'Z'")
+		assert.NotContains(t, reply, "'"+secret[:1]+"'")
 	})
 
 	t.Run("MCP/malformed", func(t *testing.T) {
