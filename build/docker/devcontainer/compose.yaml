@@ -109,8 +109,12 @@ services:
     cgroup_parent: ${CI_CGROUP_PARENT-ci.slice}
     devices:
       - /dev/net/tun:/dev/net/tun
+    # Files in a tmpfs count as the container's memory: with everything below
+    # an unbounded /tmp, two legs of one CI run held about 15 GB of the
+    # runner's shared memory (#4353). So /tmp has a size, and TMPDIR and
+    # GOTMPDIR name /var/tmp, the anonymous volume below.
     tmpfs:
-      - /tmp:rw,exec,mode=1777
+      - /tmp:rw,exec,mode=1777,size=4g
     ulimits:
       memlock:
         soft: -1
@@ -128,7 +132,12 @@ services:
     # removes only the volumes this file owns and leaves it in place.
     volumes:
       - iso-apk-cache:/var/cache/go-trusted-platform/iso-apk
+      # Anonymous: a directory on the runner's disk, outside the container's
+      # overlay, so a test can mount an overlay in it; `run --rm` removes it.
+      - /var/tmp
     environment:
+      TMPDIR: /var/tmp
+      GOTMPDIR: /var/tmp
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly -buildvcs=false
       GOPROXY: "off"
