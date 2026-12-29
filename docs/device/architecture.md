@@ -147,7 +147,9 @@ uses `ProfileService.FindBoundProfile`, which takes only a profile whose EK
 certificate has the public key of the one on the device record. An enrollment
 whose EK the platform verified against a profile (the PXE binding check)
 records that profile on the device (`Device.ProfileID`), and it is the one
-served. Without such a record a single profile with the key is served, and
+served. Once that profile is gone or no longer holds the key, the device is
+bound to no profile: another one with the key does not take its place. For a
+device without such a record a single profile with the key is served, and
 several are refused with `ErrAmbiguousProfileForDevice`.
 
 **The boot fetch is unauthenticated by design, and its listener is its trust

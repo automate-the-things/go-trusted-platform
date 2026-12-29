@@ -262,7 +262,10 @@ EK certificate, a profile assigned by EK serial or MAC alone, and an
 `ek_first_use` profile whose EK is not pinned yet.
 
 When several profiles hold that key, the one the enrollment verified is served:
-an enrollment through a PXE binding records its profile on the device. A device
+an enrollment through a PXE binding records its profile on the device. When that
+profile is deleted, unassigned or given to another device, the answer is `404`,
+whichever other profile holds the key, until the device enrolls again through a
+binding. A device
 whose enrollment recorded none gets `500` until one profile is left with the
 key or the device enrolls again through the binding; the server log names the
 profiles.
