@@ -157,6 +157,43 @@ func (e ErrInvalidTimeout) Error() string {
 
 // ErrProfileIDRequired is returned when the session fulfill verb is invoked
 // without a non-zero --profile-id flag.
+// ErrEKCertInvalid is returned when the file given as the EK certificate
+// cannot be read or holds no certificate.
+type ErrEKCertInvalid struct {
+	Path  string
+	Cause error
+}
+
+func (e ErrEKCertInvalid) Error() string {
+	return fmt.Sprintf("provision: no EK certificate in %s: %v", e.Path, e.Cause)
+}
+
+func (e ErrEKCertInvalid) Unwrap() error {
+	return e.Cause
+}
+
+// ErrSessionURLInvalid is returned when the server's session address, or the
+// server URL it is resolved against, is not a URL.
+type ErrSessionURLInvalid struct {
+	Cause error
+}
+
+func (e ErrSessionURLInvalid) Error() string {
+	return fmt.Sprintf("provision: invalid session URL: %v", e.Cause)
+}
+
+func (e ErrSessionURLInvalid) Unwrap() error {
+	return e.Cause
+}
+
+// ErrNoConfigDelivered is returned when the server's answer is complete but
+// carries no configuration, as for a profile that has none.
+type ErrNoConfigDelivered struct{}
+
+func (e ErrNoConfigDelivered) Error() string {
+	return "provision: the server delivered no configuration"
+}
+
 type ErrProfileIDRequired struct{}
 
 func (e ErrProfileIDRequired) Error() string {

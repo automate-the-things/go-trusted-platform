@@ -81,14 +81,10 @@ func (s unixSeconds) rfc3339() string {
 	return time.Unix(int64(s), 0).UTC().Format(time.RFC3339)
 }
 
-// MarshalJSON renders the timestamp as an RFC 3339 JSON string.
+// MarshalJSON renders the timestamp as an RFC 3339 string, in the YAML output
+// too, which is made from the JSON.
 func (s unixSeconds) MarshalJSON() ([]byte, error) {
 	return json.Marshal(s.rfc3339())
-}
-
-// MarshalYAML renders the timestamp as an RFC 3339 YAML string.
-func (s unixSeconds) MarshalYAML() (interface{}, error) {
-	return s.rfc3339(), nil
 }
 
 // formatTimePtr formats a time pointer for display

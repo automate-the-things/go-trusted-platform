@@ -17,9 +17,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +108,7 @@ type output struct {
 	file     *os.File
 	filePath string
 	written  int64
+	closed   bool // set by Close; a failed rotation leaves file nil but not closed
 	subsMu   sync.RWMutex
 	subs     map[uint64]chan []byte
 	nextID   atomic.Uint64
@@ -198,7 +201,9 @@ func (h *Handler) WithGroup(name string) slog.Handler {
 }
 
 // Handle writes the record as JSON-lines, rotates if needed, fans out
-// to live subscribers, and forwards to the inner handler if any.
+// to live subscribers, and forwards to the inner handler if any. A failed
+// rotation is returned, but the record is still written to the active file,
+// which is opened again when the rotation left it closed.
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	buf := bytes.NewBuffer(make([]byte, 0, 256))
 	if err := encodeRecord(buf, r, h.service, h.attrs, h.group); err != nil {
@@ -207,9 +212,16 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	line := buf.Bytes()
 
 	h.out.mu.Lock()
+	var rotateErr error
 	if h.opts.MaxSize > 0 && h.out.written+int64(len(line)) > h.opts.MaxSize {
-		if err := h.rotateLocked(); err != nil {
+		rotateErr = h.rotateLocked()
+	}
+	if h.out.file == nil && !h.out.closed {
+		if err := h.openActive(); err != nil {
 			h.out.mu.Unlock()
+			if rotateErr != nil {
+				return rotateErr
+			}
 			return err
 		}
 	}
@@ -217,9 +229,10 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	if err == nil {
 		h.out.written += int64(n)
 	}
+	path := h.out.filePath // openActive writes it under the lock
 	h.out.mu.Unlock()
 	if err != nil {
-		return ErrIO{Op: "write", Path: h.out.filePath, Err: err}
+		return ErrIO{Op: "write", Path: path, Err: err}
 	}
 
 	// Fan-out without holding the file mutex.
@@ -231,15 +244,18 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 		// never returns an error.
 		_ = h.opts.Inner.Handle(ctx, r)
 	}
-	return nil
+	return rotateErr
 }
 
-// rotateLocked must be called with h.out.mu held.
+// rotateLocked must be called with h.out.mu held. When it fails, h.out.file
+// is nil and Handle opens the active file again.
 func (h *Handler) rotateLocked() error {
 	if h.out.file == nil {
 		return nil
 	}
-	if err := h.out.file.Close(); err != nil {
+	f := h.out.file
+	h.out.file = nil
+	if err := f.Close(); err != nil {
 		return ErrIO{Op: "close", Path: h.out.filePath, Err: err}
 	}
 	// Include nanoseconds so multiple rotations within the same wall
@@ -291,21 +307,22 @@ func (h *Handler) cullLocked() {
 		}
 		rs = append(rs, rotatedFile{filepath.Join(h.dir, name), info.ModTime()})
 	}
-	// Oldest first.
+	// Oldest first; the timestamped name decides between equal mtimes.
 	for i := 0; i < len(rs); i++ {
 		for j := i + 1; j < len(rs); j++ {
-			if rs[j].mod.Before(rs[i].mod) {
+			if rs[j].mod.Before(rs[i].mod) || (rs[j].mod.Equal(rs[i].mod) && rs[j].path < rs[i].path) {
 				rs[i], rs[j] = rs[j], rs[i]
 			}
 		}
 	}
 	now := time.Now()
-	for _, r := range rs {
+	for i, r := range rs {
 		drop := false
 		if h.opts.MaxAge > 0 && now.Sub(r.mod) > h.opts.MaxAge {
 			drop = true
 		}
-		if !drop && h.opts.MaxFiles > 0 && len(rs)-h.numKeptAbove(rs, r) > h.opts.MaxFiles {
+		// len(rs)-i counts this file and every newer one.
+		if !drop && h.opts.MaxFiles > 0 && len(rs)-i > h.opts.MaxFiles {
 			drop = true
 		}
 		if drop {
@@ -314,23 +331,12 @@ func (h *Handler) cullLocked() {
 	}
 }
 
-// numKeptAbove counts entries with mod >= r.mod inclusive — used to
-// keep the N newest. Avoids importing sort just for this tiny case.
-func (h *Handler) numKeptAbove(rs []rotatedFile, r rotatedFile) int {
-	cnt := 0
-	for _, x := range rs {
-		if !x.mod.Before(r.mod) {
-			cnt++
-		}
-	}
-	return cnt
-}
-
 // Close flushes and closes the underlying file. After Close, the
 // handler is unusable.
 func (h *Handler) Close() error {
 	h.out.mu.Lock()
 	defer h.out.mu.Unlock()
+	h.out.closed = true
 	if h.out.file == nil {
 		return nil
 	}
@@ -392,19 +398,31 @@ func encodeRecord(buf *bytes.Buffer, r slog.Record, service string, baseAttrs []
 	enc.SetEscapeHTML(false)
 
 	attrs := make(map[string]any, len(baseAttrs)+r.NumAttrs())
-	for _, a := range baseAttrs {
+	effectiveService, source := service, ""
+	merge := func(a slog.Attr) {
+		a.Value = a.Value.Resolve()
+		// Only a value logged as a string is metadata. This is decided before
+		// mergeAttr turns errors into text, so an error under a reserved key
+		// stays in attrs and never relabels the record.
+		if group == "" && a.Value.Kind() == slog.KindString && a.Value.String() != "" {
+			switch a.Key {
+			case "service":
+				effectiveService = a.Value.String()
+				return
+			case "source":
+				source = a.Value.String()
+				return
+			}
+		}
 		mergeAttr(attrs, a, group)
+	}
+	for _, a := range baseAttrs {
+		merge(a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
-		mergeAttr(attrs, a, group)
+		merge(a)
 		return true
 	})
-
-	effectiveService := service
-	if v, ok := attrs["service"].(string); ok && v != "" {
-		effectiveService = v
-		delete(attrs, "service")
-	}
 
 	obj := map[string]any{
 		"time":    r.Time.UTC().Format(time.RFC3339Nano),
@@ -412,9 +430,8 @@ func encodeRecord(buf *bytes.Buffer, r slog.Record, service string, baseAttrs []
 		"msg":     r.Message,
 		"service": effectiveService,
 	}
-	if src, ok := attrs["source"].(string); ok && src != "" {
-		obj["source"] = src
-		delete(attrs, "source")
+	if source != "" {
+		obj["source"] = source
 	}
 	if len(attrs) > 0 {
 		obj["attrs"] = attrs
@@ -443,6 +460,27 @@ func mergeAttr(dst map[string]any, a slog.Attr, group string) {
 		}
 		dst[key] = inner
 	default:
-		dst[key] = v.Any()
+		val := v.Any()
+		// encoding/json writes most error values as {}, so keep the text.
+		if err, ok := val.(error); ok {
+			val = errorText(err)
+		}
+		dst[key] = val
 	}
+}
+
+// errorText returns the message of err. A panic in its Error method does not
+// reach the caller that logs: as in log/slog, a nil pointer gives "<nil>" and
+// any other value gives the panic.
+func errorText(err error) (text string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+				text = "<nil>"
+				return
+			}
+			text = fmt.Sprintf("!PANIC: %v", r)
+		}
+	}()
+	return err.Error()
 }

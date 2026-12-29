@@ -40,7 +40,7 @@ type RequestFields struct {
 	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
-// Request is the one body POST and PUT /api/v1/devices accept on every REST
+// Request is the one body POST and PUT /api/v1/platform/devices accept on every REST
 // listener (#484). It takes the fields flat, inside the proto envelope
 // {"device":{...}}, or split across both; a field set in both places to
 // different values is refused rather than resolved by precedence.
