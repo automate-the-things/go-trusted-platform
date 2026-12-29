@@ -66,6 +66,51 @@ func TestRunDiscover_ManualNodes(t *testing.T) {
 	assert.Regexp(t, `worker-01\s+worker\s+52:54:00:00:00:02\s+manual`, out)
 }
 
+func TestRunDiscover_JSONAndYAML(t *testing.T) {
+	path := writeDeployerConfig(t, manualNodesYAML)
+	const want = `[
+		{"hostname":"cp-01","role":"control-plane","macs":["52:54:00:00:00:01"],"bmc_managed":false},
+		{"hostname":"worker-01","role":"worker","macs":["52:54:00:00:00:02"],"bmc_managed":false}]`
+
+	for format, equal := range formatEqual {
+		var runErr error
+		out := captureStdout(t, func() { runErr = runDiscover(path, &cli.CommonFlags{OutputFormat: format}) })
+		require.NoError(t, runErr)
+		equal(t, want, out)
+	}
+}
+
+// formatEqual compares a result printed in each format with its JSON.
+var formatEqual = map[cli.OutputFormat]func(assert.TestingT, string, string, ...any) bool{
+	cli.OutputFormatJSON: assert.JSONEq,
+	cli.OutputFormatYAML: assert.YAMLEq,
+}
+
+func TestPrintNodeStatus(t *testing.T) {
+	nodes := []bootstrap.DiscoveredNode{{
+		NodeConfig: bootstrap.NodeConfig{Hostname: "cp-01", Role: "control-plane"},
+		BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:01"},
+		SystemInfo:   &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"},
+		DiscoveredEK: &bootstrap.DiscoveredEK{Serial: "3001", Source: bootstrap.EKSourceConfig},
+	}}
+	health := func(n *bootstrap.DiscoveredNode) string { return n.Hostname + " is healthy" }
+
+	for format, equal := range formatEqual {
+		var err error
+		out := captureStdout(t, func() { err = printNodeStatus(nodes, health, &cli.CommonFlags{OutputFormat: format}) })
+		require.NoError(t, err)
+		equal(t, `[{"hostname":"cp-01","role":"control-plane","macs":["b8:ca:3a:00:00:01"],"bmc_managed":true,
+			"manufacturer":"Dell","product":"R650","endorsement_key":{"serial":"3001","source":"config"},
+			"health":"cp-01 is healthy"}]`, out)
+	}
+
+	var err error
+	out := captureStdout(t, func() { err = printNodeStatus(nodes, health, nil) })
+	require.NoError(t, err)
+	assert.Contains(t, out, "Node Status (1 nodes)")
+	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+cp-01 is healthy\n`, out)
+}
+
 // A control plane's trust anchor is captured only from its static address,
 // so discovery refuses a control plane that declares none.
 func TestRunDiscover_ControlPlaneWithoutStaticAddress(t *testing.T) {

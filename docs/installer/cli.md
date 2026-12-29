@@ -264,7 +264,7 @@ Build:
 | `--overlay` | string | `""` | Overlay directory to include |
 | `--output` | string | `""` | Output filename; empty = `trusted-alpine-<version>-<arch>.iso`, `-fips` before `.iso` with `--fips` |
 | `--keys-dir` | string | `""` | Secure Boot keys directory |
-| `--generate-keys` | bool | **`true`** | Generate Secure Boot keys if absent |
+| `--generate-keys` | bool | **`true`** | Generate Secure Boot keys if absent. A keys directory with a private key but not all three certificates is refused (see [Building an ISO](iso-building.md)) |
 | `--key-backend` | string | `file` | `file`, `software`, `pkcs11`, `tpm2`, `awskms`, `azurekv`, `gcpkms`, `vault` |
 | `--force` | bool | `false` | Rebuild even if files exist |
 | `--webui` | string | `""` | `public_html` directory or tarball; empty = `public_html.tar.gz`, else a non-empty `public_html/`, in the current directory |

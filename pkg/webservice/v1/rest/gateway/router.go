@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -28,11 +29,49 @@ import (
 
 const basePath = "/gateway"
 
+// The sdn scopes of the gateway's operator routes, as on gRPC
+// (pkg/api/grpc/method_permissions.go).
+const (
+	scopeSDNRead   = "sdn:read"
+	scopeSDNWrite  = "sdn:write"
+	scopeSDNDelete = "sdn:delete"
+)
+
+// operatorAccess holds the two checks an operator route makes behind the
+// admin role: the system tenant, then the route's scope. The gateway, its
+// telemetry and its address pools belong to the deployment, not to one
+// tenant. A router that lacks either check answers every operator route 403.
+type operatorAccess struct {
+	systemTenant    func(http.Handler) http.Handler
+	scopeAuthorizer middleware.ScopeAuthorizer
+}
+
+// SetSystemTenantGuard sets the guard that admits only callers in the
+// system tenant. Without one every operator route answers 403.
+func (a *operatorAccess) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	a.systemTenant = guard
+}
+
+// SetScopeAuthorizer sets the authorizer that enforces each operator
+// route's scope. Without one every operator route answers 403.
+func (a *operatorAccess) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	a.scopeAuthorizer = authorizer
+}
+
+// require admits to handler a system tenant caller holding scope.
+func (a *operatorAccess) require(scope string, handler http.HandlerFunc) http.Handler {
+	if a.systemTenant == nil || a.scopeAuthorizer == nil {
+		return systemTenantOnly(nil, handler)
+	}
+	return a.systemTenant(a.scopeAuthorizer.RequireScope(scope)(handler))
+}
+
 // GatewayRouter wires REST endpoints onto a GatewayServiceServer.
 type GatewayRouter struct {
 	logger     *logging.Logger
 	server     platformv1.GatewayServiceServer
 	respWriter response.HttpWriter
+	operatorAccess
 	router.WebServiceRouter
 }
 
@@ -45,32 +84,33 @@ func NewGatewayRouter(
 	return &GatewayRouter{logger: logger, server: server, respWriter: respWriter}
 }
 
-// RegisterRoutes mounts gateway routes.
+// RegisterRoutes mounts gateway routes. Each needs the admin role (the
+// parent's gate), the system tenant and the scope of its RPC.
 //
-//	GET    /api/v1/gateway/status                   - GetGatewayStatus
-//	POST   /api/v1/gateway/mode                     - SetGatewayMode
-//	GET    /api/v1/gateway/bgp/status               - GetBGPStatus
-//	GET    /api/v1/gateway/bgp/peers                - ListBGPPeers
-//	GET    /api/v1/gateway/bgp/prefixes             - ListAnnouncedPrefixes
-//	POST   /api/v1/gateway/bgp/prefixes             - AnnouncePrefix
-//	DELETE /api/v1/gateway/bgp/prefixes             - WithdrawPrefix (?prefix=)
-//	GET    /api/v1/gateway/ipam/pools               - ListIPAMPools
-//	GET    /api/v1/gateway/ipam/allocations         - ListAllocations (?poolId=)
-//	POST   /api/v1/gateway/ipam/allocations         - AllocateIP
-//	DELETE /api/v1/gateway/ipam/allocations         - ReleaseIP (?ip=)
+//	GET    /api/v1/gateway/status                   - GetGatewayStatus (sdn:read)
+//	POST   /api/v1/gateway/mode                     - SetGatewayMode (sdn:write)
+//	GET    /api/v1/gateway/bgp/status               - GetBGPStatus (sdn:read)
+//	GET    /api/v1/gateway/bgp/peers                - ListBGPPeers (sdn:read)
+//	GET    /api/v1/gateway/bgp/prefixes             - ListAnnouncedPrefixes (sdn:read)
+//	POST   /api/v1/gateway/bgp/prefixes             - AnnouncePrefix (sdn:write)
+//	DELETE /api/v1/gateway/bgp/prefixes             - WithdrawPrefix (?prefix=) (sdn:write)
+//	GET    /api/v1/gateway/ipam/pools               - ListIPAMPools (sdn:read)
+//	GET    /api/v1/gateway/ipam/allocations         - ListAllocations (?poolId=) (sdn:read)
+//	POST   /api/v1/gateway/ipam/allocations         - AllocateIP (sdn:write)
+//	DELETE /api/v1/gateway/ipam/allocations         - ReleaseIP (?ip=) (sdn:write)
 func (r *GatewayRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(basePath).Subrouter()
-	sr.HandleFunc("/status", r.getStatus).Methods("GET")
-	sr.HandleFunc("/mode", r.setMode).Methods("POST")
-	sr.HandleFunc("/bgp/status", r.getBGPStatus).Methods("GET")
-	sr.HandleFunc("/bgp/peers", r.listBGPPeers).Methods("GET")
-	sr.HandleFunc("/bgp/prefixes", r.listAnnouncedPrefixes).Methods("GET")
-	sr.HandleFunc("/bgp/prefixes", r.announcePrefix).Methods("POST")
-	sr.HandleFunc("/bgp/prefixes", r.withdrawPrefix).Methods("DELETE")
-	sr.HandleFunc("/ipam/pools", r.listIPAMPools).Methods("GET")
-	sr.HandleFunc("/ipam/allocations", r.listAllocations).Methods("GET")
-	sr.HandleFunc("/ipam/allocations", r.allocateIP).Methods("POST")
-	sr.HandleFunc("/ipam/allocations", r.releaseIP).Methods("DELETE")
+	sr.Handle("/status", r.require(scopeSDNRead, r.getStatus)).Methods("GET")
+	sr.Handle("/mode", r.require(scopeSDNWrite, r.setMode)).Methods("POST")
+	sr.Handle("/bgp/status", r.require(scopeSDNRead, r.getBGPStatus)).Methods("GET")
+	sr.Handle("/bgp/peers", r.require(scopeSDNRead, r.listBGPPeers)).Methods("GET")
+	sr.Handle("/bgp/prefixes", r.require(scopeSDNRead, r.listAnnouncedPrefixes)).Methods("GET")
+	sr.Handle("/bgp/prefixes", r.require(scopeSDNWrite, r.announcePrefix)).Methods("POST")
+	sr.Handle("/bgp/prefixes", r.require(scopeSDNWrite, r.withdrawPrefix)).Methods("DELETE")
+	sr.Handle("/ipam/pools", r.require(scopeSDNRead, r.listIPAMPools)).Methods("GET")
+	sr.Handle("/ipam/allocations", r.require(scopeSDNRead, r.listAllocations)).Methods("GET")
+	sr.Handle("/ipam/allocations", r.require(scopeSDNWrite, r.allocateIP)).Methods("POST")
+	sr.Handle("/ipam/allocations", r.require(scopeSDNWrite, r.releaseIP)).Methods("DELETE")
 }
 
 func (r *GatewayRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
