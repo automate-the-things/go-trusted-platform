@@ -17,6 +17,7 @@ package sdn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -173,12 +174,12 @@ func gbAnnounced(t *testing.T, ctx context.Context, cli *CLIAdapter) []string {
 // socket's path.
 func gbServeGatewayService(t *testing.T, socketDir string) string {
 	t.Helper()
-	routing, err := ipc.Dial(filepath.Join(socketDir, "routing.sock"))
+	routing, err := ipc.DialRouting(filepath.Join(socketDir, "routing.sock"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, routing.Close()) })
-	datapath, err := ipc.Dial(filepath.Join(socketDir, "datapath.sock"))
+	supervisor, err := ipc.DialSupervised(filepath.Join(socketDir, ipc.SupervisorSocket))
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, datapath.Close()) })
+	t.Cleanup(func() { require.NoError(t, supervisor.Close()) })
 
 	dir, err := os.MkdirTemp("", "gwbgp-api-")
 	require.NoError(t, err)
@@ -190,7 +191,7 @@ func gbServeGatewayService(t *testing.T, socketDir string) string {
 		grpc.Creds(peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))),
 		grpc.ChainUnaryInterceptor(peercred.UnixCredentialsUnaryInterceptorRequired()))
 	platformv1.RegisterGatewayServiceServer(srv,
-		daemon.NewGatewayService(daemon.WithBGP(ipc.NewRoutingClient(routing, datapath))))
+		daemon.NewGatewayService(daemon.WithBGP(ipc.NewRoutingClient(routing, supervisor))))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
 	t.Cleanup(func() {
@@ -216,8 +217,11 @@ func gbStartRoutingProcess(t *testing.T, port uint16) (string, func()) {
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
 	require.NoError(t, os.Chmod(dir, 0o755))
 	runDir := filepath.Join(dir, "run")
+	// The supervisor owns the directory and the process writes to it through
+	// its group.
 	require.NoError(t, os.Mkdir(runDir, 0o750))
-	require.NoError(t, os.Chown(runDir, uid, gid))
+	require.NoError(t, os.Chown(runDir, os.Getuid(), gid))
+	require.NoError(t, os.Chmod(runDir, 0o770|os.ModeSetgid|os.ModeSticky))
 
 	configPath := filepath.Join(dir, "gatewayd.yaml")
 	config := fmt.Sprintf(gbGatewaydConfig, grGatewayASN, port, grGatewayAddress,
@@ -266,9 +270,21 @@ func gbStartRoutingProcess(t *testing.T, port uint16) (string, func()) {
 		}
 	})
 
+	client, err := ipc.Dial(socket)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, client.Close()) }()
+	answers := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err := client.BGPStatus(ctx)
+		var unreachable *ipc.ErrServiceUnreachable
+		return !errors.As(err, &unreachable)
+	}
 	deadline := time.Now().Add(grSessionBound)
 	for {
-		if _, err := os.Stat(socket); err == nil {
+		if answers() {
+			// The supervisor takes the socket over once its process answers.
+			require.NoError(t, os.Chown(socket, os.Getuid(), -1))
 			return runDir, stop
 		}
 		select {

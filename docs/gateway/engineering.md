@@ -1749,7 +1749,8 @@ platformd dials the child's socket directly, not through the supervisor:
 `gatewayBackendOptions` (`pkg/api/daemon/gateway_backends.go`) builds the
 gateway service with one lazy `ipc.Client` as its load balancer, NAT64 and
 perf backend. A second client, on `routing.sock` in the same directory, backs
-the BGP verbs; the `routing` child admits the same uids to them. A third, on
+the BGP verbs; the `routing` child admits the same uids to them, and
+`ipc.DialRouting` refuses any listener but that child. A third, on
 the supervisor's `supervisor.sock` there, says whether the gateway has BGP when
 the `routing` child does not answer. The method sets match the daemon's backend interfaces, so REST,
 gRPC, Unix, QUIC and MCP all reach gatewayd through the same
