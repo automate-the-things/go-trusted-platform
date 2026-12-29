@@ -57,8 +57,8 @@ type RESTRoutes struct {
 
 // RESTCoreRoutes are the route groups the daemon constructor mounts, in the
 // order MountRESTRoutes mounts them. VPN, the application services, the
-// service-control routes, attestation, DNS, PXE, the CA, TPM, cluster and
-// service read groups mount whatever their service (their setter answers a nil service);
+// service-control routes, attestation, DNS, PXE, the CA, TPM and cluster
+// groups mount whatever their service (their setter answers a nil service);
 // every other group is skipped when its service is nil.
 type RESTCoreRoutes struct {
 	Logger *logging.Logger
@@ -113,10 +113,6 @@ type RESTCoreRoutes struct {
 	LUKS     *LUKSService
 	FIDO2    *FIDO2Service
 	Cluster  platformv1.ClusterServiceServer
-
-	// ServiceReads are the servers behind the reads the SDK makes at the
-	// web service's paths; they mount whatever is set.
-	ServiceReads restapi.ServiceReadServers
 }
 
 // MountRESTRoutes mounts on server every group routes carries, behind
@@ -253,7 +249,6 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 			return err
 		}
 	}
-	server.SetServiceReads(c.ServiceReads, guard)
 	// Cluster REST always mounts; with no coordinator its handlers answer
 	// 503 with a "not configured" body rather than 404.
 	return server.SetClusterService(c.Cluster, guard)

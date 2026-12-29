@@ -1650,13 +1650,6 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			PIV:             daemon.pivService,
 			LUKS:            daemon.luksService,
 			FIDO2:           daemon.fido2Service,
-			ServiceReads: restapi.ServiceReadServers{
-				EAB:        eabGRPCService,
-				Gateway:    gatewayService,
-				IDevID:     idevidService,
-				Invitation: invitationService,
-				Overlay:    overlayService,
-			},
 		})
 		routes := RESTRoutes{SystemTenantID: config.PlatformTenantID, Core: core}
 		if err := MountRESTRoutes(daemon.concreteRestServer, routes, restGuard); err != nil {

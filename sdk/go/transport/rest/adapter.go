@@ -1049,21 +1049,6 @@ var templatedRouteTable = map[string]templatedRoute{
 		},
 	},
 
-	// The web service takes the tenant from the caller's session; the node
-	// reads tenant_id and holds it to the caller's tenant.
-	"/platform.v1.InvitationService/ListInvitations": {
-		path:   "/api/v1/invitations",
-		method: http.MethodGet,
-		queryParams: []queryParam{
-			{name: "tenant_id", field: "tenant_id"},
-			{name: "status", field: "status_filter"},
-			{name: "email", field: "email_filter"},
-			{name: "pending_only", field: "pending_only"},
-			{name: "page", field: "pagination.page"},
-			{name: "page_size", field: "pagination.page_size"},
-		},
-	},
-
 	// Singular accessors whose identifier belongs in the path (#379). Each of
 	// these claimed its resource's collection path in the flat table, so the
 	// call returned the whole collection instead of the requested object. The
@@ -1881,6 +1866,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	// The item routes, which carry {id} or {token} in the URL, are in
 	// templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
+	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto

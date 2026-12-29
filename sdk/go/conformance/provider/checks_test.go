@@ -210,11 +210,13 @@ func TestPlatformChecks_ServiceAnswers(t *testing.T) {
 		{"not registered", "NTPService", "grpc", status.Error(codes.Unimplemented, "unknown service"), StatusFailed},
 		{"empty argument refused", "LUKSService", "grpc", status.Error(codes.InvalidArgument, "device"), StatusPassed},
 		{"argument refused where none is missing", "NTPService", "grpc", status.Error(codes.InvalidArgument, "x"), StatusFailed},
-		{"no IDevID on the node", "IDevIDService", "rest", status.Error(codes.NotFound, "IDevID not found"), StatusPassed},
-		{"route of IDevID missing", "IDevIDService", "rest", status.Error(codes.Unimplemented, "no route"), StatusFailed},
+		{"no IDevID on the node", "IDevIDService", "unix", status.Error(codes.NotFound, "IDevID not found"), StatusPassed},
+		{"method of IDevID missing", "IDevIDService", "grpc", status.Error(codes.Unimplemented, "no route"), StatusFailed},
 		{"IDevID refuses the argument", "IDevIDService", "grpc", status.Error(codes.InvalidArgument, "x"), StatusFailed},
 		{"no tenant named", "InvitationService", "unix", status.Error(codes.InvalidArgument, "tenant ID is required"), StatusPassed},
-		{"route of invitations missing", "InvitationService", "rest", status.Error(codes.Unimplemented, "no route"), StatusFailed},
+		{"method of invitations missing", "InvitationService", "grpc", status.Error(codes.Unimplemented, "no method"), StatusFailed},
+		{"REST route missing", "NTPService", "rest", status.Error(codes.Unimplemented, "no route"), StatusFailed},
+		{"REST route of a hosting service missing", "CAService", "rest", status.Error(codes.Unimplemented, "no route"), StatusFailed},
 		{"invitations not found", "InvitationService", "grpc", status.Error(codes.NotFound, "x"), StatusFailed},
 		{"not found where all have an answer", "NTPService", "grpc", status.Error(codes.NotFound, "x"), StatusFailed},
 		{"internal error", "NTPService", "grpc", status.Error(codes.Internal, "x"), StatusFailed},
@@ -230,6 +232,41 @@ func TestPlatformChecks_ServiceAnswers(t *testing.T) {
 				t.Errorf("result = %+v, want status %s and a reason", got, tt.want)
 			}
 		})
+	}
+}
+
+// Exactly the five reads that a node is known not to serve over REST are
+// skipped there. A node whose router has no route at all fails every other one.
+func TestPlatformChecks_SkipsTheFiveReadsWithoutARESTRoute(t *testing.T) {
+	noRoute := []string{"EABService", "GatewayService", "IDevIDService", "InvitationService", "OverlayService"}
+	node := newFakeNode()
+	for service, q := range questions {
+		if service != "PlatformDaemon" {
+			node.errs[service+"/"+q.method] = status.Error(codes.Unimplemented, "no route")
+		}
+	}
+	report := node.run(t, "rest")
+	for service, q := range questions {
+		got := find(t, report, serviceCheckPrefix+service)
+		switch {
+		case slices.Contains(noRoute, service):
+			want := "a node does not serve " + q.method + " of " + service + " over rest; ask on grpc, unix"
+			if got.Status != StatusSkipped || got.Reason != want {
+				t.Errorf("result = %+v, want skipped: %s", got, want)
+			}
+		case service == "PlatformDaemon":
+			if got.Status != StatusPassed {
+				t.Errorf("result = %+v, want passed", got)
+			}
+		case q.unaskable != "" || !slices.Contains(q.transports, "rest") && len(q.transports) != 0:
+			if got.Status != StatusSkipped {
+				t.Errorf("result = %+v, want skipped", got)
+			}
+		default:
+			if got.Status != StatusFailed {
+				t.Errorf("result = %+v, want failed", got)
+			}
+		}
 	}
 }
 

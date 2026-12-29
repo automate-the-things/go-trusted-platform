@@ -96,11 +96,6 @@ var s6RouteScopes = []struct {
 	{http.MethodPost, "/api/v1/cluster/bootstrap", "/api/v1/cluster/bootstrap", "cluster:write"},
 	{http.MethodPost, "/api/v1/cluster/join", "/api/v1/cluster/join", "cluster:write"},
 	{http.MethodPost, "/api/v1/cluster/leave", "/api/v1/cluster/leave", "cluster:write"},
-	{http.MethodGet, "/api/v1/eab/credentials", "/api/v1/eab/credentials", "eab:read"},
-	{http.MethodGet, "/api/v1/gateway/status", "/api/v1/gateway/status", "sdn:read"},
-	{http.MethodGet, "/api/v1/idevid/info", "/api/v1/idevid/info", "idevid:read"},
-	{http.MethodGet, "/api/v1/invitations", "/api/v1/invitations", "invitation:read"},
-	{http.MethodGet, "/api/v1/overlay/status", "/api/v1/overlay/status", "sdn:read"},
 }
 
 // s6Scopes is every scope the PIV, LUKS and FIDO2 routes use.
@@ -114,7 +109,6 @@ var s6Scopes = []string{
 	"proxy:read", "proxy:write", "proxy:delete",
 	"cluster:read", "cluster:write",
 	"sdn:read", "sdn:write", "sdn:delete",
-	"eab:read", "idevid:read", "invitation:read",
 }
 
 // s6RESTCallers grants s6OperatorToken every scope, "dns-reader" none of
@@ -164,7 +158,6 @@ func newRESTServerWithS6(t *testing.T) *RESTServer {
 	require.NoError(t, s.SetServiceControlHandlers(guard))
 	require.NoError(t, s.SetSwitchHandlers(switchRESTProvider{}, guard))
 	s.SetCALifecycle(&lifecycleStubCA{}, guard)
-	s.SetServiceReads(restapi.ServiceReadServers{}, guard)
 	return s
 }
 

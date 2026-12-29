@@ -449,16 +449,6 @@ func (s *RESTServer) SetAppServiceHandlers(servers restapi.AppServiceServers, gu
 	s.logger.Info("Application service REST routes registered")
 }
 
-// SetServiceReads mounts the reads the SDK's REST transport makes at the web
-// service's paths, which this listener served under other paths or not at all
-// (restapi.RegisterServiceReadRoutes). Each runs the gRPC server every other
-// transport serves, behind guard and the scope the gRPC catalog gives its RPC.
-// A nil server answers 503 with the reason SERVICE_NOT_CONFIGURED.
-func (s *RESTServer) SetServiceReads(servers restapi.ServiceReadServers, guard *restapi.ScopeGuard) {
-	restapi.RegisterServiceReadRoutes(s.catalogGuardedRoot(guard), servers, s.logger)
-	s.logger.Info("Service read REST routes registered")
-}
-
 // SetDeviceHandlers wires the device REST handlers (CRUD + profiles) onto
 // the daemon's REST router. The handlers reuse the device service +
 // profile service that the gRPC and QUIC adapters share, so REST clients

@@ -48,6 +48,11 @@ type question struct {
 	// transports lists the transports that carry the RPC. Empty means all.
 	transports []string
 
+	// noRESTRoute says that a node serves the RPC, but not over REST: the web
+	// service alone has its route. It is set for the services of which this is
+	// known. Any other route that a node lacks fails the check.
+	noRESTRoute bool
+
 	// unaskable says why the SDK cannot ask the service at all.
 	unaskable string
 }
@@ -56,6 +61,10 @@ type question struct {
 func (q question) notAsked(service, transport string) string {
 	if q.unaskable != "" {
 		return q.unaskable
+	}
+	if q.noRESTRoute && transport == platform.ProtocolREST.String() {
+		return fmt.Sprintf("a node does not serve %s of %s over %s; ask on %s",
+			q.method, service, transport, strings.Join(grpcOnly, ", "))
 	}
 	if len(q.transports) == 0 || slices.Contains(q.transports, transport) {
 		return ""
@@ -131,27 +140,31 @@ var questions = map[string]question{
 		ask:    read(platform.Client.Device, platformv1.DeviceServiceClient.ListDevices),
 	},
 	"EABService": {
-		method: "ListCredentials",
-		ask:    read(platform.Client.EAB, platformv1.EABServiceClient.ListCredentials),
+		method:      "ListCredentials",
+		ask:         read(platform.Client.EAB, platformv1.EABServiceClient.ListCredentials),
+		noRESTRoute: true,
 	},
 	"FIDO2Service": {
 		method: "ListDevices",
 		ask:    read(platform.Client.FIDO2, platformv1.FIDO2ServiceClient.ListDevices),
 	},
 	"GatewayService": {
-		method: "GetGatewayStatus",
-		ask:    read(platform.Client.Gateway, platformv1.GatewayServiceClient.GetGatewayStatus),
+		method:      "GetGatewayStatus",
+		ask:         read(platform.Client.Gateway, platformv1.GatewayServiceClient.GetGatewayStatus),
+		noRESTRoute: true,
 	},
 	"IDevIDService": {
-		method:     "GetIDevIDInfo",
-		ask:        read(platform.Client.IDevID, platformv1.IDevIDServiceClient.GetIDevIDInfo),
-		answers:    map[codes.Code]string{codes.NotFound: "the node has no IDevID"},
-		transports: grpcREST,
+		method:      "GetIDevIDInfo",
+		ask:         read(platform.Client.IDevID, platformv1.IDevIDServiceClient.GetIDevIDInfo),
+		answers:     map[codes.Code]string{codes.NotFound: "the node has no IDevID"},
+		transports:  grpcREST,
+		noRESTRoute: true,
 	},
 	"InvitationService": {
-		method:  "ListInvitations",
-		ask:     read(platform.Client.Invitation, platformv1.InvitationServiceClient.ListInvitations),
-		answers: map[codes.Code]string{codes.InvalidArgument: "the question names no tenant"},
+		method:      "ListInvitations",
+		ask:         read(platform.Client.Invitation, platformv1.InvitationServiceClient.ListInvitations),
+		answers:     map[codes.Code]string{codes.InvalidArgument: "the question names no tenant"},
+		noRESTRoute: true,
 	},
 	"KeyManagementService": {
 		method: "ListKeys",
@@ -175,8 +188,9 @@ var questions = map[string]question{
 		ask:    read(platform.Client.ObjectStorage, platformv1.ObjectStorageServiceClient.ListObjects),
 	},
 	"OverlayService": {
-		method: "GetOverlayStatus",
-		ask:    read(platform.Client.Overlay, platformv1.OverlayServiceClient.GetOverlayStatus),
+		method:      "GetOverlayStatus",
+		ask:         read(platform.Client.Overlay, platformv1.OverlayServiceClient.GetOverlayStatus),
+		noRESTRoute: true,
 	},
 	"PIVService": {
 		method: "ListDevices",

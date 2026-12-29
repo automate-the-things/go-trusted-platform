@@ -118,12 +118,10 @@ GET /api/v1/dns/zones/{zone}
 GET /api/v1/dns/zones/{zone}/dnssec
 GET /api/v1/dns/zones/{zone}/records
 GET /api/v1/dns/zones/{zone}/records/{type}/{name}
-GET /api/v1/eab/credentials
 GET /api/v1/fido2/devices
 GET /api/v1/fido2/devices/wait
 GET /api/v1/fido2/devices/{device}
 GET /api/v1/gateway/desired-config/{id}
-GET /api/v1/gateway/status
 GET /api/v1/health
 GET /api/v1/iam/apps
 GET /api/v1/iam/apps/{id}
@@ -147,8 +145,6 @@ GET /api/v1/iam/tenants/{tenant}/users
 GET /api/v1/iam/tenants/{tenant}/users/{id}
 GET /api/v1/iam/users
 GET /api/v1/iam/users/{id}
-GET /api/v1/idevid/info
-GET /api/v1/invitations
 GET /api/v1/kms/keys
 GET /api/v1/kms/keys/{id}
 GET /api/v1/kms/keys/{id}/export
@@ -169,7 +165,6 @@ GET /api/v1/object-storage/object/metadata
 GET /api/v1/object-storage/objects
 GET /api/v1/object-storage/objects/by-tag
 GET /api/v1/object-storage/tenants/{tenant_id}/objects
-GET /api/v1/overlay/status
 GET /api/v1/piv/devices
 GET /api/v1/piv/devices/{device}/slots
 GET /api/v1/piv/slots/{slot}

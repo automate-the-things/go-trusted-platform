@@ -207,17 +207,9 @@ var catalogRouteRPCs = map[string]string{
 	"POST /api/v1/sdn/gateway/perf/flows":                                  "/platform.v1.GatewayService/GetPerfFlows",
 	"GET /api/v1/sdn/gateway/perf/datapath":                                "/platform.v1.GatewayService/GetPerfDatapath",
 	"GET /api/v1/sdn/gateway/perf/conntrack":                               "/platform.v1.GatewayService/GetPerfConntrack",
-	// The reads the SDK's REST transport makes at the web service's paths
-	// (restapi.RegisterServiceReadRoutes).
-	"GET /api/v1/eab/credentials": "/platform.v1.EABService/ListCredentials",
-	"GET /api/v1/gateway/status":  "/platform.v1.GatewayService/GetGatewayStatus",
-	"GET /api/v1/idevid/info":     "/platform.v1.IDevIDService/GetIDevIDInfo",
-	"GET /api/v1/invitations":     "/platform.v1.InvitationService/ListInvitations",
-	"GET /api/v1/overlay/status":  "/platform.v1.OverlayService/GetOverlayStatus",
-
-	"POST /api/v1/ca/init":            "/platform.v1.CAService/InitCA",
-	"POST /api/v1/ca/trust/install":   "/platform.v1.CAService/InstallCACertificates",
-	"POST /api/v1/ca/trust/uninstall": "/platform.v1.CAService/UninstallCACertificates",
+	"POST /api/v1/ca/init":                                                 "/platform.v1.CAService/InitCA",
+	"POST /api/v1/ca/trust/install":                                        "/platform.v1.CAService/InstallCACertificates",
+	"POST /api/v1/ca/trust/uninstall":                                      "/platform.v1.CAService/UninstallCACertificates",
 }
 
 // catalogRouteScope returns the scope the gRPC catalog gives the method a
