@@ -307,6 +307,12 @@ other as `bmc/<address>:<port>`. An IPMI profile on port 623 is the controller o
 443 and shares its account. A Redfish profile on port 623 is a controller of its
 own.
 
+An IPMI profile on a UDP port other than 623 is also a controller of its own. Its
+account is stored as `bmc/<address>:udp-<port>`, so a Redfish profile on the same
+port number has another account. The platform does not know the HTTPS port of such
+a controller and refuses its certificate operations, enrollment with a certificate
+included. Use a Redfish profile of the controller for them.
+
 Older releases stored every account as `bmc/<address>` and recorded neither the
 account's controller nor the port of an enrolled device. After an upgrade, the
 platform cannot tell which controller such a record belongs to when a profile or
@@ -339,6 +345,15 @@ account with its controller, so repeat only that enrollment. Do this while the
 profiles of all controllers at the address exist. If the profile of
 the controller on the other port was deleted before the upgrade, nothing shows
 the platform that the address was shared, so delete `bmc/<address>` yourself.
+
+Older releases also published the TLSA records of every controller under port 443.
+When you enroll a controller on another port again, the platform remembers the
+certificate it had there, and `cert restore` later removes the record of that
+certificate. A record under port 443 that belongs to no enrolled controller the
+platform knows is left in place, and the restore names it in its
+`dane-unpublish-legacy` step. Delete it if it is not of the controller on port 443.
+If it is, for example because that controller's certificate was renewed since its
+enrollment, enroll that controller again. Then run the restore again.
 
 ---
 
@@ -380,7 +395,8 @@ platformctl bmc cert restore --profile-id 42 --factory
 `--factory` is required and has no shorthand. Restore tells the BMC to generate
 a fresh self-signed certificate, deletes the platform's pin, removes the DANE
 records and clears the enrollment record. It is not reversible without
-re-enrolling, and it does **not** reinstall your backup.
+re-enrolling, and it does **not** reinstall your backup. Read its steps: one that
+is not `ok` names what is left to do.
 
 ---
 
@@ -525,7 +541,8 @@ mode.
 The next operation reads the profile and the stored account again, so no restart
 is needed. But an account stored by enrollment replaces the profile's: change or
 delete the stored one (`bmc/<address>`, or `bmc/<address>:<port>` for a port
-other than 443, or 623 with IPMI).
+other than 443, or 623 with IPMI; `bmc/<address>:udp-<port>` for IPMI on a port
+other than 623).
 
 ---
 

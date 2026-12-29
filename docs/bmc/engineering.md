@@ -97,7 +97,7 @@ Constructors:
 |---|---|---|
 | `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
 | `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
-| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
+| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed only to the scheme, host and port it was sent to, and any other target is an error. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
 | `NewAutoCertManager(*Config, CertBackend, *slog.Logger) (*AutoCertManager, error)` | vendor-dispatching cert manager | probing deferred to first use |
@@ -332,6 +332,13 @@ Precedence on the CLI: **flag > environment > built-in default.**
     TOFU resolver re-pins on the next connection.
 17. **Restore never re-uploads the backed-up factory certificate.** The platform
     holds no private key for it. The BMC regenerates its own.
+    A device enrolled on another port than 443 after an enrollment without a port
+    keeps the name and the pin of its TLSA records under `_443._tcp`
+    (`BMCEnrollment.LegacyTLSAName`, `LegacyTLSAPin`). For it the restore has the
+    step `dane-unpublish-legacy`: it removes the record of that pin unless another
+    enrollment at the address has the same one, and is not `OK` while a record
+    there cannot be attributed to an enrolled device or the records cannot be
+    checked. The new enrollment then keeps both fields for the next restore.
 18. **`RotationEngine` is store-ahead.** The store is written *before* the BMC,
     so the store is always the best available guess at real BMC state.
 
@@ -425,7 +432,8 @@ Two carry design intent worth stating:
   the device but was refused: the Supermicro OEM command on a Redfish port other
   than 443, because UDP 623 can be another controller's. `SetBootDevice` then
   fails a PXE request and sends no PATCH, which X10 ATEN firmware ignores when
-  the disk has a UEFI entry. A clear still goes out as a PATCH.
+  the disk has a UEFI entry. A clear sends the PATCH and then reports the refusal,
+  because the vendor's own override can still be set.
 - **`ErrUEFIBootClearUnsupported{Manufacturer, Model, Cause}`** is what
   `ClearUEFIBootEntries` returns when the BMC advertises no `BiosReset` action
   and no vendor fallback is wired. The caller routes to a vendor CGI path or
@@ -515,7 +523,8 @@ profile into a `bmc.Config` in one place (`profileBMCConfig` in
 `pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
 REST and gRPC enrollment and restore. It looks up the record named by
 `bmc.ConfigCredentialName` for the profile's controller (the address alone for
-HTTPS port 443, `address:port` for any other) in the store
+HTTPS port 443, `address:port` for any other, `address:udp-port` for IPMI on a
+UDP port other than 623) in the store
 `App.BMCCredentialStore` builds from the secrets service. An IPMI profile on
 port 623 is the controller on 443; a Redfish profile on 623 is a controller of
 its own, stored as `address:623`. A record replaces the profile's `username` and `password`;
@@ -532,14 +541,24 @@ HTTPS port. `BMCEnrollment.Port` records that port (443 for ports 0 and 443
 and for IPMI on 623; 623 for Redfish on 623), and enrollment, restore, certificate replacement and the renewal's DNS
 name match a device on host and port (`bmcControllers` in
 `pkg/app/bmc_controller.go`). An enrollment with no port is from before the port
-was recorded. It matches only the controller on the standard port, and only when
+was recorded. `BMCEnrollment.IPMIPort` marks a port that is the UDP port of an IPMI
+service on a port of its own; it never matches the HTTPS port of the same number.
+No HTTPS port is known for such a controller, so `NewAutoCertManager` refuses it
+with `ErrInvalidConfig`, before enrollment stores an account or issues a
+certificate. An IPMI profile on port 623 has its certificate replaced on 443. An
+enrollment with no port matches only the controller on the standard port, and only when
 it is the one such enrollment at the host and no profile puts a controller on
 another port there. Any other match is refused; naming the device enrolls it
 again and records the port. The pin and the TLSA records are kept under the
 same HTTPS port. A stored account records its controller in the `controller`
 field, written when enrollment stores the account and kept by rotation.
 `App.BMCCredentialStore` releases an account that names its controller without
-listing any record. An account under a bare address that names none is refused
+listing any record. An account under a bare address that names none is compared with
+the devices and profiles once: the store remembers, in memory, a keyed digest of the
+user name and password that passed, and compares again when they change or the daemon
+restarts. It does not write the owner to the record, because the store has no
+conditional write and the owner could undo a rotation. A refusal is not remembered.
+Such an account is refused
 while a profile or an enrollment puts a controller on another port at that
 address; a device enrolled on 443 does not settle it, because enrollment stamps
 the port also when it stored no account. Both refusals are the caller's precondition: REST answers 409, gRPC

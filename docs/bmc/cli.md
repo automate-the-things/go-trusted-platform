@@ -424,7 +424,9 @@ its own self-signed certificate.
 
 `cert restore` has **no standalone mode**: the ceremony deletes the platform's
 SPKI pin, removes DANE TLSA records and clears `Device.BMCEnrollment`, none of
-which exist without a daemon.
+which exist without a daemon. For a controller on another port than 443 that an
+older release enrolled, the step `dane-unpublish-legacy` reports the records
+under port 443; see [user.md](user.md#one-address-several-controllers).
 
 ---
 
