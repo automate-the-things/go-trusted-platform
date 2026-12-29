@@ -20,6 +20,8 @@ import (
 	"crypto/x509"
 	"fmt"
 	"time"
+
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // CACommands defines the central command set for CA integration testing.
@@ -112,6 +114,9 @@ type InitOptions struct {
 // InitResult contains the result of a CA init operation.
 type InitResult struct {
 	Success bool
+	// IsInitialized is the CA state the answer reports.
+	IsInitialized bool
+	// Message is the daemon's status message; platformctl does not print it.
 	Message string
 }
 
@@ -438,12 +443,46 @@ type ExportBundleResult struct {
 type InstallCACertificatesResult struct {
 	Success   bool
 	Installed []string
-	Message   string
+	// CertificatesInstalled counts the trust files this call wrote.
+	CertificatesInstalled int32
+	// InstallPath is the daemon's trust path for the root certificate.
+	InstallPath string
+	Message     string
 }
 
 // UninstallCACertificatesResult contains the result of uninstalling CA certificates.
 type UninstallCACertificatesResult struct {
 	Success     bool
 	Uninstalled []string
-	Message     string
+	// CertificatesRemoved counts the certificates this call removed.
+	CertificatesRemoved int32
+	Message             string
+}
+
+// initResult converts the daemon's InitCA answer.
+func initResult(resp *pb.InitCAResponse) *InitResult {
+	return &InitResult{
+		Success:       resp.GetStatus().GetSuccess(),
+		IsInitialized: resp.GetCaInfo().GetIsInitialized(),
+		Message:       resp.GetStatus().GetMessage(),
+	}
+}
+
+// installResult converts the daemon's InstallCACertificates answer.
+func installResult(resp *pb.InstallCACertificatesResponse) *InstallCACertificatesResult {
+	return &InstallCACertificatesResult{
+		Success:               resp.GetStatus().GetSuccess(),
+		CertificatesInstalled: resp.GetCertificatesInstalled(),
+		InstallPath:           resp.GetInstallPath(),
+		Message:               resp.GetStatus().GetMessage(),
+	}
+}
+
+// uninstallResult converts the daemon's UninstallCACertificates answer.
+func uninstallResult(resp *pb.UninstallCACertificatesResponse) *UninstallCACertificatesResult {
+	return &UninstallCACertificatesResult{
+		Success:             resp.GetStatus().GetSuccess(),
+		CertificatesRemoved: resp.GetCertificatesRemoved(),
+		Message:             resp.GetStatus().GetMessage(),
+	}
 }

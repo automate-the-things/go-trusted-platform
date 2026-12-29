@@ -14,6 +14,8 @@
 package proxy
 
 import (
+	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +56,9 @@ func (f *poolFlags) validate() error {
 	if len(f.backends) == 0 {
 		return &MessageError{Msg: "at least one --backend is required"}
 	}
+	if f.maxIdlePerHost < 0 || f.maxIdlePerHost > math.MaxInt32 {
+		return &MessageError{Msg: "--max-idle-conns-per-host must be between 0 and " + strconv.Itoa(math.MaxInt32) + ": " + strconv.Itoa(f.maxIdlePerHost)}
+	}
 	return nil
 }
 
@@ -92,9 +97,15 @@ func parseBackend(entry string) (*platformv1.ProxyBackend, error) {
 	}
 	if idx := strings.LastIndex(entry, "="); idx > 0 {
 		weightStr := entry[idx+1:]
-		if weight, err := strconv.Atoi(weightStr); err == nil {
+		// ParseInt reports a number outside int32 as ErrRange, with the sign
+		// of the number kept; any other error means there is no weight.
+		weight, err := strconv.ParseInt(weightStr, 10, 32)
+		if err == nil || errors.Is(err, strconv.ErrRange) {
 			if weight < 0 {
 				return nil, &MessageError{Msg: "backend weight must not be negative: " + entry}
+			}
+			if err != nil {
+				return nil, &MessageError{Msg: "backend weight must be at most " + strconv.Itoa(math.MaxInt32) + ": " + entry}
 			}
 			return &platformv1.ProxyBackend{
 				Url:    entry[:idx],

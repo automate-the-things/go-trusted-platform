@@ -78,23 +78,23 @@ func TestZonePool(t *testing.T) {
 // so dynamic allocation would hand out static addresses.
 func TestZonePool_WiderAndNarrowerSubnets(t *testing.T) {
 	env := netplan.Environment{ID: 4, Overrides: []netplan.Override{
-		{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("10.4.100.0/22")},
-		{Zone: zone.ZoneBackup, Subnet: netip.MustParsePrefix("10.4.8.0/26")},
+		{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("198.18.100.0/22")},
+		{Zone: zone.ZoneBackup, Subnet: netip.MustParsePrefix("198.18.8.0/26")},
 	}}
 	p, err := netplan.New(env, zone.Defaults())
 	require.NoError(t, err)
 
 	fabric, _ := p.ZonePool(zone.ZoneFabric)
-	assert.Equal(t, "10.4.100.50", fabric.RangeStart.String())
-	assert.Equal(t, "10.4.103.254", fabric.RangeEnd.String())
+	assert.Equal(t, "198.18.100.50", fabric.RangeStart.String())
+	assert.Equal(t, "198.18.103.254", fabric.RangeEnd.String())
 
 	backup, _ := p.ZonePool(zone.ZoneBackup)
 	require.True(t, backup.HasDynamicRange())
-	assert.Equal(t, "10.4.8.50", backup.RangeStart.String())
-	assert.Equal(t, "10.4.8.62", backup.RangeEnd.String())
+	assert.Equal(t, "198.18.8.50", backup.RangeStart.String())
+	assert.Equal(t, "198.18.8.62", backup.RangeEnd.String())
 
 	_, err = netplan.New(netplan.Environment{ID: 4, Overrides: []netplan.Override{
-		{Zone: zone.ZoneBackup, Subnet: netip.MustParsePrefix("10.4.8.0/27")},
+		{Zone: zone.ZoneBackup, Subnet: netip.MustParsePrefix("198.18.8.0/27")},
 	}}, zone.Defaults())
 	var overrideErr netplan.ErrOverride
 	require.True(t, errors.As(err, &overrideErr), "got %v", err)
@@ -182,12 +182,12 @@ func TestPlatformHostNumber_Refused(t *testing.T) {
 }
 
 func TestErrPlatformHost_Error(t *testing.T) {
-	r := netip.MustParsePrefix("10.4.144.0/20")
+	r := netip.MustParsePrefix("198.18.144.0/20")
 	assert.Contains(t, netplan.ErrPlatformHost{Range: r, Host: 0}.Error(), "host 0")
-	assert.Contains(t, netplan.ErrPlatformHost{Range: r, Host: 0}.Error(), "10.4.144.0/20")
+	assert.Contains(t, netplan.ErrPlatformHost{Range: r, Host: 0}.Error(), "198.18.144.0/20")
 	msg := netplan.ErrPlatformHost{Range: r, Addr: netip.MustParseAddr("192.0.2.1")}.Error()
 	assert.Contains(t, msg, "192.0.2.1")
-	assert.Contains(t, msg, "10.4.144.0/20")
+	assert.Contains(t, msg, "198.18.144.0/20")
 }
 
 // TestPools lists one pool per zone, then one per range, leaving out the

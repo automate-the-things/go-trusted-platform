@@ -6,8 +6,8 @@ This package provides optional embedding of the Next.js web frontend into the `p
 
 The embed package uses build tags to conditionally include the web frontend:
 
-- **Without** `platform_web` tag: `WebFS` is nil, `IsEmbedded()` returns false
-- **With** `platform_web` tag: `WebFS` contains the embedded filesystem, `IsEmbedded()` returns true only if `dist` holds more than the `.gitkeep` placeholder (false for an unpopulated `dist`)
+- **Without** the `webui` tag: `WebFS` is nil, `IsEmbedded()` returns false
+- **With** the `webui` tag: `WebFS` contains the embedded filesystem, `IsEmbedded()` returns true. The build stops when `dist/index.html` is missing
 
 ## Directory Structure
 
@@ -16,8 +16,10 @@ pkg/webserver/embed/
 ├── embed.go          # Stub (no web frontend)
 ├── embed_web.go      # Embed implementation (with web frontend)
 ├── embed_test.go     # Unit tests
+├── embed_stub_test.go # Unit tests of the build without the tag
+├── embed_web_test.go # Unit tests of the build with the tag
 ├── README.md         # This file
-└── dist/             # Next.js static export (copied during build)
+└── dist/             # Next.js static export (copied before the build)
     ├── index.html
     ├── _next/
     └── ...
@@ -35,40 +37,19 @@ go build ./cmd/platformd
 
 ### Build with Embedded Web Frontend
 
+The web console is built in the trusted-platform-console repository. Copy its
+static export into `pkg/webserver/embed/dist/`, then build with the tag:
+
 ```bash
-make build-web
-# or manually:
-# 1. Build Next.js static export
-cd web && npm run build
-# 2. Copy output to embed directory
-cp -r web/out/* pkg/webserver/embed/dist/
-# 3. Build with tag
-go build -tags platform_web ./cmd/platformd
+make build WITH_WEBUI=1
+# or
+go build -tags "$(make -s print-build-tags) webui" ./cmd/platformd
 ```
 
-### Makefile Integration
-
-The Makefile handles the complete build process:
-
-```makefile
-# Build without web frontend
-build:
-	go build -o bin/platformd ./cmd/platformd
-
-# Build with embedded web frontend
-build-web: web-build
-	mkdir -p pkg/webserver/embed/dist
-	cp -r web/out/* pkg/webserver/embed/dist/
-	go build -tags platform_web -o bin/platformd ./cmd/platformd
-
-# Build Next.js frontend
-web-build:
-	cd web && npm ci && npm run build
-
-# Clean embedded files
-clean-embed:
-	rm -rf pkg/webserver/embed/dist
-```
+`WITH_WEBUI` is `0` by default. It adds the tag to `platformd` and to no other
+program. Nothing in `dist/` is tracked: without a console there, both commands
+stop with an error. `make test-webui` tests this package with a stub console, on
+a copy of the tree.
 
 ## Usage in Code
 
@@ -122,8 +103,8 @@ Go build tags control which files are included in compilation:
 
 | File | Build Tag | Included When |
 |------|-----------|---------------|
-| `embed.go` | `!platform_web` | Default build (no web) |
-| `embed_web.go` | `platform_web` | Build with `-tags platform_web` |
+| `embed.go` | `!webui` | Default build (no web) |
+| `embed_web.go` | `webui` | Build with `-tags webui` |
 
 Only one of these files is compiled into the binary based on the build tags.
 
@@ -135,26 +116,22 @@ Check if web frontend is embedded:
 # Check binary size (embedded will be significantly larger)
 ls -lh bin/platformd
 
-# Run and check at runtime
-./bin/platformd --check-web
-# or in code: embed.IsEmbedded()
+# In code: embed.IsEmbedded()
 ```
 
 ## Troubleshooting
 
-### "pattern dist/*: no matching files found"
+### "pattern *dist/index.html: no matching files found"
 
-The `dist/` directory must exist and contain files when building with `platform_web` tag:
+The `dist/` directory must hold a console when building with the `webui` tag:
 
 ```bash
 # Ensure Next.js build output exists
 ls -la pkg/webserver/embed/dist/
 
-# If empty, rebuild:
-cd web && npm run build
-cp -r out/* ../pkg/webserver/embed/dist/
+# If empty, copy the static export of trusted-platform-console into it
 ```
 
 ### Binary Size
 
-Embedding the web frontend increases binary size. For minimal deployments, use the standard build without the `platform_web` tag and serve static files from the filesystem or a CDN.
+Embedding the web frontend increases binary size. For minimal deployments, use the standard build without the `webui` tag and serve static files from the filesystem or a CDN.

@@ -215,10 +215,10 @@ Run the tests with:
 
 ```bash
 # Unit tests
-make test-swtpm
+make test-pkg PKG=./pkg/swtpm/
 
 # With coverage
-make coverage-swtpm
+make test-pkg PKG=./pkg/swtpm/ TESTFLAGS='-cover'
 
 # With verbose output
 go test -v ./pkg/swtpm/...
@@ -238,14 +238,16 @@ swtpm. `make test` runs them. The tests that need the real binaries
 ### Initialization Flow
 
 1. Create state directory if it doesn't exist
-2. Run `swtpm_setup` with TPM2 and PCR bank configuration
+2. Run `swtpm_setup` with TPM2 and PCR bank configuration. A failure's error
+   carries what `swtpm_setup` and `swtpm` logged, from a log file in the system
+   temporary directory that is removed afterwards
 3. Generate TPM state files in the state directory
 
 ### Daemon Management
 
 1. Start `swtpm socket` in daemon mode
 2. Monitor process health via PID and signal checks
-3. Wait for socket file creation
+3. Wait until swtpm listens on its socket
 4. Handle graceful shutdown with SIGTERM
 5. Force kill with SIGKILL if graceful shutdown fails
 

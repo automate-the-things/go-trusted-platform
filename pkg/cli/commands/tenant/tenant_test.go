@@ -14,11 +14,13 @@
 package tenant
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // testGetFlags returns test flags for testing
@@ -96,6 +98,36 @@ func TestNewListCommand(t *testing.T) {
 	offset := cmd.Flag("offset")
 	if offset == nil {
 		t.Error("expected offset flag")
+	}
+}
+
+// TestListCommand_PrintsIsolationClass asserts tenant list has a column with
+// the class of each tenant.
+func TestListCommand_PrintsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, flags := startTenantServer(t)
+			srv.tenants["t-acme"] = &platformv1.Tenant{Id: "t-acme", Name: "acme", IsolationClass: tt.class}
+
+			cmd := NewListCommand(func() *cli.CommonFlags { return flags(cli.OutputFormatTable) })
+			cmd.SetArgs(nil)
+			out := stdoutOf(t, cmd.Execute)
+			if !strings.Contains(out, "ISOLATION CLASS") {
+				t.Errorf("no ISOLATION CLASS column in:\n%s", out)
+			}
+			found := false
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "t-acme") {
+					found = true
+					if !strings.Contains(line, tt.want) {
+						t.Errorf("row %q does not show %q", line, tt.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no row for the tenant in:\n%s", out)
+			}
+		})
 	}
 }
 

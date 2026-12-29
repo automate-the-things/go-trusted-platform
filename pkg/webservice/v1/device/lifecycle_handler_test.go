@@ -63,9 +63,9 @@ func lifecyclePost(t *testing.T, svc platformv1.DeviceServiceServer, id, action,
 	h := NewLifecycleHandler(logging.DefaultLogger(), newTestResponseWriter(), svc)
 	require.NotNil(t, h)
 	router := mux.NewRouter()
-	router.HandleFunc("/api/v1/devices/{id:[0-9]+}/disable", h.HandleDisable).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/devices/{id:[0-9]+}/enable", h.HandleEnable).Methods(http.MethodPost)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+id+"/"+action, strings.NewReader(body))
+	router.HandleFunc("/api/v1/platform/devices/{id:[0-9]+}/disable", h.HandleDisable).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/platform/devices/{id:[0-9]+}/enable", h.HandleEnable).Methods(http.MethodPost)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+id+"/"+action, strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
