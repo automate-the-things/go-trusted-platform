@@ -1955,6 +1955,37 @@ Each peer carries its lease's deadline (`expires_at_unix_nano`). The plane host
 removes a peer whose deadline has passed (`PlaneHost.ExpirePeers`), and
 `RenewVPNPeer` extends the deadline of a peer it already holds.
 
+**When the `wireguard` process restarts**, its tunnels end with it: the hub
+device goes, and the new process holds no peer. The admission service installs
+the peers again without a restart of its own. `ipc.Client` numbers its
+connections to the socket and replaces a lost one by itself
+(`Client.WaitPeerConnection`); each plane that reports them
+(`vpn.PeerConnectionWaiter`, which `DatapathPlane` implements) is followed from
+the service's `Start` to its `Stop`. For each replaced connection, the service:
+
+- reads every stored lease of that plane again under the enrolment gate and the
+  device's lock, and installs its peer only while the lease is live: an
+  expired, revoked or removed lease gets none, also when it ends during the
+  reinstall (`TestDatapathPlane_NewConnectionReinstallsLivePeers`,
+  `TestDatapathPlane_ExpiredLeaseIsNotReinstalled`,
+  `TestDatapathPlane_ALeaseEndingDuringTheReinstallIsNotInstalled`);
+- sends each peer with its lease's deadline through `InstallVPNPeer`, so the
+  hub's address checks and forward accepts apply as at admission. While a
+  client still holds an older deadline (`Lease.ClientExpiresAt`), the peer gets
+  that one, and the extension to the stored deadline follows from the sweep;
+- logs a failed or refused install (`vpn: peer reinstall failed; owed to the
+  sweep`) and tries it again at every `Sweep` until it succeeds or the lease
+  ends (`TestReinstall_AFailureIsRetriedByTheSweep`,
+  `TestReinstall_APeerThePlaneRefusesStaysOut`).
+
+A tunnel carries no traffic from the exit until its peer is installed again. A
+connection that did not change installs nothing
+(`TestDatapathPlane_AnUnchangedConnectionReinstallsNothing`).
+
+This holds for an admission service that runs over a `DatapathPlane`. gatewayd
+supplies no `VPNRuntime`, so its own `vpn` process refuses `management-vpn` with
+`ErrRuntimeMissing` and admits no peer to reinstall.
+
 *(planned)* Operator `stop`, `start` and `restart` verbs for the process, and an
 init-script stop hook that removes the hub when gatewayd itself is stopped.
 
