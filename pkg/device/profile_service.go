@@ -610,8 +610,8 @@ func (s *ProfileService) AssignToDevice(ctx context.Context, profileID uint64, e
 // config delivery (paradigm B) can cryptographically bind the delivered config
 // to the hardware EK. With an empty ekCertPEM the stored EKCert stays only when
 // it belongs to the device the assignment names: its own serial is ekSerial,
-// or, without an ekSerial, mac is not a new address. Otherwise it is cleared,
-// and FindBoundProfile answers for nobody until the EK certificate of the new
+// or, without an ekSerial, mac is the address recorded before (certStays).
+// Otherwise it is cleared, and FindBoundProfile answers for nobody until the EK certificate of the new
 // device is recorded.
 func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
 	if ekSerial == "" && mac == "" {
@@ -629,7 +629,7 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 
 	if ekCertPEM != "" {
 		profile.EKCert = ekCertPEM
-	} else if !certNamedByAssignment(profile, ekSerial, mac) {
+	} else if !certStays(profile, ekSerial, mac) {
 		profile.EKCert = ""
 	}
 	if ekSerial != "" {
@@ -645,25 +645,23 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 	return s.saveValidated(ctx, profile, "failed to save profile assignment")
 }
 
-// certNamedByAssignment reports whether the EK certificate stored on profile
-// belongs to the device an assignment without a certificate names. An EK
-// serial names it only when it is the certificate's own. An assignment by MAC
-// address alone names the device the profile already has, unless the address is
-// another one than the profile's, or is outside the MAC rule of a profile that
-// has no address.
-func certNamedByAssignment(profile *entities.DeviceProfile, ekSerial, mac string) bool {
+// certStays is the one rule for the EK certificate stored on a profile whose
+// binding changes to ekSerial and mac and that is given no certificate with
+// the change. An EK serial decides alone: the certificate stays when the serial
+// is its own. Without an EK serial it stays only when mac is exactly the
+// address recorded before. A profile without a recorded address says nothing
+// about which device the certificate came from, and a MAC rule may match
+// several, so neither keeps it.
+func certStays(stored *entities.DeviceProfile, ekSerial, mac string) bool {
 	if ekSerial != "" {
-		stored, err := entities.EKSerialFromCertPEM(profile.EKCert)
-		return err == nil && stored == ekSerial
+		own, err := entities.EKSerialFromCertPEM(stored.EKCert)
+		return err == nil && own == ekSerial
 	}
-	if profile.MACAddress != "" {
-		return macDigits(mac) == macDigits(profile.MACAddress)
-	}
-	return profile.MatchRules == nil || strings.HasPrefix(macDigits(mac), macDigits(profile.MatchRules.MACPrefix))
+	recorded := macDigits(stored.MACAddress)
+	return recorded != "" && macDigits(mac) == recorded
 }
 
-// macDigits is a MAC address, or a prefix of one, without its separators and
-// in lower case, so that two spellings of one address compare equal.
+// macDigits is a MAC address without its separators and in lower case, so that two spellings of one address compare equal.
 func macDigits(mac string) string {
 	return strings.ToLower(strings.NewReplacer(":", "", "-", "", ".", "").Replace(strings.TrimSpace(mac)))
 }

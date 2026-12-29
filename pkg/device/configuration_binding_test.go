@@ -237,14 +237,17 @@ func TestProfileService_AssignByMACAlone(t *testing.T) {
 	require.NoError(t, err)
 	ek := newEKCertForTest(t, 7401)
 	rule := &entities.ProfileMatchRules{MACPrefix: "52:54:00:00:74:01"}
+	shared := &entities.ProfileMatchRules{MACPrefix: "52:54:00"}
 	for i, tc := range []struct {
 		name, stored string
 		rules        *entities.ProfileMatchRules
 		mac          string
 		keeps        bool
 	}{
-		{"first address", "", nil, "52:54:00:00:74:01", true},
-		{"first address inside the MAC rule", "", rule, "52-54-00-00-74-01", true},
+		{"no recorded address", "", nil, "52:54:00:00:74:01", false},
+		{"no recorded address, inside the MAC rule", "", rule, "52-54-00-00-74-01", false},
+		{"no recorded address, inside a rule two devices share", "", shared, "52:54:00:00:74:02", false},
+		{"another address inside a rule two devices share", "52:54:00:00:74:01", shared, "52:54:00:00:74:02", false},
 		{"first address outside the MAC rule", "", rule, "52:54:00:00:74:02", false},
 		{"the same address in another spelling", "52:54:00:aa:74:01", nil, "52-54-00-AA-74-01", true},
 		{"another address", "52:54:00:00:74:01", nil, "52:54:00:00:74:02", false},

@@ -553,8 +553,8 @@ is `404`. `ek_cert` optionally prestages the device's PEM-encoded TPM
 EK certificate, from a virtual or a hardware TPM; it must parse as a PEM X.509
 certificate. Without `ek_cert`, a previously stored certificate stays only when it
 belongs to the device the request names: its own serial is `ek_serial`, or the
-request gives no `ek_serial` and `mac_address` is not a new address for the
-profile. Otherwise it is cleared, and the profile's configuration is not served
+request gives no `ek_serial` and `mac_address` is exactly the address the
+profile already records. Otherwise it is cleared, and the profile's configuration is not served
 to an enrolled device until the new device's certificate is recorded. To give a
 bound device another network card, send its `ek_serial` with the new
 `mac_address`.
