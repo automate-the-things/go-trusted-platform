@@ -8,17 +8,21 @@ swtpm_listening() {
     : < /dev/tcp/127.0.0.1/2321
 }
 
-# platformd_listening succeeds once platformd accepts a connection on its HTTPS
-# port, which it opens only after the platform is initialized.
-platformd_listening() {
-    : < /dev/tcp/127.0.0.1/9443
-}
+# platformd_ready is what platformd prints once the platform is initialized and
+# its web services run.
+platformd_ready="Platform daemon running with webservices."
 
-# mark_initialized records the first start as done once platformd listens, so
-# a failed one is initialized again.
-mark_initialized() {
-    wait_for 300 "platformd on 127.0.0.1:9443" platformd_listening &&
-        touch /opt/trusted-platform/trusted-data/.initialized
+# relay_output copies platformd's output, and records the first start as done
+# when platformd says so: a failed one is initialized again.
+relay_output() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line"
+        if [[ "$line" == *"$platformd_ready"* ]]; then
+            touch /opt/trusted-platform/trusted-data/.initialized
+            exec cat
+        fi
+    done
 }
 
 # Start TPM simulator in background if enabled
@@ -34,24 +38,31 @@ fi
 # passes a stop signal on to platformd. It sets init_status to platformd's exit
 # status, and init_stopped to true when a signal ended it.
 init_platform() {
-    local platformd_pid="" tee_pid
+    local platformd_pid relay_pid
     init_stopped=false
-    trap 'init_stopped=true; [ -z "$platformd_pid" ] || kill -TERM "$platformd_pid" 2> /dev/null' TERM INT
+    trap 'init_stopped=true' TERM INT
     rm -f /tmp/init.pipe
     mkfifo /tmp/init.pipe || exit 1
-    tee /tmp/init.log < /tmp/init.pipe &
-    tee_pid=$!
-    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve > /tmp/init.pipe 2>&1 &
+    # Held open here, so the reader ends also when platformd is stopped before
+    # it has opened the pipe.
+    exec 3<> /tmp/init.pipe
+    { tee /tmp/init.log < /tmp/init.pipe | relay_output; } 3>&- &
+    relay_pid=$!
+    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve > /tmp/init.pipe 2>&1 3>&- &
     platformd_pid=$!
+    # The signal is sent until platformd has ended: one that comes before the
+    # child process has become platformd can be lost.
+    while kill -0 "$platformd_pid" 2> /dev/null; do
+        if [ "$init_stopped" = "true" ]; then
+            kill -TERM "$platformd_pid" 2> /dev/null
+        fi
+        sleep 0.5
+    done
     wait "$platformd_pid"
     init_status=$?
-    # A signal ends wait before platformd has stopped.
-    while kill -0 "$platformd_pid" 2> /dev/null; do
-        wait "$platformd_pid"
-        init_status=$?
-    done
     trap - TERM INT
-    wait "$tee_pid"
+    exec 3>&-
+    wait "$relay_pid"
 }
 
 # Check if platform is already initialized
@@ -59,10 +70,7 @@ if [ ! -f /opt/trusted-platform/trusted-data/.initialized ]; then
     echo "Initializing platform for the first time..."
     # Clean up any partial initialization
     rm -rf /opt/trusted-platform/trusted-data/platform/keystore/hmac-keys/platform.pin
-    mark_initialized &
-    mark_pid=$!
     init_platform
-    kill "$mark_pid" 2> /dev/null
 
     # With a successful enrollment the first start keeps serving until it is
     # stopped, and the container ends with it.
