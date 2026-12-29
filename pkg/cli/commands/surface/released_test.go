@@ -118,18 +118,20 @@ func memberFacts(keeps map[string]string, owner, member string) {
 	name, shape, _ := strings.Cut(member, " ")
 	always := name != "..."
 	quoted := ""
+options:
 	for {
 		cut := strings.LastIndex(shape, " ")
 		if cut < 0 {
 			break
 		}
 		option := shape[cut+1:]
-		if option == "string" && !strings.HasSuffix(shape[:cut], " or") && !strings.HasSuffix(shape[:cut], " of") {
+		switch {
+		case option == "string" && !strings.HasSuffix(shape[:cut], " or") && !strings.HasSuffix(shape[:cut], " of"):
 			quoted = " in a string"
-		} else if option == "omitempty" || option == "omitzero" || option == "optional" {
+		case option == "omitempty" || option == "omitzero" || option == "optional":
 			always = false
-		} else {
-			break
+		default:
+			break options
 		}
 		shape = shape[:cut]
 	}
