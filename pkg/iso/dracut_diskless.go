@@ -12,11 +12,20 @@ const platformdDisklessRoot = "platform-diskless"
 // installer signed into the UKI — through disklessroot.BootModelShell, so a
 // disk node's boot never takes the network root and a diskless node never
 // waits on or unlocks a local one.
-const platformdBootModelShell = disklessroot.BootModelShell + disklessroot.BootImageShell + `
+//
+// A confidential guest is recognised on either command line, the embedded one
+// or the one the kernel was started with, and takes no local root.
+const platformdBootModelShell = disklessroot.BootModelShell + disklessroot.ConfidentialBootShell + disklessroot.BootImageShell + `
 # Set dracut's root, rootok and rootfstype from the command line in the
 # named file: the diskless root, or the local root= and rootfstype= it names.
 # Usage: platformd_set_root <cmdline file>
 platformd_set_root() {
+    if platformd_boots_confidential "$1" /proc/cmdline; then
+        root="` + platformdDisklessRoot + `"
+        rootok=1
+        info "PLATFORMD: Confidential guest: the root disks, verified by dm-verity"
+        return 0
+    fi
     if [ "$(platformd_boot_model "$1")" = "diskless" ]; then
         root="` + platformdDisklessRoot + `"
         rootok=1
@@ -59,6 +68,30 @@ platformd_run_initrd() {
         warn "PLATFORMD-LOG: (empty — binary produced no output)"
     fi
     return $_initrd_rc
+}
+`
+
+// platformdConfidentialRootShell brings up a confidential guest's root.
+// platform-initrd finds the two root disks and opens them under dm-verity. No
+// network comes up, no partition is mounted and nothing outside the kernel
+// command line is read: the host owns everything else.
+const platformdConfidentialRootShell = `# Mount the root of a confidential guest at $NEWROOT and leave the unlock-done
+# or unlock-failed marker the finished hook and the next initqueue pass read.
+# Usage: platformd_confidential_root
+platformd_confidential_root() {
+    info "PLATFORMD: Confidential boot: opening the root disks"
+    for _mod in virtio_pci virtio_blk dm_mod dm_verity squashfs overlay; do
+        modprobe "$_mod" 2>/dev/null || true
+    done
+    if [ -x /usr/bin/platform-initrd ] &&
+        platformd_run_initrd boot --root-mount "${NEWROOT:-/sysroot}" &&
+        mountpoint -q "${NEWROOT:-/sysroot}"; then
+        info "PLATFORMD: Confidential root mounted at ${NEWROOT:-/sysroot}"
+        touch /tmp/platformd-unlock-done
+        return 0
+    fi
+    warn "PLATFORMD: The confidential root did not open; the guest has no root to boot"
+    touch /tmp/platformd-unlock-failed
 }
 `
 
