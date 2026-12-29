@@ -370,6 +370,7 @@ func vmOpsErrToStatus(err error) error {
 	case errors.Is(err, compute.ErrInvalidInstanceID),
 		errors.Is(err, compute.ErrInvalidDiskRequest),
 		errors.Is(err, compute.ErrInvalidStopOptions),
+		errors.Is(err, compute.ErrSharedFolderRefused),
 		errors.Is(err, compute.ErrInvalidVMSpec),
 		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
