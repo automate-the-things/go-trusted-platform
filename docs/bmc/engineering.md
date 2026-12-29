@@ -264,18 +264,19 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 ## 4. Invariants
 
-1. **`bmc.Service` caches one client per profile ID, forever, in a `sync.Map`.**
-   Concurrent misses both construct; `LoadOrStore` picks a winner and the loser
-   calls `Close()` on its own client. There is **no invalidation** — a profile
-   whose BMC address or credentials change is not re-read until `Service.Close()`
-   or daemon restart.
+1. **`bmc.Service` caches one client per profile ID, for the settings it was
+   built from.** Every operation reads the profile again; a changed address,
+   port, protocol, user name, password, encryption key or SOL payload instance
+   replaces the client, and `Service.Invalidate` drops it whatever changed.
+   Concurrent misses may both construct; the client stored first is used and the
+   loser is closed (see section 9).
 2. **`Profiles` is optional; `Factory` is not.** `NewService` returns
    `ErrInvalidConfig{Reason: "client factory is required"}` for a nil factory.
    With a nil `Profiles`, every profile-based method returns
    `ErrProfileNotFound{ProfileID: id}` rather than dereferencing nil.
-3. **Any `ProfileStore.Get` failure becomes `ErrProfileNotFound`.** The
-   underlying cause is discarded. A malformed profile and a missing profile are
-   indistinguishable to the caller.
+3. **A `ProfileStore.Get` error reaches the caller unchanged.** The store says
+   whether the profile is missing (`ErrProfileNotFound`) or the lookup failed
+   (`ErrProfileLookup`), so a storage fault never looks like a missing profile.
 4. **`Config.Validate()` runs inside every `NewClient`.** Invalid config never
    reaches a transport.
 5. **The profile's protocol selects the daemon's client.**

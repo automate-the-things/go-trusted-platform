@@ -38,8 +38,8 @@ paths.**
   boot-entry clear, close. Both `ipmiClient` and `redfishClient` implement it.
 - `bmc.Service` (`pkg/bmc/service.go`) is the profile-facing layer: it resolves
   a device profile ID to a `*bmc.Config` through a `ProfileStore`, builds a
-  client through a `ClientFactory`, and caches it in a `sync.Map` keyed by
-  profile ID.
+  client through a `ClientFactory`, and caches it by profile ID while the
+  profile keeps the endpoint and account the client was built from.
 - **Vendor deviations are data, never branches.** `pkg/quirks` holds the only
   table in the codebase permitted to contain manufacturer and model strings
   (`registry.go` says so in its own doc comment). Callers invoke
