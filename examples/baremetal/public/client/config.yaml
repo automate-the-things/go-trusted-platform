@@ -52,6 +52,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length: 1
     keys:
     - debug: true
       default: false
@@ -149,6 +150,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length-zero: true
     keys:
     - debug: true
       default: false
@@ -234,7 +236,7 @@ certificate-authority:
       postal-code: "012345"
     valid: 1
   sans-include-localhost: false
-  platform-ca: 1
+  selected-ca: 1
   require-password: true
   system-cert-pool: false
   quantum-safe: false

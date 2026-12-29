@@ -16,6 +16,7 @@
 package ca
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	casvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/ca"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -60,4 +62,69 @@ func TestCreateTestConfigReportsUnwritableTempDir(t *testing.T) {
 	var target ErrCLIConfigCreationFailed
 	require.ErrorAs(t, err, &target)
 	require.Empty(t, adapter.configPath)
+}
+
+// notCLIObjects are outputs no lifecycle command may be reported successful on.
+var notCLIObjects = map[string]string{
+	"text":  "CA certificates installed successfully\n",
+	"empty": "",
+	"null":  "null\n",
+	"array": "[]",
+}
+
+// requireRefusesNonObjects checks parse returns the typed error naming method
+// for every output that is not a JSON object.
+func requireRefusesNonObjects[T any](t *testing.T, method string, parse func([]byte) (*T, error)) {
+	t.Helper()
+	for name, output := range notCLIObjects {
+		t.Run(name, func(t *testing.T) {
+			result, err := parse([]byte(output))
+			var target ErrCallFailed
+			require.ErrorAs(t, err, &target)
+			require.Equal(t, method, target.Method)
+			require.Nil(t, result)
+		})
+	}
+}
+
+// printedJSON is what platformctl prints for v with --output json.
+func printedJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	output, err := json.Marshal(v)
+	require.NoError(t, err)
+	return output
+}
+
+// TestParseCLIInitResult checks 'ca init' output is decoded, not assumed.
+func TestParseCLIInitResult(t *testing.T) {
+	for _, initialised := range []bool{true, false} {
+		result, err := parseCLIInitResult(printedJSON(t, &casvc.CAInfo{CommonName: "root", IsInitialized: initialised}))
+		require.NoError(t, err)
+		require.Equal(t, &InitResult{Success: true, IsInitialized: initialised}, result)
+	}
+	requireRefusesNonObjects(t, "ca init", parseCLIInitResult)
+}
+
+// TestParseCLIInstallResult checks the count, path and message come from the
+// command's output.
+func TestParseCLIInstallResult(t *testing.T) {
+	result, err := parseCLIInstallResult(printedJSON(t, &casvc.InstallResult{
+		CertificatesInstalled: 2, InstallPath: "/trust/ca.crt", Message: "installed",
+	}))
+	require.NoError(t, err)
+	require.Equal(t, &InstallCACertificatesResult{
+		Success: true, CertificatesInstalled: 2, InstallPath: "/trust/ca.crt", Message: "installed",
+	}, result)
+	requireRefusesNonObjects(t, "ca install-ca-certificates", parseCLIInstallResult)
+}
+
+// TestParseCLIUninstallResult checks the count and message come from the
+// command's output.
+func TestParseCLIUninstallResult(t *testing.T) {
+	result, err := parseCLIUninstallResult(printedJSON(t, &casvc.UninstallResult{
+		CertificatesRemoved: 2, Message: "removed",
+	}))
+	require.NoError(t, err)
+	require.Equal(t, &UninstallCACertificatesResult{Success: true, CertificatesRemoved: 2, Message: "removed"}, result)
+	requireRefusesNonObjects(t, "ca uninstall-ca-certificates", parseCLIUninstallResult)
 }

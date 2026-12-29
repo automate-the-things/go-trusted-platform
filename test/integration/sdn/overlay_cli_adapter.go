@@ -591,8 +591,6 @@ func (c *OverlayCLIAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusRe
 		Modes          []string `json:"modes"`
 		Tier           string   `json:"tier"`
 		Healthy        bool     `json:"healthy"`
-		AgeSeconds     int64    `json:"age_seconds"`
-		UptimePct      float64  `json:"uptime_pct"`
 		IPv6Pool       string   `json:"ipv6_pool"`
 		IPv4Pool       string   `json:"ipv4_pool"`
 		BGPEnabled     bool     `json:"bgp_enabled"`
@@ -609,8 +607,6 @@ func (c *OverlayCLIAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusRe
 		Modes:          result.Modes,
 		Tier:           result.Tier,
 		Healthy:        result.Healthy,
-		Age:            time.Duration(result.AgeSeconds) * time.Second,
-		UptimePct:      result.UptimePct,
 		IPv6Pool:       result.IPv6Pool,
 		IPv4Pool:       result.IPv4Pool,
 		BGPEnabled:     result.BGPEnabled,

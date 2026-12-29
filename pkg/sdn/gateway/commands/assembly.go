@@ -617,6 +617,8 @@ func buildServerTLS(pcfg *proxysvc.Config, clientCAs *x509.CertPool) (*tls.Confi
 	if clientCAs != nil {
 		cfg.ClientCAs = clientCAs
 		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+		// A listener that checks client certificates resumes no session.
+		cfg.SessionTicketsDisabled = true
 	}
 	return cfg, nil
 }

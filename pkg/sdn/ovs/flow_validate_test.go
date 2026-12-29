@@ -45,3 +45,27 @@ func TestValidateFlowMod(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateFlowMod_CTNeedsIPType tests that a ct action is refused where
+// the switch refuses it: on a match that fixes neither IPv4 nor IPv6.
+func TestValidateFlowMod_CTNeedsIPType(t *testing.T) {
+	const lookup = "ct(table=42,zone=900,nat)"
+	for _, match := range []string{
+		"dl_type=0x0800", "dl_type=0x86dd", "reg5=7,ct_zone=950,dl_type=0x0800",
+		"ip", "ipv6", "tcp", "udp", "icmp", "sctp", "tcp6", "udp6", "icmp6", "sctp6",
+		"in_port=3,tcp,tp_dst=80",
+	} {
+		assert.NoError(t, ValidateFlowMod(&FlowMod{Match: match, Actions: lookup}), match)
+	}
+	for _, match := range []string{"", "reg5=7,ct_zone=950", "in_port=3", "arp", "dl_type=0x0806"} {
+		for _, actions := range []string{lookup, "load:1->NXM_NX_REG0[]," + lookup, "ct(commit,zone=9),goto_table:30"} {
+			err := ValidateFlowMod(&FlowMod{Match: match, Actions: actions})
+			var refused *ErrCTWithoutIPType
+			if assert.ErrorAs(t, err, &refused, "%q %q", match, actions) {
+				assert.Equal(t, match, refused.Match)
+				assert.ErrorContains(t, err, "ct action")
+			}
+		}
+		assert.NoError(t, ValidateFlowMod(&FlowMod{Match: match, Actions: "goto_table:30"}), match)
+	}
+}

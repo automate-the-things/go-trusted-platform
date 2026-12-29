@@ -41,7 +41,7 @@ func TestMCPServiceProvider_ProxyLifecycle(t *testing.T) {
 		"pool": map[string]interface{}{
 			"id": "web-pool",
 			"backends": []interface{}{
-				map[string]interface{}{"url": "https://10.0.0.10:8443", "weight": 1},
+				map[string]interface{}{"url": "https://198.18.0.10:8443", "weight": 1},
 			},
 		},
 	})
@@ -98,7 +98,7 @@ func TestMCPServiceProvider_ProxyLifecycle(t *testing.T) {
 		"id": "web-pool",
 		"pool": map[string]interface{}{
 			"backends": []interface{}{
-				map[string]interface{}{"url": "https://10.0.0.11:8443"},
+				map[string]interface{}{"url": "https://198.18.0.11:8443"},
 			},
 		},
 	}); err != nil {

@@ -419,17 +419,15 @@ type gatewayStatusRequest struct{}
 
 // gatewayStatusResponse represents a gateway status response.
 type gatewayStatusResponse struct {
-	NodeID         string  `codec:"node_id"`
-	Modes          uint32  `codec:"modes"`
-	Tier           string  `codec:"tier"`
-	Healthy        bool    `codec:"healthy"`
-	AgeNanos       int64   `codec:"age_nanos"`
-	UptimePct      float64 `codec:"uptime_pct"`
-	IPv6Pool       string  `codec:"ipv6_pool"`
-	IPv4Pool       string  `codec:"ipv4_pool"`
-	BGPEnabled     bool    `codec:"bgp_enabled"`
-	EVPNEnabled    bool    `codec:"evpn_enabled"`
-	TransitEnabled bool    `codec:"transit_enabled"`
+	NodeID         string `codec:"node_id"`
+	Modes          uint32 `codec:"modes"`
+	Tier           string `codec:"tier"`
+	Healthy        bool   `codec:"healthy"`
+	IPv6Pool       string `codec:"ipv6_pool"`
+	IPv4Pool       string `codec:"ipv4_pool"`
+	BGPEnabled     bool   `codec:"bgp_enabled"`
+	EVPNEnabled    bool   `codec:"evpn_enabled"`
+	TransitEnabled bool   `codec:"transit_enabled"`
 }
 
 type gatewayAdmittedVTEPRequest struct {
@@ -1200,8 +1198,6 @@ func (q *OverlayQUICAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 		Modes:          quicGatewayModeNames(wireResp.Modes),
 		Tier:           wireResp.Tier,
 		Healthy:        wireResp.Healthy,
-		Age:            time.Duration(wireResp.AgeNanos),
-		UptimePct:      wireResp.UptimePct,
 		IPv6Pool:       wireResp.IPv6Pool,
 		IPv4Pool:       wireResp.IPv4Pool,
 		BGPEnabled:     wireResp.BGPEnabled,

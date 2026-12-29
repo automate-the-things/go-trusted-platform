@@ -16,7 +16,9 @@ package qemu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -116,13 +118,28 @@ type Monitor struct {
 	socketPath string
 	timeout    time.Duration
 	logger     *logging.Logger
-	monitor    *qmp.SocketMonitor
 	connected  atomic.Bool
 
-	// Event handling
-	eventChan    <-chan qmp.Event
+	// mu guards monitor and the event fields: Close may run while another
+	// goroutine sends a command or subscribes.
+	mu      sync.Mutex
+	monitor *qmp.SocketMonitor
+
+	// Event handling. A connection has one event stream, which readEvents
+	// reads from the first need for it until the connection ends, for the
+	// subscribed handler and for every waiter.
 	eventHandler EventHandler
+	eventCtx     context.Context
 	eventCancel  context.CancelFunc
+	eventMonitor *qmp.SocketMonitor
+	eventEnd     chan struct{}
+	waiters      map[*deletionWaiter]struct{}
+}
+
+// deletionWaiter waits for QEMU to report that a device is gone.
+type deletionWaiter struct {
+	device string
+	gone   chan struct{}
 }
 
 // NewMonitor creates a new QMP Monitor for the specified socket path.
@@ -167,8 +184,10 @@ func (m *Monitor) Connect(ctx context.Context) error {
 		return ErrMonitorHandshakeFailed{Cause: err}
 	}
 
+	m.mu.Lock()
 	m.monitor = mon
 	m.connected.Store(true)
+	m.mu.Unlock()
 
 	m.logger.Infof("Connected to QMP socket: %s (QEMU %s)", m.socketPath, mon.Version.String())
 
@@ -181,22 +200,25 @@ func (m *Monitor) Close() error {
 		return nil
 	}
 
+	m.mu.Lock()
+	mon, cancel := m.monitor, m.eventCancel
+	m.monitor, m.eventCancel = nil, nil
+	m.connected.Store(false)
+	m.mu.Unlock()
+
 	// Cancel event listener if running
-	if m.eventCancel != nil {
-		m.eventCancel()
-		m.eventCancel = nil
+	if cancel != nil {
+		cancel()
 	}
 
 	m.logger.Debug("Disconnecting from QMP socket")
 
-	if m.monitor != nil {
-		if err := m.monitor.Disconnect(); err != nil {
+	if mon != nil {
+		if err := mon.Disconnect(); err != nil {
 			m.logger.Warnf("Error disconnecting from QMP: %v", err)
 		}
-		m.monitor = nil
 	}
 
-	m.connected.Store(false)
 	m.logger.Info("Disconnected from QMP socket")
 
 	return nil
@@ -205,6 +227,17 @@ func (m *Monitor) Close() error {
 // IsConnected returns true if the monitor is currently connected.
 func (m *Monitor) IsConnected() bool {
 	return m.connected.Load()
+}
+
+// current returns the connected socket monitor, or ErrMonitorNotConnected once
+// Close has taken it.
+func (m *Monitor) current() (*qmp.SocketMonitor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.monitor == nil {
+		return nil, ErrMonitorNotConnected{}
+	}
+	return m.monitor, nil
 }
 
 // Status returns the current VM status.
@@ -312,20 +345,22 @@ func (m *Monitor) BlockDevices(ctx context.Context) ([]BlockDevice, error) {
 
 // Version returns the QEMU version information.
 func (m *Monitor) Version() (*qmp.Version, error) {
-	if !m.connected.Load() {
-		return nil, ErrMonitorNotConnected{}
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
 	}
 
-	return m.monitor.Version, nil
+	return mon.Version, nil
 }
 
 // Capabilities returns the QMP capabilities reported by QEMU.
 func (m *Monitor) Capabilities() ([]string, error) {
-	if !m.connected.Load() {
-		return nil, ErrMonitorNotConnected{}
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
 	}
 
-	return m.monitor.Capabilities, nil
+	return mon.Capabilities, nil
 }
 
 // QueryCommands returns a list of all QMP commands supported by this QEMU instance.
@@ -372,34 +407,89 @@ func (m *Monitor) SubscribeEvents(ctx context.Context, handler EventHandler) err
 
 	m.logger.Debug("Subscribing to QMP events")
 
-	// Get event channel from monitor
-	eventCtx, cancel := context.WithCancel(ctx)
-	events, err := m.monitor.Events(eventCtx)
+	mon, err := m.current()
 	if err != nil {
-		cancel()
-		if err == qmp.ErrEventsNotSupported {
-			return ErrMonitorEventsNotSupported{}
-		}
-		return ErrMonitorCommandFailed{Command: "subscribe-events", Cause: err}
+		return err
 	}
 
-	m.eventChan = events
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.monitor != mon {
+		// Close ran meanwhile and did not see this subscription.
+		return ErrMonitorNotConnected{}
+	}
+	if _, err := m.startEventsLocked(); err != nil {
+		return err
+	}
+	if m.eventCancel != nil {
+		m.eventCancel()
+	}
 	m.eventHandler = handler
-	m.eventCancel = cancel
-
-	// Start event listener goroutine
-	go m.listenEvents(eventCtx)
+	m.eventCtx, m.eventCancel = context.WithCancel(ctx)
 
 	return nil
 }
 
+// startEventsLocked starts the reader of the connection's event stream unless
+// it runs already, and returns the channel that closes when the stream ends.
+// The caller holds mu.
+func (m *Monitor) startEventsLocked() (<-chan struct{}, error) {
+	if m.monitor == nil {
+		return nil, ErrMonitorNotConnected{}
+	}
+	if m.eventMonitor == m.monitor {
+		return m.eventEnd, nil
+	}
+	// The stream belongs to the connection, not to one caller: go-qemu stops
+	// answering commands when an event finds no reader, so the reader must
+	// outlive whoever asked for it.
+	events, err := m.monitor.Events(context.Background())
+	if err != nil {
+		if errors.Is(err, qmp.ErrEventsNotSupported) {
+			return nil, ErrMonitorEventsNotSupported{}
+		}
+		return nil, ErrMonitorCommandFailed{Command: "subscribe-events", Cause: err}
+	}
+	m.eventMonitor = m.monitor
+	m.eventEnd = make(chan struct{})
+	go m.readEvents(events, m.eventEnd)
+	return m.eventEnd, nil
+}
+
+// waitForDeletion registers a waiter for the removal of a device. It must be
+// called before the removal is asked for, so the event cannot come first. The
+// channel ended closes when the connection does.
+func (m *Monitor) waitForDeletion(device string) (w *deletionWaiter, ended <-chan struct{}, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ended, err = m.startEventsLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	w = &deletionWaiter{device: device, gone: make(chan struct{})}
+	if m.waiters == nil {
+		m.waiters = make(map[*deletionWaiter]struct{})
+	}
+	m.waiters[w] = struct{}{}
+	return w, ended, nil
+}
+
+// dropWaiter ends a wait that waitForDeletion started.
+func (m *Monitor) dropWaiter(w *deletionWaiter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.waiters, w)
+}
+
 // UnsubscribeEvents stops the event subscription.
 func (m *Monitor) UnsubscribeEvents() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.eventCancel != nil {
 		m.eventCancel()
 		m.eventCancel = nil
 	}
-	m.eventHandler = nil
+	m.eventHandler, m.eventCtx = nil, nil
 }
 
 // Run executes an arbitrary QMP command and returns the raw response.
@@ -420,7 +510,12 @@ func (m *Monitor) runCommand(cmd qmp.Command) ([]byte, error) {
 		return nil, ErrMonitorCommandFailed{Command: cmd.Execute, Cause: err}
 	}
 
-	resp, err := m.monitor.Run(rawCmd)
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := mon.Run(rawCmd)
 	if err != nil {
 		return nil, ErrMonitorCommandFailed{Command: cmd.Execute, Cause: err}
 	}
@@ -428,23 +523,32 @@ func (m *Monitor) runCommand(cmd qmp.Command) ([]byte, error) {
 	return resp, nil
 }
 
-// listenEvents runs in a goroutine to dispatch events to the handler.
-func (m *Monitor) listenEvents(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			m.logger.Debug("Event listener stopped")
-			return
-		case event, ok := <-m.eventChan:
-			if !ok {
-				m.logger.Debug("Event channel closed")
-				return
-			}
-			if m.eventHandler != nil {
-				m.eventHandler(event)
+// readEvents gives every event of a connection to the waiters it ends and to
+// the subscribed handler, until the connection ends.
+func (m *Monitor) readEvents(events <-chan qmp.Event, end chan<- struct{}) {
+	defer close(end)
+	for event := range events {
+		m.mu.Lock()
+		if event.Event == "DEVICE_DELETED" {
+			// The parts of a device are reported too, without a device id.
+			device, _ := event.Data["device"].(string)
+			for w := range m.waiters {
+				if w.device == device {
+					close(w.gone)
+					delete(m.waiters, w)
+				}
 			}
 		}
+		handler := m.eventHandler
+		if m.eventCtx == nil || m.eventCtx.Err() != nil {
+			handler = nil
+		}
+		m.mu.Unlock()
+		if handler != nil {
+			handler(event)
+		}
 	}
+	m.logger.Debug("Event channel closed")
 }
 
 // parseVMStatus converts a QEMU status string to VMStatus.

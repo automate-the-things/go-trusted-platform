@@ -21,10 +21,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// tableFlags are the common flags of a call without --output.
+func tableFlags() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: cli.OutputFormatTable} }
+
+// withTableFlags gives a context command constructor those flags.
+func withTableFlags(
+	newCommand func(func() (*cli.Config, error), func() *cli.CommonFlags) *cobra.Command,
+) func(func() (*cli.Config, error)) *cobra.Command {
+	return func(getConfig func() (*cli.Config, error)) *cobra.Command { return newCommand(getConfig, tableFlags) }
+}
+
 func TestNewContextCommand(t *testing.T) {
 	cmd := NewContextCommand(func() (*cli.Config, error) {
 		return cli.DefaultConfig(), nil
-	})
+	}, tableFlags)
 
 	if cmd == nil {
 		t.Fatal("NewContextCommand returned nil")
@@ -42,7 +52,7 @@ func TestNewContextCommand(t *testing.T) {
 func TestContextCommandSubcommands(t *testing.T) {
 	cmd := NewContextCommand(func() (*cli.Config, error) {
 		return cli.DefaultConfig(), nil
-	})
+	}, tableFlags)
 
 	expectedSubcommands := []string{
 		"list",
@@ -72,7 +82,7 @@ func TestContextCommandSubcommands(t *testing.T) {
 }
 
 func TestNewContextListCommandRunE(t *testing.T) {
-	cmd := newContextListCommand(func() (*cli.Config, error) {
+	cmd := withTableFlags(newContextListCommand)(func() (*cli.Config, error) {
 		return &cli.Config{
 			CurrentContext: "local",
 			Contexts: []*cli.Context{
@@ -131,7 +141,7 @@ func TestNewContextUseCommandRunE(t *testing.T) {
 }
 
 func TestNewContextCurrentCommandRunE(t *testing.T) {
-	cmd := newContextCurrentCommand(func() (*cli.Config, error) {
+	cmd := withTableFlags(newContextCurrentCommand)(func() (*cli.Config, error) {
 		return &cli.Config{
 			CurrentContext: "local",
 			Contexts: []*cli.Context{
@@ -231,7 +241,7 @@ func TestRunContextList(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextList(getConfig)
+	err := runContextList(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextList failed: %v", err)
 	}
@@ -242,7 +252,7 @@ func TestRunContextListError(t *testing.T) {
 		return nil, cli.ErrConfigFileNotFound{Path: "/nonexistent"}
 	}
 
-	err := runContextList(getConfig)
+	err := runContextList(getConfig, tableFlags())
 	if err == nil {
 		t.Error("expected error when getConfig fails")
 	}
@@ -264,7 +274,7 @@ func TestRunContextCurrent(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextCurrent failed: %v", err)
 	}
@@ -275,7 +285,7 @@ func TestRunContextCurrentError(t *testing.T) {
 		return nil, cli.ErrConfigFileNotFound{Path: "/nonexistent"}
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err == nil {
 		t.Error("expected error when getConfig fails")
 	}
@@ -289,7 +299,7 @@ func TestRunContextCurrentNoContext(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err == nil {
 		t.Error("expected error when no context is set")
 	}
@@ -307,7 +317,7 @@ func TestRunContextCurrentInvalidContext(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err == nil {
 		t.Error("expected error when current context doesn't exist")
 	}
@@ -589,10 +599,10 @@ func TestContextCommandStructures(t *testing.T) {
 		name    string
 		cmdFunc func(func() (*cli.Config, error)) *cobra.Command
 	}{
-		{"context", NewContextCommand},
-		{"list", newContextListCommand},
+		{"context", withTableFlags(NewContextCommand)},
+		{"list", withTableFlags(newContextListCommand)},
 		{"use", newContextUseCommand},
-		{"current", newContextCurrentCommand},
+		{"current", withTableFlags(newContextCurrentCommand)},
 		{"add", newContextAddCommand},
 		{"delete", newContextDeleteCommand},
 	}
@@ -628,7 +638,7 @@ func TestRunContextCurrentRemoteContext(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextCurrent for remote context failed: %v", err)
 	}
@@ -650,7 +660,7 @@ func TestRunContextCurrentRemoteContextMinimal(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextCurrent(getConfig)
+	err := runContextCurrent(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextCurrent for remote context failed: %v", err)
 	}
@@ -664,7 +674,7 @@ func TestRunContextListEmptyContexts(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextList(getConfig)
+	err := runContextList(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextList with empty contexts failed: %v", err)
 	}
@@ -684,7 +694,7 @@ func TestRunContextListNilLocal(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextList(getConfig)
+	err := runContextList(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextList with nil local context failed: %v", err)
 	}
@@ -704,7 +714,7 @@ func TestRunContextListNilRemote(t *testing.T) {
 		}, nil
 	}
 
-	err := runContextList(getConfig)
+	err := runContextList(getConfig, tableFlags())
 	if err != nil {
 		t.Errorf("runContextList with nil remote context failed: %v", err)
 	}

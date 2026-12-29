@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -68,6 +69,7 @@ var sentinelClasses = []struct {
 	class codes.Code
 }{
 	{datastore.ErrRecordNotFound, codes.NotFound},
+	{dns.ErrZoneAlreadyExists, codes.AlreadyExists},
 
 	{ErrDeviceProfileNotConfigured, codes.Unavailable},
 	{ErrBMCNotConfigured, codes.Unavailable},

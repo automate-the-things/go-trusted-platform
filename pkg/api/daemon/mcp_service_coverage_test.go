@@ -147,7 +147,7 @@ func TestMCPServiceProvider_DNSAddRecord_Success(t *testing.T) {
 		DNSService: mockSvc,
 	})
 
-	err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.168.1.1", 300)
+	err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.0.2.1", 300)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestMCPServiceProvider_DNSAddRecord_NilServiceReturnsError(t *testing.T) {
 	ctx := context.Background()
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
-	err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.168.1.1", 300)
+	err := provider.DNSAddRecord(ctx, "test.example.com", "A", "192.0.2.1", 300)
 	if err == nil {
 		t.Error("expected error for nil service")
 	}
@@ -186,7 +186,7 @@ func TestMCPServiceProvider_DNSAddRecord_ValidationErrors(t *testing.T) {
 			name:       "empty name",
 			recordName: "",
 			recordType: "A",
-			value:      "192.168.1.1",
+			value:      "192.0.2.1",
 			ttl:        300,
 			wantErr:    true,
 		},
@@ -194,7 +194,7 @@ func TestMCPServiceProvider_DNSAddRecord_ValidationErrors(t *testing.T) {
 			name:       "empty type",
 			recordName: "test.example.com",
 			recordType: "",
-			value:      "192.168.1.1",
+			value:      "192.0.2.1",
 			ttl:        300,
 			wantErr:    true,
 		},
@@ -210,7 +210,7 @@ func TestMCPServiceProvider_DNSAddRecord_ValidationErrors(t *testing.T) {
 			name:       "negative ttl",
 			recordName: "test.example.com",
 			recordType: "A",
-			value:      "192.168.1.1",
+			value:      "192.0.2.1",
 			ttl:        -1,
 			wantErr:    true,
 		},
@@ -241,7 +241,7 @@ func TestMCPServiceProvider_DNSDeleteRecord_Success(t *testing.T) {
 	})
 
 	// Add a record first
-	_ = mockSvc.AddRecord(ctx, "test.example.com", "A", "192.168.1.1", 300)
+	_ = mockSvc.AddRecord(ctx, "test.example.com", "A", "192.0.2.1", 300)
 
 	err := provider.DNSDeleteRecord(ctx, "test.example.com", "A")
 	if err != nil {

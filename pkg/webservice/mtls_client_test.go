@@ -121,6 +121,6 @@ func TestNewMutalTLSClient_NilRootCAsUsesSystemRoots(t *testing.T) {
 	}
 	// A nil RootCAs means the OS trust store is used.
 	assert.Nil(t, tr.TLSClientConfig.RootCAs, "RootCAs must be nil when no pool is provided")
-	// MinVersion must not forbid TLS 1.2 connections (zero value = stdlib default).
-	assert.Less(t, tr.TLSClientConfig.MinVersion, uint16(tls.VersionTLS13), "MinVersion must not be forced to TLS 1.3")
+	// Links between the platform's own parts speak TLS 1.3 only.
+	assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MinVersion, "MinVersion must be TLS 1.3")
 }

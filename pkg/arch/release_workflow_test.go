@@ -36,7 +36,9 @@ const (
 	releaseAssetsScript = "scripts/release-assets.sh"
 	// releaseOnMainCheck is the step line that fails a tag whose commit is
 	// not on main, before anything is built or published.
-	releaseOnMainCheck = `git merge-base --is-ancestor "$GITHUB_SHA" origin/main`
+	// #3462: RELEASE_SHA is the commit of the tag the run publishes, a
+	// pushed tag's or the workflow_call/workflow_dispatch input's.
+	releaseOnMainCheck = `git merge-base --is-ancestor "$RELEASE_SHA" origin/main`
 )
 
 // releaseAssetNames are the assets of release v1.2.3-alpha, in the order
@@ -74,9 +76,9 @@ type releaseJob struct {
 }
 
 type releaseWorkflow struct {
-	On          map[string]map[string][]string `yaml:"on"`
-	Permissions map[string]string              `yaml:"permissions"`
-	Jobs        map[string]releaseJob          `yaml:"jobs"`
+	On          map[string]map[string]any `yaml:"on"`
+	Permissions map[string]string         `yaml:"permissions"`
+	Jobs        map[string]releaseJob     `yaml:"jobs"`
 }
 
 func loadReleaseWorkflow(t *testing.T) (releaseWorkflow, releaseJob) {
@@ -101,10 +103,41 @@ func stepIndex(job releaseJob, s string) int {
 	return -1
 }
 
+// #3462: besides a pushed v* tag, release.yml runs when release-on-push.yml
+// calls it with the tag it pushed (workflow_call) or by hand on an existing
+// tag (workflow_dispatch), each with one required string input `tag`.
 func TestReleaseWorkflowRunsOnVersionTagsOnly(t *testing.T) {
 	wf, _ := loadReleaseWorkflow(t)
-	require.Equal(t, map[string]map[string][]string{"push": {"tags": {"v*"}}}, wf.On,
-		"%s triggers on a pushed v* tag and nothing else", releaseWorkflowFile)
+	tagInput := map[string]any{"tag": map[string]any{
+		"description": "the version tag v<major>.<minor>.<patch>[-<pre>] to publish, already pushed",
+		"required":    true,
+		"type":        "string",
+	}}
+	require.Equal(t, map[string]map[string]any{
+		"push":              {"tags": []any{"v*"}},
+		"workflow_call":     {"inputs": tagInput},
+		"workflow_dispatch": {"inputs": tagInput},
+	}, wf.On, "%s triggers on a pushed v* tag, a call with a tag and a dispatch with a tag, and nothing else", releaseWorkflowFile)
+}
+
+// #3462: on a call or a dispatch the tag and its commit are the input's,
+// never the caller's ref and sha: the checkout is the tag, the tag check
+// reads RELEASE_TAG, and no step reads GITHUB_SHA or GITHUB_REF_NAME.
+func TestReleaseWorkflowPublishesTheInputTag(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), releaseWorkflowFile))
+	require.NoError(t, err)
+	for _, banned := range []string{"GITHUB_SHA", "GITHUB_REF_NAME", "github.sha"} {
+		require.NotContains(t, string(data), banned, "%s publishes the input tag's commit, not the caller's", releaseWorkflowFile)
+	}
+	_, job := loadReleaseWorkflow(t)
+	require.Equal(t, "refs/tags/${{ inputs.tag || github.ref_name }}", job.Steps[0].With["ref"], "the checkout is the tag")
+	check := stepIndex(job, releaseOnMainCheck)
+	require.GreaterOrEqual(t, check, 0)
+	run := job.Steps[check].Run
+	require.Contains(t, run, "tag=$RELEASE_TAG")
+	require.Contains(t, run, `RELEASE_SHA=$(git rev-parse --verify "refs/tags/$tag^{commit}")`)
+	require.Contains(t, run, `[ "$(git rev-parse HEAD)" = "$RELEASE_SHA" ]`, "the checkout is the tag's commit")
+	require.Contains(t, run, `echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"`)
 }
 
 func TestReleaseWorkflowPublishesOnlyATagOnMain(t *testing.T) {
@@ -179,7 +212,7 @@ func TestReleaseWorkflowNamesTheIntegrationImageMainsCIRecorded(t *testing.T) {
 	build := stepIndex(job, releaseAssetsScript+" build")
 	push := stepIndex(job, releaseAssetsScript+" push-images")
 	require.GreaterOrEqual(t, download, 0, "%s downloads ci-it-keys from main's CI run", releaseWorkflowFile)
-	require.Contains(t, job.Steps[download].Run, `--commit "$GITHUB_SHA"`, "the keys are those of the tagged commit")
+	require.Contains(t, job.Steps[download].Run, `--commit "$RELEASE_SHA"`, "the keys are those of the tagged commit")
 	require.Contains(t, job.Steps[download].Run, "--branch main", "the keys come from a run on main")
 	require.Equal(t, download, keys, "the downloaded keys are checked by it-keys in the same step")
 	require.Contains(t, job.Steps[keys].Run, `>> "$GITHUB_ENV"`, "the checked keys reach every later step")

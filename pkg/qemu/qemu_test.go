@@ -555,7 +555,7 @@ func TestVMStartPXEMode(t *testing.T) {
 		OVMFVars:    ovmfVars,
 		NetworkMode: "user",
 		PXEEnabled:  true,
-		PXEServerIP: "192.168.1.100",
+		PXEServerIP: "192.0.2.100",
 		Debug:       true,
 	}
 

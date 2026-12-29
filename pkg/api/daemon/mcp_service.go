@@ -853,24 +853,43 @@ func (p *MCPServiceProvider) DeviceGet(ctx context.Context, deviceID string) (in
 	return dev, nil
 }
 
-// DeviceList lists devices with optional filter.
+// DeviceList lists all devices. The filter key "status" keeps the devices in
+// that state. Any other filter is refused, because a device records no such
+// field and an unfiltered answer would read as a filtered one.
 func (p *MCPServiceProvider) DeviceList(ctx context.Context, filter map[string]string) ([]interface{}, error) {
 	if p.deviceService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device"}
 	}
 
-	query := datastore.NewPageQuery()
-	query.PageSize = 100
-	result, err := p.deviceService.Page(ctx, query)
-	if err != nil {
-		return nil, deviceStatusError(err)
+	state := ""
+	for key, value := range filter {
+		if value == "" {
+			continue
+		}
+		if key != "status" {
+			return nil, status.Errorf(codes.InvalidArgument, "devices cannot be filtered by %q", key)
+		}
+		state = value
 	}
 
-	devices := make([]interface{}, len(result.Entities))
-	for i, d := range result.Entities {
-		devices[i] = d
+	query := datastore.NewPageQuery()
+	query.PageSize = 100
+	devices := []interface{}{}
+	for {
+		result, err := p.deviceService.Page(ctx, query)
+		if err != nil {
+			return nil, deviceStatusError(err)
+		}
+		for _, d := range result.Entities {
+			if state == "" || strings.EqualFold(state, string(d.State)) {
+				devices = append(devices, d)
+			}
+		}
+		if !result.HasMore || len(result.Entities) == 0 {
+			return devices, nil
+		}
+		query.Page++
 	}
-	return devices, nil
 }
 
 // DeviceDelete deletes a device.
@@ -1479,12 +1498,23 @@ func (p *MCPServiceProvider) DaemonVersion(ctx context.Context) (interface{}, er
 	return mcpVersionResponseMap(resp), nil
 }
 
-// DaemonListServices lists all managed services.
+// DaemonListServices lists every managed service.
 func (p *MCPServiceProvider) DaemonListServices(ctx context.Context) (interface{}, error) {
+	return p.DaemonListServicesFiltered(ctx, nil, nil)
+}
+
+// DaemonListServicesFiltered lists the managed services, filtered by
+// service names ("tpm") and lower-case status names ("running") through the
+// shared ListServices; empty filters list every service (#3429). It serves
+// the MCP registry's filtered list_services (#3463).
+func (p *MCPServiceProvider) DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error) {
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}
-	resp, err := p.healthService.ListServices(ctx, &platformv1.ListServicesRequest{})
+	resp, err := p.healthService.ListServices(ctx, &platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(types),
+		Statuses: serviceStatusesFromNames(statuses),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1496,7 +1526,12 @@ func (p *MCPServiceProvider) DaemonGetService(ctx context.Context, name string) 
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}
+	// A name the daemon does not know is refused naming it, as REST
+	// refuses GET /api/v1/services/{service} (#3381).
 	svcType := serviceTypeFromName(name)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		return nil, status.Error(codes.NotFound, ErrServiceNotFound{ServiceName: name}.Error())
+	}
 	resp, err := p.healthService.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
@@ -1504,63 +1539,6 @@ func (p *MCPServiceProvider) DaemonGetService(ctx context.Context, name string) 
 		return nil, err
 	}
 	return mcpServiceInfoMap(resp.GetService()), nil
-}
-
-// DaemonStartService starts a managed service.
-func (p *MCPServiceProvider) DaemonStartService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "start",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
-}
-
-// DaemonStopService stops a managed service.
-func (p *MCPServiceProvider) DaemonStopService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "stop",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
-}
-
-// DaemonRestartService restarts a managed service.
-func (p *MCPServiceProvider) DaemonRestartService(ctx context.Context, name string) (interface{}, error) {
-	if p.healthService == nil {
-		return nil, ErrServiceNotAvailable{Service: "daemon"}
-	}
-	svcType := serviceTypeFromName(name)
-	resp, err := p.healthService.RestartService(ctx, &platformv1.RestartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mcpServiceActionMap(
-		name, "restart",
-		resp.GetStatus().GetSuccess(),
-		resp.GetStatus().GetMessage(),
-	), nil
 }
 
 // DaemonListProtocols lists all supported protocol endpoints.
@@ -1702,22 +1680,12 @@ func (p *MCPServiceProvider) CAGet(ctx context.Context, serial string, includePE
 	})
 }
 
-// CAList lists certificates.
-func (p *MCPServiceProvider) CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+// CAList lists the page of certificates req names.
+func (p *MCPServiceProvider) CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 	if p.caService == nil {
 		return nil, ErrServiceNotAvailable{Service: "ca"}
 	}
-
-	pageSize := uint32(limit)
-	if pageSize == 0 {
-		pageSize = 50
-	}
-
-	return p.caService.ListCertificates(ctx, &platformv1.ListCertificatesRequest{
-		Pagination: &platformv1.PaginationRequest{
-			PageSize: pageSize,
-		},
-	})
+	return p.caService.ListCertificates(ctx, req)
 }
 
 // CARevoke revokes a certificate.
@@ -2070,6 +2038,7 @@ func (p *MCPServiceProvider) KMSCreateKey(ctx context.Context, req *mcp.KMSCreat
 		KeyAttributes:      keyAttrs,
 		Exportable:         req.Exportable,
 		DeletionProtection: req.DeletionProtection,
+		Tags:               req.Tags,
 		Owner:              req.Owner,
 	}
 
@@ -2749,6 +2718,9 @@ func (m *MCPServiceProvider) ContainerGet(ctx context.Context, id string) (inter
 		m.logger.Error("failed to get container", "container_id", id, "error", err)
 		return nil, ErrContainerNotFound{ContainerID: id}
 	}
+	if !isContainerInstance(instance) {
+		return nil, ErrContainerNotFound{ContainerID: id}
+	}
 
 	return m.instanceToContainerResponse(instance), nil
 }
@@ -2893,7 +2865,9 @@ func attestationReportToMCPResponse(report *computecontainer.AttestationReport) 
 	return result
 }
 
-// instanceToContainerResponse converts a compute.Instance to a container response map.
+// instanceToContainerResponse converts a compute.Instance to a container
+// response map. Its image, labels and started_at carry what the gRPC view
+// (instanceToContainerProto) answers for the same instance.
 func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Instance) map[string]interface{} {
 	if instance == nil {
 		return nil
@@ -2903,13 +2877,22 @@ func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Insta
 		"id":         instance.ID,
 		"name":       instance.Name,
 		"state":      string(instance.State),
+		"image":      instance.Metadata["image"],
+		"labels":     map[string]string{},
 		"created_at": instance.CreatedAt.Format(time.RFC3339),
 		"updated_at": instance.UpdatedAt.Format(time.RFC3339),
+	}
+
+	if !instance.StartedAt.IsZero() {
+		response["started_at"] = instance.StartedAt.Format(time.RFC3339)
 	}
 
 	if instance.Config != nil {
 		response["memory"] = instance.Config.Memory
 		response["cpus"] = instance.Config.CPUs
+		if instance.Config.Labels != nil {
+			response["labels"] = instance.Config.Labels
+		}
 	}
 
 	if instance.Metadata != nil {

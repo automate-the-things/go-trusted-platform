@@ -1,3 +1,4 @@
+// Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-trusted-platform.
@@ -19,74 +20,21 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// The daemon answers the tenant reads and the create with its domain JSON:
-// a create, a read by id and the by-name lookup are a bare tenant, the list is {"tenants":[...],"total":n}, and a
-// tenant's state is the domain word ("active"), not the enum name. Decoded
-// straight into the pb reply, the bare tenant lands as an empty one and the
-// state word fails the whole reply.
+// The daemon answers the tenant calls with its domain JSON: a get, a create
+// and an update are a bare tenant, the list is {"tenants":[...],"total":n},
+// and a tenant's state is the domain word ("active"), not the enum name.
+// Decoded straight into the pb reply, the bare tenant is lost and the state
+// word fails the whole reply.
 func init() {
-	restResponseDecoders[platformv1.TenantService_CreateTenant_FullMethodName] = decodeCreateTenant
-	restResponseDecoders[platformv1.TenantService_GetTenant_FullMethodName] = decodeGetTenant
+	restResponseDecoders[platformv1.TenantService_GetTenant_FullMethodName] = decodeTenantByID
 	restResponseDecoders[platformv1.TenantService_GetTenantByName_FullMethodName] = decodeTenantByName
+	restResponseDecoders[platformv1.TenantService_CreateTenant_FullMethodName] = decodeTenantCreate
+	restResponseDecoders[platformv1.TenantService_UpdateTenant_FullMethodName] = decodeTenantUpdate
 	restResponseDecoders[platformv1.TenantService_ListTenants_FullMethodName] = decodeTenantList
 }
 
-// decodeWrappedTenant decodes a tenant reply wrapped ({"tenant":{...}}) or
-// bare.
-func decodeWrappedTenant(raw []byte) (*platformv1.Tenant, error) {
-	var wrapped struct {
-		Tenant json.RawMessage `json:"tenant"`
-	}
-	if err := json.Unmarshal(raw, &wrapped); err == nil && len(wrapped.Tenant) > 0 && string(wrapped.Tenant) != "null" {
-		raw = wrapped.Tenant
-	}
-	return decodeTenant(raw)
-}
-
-// decodeCreateTenant accepts the create reply wrapped or bare. A wrapped
-// reply's outer status is kept on the reply.
-func decodeCreateTenant(raw []byte, reply interface{}) error {
-	tenant, err := decodeWrappedTenant(raw)
-	if err != nil {
-		return err
-	}
-	resp, ok := reply.(*platformv1.CreateTenantResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.TenantService_CreateTenant_FullMethodName}
-	}
-	status, err := decodeOuterStatus(raw)
-	if err != nil {
-		return err
-	}
-	resp.Status = status
-	resp.Tenant = tenant
-	return nil
-}
-
-// decodeOuterStatus returns the status of a wrapped reply
-// ({"status":{...},"tenant":{...}}), or nil when the reply carries none.
-func decodeOuterStatus(raw []byte) (*platformv1.Status, error) {
-	var outer struct {
-		Status json.RawMessage `json:"status"`
-	}
-	if err := json.Unmarshal(raw, &outer); err != nil || len(outer.Status) == 0 || string(outer.Status) == "null" {
-		return nil, nil
-	}
-	// A bare tenant has no "status" field, so an object here is the
-	// reply's own status.
-	if outer.Status[0] != '{' {
-		return nil, nil
-	}
-	status := &platformv1.Status{}
-	if err := reportJSON.Unmarshal(outer.Status, status); err != nil {
-		return nil, ErrUnmarshalFailed{Err: err}
-	}
-	return status, nil
-}
-
-// decodeGetTenant accepts the read-by-id reply wrapped or bare.
-func decodeGetTenant(raw []byte, reply interface{}) error {
-	tenant, err := decodeWrappedTenant(raw)
+func decodeTenantByID(raw []byte, reply interface{}) error {
+	_, tenant, err := decodeTenantReply(raw)
 	if err != nil {
 		return err
 	}
@@ -98,9 +46,8 @@ func decodeGetTenant(raw []byte, reply interface{}) error {
 	return nil
 }
 
-// decodeTenantByName accepts the reply wrapped ({"tenant":{...}}) or bare.
 func decodeTenantByName(raw []byte, reply interface{}) error {
-	tenant, err := decodeWrappedTenant(raw)
+	_, tenant, err := decodeTenantReply(raw)
 	if err != nil {
 		return err
 	}
@@ -110,6 +57,63 @@ func decodeTenantByName(raw []byte, reply interface{}) error {
 	}
 	resp.Tenant = tenant
 	return nil
+}
+
+func decodeTenantCreate(raw []byte, reply interface{}) error {
+	status, tenant, err := decodeTenantReply(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.CreateTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_CreateTenant_FullMethodName}
+	}
+	resp.Status, resp.Tenant = status, tenant
+	return nil
+}
+
+func decodeTenantUpdate(raw []byte, reply interface{}) error {
+	status, tenant, err := decodeTenantReply(raw)
+	if err != nil {
+		return err
+	}
+	resp, ok := reply.(*platformv1.UpdateTenantResponse)
+	if !ok {
+		return ErrUnexpectedReplyType{Method: platformv1.TenantService_UpdateTenant_FullMethodName}
+	}
+	resp.Status, resp.Tenant = status, tenant
+	return nil
+}
+
+// decodeTenantReply reads a reply that carries one tenant, wrapped
+// ({"status":{...},"tenant":{...}}) or bare. The status is nil when the reply
+// has none, and the tenant is nil when the reply is neither form.
+func decodeTenantReply(raw []byte) (*platformv1.Status, *platformv1.Tenant, error) {
+	var wrapped struct {
+		ID     json.RawMessage `json:"id"`
+		Status json.RawMessage `json:"status"`
+		Tenant json.RawMessage `json:"tenant"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err != nil {
+		return nil, nil, ErrUnmarshalFailed{Err: err}
+	}
+	var status *platformv1.Status
+	if len(wrapped.Status) > 0 && string(wrapped.Status) != "null" {
+		status = &platformv1.Status{}
+		if err := reportJSON.Unmarshal(wrapped.Status, status); err != nil {
+			return nil, nil, ErrUnmarshalFailed{Err: err}
+		}
+	}
+	if len(wrapped.Tenant) > 0 && string(wrapped.Tenant) != "null" {
+		raw = wrapped.Tenant
+	} else if len(wrapped.ID) == 0 {
+		return status, nil, nil
+	}
+	tenant, err := decodeTenant(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return status, tenant, nil
 }
 
 func decodeTenantList(raw []byte, reply interface{}) error {
@@ -136,8 +140,17 @@ func decodeTenantList(raw []byte, reply interface{}) error {
 	return nil
 }
 
+// isolationClassEnumNames maps the isolation class words the daemon server
+// writes under isolation_class onto the enum names. The web service writes the
+// enum name itself, under isolationClass, and needs no mapping.
+var isolationClassEnumNames = map[string]string{
+	"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK.String(),
+	"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER.String(),
+}
+
 // decodeTenant decodes one tenant, mapping a domain state word onto its
-// TENANT_STATE_ enum name first.
+// TENANT_STATE_ enum name and an isolation class word onto its
+// TENANT_ISOLATION_CLASS_ enum name first. A word it does not know is dropped.
 func decodeTenant(raw []byte) (*platformv1.Tenant, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -159,6 +172,16 @@ func decodeTenant(raw []byte) (*platformv1.Tenant, error) {
 				fields["state"], _ = json.Marshal(name)
 			} else {
 				delete(fields, "state")
+			}
+		}
+	}
+	if class, ok := fields["isolation_class"]; ok {
+		var word string
+		if json.Unmarshal(class, &word) == nil {
+			if name, known := isolationClassEnumNames[word]; known {
+				fields["isolation_class"], _ = json.Marshal(name)
+			} else {
+				delete(fields, "isolation_class")
 			}
 		}
 	}

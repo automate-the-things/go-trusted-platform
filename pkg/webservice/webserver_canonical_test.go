@@ -18,7 +18,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -27,6 +26,7 @@ import (
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -39,7 +39,7 @@ type mockCAForBundle struct {
 
 func (m *mockCAForBundle) CABundle() ([]byte, error) { return m.bundle, nil }
 
-// TestRegisterCanonicalRoutes_WiresServerCA verifies the web server mounts the
+// TestRegisterCanonicalRoutes_WiresServerCA verifies the v1 router mounts the
 // trust-bootstrap fetch at the canonical host-root path, served by the CA the
 // server itself was built with. This is the route
 // `xkey trust import-platform <host:port>` fetches (issue #201): before this
@@ -49,15 +49,9 @@ func TestRegisterCanonicalRoutes_WiresServerCA(t *testing.T) {
 	pem := []byte("-----BEGIN CERTIFICATE-----\nSERVERCA\n-----END CERTIFICATE-----")
 	logger := logging.NewLogger(slog.LevelDebug, io.Discard)
 
-	server := &WebServerV1{
-		logger:      logger,
-		ca:          &mockCAForBundle{bundle: pem},
-		router:      mux.NewRouter(),
-		routerMutex: &sync.Mutex{},
-	}
-
 	router := mux.NewRouter()
-	server.registerCanonicalRoutes(router, response.NewResponseWriter(logger, nil))
+	v1.NewRouter(logger, &mockCAForBundle{bundle: pem}, nil, nil, nil, response.NewResponseWriter(logger, nil)).
+		RegisterCanonicalRoutes(router)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/ca/bootstrap", nil)
 	w := httptest.NewRecorder()

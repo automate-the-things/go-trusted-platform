@@ -33,15 +33,13 @@ var (
 	Repository = ""
 	// Package is the Go module path.
 	Package = "github.com/jeremyhahn/go-trusted-platform"
-	// GitBranch is the branch the binary was built from.
-	GitBranch = ""
 	// GitTag is the tag the binary was built from.
 	GitTag = ""
 	// GitHash is the commit hash the binary was built from.
 	GitHash = ""
-	// BuildUser is the user that produced the binary.
-	BuildUser = ""
-	// BuildDate is the build timestamp.
+	// BuildDate is the commit's time in UTC (RFC 3339): every stamp is a
+	// function of the commit alone (reproducible-builds), so none names the
+	// build user, the checkout's branch or the clock.
 	BuildDate = ""
 )
 
@@ -50,14 +48,10 @@ var versionCmd = &cobra.Command{
 	Short: "Prints the daemon version",
 	Long:  `Displays gatewayd build and version details.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("Name:\t\t\t%s (gatewayd)\n", Name)
-		fmt.Printf("Version:\t\t%s\n", Version)
-		fmt.Printf("Repository:\t\t%s\n", Repository)
-		fmt.Printf("Package:\t\t%s\n", Package)
-		fmt.Printf("Git Branch:\t\t%s\n", GitBranch)
-		fmt.Printf("Git Tag:\t\t%s\n", GitTag)
-		fmt.Printf("Git Hash:\t\t%s\n", GitHash)
-		fmt.Printf("Build User:\t\t%s\n", BuildUser)
-		fmt.Printf("Build Date:\t\t%s\n", BuildDate)
+		// A failed write to stdout leaves nothing to report it on.
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			"Name:\t\t\t%s (gatewayd)\nVersion:\t\t%s\nRepository:\t\t%s\nPackage:\t\t%s\n"+
+				"Git Tag:\t\t%s\nGit Hash:\t\t%s\nBuild Date:\t\t%s\n",
+			Name, Version, Repository, Package, GitTag, GitHash, BuildDate)
 	},
 }

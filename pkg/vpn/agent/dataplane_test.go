@@ -29,17 +29,17 @@ func TestLeaseAddress_ParsesThePrefixTheLeaseAssigns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, netip.MustParsePrefix("fd00:8::2/128"), address)
 
-	_, err = leaseAddress(gwvpn.DataPlaneMASQUE, &gwvpn.LeaseWire{Address: "10.8.0.2"})
+	_, err = leaseAddress(gwvpn.DataPlaneMASQUE, &gwvpn.LeaseWire{Address: "192.0.2.2"})
 	var unusable *ErrLeaseUnusable
 	require.ErrorAs(t, err, &unusable)
 	assert.Equal(t, gwvpn.DataPlaneMASQUE, unusable.Kind)
 }
 
 func TestLeaseRoutes_MasksEachPrefixAndRefusesNone(t *testing.T) {
-	routes, err := leaseRoutes(gwvpn.DataPlaneMASQUE, []string{"10.20.1.1/16", "fd00:20::/48"})
+	routes, err := leaseRoutes(gwvpn.DataPlaneMASQUE, []string{"198.18.1.1/16", "fd00:20::/48"})
 
 	require.NoError(t, err)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("fd00:20::/48")}, routes)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("198.18.0.0/16"), netip.MustParsePrefix("fd00:20::/48")}, routes)
 
 	var unusable *ErrLeaseUnusable
 	_, err = leaseRoutes(gwvpn.DataPlaneMASQUE, nil)

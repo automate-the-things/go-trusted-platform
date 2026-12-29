@@ -186,6 +186,37 @@ func TestNewQuicBaaSBackend(t *testing.T) {
 	})
 }
 
+// TestCreatePool_ID creates pools whose ID holds a slash and refuses the IDs
+// that no REST path can address, on both backends.
+func TestCreatePool_ID(t *testing.T) {
+	quicbaas, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	if err != nil {
+		t.Fatalf("create backend: %v", err)
+	}
+	for name, backend := range map[string]ipam.Allocator{"memory": NewMemoryBackend(), "quicbaas": quicbaas} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			newPool := func(id string) *ipam.Pool {
+				return &ipam.Pool{ID: id, Name: "site", CIDR: netip.MustParsePrefix("198.18.1.0/24")}
+			}
+			for _, id := range []string{".", "..", "/", "/a", "a/", "a//b", "a/./b", "a/../b"} {
+				err := backend.CreatePool(ctx, newPool(id))
+				var unaddressable *ipam.ErrPoolIDUnaddressable
+				if !errors.As(err, &unaddressable) || unaddressable.ID != id || !errors.Is(err, ipam.ErrInvalidPoolID) {
+					t.Errorf("CreatePool(%q) = %v, want ErrPoolIDUnaddressable", id, err)
+				}
+			}
+			const id = "site/a..b %2F"
+			if err := backend.CreatePool(ctx, newPool(id)); err != nil {
+				t.Fatalf("CreatePool(%q): %v", id, err)
+			}
+			if _, err := backend.GetPool(ctx, id); err != nil {
+				t.Errorf("GetPool(%q): %v", id, err)
+			}
+		})
+	}
+}
+
 func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
@@ -198,7 +229,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.1.0/24"),
 		}
 
 		err := backend.CreatePool(ctx, pool)
@@ -229,7 +260,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 	t.Run("empty pool ID returns error", func(t *testing.T) {
 		pool := &ipam.Pool{
 			Name: "test",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.0.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != ipam.ErrInvalidPoolID {
@@ -240,7 +271,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 	t.Run("empty pool name returns error", func(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-empty-name",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.0.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != ipam.ErrInvalidPoolName {
@@ -252,7 +283,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1", // Same as above
 			Name: "duplicate-pool",
-			CIDR: netip.MustParsePrefix("172.16.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.0.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != ipam.ErrPoolAlreadyExists {
@@ -264,7 +295,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-2",
 			Name: "test-pool", // Same as pool-1
-			CIDR: netip.MustParsePrefix("172.16.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.0.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != ipam.ErrPoolNameExists {
@@ -276,7 +307,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-3",
 			Name: "overlap-pool",
-			CIDR: netip.MustParsePrefix("192.168.1.0/25"), // Overlaps with pool-1
+			CIDR: netip.MustParsePrefix("198.18.1.0/25"), // Overlaps with pool-1
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != ipam.ErrPoolCIDROverlaps {
@@ -292,7 +323,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "closed-pool",
 			Name: "closed-pool",
-			CIDR: netip.MustParsePrefix("10.99.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.99.0/24"),
 		}
 		err := closedBackend.CreatePool(ctx, pool)
 		if err != ipam.ErrBackendUnavailable {
@@ -313,7 +344,7 @@ func TestQuicBaaSBackend_GetPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "get-pool-1",
 		Name: "get-test-pool",
-		CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.19.0.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -379,7 +410,7 @@ func TestQuicBaaSBackend_GetPoolByName(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "name-pool-1",
 		Name: "named-pool",
-		CIDR: netip.MustParsePrefix("10.1.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.19.1.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -423,7 +454,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 	}
 
 	// Create a pool
-	cidr := netip.MustParsePrefix("10.2.0.0/24")
+	cidr := netip.MustParsePrefix("198.19.2.0/24")
 	pool := &ipam.Pool{
 		ID:   "cidr-pool-1",
 		Name: "cidr-pool",
@@ -444,7 +475,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 	})
 
 	t.Run("non-existent CIDR", func(t *testing.T) {
-		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("172.16.0.0/16"))
+		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.0.0/16"))
 		if err != ipam.ErrPoolNotFound {
 			t.Errorf("expected ErrPoolNotFound, got %v", err)
 		}
@@ -455,7 +486,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
 		closedBackend.Close()
 
-		_, err := closedBackend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.0.0.0/8"))
+		_, err := closedBackend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.0.0/15"))
 		if err != ipam.ErrBackendUnavailable {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -472,9 +503,9 @@ func TestQuicBaaSBackend_ListPools(t *testing.T) {
 
 	// Create multiple pools
 	pools := []*ipam.Pool{
-		{ID: "list-pool-1", Name: "list-1", CIDR: netip.MustParsePrefix("10.10.0.0/24")},
-		{ID: "list-pool-2", Name: "list-2", CIDR: netip.MustParsePrefix("10.11.0.0/24")},
-		{ID: "list-pool-3", Name: "list-3", CIDR: netip.MustParsePrefix("10.12.0.0/24")},
+		{ID: "list-pool-1", Name: "list-1", CIDR: netip.MustParsePrefix("198.19.10.0/24")},
+		{ID: "list-pool-2", Name: "list-2", CIDR: netip.MustParsePrefix("198.19.11.0/24")},
+		{ID: "list-pool-3", Name: "list-3", CIDR: netip.MustParsePrefix("198.19.12.0/24")},
 	}
 	for _, p := range pools {
 		if err := backend.CreatePool(ctx, p); err != nil {
@@ -528,7 +559,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "update-pool-1",
 		Name: "update-pool",
-		CIDR: netip.MustParsePrefix("10.20.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.19.20.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -538,7 +569,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 		updatedPool := &ipam.Pool{
 			ID:   "update-pool-1",
 			Name: "updated-name",
-			CIDR: netip.MustParsePrefix("10.20.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.20.0/24"),
 		}
 		err := backend.UpdatePool(ctx, updatedPool)
 		if err != nil {
@@ -572,7 +603,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 		nonExistent := &ipam.Pool{
 			ID:   "non-existent",
 			Name: "non-existent",
-			CIDR: netip.MustParsePrefix("10.99.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.99.0/24"),
 		}
 		err := backend.UpdatePool(ctx, nonExistent)
 		if err != ipam.ErrPoolNotFound {
@@ -585,7 +616,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 		pool2 := &ipam.Pool{
 			ID:   "update-pool-2",
 			Name: "other-pool",
-			CIDR: netip.MustParsePrefix("10.21.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.21.0/24"),
 		}
 		if err := backend.CreatePool(ctx, pool2); err != nil {
 			t.Fatalf("failed to create pool2: %v", err)
@@ -595,7 +626,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 		conflictPool := &ipam.Pool{
 			ID:   "update-pool-1",
 			Name: "other-pool", // Conflicts with pool2
-			CIDR: netip.MustParsePrefix("10.20.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.19.20.0/24"),
 		}
 		err := backend.UpdatePool(ctx, conflictPool)
 		if err != ipam.ErrPoolNameExists {
@@ -627,7 +658,7 @@ func TestQuicBaaSBackend_DeletePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "delete-pool-1",
 			Name: "delete-pool",
-			CIDR: netip.MustParsePrefix("192.168.70.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.70.0/24"),
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
 			t.Fatalf("failed to create pool: %v", err)
@@ -649,7 +680,7 @@ func TestQuicBaaSBackend_DeletePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "delete-pool-2",
 			Name: "delete-pool-2",
-			CIDR: netip.MustParsePrefix("192.168.71.0/24"),
+			CIDR: netip.MustParsePrefix("198.18.71.0/24"),
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
 			t.Fatalf("failed to create pool: %v", err)
@@ -709,7 +740,7 @@ func TestQuicBaaSBackend_Allocate(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "alloc-pool-1",
 		Name: "allocation-pool",
-		CIDR: netip.MustParsePrefix("192.168.10.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.10.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -734,7 +765,7 @@ func TestQuicBaaSBackend_Allocate(t *testing.T) {
 			t.Error("allocated IP is not valid")
 		}
 		// First usable IP in /24 should be .1 (skipping .0 network address)
-		expectedIP := netip.MustParseAddr("192.168.10.1")
+		expectedIP := netip.MustParseAddr("198.18.10.1")
 		if alloc.IP != expectedIP {
 			t.Errorf("expected first allocation to be %s, got %s", expectedIP, alloc.IP)
 		}
@@ -752,7 +783,7 @@ func TestQuicBaaSBackend_Allocate(t *testing.T) {
 		}
 
 		// Second allocation should be .2
-		expectedIP := netip.MustParseAddr("192.168.10.2")
+		expectedIP := netip.MustParseAddr("198.18.10.2")
 		if alloc.IP != expectedIP {
 			t.Errorf("expected second allocation to be %s, got %s", expectedIP, alloc.IP)
 		}
@@ -820,14 +851,14 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "specific-pool-1",
 		Name: "specific-pool",
-		CIDR: netip.MustParsePrefix("192.168.20.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.20.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
 
 	t.Run("successful specific allocation", func(t *testing.T) {
-		requestedIP := netip.MustParseAddr("192.168.20.100")
+		requestedIP := netip.MustParseAddr("198.18.20.100")
 		req := &ipam.AllocationRequest{
 			PoolID:      "specific-pool-1",
 			DeviceID:    "device-specific-1",
@@ -845,7 +876,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	})
 
 	t.Run("IP already allocated", func(t *testing.T) {
-		requestedIP := netip.MustParseAddr("192.168.20.100")
+		requestedIP := netip.MustParseAddr("198.18.20.100")
 		req := &ipam.AllocationRequest{
 			PoolID:      "specific-pool-1",
 			DeviceID:    "device-specific-2",
@@ -863,7 +894,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	})
 
 	t.Run("IP not in pool", func(t *testing.T) {
-		requestedIP := netip.MustParseAddr("10.0.0.1") // Not in pool CIDR
+		requestedIP := netip.MustParseAddr("198.19.0.1") // Not in pool CIDR
 		req := &ipam.AllocationRequest{
 			PoolID:      "specific-pool-1",
 			DeviceID:    "device-specific-3",
@@ -877,7 +908,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	})
 
 	t.Run("network address", func(t *testing.T) {
-		requestedIP := netip.MustParseAddr("192.168.20.0") // Network address
+		requestedIP := netip.MustParseAddr("198.18.20.0") // Network address
 		req := &ipam.AllocationRequest{
 			PoolID:      "specific-pool-1",
 			DeviceID:    "device-specific-4",
@@ -891,7 +922,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	})
 
 	t.Run("broadcast address", func(t *testing.T) {
-		requestedIP := netip.MustParseAddr("192.168.20.255") // Broadcast address
+		requestedIP := netip.MustParseAddr("198.18.20.255") // Broadcast address
 		req := &ipam.AllocationRequest{
 			PoolID:      "specific-pool-1",
 			DeviceID:    "device-specific-5",
@@ -912,7 +943,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 		req := &ipam.AllocationRequest{
 			PoolID:      "any-pool",
 			DeviceID:    "any-device",
-			RequestedIP: netip.MustParseAddr("10.0.0.1"),
+			RequestedIP: netip.MustParseAddr("198.19.0.1"),
 		}
 		_, err := closedBackend.AllocateSpecific(ctx, req)
 		if err != ipam.ErrBackendUnavailable {
@@ -933,7 +964,7 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "release-pool-1",
 		Name: "release-pool",
-		CIDR: netip.MustParsePrefix("192.168.30.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.30.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -972,7 +1003,7 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 	})
 
 	t.Run("non-existent allocation", func(t *testing.T) {
-		err := backend.Release(ctx, netip.MustParseAddr("192.168.30.200"))
+		err := backend.Release(ctx, netip.MustParseAddr("198.18.30.200"))
 		if err != ipam.ErrAllocationNotFound {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -983,7 +1014,7 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
 		closedBackend.Close()
 
-		err := closedBackend.Release(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := closedBackend.Release(ctx, netip.MustParseAddr("198.19.0.1"))
 		if err != ipam.ErrBackendUnavailable {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1002,7 +1033,7 @@ func TestQuicBaaSBackend_Renew(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:                   "renew-pool-1",
 		Name:                 "renew-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.40.0/24"),
+		CIDR:                 netip.MustParsePrefix("198.18.40.0/24"),
 		DefaultLeaseDuration: 1 * time.Hour,
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -1035,7 +1066,7 @@ func TestQuicBaaSBackend_Renew(t *testing.T) {
 	})
 
 	t.Run("non-existent allocation", func(t *testing.T) {
-		err := backend.Renew(ctx, netip.MustParseAddr("192.168.40.200"))
+		err := backend.Renew(ctx, netip.MustParseAddr("198.18.40.200"))
 		if err != ipam.ErrAllocationNotFound {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -1067,7 +1098,7 @@ func TestQuicBaaSBackend_Renew(t *testing.T) {
 		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
 		closedBackend.Close()
 
-		err := closedBackend.Renew(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := closedBackend.Renew(ctx, netip.MustParseAddr("198.19.0.1"))
 		if err != ipam.ErrBackendUnavailable {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1086,7 +1117,7 @@ func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "getalloc-pool-1",
 		Name: "getalloc-pool",
-		CIDR: netip.MustParsePrefix("192.168.90.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.90.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -1112,7 +1143,7 @@ func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 	})
 
 	t.Run("non-existent allocation", func(t *testing.T) {
-		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("192.168.90.200"))
+		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("198.18.90.200"))
 		if err != ipam.ErrAllocationNotFound {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -1123,7 +1154,7 @@ func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
 		closedBackend.Close()
 
-		_, err := closedBackend.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1"))
+		_, err := closedBackend.GetAllocation(ctx, netip.MustParseAddr("198.19.0.1"))
 		if err != ipam.ErrBackendUnavailable {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1203,7 +1234,7 @@ func TestQuicBaaSBackend_GetAllocationsByPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "pool-allocs-1",
 		Name: "pool-allocs",
-		CIDR: netip.MustParsePrefix("192.168.91.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.91.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -1254,7 +1285,7 @@ func TestQuicBaaSBackend_ReleaseByDeviceID(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "release-device-pool-1",
 		Name: "release-device-pool",
-		CIDR: netip.MustParsePrefix("192.168.60.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.60.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -1317,7 +1348,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "expire-pool-1",
 			Name:              "expire-pool",
-			CIDR:              netip.MustParsePrefix("192.168.100.0/24"),
+			CIDR:              netip.MustParsePrefix("198.18.100.0/24"),
 			InactivityTimeout: 1 * time.Nanosecond, // Very short timeout for testing
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
@@ -1409,7 +1440,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "expire-pool-3",
 			Name:              "expire-pool-3",
-			CIDR:              netip.MustParsePrefix("192.168.102.0/24"),
+			CIDR:              netip.MustParsePrefix("198.18.102.0/24"),
 			InactivityTimeout: 1 * time.Nanosecond,
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
@@ -1520,7 +1551,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "expire-pool-5",
 			Name:              "expire-pool-5",
-			CIDR:              netip.MustParsePrefix("192.168.104.0/24"),
+			CIDR:              netip.MustParsePrefix("198.18.104.0/24"),
 			InactivityTimeout: 0, // Zero - should use default
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {
@@ -1614,7 +1645,7 @@ func TestQuicBaaSBackend_GetPoolStats(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "stats-pool-1",
 		Name: "stats-pool",
-		CIDR: netip.MustParsePrefix("192.168.80.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.80.0/24"),
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
 		t.Fatalf("failed to create pool: %v", err)
@@ -1652,7 +1683,7 @@ func TestQuicBaaSBackend_GetPoolStats(t *testing.T) {
 		pool2 := &ipam.Pool{
 			ID:                "stats-pool-2",
 			Name:              "stats-pool-2",
-			CIDR:              netip.MustParsePrefix("192.168.81.0/24"),
+			CIDR:              netip.MustParsePrefix("198.18.81.0/24"),
 			InactivityTimeout: 1 * time.Nanosecond,
 		}
 		if err := backend.CreatePool(ctx, pool2); err != nil {

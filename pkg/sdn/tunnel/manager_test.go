@@ -48,7 +48,7 @@ func TestManager_EnsureTunnel_CreatesGRETunnel(t *testing.T) {
 	// Verify address was added
 	addrs := mock.addrs["gre1"]
 	require.Len(t, addrs, 1)
-	assert.Equal(t, "10.255.0.1/30", addrs[0].IPNet.String())
+	assert.Equal(t, "198.19.0.1/30", addrs[0].IPNet.String())
 }
 
 func TestManager_EnsureTunnel_InvalidConfig(t *testing.T) {
@@ -111,7 +111,7 @@ func TestManager_EnsureTunnel_WithIPv6(t *testing.T) {
 	ctx := context.Background()
 
 	config := validGREConfig()
-	config.TunnelIPv6 = "fd00::1/126"
+	config.TunnelIPv6 = "2001:db8::1/126"
 	err := mgr.EnsureTunnel(ctx, config)
 	require.NoError(t, err)
 
@@ -146,9 +146,9 @@ func TestManager_EnsureTunnel_IPIPType(t *testing.T) {
 	config := TunnelConfig{
 		Name:     "ipip1",
 		Type:     TunnelTypeIPIP,
-		Local:    "192.168.1.1",
-		Remote:   "192.168.2.1",
-		TunnelIP: "10.0.0.1/30",
+		Local:    "192.0.2.1",
+		Remote:   "198.51.100.1",
+		TunnelIP: "203.0.113.1/30",
 	}
 	err := mgr.EnsureTunnel(ctx, config)
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func TestManager_EnsureTunnel_GRE6Type(t *testing.T) {
 		Type:     TunnelTypeGRE6,
 		Local:    "2001:db8::1",
 		Remote:   "2001:db8::2",
-		TunnelIP: "10.255.0.1/30",
+		TunnelIP: "198.19.0.1/30",
 	}
 	err := mgr.EnsureTunnel(ctx, config)
 	require.NoError(t, err)
@@ -472,7 +472,7 @@ func TestManager_ListTunnels(t *testing.T) {
 		Type:     TunnelTypeGRE,
 		Local:    "198.51.100.5",
 		Remote:   "192.0.2.100",
-		TunnelIP: "10.255.0.5/30",
+		TunnelIP: "198.19.0.5/30",
 	}
 	err = mgr.EnsureTunnel(ctx, config1)
 	require.NoError(t, err)
@@ -504,7 +504,7 @@ func TestManager_Close(t *testing.T) {
 		Type:     TunnelTypeGRE,
 		Local:    "198.51.100.5",
 		Remote:   "192.0.2.100",
-		TunnelIP: "10.255.0.5/30",
+		TunnelIP: "198.19.0.5/30",
 	}
 	err := mgr.EnsureTunnel(ctx, config1)
 	require.NoError(t, err)
@@ -546,7 +546,7 @@ func TestManager_Close_ReportsEveryFailure(t *testing.T) {
 	second := validGREConfig()
 	second.Name = "gre2"
 	second.Remote = "198.51.100.101"
-	second.TunnelIP = "10.255.0.5/30"
+	second.TunnelIP = "198.19.0.5/30"
 	require.NoError(t, mgr.EnsureTunnel(ctx, first))
 	require.NoError(t, mgr.EnsureTunnel(ctx, second))
 	stuck := map[string]error{
@@ -607,7 +607,7 @@ func leftGRE(t *testing.T, mock *mockNetlinkOps) *vnl.Gretun {
 	}
 	mock.mu.Lock()
 	mock.links["gre1"] = link
-	mock.addrs["gre1"] = []vnl.Addr{tunnelAddr(t, "10.255.0.1/30"), tunnelAddr(t, "fe80::c633:6404/64")}
+	mock.addrs["gre1"] = []vnl.Addr{tunnelAddr(t, "198.19.0.1/30"), tunnelAddr(t, "fe80::c633:6404/64")}
 	mock.mu.Unlock()
 	return link
 }
@@ -636,7 +636,7 @@ func TestManager_EnsureTunnel_RecreatesALinkThatDiffers(t *testing.T) {
 		"down":    func(l *vnl.Gretun, _ *mockNetlinkOps) { l.Flags = 0 },
 		"no addr": func(_ *vnl.Gretun, m *mockNetlinkOps) { m.addrs["gre1"] = nil },
 		"extra addr": func(_ *vnl.Gretun, m *mockNetlinkOps) {
-			m.addrs["gre1"] = append(m.addrs["gre1"], tunnelAddr(t, "10.9.9.9/32"))
+			m.addrs["gre1"] = append(m.addrs["gre1"], tunnelAddr(t, "198.18.9.9/32"))
 		},
 	}
 	for name, mutate := range cases {
@@ -685,9 +685,9 @@ func TestLinkMatches_EachTunnelKind(t *testing.T) {
 }
 
 func TestSameAddresses_RejectsAnUnparsableWant(t *testing.T) {
-	addrs := []vnl.Addr{tunnelAddr(t, "10.255.0.1/30")}
+	addrs := []vnl.Addr{tunnelAddr(t, "198.19.0.1/30")}
 
-	assert.True(t, sameAddresses(addrs, []string{"10.255.0.1/30"}))
+	assert.True(t, sameAddresses(addrs, []string{"198.19.0.1/30"}))
 	assert.False(t, sameAddresses(addrs, []string{"not-a-cidr"}))
 }
 

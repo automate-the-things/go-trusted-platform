@@ -277,3 +277,15 @@ type ErrEmptyManifest struct{}
 func (e ErrEmptyManifest) Error() string {
 	return "manifest: empty manifest (no attestations)"
 }
+
+// ErrUnsupportedManifestVersion indicates a stored or received HostManifest
+// whose Version is not one this build reads. Found is the version the
+// manifest carries; Want is HostManifestVersion.
+type ErrUnsupportedManifestVersion struct {
+	Found string
+	Want  string
+}
+
+func (e ErrUnsupportedManifestVersion) Error() string {
+	return fmt.Sprintf("manifest: unsupported manifest version %q (this build reads %q)", e.Found, e.Want)
+}

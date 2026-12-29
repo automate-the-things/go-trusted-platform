@@ -38,6 +38,13 @@ func (s *BMCGRPCService) SetEnroller(enroller BMCEnroller, profileSvc device.Dev
 	s.profileSvc = profileSvc
 }
 
+// SetCredentialStore wires the store whose account, kept under a profile's
+// BMC address, enrollment and restore use over the profile's own. nil keeps
+// the profile's account.
+func (s *BMCGRPCService) SetCredentialStore(credStore bmc.CredentialStore) {
+	s.credStore = credStore
+}
+
 // EnrollBMC performs the BMC enrollment ceremony for the device profile.
 func (s *BMCGRPCService) EnrollBMC(ctx context.Context, req *platformv1.BMCEnrollRequest) (*platformv1.BMCEnrollResponse, error) {
 	if s.enroller == nil {
@@ -47,7 +54,7 @@ func (s *BMCGRPCService) EnrollBMC(ctx context.Context, req *platformv1.BMCEnrol
 		return nil, status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
 	}
 
-	bmcCfg, err := loadBMCConfig(ctx, s.profileSvc, req.GetProfileId(), s.enroller)
+	bmcCfg, err := loadBMCConfig(ctx, s.profileSvc, req.GetProfileId(), s.enroller, s.credStore)
 	if err != nil {
 		return nil, s.toGRPCError("enroll_bmc", err)
 	}
@@ -68,7 +75,7 @@ func (s *BMCGRPCService) EnrollBMC(ctx context.Context, req *platformv1.BMCEnrol
 // loadBMCConfig resolves a *bmc.Config for the given profileID using the
 // DeviceProfileService. When profileSvc is nil (daemon started without a
 // device profile service), returns ErrBMCServiceNotConfigured.
-func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, profileID uint64, enroller BMCEnroller) (*bmc.Config, error) {
+func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, profileID uint64, enroller BMCEnroller, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	if profileSvc == nil {
 		return nil, ErrBMCServiceNotConfigured{}
 	}
@@ -83,7 +90,7 @@ func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, 
 	if enroller != nil {
 		tlsProvider = enroller.BMCTLSProvider()
 	}
-	return profileBMCToConfig(profile, tlsProvider), nil
+	return profileBMCConfig(ctx, profileID, profile, tlsProvider, credStore)
 }
 
 // protoEnrollOptsToApp converts the optional proto booleans in

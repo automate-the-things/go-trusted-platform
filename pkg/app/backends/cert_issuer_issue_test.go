@@ -108,7 +108,7 @@ func TestLocalCACertIssuer_IssueCertificate_BuildsTheCSRAndReturnsAMatchingKey(t
 		CommonName:   "node-1",
 		Organization: "tenant-a",
 		DNSNames:     []string{"node-1.local"},
-		IPAddresses:  []string{"10.0.0.5", "not-an-ip", "::1"},
+		IPAddresses:  []string{"192.0.2.5", "not-an-ip", "::1"},
 		Usage:        "server",
 		ValidityDays: 30,
 	})
@@ -126,7 +126,7 @@ func TestLocalCACertIssuer_IssueCertificate_BuildsTheCSRAndReturnsAMatchingKey(t
 	for _, ip := range ca.csr.IPAddresses {
 		ips = append(ips, ip.String())
 	}
-	if !slices.Equal(ips, []string{"10.0.0.5", "::1"}) {
+	if !slices.Equal(ips, []string{"192.0.2.5", "::1"}) {
 		t.Errorf("CSR IPs = %v, want the unparseable entry dropped", ips)
 	}
 	if ca.opts.ValidityDays != 30 || ca.opts.SPIFFETrustDomain != "" || ca.opts.SPIFFEName != "" {

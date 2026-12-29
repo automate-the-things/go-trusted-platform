@@ -17,6 +17,10 @@ package kube
 
 import (
 	"fmt"
+	"io"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/kubemap"
@@ -96,7 +100,9 @@ type Finding struct {
 // printReport prints the report: JSON and YAML carry every finding; the
 // table shows, per object, the findings that decide its class (for a native
 // object, its kind) and every note, then the objects it owns, then a summary.
-func printReport(p *cli.Printer, format cli.OutputFormat, rep Report) error {
+// The summary line goes to w, the writer p was built on, and its write error
+// is returned.
+func printReport(p *cli.Printer, w io.Writer, format cli.OutputFormat, rep Report) error {
 	if format != cli.OutputFormatTable {
 		return p.Print(rep)
 	}
@@ -111,9 +117,9 @@ func printReport(p *cli.Printer, format cli.OutputFormat, rep Report) error {
 		return err
 	}
 	s := rep.Summary
-	p.Println(fmt.Sprintf("%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported",
-		len(rep.Objects), s.Native, s.APIFront, s.FullKubernetes, s.Unsupported))
-	return nil
+	_, err := fmt.Fprintf(w, "%d object(s): %d native, %d api-front, %d full-kubernetes, %d unsupported\n",
+		len(rep.Objects), s.Native, s.APIFront, s.FullKubernetes, s.Unsupported)
+	return err
 }
 
 // addRows adds an object's deciding findings and its notes to the table; the
@@ -127,14 +133,52 @@ func addRows(t *cli.TableData, o ObjectResult, prefix string) {
 		}
 		name, class := "", ""
 		if first {
-			name, class = prefix+objectName(o), o.Class
+			name, class = prefix+tableCell(objectName(o)), o.Class
 			first = false
 		}
-		t.AddRow(name, class, f.Path, f.Reason, f.Note)
+		t.AddRow(name, class, tableCell(f.Path), tableCell(f.Reason), tableCell(f.Note))
 	}
 	if first {
-		t.AddRow(prefix+objectName(o), o.Class, "", "", "")
+		t.AddRow(prefix+tableCell(objectName(o)), o.Class, "", "", "")
 	}
+}
+
+// tableCell escapes what a terminal or the table's layout would interpret
+// in a cell: control characters (tab, newline, escape sequences, C1),
+// Unicode format characters (bidirectional overrides) and invalid UTF-8,
+// each written as a \x or \u escape. A manifest's names and keys are
+// untrusted; JSON and YAML output keep the original strings.
+func tableCell(s string) string {
+	clean := true
+	for _, r := range s {
+		if escapeRune(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "\uFFFD"):
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case escapeRune(r) && r < 0x100:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case escapeRune(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// escapeRune reports whether tableCell escapes r: an invalid byte, a control
+// character or an invisible format character.
+func escapeRune(r rune) bool {
+	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 // objectName is "Kind namespace/name", or the source and document of an

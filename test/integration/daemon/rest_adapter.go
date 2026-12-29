@@ -184,33 +184,6 @@ func (r *RESTAdapter) GetService(ctx context.Context, serviceName string) (*Serv
 	return resp.toResult(), nil
 }
 
-// StartService starts a service via REST.
-func (r *RESTAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	var resp restServiceActionResponse
-	if err := r.doRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/services/%s/start", serviceName), &resp); err != nil {
-		return nil, err
-	}
-	return resp.toResult(), nil
-}
-
-// StopService stops a service via REST.
-func (r *RESTAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	var resp restServiceActionResponse
-	if err := r.doRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/services/%s/stop", serviceName), &resp); err != nil {
-		return nil, err
-	}
-	return resp.toResult(), nil
-}
-
-// RestartService restarts a service via REST.
-func (r *RESTAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	var resp restServiceActionResponse
-	if err := r.doRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/services/%s/restart", serviceName), &resp); err != nil {
-		return nil, err
-	}
-	return resp.toResult(), nil
-}
-
 // =============================================================================
 // Protocol Operations
 // =============================================================================
@@ -351,22 +324,6 @@ func (r *restServiceInfoResponse) toResult() *ServiceInfoResult {
 		StartCount: r.StartCount,
 		StopCount:  r.StopCount,
 		LastError:  r.LastError,
-	}
-}
-
-type restServiceActionResponse struct {
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-}
-
-func (r *restServiceActionResponse) toResult() *ServiceActionResult {
-	return &ServiceActionResult{
-		Service: r.Service,
-		Action:  r.Action,
-		Success: r.Success,
-		Message: r.Message,
 	}
 }
 
