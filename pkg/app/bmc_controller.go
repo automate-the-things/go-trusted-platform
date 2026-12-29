@@ -15,10 +15,14 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -272,6 +276,58 @@ func (c bmcControllers) checkBareAccount(ctx context.Context, host string, creds
 type ownedCredentialStore struct {
 	bmc.CredentialStore
 	controllers bmcControllers
+
+	// verified holds, by bare address, the fingerprint of an account without
+	// an owner record that checkBareAccount found to be the one of the
+	// controller on 443. It is kept in memory and not written to the record:
+	// the store has no conditional write, so writing the owner could undo a
+	// password change made in between.
+	verified sync.Map
+}
+
+// checkBareAccount is bmcControllers.checkBareAccount for creds, read from
+// the bare address host. An account that passed is not checked again while it
+// keeps its user name and password, so a poll does not list every device and
+// profile each time. A refusal is checked again on the next read.
+func (s *ownedCredentialStore) checkBareAccount(ctx context.Context, host string, creds *bmc.Credentials) error {
+	fingerprint, ok := accountFingerprint(creds)
+	if ok {
+		if v, found := s.verified.Load(host); found && v == fingerprint {
+			return nil
+		}
+	}
+	if err := s.controllers.checkBareAccount(ctx, host, creds); err != nil {
+		return err
+	}
+	if ok {
+		s.verified.Store(host, fingerprint)
+	}
+	return nil
+}
+
+// accountFingerprintKey is the key of accountFingerprint, new in each process.
+var accountFingerprintKey = sync.OnceValue(func() []byte { return []byte(rand.Text()) })
+
+// accountFingerprint returns a keyed digest of the user name and password of
+// an account without an owner record, and false when creds is not one or its
+// password cannot be read.
+func accountFingerprint(creds *bmc.Credentials) ([sha256.Size]byte, bool) {
+	var sum [sha256.Size]byte
+	if creds == nil || creds.Controller != "" || creds.Password == nil {
+		return sum, false
+	}
+	mac := hmac.New(sha256.New, accountFingerprintKey())
+	// The length keeps the user name and the password apart.
+	fmt.Fprintf(mac, "%d:%s", len(creds.Username), creds.Username)
+	err := creds.Password.Open(func(password []byte) error {
+		_, err := mac.Write(password)
+		return err
+	})
+	if err != nil {
+		return sum, false
+	}
+	mac.Sum(sum[:0])
+	return sum, true
 }
 
 // Get returns the account stored under name. The account under a bare address
@@ -287,7 +343,7 @@ func (s *ownedCredentialStore) Get(ctx context.Context, name string) (*bmc.Crede
 		if err != nil {
 			return nil, err
 		}
-		if err := s.controllers.checkBareAccount(ctx, name, creds); err != nil {
+		if err := s.checkBareAccount(ctx, name, creds); err != nil {
 			if creds != nil {
 				creds.Destroy()
 			}
@@ -306,7 +362,7 @@ func (s *ownedCredentialStore) Get(ctx context.Context, name string) (*bmc.Crede
 		}
 		return nil, bareErr
 	}
-	ownerErr := s.controllers.checkBareAccount(ctx, host, bare)
+	ownerErr := s.checkBareAccount(ctx, host, bare)
 	if bare != nil {
 		bare.Destroy()
 	}

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -502,6 +504,104 @@ func TestBMCCredentialStore_OneControllerKeepsItsAccount(t *testing.T) {
 		[]*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), ipmiProfile(2, sharedBMCHost)})}
 	assertAccount(t, store, 443)
 	assertAccount(t, store, 623)
+}
+
+// countingControllers is fixedControllers that counts its listings.
+func countingControllers(lists *atomic.Int64, devs []*entities.Device, profiles *[]*entities.DeviceProfile) bmcControllers {
+	return bmcControllers{
+		devices: func(context.Context) ([]*entities.Device, error) { lists.Add(1); return devs, nil },
+		profiles: func(context.Context) ([]*entities.DeviceProfile, error) {
+			lists.Add(1)
+			return *profiles, nil
+		},
+	}
+}
+
+// Polls that read an account stored without its owner list the devices and
+// the profiles once, for the first poll. Another account under the address is
+// checked again.
+func TestBMCCredentialStore_LegacyAccountIsCheckedOnce(t *testing.T) {
+	ctx := context.Background()
+	const checked = 2 // one listing of the devices, one of the profiles
+	inner := newFakeCredStore()
+	put := func(user, password string) {
+		t.Helper()
+		if err := inner.Put(ctx, sharedBMCHost, bmc.NewCredentialsFromStrings(user, password)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("admin", "old")
+	var lists atomic.Int64
+	profiles := []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443)}
+	store := &ownedCredentialStore{CredentialStore: inner, controllers: countingControllers(&lists,
+		[]*entities.Device{enrolledAt(1, sharedBMCHost, 0)}, &profiles)}
+	poll := func(wantLists int64) {
+		t.Helper()
+		lists.Store(0)
+		for range 3 {
+			creds, err := store.Get(ctx, sharedBMCHost)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			creds.Destroy()
+			// A controller without an account asks who owns the bare one.
+			if _, err := store.Get(ctx, sharedBMCHost+":8443"); !errors.As(err, new(bmc.ErrCredentialsNotFound)) {
+				t.Fatalf("Get of a controller without an account: err = %v, want ErrCredentialsNotFound", err)
+			}
+		}
+		if got := lists.Load(); got != wantLists {
+			t.Errorf("listings = %d, want %d", got, wantLists)
+		}
+	}
+	poll(checked)
+	poll(0)
+	for _, changed := range [][2]string{{"admin", "new"}, {"admi", "nnew"}} {
+		put(changed[0], changed[1])
+		poll(checked)
+	}
+
+	// Another account under the address after a second controller came is
+	// refused, and the refusal ends when that controller is gone.
+	put("admin", "third")
+	profiles = append(profiles, bmcProfile(2, sharedBMCHost, 8443))
+	for range 2 {
+		if creds, err := store.Get(ctx, sharedBMCHost); creds != nil || !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+			t.Fatalf("Get = %v, %v; want errBMCAccountOwnerUnknown", creds, err)
+		}
+	}
+	profiles = profiles[:1]
+	poll(checked)
+}
+
+// Concurrent polls of an account stored without its owner each get it.
+func TestBMCCredentialStore_LegacyAccountConcurrentPolls(t *testing.T) {
+	ctx := context.Background()
+	inner := newFakeCredStore()
+	if err := inner.Put(ctx, sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(443), "old")); err != nil {
+		t.Fatal(err)
+	}
+	store := &ownedCredentialStore{CredentialStore: inner.inner, controllers: fixedControllers(nil, nil)}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { assertAccount(t, store, 443) })
+	}
+	wg.Wait()
+}
+
+// An account whose password cannot be read is never taken for a checked one.
+func TestAccountFingerprint_Unreadable(t *testing.T) {
+	destroyed := bmc.NewCredentialsFromStrings("admin", "password")
+	destroyed.Destroy()
+	owned := bmc.NewCredentialsFromStrings("admin", "password")
+	owned.Controller = sharedBMCHost + ":443"
+	defer owned.Destroy()
+	for name, creds := range map[string]*bmc.Credentials{
+		"none": nil, "no password": {Username: "admin"}, "destroyed": destroyed, "owner recorded": owned,
+	} {
+		if _, ok := accountFingerprint(creds); ok {
+			t.Errorf("%s: a fingerprint was given", name)
+		}
+	}
 }
 
 // A store that cannot be read is reported as such, for the controller's own
