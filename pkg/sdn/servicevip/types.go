@@ -78,6 +78,22 @@ type Service struct {
 	Endpoints []Endpoint
 }
 
+// VRF is a tenant's VRF on the node.
+type VRF struct {
+	// Number is the VRF number Config.VRFMatch takes.
+	Number uint32
+
+	// Zone is the conntrack zone of the VRF's services. It is one zone for
+	// all of them: an endpoint's reply says which endpoint sent it, not
+	// which service it is for, and only a lookup in the zone that holds
+	// the connections of every service can tell.
+	Zone uint16
+
+	// HairpinZone is a second zone, for the connections of endpoints to
+	// themselves. It is not zero and not Zone.
+	HairpinZone uint16
+}
+
 // Tables are the OpenFlow tables the flows live in. A packet moves forward
 // through them, so Dispatch < Hairpin < Next and Reply < Next.
 type Tables struct {
