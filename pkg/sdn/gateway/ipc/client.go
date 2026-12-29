@@ -121,7 +121,12 @@ func verifySupervisor(path string, conn net.Conn, capabilities func(pid int32) (
 	}
 	// A pidfd polls readable once its process has exited. Until then no other
 	// process has its PID, so the capabilities are the listener's.
-	exited, err := unix.Poll([]unix.PollFd{{Fd: int32(pidfd.Fd()), Events: unix.POLLIN}}, 0)
+	poll := []unix.PollFd{{Fd: int32(pidfd.Fd()), Events: unix.POLLIN}}
+	exited, err := unix.Poll(poll, 0)
+	// The Go runtime preempts with signals, which interrupt even this call.
+	for errors.Is(err, unix.EINTR) {
+		exited, err = unix.Poll(poll, 0)
+	}
 	if err != nil {
 		return &ErrSocketPath{Path: path, Op: "check the listener of", Cause: err}
 	}
