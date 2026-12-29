@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. Today: no image recipe in this repository contains a kubelet.
+Built in part. Today: nothing builds a node image. `pkg/nodeimage` lists the upstream kubelet release and its SHA-256 for each supported Kubernetes minor, under the `kubernetes` build tag; no image build reads the list yet. Its rules are in [engineering.md](engineering.md).
 
 ## Scope
 

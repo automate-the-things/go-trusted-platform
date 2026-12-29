@@ -31,7 +31,7 @@ import (
 )
 
 // TestRouterRegistration verifies that RegisterRoutes registers the expected
-// endpoints under /devices.
+// endpoints under /platform/devices.
 func TestRouterRegistration(t *testing.T) {
 	tmplSvc := &mockTemplateService{}
 	profSvc := &mockProfileService{}
@@ -40,26 +40,26 @@ func TestRouterRegistration(t *testing.T) {
 	r := mux.NewRouter()
 	router.RegisterRoutes(r)
 
-	// Verify POST /devices/templates is routed.
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", nil)
+	// Verify POST /platform/devices/templates is routed.
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", nil)
 	var match mux.RouteMatch
-	assert.True(t, r.Match(req, &match), "POST /devices/templates should match a route")
+	assert.True(t, r.Match(req, &match), "POST /platform/devices/templates should match a route")
 
-	// Verify POST /devices/templates/{id}/create-profile is routed.
-	req = httptest.NewRequest(http.MethodPost, "/devices/templates/12345/create-profile", nil)
-	assert.True(t, r.Match(req, &match), "POST /devices/templates/{id}/create-profile should match a route")
+	// Verify POST /platform/devices/templates/{id}/create-profile is routed.
+	req = httptest.NewRequest(http.MethodPost, "/platform/devices/templates/12345/create-profile", nil)
+	assert.True(t, r.Match(req, &match), "POST /platform/devices/templates/{id}/create-profile should match a route")
 
-	// Verify GET /devices/templates is NOT routed (only POST is registered).
-	req = httptest.NewRequest(http.MethodGet, "/devices/templates", nil)
-	assert.False(t, r.Match(req, &match), "GET /devices/templates should not match")
+	// Verify GET /platform/devices/templates is NOT routed (only POST is registered).
+	req = httptest.NewRequest(http.MethodGet, "/platform/devices/templates", nil)
+	assert.False(t, r.Match(req, &match), "GET /platform/devices/templates should not match")
 
-	// GET /devices/config belongs to the provisioning surface alone (#177):
+	// GET /platform/devices/config belongs to the provisioning surface alone (#177):
 	// the seeder routes must not carry it.
-	req = httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
-	assert.False(t, r.Match(req, &match), "GET /devices/config must not ride the seeder routes")
+	req = httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	assert.False(t, r.Match(req, &match), "GET /platform/devices/config must not ride the seeder routes")
 }
 
-// TestRegisterConfigRoute mounts GET /devices/config and nothing else: not
+// TestRegisterConfigRoute mounts GET /platform/devices/config and nothing else: not
 // another method on it, and none of the seeder's template routes.
 func TestRegisterConfigRoute(t *testing.T) {
 	router := NewDeviceRouter(testLogger(), testResponseWriter(), nil, &mockProfileService{})
@@ -68,13 +68,13 @@ func TestRegisterConfigRoute(t *testing.T) {
 	router.RegisterConfigRoute(r)
 
 	var match mux.RouteMatch
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
-	assert.True(t, r.Match(req, &match), "GET /devices/config should match")
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	assert.True(t, r.Match(req, &match), "GET /platform/devices/config should match")
 
-	req = httptest.NewRequest(http.MethodPost, "/devices/config", nil)
-	assert.False(t, r.Match(req, &match), "POST /devices/config should not match")
+	req = httptest.NewRequest(http.MethodPost, "/platform/devices/config", nil)
+	assert.False(t, r.Match(req, &match), "POST /platform/devices/config should not match")
 
-	req = httptest.NewRequest(http.MethodPost, "/devices/templates", nil)
+	req = httptest.NewRequest(http.MethodPost, "/platform/devices/templates", nil)
 	assert.False(t, r.Match(req, &match), "the config route must not bring the seeder routes")
 }
 
@@ -95,7 +95,7 @@ func TestRouterEndToEnd_UploadTemplate(t *testing.T) {
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 
@@ -132,7 +132,7 @@ func TestRouterEndToEnd_CreateProfile(t *testing.T) {
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	url := "/devices/templates/" + strconv.FormatUint(templateID, 10) + "/create-profile"
+	url := "/platform/devices/templates/" + strconv.FormatUint(templateID, 10) + "/create-profile"
 	req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -158,7 +158,7 @@ func TestRouterEndToEnd_GetConfig(t *testing.T) {
 	r := mux.NewRouter()
 	deviceRouter.RegisterConfigRoute(r)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
 	rr := httptest.NewRecorder()
 
 	r.ServeHTTP(rr, req)

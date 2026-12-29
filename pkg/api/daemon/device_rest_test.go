@@ -136,11 +136,11 @@ func TestSetDeviceHandlers_ScopePerRoute(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, nil,
 		restapi.NewScopeGuard(deviceRESTCallers, nil, nil)))
-	assert.Equal(t, http.StatusUnauthorized, serveIAM(s, http.MethodGet, "/api/v1/devices/7", "").Code)
-	recorder := serveIAM(s, http.MethodPost, "/api/v1/devices/7/activate", "device-reader")
+	assert.Equal(t, http.StatusUnauthorized, serveIAM(s, http.MethodGet, "/api/v1/platform/devices/7", "").Code)
+	recorder := serveIAM(s, http.MethodPost, "/api/v1/platform/devices/7/activate", "device-reader")
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "scope device:write required")
-	recorder = serveIAM(s, http.MethodDelete, "/api/v1/devices/profiles/7", "device-writer")
+	recorder = serveIAM(s, http.MethodDelete, "/api/v1/platform/devices/profiles/7", "device-writer")
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "scope device:delete required")
 }
@@ -155,12 +155,12 @@ func TestDeviceRouterREST_ScopePerRoute(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(), "edge")
 
-	recorder = serveIAM(s, http.MethodPost, "/api/v1/devices/7/disable", "device-reader")
+	recorder = serveIAM(s, http.MethodPost, "/api/v1/platform/devices/7/disable", "device-reader")
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "scope device:write required")
 	assert.Zero(t, lifecycle.disables.Load())
 
-	recorder = serveIAM(s, http.MethodPost, "/api/v1/devices/7/disable", "device-writer")
+	recorder = serveIAM(s, http.MethodPost, "/api/v1/platform/devices/7/disable", "device-writer")
 	assertReachedHandler(t, recorder, recorder.Body.String())
 	assert.Equal(t, int32(1), lifecycle.disables.Load())
 
@@ -174,7 +174,7 @@ func TestRestScopeAuthorizer_RequireScope(t *testing.T) {
 	reached := 0
 	handler := authorizer.RequireScope("device:write")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ }))
 	serve := func(token string) int {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/7/disable", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/7/disable", nil)
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -193,16 +193,16 @@ func TestDeviceRouteScope(t *testing.T) {
 	cases := []struct{ method, route, scope string }{
 		{http.MethodGet, "/api/v1/device/profiles/find-config", "device:read"},
 		{http.MethodPost, "/api/v1/device/profiles/match", "device:read"},
-		{http.MethodPost, "/api/v1/devices/{id:[0-9]+}/disable", "device:write"},
+		{http.MethodPost, "/api/v1/platform/devices/{id:[0-9]+}/disable", "device:write"},
 		{http.MethodPut, "/api/v1/device/templates/{id:[0-9]+}", "device:write"},
-		{http.MethodDelete, "/api/v1/devices/{id}", "device:delete"},
+		{http.MethodDelete, "/api/v1/platform/devices/{id}", "device:delete"},
 	}
 	for _, tc := range cases {
 		scope, err := deviceRouteScope(tc.method, tc.route)
 		require.NoError(t, err, "%s %s", tc.method, tc.route)
 		assert.Equal(t, tc.scope, scope, "%s %s", tc.method, tc.route)
 	}
-	_, err := deviceRouteScope(http.MethodOptions, "/api/v1/devices")
+	_, err := deviceRouteScope(http.MethodOptions, "/api/v1/platform/devices")
 	var forbidden restapi.ErrRouteForbidden
 	require.ErrorAs(t, err, &forbidden)
 	assert.Equal(t, "device:*", forbidden.Scope)
@@ -228,7 +228,7 @@ func restRouteTemplates(t *testing.T, s *RESTServer, prefix string) []string {
 func TestDeviceRouterREST_RouterChecksItsOwnScope(t *testing.T) {
 	tokens := &countingTokens{}
 	s := deviceRESTServer(t, tokens, &recordingLifecycleServer{})
-	recorder := serveIAM(s, http.MethodPost, "/api/v1/devices/7/disable", "device-writer")
+	recorder := serveIAM(s, http.MethodPost, "/api/v1/platform/devices/7/disable", "device-writer")
 	assertReachedHandler(t, recorder, recorder.Body.String())
 	// One authentication per request: the router's own scope check reuses
 	// the caller the parent verified, because a DPoP proof is single-use and
@@ -266,7 +266,7 @@ func TestDeviceRouterREST_DPoPProofPassesTheRealValidatorOnce(t *testing.T) {
 	accessToken, err := token.SignedString(issuer.priv)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/7/disable", strings.NewReader("{}"))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/7/disable", strings.NewReader("{}"))
 	proof, err := quicbaas.NewDPoPProof(holder, req.Method, "http://"+req.Host+req.URL.Path)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")

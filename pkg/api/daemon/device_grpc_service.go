@@ -1128,6 +1128,7 @@ func deviceStatusError(err error) error {
 	// Typed validation failures from the service layer are client errors.
 	var (
 		vlans            device.ErrProfileVLANsNotDistinct
+		retiredNetwork   device.ErrRetiredNetworkKey
 		tlsClear         device.ErrTLSServerNameClearConflict
 		identityRequired device.ErrDeviceIdentityRequired
 		templateID       device.ErrInvalidTemplateID
@@ -1138,7 +1139,8 @@ func deviceStatusError(err error) error {
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
 		deviceClass      entities.ErrInvalidDeviceClass
 	)
-	if errors.As(err, &vlans) || errors.As(err, &tlsClear) ||
+	if errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
+		errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||
 		errors.As(err, &badEvidence) || errors.As(err, &diceDeviceID) ||
@@ -1234,7 +1236,16 @@ func (s *DeviceGRPCService) AttestDevice(
 	if err := s.checkAttestChallenge(ctx, req); err != nil {
 		return nil, err
 	}
+	return s.attestVerdict(ctx, req)
+}
 
+// attestVerdict runs the quote verifier on req and reports its verdict. The
+// caller has already checked the evidence nonce: AttestDevice against the
+// issued challenge, AttestBootDevice against the connection's channel nonce.
+func (s *DeviceGRPCService) attestVerdict(
+	ctx context.Context,
+	req *platformv1.AttestDeviceRequest,
+) (*platformv1.AttestDeviceResponse, error) {
 	result, err := s.verifier.Verify(ctx, req.GetDeviceId(), req.GetEvidence())
 	if err != nil {
 		return nil, s.toGRPCError(err)

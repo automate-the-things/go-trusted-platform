@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -20,7 +20,7 @@ QUIC: 15 tenant opcodes in the `0xDB`–`0xEB` range
 (`sdk/go/wire/quicwire/protocol.go`), and five sub-operations under the
 **tenant barrier category opcode `0x9E`** (`OpTenantBarrierCategory`): the
 per-tenant barrier and the owner invitation. `0xE7` and `0xE8` are
-reserved and answer `StatusNotImplemented`.
+reserved: the QUIC guard refuses both with `StatusPermissionDenied`.
 MCP: 20 tools in two naming families — see §5. Arguments and results are in §11.
 
 The daemon has a second REST server with its own tenant routes; §7 lists them.
@@ -70,8 +70,39 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 
-The class is read-only: no create or update request takes it, and no tenant is
-given one yet.
+A stored word that is neither class is shown as no class.
+
+**Asking for a class at creation.** A create request may name one class; one that
+names none makes a tenant with no class. No update takes a class.
+
+| Transport | Field | Values |
+|---|---|---|
+| gRPC / Unix, QUIC | `CreateTenantRequest.isolation_class` (field 10) | the enum values above |
+| REST, daemon server | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names |
+| REST, web service | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names and numbers |
+| MCP | `isolation_class` of `tenant_create` | `shared-network`, `dedicated-cluster` |
+
+A request that asks for a class is refused before anything is written, in one of
+two ways (§8):
+
+- **The value names no class.** The request is invalid.
+- **The deployment does not give the class.** No deployment gives one yet, so
+  both classes are refused this way today.
+
+No server drops a value it does not know: it is refused, never read as no class.
+A REST body that gives different values under the two spellings of the field is
+invalid; the web service refuses every body that gives the field twice.
+
+**The order of the refusals.** A value that names no class is refused first, then
+a missing name, then a class the deployment does not give, then a name that is
+taken. The first two tell a client whether the server reads the field at all: a
+server that does not know the field ignores it, and would create the tenant with
+no class. So the Go SDK, `platformctl`, the desktop app and the JavaScript SDK
+first send a creation that has no name and a value that names no class. A server
+that reads the field refuses the value; an older one refuses the missing name,
+and the client then fails and sends no creation. Nothing is asked when the
+request names no class. A client that calls an endpoint directly does the same
+when it cannot be sure of the server's version.
 
 ---
 
@@ -313,7 +344,9 @@ catalogs above, with the tenant binding behind them.
 
 `GET /api/v1/tenants` takes `limit` and `offset` as query parameters, both
 non-negative; a page is 100 tenants when `limit` is absent or `0`. Create,
-barrier init and the owner invitation answer `201`.
+barrier init and the owner invitation answer `201`. The daemon REST server below
+takes the same two parameters and refuses no value: a `limit` that is not above
+`0` means 100, and a negative `offset` means `0`.
 
 ### The daemon REST server checks the scope and the binding
 
@@ -377,9 +410,11 @@ status differs for four causes.
 | `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
 | `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidIsolationClass` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrIsolationClassUnavailable` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
-| `ErrInvalidState` | `FailedPrecondition` | `0x01` | 409 | 400 |
-| `ErrInvalidTransition` | `FailedPrecondition` | `0x01` | 409 | 409 |
+| `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
+| `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
 | `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
 | `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
@@ -393,7 +428,9 @@ The daemon REST route for the owner invitation maps the gRPC code instead:
 `FailedPrecondition` is `412`, and `503` means the route is not wired.
 
 Same-state transitions succeed (idempotency), so "suspend an already-suspended
-tenant" succeeds.
+tenant" succeeds. A tenant in the state `created`, which every tenant is after a
+daemon restart ([engineering.md](engineering.md) §6), can be neither suspended nor
+resumed: both are `ErrInvalidTransition`.
 
 ---
 
@@ -486,7 +523,7 @@ Shared shapes:
 | `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
-| `tenant_create` | `name` (required), `display_name`, `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
+| `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
 | `tenant_update` | `tenant_id` (required), `display_name`, `labels`, `annotations` | status + `{tenant}` |
 | `tenant_delete` | `tenant_id` | status + `{tenant_id}` |
 | `tenant_suspend` | `tenant_id` | status + `{tenant_id}` |

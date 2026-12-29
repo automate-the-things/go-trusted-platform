@@ -1,6 +1,6 @@
 # ACME External Account Binding — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -21,8 +21,8 @@ credential as flags.
 ## 2. `platformctl provision fetch-config`
 
 Fetch this device's platform configuration from a provisioning server. Used
-by hand or by an unattended script. `autoinstall.sh` does not call it. Its limits
-against a default server are in
+by hand or by an unattended script. `autoinstall.sh` does not call it. The
+`--ek-cert` flag, which a server with its default settings requires, is in
 [the provisioning CLI](../provisioning/cli.md).
 
 | Flag | Type | Default | Required | Meaning |
@@ -83,7 +83,8 @@ platformctl provision interactive \
     --timeout 300
 ```
 
-Polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
+Prints the session's address as a QR code, with the address as text below it.
+Then polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
 device or the timeout expires (`ErrPollTimeout`). `--timeout 0` or negative is
 rejected with `ErrInvalidTimeout`.
 
@@ -102,7 +103,8 @@ configuration file, and `--provision-server-url`.
 | `--eab-kid` | string | `""` | for remote signing | EAB key ID |
 | `--eab-hmac` | string | `""` | for remote signing | EAB HMAC key, `base64url` without padding |
 
-The other flags of this verb are in [`docs/installer/cli.md`](../installer/cli.md).
+Remote signing also needs `--ek-serial` or `--mac`, to name the device. The
+other flags of this verb are in [`docs/installer/cli.md`](../installer/cli.md).
 
 ```bash
 platformctl install system \

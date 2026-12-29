@@ -143,6 +143,15 @@ The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
 
+QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
+the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
+then address, both as text. A `limit` of zero, or none, is every entry from `offset` on;
+a negative one is 100, and the cap is 1000. A reply larger than the 16 MiB a
+frame carries is refused with `StatusResourceExhausted`: ask for pages. The Go
+SDK's QUIC client pages until it holds the `total`, so it returns the whole
+list on every transport. The pages are separate reads, so a list that changes
+while it is paged can repeat or miss an entry.
+
 **Every IPAM verb is served from the allocator `platformd` owns**, on every
 transport; the MCP tools live in `pkg/api/daemon/gateway_ipam_tools.go`.
 A pool update changes only what it names on REST, QUIC and MCP. The gRPC
@@ -251,6 +260,11 @@ the checks and the not-configured answer are as for the load balancer (§5).
 >   `StatusUnavailable` on QUIC, and "service not available" from MCP. The
 >   backend is configured, so the answer carries no `SERVICE_NOT_CONFIGURED`
 >   detail (§11).
+> - **Child without the service.** A child that answers but does not have the
+>   service (perf when it runs without an OVS runtime, or a load balancer or
+>   NAT64 section its configuration does not enable) says so in its refusal
+>   (`ServiceRefusal.not_configured`), and the call answers
+>   `SERVICE_NOT_CONFIGURED` (§11).
 > - **No datapath socket (single-process mode).** The load balancer and
 >   NAT64 answer `SERVICE_NOT_CONFIGURED` (§11); perf falls back to
 >   `platformd`'s local OVS perf service.
@@ -326,7 +340,10 @@ kernel's reason is in the message on every transport.
 **Flow measurement mutates the bridge.** It installs ephemeral flows into the
 dedicated perf table 250 under cookie `0xF1BE00FF00000000`, times the install,
 and removes them with one cookie-scoped delete
-(`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
+(`pkg/sdn/gateway/services/perf/service.go`). Each flow carries an OpenFlow hard
+timeout of 60 seconds (`FlowHardTimeout`, not a setting): a run whose delete
+fails returns an error, and the switch removes the flows it left by itself.
+The flow table changes, which is why the measurement is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
 
@@ -611,8 +628,9 @@ Two conditions share that 503, and they are told apart by a
 | Configured but stopped, or a transient backend failure | none | an error to surface |
 
 The load balancer, NAT64 translator and perf backends are each optional
-inside a gateway service. A call to one the service was built without
-answers `Unavailable` with the same `SERVICE_NOT_CONFIGURED` detail
+inside a gateway service. A call to one the service was built without,
+or that a reachable datapath child reports it does not have, answers
+`Unavailable` with the same `SERVICE_NOT_CONFIGURED` detail
 (`metadata.service: gateway`); a backend that is configured but fails, for
 example an unreachable datapath child, answers plain `Unavailable` with no
 detail. On the web service, that call answers 503 with `reason`
@@ -620,7 +638,9 @@ detail. On the web service, that call answers 503 with `reason`
 backend as disabled, separately for each one, with the reason
 `not-configured: gateway-load-balancer`, `not-configured: gateway-nat64` or
 `not-configured: gateway-perf`; the routes of the backends that are present
-stay enabled.
+stay enabled. The listing asks each backend again on every request, so it
+follows a datapath child that starts after `platformd`; while the child is
+unreachable its routes stay enabled.
 
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is

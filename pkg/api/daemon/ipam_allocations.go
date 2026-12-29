@@ -19,6 +19,24 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
+// checkGatewayPool refuses an allocation from a pool of a VRF: the gateway
+// services release by address alone, which names an address of the empty VRF,
+// so an address of another VRF could be taken through them and not be given
+// back. To them such a pool does not exist.
+func checkGatewayPool(ctx context.Context, alloc ipam.Allocator, poolID string) error {
+	if poolID == "" {
+		return ipam.ErrPoolIDRequired
+	}
+	pool, err := alloc.GetPool(ctx, poolID)
+	if err != nil {
+		return err
+	}
+	if pool.VRF != "" {
+		return ipam.ErrPoolNotFound
+	}
+	return nil
+}
+
 // activeAllocations returns the allocations that still hold an address, in
 // pool poolID or, when poolID is empty, in every pool. The gRPC, QUIC and
 // REST gateway services all list allocations through it.
