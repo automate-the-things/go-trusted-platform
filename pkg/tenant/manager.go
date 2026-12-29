@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -153,6 +155,9 @@ type Manager struct {
 	// Stored quota records; nil keeps the limits in memory only
 	quotaStore quota.RecordStore
 
+	// Isolation classes a creation may name
+	isolationClasses []IsolationClass
+
 	// Configuration
 	config *Config
 	logger *slog.Logger
@@ -179,8 +184,12 @@ type ManagerConfig struct {
 	// QuotaStore keeps each tenant's limits across restarts and shares them
 	// between nodes. Without it they live in this manager's memory.
 	QuotaStore quota.RecordStore
-	Config     *Config
-	Logger     *slog.Logger
+	// IsolationClasses lists the classes this deployment gives; CreateTenant
+	// refuses any other. No class can be enforced yet, so NewManager refuses
+	// a list that is not empty.
+	IsolationClasses []IsolationClass
+	Config           *Config
+	Logger           *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -189,6 +198,10 @@ type CreateTenantRequest struct {
 	DisplayName string
 	Labels      map[string]string
 	Annotations map[string]string
+
+	// IsolationClass is the class the tenant is created with. Empty creates a
+	// tenant that shows no class.
+	IsolationClass IsolationClass
 
 	// Optional custom quotas (use defaults if nil)
 	ComputeQuota *ComputeQuota
@@ -232,9 +245,27 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		return nil, err
 	}
 
+	// An interface holding a nil pointer is no client. Dropping it here keeps
+	// the typed refusal of every operation that needs the client.
+	if isNilPointer(cfg.DEKClient) {
+		cfg.DEKClient = nil
+	}
+	if isNilPointer(cfg.TenantBarrierClient) {
+		cfg.TenantBarrierClient = nil
+	}
+
 	// Validate DEK client is provided when DEK isolation is enabled
 	if cfg.Config.EnableDEKIsolation && cfg.DEKClient == nil {
 		return nil, ErrInvalidRequest{Reason: "DEK client is required when EnableDEKIsolation is true"}
+	}
+
+	// CreateTenant has no way to apply a class, so a listed one would create a
+	// tenant that silently has none.
+	if len(cfg.IsolationClasses) > 0 {
+		return nil, ErrConfigValidation{
+			Field:  "IsolationClasses",
+			Reason: fmt.Sprintf("class %q cannot be enforced", cfg.IsolationClasses[0]),
+		}
 	}
 
 	if cfg.Logger == nil {
@@ -242,6 +273,7 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
+		isolationClasses:    cfg.IsolationClasses,
 		iamTenantClient:     cfg.IAMTenantClient,
 		iamRoleClient:       cfg.IAMRoleClient,
 		dekClient:           cfg.DEKClient,
@@ -255,6 +287,12 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	}
 
 	return m, nil
+}
+
+// isNilPointer reports whether v is an interface holding a nil pointer.
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // rollbackTimeout bounds the undo of a failed CreateTenant.
@@ -275,6 +313,16 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 
 	if req.Name == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant name is required"}
+	}
+
+	if req.IsolationClass != "" {
+		class, err := ParseIsolationClass(string(req.IsolationClass))
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(m.isolationClasses, class) {
+			return nil, ErrIsolationClassUnavailable{Class: class}
+		}
 	}
 
 	m.logger.Info("creating tenant",
@@ -1261,6 +1309,19 @@ func (m *Manager) TenantBarrierStatus(ctx context.Context, tenantID string) (*Te
 // BarrierManager returns the platform barrier manager, or nil if not configured.
 func (m *Manager) BarrierManager() *barrier.Manager {
 	return m.barrierManager
+}
+
+// BarrierConfigured reports whether the manager has a tenant barrier client.
+// Without one it refuses every tenant barrier operation.
+func (m *Manager) BarrierConfigured() bool {
+	return m != nil && m.tenantBarrierClient != nil
+}
+
+// TenantKeyConfigured reports whether the manager can rotate and describe a
+// tenant's data encryption key: DEK isolation is enabled and there is a DEK
+// client. Otherwise it refuses both operations.
+func (m *Manager) TenantKeyConfigured() bool {
+	return m != nil && m.config.EnableDEKIsolation && m.dekClient != nil
 }
 
 // ---------------------------------------------------------------------------

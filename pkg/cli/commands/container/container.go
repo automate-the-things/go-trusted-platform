@@ -46,6 +46,12 @@ Examples:
   # View container logs
   platformctl container logs myapp --follow
 
+  # Run a command in a container
+  platformctl container exec myapp -- ls -l /srv
+
+  # Show what a container uses
+  platformctl container metrics myapp
+
   # Attest container integrity
   platformctl container attest myapp --pcrs 0,1,2,3
 
@@ -62,6 +68,8 @@ Examples:
 	cmd.AddCommand(newLogsCommand(getFlags))
 	cmd.AddCommand(newAttestCommand(getFlags))
 	cmd.AddCommand(newGetCommand(getFlags))
+	cmd.AddCommand(newExecCommand(getFlags))
+	cmd.AddCommand(newMetricsCommand(getFlags))
 
 	return cmd
 }

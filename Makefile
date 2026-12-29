@@ -713,13 +713,15 @@ COVERAGE_THRESHOLD          ?= 80
 #   G115: integer overflow - false positives on type conversions with bounds checks
 #   G304: file path from variable - required for config-driven file operations
 #   G401: MD5/SHA1 - required for certificate thumbprints, PKCS standards
+#   G402 is never excluded (docs/SPEC.md tls13-only): annotate the line instead,
+#         // #nosec G402 -- <reason>
 #   G407: hardcoded nonce - false positive, nonces are random not hardcoded
 #   G505: crypto/sha1 import - required for PKCS standards, WebAuthn
 # How many packages gosec analyzes at once. Each worker type-checks its
 # package, so memory grows with it; CI's make security step passes 2 to keep
 # the stage under its 16g container limit (#1178).
 GOSEC_CONCURRENCY           ?= 4
-GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G402,G407,G505,G702,G703,G704
+GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G407,G505,G702,G703,G704
 
 # Text colors
 RED=\033[0;31m
@@ -4156,15 +4158,17 @@ UBOOT_OUTPUT_DIR ?= build/docker/uboot-builder/output
 uboot-build:
 	$(MAKE) -C build/docker/uboot-builder build KEYS_DIR=$(abspath $(UBOOT_KEYS_DIR)) OUTPUT_DIR=$(abspath $(UBOOT_OUTPUT_DIR))
 
-# iPXE: the arm64 EFI iPXE the PXE server hands to a Raspberry Pi or the
+# iPXE: the x86-64 EFI iPXE `netboot-media` signs for nodes with Secure Boot
+# on, and the arm64 one the PXE server hands to a Raspberry Pi or the
 # QEMU virt stand-in after U-Boot. Upstream's binary halts under U-Boot's
 # polled EFI (build/docker/ipxe-builder/README.md says why); this one is
 # built with NAP_NULL and cached by its inputs' digests.
 IPXE_OUTPUT_DIR ?= build/docker/ipxe-builder/output
 IPXE_ARM64_EFI  := $(IPXE_OUTPUT_DIR)/bin-arm64-efi/snponly.efi
+IPXE_X86_64_EFI := $(IPXE_OUTPUT_DIR)/bin-x86_64-efi/ipxe.efi
 
 .PHONY: ipxe-build
-## ipxe-build: Build the arm64 EFI iPXE for network-booting AArch64 nodes (cached by its inputs' digests)
+## ipxe-build: Build the arm64 EFI iPXE and, on an x86-64 host, the x86-64 one for network-booting nodes (cached by its inputs' digests)
 ipxe-build:
 	$(MAKE) -C build/docker/ipxe-builder build OUTPUT_DIR=$(abspath $(IPXE_OUTPUT_DIR))
 
@@ -4481,14 +4485,14 @@ image-rpi-qemu: build rpi-binaries
 		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
-## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
+## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 and x86-64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
 NETBOOT_MEDIA_DIR   ?= bin/netboot-media
 NETBOOT_MEDIA_FLAGS ?=
 netboot-media: build platform-initrd rpi-binaries ipxe-build
 	$(PLATFORMCTL) diskimage netboot --output $(NETBOOT_MEDIA_DIR) \
 		--x86-binaries-dir $(dir $(PLATFORMCTL)) --arm64-binaries-dir $(ARM64_BIN_DIR) \
 		--uboot-output-dir $(UBOOT_OUTPUT_DIR) --virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--keys-dir $(UBOOT_KEYS_DIR) --ipxe $(IPXE_ARM64_EFI) \
+		--keys-dir $(UBOOT_KEYS_DIR) --ipxe $(IPXE_ARM64_EFI) --x86-ipxe $(IPXE_X86_64_EFI) \
 		--builder-image $(DISKIMAGE_BUILDER_IMG) $(NETBOOT_MEDIA_FLAGS)
 
 .PHONY: image-rpi-xz

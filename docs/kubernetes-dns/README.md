@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, built in part. `pkg/kubedns` derives the records of a service; nothing in the daemon calls it yet. Today the platform DNS (`pkg/dns`, `platformctl dns zone` and `platformctl dns record`) serves the zones and records it is given. Nothing creates or fills a Kubernetes cluster zone.
+Built in part. `pkg/kubedns` derives the records of a service; nothing in the daemon calls it yet. Today the platform DNS (`pkg/dns`, `platformctl dns zone` and `platformctl dns record`) serves the zones and records it is given. Nothing creates or fills a Kubernetes cluster zone.
 
 ## Scope
 

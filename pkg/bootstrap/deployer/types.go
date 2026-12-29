@@ -216,8 +216,8 @@ type DeployConfig struct {
 
 	// NetbootMediaDir is the netboot media build on this machine
 	// (container.NetbootMedia), staged into DataDir as it is laid out;
-	// required: the container serves every media set from it. Its TFTP tree and arm64 iPXE configure the container
-	// (BOOTSTRAP_TFTP_DIR, BOOTSTRAP_ARM64_IPXE).
+	// required: the container serves every media set from it. Its TFTP tree and iPXE binaries configure the container
+	// (BOOTSTRAP_TFTP_DIR, BOOTSTRAP_ARM64_IPXE, BOOTSTRAP_X86_64_IPXE).
 	NetbootMediaDir string
 
 	// BootstrapProxyDHCP runs the container's DHCP server as a proxy

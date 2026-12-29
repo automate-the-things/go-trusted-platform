@@ -384,6 +384,45 @@ func (g *GRPCAdapter) Attest(ctx context.Context, id string) (*AttestationReport
 	return attestationReportFromDomain(report), nil
 }
 
+// Exec runs a command in a container via the compute SDK.
+func (g *GRPCAdapter) Exec(ctx context.Context, id string, opts ExecOptions) (*ExecResult, error) {
+	req := &pb.ExecContainerRequest{Id: id, Command: opts.Command, WorkingDir: opts.WorkingDir}
+	for name, value := range opts.Environment {
+		req.Env = append(req.Env, &pb.EnvVar{Name: name, Value: value})
+	}
+
+	resp, err := g.client.ExecContainer(ctx, req)
+	if err != nil {
+		return nil, ErrCommandFailed{Command: g.transport + " ExecContainer", Err: err}
+	}
+	return &ExecResult{
+		ExitCode: int(resp.GetExitCode()),
+		Stdout:   string(resp.GetStdout()),
+		Stderr:   string(resp.GetStderr()),
+	}, nil
+}
+
+// Metrics reads a container's resource usage via the compute SDK.
+func (g *GRPCAdapter) Metrics(ctx context.Context, id string) (*ContainerMetrics, error) {
+	metrics, err := g.client.GetContainerMetrics(ctx, id)
+	if err != nil {
+		return nil, ErrCommandFailed{Command: g.transport + " GetContainerMetrics", Err: err}
+	}
+	if metrics == nil {
+		return nil, ErrInvalidResponse{Operation: "GetContainerMetrics", Err: fmt.Errorf("no metrics in response")}
+	}
+	return &ContainerMetrics{
+		CPUUsagePercent: metrics.GetCpuUsagePercent(),
+		MemoryUsedMB:    metrics.GetMemoryUsedMb(),
+		MemoryLimitMB:   metrics.GetMemoryLimitMb(),
+		DiskReadBytes:   metrics.GetDiskReadBytes(),
+		DiskWriteBytes:  metrics.GetDiskWriteBytes(),
+		NetworkRxBytes:  metrics.GetNetworkRxBytes(),
+		NetworkTxBytes:  metrics.GetNetworkTxBytes(),
+		UptimeSeconds:   metrics.GetUptimeSeconds(),
+	}, nil
+}
+
 // =============================================================================
 // SDK Domain Mapping Helpers
 // =============================================================================
@@ -543,6 +582,16 @@ func (q *QUICAdapter) Attest(ctx context.Context, id string) (*AttestationReport
 	return nil, noSurface(q.Name(), opAttest)
 }
 
+// Exec has no QUIC mapping in the SDK.
+func (q *QUICAdapter) Exec(ctx context.Context, id string, opts ExecOptions) (*ExecResult, error) {
+	return nil, noSurface(q.Name(), opExec)
+}
+
+// Metrics has no QUIC mapping in the SDK.
+func (q *QUICAdapter) Metrics(ctx context.Context, id string) (*ContainerMetrics, error) {
+	return nil, noSurface(q.Name(), opMetrics)
+}
+
 // =============================================================================
 // MCP Adapter Implementation
 // =============================================================================
@@ -578,6 +627,16 @@ func (m *MCPAdapter) Setup(ctx context.Context) error {
 // Attest has no MCP mapping in the SDK.
 func (m *MCPAdapter) Attest(ctx context.Context, id string) (*AttestationReport, error) {
 	return nil, noSurface(m.Name(), opAttest)
+}
+
+// Exec has no MCP mapping in the SDK.
+func (m *MCPAdapter) Exec(ctx context.Context, id string, opts ExecOptions) (*ExecResult, error) {
+	return nil, noSurface(m.Name(), opExec)
+}
+
+// Metrics has no MCP mapping in the SDK.
+func (m *MCPAdapter) Metrics(ctx context.Context, id string) (*ContainerMetrics, error) {
+	return nil, noSurface(m.Name(), opMetrics)
 }
 
 // =============================================================================
@@ -700,11 +759,17 @@ type cliAttestationResponse struct {
 	ConfigDigest  string             `json:"config_digest"`
 	Quote         string             `json:"quote"`
 	Signature     string             `json:"signature"`
-	PCRValues     map[int]string     `json:"pcr_values,omitempty"`
+	PCRValues     []cliPCRValue      `json:"pcr_values,omitempty"`
 	Timestamp     string             `json:"timestamp"`
 	Verified      bool               `json:"verified"`
 	Nonce         string             `json:"nonce,omitempty"`
 	Log           []measurementEntry `json:"log,omitempty"`
+}
+
+// cliPCRValue is one register value; platformctl prints evidence as hex.
+type cliPCRValue struct {
+	Index int    `json:"index"`
+	Value string `json:"value"`
 }
 
 type measurementEntry struct {
@@ -715,7 +780,7 @@ type measurementEntry struct {
 	Timestamp string `json:"timestamp"`
 }
 
-func (r *cliAttestationResponse) toAttestationReport() *AttestationReport {
+func (r *cliAttestationResponse) toAttestationReport() (*AttestationReport, error) {
 	report := &AttestationReport{
 		ContainerID:   r.ContainerID,
 		ContainerName: r.ContainerName,
@@ -724,14 +789,15 @@ func (r *cliAttestationResponse) toAttestationReport() *AttestationReport {
 		Verified:      r.Verified,
 	}
 
-	if r.Quote != "" {
-		report.Quote, _ = base64.StdEncoding.DecodeString(r.Quote)
+	var err error
+	if report.Quote, err = hex.DecodeString(r.Quote); err != nil {
+		return nil, ErrInvalidResponse{Operation: "Attest quote", Err: err}
 	}
-	if r.Signature != "" {
-		report.Signature, _ = base64.StdEncoding.DecodeString(r.Signature)
+	if report.Signature, err = hex.DecodeString(r.Signature); err != nil {
+		return nil, ErrInvalidResponse{Operation: "Attest signature", Err: err}
 	}
-	if r.Nonce != "" {
-		report.Nonce, _ = base64.StdEncoding.DecodeString(r.Nonce)
+	if report.Nonce, err = hex.DecodeString(r.Nonce); err != nil {
+		return nil, ErrInvalidResponse{Operation: "Attest nonce", Err: err}
 	}
 	if r.Timestamp != "" {
 		if t, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
@@ -741,8 +807,10 @@ func (r *cliAttestationResponse) toAttestationReport() *AttestationReport {
 
 	if len(r.PCRValues) > 0 {
 		report.PCRValues = make(map[int][]byte)
-		for k, v := range r.PCRValues {
-			report.PCRValues[k], _ = base64.StdEncoding.DecodeString(v)
+		for _, pcr := range r.PCRValues {
+			if report.PCRValues[pcr.Index], err = hex.DecodeString(pcr.Value); err != nil {
+				return nil, ErrInvalidResponse{Operation: "Attest PCR value", Err: err}
+			}
 		}
 	}
 
@@ -767,5 +835,5 @@ func (r *cliAttestationResponse) toAttestationReport() *AttestationReport {
 		}
 	}
 
-	return report
+	return report, nil
 }

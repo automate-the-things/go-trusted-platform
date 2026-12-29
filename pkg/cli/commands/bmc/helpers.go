@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 // bmcBasePath is the base path for BMC API endpoints.
@@ -276,11 +277,14 @@ var validBootDevices = map[string]bool{
 	"bios":  true,
 }
 
-// encodeJSON encodes a value as JSON to the given writer.
-func encodeJSON(w io.Writer, v interface{}) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
+// wantsStructured reports whether the user asked for JSON or YAML output.
+func wantsStructured(flags *cli.CommonFlags) bool {
+	return flags != nil && (flags.OutputFormat == cli.OutputFormatJSON || flags.OutputFormat == cli.OutputFormatYAML)
+}
+
+// printStructured prints a value to stdout in the format the user asked for.
+func printStructured(flags *cli.CommonFlags, v interface{}) error {
+	if err := cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(v); err != nil {
 		return ErrOutputWriteFailed{Cause: err}
 	}
 	return nil

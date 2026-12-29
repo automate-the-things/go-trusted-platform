@@ -116,7 +116,8 @@ func (g *GroupMod) AddBucket(weight uint16, actions ...Action) *GroupMod {
 	return g
 }
 
-// MarshalBinary encodes the GroupMod
+// MarshalBinary encodes the GroupMod, refusing one too long for the 16-bit
+// OpenFlow length field.
 func (g *GroupMod) MarshalBinary() ([]byte, error) {
 	bucketsData := make([]byte, 0)
 	for i := range g.Buckets {
@@ -129,6 +130,9 @@ func (g *GroupMod) MarshalBinary() ([]byte, error) {
 
 	// Total length: header (8) + body (8) + buckets
 	length := HeaderSize + groupModFixedLength + len(bucketsData)
+	if length > MaxMessageSize {
+		return nil, &ErrMessageLengthOverflow{MessageType: OFPTGroupMod, Length: length}
+	}
 	g.Header.Length = uint16(length)
 
 	data := make([]byte, length)

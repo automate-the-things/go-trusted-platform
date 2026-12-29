@@ -8,6 +8,11 @@
 # (ipxe/ipxe discussion #605). This build selects NAP_NULL
 # (configs/nap.h) and is otherwise upstream's snponly configuration.
 #
+# It also builds the x86-64 EFI iPXE from the same source with the same
+# overrides, so the platform can sign it: firmware with Secure Boot on refuses
+# upstream's unsigned one. build-base's own compiler builds it, which takes an
+# x86-64 container.
+#
 # alpine-first per the company devops convention; iPXE is freestanding, so
 # the same bare-metal aarch64 toolchain the U-Boot builder uses is enough.
 FROM alpine:3.22
