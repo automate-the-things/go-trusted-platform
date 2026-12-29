@@ -1,47 +1,46 @@
 # Fabric Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `sdn.fabric` schema and its validation.
 
 The `sdn.fabric` section describes the physical switches, their peer links and LAGs, and the port class
 of every platform port. It carries no VLAN numbers: VLANs, allowed lists and native VLANs are derived
-from `sdn.environment` by the network plan ([README](README.md)).
+from `sdn.environment` by the network plan ([Architecture](architecture.md#the-switch-fabric-manager)).
 
 The types carry matching `yaml` and `mapstructure` tags, so `yaml.v3` and viper with the platform
-decode hook (platformd) accept the same YAML. `sdn.Config.Validate` runs `FabricConfig.Validate`
-(`pkg/sdn/config.go:297`).
+decode hook (platformd) accept the same YAML. `sdn.Config.Validate` runs `FabricConfig.Validate`.
 
 ## Top level
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `switches` | list | yes (≥1) | The switches |
-| `peers` | list | no | vPC/MC-LAG peer pairs; their peer-link ports carry the `peer-link` class |
-| `lags` | list | no | Link aggregation groups |
-| `ports` | list | no | Port class of each platform port |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `switches` | list | yes (≥1) | — | The switches |
+| `peers` | list | no | empty | vPC/MC-LAG peer pairs; their peer-link ports carry the `peer-link` class |
+| `lags` | list | no | empty | Link aggregation groups |
+| `ports` | list | no | empty | Port class of each platform port |
 
 ## `switches[]`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `id` | string | yes | Unique switch ID |
-| `vendor` | string | yes | Driver name (`cisco-nexus`) |
-| `model` | string | no | Hardware model |
-| `mgmt-ip` | string | yes | Management address used for SSH |
-| `credentials-ref` | string | no | Reference to stored credentials; parsed, but the Nexus driver does not read it |
-| `ssh-port` | int | no | SSH port (default 22) |
-| `ssh-user` | string | no | SSH user |
-| `ssh-password` | string | no | SSH password (secret); parsed, but the Nexus driver does not read it |
-| `ssh-key-path` | string | Nexus driver | Private key path; sealed into an enclave buffer on load |
-| `known-hosts-path` | string | Nexus driver | The pinned host-key envelopes live in the directory that contains this path; there is no trust-on-first-use. See [Provisioning the host-key pin](#provisioning-the-host-key-pin) |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `id` | string | yes | — | Unique switch ID |
+| `vendor` | string | yes | — | Driver name (`cisco-nexus`) |
+| `model` | string | no | empty | Hardware model |
+| `mgmt-ip` | string | yes | — | Management address used for SSH |
+| `credentials-ref` | string | no | empty | Reference to stored credentials; parsed, but the Nexus driver does not read it |
+| `ssh-port` | int | no | 22 | SSH port; `0` is the default |
+| `ssh-user` | string | Nexus driver | — | SSH user |
+| `ssh-password` | string | no | empty | SSH password (secret); parsed, but the Nexus driver does not read it |
+| `ssh-key-path` | string | Nexus driver | — | Private key path; sealed into an enclave buffer on load |
+| `known-hosts-path` | string | Nexus driver | — | The pinned host-key envelopes live in the directory that contains this path; there is no trust-on-first-use. See [Provisioning the host-key pin](#provisioning-the-host-key-pin) |
 
-The Nexus driver authenticates with `ssh-key-path` only and refuses a switch that lacks
-`ssh-key-path` or `known-hosts-path` (`pkg/sdn/fabric/nexus/driver.go:117`).
+The Nexus driver authenticates with `ssh-key-path` only; its `Connect` refuses a switch that lacks
+`ssh-key-path` or `known-hosts-path` (`nexus.ErrInvalidConfig`), or `ssh-user` (`nexus.ErrCommandExec`).
 
 ### Provisioning the host-key pin
 
 The driver refuses a switch whose host key is not pinned. The pin is stored as an envelope under
-`(service, switch id, mgmt-ip)`, and the legacy flat OpenSSH `known_hosts` file is not consumed, so the
+`(service, switch id, mgmt-ip)`, and a flat OpenSSH `known_hosts` file is not read, so the
 store cannot be hand-written. The `deployer-pin` binary is the supported way to write it, despite its
 name: it writes the same pin the fabric driver reads back, and `--owner` selects whose pin it is. For a
 fabric switch `--owner` is the switch `id`, not its address.
@@ -73,40 +72,46 @@ bin/deployer-pin \
 | `--expect-fingerprint` | mandatory; a key matching none of them is not written and the command exits non-zero |
 
 Omitting `--owner` keys the pin by `--host`, and the driver, which looks it up by `id`, will not find it.
-Idempotence, rotation and the fail-closed checks are the same as for the deployer; see
-[`bootstrap/user.md`](../../bootstrap/user.md) and
+Rotation and the fingerprint check are the same as for the deployer; see
 [`deployer-pin`](../../daemon/cli.md#73-deployer-pin). The physical-switch bootstrap path pins the same
 way with `--owner` set to the switch `name`
 ([`switch/user.md`](../../switch/user.md)).
 
 ## `peers[]`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `switch-a`, `switch-b` | string | yes | Switch IDs; both must be declared |
-| `peer-link-ports` | list | yes (≥1) | Ports forming the peer link, on both switches |
-| `keepalive-dest` | string | no | vPC keepalive destination |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `switch-a`, `switch-b` | string | yes | — | Switch IDs; both must be declared |
+| `peer-link-ports` | list | yes (≥1) | — | Ports forming the peer link, on both switches |
+| `keepalive-dest` | string | no | empty | vPC keepalive destination; parsed, but no driver reads it |
+
+The manager applies the `peer-link` class to these ports and mirrors the port lifecycle operations between
+the two switches. It does not configure the vPC domain or its keepalive.
 
 ## `lags[]`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `id` | string | yes | LAG ID |
-| `members` | list | yes (≥1) | `{switch-id, port}` |
-| `port-channel-id` | int | yes | NX-OS port-channel number |
-| `mclag` | bool | no | Multi-chassis (vPC) LAG |
-| `esi` | string | no | Ethernet Segment Identifier |
-| `lacp-mode`, `lacp-rate` | string | no | `active`/`passive`, `fast`/`normal` |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `id` | string | yes | — | LAG ID |
+| `members` | list | yes (≥1) | — | `{switch-id, port}` |
+| `port-channel-id` | int | yes | — | NX-OS port-channel number |
+| `mclag` | bool | no | `false` | Multi-chassis LAG: the Nexus driver adds `vpc <port-channel-id>` |
+| `lacp-mode` | string | no | empty | Channel-group mode, passed to the switch as written (`active`, `passive`); empty sends no mode |
+| `lacp-rate` | string | no | empty | Parsed, but the Nexus driver does not read it |
+| `esi` | string | no | empty | Ethernet Segment Identifier; parsed, but the Nexus driver does not read it |
+
+The Nexus driver creates a port-channel that is missing and leaves one that exists as it is, so a changed
+member list is not applied to an existing port-channel.
 
 ## `ports[]`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `switch-id` | string | yes | Declared switch |
-| `port` | string | yes | Interface (`Ethernet1/25`) or port-channel |
-| `lag-id` | string | no | LAG the port belongs to |
-| `class` | string | yes | `gateway`, `hypervisor`, `bmc`, `mgmt-uplink` or `peer-link` |
-| `description` | string | no | Interface description |
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `switch-id` | string | yes | — | Declared switch |
+| `port` | string | yes | — | Interface (`Ethernet1/25`) or port-channel |
+| `lag-id` | string | no | empty | LAG the port belongs to; parsed, but nothing acts on it |
+| `class` | string | yes | — | `gateway`, `hypervisor`, `bmc`, `mgmt-uplink` or `peer-link` |
+| `description` | string | no | empty | Free text; not written to the switch |
 
 ## Validation
 
@@ -114,7 +119,7 @@ way with `--owner` set to the switch `name`
 
 | Condition | Error |
 |-----------|-------|
-| No switches; duplicate switch ID; switch without `vendor` or `mgmt-ip` | `ErrInvalidFabricConfig` |
+| No switches; duplicate switch ID; switch without `id`, `vendor` or `mgmt-ip` | `ErrInvalidFabricConfig` |
 | Peer naming an undeclared switch | `ErrUnknownSwitch` |
 | Peer without `switch-a`, `switch-b` or peer-link ports; LAG without ID, members or port-channel ID | `ErrInvalidFabricConfig` |
 | Port without `switch-id` or `port` | `ErrInvalidPortRef` |
@@ -122,11 +127,6 @@ way with `--owner` set to the switch `name`
 | Unknown class | `ErrUnknownPortClass` |
 | The same port assigned twice | `ErrDuplicatePort` |
 
-When the manager applies a class, the plan must be able to realise it: a `bmc` port in an environment
+A LAG member that names an undeclared switch is not caught here: `ApplyFabric` returns `ErrUnknownSwitch`
+for it. When the manager applies a class, the plan must be able to realise it: a `bmc` port in an environment
 whose `management` zone is omitted fails with `ErrPortClassPlan` (wrapping `netplan.ErrEmptyPortClass`).
-
-## Retired fields
-
-The reference switch is pure L2, so the switch-EVPN mode is gone: `mode`, `evpn`, `segments` and a
-switch's `vtep-loopback` and `bgp-asn` no longer exist, and neither does the old `VNI = vni-base + VLAN`
-rule. Overlay VNIs are `E·100000 + n`, owned by the overlay on the hosts.

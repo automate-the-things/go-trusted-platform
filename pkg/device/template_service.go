@@ -120,6 +120,10 @@ func (s *TemplateService) Update(ctx context.Context, template *entities.DeviceT
 		return ErrInvalidTemplateID{}
 	}
 
+	if template.Name == "" {
+		return ErrTemplateNameRequired{}
+	}
+
 	// Verify template exists before updating; an update replaces the
 	// template but never its creation time.
 	stored, err := s.templateDAO.Get(ctx, template.ID)

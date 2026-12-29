@@ -92,7 +92,7 @@ func TestWireQuarantineObserver_APassingInspectionLeavesAQuarantinedDeviceQuaran
 	require.Equal(t, entities.DeviceStateQuarantined, devices.devices[7].State, "precondition: the device is quarantined")
 
 	passed, err := svcs.Service.VerifyManifest(ctx,
-		&manifest.HostManifest{ID: "m-07b", HostID: "node-07", Timestamp: time.Now().UTC()}, nil, nil, nil, nil)
+		&manifest.HostManifest{ID: "m-07b", HostID: "node-07", Timestamp: time.Now().UTC(), Version: manifest.HostManifestVersion}, nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, manifest.VerificationStatusVerified, passed.Status)
 
@@ -142,7 +142,7 @@ func TestWireQuarantineObserver_AStaleInspectionLeavesAnAuthorizedHostAuthorized
 	require.NotNil(t, wireQuarantineObserver(svcs, sdn, devices, newTestLogger()))
 
 	result, err := svcs.Service.VerifyManifest(context.Background(),
-		&manifest.HostManifest{ID: "m-07", HostID: "node-07", Timestamp: time.Now().Add(-25 * time.Hour)},
+		&manifest.HostManifest{ID: "m-07", HostID: "node-07", Timestamp: time.Now().Add(-25 * time.Hour), Version: manifest.HostManifestVersion},
 		nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, manifest.VerificationStatusFailed, result.Status)

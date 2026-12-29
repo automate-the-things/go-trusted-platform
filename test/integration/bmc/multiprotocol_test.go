@@ -21,6 +21,8 @@ package bmc_integration
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
@@ -96,7 +98,14 @@ func TestBMCMultiProtocol(t *testing.T) {
 
 // TestBMCCLI tests BMC operations via CLI protocol only.
 func TestBMCCLI(t *testing.T) {
-	testSingleProtocol(t, NewCLIAdapter())
+	adapter := NewCLIAdapter()
+	testSingleProtocol(t, adapter)
+
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+	t.Run("ProvisionStatus", func(t *testing.T) {
+		testProvisionStatus(t, ctx, adapter)
+	})
 }
 
 // TestBMCREST tests BMC operations via REST protocol only.
@@ -241,6 +250,28 @@ func testVirtualMediaStatus(t *testing.T, ctx context.Context, adapter BMCComman
 	_ = info.Mounted
 	_ = info.ImageURL
 	_ = info.MediaType
+}
+
+// =============================================================================
+// Provisioning Status Tests
+// =============================================================================
+
+// testProvisionStatus verifies that the state of a provisioning run is read
+// from the daemon. No daemon carries a provisioning backend yet, so the answer
+// the command reports is the route's 503.
+func testProvisionStatus(t *testing.T, ctx context.Context, adapter ProvisionStatusReader) {
+	status, err := adapter.ProvisionStatus(ctx, DefaultTestProfileID)
+	if err == nil {
+		t.Fatalf("ProvisionStatus returned %+v from a daemon with no provisioning backend", status)
+	}
+
+	var failed ErrCLICommandFailed
+	if !errors.As(err, &failed) {
+		t.Fatalf("ProvisionStatus failed before the command ran: %v", err)
+	}
+	if !strings.Contains(failed.Output, "unexpected HTTP status 503") {
+		t.Errorf("ProvisionStatus did not report the daemon's 503: %v", err)
+	}
 }
 
 // =============================================================================

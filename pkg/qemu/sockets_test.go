@@ -232,3 +232,42 @@ func TestVMForceStop_RemovesRuntimeDir(t *testing.T) {
 
 	assert.NoDirExists(t, dir)
 }
+
+// A migration receiver places its sockets as Start does: in the short per-run
+// directory, whatever the length of the work directory.
+func TestVMStartIncoming_SocketPaths(t *testing.T) {
+	t.Run("long work dir", func(t *testing.T) {
+		config := fakeQEMUConfig(t, "#!/bin/sh\n")
+		config.WorkDir = longWorkDir(t)
+		require.NoError(t, os.MkdirAll(config.WorkDir, 0o755))
+		vm, err := NewVM(config, nil)
+		require.NoError(t, err)
+
+		_, err = vm.StartIncoming(context.Background(), "")
+		require.NoError(t, err)
+		dir := vm.runtimeDir
+		assert.DirExists(t, dir)
+		assert.Equal(t, dir, filepath.Dir(vm.config.GetQMPSocketPath()))
+
+		require.NoError(t, vm.Wait())
+		assert.NoDirExists(t, dir)
+	})
+
+	t.Run("over-long console socket", func(t *testing.T) {
+		tmp := t.TempDir()
+		config := fakeQEMUConfig(t, "#!/bin/sh\n")
+		config.ConsoleSocketPath = "/" + strings.Repeat("c", 120)
+		vm, err := NewVM(config, nil)
+		require.NoError(t, err)
+		t.Setenv("TMPDIR", tmp)
+
+		_, err = vm.StartIncoming(context.Background(), "")
+
+		var tooLong ErrSocketPathTooLong
+		require.ErrorAs(t, err, &tooLong)
+		assert.False(t, vm.IsRunning())
+		entries, readErr := os.ReadDir(tmp)
+		require.NoError(t, readErr)
+		assert.Empty(t, entries)
+	})
+}

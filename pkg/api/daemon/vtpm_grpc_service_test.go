@@ -26,8 +26,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // mockVTPMService implements vtpm.VTPMService for testing.
@@ -1478,5 +1480,39 @@ func TestVTPMServiceServer_ImportBundle_Success(t *testing.T) {
 
 	if stream.response.Bundle.Id != "imported-bundle" {
 		t.Errorf("expected bundle ID imported-bundle, got %s", stream.response.Bundle.Id)
+	}
+}
+
+// unsupportedManifestVTPMService is a vTPM service whose import refuses the
+// archive's manifest by its version.
+func unsupportedManifestVTPMService() *mockVTPMService {
+	return &mockVTPMService{
+		importBundleFunc: func(ctx context.Context, r io.Reader) (*vtpm.Bundle, error) {
+			_, _ = io.ReadAll(r)
+			return nil, vtpm.ErrUnsupportedManifestVersion{Found: "99", Want: vtpm.ManifestVersion}
+		},
+	}
+}
+
+func TestVTPMServiceServer_ImportBundle_UnsupportedManifestVersionIsInvalidArgument(t *testing.T) {
+	server := NewVTPMServiceServer(unsupportedManifestVTPMService(), vtpmTestLogger())
+	stream := &mockImportStream{ctx: context.Background(), chunks: [][]byte{[]byte("archive")}}
+
+	err := server.ImportBundle(stream)
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("ImportBundle code = %v (%v), want InvalidArgument", got, err)
+	}
+}
+
+func TestVTPMImportBundle_UnsupportedManifestVersionIsInvalidArgument(t *testing.T) {
+	handler := newTestQUICServiceHandler(logging.NewLogger(slog.LevelDebug, nil), WithQUICVTPMService(unsupportedManifestVTPMService()))
+	payload, err := quicwire.EncodePayload(&VTPMImportBundleRequest{Data: []byte("archive")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: quicwire.OpVTPMImportBundle, Payload: payload})
+	if resp.Status != quicwire.StatusInvalidArgument {
+		t.Fatalf("status = %s, want %s", quicwire.StatusToString(resp.Status), quicwire.StatusToString(quicwire.StatusInvalidArgument))
 	}
 }

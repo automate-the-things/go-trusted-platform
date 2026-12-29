@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -273,4 +275,66 @@ func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	// A non-migrated type does not touch the facade: with no SDK it refuses.
 	err = c.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
+}
+
+// entityTypePagesSDK is an SDK client whose transport answers
+// ListEntityTypes from a scripted list of next-page tokens.
+type entityTypePagesSDK struct {
+	quicbaas.Client
+	tr *entityTypePagesTransport
+}
+
+func (s entityTypePagesSDK) Transport() quicbaas.Transport { return s.tr }
+
+type entityTypePagesTransport struct {
+	quicbaas.Transport
+	next     func(call int) string
+	requests int
+}
+
+func (t *entityTypePagesTransport) Request(_ context.Context, _, method string, _ interface{}) (interface{}, error) {
+	if method != "ListEntityTypes" {
+		return nil, fmt.Errorf("unexpected method %s", method)
+	}
+	call := t.requests
+	t.requests++
+	return &service.ListEntityTypesResponse{
+		EntityTypes:   []string{fmt.Sprintf("Type%d", call)},
+		NextPageToken: t.next(call),
+	}, nil
+}
+
+// pagedEntityTypesClient is a started facade client whose upstream pages
+// follow next.
+func pagedEntityTypesClient(next func(call int) string) (*Client, *entityTypePagesTransport) {
+	tr := &entityTypePagesTransport{next: next}
+	c := &Client{
+		config: &Config{RequestTimeout: 5 * time.Second},
+		logger: logging.DefaultLogger(),
+		sdk:    entityTypePagesSDK{tr: tr},
+	}
+	c.started.Store(true)
+	c.setFacadeStore(newCountingKVStore())
+	return c, tr
+}
+
+// An upstream that repeats a page token makes ListEntityTypes fail, not
+// answer the pages read so far.
+func TestClient_ListEntityTypesRepeatedTokenFails(t *testing.T) {
+	ctx := context.Background()
+
+	// A repeated token followed by an empty one is still an error.
+	tokens := []string{"t1", "t1", ""}
+	c, _ := pagedEntityTypesClient(func(call int) string { return tokens[call] })
+	types, _, _, err := c.ListEntityTypes(ctx, 0, "")
+	var opErr ErrOperationFailed
+	require.ErrorAs(t, err, &opErr, "a repeated page token answered %v", types)
+	assert.Equal(t, "listEntityTypes", opErr.Operation)
+	assert.Nil(t, types)
+
+	// A token that always repeats stops after two requests.
+	c, tr := pagedEntityTypesClient(func(int) string { return "same" })
+	_, _, _, err = c.ListEntityTypes(ctx, 0, "")
+	require.ErrorAs(t, err, &opErr)
+	assert.Equal(t, 2, tr.requests)
 }

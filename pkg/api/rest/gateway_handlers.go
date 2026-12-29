@@ -534,10 +534,14 @@ func (h *GatewayHandlers) RegisterRoutes(router *mux.Router) {
 	// IPAM pool CRUD — pools collection
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools", h.handleCreateIPAMPool).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools", h.handleListIPAMPools).Methods(http.MethodGet)
-	// IPAM pool CRUD — single pool
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleGetIPAMPool).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleUpdateIPAMPool).Methods(http.MethodPut)
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleDeleteIPAMPool).Methods(http.MethodDelete)
+	// IPAM pool CRUD — single pool. A pool ID may hold a "/", sent as %2F:
+	// these routes match on the escaped path, so the ID stays one segment.
+	pools := router.PathPrefix("/api/v1/sdn/gateway/ipam/pools/").Subrouter()
+	pools.UseEncodedPath()
+	pools.Use(unescapedPathVars)
+	pools.HandleFunc("/{id}", h.handleGetIPAMPool).Methods(http.MethodGet)
+	pools.HandleFunc("/{id}", h.handleUpdateIPAMPool).Methods(http.MethodPut)
+	pools.HandleFunc("/{id}", h.handleDeleteIPAMPool).Methods(http.MethodDelete)
 
 	// IPAM allocation operations
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/allocations", h.handleAllocateIP).Methods(http.MethodPost)

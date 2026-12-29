@@ -120,6 +120,12 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
 }
 
+// SetIPAMAllocator sets the allocator IPAMAllocator returns, which the daemon
+// serves on every transport. The SDN start calls it once the pools are seeded.
+func (app *App) SetIPAMAllocator(allocator ipam.Allocator) {
+	app.ipamAllocator = allocator
+}
+
 // startSDN runs initSDN for App.Init. SDN may not be available during
 // early boot or on non-controller nodes, so a runtime failure is logged and
 // deferred; an IPAM backend name platformd does not build (for example
@@ -799,7 +805,7 @@ func (app *App) initIPAMPools(ctx context.Context) error {
 		return err
 	}
 
-	app.ipamAllocator = allocator
+	app.SetIPAMAllocator(allocator)
 	return nil
 }
 
@@ -1161,7 +1167,7 @@ func (e ErrSDNBondBridgeUndeclared) Error() string {
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
-	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+	if isOVSTrunkBond(bond) {
 		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
 	}
 	if len(bond.Interfaces) < 2 {
@@ -1187,6 +1193,16 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
 	}
 	return nil
+}
+
+// isOVSTrunkBond reports whether bond is a one-member trunk: one named member,
+// `type: ovs` written out and a `bridge` named on the bond, as the installer's
+// network validation requires. Any other short bond keeps the two-member
+// refusal, so a configuration that did not pass validation fails closed.
+func isOVSTrunkBond(bond *installer.BondConfig) bool {
+	return len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" &&
+		bond.Type == installer.BondTypeOVS &&
+		bond.Bridge != ""
 }
 
 // addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a

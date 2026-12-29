@@ -1,6 +1,6 @@
 # IPAM Unix Socket API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How to reach IPAM over the local socket.
 
 Socket: `/run/platformd.sock`
@@ -9,7 +9,8 @@ The Unix transport is **gRPC over a Unix domain socket** — IPAM
 operations are served by the same `platform.v1.GatewayService` as TCP
 port 10443 (see [IPAM gRPC API Reference](api-reference-grpc.md)). The
 server authenticates callers with Unix peer credentials (SO_PEERCRED);
-socket file permissions gate access.
+socket file permissions (mode 0660) gate access. The scopes of the network
+transports are not checked on the socket.
 
 ## CLI Usage
 
