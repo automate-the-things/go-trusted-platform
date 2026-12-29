@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -583,8 +584,11 @@ func (s *ProfileService) AssignToDevice(ctx context.Context, profileID uint64, e
 //
 // When ekCertPEM is non-empty it is stored on the profile so pre-enrollment
 // config delivery (paradigm B) can cryptographically bind the delivered config
-// to the hardware EK. An empty ekCertPEM leaves any existing EKCert untouched,
-// preserving back-compatibility for callers that only know the EK serial/MAC.
+// to the hardware EK. With an empty ekCertPEM the stored EKCert stays only when
+// it belongs to the device the assignment names: its own serial is ekSerial,
+// or, without an ekSerial, mac is not a new address. Otherwise it is cleared,
+// and FindBoundProfile answers for nobody until the EK certificate of the new
+// device is recorded.
 func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
 	if ekSerial == "" && mac == "" {
 		return ErrDeviceIdentityRequired{}
@@ -599,20 +603,45 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 		return &WrappedError{Msg: "failed to get profile for assignment", Err: err}
 	}
 
+	if ekCertPEM != "" {
+		profile.EKCert = ekCertPEM
+	} else if !certNamedByAssignment(profile, ekSerial, mac) {
+		profile.EKCert = ""
+	}
 	if ekSerial != "" {
 		profile.EKSerial = ekSerial
 	}
 	if mac != "" {
 		profile.MACAddress = mac
 	}
-	if ekCertPEM != "" {
-		profile.EKCert = ekCertPEM
-	}
 
 	profile.Assigned = true
 	profile.AssignedAt = time.Now().UTC()
 
 	return s.saveValidated(ctx, profile, "failed to save profile assignment")
+}
+
+// certNamedByAssignment reports whether the EK certificate stored on profile
+// belongs to the device an assignment without a certificate names. An EK
+// serial names it only when it is the certificate's own. An assignment by MAC
+// address alone names the device the profile already has, unless the address is
+// another one than the profile's, or is outside the MAC rule of a profile that
+// has no address.
+func certNamedByAssignment(profile *entities.DeviceProfile, ekSerial, mac string) bool {
+	if ekSerial != "" {
+		stored, err := entities.EKSerialFromCertPEM(profile.EKCert)
+		return err == nil && stored == ekSerial
+	}
+	if profile.MACAddress != "" {
+		return macDigits(mac) == macDigits(profile.MACAddress)
+	}
+	return profile.MatchRules == nil || strings.HasPrefix(macDigits(mac), macDigits(profile.MatchRules.MACPrefix))
+}
+
+// macDigits is a MAC address, or a prefix of one, without its separators and
+// in lower case, so that two spellings of one address compare equal.
+func macDigits(mac string) string {
+	return strings.ToLower(strings.NewReplacer(":", "", "-", "", ".", "").Replace(strings.TrimSpace(mac)))
 }
 
 // FirstUseEKPinKey is the store key PinFirstUseEK creates, with a guarded

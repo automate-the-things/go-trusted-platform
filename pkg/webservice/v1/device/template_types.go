@@ -84,7 +84,8 @@ type FindConfigForDeviceRequest struct {
 // EKCert optionally prestages the device's PEM-encoded TPM Endorsement Key
 // certificate on the profile during assignment; the certificate is
 // source-agnostic (swtpm-backed vTPM or physical hardware TPM). An empty
-// EKCert leaves any previously prestaged certificate untouched.
+// EKCert keeps the stored certificate only when it belongs to the device the
+// request names (ProfileService.AssignToDeviceWithEK).
 type AssignProfileToDeviceRequest struct {
 	ProfileID  uint64 `json:"profile_id"`
 	EKSerial   string `json:"ek_serial,omitempty"`
