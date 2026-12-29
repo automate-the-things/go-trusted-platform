@@ -247,9 +247,13 @@ func TestReleasedCommands(t *testing.T) {
 			requireBreak(t, releasedProblems(t, commandFacts, released, strings.Replace(released, tc.old, tc.now, 1)), tc.want)
 		})
 	}
-	if _, err := commandFacts("command p\n  flag --x string\n"); err == nil {
-		t.Error("a flag line with no default was read")
-	}
+	requireUnreadable(t, commandFacts, map[string]string{
+		"command p\n  flag --x string\n":                       "cannot read the line",
+		"command p\n  flag --x string default=a\n":             "cannot read the line",
+		"  flag --x string default=\"\"\n":                     "cannot read the line",
+		"command p\n  other\n":                                 "cannot read the line",
+		"command p\n  flag --x string default=\"\" repeated\n": `cannot read the mark "repeated"`,
+	})
 }
 
 // TestReleasedOutput: after the freeze a rewritten output golden accepts a
@@ -279,6 +283,22 @@ func TestReleasedOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requireBreak(t, releasedProblems(t, outputFactsOf, released, strings.Replace(released, tc.old, tc.now, 1)), tc.want)
 		})
+	}
+	requireUnreadable(t, outputFactsOf, map[string]string{
+		"result x.R\n":       "cannot read the line",
+		"  name string\n":    "cannot read the line",
+		"type x.R\nname x\n": "cannot read the line",
+	})
+}
+
+// requireUnreadable wants read to refuse each text with its error: a line that
+// is skipped would accept its removal.
+func requireUnreadable(t *testing.T, read func(string) (testutil.SurfaceFacts, error), texts map[string]string) {
+	t.Helper()
+	for text, want := range texts {
+		if _, err := read(text); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("reading %q: want an error with %q, got %v", text, want, err)
+		}
 	}
 }
 

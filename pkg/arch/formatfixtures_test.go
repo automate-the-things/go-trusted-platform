@@ -186,6 +186,9 @@ func TestFormatFixtures_ReleasedFixtureIsKept(t *testing.T) {
 			requireProblem(t, problems, formatFixturesGolden+": "+tc.want)
 		})
 	}
+	if _, err := formatFixtureFacts("x-manifest/1/a.json\n"); err == nil {
+		t.Error("a fixture with no SHA-256 was read")
+	}
 }
 
 // TestFormatFixtures_ReportsAMissingFixtureOrTest shows the check refuses a

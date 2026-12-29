@@ -111,20 +111,34 @@ func TestReleasedGolden_MissingFileFailsWhenFrozen(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		"no list":              {"", golden, "read the freeze switch"},
-		"a list not YAML":      {"frozen: [\n", golden, "read the freeze switch"},
-		"no switch":            {"guards:\n  - id: g\n", golden, "has no frozen: true or frozen: false"},
-		"a switch not a bool":  {"frozen: later\nguards:\n  - id: g\n", golden, "read the freeze switch"},
-		"an unlisted guard":    {"frozen: true\nguards:\n  - id: other\n", golden, `lists no guard "g"`},
-		"no golden file":       {frozenList, nil, "no golden file matches"},
-		"no golden, unfrozen":  {unfrozenList, nil, "no golden file matches"},
-		"an empty golden file": {frozenList, map[string]string{"r.golden": "# x\n"}, "r.golden lists nothing"},
+		"no list":               {"", golden, "read the freeze switch"},
+		"a list not YAML":       {"frozen: [\n", golden, "read the freeze switch"},
+		"no switch":             {"guards:\n  - id: g\n", golden, "has no frozen: true or frozen: false"},
+		"a switch not a bool":   {"frozen: later\nguards:\n  - id: g\n", golden, "read the freeze switch"},
+		"an unlisted guard":     {"frozen: true\nguards:\n  - id: other\n", golden, `lists no guard "g"`},
+		"no golden file":        {frozenList, nil, "no golden file matches"},
+		"no golden, unfrozen":   {unfrozenList, nil, "no golden file matches"},
+		"golden gone, unfrozen": {unfrozenList, map[string]string{"r.released.golden": "x\n"}, "testdata/r.golden is missing"},
+		"an empty golden file":  {frozenList, map[string]string{"r.golden": "# x\n"}, "r.golden lists nothing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := surfaceFixture(t, tc.list, tc.files, LineFacts)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+
+	_, err = CompareReleasedGolden(writeFrozenList(t), "g", LineFacts, "testdata/r.txt")
+	require.ErrorContains(t, err, "testdata/r.txt does not name a .golden file")
+}
+
+// writeFrozenList is a module with the frozen list and nothing else.
+func writeFrozenList(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	p := filepath.Join(root, filepath.FromSlash(PublicSurfaceList))
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+	require.NoError(t, os.WriteFile(p, []byte(frozenList), 0o600))
+	return root
 }
 
 // TestReleasedGolden_NothingComparedBeforeTheFreeze: a removal and a missing
