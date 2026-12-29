@@ -78,14 +78,14 @@ func createsUnit(sel *ast.SelectorExpr) bool {
 	return unitMethod.MatchString(name) || bareCreate.MatchString(name) && unitHolder.MatchString(lastName(sel.X))
 }
 
-// returnsHold reports whether fn answers a *QuotaHold.
+// returnsHold reports whether fn answers a *computequota.Hold.
 func returnsHold(fn *ast.FuncDecl) bool {
 	if fn.Type.Results == nil {
 		return false
 	}
 	return slices.ContainsFunc(fn.Type.Results.List, func(field *ast.Field) bool {
 		star, ok := field.Type.(*ast.StarExpr)
-		return ok && lastName(star.X) == "QuotaHold"
+		return ok && lastName(star.X) == "Hold"
 	})
 }
 
@@ -97,16 +97,20 @@ type computePackage struct {
 
 // reservation returns where fn reserves from the quota on every path: the
 // first statement of its body, outside any branch or loop, that calls the
-// guard's Reserve or a function of the package that answers its hold. It is
-// token.NoPos when fn has none.
+// guard's Reserve or a function of the package that answers its hold, and
+// whose error fn returns before it does anything else. It is token.NoPos when
+// fn has none.
 func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
 	if fn.Body == nil {
 		return token.NoPos
 	}
-	for _, stmt := range fn.Body.List {
+	for i, stmt := range fn.Body.List {
 		var exprs []ast.Expr
 		switch s := stmt.(type) {
 		case *ast.AssignStmt:
+			if !returnsError(lastName(s.Lhs[len(s.Lhs)-1]), fn.Body.List[i+1:]) {
+				continue
+			}
 			exprs = s.Rhs
 		case *ast.ReturnStmt:
 			exprs = s.Results
@@ -118,6 +122,36 @@ func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
 		}
 	}
 	return token.NoPos
+}
+
+// returnsError reports whether the first of stmts leaves the function with the
+// error in the variable errName: "return hold, err", or "if err != nil" around
+// such a return.
+func returnsError(errName string, stmts []ast.Stmt) bool {
+	if errName == "" || errName == "_" || len(stmts) == 0 {
+		return false
+	}
+	first := stmts[0]
+	if branch, ok := first.(*ast.IfStmt); ok {
+		cond, ok := branch.Cond.(*ast.BinaryExpr)
+		if !ok || branch.Init != nil || cond.Op != token.NEQ || lastName(cond.X) != errName || lastName(cond.Y) != "nil" || len(branch.Body.List) == 0 {
+			return false
+		}
+		first = branch.Body.List[len(branch.Body.List)-1]
+	}
+	ret, ok := first.(*ast.ReturnStmt)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(ret.Results, func(result ast.Expr) bool {
+		found := false
+		ast.Inspect(result, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			found = found || ok && id.Name == errName
+			return !found
+		})
+		return found
+	})
 }
 
 func (p *computePackage) reserves(call *ast.CallExpr) bool {
@@ -321,11 +355,50 @@ func (o *orch) launch() error {
 	return o.client.RunInstances()
 }`, 0},
 		{"reserved through a helper", "pkg/compute/aws/a.go", `package aws
-func (o *orch) take() (*compute.QuotaHold, error) { return o.quotaGuard.Reserve() }
+func (o *orch) take() (*computequota.Hold, error) { return o.quotaGuard.Reserve() }
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return fmt.Errorf("launch: %w", err) }
+	return o.client.RunInstances()
+}`, 0},
+		{"reserved through a helper that answers more", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, int, error) {
+	hold, err := o.quotaGuard.Reserve()
+	return hold, 1, err
+}
+func (o *orch) launch() error {
+	hold, disk, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 0},
+		{"failed reservation not looked at", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) { return o.quotaGuard.Reserve() }
 func (o *orch) launch() error {
 	hold, err := o.take()
 	return o.client.RunInstances()
-}`, 0},
+}`, 1},
+		{"failed reservation dropped", "pkg/compute/aws/a.go", `package aws
+func (o *orch) launch() error {
+	hold, _ := o.quotaGuard.Reserve()
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation only logged", "pkg/compute/aws/a.go", `package aws
+func (o *orch) launch() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil { o.logger.Warn(err) }
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation hidden by the helper", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil { return nil, nil }
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
 		{"no reservation", "pkg/compute/aws/a.go", `package aws
 func (o *orch) clone() error { return o.client.RunInstances() }`, 1},
 		{"reserved after the call", "pkg/compute/aws/a.go", `package aws
