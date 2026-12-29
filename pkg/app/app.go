@@ -600,6 +600,12 @@ type App struct {
 	// enrollDevice replaces ACMEClient.EnrollDevice in EnrollIdentity; nil
 	// in production.
 	enrollDevice deviceEnrollFunc
+	// requestEKCert replaces ACMEClient.RequestEndorsementKeyCertificate in
+	// ImportEndorsementKeyCertificate; nil in production.
+	requestEKCert ekCertRequestFunc
+	// preferredIPv4 replaces util.PreferredIPv4 in enrollmentAddress; nil in
+	// production.
+	preferredIPv4 func() net.IP
 	// nodeIdentity is a diskless node's EK-derived identity
 	// (applyDisklessNodeIdentity). Every node built from one media set boots
 	// the same hostname, so a diskless node enrolls and recovers its
@@ -3696,10 +3702,9 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 				app.Logger.Info("Requesting EK certificate from Enterprise CA via endorse-01")
 
 				// Resolve IP address macro before passing to ACME client
-				enrollmentIP := app.ACMEConfig.Client.Enrollment.IPAddress
-				if enrollmentIP == "${PREFERRED_IP}" {
-					enrollmentIP = util.PreferredIPv4().String()
-					app.Logger.Info("Resolved PREFERRED_IP for endorse-01 enrollment", "ip", enrollmentIP)
+				enrollmentIP, addrErr := app.enrollmentAddress()
+				if addrErr != nil {
+					return nil, addrErr
 				}
 
 				// Create context with timeout for EK certificate request
@@ -3713,7 +3718,11 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM),
 					CommonName: app.enrollmentName(),
 				}
-				ekCert, err = app.ACMEClient.RequestEndorsementKeyCertificate(ctx, ekConfig)
+				requestEKCert := app.requestEKCert
+				if requestEKCert == nil {
+					requestEKCert = app.ACMEClient.RequestEndorsementKeyCertificate
+				}
+				ekCert, err = requestEKCert(ctx, ekConfig)
 				if err != nil {
 					return nil, &WrappedError{Msg: "failed to request EK certificate via endorse-01", Err: err}
 				}
