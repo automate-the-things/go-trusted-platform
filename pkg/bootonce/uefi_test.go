@@ -18,6 +18,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
@@ -47,7 +48,12 @@ type fakeVariables struct {
 	onWrite func(name string) error
 	onRead  func(name string) error
 	afterOK func(name string)
-	deletes int
+	// onDelete may refuse a delete. kept is a variable whose delete is
+	// accepted and does nothing.
+	onDelete func(name string) error
+	kept     string
+	listErr  error
+	deletes  int
 }
 
 func (f *fakeVariables) Read(name string, _ uefi.GUID) ([]byte, uint32, error) {
@@ -80,12 +86,23 @@ func (f *fakeVariables) Delete(name string, _ uefi.GUID) error {
 	if _, ok := f.vars[name]; !ok {
 		return firmware.ErrVariableNotFound
 	}
+	if f.onDelete != nil {
+		if err := f.onDelete(name); err != nil {
+			return err
+		}
+	}
+	if name == f.kept {
+		return nil
+	}
 	f.deletes++
 	delete(f.vars, name)
 	return nil
 }
 
 func (f *fakeVariables) List() ([]firmware.VariableInfo, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []firmware.VariableInfo
 	for _, name := range slices.Sorted(maps.Keys(f.vars)) {
 		out = append(out, firmware.VariableInfo{Name: name, GUID: uefi.EFIGlobalVariable})
@@ -394,10 +411,177 @@ func TestSelect_NoMeansIsRefused(t *testing.T) {
 	})
 }
 
+// TestUEFI_FirmwareFaultIsAnError drives each fault of the variable store on a
+// node that is armed. None may pass for a success, and none may touch an entry
+// of somebody else.
+func TestUEFI_FirmwareFaultIsAnError(t *testing.T) {
+	arm := (*UEFI).Arm
+	disarm := (*UEFI).Disarm
+	started := func(u *UEFI) error {
+		yes, err := u.StartedOnce()
+		if yes {
+			return errors.New("test: StartedOnce is true")
+		}
+		return err
+	}
+	refuse := func(target string) func(string) error {
+		return func(name string) error {
+			if name == target {
+				return errTest
+			}
+			return nil
+		}
+	}
+	set := func(name string, data ...byte) func(*fakeVariables) {
+		return func(f *fakeVariables) { f.vars[name] = fakeVariable{bootVarAttributes, data} }
+	}
+	unreadable := func(name string) func(*fakeVariables) {
+		return func(f *fakeVariables) { f.onRead = refuse(name) }
+	}
+	unlisted := func(f *fakeVariables) { f.listErr = errTest }
+
+	for name, tc := range map[string]struct {
+		fault    func(*fakeVariables)
+		call     func(*UEFI) error
+		want     error
+		variable string
+	}{
+		"Arm, no listing":                  {unlisted, arm, errTest, "variables"},
+		"Arm, BootNext unreadable":         {unreadable(varBootNext), arm, errTest, varBootNext},
+		"Arm, BootNext malformed":          {set(varBootNext, 5), arm, errNotTwoBytes, varBootNext},
+		"Arm, BootOrder unreadable":        {unreadable(varBootOrder), arm, errTest, varBootOrder},
+		"Arm, BootCurrent unreadable":      {unreadable(varBootCurrent), arm, errTest, varBootCurrent},
+		"Arm, old entry stays":             {func(f *fakeVariables) { f.kept = "Boot0005" }, arm, errStillThere, "Boot0005"},
+		"Disarm, no listing":               {unlisted, disarm, errTest, "variables"},
+		"Disarm, BootNext unreadable":      {unreadable(varBootNext), disarm, errTest, varBootNext},
+		"Disarm, BootNext malformed":       {set(varBootNext, 5, 0, 0), disarm, errNotTwoBytes, varBootNext},
+		"Disarm, BootNext refused":         {func(f *fakeVariables) { f.onDelete = refuse(varBootNext) }, disarm, errTest, varBootNext},
+		"Disarm, BootNext stays":           {func(f *fakeVariables) { f.kept = varBootNext }, disarm, errStillThere, varBootNext},
+		"Disarm, entry refused":            {func(f *fakeVariables) { f.onDelete = refuse("Boot0005") }, disarm, errTest, "Boot0005"},
+		"Disarm, entry stays":              {func(f *fakeVariables) { f.kept = "Boot0005" }, disarm, errStillThere, "Boot0005"},
+		"StartedOnce, no listing":          {unlisted, started, errTest, "variables"},
+		"StartedOnce, start unreadable":    {unreadable(varBootCurrent), started, errTest, varBootCurrent},
+		"StartedOnce, start malformed":     {set(varBootCurrent), started, errNotTwoBytes, varBootCurrent},
+		"StartedOnce, an entry unreadable": {unreadable("Boot0005"), started, errTest, "Boot0005"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vars := newFakeVariables(t)
+			others := maps.Clone(vars.vars)
+			u := newTestUEFI(t, vars)
+			if err := u.Arm(); err != nil {
+				t.Fatal(err)
+			}
+			tc.fault(vars)
+			err := tc.call(u)
+			var typed *VariableError
+			if !errors.Is(err, tc.want) || !errors.As(err, &typed) || typed.Name != tc.variable {
+				t.Fatalf("returned %v, want %v about %s", err, tc.want, tc.variable)
+			}
+			for name, want := range others {
+				if name == varBootCurrent {
+					continue // two cases replace it
+				}
+				if got := vars.vars[name]; !bytes.Equal(got.data, want.data) {
+					t.Fatalf("%s is %v, want %v", name, got.data, want.data)
+				}
+			}
+		})
+	}
+}
+
+// A failed Arm that cannot be undone reports both faults.
+func TestUEFI_ArmReportsAFailedUndo(t *testing.T) {
+	vars := newFakeVariables(t)
+	u := newTestUEFI(t, vars)
+	vars.onWrite = func(name string) error {
+		if name == varBootNext {
+			return errTest
+		}
+		return nil
+	}
+	vars.kept = "Boot0005"
+	if err := u.Arm(); !errors.Is(err, errTest) || !errors.Is(err, errStillThere) {
+		t.Fatalf("Arm returned %v, want the refused write and the entry that stayed", err)
+	}
+
+	// A read back that fails is a fault, and what was written goes again.
+	vars = newFakeVariables(t)
+	want := maps.Clone(vars.vars)
+	u = newTestUEFI(t, vars)
+	vars.afterOK = func(written string) {
+		vars.onRead = func(name string) error {
+			if _, there := vars.vars[name]; there && name == written {
+				return errTest
+			}
+			return nil
+		}
+	}
+	if err := u.Arm(); !errors.Is(err, errTest) {
+		t.Fatalf("Arm returned %v, want the failed read back", err)
+	}
+	wantVariables(t, vars.vars, want)
+}
+
+func TestUEFI_BootOrderMissingOrLost(t *testing.T) {
+	t.Run("a firmware without one is armed and gets none", func(t *testing.T) {
+		vars := newFakeVariables(t)
+		delete(vars.vars, varBootOrder)
+		if err := newTestUEFI(t, vars).Arm(); err != nil {
+			t.Fatal(err)
+		}
+		if _, there := vars.vars[varBootOrder]; there {
+			t.Fatal("Arm made a BootOrder")
+		}
+		if got := vars.vars[varBootNext].data; !bytes.Equal(got, []byte{2, 0}) {
+			t.Fatalf("BootNext is %v, want the free entry 0002", got)
+		}
+	})
+	t.Run("one that cannot be checked is not armed", func(t *testing.T) {
+		vars := newFakeVariables(t)
+		want := maps.Clone(vars.vars)
+		vars.afterOK = func(string) {
+			vars.onRead = func(name string) error {
+				if name == varBootOrder {
+					return errTest
+				}
+				return nil
+			}
+		}
+		if err := newTestUEFI(t, vars).Arm(); !errors.Is(err, errTest) {
+			t.Fatalf("Arm returned %v, want the failed read", err)
+		}
+		wantVariables(t, vars.vars, want)
+	})
+}
+
+func TestUEFI_NoFreeEntry(t *testing.T) {
+	vars := newFakeVariables(t)
+	entries := make(map[uint16]entry)
+	for n := range 1 << 16 {
+		entries[uint16(n)] = entry{name: entryName(uint16(n))}
+	}
+	// 0001 and 0002 have no entry, but one is this start's and BootOrder lists
+	// the other.
+	delete(entries, 1)
+	delete(entries, 2)
+	u := newTestUEFI(t, vars)
+	if number, err := u.freeNumber(entries); !errors.Is(err, ErrNoFreeEntry) {
+		t.Fatalf("freeNumber returned %d, %v, want ErrNoFreeEntry", number, err)
+	}
+	delete(entries, 0xFFFF)
+	if number, err := u.freeNumber(entries); err != nil || number != 0xFFFF {
+		t.Fatalf("freeNumber returned %d, %v, want the last one", number, err)
+	}
+}
+
 func TestNewUEFI_RefusesAnIncompleteConfig(t *testing.T) {
 	for name, config := range map[string]UEFIConfig{
 		"no image":     {Partition: testPartition, Image: "/"},
 		"no partition": {Image: testImage},
+		"no partition number": {
+			Partition: uefi.HardDrive{GUID: testPartition.GUID}, Image: testImage,
+		},
+		"image path too long": {Partition: testPartition, Image: strings.Repeat("a", 1<<15)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config.Variables = newFakeVariables(t)

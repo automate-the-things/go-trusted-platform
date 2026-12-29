@@ -21,7 +21,8 @@ import "errors"
 // start an image once.
 var ErrBootOnceUnsupported = errors.New("bootonce: the firmware cannot start an image once")
 
-// Firmware is one firmware's own means to start the staged image once.
+// Firmware is one firmware's own means to start the staged image once. The
+// firmware has no lock, so the caller makes one call at a time.
 type Firmware interface {
 	// Arm makes the next start, and only that one, the staged image. When it
 	// fails, nothing is armed.
