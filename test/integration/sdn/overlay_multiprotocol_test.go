@@ -1169,7 +1169,8 @@ func requireBGPRoleRefusal(t *testing.T, op string, result any, err error) {
 // adapter. The gateway service asks for the role before it reads the prefix,
 // and reads the prefix before it looks for a speaker. The QUIC handler parses
 // the prefix before it calls the service, so over QUIC a caller without the
-// role is told of the prefix as well.
+// role is told of the prefix as well. The REST and MCP handlers refuse only an
+// empty prefix themselves, so there the role comes first.
 func requireInvalidBGPPrefixRefusal(t *testing.T, adapter OverlayCommands, op string, result any, err error) {
 	t.Helper()
 	_, isQUIC := adapter.(*OverlayQUICAdapter)
