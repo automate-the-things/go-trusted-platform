@@ -19,8 +19,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +31,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
@@ -236,6 +240,61 @@ func TestGatewayBGP_QUICAsksForTheRoleBeforeThePrefix(t *testing.T) {
 			}
 			assert.Zero(t, routing.calls.Load(), "a refused request reached the routing process")
 		}
+	}
+}
+
+// TestGatewayBGP_TheUnixSocketOperatorReachesTheSpeakerCheck calls every BGP
+// verb over a real socket served with the daemon's own options, from a client
+// that sends neither a token nor a certificate. Its UID is the daemon's, so its
+// peer credentials admit it and a node without a speaker answers as such.
+func TestGatewayBGP_TheUnixSocketOperatorReachesTheSpeakerCheck(t *testing.T) {
+	// A short directory: sun_path is 108 bytes and t.TempDir() can exceed it.
+	dir, err := os.MkdirTemp("", "s4160")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+
+	srv := grpc.NewServer(unixGRPCServerOptions(nil)...)
+	platformv1.RegisterGatewayServiceServer(srv, NewGatewayService(
+		WithGatewaySystemTenant(iamRESTSystemTenant), WithGatewayCertificateUsers(&storedUsersIAM{})))
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(local.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	client := platformv1.NewGatewayServiceClient(conn)
+
+	calls := map[string]func(context.Context) error{
+		"status": func(ctx context.Context) error {
+			_, err := client.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+			return err
+		},
+		"peers": func(ctx context.Context) error {
+			_, err := client.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
+			return err
+		},
+		"prefixes": func(ctx context.Context) error {
+			_, err := client.ListAnnouncedPrefixes(ctx, &platformv1.ListAnnouncedPrefixesRequest{})
+			return err
+		},
+		"announce": func(ctx context.Context) error {
+			_, err := client.AnnouncePrefix(ctx, &platformv1.AnnouncePrefixRequest{Prefix: "192.0.2.0/24"})
+			return err
+		},
+		"withdraw": func(ctx context.Context) error {
+			_, err := client.WithdrawPrefix(ctx, &platformv1.WithdrawPrefixRequest{Prefix: "192.0.2.0/24"})
+			return err
+		},
+	}
+	for verb, call := range calls {
+		t.Run(verb, func(t *testing.T) {
+			err := call(t.Context())
+			assert.Equal(t, codes.Unavailable, status.Code(err), "err = %v", err)
+			assert.Contains(t, status.Convert(err).Message(), "BGP speaker not configured on this node")
+		})
 	}
 }
 
