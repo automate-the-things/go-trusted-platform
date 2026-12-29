@@ -18,35 +18,66 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/conformance/provider"
-	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// fakeHost is an embedded platformd without services. It counts its stops.
-type fakeHost struct{ stops int }
-
-func (h *fakeHost) Services() *embedded.ServiceRegistry { return &embedded.ServiceRegistry{} }
-
-func (h *fakeHost) Stop(context.Context) error {
-	h.stops++
-	return nil
+// fakeNode is a node without services on a Unix socket. It counts the
+// connections that it accepted and that ended.
+type fakeNode struct {
+	stats.Handler
+	socket        string
+	opened, ended atomic.Int32
 }
 
-func embeddedFlags(format cli.OutputFormat, host cli.EmbeddedHost) *cli.CommonFlags {
+func (n *fakeNode) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (n *fakeNode) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context   { return ctx }
+func (n *fakeNode) HandleRPC(context.Context, stats.RPCStats)                         {}
+
+func (n *fakeNode) HandleConn(_ context.Context, s stats.ConnStats) {
+	switch s.(type) {
+	case *stats.ConnBegin:
+		n.opened.Add(1)
+	case *stats.ConnEnd:
+		n.ended.Add(1)
+	}
+}
+
+func startNode(t *testing.T) *fakeNode {
+	t.Helper()
+	node := &fakeNode{socket: filepath.Join(t.TempDir(), "p.sock")}
+	listener, err := net.Listen("unix", node.socket)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	server := grpc.NewServer(grpc.StatsHandler(node))
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return node
+}
+
+func nodeFlags(format cli.OutputFormat, node *fakeNode) *cli.CommonFlags {
 	return &cli.CommonFlags{
 		OutputFormat: format,
 		NoColor:      true,
 		GetContext: func() (*cli.Context, error) {
-			return &cli.Context{Name: "test", Type: cli.ContextTypeEmbedded}, nil
+			return &cli.Context{Name: "test", Type: cli.ContextTypeLocal,
+				Local: &cli.LocalContext{SocketPath: node.socket}}, nil
 		},
-		StartEmbedded: func(context.Context, *cli.Context) (cli.EmbeddedHost, error) { return host, nil },
 	}
 }
 
@@ -70,9 +101,17 @@ func run(t *testing.T, flags *cli.CommonFlags, checks ...provider.Check) (string
 }
 
 func TestProvider_PassPrintsEachCheck(t *testing.T) {
-	host := &fakeHost{}
-	out, err := run(t, embeddedFlags(cli.OutputFormatTable, host),
-		check("first", "a note", nil), check("second", "", provider.Skip("not here")))
+	node := startNode(t)
+	first := check("first", "", nil)
+	first.Run = func(ctx context.Context, n *provider.Node) (string, error) {
+		// The node has no services, so the answer is an error. Asking connects.
+		_, err := n.Client.Daemon().GetVersion(ctx, &platformv1.GetVersionRequest{})
+		if status.Code(err) != codes.Unimplemented {
+			return "", err
+		}
+		return "a note", nil
+	}
+	out, err := run(t, nodeFlags(cli.OutputFormatTable, node), first, check("second", "", provider.Skip("not here")))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -81,13 +120,45 @@ func TestProvider_PassPrintsEachCheck(t *testing.T) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
 	}
-	if host.stops != 1 {
-		t.Errorf("the embedded platformd was stopped %d times, want 1", host.stops)
+	for deadline := time.Now().Add(10 * time.Second); node.ended.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if opened, ended := node.opened.Load(), node.ended.Load(); opened != 1 || ended != 1 {
+		t.Errorf("the node saw %d connections open and %d end, want 1 and 1", opened, ended)
+	}
+}
+
+// The embedded transport starts and initializes a node, which a suite that
+// only reads must never do.
+func TestProvider_EmbeddedTransportIsRefusedBeforeAHostStarts(t *testing.T) {
+	for name, node := range map[string]*cli.Context{
+		"embedded context":   {Name: "standalone", Type: cli.ContextTypeEmbedded},
+		"embedded transport": {Name: "standalone", Type: cli.ContextTypeLocal, Protocol: "embedded", Local: &cli.LocalContext{SocketPath: "/none.sock"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := 0
+			flags := &cli.CommonFlags{
+				OutputFormat: cli.OutputFormatTable,
+				GetContext:   func() (*cli.Context, error) { return node, nil },
+				StartEmbedded: func(context.Context, *cli.Context) (cli.EmbeddedHost, error) {
+					started++
+					return nil, errors.New("started")
+				},
+			}
+			out, err := run(t, flags, check("one", "", nil))
+			var refused *EmbeddedTransportError
+			if !errors.As(err, &refused) || refused.Context != "standalone" || cli.ExitCode(err) == 0 || out != "" {
+				t.Errorf("err = %v, out = %q; want the refusal and no report", err, out)
+			}
+			if started != 0 {
+				t.Errorf("StartEmbedded was called %d times", started)
+			}
+		})
 	}
 }
 
 func TestProvider_FailedCheckExitsNonZero(t *testing.T) {
-	out, err := run(t, embeddedFlags(cli.OutputFormatTable, &fakeHost{}),
+	out, err := run(t, nodeFlags(cli.OutputFormatTable, startNode(t)),
 		check("good", "", nil), check("bad", "", errors.New("line one\nline two")))
 	var failed *FailedError
 	if !errors.As(err, &failed) || failed.Failed != 1 {
@@ -103,7 +174,7 @@ func TestProvider_FailedCheckExitsNonZero(t *testing.T) {
 }
 
 func TestProvider_NoCheckRanExitsNonZero(t *testing.T) {
-	_, err := run(t, embeddedFlags(cli.OutputFormatTable, &fakeHost{}), check("only", "", provider.Skip("not here")))
+	_, err := run(t, nodeFlags(cli.OutputFormatTable, startNode(t)), check("only", "", provider.Skip("not here")))
 	var failed *FailedError
 	if !errors.As(err, &failed) || failed.Failed != 0 || cli.ExitCode(err) == 0 {
 		t.Fatalf("err = %v", err)
@@ -136,7 +207,7 @@ func TestProvider_UnreachableNodeIsReported(t *testing.T) {
 
 func TestProvider_YAMLHasTheNamesOfTheJSON(t *testing.T) {
 	keys := func(format cli.OutputFormat, decode func([]byte, any) error) map[string]any {
-		out, err := run(t, embeddedFlags(format, &fakeHost{}), check("one", "", nil))
+		out, err := run(t, nodeFlags(format, startNode(t)), check("one", "", nil))
 		if err != nil {
 			t.Fatalf("%s: %v", format, err)
 		}

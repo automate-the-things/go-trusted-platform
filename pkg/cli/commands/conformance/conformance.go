@@ -43,8 +43,22 @@ func (e *FailedError) Error() string {
 	return fmt.Sprintf("%d checks failed", e.Failed)
 }
 
+// EmbeddedTransportError refuses a context whose transport is embedded. The
+// suite asks a running node and changes nothing, and that transport would
+// start and initialize a node in this process.
+type EmbeddedTransportError struct {
+	// Context is the name of the refused context.
+	Context string
+}
+
+// Error implements the error interface.
+func (e *EmbeddedTransportError) Error() string {
+	return fmt.Sprintf("the context %q uses the embedded transport, which starts a node instead of asking a running one: "+
+		"use the context of a running node, or another --transport", e.Context)
+}
+
 // nodeClient is the SDK client of a command. Closing it closes all that the
-// command opened, which for an embedded context is platformd itself.
+// command opened.
 type nodeClient struct {
 	platform.Client
 	base *cli.BaseCommand
@@ -73,9 +87,10 @@ func newProviderCommand(getFlags func() *cli.CommonFlags, checks []provider.Chec
 
 The suite asks the node over the transport of the active context. It checks
 that the node answers, that its contract number is the one this platformctl
-knows, that the node is healthy, and that each service of the contract answers
-or says that it is not configured. The services a hosting node needs must be
-configured. The suite only reads: it changes nothing on the node.
+knows, that the node and its components are healthy, and that each service of
+the contract answers or says that it is not configured. The services a hosting
+node needs must be configured. The suite only reads: it changes nothing on the
+node. It refuses the embedded transport, which would start a node of its own.
 
 The command exits with a non-zero code when a check fails, when the node
 cannot be reached, or when no check ran. A skipped check is not a pass; its
@@ -104,11 +119,15 @@ func runProvider(ctx context.Context, w io.Writer, flags *cli.CommonFlags, check
 	if err != nil {
 		return &cli.WrappedError{Msg: "failed to get context", Err: err}
 	}
+	transport := node.ResolveProtocol()
+	if transport == platform.ProtocolEmbedded.String() {
+		return &EmbeddedTransportError{Context: node.Name}
+	}
 	suite := provider.NewSuite()
 	if err := suite.Add(checks...); err != nil {
 		return err
 	}
-	report := suite.Run(ctx, target(flags, node.ResolveProtocol()))
+	report := suite.Run(ctx, target(flags, transport))
 	if err := printReport(cli.NewPrinterWithWriter(flags.OutputFormat, flags.NoColor, w), flags.OutputFormat, report); err != nil {
 		return err
 	}
