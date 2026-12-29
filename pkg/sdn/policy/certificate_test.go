@@ -132,83 +132,12 @@ func TestX509PolicyExtractor_ExtractZone(t *testing.T) {
 	})
 }
 
-// TestExtractPolicy_HappyPath verifies zone propagation in the returned policy.
-func TestX509PolicyExtractor_ExtractPolicy_HappyPath(t *testing.T) {
-	t.Parallel()
-
-	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
-
-	ext, err := quicbaasca.CreateNetworkZoneExtension(string(zone.ZoneControlPlane))
-	require.NoError(t, err)
-
-	cert := selfSignedCert(t, x509.Certificate{
-		Subject: pkix.Name{
-			OrganizationalUnit: []string{"corp"},
-			Organization:       []string{"corp"},
-		},
-		ExtraExtensions: []pkix.Extension{ext},
-	})
-
-	pol, err := e.ExtractPolicy(cert)
-	require.NoError(t, err)
-	assert.Equal(t, zone.Zone(zone.ZoneControlPlane), pol.Zone)
-	assert.Equal(t, "corp", pol.TenantID)
-	assert.NotNil(t, pol.Certificate)
-}
-
-// TestExtractPolicy_MissingExtension verifies backward-compatible behaviour
-// when no zone extension is present (zone stays empty, no error).
-func TestX509PolicyExtractor_ExtractPolicy_MissingExtension(t *testing.T) {
-	t.Parallel()
-
-	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
-	cert := selfSignedCert(t, x509.Certificate{
-		Subject: pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}},
-	})
-
-	pol, err := e.ExtractPolicy(cert)
-	require.NoError(t, err)
-	assert.Equal(t, zone.Zone(""), pol.Zone)
-}
-
 // TestExtractPolicy_NilCert verifies the nil guard.
 func TestX509PolicyExtractor_ExtractPolicy_NilCert(t *testing.T) {
 	t.Parallel()
 	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()))
 	_, err := e.ExtractPolicy(nil)
 	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
-// TestExtractPolicy_UndeclaredZone_FailClosed verifies that a zone value not
-// in the resolved set triggers quarantine placement and an ErrZoneNotDeclared.
-func TestX509PolicyExtractor_ExtractPolicy_UndeclaredZone_FailClosed(t *testing.T) {
-	t.Parallel()
-
-	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
-
-	ext, err := quicbaasca.CreateNetworkZoneExtension("totally-unknown-zone")
-	require.NoError(t, err)
-
-	cert := selfSignedCert(t, x509.Certificate{
-		Subject: pkix.Name{
-			OrganizationalUnit: []string{"tenant"},
-			Organization:       []string{"tenant"},
-		},
-		ExtraExtensions: []pkix.Extension{ext},
-	})
-
-	pol, err := e.ExtractPolicy(cert)
-	require.Error(t, err)
-
-	var notDeclared ErrZoneNotDeclared
-	require.ErrorAs(t, err, &notDeclared)
-
-	// The returned policy must carry the quarantine zone, not the bad one.
-	quarantine, qErr := zone.ZoneForRole(zones, zone.LifecycleRoleQuarantine)
-	require.NoError(t, qErr)
-	assert.Equal(t, quarantine, pol.Zone)
 }
 
 // TestExtractACLs verifies default ACL behaviour.

@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,25 +118,4 @@ func TestDefaultCertificateValidator_ValidateCertificateChain(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "certificate verification failed")
 	})
-}
-
-// TestIsZoneDeclared_Private exercises the private helper via ExtractPolicy.
-func TestIsZoneDeclared_Private(t *testing.T) {
-	t.Parallel()
-
-	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
-
-	// A declared zone should not fail closed.
-	ext, err := quicbaasca.CreateNetworkZoneExtension(string(zone.ZoneControlPlane))
-	require.NoError(t, err)
-
-	cert := selfSignedCert(t, x509.Certificate{
-		Subject:         pkix.Name{OrganizationalUnit: []string{"org"}, Organization: []string{"org"}},
-		ExtraExtensions: []pkix.Extension{ext},
-	})
-
-	pol, err := e.ExtractPolicy(cert)
-	require.NoError(t, err)
-	assert.Equal(t, zone.Zone(zone.ZoneControlPlane), pol.Zone)
 }

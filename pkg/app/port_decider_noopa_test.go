@@ -16,17 +16,29 @@
 package app
 
 import (
+	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/policy/opa"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
 
-// embeddedPortDecider fails the caller in a build without the opa tag: there is no
-// engine to take the SDN port decision. Run these tests with -tags opa.
-// It marks the test failed and returns no decider, which the caller's
-// NewEngine refuses (t.Errorf, not t.Fatal: the caller stops itself).
+// refusingPortDecider answers every question with the error of the missing
+// engine.
+type refusingPortDecider struct{ err error }
+
+func (d refusingPortDecider) DecidePort(context.Context, policy.PortEvidence) (*policy.PortDecision, error) {
+	return nil, d.err
+}
+
+// embeddedPortDecider is the port decider of a build without the opa tag. There
+// is no engine, so it refuses every question: a test that needs an answer
+// carries the tag, and the rest run in both builds.
 func embeddedPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
-	t.Errorf("the SDN port decision needs the opa build tag")
-	return nil
+	_, err := policy.NewEmbeddedPortDecider(context.Background())
+	require.ErrorIs(t, err, opa.ErrOPANotBuilt{})
+	return refusingPortDecider{err: err}
 }
