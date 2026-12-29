@@ -124,7 +124,7 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                             │
                             ├─▶ bmc.Service.PowerOn(ctx, 42)
                             │       │
-                            │       ├─▶ clients.Load(42)  ── hit ──▶ cached Client
+                            │       ├─▶ clients[42]  ────── hit ──▶ cached Client
                             │       │
                             │       └─ miss ─▶ ProfileStore.Get(ctx, 42)
                             │                    │  deviceProfileStore →
@@ -137,7 +137,7 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                                    └─ IPMI 2.0 RMCP+ Chassis Control  (UDP 623)
 ```
 
-The client cache is `sync.Map` with `LoadOrStore`: two concurrent requests for
+The client cache is a map under a mutex: two concurrent requests for
 the same profile may both construct a client, and the loser closes its own copy
 rather than taking a lock across a network dial.
 

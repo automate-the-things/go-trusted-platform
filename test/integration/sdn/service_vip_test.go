@@ -258,19 +258,37 @@ func TestServiceVIP_ServiceRemovedLeavesNoFlowOrGroup(t *testing.T) {
 	require.Error(t, err, "the address still answers")
 }
 
+// TestServiceVIP_SharedEndpointKeepsServiceAddress has two services share
+// their endpoints: a client and an endpoint each reach both services, and
+// every connection is answered from the address it was opened to.
+func TestServiceVIP_SharedEndpointKeepsServiceAddress(t *testing.T) {
+	h := newSVIPHarness(t)
+	h.sync(t,
+		svipService("web", svipAddress, svipFirst, svipSecond),
+		svipService("api", svipOther, svipFirst, svipSecond))
+
+	for _, ns := range []string{"svip-c", "svip-1"} {
+		for _, address := range []string{svipAddress, svipOther} {
+			answers := sampleSVIP(t, ns, address)
+			require.Positive(t, answers[svipFirst], "%s to %s: %v", ns, address, answers)
+			require.Positive(t, answers[svipSecond], "%s to %s: %v", ns, address, answers)
+		}
+	}
+}
+
 // TestServiceVIP_ReleasedZoneIsEmpty removes the last service of a VRF: the
-// translations of its connections go before another VRF can get the zone.
+// translations of its connections go before another VRF can get its zones.
 func TestServiceVIP_ReleasedZoneIsEmpty(t *testing.T) {
 	h := newSVIPHarness(t)
 	h.sync(t, svipService("web", svipAddress, svipFirst))
 	zones := h.allocator.Snapshot()
-	require.Len(t, zones, 1)
+	require.Len(t, zones, 2)
 	_, err := askSVIP("svip-c", svipAddress, 5*time.Second)
 	require.NoError(t, err)
 	entries := func() string {
 		var out string
 		for _, zone := range zones {
-			out = runCmd(t, "ovs-appctl", "dpctl/dump-conntrack", fmt.Sprintf("zone=%d", zone))
+			out += runCmd(t, "ovs-appctl", "dpctl/dump-conntrack", fmt.Sprintf("zone=%d", zone))
 		}
 		return out
 	}
