@@ -46,13 +46,22 @@ for h in "$CFG"/*.h; do
     cp "$h" "config/local/$(basename "$h")"
 done
 
-# Every arm64 target is cross-built with the bare-metal toolchain; the host
-# toolchain builds the ELF-to-PE converter iPXE runs at the end.
+# Every arm64 target is cross-built with the bare-metal toolchain. The x86-64
+# ones take the container's own compiler, so they need an x86-64 container:
+# Alpine packages no x86-64 cross compiler. The host toolchain also builds the
+# ELF-to-PE converter iPXE runs at the end.
 targets_json=""
 for target in $TARGETS; do
     case "$target" in
         bin-arm64-efi/*) cross="aarch64-none-elf-" ;;
-        *) echo "unsupported target $target (only bin-arm64-efi/* is built here)" >&2; exit 2 ;;
+        bin-x86_64-efi/*)
+            if [ "$(uname -m)" != x86_64 ]; then
+                echo "$target needs an x86-64 build host, this one is $(uname -m): leave it out of IPXE_TARGETS" >&2
+                exit 2
+            fi
+            cross=""
+            ;;
+        *) echo "unsupported target $target (only bin-arm64-efi/* and bin-x86_64-efi/* are built here)" >&2; exit 2 ;;
     esac
     echo "=== building $target"
     make -j"$(nproc)" "$target" CROSS="$cross" NO_WERROR=1 >/dev/null

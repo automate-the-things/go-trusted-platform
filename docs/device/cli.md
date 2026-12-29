@@ -188,7 +188,8 @@ Checked before connecting: a non-numeric or zero id, `device attest:
 read evidence file <path>: <reason>`), an empty one (`device attest:
 evidence file <path> is empty`) and a missing `--challenge-id` (`attest device
 <id>: a challenge ID is required: issue an attestation challenge and quote its
-nonce`). An unknown device fails with `device not found: <id>`; evidence that cannot be evaluated fails with `device attest:
+nonce`). The server requires the challenge too: it answers a request without a
+`challenge_id` with `InvalidArgument` (400). An unknown device fails with `device not found: <id>`; evidence that cannot be evaluated fails with `device attest:
 failed to attest device <id>: <reason>`.
 
 #### 2.6.1 `device attest-challenge <id>`

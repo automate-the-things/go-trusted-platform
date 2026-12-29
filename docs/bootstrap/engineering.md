@@ -37,6 +37,7 @@
 | `config.go` | `Config`, `NoiseServerConfig`, `DefaultConfig` |
 | `network_plan.go` | `BootstrapConfig.NetworkPlan`, the switch config, the retired-key check (`ErrRetiredKey`, `ErrSwitchPortClass`) |
 | `node_platform.go` | Node platform, architecture and Pi boot model (`PlatformRaspberryPi`, `BootModelDiskless`, `BootModelDisklessNBD`), netboot-media validation |
+| `node_state_volume.go` | `nodes[].storage.state_volume` (`NodeStorageConfig`, `StateVolumeConfig`) and its checks |
 | `node_resolve_rules.go` | Per-node config checks: merged addresses and IDevID, the diskless install-target refusal |
 | `control_plane_identity.go` | `ControlPlaneTLSName`, `ControlPlaneAddresses`, the control-plane port and per-node TLS names |
 | `bmc_trust.go` | `NewBootstrapBMCTLSProvider`, the per-node BMC trust config |
@@ -326,7 +327,9 @@ refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 
 `Serve` returns `nil` when its context is cancelled or `Close` is called. In
 either case it first closes the listener and every open connection, then
-waits for their goroutines.
+waits for their goroutines. If the listener fails for any other reason,
+`Serve` ends the open connections the same way and returns
+`ErrServeFailed{Cause}`.
 
 **Negotiation.** Only fixed newstyle is accepted. The server greets with
 `NBD_FLAG_FIXED_NEWSTYLE | NBD_FLAG_NO_ZEROES`. A client whose flags lack
@@ -348,8 +351,11 @@ and the presented intermediates. This is the same check attestation caller
 admission makes, and there is no second trust store. A CA rotation on disk
 applies to the next handshake.
 
-**Refusals.** Each one ends the connection, or refuses the option, with the
-typed error that `serveConn` returns and `Serve` logs:
+**Refusals.** Each one ends the connection or refuses the option. After a
+refused option the client may send another one; the refusal becomes the
+session's error if the client then leaves. `serveConn` returns the typed error
+and `Serve` logs it. Identities and export names are compared without regard
+to case.
 
 | Condition | On the wire | Typed error |
 |---|---|---|
@@ -361,6 +367,8 @@ typed error that `serveConn` returns and `Serve` logs:
 | verified identity not a `diskless-nbd` node | TLS alert | `ErrUnknownIdentity` |
 | export name neither empty nor the identity | `NBD_REP_ERR_POLICY`; `EXPORT_NAME` closes | `ErrExportNotPermitted` |
 | volume cannot be created or opened | `NBD_REP_ERR_PLATFORM`; `EXPORT_NAME` closes | `ErrVolume` |
+| `STARTTLS` sent twice or with data, malformed `INFO`/`GO` data | `NBD_REP_ERR_INVALID` | `ErrProtocol` |
+| after TLS, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
 | bad magic, oversized option, truncated message, `HandshakeTimeout` passed | closed | `ErrProtocol` |
 | any other handshake failure | closed | `ErrTLSHandshake` |
 
@@ -372,8 +380,8 @@ SEND_FUA | SEND_TRIM`. The largest payload is 32 MiB.
 |---|---|---|
 | `READ` | reads the range | `EINVAL` out of range, over 32 MiB or unknown flags; `EIO` on a read failure |
 | `WRITE` | writes the payload; with `FUA`, fsyncs before replying | `ENOSPC` past the end; `EINVAL` over 32 MiB (payload discarded) or unknown flags; `EIO` |
-| `FLUSH` | fsyncs the volume | `EIO` |
-| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros | `EINVAL` out of range; `EIO` |
+| `FLUSH` | fsyncs the volume | `EINVAL` unknown flags; `EIO` |
+| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros; with `FUA`, fsyncs before replying | `EINVAL` out of range or unknown flags; `EIO` |
 | `DISC` | fsyncs, closes the volume and the connection; no reply | — (a failed fsync ends the session with `ErrVolume`) |
 | any other | — | `EINVAL` |
 
@@ -492,11 +500,14 @@ manifest MAC's own export is read, and only that path in it.
 The UKI's command line is the signed one the installer embedded
 (`platform_nbd_server` and the root parameters,
 [kernel-cmdline](../reference/kernel-cmdline.md)); the script passes none,
-and under Secure Boot systemd-stub ignores load options anyway. The boot after
-this needs the initrd half, which is **Planned** (`pkg/initrd`): attach
-`/dev/nbd0`, unlock the LUKS2 root on `/dev/nbd0p2` from the seal in
-`/dev/nbd0p1`, and activate the volume group inside it, since the UKI carries
-no `rd.luks.*` or `rd.lvm.*`.
+and under Secure Boot systemd-stub ignores load options anyway.
+
+**The boot of the installed UKI is not available yet.** `platform-initrd boot`
+without `--device` recognises `platform_boot_model=diskless-nbd` and calls
+`initrd.AttachNBDOverlay` before the unlock chain. The attach brings the
+provisioning network up and then stops at the enroll-01 step, whose client is
+not wired, so the boot fails rather than continue without the overlay. In a
+FIPS build it refuses with `ErrNBDOverlayUnavailable` before any step runs.
 
 ## 3. Invariants
 
@@ -877,6 +888,11 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrDuplicateIDevIDSerial{Model, Serial, Hostname, OtherHostname}` | Two nodes that keep their config's serial (not `diskless`) carry the same `tpm.idevid` model and serial |
 | `ErrEKCertConflict{Hostname}`, `ErrInvalidEKCert{Hostname, Cause}` | A node sets both `ek_cert` and `ek_cert_file`; its EK certificate cannot be read or parsed |
 | `ErrDisklessImageTarget{Hostname, BootModel}` | A diskless node's merged config keeps `install-target: image` |
+| `ErrInvalidStateVolume{Hostname, Field, Value, Reason}` | A `storage.state_volume` size that is missing, negative, out of range, not a whole number or no multiple of 512 |
+| `ErrUnknownStorageKey{Hostname, Key}` | A key under `nodes[].storage` or its `state_volume` that means nothing, such as a mistyped one |
+| `ErrStateVolumeBootModel{Hostname, BootModel}` | `storage.state_volume` on a node that is not `boot_model: diskless` |
+| `ErrStateVolumeNBDNotBuilt{Hostname}` | `storage.state_volume` in a binary built without the `nbd` tag; wraps `disklessroot.ErrNBDNotBuilt` |
+| `ErrStateVolumeNotServed{Hostname}` | A valid `storage.state_volume`: nothing serves it yet. Checked last |
 | `ErrInvalidControlPlaneCount{Count}` | Count is 0, 2, or even |
 | `ErrInvalidBootMethod{Hostname, Value}` | `boot_method` is neither `pxe` nor `virtual-media` |
 | `ErrVirtualMediaRequiresBMC{Hostname}` | `virtual-media` without `bmc_address` |
@@ -893,6 +909,7 @@ Every error in this feature is a typed struct or a package sentinel;
 `HealthWaitTimeoutError{Cause, LastProbe}` (unwraps to both — `errors.Is` on the
 context error still works, and the message carries the last probe failure, e.g.
 an `x509` verification error, instead of a bare deadline),
+`HealthProbeFailures` (a list: the last probe error of every candidate address),
 `CABundleUnavailableError{Hostname, Attempts, Cause, LastErr}` (same shape, for
 the pre-probe capture),
 `ControlPlaneStaticIPRequiredError{Hostname}`, `ControlPlaneTLSNameUnknownError{}`,
@@ -956,6 +973,30 @@ Generic shapes used where nothing else fits: `MessageError{Msg}` and
 `pkg/cli/commands/bootstrap`; `bootstrap/container` has its own
 `MessageError`), plus `CommandOutputError` and `SentinelCauseError` in
 `firstboot`.
+
+### Boot container and NBD export
+
+`pkg/bootstrap/container/errors.go`:
+
+| Error | Returned when |
+|---|---|
+| `ErrManifestNotFound{Path}` | The manifest file does not exist (`LoadManifest`) |
+| `ErrManifestRead{Path, Cause}`, `ErrManifestParse{Path, Cause}` | The manifest cannot be read, or is not valid YAML |
+| `ErrManifestWrite{Path, Cause}` | The manifest cannot be encoded or written |
+| `ErrMediaSet{Path, Reason, Err}` | A media set cannot be served: an unreadable or inconsistent descriptor, a missing file, no usable payload list, no set staged at all, or two sets that are both the default of one architecture |
+| `ErrUnknownMediaSet{MAC, MediaSet, Architecture}` | A manifest entry names a set that is not staged, or names none and its architecture has no default set |
+| `ErrNetbootMedia{Path, Reason, Err}` | The index of a netboot media build cannot be read or parsed, or names a path that is outside the build or missing |
+| `ErrPayloadList{Line, Reason, Err}` | A payload list has a malformed line, an unsafe path or a repeated destination, or a source that is missing or does not match its digest |
+| `ErrDisklessUnavailable{MAC, MediaSet}` | A `diskless` node's media set has no diskless root |
+| `ErrMACNotInManifest{MAC}`, `ErrNotDisklessNBD{MAC, BootModel}` | A request for a MAC the manifest does not carry; a UKI request for a node that is not `diskless-nbd` |
+| `ErrInvalidServerConfig{Field, Reason, Err}`, `ErrServerStartFailed{Cause}` | `NewServer` refuses its configuration; a listener does not start |
+| `ErrNBDCredentials{CertFile, KeyFile, Err}`, `ErrNBDServerAddress{ListenAddr, Err}` | The export server's certificate and key cannot be loaded; no dialable address follows from its listen address |
+
+`pkg/bootstrap/nbd/errors.go` (build tag `nbd`): `ErrServeFailed{Cause}`, when
+the listener fails for a reason other than shutdown, and
+`ErrInvalidConfig{Field, Reason}`, when `NewServer` refuses its configuration.
+The errors that end or refuse a session, and those of the volumes, the kernel
+command line and the metadata area, are in §2, *NBD export server*.
 
 ### First boot sentinels
 
@@ -1074,6 +1115,7 @@ rather than silently ignored.
 | `nodes[].architecture` | string | `aarch64` for a Pi, else `x86_64` | `x86_64` or `aarch64`; a Pi must be `aarch64` (`EffectiveArchitecture`) |
 | `nodes[].serial` | string | — | Pi only: up to eight hex digits, the bootloader's serial; names the node's per-device TFTP directory |
 | `nodes[].boot_model` | string | `sd` for a Pi, empty for a generic server | `sd` for Pi SD-card install, or `diskless` for a stateless node whose root comes from the media set's squashfs+verity artifacts; carried per MAC in the container manifest, and its device script adds `platform_boot_model=diskless` (`ErrDisklessUnavailable` when the set has no diskless root); or, on a Pi only, `diskless-nbd` for a root exported by the boot server over NBD-over-TLS, whose device script adds `platform_boot_model=diskless-nbd` and `platform_nbd_server` (the export server's address; `ErrNBDServerAddress` when none is dialable) to the set's installer arguments |
+| `nodes[].storage.state_volume` | object | — (no state volume) | Only with `boot_model: diskless`: the volume that keeps the node's state over a restart. `size` is **required**, in bytes, a multiple of 512; `class` is the storage class, empty for the default one. Carried per MAC in the container manifest. **Refused until volumes are served**: a valid setting is `ErrStateVolumeNotServed` |
 | `nodes[].interfaces` | list | — | Authoritative for `network.interfaces` |
 | `nodes[].overrides`, `nodes[].overrides_file` | map / path | — | File merged first, inline wins; the per-node place for addresses (`network.platform-vrf.address`, `network.vlans`, `network.bonds`), which no two nodes may share |
 | `nodes[].ek_cert`, `nodes[].ek_cert_file` | string | — | The PEM endorsement-key certificate of the node's TPM, inline or as a file path relative to `bootstrap.yaml`. Both on one node is `ErrEKCertConflict`; an inline value that does not parse is `ErrInvalidEKCert`. The seeder pins it on the node's profile (§7 item 8) |
@@ -1134,9 +1176,9 @@ entrypoint consumes `BOOTSTRAP_INTERFACE`, `BOOTSTRAP_SERVER_IP`,
 `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`, `BOOTSTRAP_GATEWAY`,
 `BOOTSTRAP_NO_ROUTER`, `BOOTSTRAP_DNS`, `BOOTSTRAP_APK_MIRROR`, the optional
 `BOOTSTRAP_BIND_HOST`, and — for a netboot media build — `BOOTSTRAP_TFTP_DIR`,
-`BOOTSTRAP_ARM64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
+`BOOTSTRAP_ARM64_IPXE`, `BOOTSTRAP_X86_64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
 block. `BOOTSTRAP_ALPINE_VERSION` (default `3.22.2`) has no `bootstrap.yaml` key. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
-defaults and assembles the gateway and the optional four into one
+defaults and assembles the gateway and the optional five into one
 `BOOTSTRAP_PXEBOOT_ARGS`, since an unset supervisord `%(ENV_*)s` would leave a
 bare flag; under `BOOTSTRAP_NO_ROUTER=true` it passes no `--dhcp-gateway`, and
 pxeboot then sends no router option. The NBD export server's `BOOTSTRAP_NBD_*` variables join
@@ -1290,7 +1332,7 @@ Recorded because a reader will otherwise assume they are covered.
    discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
    `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
-   The provisioning client's `/api/v1/devices/templates/{id}/create-profile`
+   The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
    refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
    therefore needs the admin client certificate
    (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The
@@ -1314,8 +1356,8 @@ per-phase specifics (`smb_url`, `exit_code`, `profile_id`, `macs_total`,
 `config_bytes`, `spki_captured`). First boot writes a fixed `[FIRSTBOOT-SEAL]`
 banner sequence to stderr because in the initramfs the kernel console is often
 the only channel; `platform-initrd boot` additionally mirrors numbered
-breadcrumbs (`step01` … `step08`, with `step01a` for the diskless-nbd attach and
-`step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
+breadcrumbs (`step01` … `step08`, with `step01a` for the `diskless-nbd` attach
+and `step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
 localised afterwards.
 
 **Forensics.** `dumpFirstbootForensics` runs deferred on every return from first

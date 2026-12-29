@@ -19,8 +19,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
+	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
 
@@ -841,16 +844,40 @@ func (r *ToolRegistry) executeCAGet(ctx context.Context, args map[string]interfa
 	return marshalResult(cert)
 }
 
-func (r *ToolRegistry) executeCAList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	limit := getInt(args, "limit")
-	cursor := getString(args, "cursor")
-	status := getString(args, "status")
+// caListParams pairs each ca_list argument with the REST query parameter of
+// the same meaning, which certlist reads and, where it must, refuses.
+var caListParams = map[string]string{
+	"page":     "page",
+	"limit":    "limit",
+	"cursor":   "cursor",
+	"status":   "status_filter",
+	"type":     "type_filter",
+	"issuer":   "issuer_filter",
+	"selector": "selector",
+}
 
-	if limit == 0 {
-		limit = 50
+func (r *ToolRegistry) executeCAList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	query := url.Values{}
+	for arg, param := range caListParams {
+		var value string
+		switch v := args[arg].(type) {
+		case nil:
+		case float64:
+			// A JSON number: 'f' keeps a large page out of the exponent form.
+			value = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			value = fmt.Sprint(v)
+		}
+		if value != "" {
+			query.Set(param, value)
+		}
+	}
+	req, err := certlist.RequestFromQuery(query)
+	if err != nil {
+		return nil, err
 	}
 
-	certs, err := r.service.CAList(ctx, limit, cursor, status)
+	certs, err := r.service.CAList(ctx, req)
 	if err != nil {
 		return nil, err
 	}

@@ -14,11 +14,12 @@
 | `manager.go` | `Manager` — the service; `NewManager(cfg *ManagerConfig)` |
 | `entity.go` | The tenant entity |
 | `state.go` | The five-state lifecycle and its transition map |
-| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today |
+| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today: `CreateTenant` takes a class and refuses each one that is not in `ManagerConfig.IsolationClasses`, and `NewManager` refuses a list that is not empty |
 | `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
 | `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
 | `quota/` | `Enforcer` (checks and reservations), `Tracker` (usage) and `Record`, the stored quota record (§6). `quicbaas.QuotaStore` (`pkg/storage/quicbaas/quota_store.go`) stores it |
+| `admission/` | Payment of a sign-up: `PaymentProvider`, the interface to a payment provider, and `Asker`, which asks it for the state of a payment. A provider error, a timeout or an unknown answer is an error, never a state. No part of platformd uses the package yet |
 | `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
 | `dek_client.go` | Per-tenant DEK operations; `NewTenantDEKClient(dek quicbaas.DEKClient) TenantDEKClient` |
 | `config.go` | `Config` (§9) |
@@ -129,7 +130,8 @@ Typed structs, plus two sentinels:
 `ErrNilBarrierStatus` (a value of `ErrNilBarrierStatusType`).
 
 **Typed:** `ErrTenantExists`, `ErrTenantNotFound`, `ErrInvalidRequest`,
-`ErrInvalidState`, `ErrInvalidIsolationClass`, `ErrInvalidTransition`,
+`ErrInvalidState`, `ErrInvalidIsolationClass`,
+`ErrIsolationClassUnavailable`, `ErrInvalidTransition`,
 `ErrStorageFailed`, `ErrQuotaExceeded`, `ErrResourceLimitReached`,
 `ErrDEKOperationFailed`, `ErrDefaultRolesFailed`, `ErrConfigValidation`,
 `ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `MessageError`,
@@ -190,12 +192,52 @@ yet. The record is in the system tenant's store, not in the tenant's own
 keyspace, so a tenant's admin cannot raise the limits there. Every read is
 linearizable, so every client of the store sees the same limits. An update reads
 the record, changes it and writes it back only if the stored record is still the
-one it read; after 8 lost attempts it returns `quota.ErrRecordConflict`. That
+one it read. After a lost attempt it waits a random time of at most 64 ms, which
+the context can end, and after 32 lost attempts (`quota.UpdateAttempts`) it
+returns `quota.ErrRecordConflict`. That
 guard holds among the writers of one platformd process. QuicBaaS compares and
 writes in two steps, so two nodes that update the same tenant at the same moment
 can still both succeed, and the later write stands. The store needs the embedded
 QuicBaaS service. Deleting a tenant leaves its quota record; tenant IDs are
 never reused.
+
+The record also holds the open **reservations**. platformd runs no enforcer yet;
+an `Enforcer` on this store works as follows:
+
+- `ReserveFor` checks the limit and adds the reservation in one update. A tenant
+  without stored limits has those of `WithDefaultLimits`. A reservation carries
+  its resource type and amount, the kind and ID of the resource it is for, and
+  its times. `Reserve` is the same without a kind and ID.
+- `Commit` turns the reserved amount into use, and `Release` drops it, each in
+  one update. The reservation ID carries the tenant ID, so any enforcer on the
+  store can end the reservation. Ending it a second time changes no amount and
+  returns `ErrReservationNotFound`.
+- `ReleaseUsage` lowers the amount in use in one update, never below zero.
+- A reservation that nobody ended still counts after its expiry (5 minutes
+  unless `WithReservationTTL` sets another time). `SettleExpired` asks the
+  function given to `WithResourceExists` whether the resource exists. If not, or
+  if the reservation names none, the amount is given back. If it exists, the
+  amount becomes use, and for one more such time `Commit` and `Release` of that
+  reservation return `ErrReservationAlreadyCommitted`; a create that then fails
+  calls `ReleaseUsage`. If the function returns an error, or none was given, the
+  reservation stays and is asked about again.
+- `SettleExpired` runs when a reservation meets the limit, and in
+  `CleanupExpiredReservations` for the tenants this enforcer reserved for.
+- A limit below the present use stops nothing. A further reservation is
+  `ErrQuotaExceeded` with `Available` 0.
+
+Creates of one tenant write the same record, so they collide.
+`TestReserve_AttemptsUnderContention` starts them at the same moment, on a store
+in memory where one attempt takes 2 ms. Over five runs:
+
+| Creates | Attempts per reservation, average | Most attempts of one | All done after |
+|---|---|---|---|
+| 2 | 1.5 | 2 | 4 to 5 ms |
+| 8 | 3.2 to 3.5 | 5 to 6 | 23 to 36 ms |
+| 32 | 5.4 to 5.8 | 8 to 10 | 117 to 171 ms |
+
+An attempt is lost only to another write of the record, so 32 creates that write
+once each cannot use up the 32 attempts.
 
 A tenant's lifecycle state, labels and annotations live only in the `Manager`'s
 in-memory cache. A tenant rebuilt from IAM, after a restart, starts as `created`

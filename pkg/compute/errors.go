@@ -13,9 +13,17 @@
 
 package compute
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+)
 
 var (
+	// ErrSharedFolderRefused is returned for anything that would show a guest
+	// a folder of its host, such as a directory given as a disk
+	ErrSharedFolderRefused = qemu.ErrSharedFolderRefused
+
 	// ErrInstanceNotFound is returned when an instance cannot be found
 	ErrInstanceNotFound = errors.New("instance not found")
 
@@ -59,6 +67,23 @@ var (
 	// ErrNetworkDetachmentFailed is returned when network detachment fails
 	ErrNetworkDetachmentFailed = errors.New("network detachment failed")
 
+	// ErrInvalidInterface is returned when a network interface has a value
+	// the machine cannot take
+	ErrInvalidInterface = errors.New("invalid network interface")
+
+	// ErrInterfaceNotFound is returned when a machine has no network
+	// interface with the given id
+	ErrInterfaceNotFound = errors.New("network interface not found")
+
+	// ErrManagementInterface is returned when the management interface would
+	// be detached
+	ErrManagementInterface = errors.New("the management interface cannot be detached")
+
+	// ErrInterfaceHeldByGuest is returned when the guest has not given up an
+	// interface that is being detached. Its port is closed; the detach can be
+	// repeated
+	ErrInterfaceHeldByGuest = qemu.ErrInterfaceHeldByGuest
+
 	// ErrOrchestratorNotInitialized is returned when orchestrator is not properly initialized
 	ErrOrchestratorNotInitialized = errors.New("orchestrator not initialized")
 
@@ -97,7 +122,49 @@ var (
 	// no identity to attest. The operator must wire the vTPM subsystem or create
 	// the VM without a TPM.
 	ErrVTPMIdentityRequired = errors.New("a VM with a vTPM requires a vTPM generator, but none is configured")
+
+	// ErrInvalidLogRequest is returned when a page of a log is asked for with
+	// a line count out of bounds or a cursor that is not at the start of a line
+	ErrInvalidLogRequest = errors.New("invalid log request")
+
+	// ErrLogPositionGone is returned when a cursor belongs to an earlier run
+	// or to a part of the log that is gone; LogPositionGoneError carries it
+	ErrLogPositionGone = errors.New("log position is gone")
 )
+
+// InterfaceModeError is returned when an interface is attached to a machine
+// whose network mode gives it no management interface. The first interface of
+// the list is always the management interface.
+type InterfaceModeError struct {
+	// Mode is the network mode of the machine.
+	Mode string
+}
+
+// Error implements the error interface.
+func (e *InterfaceModeError) Error() string {
+	return `a machine with network mode "` + e.Mode + `" takes no network interface`
+}
+
+// Unwrap returns ErrInvalidState.
+func (e *InterfaceModeError) Unwrap() error {
+	return ErrInvalidState
+}
+
+// LogPositionGoneError is ErrLogPositionGone with the oldest position left.
+type LogPositionGoneError struct {
+	// Oldest is the cursor of the first line the log still holds.
+	Oldest string
+}
+
+// Error implements the error interface.
+func (e *LogPositionGoneError) Error() string {
+	return ErrLogPositionGone.Error() + ": the oldest position left is " + e.Oldest
+}
+
+// Unwrap returns ErrLogPositionGone.
+func (e *LogPositionGoneError) Unwrap() error {
+	return ErrLogPositionGone
+}
 
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap

@@ -58,6 +58,8 @@ Examples:
 	cmd.AddCommand(NewTenantCommand(getFlags))
 	cmd.AddCommand(NewPolicyCommand(getFlags))
 	cmd.AddCommand(NewAppCommand(getFlags))
+	cmd.AddCommand(NewPermissionCommand(getFlags))
+	cmd.AddCommand(NewTokenCommand(getFlags))
 
 	return cmd
 }

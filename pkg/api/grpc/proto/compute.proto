@@ -571,6 +571,17 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64. A mismatched destination refuses.
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first; empty = the one interface of network_mode and mac_address
+}
+
+// VMMigrationInterface is a network interface the guest arrives with.
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;  // empty = the network of the host's bridge
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;  // PCIe root port the device is on; empty for the management interface
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
