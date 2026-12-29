@@ -127,7 +127,7 @@ type TenantManagerInterface interface {
 	GetDEKStatus(ctx context.Context, tenantID string) (*tenant.DEKStatus, error)
 
 	// Per-tenant barrier operations
-	InitTenantBarrier(ctx context.Context, tenantID string) error
+	InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error
 	UnsealTenantBarrier(ctx context.Context, tenantID string, key []byte) error
 	SealTenantBarrier(ctx context.Context, tenantID string) error
 	TenantBarrierStatus(ctx context.Context, tenantID string) (*tenant.TenantBarrierState, error)
@@ -454,11 +454,14 @@ func (h *QUICServiceHandler) handleTenantBarrierCategory(ctx context.Context, re
 	}
 }
 
-// handleTenantBarrierInit handles the explicit barrier init sub-operation.
+// handleTenantBarrierInit handles the barrier init sub-operation. The payload
+// carries the passphrase: it is wiped after use, and a payload that does not
+// decode is refused without the decoder's text, which can quote it.
 func (h *QUICServiceHandler) handleTenantBarrierInit(ctx context.Context, payload []byte) *quicwire.Response {
+	defer clear(payload)
 	var pbReq platformv1.InitTenantBarrierRequest
 	if err := quicwire.DecodePayload(payload, &pbReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: ErrTenantBarrierSecretDecode{}})
 	}
 
 	resp, err := h.tenantGRPC.InitTenantBarrier(ctx, &pbReq)
@@ -468,11 +471,13 @@ func (h *QUICServiceHandler) handleTenantBarrierInit(ctx context.Context, payloa
 	return h.encodeGRPCDelegateResponse(resp)
 }
 
-// handleTenantBarrierUnseal handles the barrier unseal sub-operation.
+// handleTenantBarrierUnseal handles the barrier unseal sub-operation. The
+// payload carries the passphrase and is treated as in handleTenantBarrierInit.
 func (h *QUICServiceHandler) handleTenantBarrierUnseal(ctx context.Context, payload []byte) *quicwire.Response {
+	defer clear(payload)
 	var pbReq platformv1.UnsealTenantBarrierRequest
 	if err := quicwire.DecodePayload(payload, &pbReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: ErrTenantBarrierSecretDecode{}})
 	}
 
 	resp, err := h.tenantGRPC.UnsealTenantBarrier(ctx, &pbReq)

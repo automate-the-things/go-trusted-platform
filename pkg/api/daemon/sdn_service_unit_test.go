@@ -990,6 +990,118 @@ func TestSDNServiceUnit_SetPortState_EgressShapingErrors(t *testing.T) {
 	}
 }
 
+// The switch fails at each step in turn: a port coming up gets its rates
+// first and stays down without them, a port going down goes down first, and
+// the error says what was applied.
+func TestSDNServiceUnit_SetPortState_StepsAndFailures(t *testing.T) {
+	rates := ovs.PortRates{
+		IngressRate: 10_000_000, IngressBurst: 1_000_000,
+		EgressRate: 20_000_000, EgressBurst: 2_000_000,
+	}
+	down := errors.New("ovsdb down")
+	tests := []struct {
+		name      string
+		state     string
+		rates     ovs.PortRates
+		failStep  string
+		err       error
+		wantSteps []string
+		wantCode  codes.Code
+		wantMsg   string
+	}{
+		{name: "up", state: "up", rates: rates, wantSteps: []string{"rates", "state", "read"}},
+		{name: "down", state: "down", rates: rates, wantSteps: []string{"state", "rates", "read"}},
+		{name: "up without rates", state: "up", wantSteps: []string{"state", "read"}},
+		{name: "down without rates", state: "down", wantSteps: []string{"state", "read"}},
+		{
+			name: "up, rates fail", state: "up", rates: rates, failStep: "rates", err: down,
+			wantSteps: []string{"rates"}, wantCode: codes.Internal,
+			wantMsg: "the port was not brought up: failed to set port rates: ovsdb down",
+		},
+		{
+			name: "up, interface gone", state: "up", rates: rates, failStep: "rates", err: ovs.ErrInterfaceNotFound,
+			wantSteps: []string{"rates"}, wantCode: codes.NotFound,
+			wantMsg: "the port was not brought up: port interface not found",
+		},
+		{
+			name: "up, state fails", state: "up", rates: rates, failStep: "state", err: down,
+			wantSteps: []string{"rates", "state"}, wantCode: codes.Internal,
+			wantMsg: "the port rates were set, but the port was not brought up: failed to set port state: ovsdb down",
+		},
+		{
+			name: "up, a bond", state: "up", rates: ovs.PortRates{EgressRate: 1000}, failStep: "state", err: ovs.ErrInterfaceNotFound,
+			wantSteps: []string{"rates", "state"}, wantCode: codes.FailedPrecondition,
+			wantMsg: "the port rates were set, but the port was not brought up: " +
+				"port port0 has no interface of its own name (a bond?); admin state was not set",
+		},
+		{
+			name: "up without rates, state fails", state: "up", failStep: "state", err: down,
+			wantSteps: []string{"state"}, wantCode: codes.Internal,
+			wantMsg: "failed to set port state: ovsdb down",
+		},
+		{
+			name: "down, state fails", state: "down", rates: rates, failStep: "state", err: down,
+			wantSteps: []string{"state"}, wantCode: codes.Internal,
+			wantMsg: "the port rates were not set: failed to set port state: ovsdb down",
+		},
+		{
+			name: "down, rates fail", state: "down", rates: rates, failStep: "rates", err: down,
+			wantSteps: []string{"state", "rates"}, wantCode: codes.Internal,
+			wantMsg: "the port was taken down, but its rates were not set: failed to set port rates: ovsdb down",
+		},
+		{
+			name: "down, port gone", state: "down", rates: rates, failStep: "rates", err: ovs.ErrPortNotFound,
+			wantSteps: []string{"state", "rates"}, wantCode: codes.NotFound,
+			wantMsg: "the port was taken down, but its rates were not set: port not found",
+		},
+		{
+			name: "read back fails", state: "up", rates: rates, failStep: "read", err: down,
+			wantSteps: []string{"rates", "state", "read"}, wantCode: codes.Internal,
+			wantMsg: "the change to the port was applied, but the port was not read back: " +
+				"failed to get updated port: ovsdb down",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var steps []string
+			step := func(name string) error {
+				steps = append(steps, name)
+				if name == tt.failStep {
+					return tt.err
+				}
+				return nil
+			}
+			mockClient := NewConfigurableMockOVSClient()
+			mockClient.OnSetPortRates(func(_ context.Context, name string, got ovs.PortRates) error {
+				assert.Equal(t, "port0", name)
+				assert.Equal(t, tt.rates, got)
+				return step("rates")
+			})
+			mockClient.OnSetPortState(func(context.Context, string, ovs.PortState) error {
+				return step("state")
+			})
+			mockClient.OnGetPort(func(_ context.Context, name string) (*ovs.Port, error) {
+				if err := step("read"); err != nil {
+					return nil, err
+				}
+				return &ovs.Port{UUID: "uuid-" + name, Name: name}, nil
+			})
+			svc := newSetPortStateTestService(mockClient)
+
+			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+				BridgeId: "br0", PortId: "port0", AdminState: tt.state,
+				IngressRate: tt.rates.IngressRate, IngressBurst: tt.rates.IngressBurst,
+				EgressRate: tt.rates.EgressRate, EgressBurst: tt.rates.EgressBurst,
+			})
+			assert.Equal(t, tt.wantSteps, steps)
+			assert.Equal(t, tt.wantCode, status.Code(err))
+			if tt.wantCode != codes.OK {
+				assert.Equal(t, tt.wantMsg, status.Convert(err).Message())
+			}
+		})
+	}
+}
+
 // =============================================================================
 // ListPorts Tests
 // =============================================================================

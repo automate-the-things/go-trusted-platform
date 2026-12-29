@@ -52,7 +52,7 @@ func fido2ErrorToGRPC(err error) error {
 	}
 	switch {
 	case errors.Is(err, ErrFIDO2NotConfigured):
-		return status.Error(codes.Unavailable, err.Error())
+		return serviceNotConfigured("fido2", err.Error())
 	case errors.Is(err, ErrFIDO2DeviceRequired),
 		errors.Is(err, ErrFIDO2UsernameRequired),
 		errors.Is(err, ErrFIDO2CredentialRequired):
