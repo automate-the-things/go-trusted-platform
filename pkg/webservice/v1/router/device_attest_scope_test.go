@@ -101,10 +101,10 @@ func newOperatorDeviceRouter(t *testing.T, crud *MockDeviceCRUDHandler) *DeviceR
 // attestation routes, the two lifecycle transitions (#250) and template
 // create, which needs device:write on every other transport (#873).
 var attestRoutes = map[string]string{
-	"AttestDevice":          "/devices/7/attest",
-	"RecordAttestationCert": "/devices/7/attest-cert/record",
-	"DisableDevice":         "/devices/7/disable",
-	"EnableDevice":          "/devices/7/enable",
+	"AttestDevice":          "/platform/devices/7/attest",
+	"RecordAttestationCert": "/platform/devices/7/attest-cert/record",
+	"DisableDevice":         "/platform/devices/7/disable",
+	"EnableDevice":          "/platform/devices/7/enable",
 	"CreateTemplate":        "/device/templates",
 }
 
@@ -154,13 +154,13 @@ func TestDeviceRouter_AttestRoutes_RoleGateAloneWithoutScopes(t *testing.T) {
 var scopedOperatorRoutes = []struct {
 	method, path, scope, crud string
 }{
-	{http.MethodPost, "/devices", "device:write", "CreateDevice"},
-	{http.MethodGet, "/devices", "device:read", "ListDevices"},
-	{http.MethodGet, "/devices/count", "device:read", "CountDevices"},
-	{http.MethodGet, "/devices/serial/SN1", "device:read", "FindDeviceBySerial"},
-	{http.MethodGet, "/devices/7", "device:read", "GetDevice"},
-	{http.MethodPut, "/devices/7", "device:write", "UpdateDevice"},
-	{http.MethodDelete, "/devices/7", "device:delete", "DeleteDevice"},
+	{http.MethodPost, "/platform/devices", "device:write", "CreateDevice"},
+	{http.MethodGet, "/platform/devices", "device:read", "ListDevices"},
+	{http.MethodGet, "/platform/devices/count", "device:read", "CountDevices"},
+	{http.MethodGet, "/platform/devices/serial/SN1", "device:read", "FindDeviceBySerial"},
+	{http.MethodGet, "/platform/devices/7", "device:read", "GetDevice"},
+	{http.MethodPut, "/platform/devices/7", "device:write", "UpdateDevice"},
+	{http.MethodDelete, "/platform/devices/7", "device:delete", "DeleteDevice"},
 
 	{http.MethodPost, "/device/profiles", "device:write", "CreateProfile"},
 	{http.MethodGet, "/device/profiles", "device:read", "ListProfiles"},

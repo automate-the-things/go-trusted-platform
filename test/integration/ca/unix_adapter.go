@@ -138,9 +138,12 @@ func (u *UnixAdapter) Info(ctx context.Context) (*InfoResult, error) {
 // =============================================================================
 
 // Init initializes the CA via Unix socket.
-// Note: CA initialization is done during daemon startup, not via gRPC.
 func (u *UnixAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "CA init"}
+	resp, err := u.ca.InitCA(ctx, &pb.InitCARequest{Force: opts.Force})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "InitCA", Err: err}
+	}
+	return initResult(resp), nil
 }
 
 // =============================================================================
@@ -228,42 +231,11 @@ func (u *UnixAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpt
 
 // ListCertificates lists certificates via Unix socket.
 func (u *UnixAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
-	req := &pb.ListCertificatesRequest{
-		StatusFilter: parseCertificateStatus(opts.Status),
-		IssuerFilter: opts.Issuer,
-	}
-
-	if opts.Limit > 0 || opts.Offset > 0 {
-		var pageNum uint32
-		if opts.Limit > 0 {
-			pageNum = uint32(opts.Offset / opts.Limit)
-		}
-		req.Pagination = &pb.PaginationRequest{
-			PageSize: uint32(opts.Limit),
-			Page:     pageNum,
-		}
-	}
-
-	resp, err := u.ca.ListCertificates(ctx, req)
+	resp, err := u.ca.ListCertificates(ctx, listRequest(opts))
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "Unix", Method: "ListCertificates", Err: err}
 	}
-
-	result := &ListCertificatesResult{
-		Certificates: make([]CertificateSummary, 0, len(resp.Certificates)),
-	}
-
-	for _, cert := range resp.Certificates {
-		if cert != nil {
-			result.Certificates = append(result.Certificates, *convertCertificateSummary(cert))
-		}
-	}
-
-	if resp.Pagination != nil {
-		result.Total = int32(resp.Pagination.TotalItems)
-	}
-
-	return result, nil
+	return listResult(resp), nil
 }
 
 // =============================================================================
@@ -492,16 +464,24 @@ func (u *UnixAdapter) ExportBundle(ctx context.Context, output string) (*ExportB
 // Install/Uninstall Operations
 // =============================================================================
 
-// InstallCACertificates installs CA certificates via Unix socket.
-// Note: CA certificate installation is a local OS operation, not exposed via gRPC.
+// InstallCACertificates installs the root and intermediate certificates via
+// Unix socket, as platformctl does by default.
 func (u *UnixAdapter) InstallCACertificates(ctx context.Context) (*InstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "install CA certificates"}
+	resp, err := u.ca.InstallCACertificates(ctx, &pb.InstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "InstallCACertificates", Err: err}
+	}
+	return installResult(resp), nil
 }
 
-// UninstallCACertificates uninstalls CA certificates via Unix socket.
-// Note: CA certificate uninstallation is a local OS operation, not exposed via gRPC.
+// UninstallCACertificates removes the root and intermediate certificates via
+// Unix socket, as platformctl does by default.
 func (u *UnixAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "uninstall CA certificates"}
+	resp, err := u.ca.UninstallCACertificates(ctx, &pb.UninstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "UninstallCACertificates", Err: err}
+	}
+	return uninstallResult(resp), nil
 }
 
 // Ensure UnixAdapter implements CACommands interface.

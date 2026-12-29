@@ -56,11 +56,11 @@ func restDeviceCall(t *testing.T, router *mux.Router, method, path string, body 
 func TestDeviceHandlers_AttestCert_SurvivesUpdateWithoutIt(t *testing.T) {
 	_, router := setupDeviceTestHandler(newMockDeviceService(), newMockProfileService())
 
-	registered := restDeviceCall(t, router, http.MethodPost, "/api/v1/devices", device.RequestFields{
+	registered := restDeviceCall(t, router, http.MethodPost, "/api/v1/platform/devices", device.RequestFields{
 		Serial: "SN-404", Model: "X10SDV", AttestPub: "pub", AttestCert: testAttestCertPEM,
 	}, http.StatusCreated)
 	assert.Equal(t, testAttestCertPEM, registered.AttestCert)
-	path := fmt.Sprintf("/api/v1/devices/%d", registered.ID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%d", registered.ID)
 
 	got := restDeviceCall(t, router, http.MethodGet, path, nil, http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, got.AttestCert)
@@ -81,7 +81,7 @@ func TestDeviceHandlers_AttestCert_UpdateReplaces(t *testing.T) {
 	deviceSvc.addDevice(&entities.Device{ID: 9, Serial: "SN-9", AttestCert: "old"})
 	_, router := setupDeviceTestHandler(deviceSvc, newMockProfileService())
 
-	updated := restDeviceCall(t, router, http.MethodPut, "/api/v1/devices/9", device.RequestFields{AttestCert: testAttestCertPEM}, http.StatusOK)
+	updated := restDeviceCall(t, router, http.MethodPut, "/api/v1/platform/devices/9", device.RequestFields{AttestCert: testAttestCertPEM}, http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, updated.AttestCert)
 	assert.Equal(t, testAttestCertPEM, deviceSvc.devices[9].AttestCert)
 }

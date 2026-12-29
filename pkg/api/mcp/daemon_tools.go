@@ -141,7 +141,16 @@ func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[s
 	if err != nil {
 		return nil, err
 	}
-	result, err := r.service.DaemonListServices(ctx, types, statuses)
+	var result interface{}
+	if len(types) == 0 && len(statuses) == 0 {
+		result, err = r.service.DaemonListServices(ctx)
+	} else if filterer, ok := r.service.(daemonServiceListFilterer); ok {
+		result, err = filterer.DaemonListServicesFiltered(ctx, types, statuses)
+	} else {
+		// A provider that cannot filter refuses the filter rather than
+		// listing every service.
+		return nil, errDaemonListFilterUnsupported{}
+	}
 	if err != nil {
 		return nil, &mcpwire.WrappedError{Msg: "daemon list services", Err: err}
 	}
@@ -152,6 +161,33 @@ func (r *ToolRegistry) executeDaemonListServices(ctx context.Context, args map[s
 // that is not an array of non-empty strings. It is refused as
 // InvalidArgument rather than dropped, so a malformed filter never widens
 // the list to every service.
+// daemonServiceListFilterer is the optional ServiceProvider extension that
+// serves a filtered list_services. ServiceProvider keeps
+// DaemonListServices(ctx), so a provider written before the filter still
+// implements it; one that does not implement this interface answers a
+// filtered call errDaemonListFilterUnsupported (#3463).
+type daemonServiceListFilterer interface {
+	// DaemonListServicesFiltered lists the managed services of the given
+	// service names ("tpm") and lower-case status names ("running"); an
+	// empty filter lists every type or status.
+	DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error)
+}
+
+// errDaemonListFilterUnsupported is a filtered list_services call to a
+// provider that cannot filter. It is refused as Unimplemented rather than
+// answered with every service.
+type errDaemonListFilterUnsupported struct{}
+
+// Error implements the error interface.
+func (errDaemonListFilterUnsupported) Error() string {
+	return "list services: this service provider cannot filter by types or statuses"
+}
+
+// GRPCStatus classifies the error as Unimplemented.
+func (e errDaemonListFilterUnsupported) GRPCStatus() *status.Status {
+	return status.New(codes.Unimplemented, e.Error())
+}
+
 type errDaemonListFilterArg struct {
 	key string
 }
@@ -166,22 +202,30 @@ func (e errDaemonListFilterArg) GRPCStatus() *status.Status {
 	return status.New(codes.InvalidArgument, e.Error())
 }
 
-// daemonListFilterArg reads a list_services filter argument. An absent or
-// null argument is no filter; anything other than an array of non-empty
-// strings is errDaemonListFilterArg.
+// daemonListFilterArg reads a list_services filter argument. An absent
+// argument is no filter; anything other than an array of non-empty strings,
+// a present null included (the schema says array), is
+// errDaemonListFilterArg (#3463). A nil slice is that null: it marshals to
+// one (#3577). An empty array lists every service.
 func daemonListFilterArg(args map[string]interface{}, key string) ([]string, error) {
 	raw, ok := args[key]
-	if !ok || raw == nil {
+	if !ok {
 		return nil, nil
 	}
 	var items []interface{}
 	switch v := raw.(type) {
 	case []string:
+		if v == nil {
+			return nil, errDaemonListFilterArg{key: key}
+		}
 		items = make([]interface{}, len(v))
 		for i, s := range v {
 			items[i] = s
 		}
 	case []interface{}:
+		if v == nil {
+			return nil, errDaemonListFilterArg{key: key}
+		}
 		items = v
 	default:
 		return nil, errDaemonListFilterArg{key: key}

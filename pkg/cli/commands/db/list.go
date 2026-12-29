@@ -92,6 +92,10 @@ func runList(commonFlags *cli.CommonFlags, flags *listFlags) error {
 		return &WrappedError{Msg: "failed to list entity types", Err: err}
 	}
 
+	if commonFlags.OutputFormat == cli.OutputFormatJSON || commonFlags.OutputFormat == cli.OutputFormatYAML {
+		return printer.Print(result)
+	}
+
 	// Print header
 	printer.PrintInfo(fmt.Sprintf("QuicBaaS Entity Types (%s)", result.DatabasePath))
 	fmt.Println(strings.Repeat("-", 60))

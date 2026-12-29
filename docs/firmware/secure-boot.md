@@ -1,17 +1,17 @@
 # Secure Boot Configuration and Management
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Secure Boot key management, module signing and install-time enforcement as built.
 
 ## Overview
 
-The Trusted Platform provides **URI-driven Secure Boot key management** with support for both **TPM-resident keys** (PK/KEK) and **remote KMS-backed keys** (DB). Keys are referenced by URI (`kms://` or `file://`) rather than filesystem paths, enabling flexible deployment from ISO media, remote KMS backends, or airgap-mode file storage.
+The Trusted Platform provides **URI-driven Secure Boot key management** from pure Go. Keys are referenced by URI (`kms://` or `file://`), so the same configuration block covers a DB key held in the control plane's KMS, a key pair staged on install media and a key file on the node.
 
 The implementation includes:
 
 - **URI-driven key references** - `kms://` (remote KMS) or `file://` (airgap/dev)
 - **Hybrid default placement** - the example configuration places PK/KEK on `store: tpm2` and DB in CP-KMS; the installer itself uses only the PK/KEK certificates
-- **Remote signing** - DB key stays server-side; only 64-byte digests sent for signing
+- **Remote signing** - with `resign-mode: remote` and a reachable signer the DB key stays server-side; only digests are sent for signing
 - **Kernel module signing** - Compile-time `CONFIG_MODULE_SIG_FORCE` enforcement (separate from UKI signing)
 - **Install-time enforcement** - Verify-before-enforce model with Setup Mode verification
 - **Native implementation** - Pure Go Authenticode signing, no external tools required
@@ -32,10 +32,19 @@ Each key reference contains:
 
 | Field | Description |
 |-------|-------------|
-| `cn` | Common Name for the certificate |
-| `store` | Backend that holds the key material (`tpm2`, `software`, etc.). The KMS uses this to route key operations. |
-| `key-uri` | URI pointing to the private key: `kms://<path>` (remote KMS) or `file://<path>` (airgap/dev) |
-| `cert-uri` | URI pointing to the companion certificate (usually `kms://`) |
+| `key-uri` | URI of the private key: `kms://<ref>` (remote KMS) or `file://<path>` (key file) |
+| `cert-uri` | URI of the companion certificate, in the same two schemes. A `kms://` reference can pin the certificate: `kms://<ref>#sha256=<fingerprint>` refuses any other certificate. If it is empty for the DB key, a `file://` key uses `DB.crt` beside the key file, and a `kms://` key is looked up by its key ID. |
+| `store` | Backend that holds the key material (`tpm2`, `software`, etc.). See [Backend Selection](#backend-selection). |
+| `cn` | Common Name of the key. It names the key only: the DB certificate the installer generates has the fixed name `Trusted Platform Secure Boot DB - <hostname>`. |
+
+The block also inlines the platform's common key settings (`KeyConfig`,
+`pkg/common/keyconfig.go`): `algorithm`, `signature-algorithm`, `hash`,
+`rsa.keysize`, `ecc.curve`, `aes.keysize`, `aes.nonce-size`, `password`,
+`password-cache.enabled`, `password-cache.ttl` (seconds), `platform-policy`,
+`exportable` and `debug`. A DB key generated on the node does not use them: it
+is always RSA 2048 with a certificate valid for 10 years. They are still
+parsed, so leave them out unless a value is needed: on the DB key, a value
+that cannot be parsed stops remote signing.
 
 ### URI Scheme Reference
 
@@ -60,9 +69,11 @@ Backend selection is **not** controlled by the URI scheme. Instead, the inlined 
 
 These are the `pkg/secureboot` backend types. At install time `store` is read
 only for the DB key, to pick the backend when the DB key is generated on the
-node (default `software`, `pkg/installer/installer.go`).
+node (default `software`, `pkg/installer/installer.go`). Generation on the node
+works only with `software` and `file`. With any other backend it fails, and the
+installer logs a warning and leaves the UKI unsigned.
 
-The URI scheme (`kms://` vs `file://`) only distinguishes **remote KMS resolution** from **on-disk key material**. The `store` field is what the backend looks at to choose the actual key provider.
+The URI scheme (`kms://` vs `file://`) only distinguishes **remote KMS resolution** from **on-disk key material**.
 
 ### Resign Mode
 
@@ -70,16 +81,39 @@ The `resign-mode` field controls how database key signing is performed:
 
 | Mode | Behavior | When to use |
 |------|----------|-------------|
-| `remote` (default) | DB key stays server-side. Only the module/UKI hash digest is sent to the KMS for signing. | Production: DB key never leaves the KMS server. |
-| `local` | Key material is resolved on-node. Full key material may be downloaded and used locally. | Development, airgap nodes, or when KMS is not accessible. |
+| `remote` (default) | DB key stays server-side. Only the Authenticode digest of the UKI is sent to the KMS for signing. | Production: with a remote signer configured and reachable at install, the DB key stays in the KMS (`resolveSecureBootSigner`). |
+| `local` | The DB key is read from a `file://` `key-uri` on the node, or generated on the node. | Development, airgap nodes, or when KMS is not accessible. |
 
-In `remote` mode the node sends only the digest to the control plane's
+At install the signer is resolved in this order (`resolveSecureBootSigner`,
+`pkg/installer/installer.go`). A step that fails logs a warning and the next
+one is tried:
+
+1. A `file://` DB key, whatever the mode. With no DB `key-uri`, the installer
+   looks for `secure-boot-keys/DB.key` and `DB.crt` on the install media.
+2. In `remote` mode, the control plane, when `platformctl install system` was
+   given a server URL (`--provision-server-url`), EAB credentials (`--eab-kid`,
+   `--eab-hmac`) and a device identifier (`--ek-serial` or `--mac`).
+   `--ek-cert` and `--ca-bundle` are optional.
+3. A PK, KEK and DB key set generated on the node. The files go to
+   `/etc/trusted-platform/secure-boot` on the installed system, or to the
+   directory a `file://` DB key names.
+
+So `remote` does not by itself keep the DB key off the node: without a
+reachable control plane the installer generates one there. Check the install
+log for the signer that was used.
+
+In step 2 the node sends only the digest to the control plane's
 `POST /api/v1/provisioning/sign` endpoint, which signs it with the CP-KMS DB key
 and returns the signature plus the DB certificate. That request is authenticated
-with EAB credentials, a single-use nonce, and the device's EK certificate — the
-same pre-enrollment authentication as config delivery — so it works before the
-node has an IDevID. See
+with EAB credentials, a single-use nonce and, for a profile bound to an EK, the
+device's EK certificate. This is the same pre-enrollment authentication as config
+delivery, so it works before the node has an IDevID. See
 [Config Delivery](../provisioning/config-delivery.md#sign-digest-remote-secure-boot-resign).
+
+After a kernel update, `platformctl install uki-rebuild` signs the new UKI. It
+uses the node's IDevID and the platform KMS instead of the provisioning
+endpoint, or a `file://` DB key, and never generates a key. See the
+[CLI page](cli.md).
 
 ## Complete Example Configuration
 
@@ -99,13 +133,13 @@ secure-boot:
 - **`enforce`** (bool, optional) - Attempt to transition firmware into enforced Secure Boot mode. Default: false. SAFETY: enforcement only proceeds if the signed UKI verifies against the db certificate AND the firmware is in Setup Mode. Failures are logged as warnings and never abort the install.
 - **`resign-mode`** (string, optional) - `remote` (default) or `local`. Controls whether DB signing uses remote KMS (digest only) or local key material.
 - **`pk`, `kek`, `db`** - Key reference blocks. When `enabled`, `db.key-uri` is required; when `enforce` is set, `pk.key-uri` and `kek.key-uri` are required as well. Every URI must be `kms://` or `file://` (`SecureBootConfig.Validate`, `pkg/installer/types.go`). An unknown `resign-mode` is an error.
-- The installer uses only the PK and KEK **certificates**: a `file://` `cert-uri`, otherwise `PK.crt` / `KEK.crt` in the Secure Boot keys directory. A `kms://` `cert-uri` for PK or KEK is not resolved there, and the PK/KEK `key-uri` is not read.
+- The installer uses only the PK and KEK **certificates**: a `file://` `cert-uri`, otherwise `PK.crt` / `KEK.crt` in the Secure Boot keys directory. A `kms://` `cert-uri` for PK or KEK is not resolved there, so without those files enforcement is skipped. The PK/KEK `key-uri` is validated but not read. An ISO build does resolve `kms://` certificates and stages them on the media (see [Install-Media Key Staging](#install-media-key-staging-iso-builds)).
 
 ## Kernel Module Signing
 
 ### Overview
 
-Kernel module signing enforces a **separate trust root** from UEFI Secure Boot. The kernel maintains its own keyring (`.builtin_trusted_keys` / `.secondary_keys` / `.machine`); a module must be signed by a key present in that keyring to load.
+Kernel module signing enforces a **separate trust root** from UEFI Secure Boot. The kernel maintains its own keyring (`.builtin_trusted_keys` / `.secondary_trusted_keys` / `.machine`); a module must be signed by a key present in that keyring to load.
 
 ### Compile-Time Enforcement
 
@@ -119,7 +153,7 @@ The production FIPS kernel applies compile-time configuration to enforce module 
 | `CONFIG_MODULE_SIG_FORCE` | **ENFORCE**: reject any unsigned or untrusted-signed modules at load time |
 | `CONFIG_MODULE_SIG_KEY` | Path to the stable module-signing key+cert (production builds only) |
 
-When `CONFIG_MODULE_SIG_FORCE=y`, the kernel **silently rejects** any module that is:
+When `CONFIG_MODULE_SIG_FORCE=y`, the kernel **rejects** (`ENOKEY` for an unsigned module) any module that is:
 
 1. Unsigned (no appended signature)
 2. Signed with a key not in the kernel's trusted keyring
@@ -131,7 +165,7 @@ This enforcement happens **at load time**, before the module code executes. Comb
 **Production builds** (e.g., CI/CD):
 - Set `MODULE_SIGNING_KEY=/path/to/stable-key+cert.pem`
 - The kernel embeds the public key in `.builtin_trusted_keys`
-- Modules signed with this key load anywhere
+- Modules signed with this key pass the signature check on every kernel built with it
 - Out-of-tree modules can be signed with the same key via `pkg/modulesign`
 
 **Development builds** (e.g., `make -C build/docker/fips-kernel-builder build` without `MODULE_SIGNING_KEY`):
@@ -153,7 +187,7 @@ platformctl iso module-signing-key
 # or, from the kernel builder directory:
 make -C build/docker/fips-kernel-builder module-key
 
-# Every production kernel build: mount the key read-only into the builder
+# Every production kernel build: hand the key to the builder
 make -C build/docker/fips-kernel-builder build \
   MODULE_SIGNING_KEY=$HOME/.trusted-platform/secure-boot/module-signing-key.pem
 ```
@@ -162,8 +196,8 @@ The generator (`pkg/secureboot.GenerateModuleSigningKey`) writes a single PEM
 bundle — PKCS#8 private key followed by a self-signed certificate carrying the
 kernel-required extensions (`CA:FALSE`, `keyUsage=digitalSignature`, SKID/AKID)
 — exactly the layout of the kernel's autogenerated `certs/signing_key.pem`.
-The builder Makefile mounts the key read-only into the container; the key
-never enters the build context or an image layer.
+The build script copies the key into the build container, which is removed after
+the build; the key never enters the build context or an image layer.
 
 Rules:
 
@@ -177,7 +211,7 @@ Rules:
 KMS-residency note: the kernel build itself signs thousands of in-tree
 modules (`CONFIG_MODULE_SIG_ALL`) inside a standalone Docker container that
 runs before/independently of any platform deployment, so build-time
-remote-KMS hash-signing is not applicable here. The honest production pattern
+remote-KMS hash-signing is not applicable here. The production pattern
 is this operator-provisioned key file with restricted permissions (0600);
 KMS-backed signing remains the model for the UKI DB key (resign-mode
 `remote`), which is a per-node, install/update-time operation.
@@ -227,7 +261,7 @@ When Secure Boot is enabled in firmware:
 1. Firmware loads the UKI from disk
 2. Firmware verifies the Authenticode signature against the enrolled DB certificate
 3. Firmware executes the UKI if the signature verifies
-4. Firmware halts if the signature is invalid or missing
+4. Firmware refuses to load the UKI if the signature is invalid or missing
 
 The kernel and initramfs cannot be modified at boot because they are embedded in the UKI; the command line is also embedded.
 
@@ -238,27 +272,39 @@ The platform uses native Go Authenticode signing via `pkg/authenticode`. The UKI
 ```go
 import "github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 
-signer, err := authenticode.NewSigner(ctx, &authenticode.SignerOptions{
-    KeyStore:      keyBackend,      // SDK-backed key provider
-    KeyAttributes: dbKeyAttrs,      // the DB key in that provider
-    Certificate:   dbCert,          // DB certificate (embedded in UKI signature)
-    Logger:        logger,
-})
+// dbSigner is a crypto.Signer: a key file, a generated key or the remote KMS.
+// dbCert is the DB certificate, embedded in the UKI signature.
+signer, err := authenticode.NewCryptoSigner(ctx, dbSigner, dbCert, logger)
 
 // Sign the UKI into a new file
 err = signer.SignFile(ukiPath, signedUKIPath)
 ```
 
-The output path must differ from the input: `SignFile` creates (truncates) the
-output before it reads the input. See [Authenticode](authenticode.md).
+`SignFile` writes a temporary file and renames it over the output, so the output
+path may equal the input path. `authenticode.NewSigner` builds the same signer from
+an SDK key provider. See [engineering.md](engineering.md).
+
+With `boot.firmware: uboot` the installer also signs the kernel inside the UKI,
+because U-Boot checks that image too.
 
 ### Install-Media Key Staging (ISO builds)
 
 ISO builds stage the Secure Boot material in ONE canonical location:
-`<iso-root>/secure-boot-keys/` (PK/KEK/DB certificates plus the DB keypair for
-offline `local` resign-mode). During installation the Alpine live environment
-mounts the install media at `/media/cdrom`, so the generated installer config
-references the DB keypair as:
+`<iso-root>/secure-boot-keys/`. What goes there depends on the DB `key-uri`:
+
+- **`kms://`** - only public files (the certificates). A private key is never
+  staged.
+- **`file://`**, or no DB `key-uri` with `--secure-boot` - the files of the keys
+  directory, including the DB key pair. Anyone who holds the media holds that
+  key. The build removes its own private copies after the ISO is packed.
+
+The build stops if the DB pair is missing or unusable, if a `file://` URI points
+outside `/media/cdrom/secure-boot-keys`, or if `enforce` is set and the PK or KEK
+material is missing. Media served over the network cannot use a staged DB key; it
+needs `kms://`.
+
+During installation the Alpine live environment mounts the install media at
+`/media/cdrom`. For a staged DB key pair the generated installer config is:
 
 ```yaml
 secure-boot:
@@ -272,8 +318,8 @@ secure-boot:
 `pkg/iso` exposes this contract as `SecureBootKeysISODirName` /
 `SecureBootKeysMediaDir`; the staging path and the generated URIs are pinned
 together by unit tests. If the media is mounted elsewhere (USB installs), the
-installer's documented resolver chain warns and falls through to on-node DB
-key generation — the install never strands.
+installer does not find the key file, logs a warning and generates a DB key on
+the node (see [Resign Mode](#resign-mode)).
 
 ## Install-Time Secure Boot Enforcement
 
@@ -281,10 +327,14 @@ key generation — the install never strands.
 
 When `secure-boot.enforce: true`, the installer attempts to enroll the Secure Boot keys into the firmware and activate Secure Boot enforcement. This is a **safety-gated operation** with multiple guards:
 
-1. **Verify-before-enforce** - The signed UKI must prove to verify against the DB certificate being enrolled
+1. **Verify-before-enforce** - The signed UKI must verify against the DB certificate being enrolled
 2. **Setup Mode verification** - The firmware must be in Setup Mode (unauthenticated key enrollment allowed)
 3. **Ordered enrollment** - Keys are enrolled as `db` → `KEK` → `PK` (PK enrollment activates enforcement)
-4. **Foreseeable failures are non-fatal** - Any expected failure (missing key material, firmware not Setup Mode, signature verification failure) logs a warning and skips enforcement; the system still boots unsigned
+4. **Foreseeable failures are non-fatal** - Any expected failure (missing key material, firmware not Setup Mode, signature verification failure) logs a warning and skips enforcement; the system still boots, with Secure Boot not enforced
+
+This applies to UEFI firmware (`boot.firmware: uefi`, the default). With
+`boot.firmware: uboot` the keys are built into the U-Boot binary, so the
+installer enrolls nothing.
 
 ### Safe-by-Default Behavior
 
@@ -294,11 +344,11 @@ The enforcement gate is specifically ordered to guarantee a failed enrollment **
 2. **KEK enrollment** - If KEK enrollment fails, PK is never written; firmware remains in Setup Mode
 3. **PK enrollment** (activates enforcement) - Only written if db + KEK succeeded and the signed UKI verified
 
-If **any step before PK fails**, the firmware is left in Setup Mode and the node still boots unsigned. The physical operator can delete the firmware keys in Setup Mode to recover.
+If **any step before PK fails**, the firmware is left in Setup Mode and the node still boots, with Secure Boot not enforced. An operator can delete the keys already written in the firmware setup menu.
 
 ### Recovery and Rollback
 
-- **Rollback to unsigned** - Delete PK from firmware setup mode (requires physical or BMC access)
+- **Rollback to unsigned** - Delete PK in the firmware setup menu (requires physical or BMC access)
 - **Re-provision node** - Reboot from install media, leave `enforce: false` in config
 
 ### When to Enable Enforcement
@@ -364,7 +414,7 @@ platformctl secure-boot enforce --commit
 
 Key material defaults to `/etc/trusted-platform/secure-boot/{PK,KEK,DB}.crt`
 (`--keys-dir`, or per-role `--pk-cert/--kek-cert/--db-cert`); the signed UKI
-defaults to `/boot/efi/EFI/BOOT/BOOTX64.EFI` (`--uki`). All safety gates from
+defaults to `/boot/efi/EFI/BOOT/BOOTX64.EFI` on every architecture (`--uki`). All safety gates from
 the installer apply identically: Setup Mode required, verify-before-enforce,
 PK written last, typed errors on every failure.
 
@@ -393,7 +443,7 @@ make integration-test-secureboot-hw          # sets TP_HW_TPM=1 TP_HW_EFIVARS=1
 | `TP_HW_TPM_DEVICE` | Override the TPM device (default `/dev/tpmrm0`). |
 | `TP_HW_EFIVARS=1` | **Read-only** efivarfs checks: SetupMode/SecureBoot parse plus state invariants (enforced ⇒ PK+db present, not Setup Mode). |
 
-Gating is skip-free and honest: with a tier variable set but the hardware
+The tier never skips: with a tier variable set but the hardware
 precondition missing, the test FAILS with a typed error (`ErrHardwareTPMUnavailable`,
 `ErrHardwareTPMNotProvisioned`, `ErrEfivarsRequired`) — it never `t.Skip()`s and
 never fakes success. With the variables unset (the CI default) the tier is
@@ -424,12 +474,12 @@ driver faults with `#UD - Invalid Opcode` on the next boot.
 persisted by enrollment. EDK2's `AuthVariableLib` recomputes them from PK
 presence at every boot (PK present ⇒ User Mode ⇒ Secure Boot active) and
 publishes them as volatile variables, then creates the non-volatile
-`SecureBootEnable` knob itself. `EnrollKeys` therefore writes only
-`db` → `KEK` → `PK`; enrolling PK last is what activates Secure Boot.
+`SecureBootEnable` knob itself. `EnrollKeys` therefore writes only `PK`, `KEK`
+and `db`, and saves the file once; an enrolled PK activates Secure Boot.
 `GetEnrollmentStatus()` mirrors the firmware rule, deriving mode from PK
 presence when the volatile variables are absent from an offline store.
 
-Both behaviors are proven end to end by `TestOVMFSecureBootEnforcement` and
+Both behaviors are tested end to end by `TestOVMFSecureBootEnforcement` and
 pinned by unit regression tests in `pkg/uefi`.
 
 ```go
@@ -444,7 +494,7 @@ nvram, err := uefi.OpenNVRAM("OVMF_VARS.fd")
 v, err := nvram.GetVariable("db", uefi.EFIImageSecurityDatabase)
 ```
 
-See [UEFI](uefi.md) for the full API.
+See [engineering.md](engineering.md) for the exported surface.
 
 ### Authenticode Signing
 
@@ -464,12 +514,13 @@ Signs out-of-tree kernel modules with detached CMS signatures in kernel-verifier
 
 This is expected if:
 - Firmware is not in Setup Mode (requires manual key deletion in firmware setup)
-- DB key material is unavailable (check KMS connectivity during install)
+- PK or KEK certificates are missing (the installer does not fetch them from the KMS)
+- No DB signer could be resolved, so the UKI is unsigned (check KMS connectivity during install)
 - The signed UKI failed to verify against the db certificate (check key-uri / cert-uri)
 
 The system still boots. Check the full installation log to determine which condition triggered the warning.
 
-### "UKI verification failed"
+### "signed uki verification failed"
 
 The Authenticode signature on the UKI does not match the DB certificate being enrolled. Check:
 
@@ -488,7 +539,7 @@ Some firmware images do not expose the `efivarfs` pseudo-filesystem. Enforcement
 **CRITICAL**: Secure Boot keys are the root of trust for firmware signature verification.
 
 - **PK/KEK** - Configure them with `store: tpm2` so the private keys stay in the TPM; the installer needs only their certificates
-- **DB (KMS-backed)** - In production, DB keys are stored in the CP-KMS and never leave the server for `remote` resign-mode
+- **DB (KMS-backed)** - A DB key in the CP-KMS never leaves the server. If the KMS cannot be used at install, the installer generates a separate DB key on the node (see [Resign Mode](#resign-mode))
 - **File-backed keys** (dev only) - Keep encrypted; never commit to version control
 
 ### Recovery After Key Loss
@@ -535,10 +586,14 @@ verifies given only the signer certificate, matched by issuer and serial as the
 kernel does, and a tampered module or corrupted signature fails at the check
 that names it).
 
-The FIPS-kernel test consumes **prebuilt artifacts** (the kernel takes hours
-to build) via environment variables and FAILS with a typed setup error when
-they are absent — the `secureboot` target is therefore excluded from the
-`all` integration sweep:
+The FIPS-kernel test consumes **prebuilt artifacts** (the kernel takes 15 to 30
+minutes to build) via environment variables and FAILS with a typed setup error
+when they are absent. The `secureboot` target is therefore excluded from the
+`all` integration sweep.
+
+`make integration-test-secureboot` does not pass these variables into its
+container, so the FIPS-kernel test fails there. Run that test directly, on a
+Linux machine that has the tools listed below. Use absolute paths:
 
 ```bash
 # Build once (out of band):
@@ -546,30 +601,21 @@ make -C build/docker/fips-kernel-builder module-key
 make -C build/docker/fips-kernel-builder build \
   MODULE_SIGNING_KEY=$HOME/.trusted-platform/secure-boot/module-signing-key.pem
 
-# Then run the suite:
-export FIPS_KERNEL_IMAGE=build/docker/fips-kernel-builder/output/vmlinuz-fips
-export FIPS_MODULES_TAR=build/docker/fips-kernel-builder/output/modules-fips-<kver>.tar.gz
+# Then run the FIPS-kernel test:
+export FIPS_KERNEL_IMAGE=$PWD/build/docker/fips-kernel-builder/output/vmlinuz-fips
+export FIPS_MODULES_TAR=$PWD/build/docker/fips-kernel-builder/output/modules-fips-<kver>.tar.gz
 export FIPS_MODULE_SIGNING_KEY=$HOME/.trusted-platform/secure-boot/module-signing-key.pem
-make integration-test-secureboot
+go test -tags integration -run TestFIPSKernelModuleSignatureEnforcement \
+  ./test/integration/secureboot/
 ```
 
 The devcontainer provides `qemu-system-x86`, `ovmf` (the
-`OVMF_CODE_4M.secboot.fd` Secure Boot build), `sbsigntool`, `openssl` and
-`busybox-static` (for the test initramfs).
+`OVMF_CODE_4M.secboot.fd` Secure Boot build) and `busybox-static` (for the test
+initramfs). It does not install `sbsigntool`; the `SbverifyCrossCheck` subtest
+needs its `sbverify` on the `PATH`.
 
 ## References
 
 - [UEFI Secure Boot Specification](https://uefi.org/specs/UEFI/2.10/32_Secure_Boot_and_Driver_Signing.html)
 - [Microsoft Authenticode Specification](https://docs.microsoft.com/en-us/windows-hardware/drivers/install/authenticode)
 - [Linux Kernel Module Signing](https://www.kernel.org/doc/html/latest/admin-guide/module-signing.html)
-
-## Summary
-
-The Secure Boot implementation provides:
-
-1. **URI-driven configuration** - Flexible key referencing (kms://, file://)
-2. **Hybrid key placement** - PK/KEK on TPM, DB in KMS in the example configuration
-3. **Remote signing** - DB key stays server-side during production deployments
-4. **Separate module signing** - Compile-time enforcement via CONFIG_MODULE_SIG_FORCE
-5. **Safe installation** - Verify-before-enforce gate with Setup Mode verification
-6. **Production-ready** - Enforce cycle and module-signature rejection proven against real OVMF firmware and the real FIPS kernel in `test/integration/secureboot/`; hardware-specific validation still required before bare-metal `enforce: true` (Supermicro X10 / Dell R640).

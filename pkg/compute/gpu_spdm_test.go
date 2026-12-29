@@ -58,6 +58,13 @@ type fakeDOEDevice struct {
 	errAfter int
 	reads    int
 	midError bool
+
+	// abortPolls is how many status reads an abort takes to complete,
+	// the mailbox busy until then (0: at once; negative: never).
+	abortPolls int
+	aborting   int
+	// abortErr fails the write that aborts the mailbox.
+	abortErr error
 }
 
 func (d *fakeDOEDevice) ReadAt(p []byte, off int64) (int, error) {
@@ -71,6 +78,12 @@ func (d *fakeDOEDevice) ReadAt(p []byte, off int64) (int, error) {
 		}
 		if d.errStatus || d.midError {
 			v |= doeStatusError
+		}
+		if d.aborting != 0 {
+			v |= doeStatusBusy
+			if d.aborting--; d.aborting == 0 {
+				d.finishAbort()
+			}
 		}
 	case doeReadMbox:
 		if len(d.in) > 0 {
@@ -98,13 +111,23 @@ func (d *fakeDOEDevice) WriteAt(p []byte, off int64) (int, error) {
 		}
 	case doeControl:
 		if v&doeControlAbrt != 0 {
-			d.out, d.in, d.midError = nil, nil, false
+			if d.abortErr != nil {
+				return 0, d.abortErr
+			}
+			if d.aborting = d.abortPolls; d.aborting == 0 {
+				d.finishAbort()
+			}
 		}
 		if v&doeControlGo != 0 {
 			d.respond()
 		}
 	}
 	return len(p), nil
+}
+
+// finishAbort leaves the mailbox idle, as a completed abort does.
+func (d *fakeDOEDevice) finishAbort() {
+	d.out, d.in, d.midError = nil, nil, false
 }
 
 func (d *fakeDOEDevice) Close() error {
@@ -176,7 +199,7 @@ var fakeSPDMPKI = sync.OnceValue(func() spdmTestPKI {
 	rootKey, intermediateKey, leafKey := mustECKey(), mustECKey(), mustECKey()
 	foreignRootKey, foreignKey := mustECKey(), mustECKey()
 	root, rootCert := spdmTestCert("GPU root", nil, rootKey, rootKey.Public())
-	intermediate, intermediateCert := spdmTestCert("GPU intermediate", rootCert, rootKey, intermediateKey.Public())
+	intermediate, intermediateCert := spdmTestCert("GPU intermediate", rootCert, rootKey, intermediateKey.Public(), spdmTestCA)
 	leaf, _ := spdmTestCert("GPU leaf", intermediateCert, intermediateKey, leafKey.Public())
 	_, foreignRootCert := spdmTestCert("foreign root", nil, foreignRootKey, foreignRootKey.Public())
 	foreignLeaf, _ := spdmTestCert("GPU leaf", foreignRootCert, foreignRootKey, foreignKey.Public())
@@ -192,8 +215,9 @@ func mustECKey() *ecdsa.PrivateKey {
 }
 
 // spdmTestCert issues a certificate for pub named cn, signed by
-// parentKey; a nil parent makes it a self-signed CA.
-func spdmTestCert(cn string, parent *x509.Certificate, parentKey crypto.Signer, pub crypto.PublicKey) ([]byte, *x509.Certificate) {
+// parentKey; a nil parent makes it a self-signed CA. The options change
+// the template before it is signed.
+func spdmTestCert(cn string, parent *x509.Certificate, parentKey crypto.Signer, pub crypto.PublicKey, options ...func(*x509.Certificate)) ([]byte, *x509.Certificate) {
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
 		Subject:               pkix.Name{CommonName: cn},
@@ -203,8 +227,12 @@ func spdmTestCert(cn string, parent *x509.Certificate, parentKey crypto.Signer, 
 		BasicConstraintsValid: true,
 	}
 	if parent == nil {
-		template.IsCA = true
-		template.KeyUsage |= x509.KeyUsageCertSign
+		spdmTestCA(template)
+	}
+	for _, option := range options {
+		option(template)
+	}
+	if parent == nil {
 		parent = template
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, parent, pub, parentKey)
@@ -216,6 +244,12 @@ func spdmTestCert(cn string, parent *x509.Certificate, parentKey crypto.Signer, 
 		panic(err)
 	}
 	return der, cert
+}
+
+// spdmTestCA makes a certificate template one of a CA.
+func spdmTestCA(template *x509.Certificate) {
+	template.IsCA = true
+	template.KeyUsage |= x509.KeyUsageCertSign
 }
 
 // spdmTestChain is an SPDM certificate chain of certs, with the root hash
@@ -242,8 +276,9 @@ func spdmTestHash(h crypto.Hash, data []byte) []byte {
 
 // spdmTestSign signs L1 as an SPDM responder of version does: hash(L1) at
 // 1.1, hash(M) at 1.2. An ECDSA signature is r then s, size bytes in all;
-// an RSA key signs PSS with a salt as long as the hash.
-func spdmTestSign(version byte, h crypto.Hash, key crypto.Signer, size int, l1 []byte) []byte {
+// an RSA key signs PSS with a salt as long as the hash if pss, PKCS #1
+// v1.5 if not.
+func spdmTestSign(version byte, h crypto.Hash, key crypto.Signer, pss bool, size int, l1 []byte) []byte {
 	digest := spdmTestHash(h, l1)
 	if version >= 0x12 {
 		m := bytes.Repeat([]byte("dmtf-spdm-v1.2.*"), 4)
@@ -261,7 +296,11 @@ func spdmTestSign(version byte, h crypto.Hash, key crypto.Signer, size int, l1 [
 		s.FillBytes(sig[size/2:])
 		return sig
 	}
-	sig, err := key.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: h.Size(), Hash: h})
+	var opts crypto.SignerOpts = h
+	if pss {
+		opts = &rsa.PSSOptions{SaltLength: h.Size(), Hash: h}
+	}
+	sig, err := key.Sign(rand.Reader, digest, opts)
 	if err != nil {
 		panic(err)
 	}
@@ -337,7 +376,7 @@ func (r *fakeSPDMResponder) handle(req []byte) []byte {
 			l1 = append(l1, r.vca...)
 		}
 		l1 = append(append(l1, req[:4+spdmNonceSize+1]...), resp...)
-		return append(resp, spdmTestSign(v, crypto.SHA384, r.key, 96, l1)...)
+		return append(resp, spdmTestSign(v, crypto.SHA384, r.key, false, 96, l1)...)
 	}
 	return []byte{v, spdmError, 0x07, 0}
 }
@@ -530,6 +569,72 @@ func TestDOEExchange_RefusesTruncatedAndOverlongObjects(t *testing.T) {
 	}
 }
 
+func TestDOEExchange_WaitsForADelayedAbort(t *testing.T) {
+	for name, tc := range map[string]struct {
+		errAfter int
+		request  uint8
+		cancel   bool
+		want     error
+	}{
+		"after a mailbox error":       {errAfter: 2, request: doeTypeDiscovery},
+		"after the context has ended": {request: doeTypeCMASPDM, cancel: true, want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The device answers no CMA/SPDM request.
+			device := &fakeDOEDevice{protocols: []uint32{doeVendorPCISIG}, errAfter: tc.errAfter, abortPolls: 3}
+			mailbox := &doeMailbox{config: device}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+
+			_, err := mailbox.exchange(ctx, doeVendorPCISIG, tc.request, []byte{0, 0, 0, 0})
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "abort", "the abort completed")
+			if tc.want != nil {
+				assert.ErrorIs(t, err, tc.want)
+			}
+			status, err := mailbox.read32(doeStatus)
+			require.NoError(t, err)
+			assert.Zero(t, status, "the mailbox is idle when the exchange returns")
+
+			device.errAfter = 0
+			_, err = mailbox.exchange(context.Background(), doeVendorPCISIG, doeTypeDiscovery, []byte{0, 0, 0, 0})
+			assert.NoError(t, err, "the next exchange on the mailbox starts clean")
+		})
+	}
+}
+
+func TestDOEExchange_ReportsAFailedAbort(t *testing.T) {
+	refused := errors.New("configuration write refused")
+	for name, tc := range map[string]struct {
+		device *fakeDOEDevice
+		want   string
+		cause  error
+	}{
+		"the abort write fails":     {device: &fakeDOEDevice{abortErr: refused}, want: "failed to abort the DOE mailbox", cause: refused},
+		"the mailbox stays busy":    {device: &fakeDOEDevice{abortPolls: -1}, want: "the DOE mailbox abort did not complete"},
+		"the error status persists": {device: &fakeDOEDevice{errStatus: true}, want: "the DOE mailbox abort did not complete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.device.protocols = []uint32{doeVendorPCISIG}
+			tc.device.errAfter = 2
+			mailbox := &doeMailbox{config: tc.device}
+			start := time.Now()
+
+			_, err := mailbox.exchange(context.Background(), doeVendorPCISIG, doeTypeDiscovery, []byte{0, 0, 0, 0})
+
+			assert.ErrorContains(t, err, "DOE mailbox reported an error", "the failure that led to the abort is kept")
+			assert.ErrorContains(t, err, tc.want)
+			if tc.cause != nil {
+				assert.ErrorIs(t, err, tc.cause)
+			}
+			assert.Less(t, time.Since(start), 10*doeTimeout, "the wait for the abort is bounded")
+		})
+	}
+}
+
 // twoMailboxDevice is a configuration space with two DOE mailboxes, 0x40
 // apart after an AER capability, each answered by its own fake device.
 type twoMailboxDevice struct {
@@ -659,36 +764,115 @@ func TestPCIGPUAttestor_RefusesEvidenceThatDoesNotVerify(t *testing.T) {
 	}
 }
 
-func TestVerifySPDMEvidence_RSAPSS(t *testing.T) {
+func TestSPDMChainLeaf_IssuerConstraints(t *testing.T) {
+	pathLen := func(n int) func(*x509.Certificate) {
+		return func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = n, n == 0 }
+	}
+	for name, tc := range map[string]struct {
+		root, intermediate []func(*x509.Certificate)
+		want               string
+	}{
+		"authorized issuers":             {intermediate: []func(*x509.Certificate){spdmTestCA}},
+		"path lengths that just fit":     {root: []func(*x509.Certificate){pathLen(1)}, intermediate: []func(*x509.Certificate){spdmTestCA, pathLen(0)}},
+		"intermediate without key usage": {intermediate: []func(*x509.Certificate){spdmTestCA, func(c *x509.Certificate) { c.KeyUsage = 0 }}},
+		"intermediate is not a CA":       {want: "certificate 2 is not issued"},
+		"intermediate without basic constraints": {
+			intermediate: []func(*x509.Certificate){func(c *x509.Certificate) {
+				c.BasicConstraintsValid = false
+				c.KeyUsage |= x509.KeyUsageCertSign
+			}},
+			want: "certificate 2 is not issued",
+		},
+		"intermediate may not sign certificates": {
+			intermediate: []func(*x509.Certificate){func(c *x509.Certificate) { c.IsCA = true }},
+			want:         "certificate 2 is not issued",
+		},
+		"root is not a CA": {
+			root:         []func(*x509.Certificate){func(c *x509.Certificate) { c.IsCA = false }},
+			intermediate: []func(*x509.Certificate){spdmTestCA},
+			want:         "certificate 1 is not issued",
+		},
+		"root path length exceeded": {
+			root:         []func(*x509.Certificate){pathLen(0)},
+			intermediate: []func(*x509.Certificate){spdmTestCA},
+			want:         "path length constraint",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rootKey, intermediateKey := mustECKey(), mustECKey()
+			root, rootCert := spdmTestCert("root", nil, rootKey, rootKey.Public(), tc.root...)
+			intermediate, intermediateCert := spdmTestCert("intermediate", rootCert, rootKey, intermediateKey.Public(), tc.intermediate...)
+			leaf, _ := spdmTestCert("leaf", intermediateCert, intermediateKey, mustECKey().Public())
+
+			got, err := spdmChainLeaf(spdmTestChain(crypto.SHA384, root, intermediate, leaf), crypto.SHA384)
+
+			if tc.want != "" {
+				assert.Nil(t, got)
+				assert.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, leaf, got.Raw)
+		})
+	}
+}
+
+func TestVerifySPDMEvidence_RSA(t *testing.T) {
 	rootKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
 	root, rootCert := spdmTestCert("RSA root", nil, rootKey, rootKey.Public())
-	leaf, _ := spdmTestCert("RSA leaf", rootCert, rootKey, leafKey.Public())
-	for name, version := range map[string]byte{"SPDM 1.1": 0x11, "SPDM 1.2": 0x12} {
-		t.Run(name, func(t *testing.T) {
-			vca := []byte("version capabilities algorithms")
-			req := append([]byte{version, spdmGetMeasurements, spdmMeasSignatureReq, spdmMeasAllBlocks}, bytes.Repeat([]byte{0x44}, spdmNonceSize+1)...)
-			body := []byte{version, spdmMeasurements, 0, 0, 0, 0, 0, 0}
-			var l1 []byte
-			if version >= 0x12 {
-				l1 = append(l1, vca...)
-			}
-			l1 = append(append(l1, req...), body...)
-			evidence := &spdmEvidence{
-				BaseAsymAlgo:         1 << 1, // RSAPSS 2048
-				BaseHashAlgo:         1 << 0, // SHA-256
-				VCA:                  vca,
-				MeasurementsRequest:  req,
-				MeasurementsResponse: append(body, spdmTestSign(version, crypto.SHA256, leafKey, 256, l1)...),
-				CertificateChain:     spdmTestChain(crypto.SHA256, root, leaf),
-			}
+	leafKeys, leaves := map[int]*rsa.PrivateKey{}, map[int][]byte{}
+	for _, bits := range []int{2048, 3072, 4096} {
+		leafKeys[bits], err = rsa.GenerateKey(rand.Reader, bits)
+		require.NoError(t, err)
+		leaves[bits], _ = spdmTestCert("RSA leaf", rootCert, rootKey, leafKeys[bits].Public())
+	}
+	for name, tc := range map[string]struct {
+		algo uint32
+		bits int
+		pss  bool
+	}{
+		"RSASSA 2048": {algo: 1 << 0, bits: 2048},
+		"RSASSA 3072": {algo: 1 << 2, bits: 3072},
+		"RSASSA 4096": {algo: 1 << 5, bits: 4096},
+		"RSAPSS 2048": {algo: 1 << 1, bits: 2048, pss: true},
+		"RSAPSS 3072": {algo: 1 << 3, bits: 3072, pss: true},
+		"RSAPSS 4096": {algo: 1 << 6, bits: 4096, pss: true},
+	} {
+		for versionName, version := range map[string]byte{"SPDM 1.1": 0x11, "SPDM 1.2": 0x12} {
+			t.Run(name+"/"+versionName, func(t *testing.T) {
+				vca := []byte("version capabilities algorithms")
+				req := append([]byte{version, spdmGetMeasurements, spdmMeasSignatureReq, spdmMeasAllBlocks}, bytes.Repeat([]byte{0x44}, spdmNonceSize+1)...)
+				body := []byte{version, spdmMeasurements, 0, 0, 0, 0, 0, 0}
+				var l1 []byte
+				if version >= 0x12 {
+					l1 = append(l1, vca...)
+				}
+				l1 = append(append(l1, req...), body...)
+				// signed is the evidence with a PSS or PKCS #1 v1.5 signature.
+				signed := func(pss bool) *spdmEvidence {
+					return &spdmEvidence{
+						BaseAsymAlgo:         tc.algo,
+						BaseHashAlgo:         1 << 0, // SHA-256
+						VCA:                  vca,
+						MeasurementsRequest:  bytes.Clone(req),
+						MeasurementsResponse: append(bytes.Clone(body), spdmTestSign(version, crypto.SHA256, leafKeys[tc.bits], pss, tc.bits/8, l1)...),
+						CertificateChain:     spdmTestChain(crypto.SHA256, root, leaves[tc.bits]),
+					}
+				}
 
-			require.NoError(t, verifySPDMEvidence(version, evidence))
+				require.NoError(t, verifySPDMEvidence(version, signed(tc.pss)))
 
-			evidence.MeasurementsRequest[4] ^= 0xff
-			assert.Error(t, verifySPDMEvidence(version, evidence), "a changed nonce does not verify")
-		})
+				evidence := signed(tc.pss)
+				evidence.MeasurementsRequest[4] ^= 0xff
+				assert.ErrorIs(t, verifySPDMEvidence(version, evidence), rsa.ErrVerification, "a changed nonce does not verify")
+
+				evidence = signed(tc.pss)
+				evidence.MeasurementsResponse[len(evidence.MeasurementsResponse)-1] ^= 0x01
+				assert.ErrorIs(t, verifySPDMEvidence(version, evidence), rsa.ErrVerification, "a changed signature does not verify")
+
+				assert.ErrorIs(t, verifySPDMEvidence(version, signed(!tc.pss)), rsa.ErrVerification, "a signature of the other RSA scheme does not verify")
+			})
+		}
 	}
 }

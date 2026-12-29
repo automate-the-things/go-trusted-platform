@@ -1,0 +1,3 @@
+# Public names: error-codes. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+SERVICE_NOT_CONFIGURED go-trusted-platform

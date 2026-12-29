@@ -80,3 +80,79 @@ type ErrInvalidFilter struct {
 func (e ErrInvalidFilter) Error() string {
 	return fmt.Sprintf("invalid filter: %s (expected format: key=value)", e.Filter)
 }
+
+// ErrInvalidAttestationFlag is returned when a flag of an attestation verb
+// has a value the verb cannot use
+type ErrInvalidAttestationFlag struct {
+	Flag   string
+	Reason string
+}
+
+// Error returns the error message
+func (e ErrInvalidAttestationFlag) Error() string {
+	return fmt.Sprintf("invalid --%s: %s", e.Flag, e.Reason)
+}
+
+// ErrAttestationNonceRequired is returned when evidence is to be checked
+// without the nonce it was asked for with
+type ErrAttestationNonceRequired struct{}
+
+// Error returns the error message
+func (e ErrAttestationNonceRequired) Error() string {
+	return "--nonce is required: give the nonce the evidence was asked for with"
+}
+
+// ErrInvalidEvidence is returned when a file holds no evidence this version
+// can send to be checked
+type ErrInvalidEvidence struct {
+	Path string
+	Err  error
+}
+
+// Error returns the error message
+func (e ErrInvalidEvidence) Error() string {
+	return fmt.Sprintf("cannot use the evidence in %s: %v", e.Path, e.Err)
+}
+
+// Unwrap returns the underlying error
+func (e ErrInvalidEvidence) Unwrap() error {
+	return e.Err
+}
+
+// ErrEvidenceFieldNotSent is returned when evidence has a field the check has
+// no place for
+type ErrEvidenceFieldNotSent struct {
+	Field string
+}
+
+// Error returns the error message
+func (e ErrEvidenceFieldNotSent) Error() string {
+	return fmt.Sprintf("the check does not take the field %s", e.Field)
+}
+
+// ErrEvidenceWriteFailed is returned when evidence could not be written whole
+type ErrEvidenceWriteFailed struct {
+	Err error
+}
+
+// Error returns the error message
+func (e ErrEvidenceWriteFailed) Error() string {
+	return fmt.Sprintf("failed to write the evidence: %v", e.Err)
+}
+
+// Unwrap returns the underlying error
+func (e ErrEvidenceWriteFailed) Unwrap() error {
+	return e.Err
+}
+
+// ErrAttestationNotVerified is returned when the server did not verify the
+// evidence of a virtual machine
+type ErrAttestationNotVerified struct {
+	ID     string
+	Reason string
+}
+
+// Error returns the error message
+func (e ErrAttestationNotVerified) Error() string {
+	return fmt.Sprintf("the attestation of %s is not verified: %s", e.ID, e.Reason)
+}

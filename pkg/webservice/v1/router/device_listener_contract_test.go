@@ -41,7 +41,7 @@ import (
 	sdkdevice "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/device"
 )
 
-// POST /api/v1/devices is served by two listeners: the webservice CRUD
+// POST /api/v1/platform/devices is served by two listeners: the webservice CRUD
 // handler and the daemon REST handler. They once disagreed — one synthesised
 // a serial for an empty body, the other refused it; one read the {device:{}}
 // envelope, the other ignored it (#484). These tests hold them to one
@@ -190,7 +190,7 @@ func TestDeviceCreate_BothListenersHonourOneContract(t *testing.T) {
 		t.Run(tc.body, func(t *testing.T) {
 			for _, build := range deviceListenerBuilders {
 				l := build(t)
-				w := l.serve(http.MethodPost, "/api/v1/devices", body)
+				w := l.serve(http.MethodPost, "/api/v1/platform/devices", body)
 
 				require.Equal(t, tc.status, w.Code, "%s: %s", l.name, w.Body.String())
 				if tc.want == nil {
@@ -263,8 +263,8 @@ func TestDeviceCreate_GoSDKIsRefusedAlikeOnBothListeners(t *testing.T) {
 // its own fails here, not in the field.
 func TestDeviceRoutes_SharedRoutesAgree(t *testing.T) {
 	shared := sharedBodyRoutes(t)
-	assert.Contains(t, shared, routeKey{http.MethodPost, "/api/v1/devices"})
-	assert.Contains(t, shared, routeKey{http.MethodPut, "/api/v1/devices/{id}"})
+	assert.Contains(t, shared, routeKey{http.MethodPost, "/api/v1/platform/devices"})
+	assert.Contains(t, shared, routeKey{http.MethodPut, "/api/v1/platform/devices/{id}"})
 
 	for _, route := range shared {
 		for name, body := range deviceBodies {

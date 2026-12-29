@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -139,10 +138,13 @@ func runSetBootDevice(flags *bmcFlags, device string, persistent bool, getFlags 
 	if err := doPost(ctx, client, url, payload, &resp); err != nil {
 		return err
 	}
+	// The endpoint repeats neither the profile ID nor the persistence.
+	resp.ProfileID = flags.profileID
+	resp.Persistent = persistent
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:    %s\nDevice:     %s\nPersistent: %t\n",
@@ -168,10 +170,12 @@ func runGetBootDevice(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	if err := doGet(ctx, client, url, &resp); err != nil {
 		return err
 	}
+	// The endpoint does not repeat the profile ID.
+	resp.ProfileID = flags.profileID
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:    %s\nDevice:     %s\nPersistent: %t\n",

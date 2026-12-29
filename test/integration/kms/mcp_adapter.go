@@ -601,6 +601,9 @@ func (m *MCPAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) (
 	if opts.Description != "" {
 		args["description"] = opts.Description
 	}
+	if len(opts.Tags) > 0 {
+		args["tags"] = opts.Tags
+	}
 	if opts.Owner != "" {
 		args["owner"] = opts.Owner
 	}
@@ -666,11 +669,14 @@ func (m *MCPAdapter) KeyGet(ctx context.Context, keyID string, version uint64) (
 	}, nil
 }
 
-// KeyList calls kms_list_keys. The tool takes a limit only; it has no cursor.
+// KeyList calls kms_list_keys, which takes a limit and a cursor.
 func (m *MCPAdapter) KeyList(ctx context.Context, opts KeyListOptions) (*KeyListResult, error) {
 	args := map[string]interface{}{}
 	if opts.Limit > 0 {
 		args["limit"] = opts.Limit
+	}
+	if opts.Cursor != "" {
+		args["cursor"] = opts.Cursor
 	}
 
 	var resp mcpKeyListResult

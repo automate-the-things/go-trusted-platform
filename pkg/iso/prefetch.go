@@ -19,11 +19,13 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -59,6 +61,10 @@ type ErrPackageNotFound struct {
 func (e *ErrPackageNotFound) Error() string {
 	return fmt.Sprintf("package not found: %s", e.Package)
 }
+
+// errIndexAbsent is a mirror's 404 for an APKINDEX: it does not carry the
+// repository, as opposed to failing to serve it.
+var errIndexAbsent = errors.New("the mirror has no such APKINDEX")
 
 // ErrAPKINDEXFailed indicates APKINDEX generation or retrieval failed.
 type ErrAPKINDEXFailed struct {
@@ -384,10 +390,17 @@ func (c *PreFetchConfig) installedPackages() []string {
 	// one exact kernel build, so the module follows the kernel package
 	// (jool-modules-lts with linux-lts, jool-modules-rpi with linux-rpi);
 	// a kernel with no module package gets none rather than a second kernel.
-	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
-		packages = append(packages, tpconfig.GatewaydPackagesFor(c.kernelPackage())...)
-	}
+	packages = append(packages, c.gatewayPackages()...)
 	return append(packages, c.ExtraPackages...)
+}
+
+// gatewayPackages is the gateway's Jool list (module, tools, openrc) when the
+// build installs it, nil otherwise.
+func (c *PreFetchConfig) gatewayPackages() []string {
+	if c.GatewayRole && !c.FIPS && !c.SkipKernel {
+		return tpconfig.GatewaydPackagesFor(c.kernelPackage())
+	}
+	return nil
 }
 
 // BuildLocalRepository downloads all packages and creates a local APK repository in the ISO.
@@ -425,6 +438,14 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 				Err:       &ErrPackageNotFound{Package: name},
 			}
 		}
+	}
+
+	// A gateway installs Jool offline from this repository, so a missing
+	// package or a module built for another kernel fails the build here,
+	// before anything is downloaded and before the marker is written,
+	// rather than at install.
+	if err := b.checkGatewayJool(); err != nil {
+		return err
 	}
 
 	// Resolve all dependencies
@@ -497,6 +518,66 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 		"total_packages", len(allPackages))
 
 	return nil
+}
+
+// checkGatewayJool refuses a gateway build whose index lacks the kernel or a
+// Jool package, or whose Jool module is not built for the kernel the index
+// carries. An Alpine kernel module package depends on one exact kernel build
+// (D:linux-lts=<version>); a module with no such constraint proves no pair
+// and is refused too. Each must be a package of that name: the index parser
+// drops the version a virtual provide carries, so a package that only provides
+// the name proves nothing about its version. A build with no gateway list is
+// not checked.
+func (b *PreFetchBuilder) checkGatewayJool() error {
+	jool := b.config.gatewayPackages()
+	if len(jool) == 0 {
+		return nil
+	}
+	kernelName := b.config.kernelPackage()
+	for _, name := range append([]string{kernelName}, jool...) {
+		if b.packageIndex[name] == nil {
+			return &ErrPreFetchFailed{
+				Operation: "resolve_packages",
+				Reason:    "the gateway's Jool translator needs a package the mirror does not carry (main and community indexes)",
+				Err:       &ErrPackageNotFound{Package: name},
+			}
+		}
+	}
+	kernel := b.packageIndex[kernelName]
+	module := b.packageIndex[jool[0]]
+	needed, ok := exactDependencyVersion(module.RawBlock, kernelName)
+	if !ok {
+		return &ErrPreFetchFailed{
+			Operation: "resolve_packages",
+			Reason: fmt.Sprintf("%s %s has no exact %s dependency, so nothing proves it matches kernel %s",
+				module.Name, module.Version, kernelName, kernel.Version),
+		}
+	}
+	if needed != kernel.Version {
+		return &ErrPreFetchFailed{
+			Operation: "resolve_packages",
+			Reason: fmt.Sprintf("%s %s needs %s=%s but the mirror carries %s %s",
+				module.Name, module.Version, kernelName, needed, kernelName, kernel.Version),
+		}
+	}
+	return nil
+}
+
+// exactDependencyVersion returns the version of an exact "<name>=<version>"
+// dependency on the D: line of a raw APKINDEX entry.
+func exactDependencyVersion(rawBlock, name string) (string, bool) {
+	for _, line := range strings.Split(rawBlock, "\n") {
+		deps, ok := strings.CutPrefix(line, "D:")
+		if !ok {
+			continue
+		}
+		for _, dep := range strings.Fields(deps) {
+			if version, ok := strings.CutPrefix(dep, name+"="); ok && version != "" {
+				return version, true
+			}
+		}
+	}
+	return "", false
 }
 
 // fetchMinirootfs downloads the alpine-minirootfs-<ver>-<arch>.tar.gz tarball
@@ -688,9 +769,12 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 	return nil
 }
 
-// loadPackageIndex downloads and parses APKINDEX from the main repository.
+// loadPackageIndex downloads and parses the mirror's main and community
+// indexes, and the platform's own when it has one, into a fresh index: a
+// builder used again keeps no entry of an earlier load.
 func (b *PreFetchBuilder) loadPackageIndex(ctx context.Context) error {
 	b.logger.Info("[PREFETCH] Loading package index from mirror")
+	b.packageIndex = make(map[string]*apkPackageEntry)
 
 	// Download APKINDEX for main repository
 	mainIndexURL := fmt.Sprintf("%s/v%s/main/%s/APKINDEX.tar.gz",
@@ -708,9 +792,16 @@ func (b *PreFetchBuilder) loadPackageIndex(ctx context.Context) error {
 		b.config.Mirror, b.config.Version, b.config.Architecture)
 
 	if err := b.downloadAndParseIndex(ctx, communityIndexURL); err != nil {
-		b.logger.Warn("[PREFETCH] Failed to load community repository index",
-			"error", err)
-		// Continue without community repo - not all packages may be available
+		// A mirror without a community repository is used as it is. One that
+		// fails to serve it is not: every community package would be left
+		// off the media and the build would still report success.
+		if !errors.Is(err, errIndexAbsent) {
+			return &ErrAPKINDEXFailed{
+				Repository: "community",
+				Err:        err,
+			}
+		}
+		b.logger.Warn("[PREFETCH] The mirror has no community repository", "url", communityIndexURL)
 	}
 
 	if b.config.PlatformAPKDir != "" {
@@ -737,6 +828,9 @@ func (b *PreFetchBuilder) downloadAndParseIndex(ctx context.Context, indexURL st
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return &WrappedError{Msg: "failed to download " + indexURL, Err: errIndexAbsent}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &MessageError{Msg: fmt.Sprintf("failed to download APKINDEX: HTTP %d", resp.StatusCode)}
 	}
@@ -864,10 +958,16 @@ func stripVersionConstraint(dep string) string {
 	return dep
 }
 
-// resolveAllDependencies resolves all dependencies for the given packages.
+// resolveAllDependencies resolves all dependencies for the given packages. It
+// returns the names of the packages themselves, never a name one provides, so
+// what is downloaded is exactly what was resolved.
 func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, error) {
 	resolved := make(map[string]bool)
 	visited := make(map[string]bool)
+	requested := make(map[string]bool, len(packages))
+	for _, name := range packages {
+		requested[name] = true
+	}
 
 	var resolve func(pkgName string) error
 	resolve = func(pkgName string) error {
@@ -882,7 +982,7 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 		visited[pkgName] = true
 
 		// Find package in index
-		pkg := b.findPackage(pkgName)
+		pkg := b.findProvider(pkgName, requested)
 		if pkg == nil {
 			b.logger.Warn("[PREFETCH] Package not found in index, skipping",
 				"package", pkgName)
@@ -896,7 +996,7 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 			}
 		}
 
-		resolved[pkgName] = true
+		resolved[pkg.Name] = true
 		return nil
 	}
 
@@ -919,21 +1019,34 @@ func (b *PreFetchBuilder) resolveAllDependencies(packages []string) ([]string, e
 
 // findPackage finds a package by name, checking direct name and provides.
 func (b *PreFetchBuilder) findPackage(name string) *apkPackageEntry {
-	// Direct lookup
+	return b.findProvider(name, nil)
+}
+
+// findProvider finds the package of that name, or else one that provides it:
+// a requested package first, then the first by name, so that two builds from
+// one index carry the same packages.
+func (b *PreFetchBuilder) findProvider(name string, requested map[string]bool) *apkPackageEntry {
 	if pkg, ok := b.packageIndex[name]; ok {
 		return pkg
 	}
 
-	// Check provides
+	var best *apkPackageEntry
 	for _, pkg := range b.packageIndex {
-		for _, provides := range pkg.Provides {
-			if provides == name {
-				return pkg
+		if !slices.Contains(pkg.Provides, name) {
+			continue
+		}
+		switch {
+		case best == nil:
+			best = pkg
+		case requested[pkg.Name] != requested[best.Name]:
+			if requested[pkg.Name] {
+				best = pkg
 			}
+		case pkg.Name < best.Name:
+			best = pkg
 		}
 	}
-
-	return nil
+	return best
 }
 
 // downloadPackages downloads all packages to the specified directory.

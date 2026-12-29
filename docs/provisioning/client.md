@@ -1,6 +1,6 @@
 # Provisioning Client
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `pkg/provisioning` client: profile fetch and activation over mTLS.
 
 mTLS-authenticated client for device profile fetching and activation.
@@ -56,8 +56,12 @@ type ClientConfig struct {
 }
 ```
 
+`FetchBootCertificate` (`pkg/provisioning/boot.go`) is a package function, not a
+method. A diskless node calls it before it has a client: it proves that it holds
+the IDevID key and gets back the certificate chain recorded at enrollment.
+
 `NewClient(config *ClientConfig, logger *logging.Logger)` rejects a missing
-certificate, private key or CA pool.
+certificate, private key or CA pool, and a nil config.
 
 ## Usage
 
@@ -127,6 +131,10 @@ func provisionWithRetry(ctx context.Context, client *provisioning.Client) error 
     return errProvisioningExhausted
 }
 ```
+
+`applyConfig` and `errProvisioningExhausted` are the caller's own. When only the
+activation fails, `FetchProfileAndActivate` returns the fetched profile together
+with the error.
 
 ## API Endpoints
 
@@ -228,6 +236,28 @@ type ActivateResponse struct {
 }
 ```
 
+### ACLConfig, RateLimitConfig and HeartbeatResponse
+
+```go
+type ACLConfig struct {
+    Name     string            `json:"name"`
+    Priority int               `json:"priority"`
+    Match    map[string]string `json:"match"`
+    Action   string            `json:"action"`
+}
+
+type RateLimitConfig struct {
+    IngressMbps int `json:"ingressMbps"`
+    EgressMbps  int `json:"egressMbps"`
+}
+
+type HeartbeatResponse struct {
+    DeviceID   uint64    `json:"device_id"`
+    Serial     string    `json:"serial"`
+    ReceivedAt time.Time `json:"received_at"`
+}
+```
+
 ## Error Types
 
 Sentinels from `pkg/provisioning/errors.go`; request errors wrap them, so test
@@ -240,8 +270,13 @@ with `errors.Is`.
 | `ErrMissingCABundle` | Missing CA certificates | No |
 | `ErrConnectionFailed` | Request could not be sent (network, TLS, timeout) | Yes |
 | `ErrServerError` | Server answered any status other than 200 | Depends on the status in the message |
-| `ErrInvalidResponse` | Malformed JSON | No |
+| `ErrInvalidResponse` | Malformed JSON, or a nil `ClientConfig` | No |
 | `ErrProfileFetchFailed`, `ErrActivationFailed`, `ErrHeartbeatFailed` | The request could not be built | No |
+
+A request timeout is reported as `ErrConnectionFailed`, not as `ErrTimeout`.
+`BootDelivery` and `FetchBootCertificate` have their own errors in the same file,
+all named `ErrBoot…`; `ErrCertificateChainInvalid` comes from
+`ParseCertificateChain`.
 
 ## Security
 

@@ -836,6 +836,10 @@ type NodeConfig struct {
 	Serial       string `yaml:"serial,omitempty" json:"serial,omitempty"`
 	BootModel    string `yaml:"boot_model,omitempty" json:"boot_model,omitempty"`
 
+	// Storage is the node's storage beyond the root it boots; see
+	// node_state_volume.go for the values and rules.
+	Storage *NodeStorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
+
 	// SwitchPort is the physical switch port this node is connected to
 	// (e.g., "Ethernet1/36"), recorded for operator verification. The port
 	// carries its class from the switch phase onward: a hypervisor trunk's
@@ -972,6 +976,7 @@ type nodeConfigYAML struct {
 	Architecture     string                      `yaml:"architecture,omitempty"`
 	Serial           string                      `yaml:"serial,omitempty"`
 	BootModel        string                      `yaml:"boot_model,omitempty"`
+	Storage          yaml.Node                   `yaml:"storage,omitempty"`
 	SwitchPort       string                      `yaml:"switch_port,omitempty"`
 	EKCert           string                      `yaml:"ek_cert,omitempty"`
 	EKCertFile       string                      `yaml:"ek_cert_file,omitempty"`
@@ -985,6 +990,11 @@ func (n *NodeConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&shadow); err != nil {
 		return err
 	}
+	storage, err := decodeNodeStorage(shadow.Hostname, &shadow.Storage)
+	if err != nil {
+		return err
+	}
+	n.Storage = storage
 	n.BMCAddress = shadow.BMCAddress
 	n.BMCUser = shadow.BMCUser
 	n.BMCPassword = shadow.BMCPassword
@@ -1392,6 +1402,9 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 			return err
 		}
 		if err := node.validateEKCert(); err != nil {
+			return err
+		}
+		if err := node.validateStateVolume(); err != nil {
 			return err
 		}
 
