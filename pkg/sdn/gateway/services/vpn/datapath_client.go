@@ -31,7 +31,8 @@ type DatapathPeers interface {
 // PeerConnectionWaiter reports the connections to the process that holds a
 // plane's peers. Connections are numbered from one: WaitPeerConnection
 // returns the number of the established connection once it is above after,
-// and reconnects by itself while it waits. A replaced connection may reach a
+// and reconnects by itself while it waits. It returns a connection that is
+// already there also when ctx has ended. A replaced connection may reach a
 // new process, which holds no peer, so the Service then installs the peers of
 // the live leases again (see reinstallPeers). *ipc.Client and DatapathPlane
 // satisfy it.

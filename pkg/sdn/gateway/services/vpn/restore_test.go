@@ -1271,6 +1271,26 @@ func TestReinstall_AnOwedExtensionWaitsForThePeer(t *testing.T) {
 	assert.False(t, r.svc.extensionOwed("l1"))
 }
 
+// A new process that answers an extension before the service has seen its
+// connection does not end the lease.
+func TestReinstall_AnExtensionAheadOfTheReinstallKeepsTheLease(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	lease := r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	r.svc.oweExtension(lease)
+	require.NoError(t, r.svc.Stop(ctx)) // nothing follows the connection
+	r.restartProcess(t)
+
+	r.svc.Sweep(ctx)
+	_, err := r.store.Get(ctx, "l1")
+	require.NoError(t, err)
+	assert.True(t, r.svc.extensionOwed("l1"))
+
+	require.NoError(t, r.svc.Start(ctx))
+	r.settle(t)
+	assert.True(t, r.plane.hosts("l1"))
+}
+
 // A connection replaced while the service is stopped is seen at its Start.
 func TestReinstall_AReplacementWhileStoppedIsSeenAtStart(t *testing.T) {
 	ctx := context.Background()

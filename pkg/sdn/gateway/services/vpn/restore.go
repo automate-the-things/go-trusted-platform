@@ -658,6 +658,25 @@ func (s *Service) reinstallPending(l *Lease) bool {
 	return due || owed
 }
 
+// peerConnectionReplaced reports whether the plane of kind is connected over
+// a connection followPeerConnection has not seen yet. Ask it before
+// reinstallPending: a connection seen in between is due there.
+func (s *Service) peerConnectionReplaced(ctx context.Context, kind DataPlaneKind) bool {
+	w, ok := s.deps.DataPlanes[kind].(PeerConnectionWaiter)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	seen := max(s.peerConnection[kind], firstPeerConnection)
+	s.mu.Unlock()
+	// An ended context makes the wait a look: it returns a connection that
+	// is there, and does not wait for one.
+	look, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := w.WaitPeerConnection(look, seen)
+	return err == nil
+}
+
 // peerRemovalOwed reports whether the removal of l's peer is owed to the
 // Sweep: its lease was rejected or revoked, whatever the store still holds.
 func (s *Service) peerRemovalOwed(l *Lease) bool {

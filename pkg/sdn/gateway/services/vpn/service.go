@@ -531,6 +531,11 @@ func (s *Service) retryOwedExtension(ctx context.Context, probe *Lease) {
 	if err := ext.ExtendPeer(ctx, lease); err != nil {
 		var nf *ErrLeaseNotFound
 		if errors.As(err, &nf) {
+			if s.peerConnectionReplaced(ctx, lease.DataPlane) || s.reinstallPending(lease) {
+				// A new process answered, before its peers are
+				// installed again: the lease lives on.
+				return
+			}
 			// The host already expired the peer: the lease is dead. The
 			// obligation is paid only once the store records the
 			// revocation (revoke clears it then).
