@@ -273,7 +273,7 @@ func (r *ToolRegistry) executeKMSListKeys(ctx context.Context, args map[string]i
 		limit = 50
 	}
 
-	result, err := r.service.KMSListKeys(ctx, limit, 0)
+	result, err := r.service.KMSListKeys(ctx, limit, getString(args, "cursor"))
 	if err != nil {
 		return nil, err
 	}

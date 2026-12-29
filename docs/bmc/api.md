@@ -221,7 +221,8 @@ REST request/response detail:
   `replace_certificate`, `rotate_password`, `dns_register`, `dane_publish`, and
   an optional `device_id` (a decimal string). An absent boolean keeps the
   profile's stored default. An absent `device_id` means the device already
-  enrolled at the profile's BMC host; with none enrolled the call is `409`.
+  enrolled at the profile's BMC host and port; with none enrolled, or one that
+  cannot be told apart from another controller's, the call is `409`.
   `{}` is a valid body, an empty body is `400`. The
   response is `EnrollResponse`, whose `steps[]` is `{name, ok, detail}` per
   step. `503` `ErrBMCEnrollerNotAvailable` when the enroller is not wired;

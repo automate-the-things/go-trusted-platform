@@ -1984,6 +1984,11 @@ integration-test-compute-vm: build-devcontainer
 integration-test-compute-vm-power: build-devcontainer
 	$(call run-integration-suite,compute-vm-power)
 
+## integration-test-conformance: Run the provider conformance suite (test/integration/conformance) in devcontainer
+.PHONY: integration-test-conformance
+integration-test-conformance: build-devcontainer
+	$(call run-integration-suite,conformance)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer

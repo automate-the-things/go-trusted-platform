@@ -447,21 +447,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		})
 	}
 
-	// Step 4: Initialize per-tenant barrier (non-fatal on failure)
-	if m.tenantBarrierClient != nil {
-		if barrierErr := m.initTenantBarrierInternal(ctx, tenantID); barrierErr != nil {
-			m.logger.Warn("failed to initialize per-tenant barrier during creation; barrier can be initialized later",
-				slog.String("tenant_id", tenantID),
-				slog.Any("error", barrierErr),
-			)
-		} else {
-			m.logger.Info("per-tenant barrier initialized",
-				slog.String("tenant_id", tenantID),
-			)
-		}
-	}
-
-	// Step 5: Store the quotas the request carries. A tenant with none keeps
+	// Step 4: Store the quotas the request carries. A tenant with none keeps
 	// no record and has the defaults. Last, so an undone create leaves none.
 	if req.ComputeQuota != nil || req.NetworkQuota != nil || req.StorageQuota != nil {
 		if err := m.storeLimits(ctx, entity); err != nil {
@@ -1193,10 +1179,12 @@ func (m *Manager) GetTenantDEKStatus(ctx context.Context, tenantID string) (*DEK
 // Per-tenant barrier operations
 // ---------------------------------------------------------------------------
 
-// InitTenantBarrier explicitly initializes the per-tenant barrier for the
-// given tenant. This is useful when the automatic initialization during
-// CreateTenant was skipped or failed.
-func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+// InitTenantBarrier initializes the per-tenant barrier of the given tenant with
+// the operator's passphrase. The passphrase is refused when it is empty
+// (ErrBarrierPassphraseRequired) and is otherwise handed on byte for byte; the
+// manager derives, keeps and logs none. The slice stays the caller's, to clear
+// once the call returns.
+func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
@@ -1205,12 +1193,33 @@ func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error 
 		return ErrInvalidRequest{Reason: "tenant barrier client is not configured"}
 	}
 
+	if len(passphrase) == 0 {
+		return ErrBarrierPassphraseRequired{TenantID: tenantID}
+	}
+
 	// Verify tenant exists
 	if _, err := m.GetTenant(ctx, tenantID); err != nil {
 		return err
 	}
 
-	return m.initTenantBarrierInternal(ctx, tenantID)
+	req := &quicbaassdk.QRDBTenantBarrierInitRequest{
+		TenantID:   tenantID,
+		Passphrase: passphrase,
+	}
+
+	if err := m.tenantBarrierClient.TenantBarrierInit(ctx, req); err != nil {
+		return ErrBarrierOperationFailed{
+			TenantID:  tenantID,
+			Operation: "init",
+			Err:       err,
+		}
+	}
+
+	m.logger.Info("per-tenant barrier initialized",
+		slog.String("tenant_id", tenantID),
+	)
+
+	return nil
 }
 
 // UnsealTenantBarrier explicitly unseals a per-tenant barrier using the
@@ -1593,26 +1602,5 @@ func (m *Manager) deleteTenantDEK(ctx context.Context, tenantID string) error {
 	if _, err := m.dekClient.DeleteTenantDEK(ctx, req); err != nil {
 		return err
 	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Per-tenant barrier internal methods
-// ---------------------------------------------------------------------------
-
-// initTenantBarrierInternal calls the SDK to initialize the per-tenant barrier.
-func (m *Manager) initTenantBarrierInternal(ctx context.Context, tenantID string) error {
-	req := &quicbaassdk.QRDBTenantBarrierInitRequest{
-		TenantID: tenantID,
-	}
-
-	if err := m.tenantBarrierClient.TenantBarrierInit(ctx, req); err != nil {
-		return ErrBarrierOperationFailed{
-			TenantID:  tenantID,
-			Operation: "init",
-			Err:       err,
-		}
-	}
-
 	return nil
 }
