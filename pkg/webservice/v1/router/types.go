@@ -34,7 +34,13 @@ type RootRouter interface {
 	// mounted anything.
 	RegisterEdgeRoutes(root *mux.Router, baseURI string) bool
 	// RegisterProvisioningRoutes mounts only the boot-time config fetch
-	// (GET baseURI/devices/config) a provisioning listener carries, and
+	// (GET baseURI/platform/devices/config) a provisioning listener carries, and
 	// reports whether it mounted it (#177).
 	RegisterProvisioningRoutes(root *mux.Router, baseURI string) bool
+	// RegisterCanonicalRoutes mounts the trust-bootstrap bundle at its
+	// canonical host-root path (GET /v1/ca/bootstrap).
+	RegisterCanonicalRoutes(root *mux.Router)
+	// MountSurface mounts the route table a listener of surface carries
+	// (edge, provisioning, or full) and reports whether it mounted any.
+	MountSurface(root *mux.Router, surface, baseURI string) (bool, error)
 }

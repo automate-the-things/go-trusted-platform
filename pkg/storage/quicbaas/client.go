@@ -58,7 +58,7 @@ type Client struct {
 // facadeEntityTypes are the entity types the factory serves from the qrdb
 // facade: Put, Get, Delete, Query and
 // List all use the facade for them.
-var facadeEntityTypes = []string{entityTypeInvitation, entityTypeRegistration, entityTypeUser, entityTypeWebAuthn, entityTypeZone}
+var facadeEntityTypes = []string{entityTypeInvitation, entityTypeRegistration, entityTypeUser, entityTypeWebAuthn}
 
 // setFacadeStore points Put, Get, Delete, Query, List and ListEntityTypes at the qrdb data store for
 // the facade entity types.
@@ -300,10 +300,12 @@ func (c *Client) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// Close SDK client
+	// Close the SDK client. A close that fails leaves the client started
+	// and returns the error, so the caller keeps it and a later Stop tries
+	// the close again (#3466).
 	if c.sdk != nil {
 		if err := c.sdk.Close(); err != nil {
-			c.logger.Warn("QuicBaaS SDK close error", "error", err)
+			return fmt.Errorf("close QuicBaaS SDK client: %w", err)
 		}
 	}
 
@@ -311,6 +313,22 @@ func (c *Client) Stop(ctx context.Context) error {
 	c.closed.Store(true)
 	c.logger.Debug("QuicBaaS client stopped")
 	return nil
+}
+
+// renew opens again, in place, a client that Stop has closed: the SDK client
+// it closed, the service it wrapped and the adopted facade store are dropped,
+// so the next Start or StartWithService builds a new SDK client, and handles
+// taken from the factory stay valid. A client that is not closed is left as
+// it is. The factory calls it after a failed Start's rollback (#3556).
+func (c *Client) renew() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed.Load() {
+		return
+	}
+	c.sdk, c.service, c.facade = nil, nil, nil
+	c.started.Store(false)
+	c.closed.Store(false)
 }
 
 // Service returns the underlying QuicBaaS service for embedded mode.
@@ -412,9 +430,9 @@ func (c *Client) Get(ctx context.Context, entityType string, id uint64, shardID 
 	if err != nil {
 		// QuicBaaS returns a not-found error instead of found=false.
 		// Convert to our semantic: return found=false for not-found cases.
-		// Check both typed errors and string patterns since errors may be
-		// wrapped through multiple transport layers.
-		if IsNotFound(err) || isNotFoundString(err) {
+		// The error's type decides, never its text: every transport types a
+		// miss, and a fault may say "not found" too ("leader not found").
+		if IsNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, ErrOperationFailed{Operation: "get", Cause: err}
@@ -574,6 +592,7 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 	// page token is the last name of the previous page.
 	var merged []string
 	token := ""
+	seen := map[string]struct{}{}
 	for page := 0; ; page++ {
 		if page >= maxEntityTypePages {
 			return nil, "", 0, ErrOperationFailed{
@@ -589,6 +608,15 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 		if resp.NextPageToken == "" {
 			break
 		}
+		// A token the upstream already returned would loop over the same
+		// pages: fail rather than answer a partial list.
+		if _, dup := seen[resp.NextPageToken]; dup {
+			return nil, "", 0, ErrOperationFailed{
+				Operation: "listEntityTypes",
+				Cause:     fmt.Errorf("upstream repeated entity type page token %q", resp.NextPageToken),
+			}
+		}
+		seen[resp.NextPageToken] = struct{}{}
 		token = resp.NextPageToken
 	}
 	present, err := c.facadeTypesPresent(ctx)
@@ -617,7 +645,7 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 
 // maxEntityTypePages bounds the upstream pages ListEntityTypes reads when it
 // merges facade types into the upstream set.
-const maxEntityTypePages = 100
+const maxEntityTypePages = 1000
 
 // entityTypeUpstreamPageSize is the page size of each upstream request when
 // ListEntityTypes merges facade types: the caller's page size pages the

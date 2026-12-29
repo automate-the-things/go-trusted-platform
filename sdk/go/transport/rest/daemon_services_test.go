@@ -1,9 +1,23 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -42,8 +57,6 @@ func (r *daemonServicesRecorder) recorded() []string {
 	return append([]string(nil), r.requests...)
 }
 
-const daemonActionReply = `{"service":"dns","action":"start","success":true,"message":"done"}`
-
 const daemonSDNStatusReply = `{"name":"sdn","status":"running","started_at":"2026-01-02T03:04:05Z",` +
 	`"uptime":"1h0m0s","start_count":2,"stop_count":1,"last_error":"x"}`
 
@@ -57,15 +70,6 @@ func TestDaemonServices_PathCarriesServiceName(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"start", platformv1.PlatformDaemon_StartService_FullMethodName,
-			&platformv1.StartServiceRequest{Service: dns}, &platformv1.StartServiceResponse{},
-			daemonActionReply, "POST /api/v1/services/dns/start"},
-		{"stop", platformv1.PlatformDaemon_StopService_FullMethodName,
-			&platformv1.StopServiceRequest{Service: dns}, &platformv1.StopServiceResponse{},
-			daemonActionReply, "POST /api/v1/services/dns/stop"},
-		{"restart", platformv1.PlatformDaemon_RestartService_FullMethodName,
-			&platformv1.RestartServiceRequest{Service: dns}, &platformv1.RestartServiceResponse{},
-			daemonActionReply, "POST /api/v1/services/dns/restart"},
 		{"status", platformv1.PlatformDaemon_GetServiceStatus_FullMethodName,
 			&platformv1.GetServiceStatusRequest{Service: dns}, &platformv1.GetServiceStatusResponse{},
 			`{"name":"dns","status":"running"}`, "GET /api/v1/services/dns"},
@@ -211,101 +215,6 @@ func TestDaemonServices_HealthFollowsStatus(t *testing.T) {
 	}
 }
 
-func TestDaemonServices_ActionReplyFillsStatus(t *testing.T) {
-	rec := &daemonServicesRecorder{reply: `{"service":"dns","action":"restart","success":false,"message":"busy"}`}
-	a, _ := adapterAgainst(t, rec.handle)
-	ctx := context.Background()
-
-	restart := &platformv1.RestartServiceResponse{}
-	if err := a.Connection().Invoke(ctx, platformv1.PlatformDaemon_RestartService_FullMethodName,
-		&platformv1.RestartServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_DNS}, restart); err != nil {
-		t.Fatalf("restart: %v", err)
-	}
-	if restart.GetStatus().GetSuccess() || restart.GetStatus().GetMessage() != "busy" {
-		t.Errorf("restart status = %v", restart.GetStatus())
-	}
-	if restart.GetService().GetType() != platformv1.ServiceType_SERVICE_TYPE_DNS ||
-		restart.GetService().GetName() != "dns" {
-		t.Errorf("restart service = %v", restart.GetService())
-	}
-
-	rec.reply = daemonActionReply
-	start := &platformv1.StartServiceResponse{}
-	if err := a.Connection().Invoke(ctx, platformv1.PlatformDaemon_StartService_FullMethodName,
-		&platformv1.StartServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_DNS}, start); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if !start.GetStatus().GetSuccess() || start.GetStatus().GetMessage() != "done" {
-		t.Errorf("start status = %v", start.GetStatus())
-	}
-	if start.GetService().GetType() != platformv1.ServiceType_SERVICE_TYPE_DNS {
-		t.Errorf("start service = %v", start.GetService())
-	}
-
-	stop := &platformv1.StopServiceResponse{}
-	if err := a.Connection().Invoke(ctx, platformv1.PlatformDaemon_StopService_FullMethodName,
-		&platformv1.StopServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_DNS}, stop); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !stop.GetStatus().GetSuccess() || stop.GetStatus().GetMessage() != "done" {
-		t.Errorf("stop status = %v", stop.GetStatus())
-	}
-}
-
-// TestDaemonServices_ConflictKeepsTheGRPCCode reads each 409 the daemon's
-// service routes answer as the gRPC service's code: only a start of a running
-// service is AlreadyExists; a stop of a stopped service and any action on a
-// process-owned service are FailedPrecondition.
-func TestDaemonServices_ConflictKeepsTheGRPCCode(t *testing.T) {
-	var body string
-	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPost {
-			_, _ = io.WriteString(w, `{"status":"ok"}`)
-			return
-		}
-		w.WriteHeader(http.StatusConflict)
-		_, _ = io.WriteString(w, body)
-	})
-	ctx := context.Background()
-	dns := platformv1.ServiceType_SERVICE_TYPE_DNS
-	const owned = `{"error":"service compute is not controllable: owned by the process"}`
-	cases := []struct {
-		name   string
-		method string
-		req    proto.Message
-		reply  proto.Message
-		body   string
-		want   codes.Code
-	}{
-		{"start running", platformv1.PlatformDaemon_StartService_FullMethodName,
-			&platformv1.StartServiceRequest{Service: dns}, &platformv1.StartServiceResponse{},
-			`{"error":"service already running: dns"}`, codes.AlreadyExists},
-		{"start owned", platformv1.PlatformDaemon_StartService_FullMethodName,
-			&platformv1.StartServiceRequest{Service: dns}, &platformv1.StartServiceResponse{},
-			owned, codes.FailedPrecondition},
-		{"stop stopped", platformv1.PlatformDaemon_StopService_FullMethodName,
-			&platformv1.StopServiceRequest{Service: dns}, &platformv1.StopServiceResponse{},
-			`{"error":"service is not running: dns"}`, codes.FailedPrecondition},
-		{"stop owned", platformv1.PlatformDaemon_StopService_FullMethodName,
-			&platformv1.StopServiceRequest{Service: dns}, &platformv1.StopServiceResponse{},
-			owned, codes.FailedPrecondition},
-		{"restart owned", platformv1.PlatformDaemon_RestartService_FullMethodName,
-			&platformv1.RestartServiceRequest{Service: dns}, &platformv1.RestartServiceResponse{},
-			owned, codes.FailedPrecondition},
-	}
-	for _, tc := range cases {
-		body = tc.body
-		err := a.Connection().Invoke(ctx, tc.method, tc.req, tc.reply)
-		if status.Code(err) != tc.want {
-			t.Errorf("%s: code = %s (%v), want %s", tc.name, status.Code(err), err, tc.want)
-		}
-		if msg := status.Convert(err).Message(); msg == "" || msg[0] == '{' {
-			t.Errorf("%s: message = %q, want the envelope's error", tc.name, msg)
-		}
-	}
-}
-
 // TestDeviceAttest_ConflictIsFailedPrecondition reads a 409 from the attest
 // route as the challenge refusing (FailedPrecondition, #2136), not the
 // generic POST-409-is-AlreadyExists.
@@ -431,32 +340,26 @@ func TestPXEService_RegisterConflictIsAlreadyExists(t *testing.T) {
 }
 
 func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
-	dns := platformv1.ServiceType_SERVICE_TYPE_DNS
 	cases := []struct {
 		name   string
 		method string
 		req    proto.Message
 		reply  proto.Message
 	}{
-		{"start unspecified", platformv1.PlatformDaemon_StartService_FullMethodName,
-			&platformv1.StartServiceRequest{}, &platformv1.StartServiceResponse{}},
 		{"status unknown type", platformv1.PlatformDaemon_GetServiceStatus_FullMethodName,
 			&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType(99)}, &platformv1.GetServiceStatusResponse{}},
-		{"list types filter", platformv1.PlatformDaemon_ListServices_FullMethodName,
-			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{dns}}, &platformv1.ListServicesResponse{}},
-		{"list statuses filter", platformv1.PlatformDaemon_ListServices_FullMethodName,
-			&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}},
-			&platformv1.ListServicesResponse{}},
-		{"stop force", platformv1.PlatformDaemon_StopService_FullMethodName,
-			&platformv1.StopServiceRequest{Service: dns, Force: true}, &platformv1.StopServiceResponse{}},
-		{"stop timeout", platformv1.PlatformDaemon_StopService_FullMethodName,
-			&platformv1.StopServiceRequest{Service: dns, TimeoutSeconds: 5}, &platformv1.StopServiceResponse{}},
-		{"restart timeout", platformv1.PlatformDaemon_RestartService_FullMethodName,
-			&platformv1.RestartServiceRequest{Service: dns, TimeoutSeconds: 5}, &platformv1.RestartServiceResponse{}},
+		{"list with another request type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&emptypb.Empty{}, &platformv1.ListServicesResponse{}},
+		{"list unspecified type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}}, &platformv1.ListServicesResponse{}},
+		{"list unknown type", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType(99)}}, &platformv1.ListServicesResponse{}},
+		{"list unspecified status", platformv1.PlatformDaemon_ListServices_FullMethodName,
+			&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}}, &platformv1.ListServicesResponse{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := &daemonServicesRecorder{reply: daemonActionReply}
+			rec := &daemonServicesRecorder{reply: `{"services":[],"count":0}`}
 			a, _ := adapterAgainst(t, rec.handle)
 			err := a.Connection().Invoke(context.Background(), tc.method, tc.req, tc.reply)
 			if status.Code(err) != codes.InvalidArgument {
@@ -464,6 +367,112 @@ func TestDaemonServices_RefusedBeforeTheWire(t *testing.T) {
 			}
 			if got := rec.recorded(); len(got) != 0 {
 				t.Fatalf("requests = %v, want none", got)
+			}
+		})
+	}
+}
+
+// TestDaemonServices_ListReadsATypedNilRequestAsEmpty requires a typed nil
+// ListServicesRequest to list every service, as the empty request does (#3577).
+func TestDaemonServices_ListReadsATypedNilRequestAsEmpty(t *testing.T) {
+	rec := &daemonServicesRecorder{reply: `{"services":[{"name":"tpm","status":"running"},{"name":"dns","status":"stopped"}],"count":2}`}
+	a, _ := adapterAgainst(t, rec.handle)
+	reply := &platformv1.ListServicesResponse{}
+	var req *platformv1.ListServicesRequest
+	if err := a.Connection().Invoke(context.Background(),
+		platformv1.PlatformDaemon_ListServices_FullMethodName, req, reply); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := rec.recorded(); len(got) != 1 || got[0] != "GET /api/v1/services" {
+		t.Fatalf("requests = %v, want one unfiltered list", got)
+	}
+	if got := len(reply.GetServices()); got != 2 {
+		t.Fatalf("services = %d, want 2", got)
+	}
+}
+
+// TestDaemonServices_ListFilterHoldsAgainstADaemonThatIgnoresIt requires a
+// filtered ListServices to return only the matching services from a daemon
+// that ignores the query and answers every service, as v0.2.1-alpha does (#3577).
+func TestDaemonServices_ListFilterHoldsAgainstADaemonThatIgnoresIt(t *testing.T) {
+	tpm, dns := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS
+	running, stopped := platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED
+	cases := []struct {
+		name string
+		req  *platformv1.ListServicesRequest
+		want string
+	}{
+		{"no filter", &platformv1.ListServicesRequest{}, "tpm,dns"},
+		{"type", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm}}, "tpm"},
+		{"status", &platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{stopped}}, "dns"},
+		{"both types", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm, dns}}, "tpm,dns"},
+		{"type and status", &platformv1.ListServicesRequest{
+			Types: []platformv1.ServiceType{dns}, Statuses: []platformv1.ServiceStatus{running}}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &daemonServicesRecorder{reply: `{"services":[{"name":"tpm","status":"running"},{"name":"dns","status":"stopped"}],"count":2}`}
+			a, _ := adapterAgainst(t, rec.handle)
+			reply := &platformv1.ListServicesResponse{}
+			if err := a.Connection().Invoke(context.Background(),
+				platformv1.PlatformDaemon_ListServices_FullMethodName, tc.req, reply); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var names []string
+			for _, svc := range reply.GetServices() {
+				names = append(names, svc.GetName())
+			}
+			if got := strings.Join(names, ","); got != tc.want {
+				t.Fatalf("services = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDaemonServices_ListFilterTravelsAsQuery requires a filtered
+// ListServices to carry its filter as the daemon's comma-separated types
+// and statuses query parameters (#3463).
+func TestDaemonServices_ListFilterTravelsAsQuery(t *testing.T) {
+	cases := []struct {
+		name string
+		req  *platformv1.ListServicesRequest
+		want string
+	}{
+		{"none", &platformv1.ListServicesRequest{}, ""},
+		{"types", &platformv1.ListServicesRequest{Types: []platformv1.ServiceType{
+			platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_DNS}}, "types=tpm%2Cdns"},
+		{"statuses", &platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{
+			platformv1.ServiceStatus_SERVICE_STATUS_RUNNING}}, "statuses=running"},
+		{"both", &platformv1.ListServicesRequest{
+			Types:    []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_SDN},
+			Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_STOPPED}},
+			"statuses=stopped&types=sdn"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/health/live" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				mu.Lock()
+				got = append(got, r.Method+" "+r.URL.Path+" "+r.URL.RawQuery)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"services":[],"count":0}`)
+			})
+			err := a.Connection().Invoke(context.Background(),
+				platformv1.PlatformDaemon_ListServices_FullMethodName, tc.req, &platformv1.ListServicesResponse{})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := "GET /api/v1/services " + tc.want
+			if len(got) != 1 || got[0] != want {
+				t.Fatalf("requests = %q, want [%q]", got, want)
 			}
 		})
 	}

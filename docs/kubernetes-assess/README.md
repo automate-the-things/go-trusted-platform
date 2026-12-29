@@ -1,12 +1,29 @@
 # Kubernetes assess
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
-The first step of migration. It reads and reports; it changes nothing. It is built only under the shared `kubernetes` build tag, on in the server build and off in device and appliance profiles. Design: [architecture](../kubernetes/architecture.md#62-assess-and-import).
+The first step of migration: `platformctl kube assess` reads Kubernetes objects and reports how each one maps to the platform. It reads and reports; it changes nothing. Design: [architecture](../kubernetes/architecture.md#62-assess-and-import). Implementation: [engineering](engineering.md).
+
+## Use
+
+```bash
+platformctl kube assess app.yaml            # a manifest file
+platformctl kube assess manifests/          # a directory of manifests
+helm template my-chart | platformctl kube assess -
+platformctl kube assess --kubeconfig ~/.kube/config --namespace web   # a live cluster
+```
+
+Every object is classified as `native`, `api-front`, `full-kubernetes` or `unsupported`, with the field and the reason. The report uses the format of the global `--output` flag. `--fail-on <class>` also makes the command exit non-zero when an object is of that class or worse.
+
+A live cluster is read by a separate program, `platformctl-kube-reader` (module `kubernetes/`), so `platformctl` links no Kubernetes module. `platformctl` takes the reader from `--reader`, then `$PLATFORMCTL_KUBE_READER`, then its own directory, then `PATH`. The reader runs on the machine that runs `platformctl`, with the access of the kubeconfig (`--kube-context` selects a context). It reads Secrets as metadata only, and a resource it may not list is an error.
+
+The command is part of builds with the `kubernetes` tag, which is on by default. Without the tag it fails with `ErrNotBuilt`.
 
 ## Acceptance
 
-`platformctl kube assess` classifies every object of a manifest set, a rendered chart or a live cluster read through a read-only kubeconfig as native after import, API front, full Kubernetes or unsupported, naming the field and the reason, and lists every image with whether it is signed and has provenance. Manifests and rendered charts are read without linking a Kubernetes module; a live cluster is read by a separate binary (`kubernetes-commands`).
+- Every object of the input has a class, and every finding that is not `native` names its field and reason.
+- An input that cannot be read in full is an error, not a partial report.
+- The classes come from one rule table, `pkg/kubemap`.

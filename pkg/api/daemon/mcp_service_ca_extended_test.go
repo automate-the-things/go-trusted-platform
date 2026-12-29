@@ -413,7 +413,7 @@ func TestMCPServiceProvider_CAIssue_WithSANsExtended(t *testing.T) {
 	_, err := provider.CAIssue(ctx, &mcp.CAIssueRequest{
 		CommonName:     "test.example.com",
 		DNSNames:       []string{"www.example.com", "api.example.com"},
-		IPAddresses:    []string{"192.168.1.1", "10.0.0.1"},
+		IPAddresses:    []string{"192.0.2.1", "198.18.0.1"},
 		EmailAddresses: []string{"admin@example.com", "support@example.com"},
 		URIs:           []string{"spiffe://cluster.local/ns/default/sa/myservice"},
 	})
@@ -522,53 +522,7 @@ func TestMCPServiceProvider_CAList_SuccessExtended(t *testing.T) {
 		Logger: slog.Default(),
 	})
 
-	_, err := provider.CAList(ctx, 10, "", "active")
-	if err == nil {
-		t.Fatal("expected error for nil CA service")
-	}
-
-	svcErr, ok := err.(ErrServiceNotAvailable)
-	if !ok {
-		t.Fatalf("expected ErrServiceNotAvailable, got %T: %v", err, err)
-	}
-	if svcErr.Service != "ca" {
-		t.Errorf("expected service='ca', got %q", svcErr.Service)
-	}
-}
-
-func TestMCPServiceProvider_CAList_ErrorExtended(t *testing.T) {
-	ctx := context.Background()
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		Logger: slog.Default(),
-	})
-
-	_, err := provider.CAList(ctx, 50, "", "")
-	if err == nil {
-		t.Fatal("expected error from CA service")
-	}
-}
-
-func TestMCPServiceProvider_CAList_WithDefaultPageSizeExtended(t *testing.T) {
-	ctx := context.Background()
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		Logger: slog.Default(),
-	})
-
-	// Test with limit=0 which should use default page size
-	_, err := provider.CAList(ctx, 0, "", "")
-	if err == nil {
-		t.Fatal("expected error for nil CA service")
-	}
-}
-
-func TestMCPServiceProvider_CAList_WithCursorExtended(t *testing.T) {
-	ctx := context.Background()
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		Logger: slog.Default(),
-	})
-
-	// Test with cursor parameter
-	_, err := provider.CAList(ctx, 25, "cursor-token", "revoked")
+	_, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{})
 	if err == nil {
 		t.Fatal("expected error for nil CA service")
 	}

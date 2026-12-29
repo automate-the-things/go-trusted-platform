@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,8 +35,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -180,8 +183,7 @@ func TestShutdown_LeavesProcessOwnedServicesAlone(t *testing.T) {
 	require.NoError(t, svc.RegisterService(newOwnedService("tpm", true)))
 	controlled := newMockService("dns")
 	require.NoError(t, svc.RegisterService(controlled))
-	_, err = svc.StartService(context.Background(), &platformv1.StartServiceRequest{Service: platformv1.ServiceType_SERVICE_TYPE_DNS})
-	require.NoError(t, err)
+	startForTest(t, svc, "dns")
 
 	resp, err := svc.Shutdown(context.Background(), &platformv1.ShutdownRequest{Graceful: true})
 	require.NoError(t, err)
@@ -190,38 +192,39 @@ func TestShutdown_LeavesProcessOwnedServicesAlone(t *testing.T) {
 	assert.Equal(t, int32(1), controlled.stopCount.Load(), "a registry-controlled service is still stopped")
 }
 
-// A registry-controlled service is driven for real: each verb changes the
-// service's own state, and status reports that state.
-func TestControllableService_VerbsChangeRealState(t *testing.T) {
+// TestListServices_ReportsRealState pins row daemon (#3329): with no verb to
+// drive them, listing and status report each subsystem as its probe sees it,
+// and follow the probe as it changes.
+func TestListServices_ReportsRealState(t *testing.T) {
 	svc, err := NewService(DefaultConfig())
 	require.NoError(t, err)
-	mock := newMockService("dns")
-	require.NoError(t, svc.RegisterService(mock))
-	ctx := context.Background()
-	dns := platformv1.ServiceType_SERVICE_TYPE_DNS
+	var tpmUp atomic.Bool
+	tpmUp.Store(true)
+	require.NoError(t, svc.RegisterService(&subsystemService{name: "tpm", reason: ownedReason, running: tpmUp.Load}))
+	require.NoError(t, svc.RegisterService(newOwnedService("dns", false)))
 
-	_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{Service: dns})
-	require.NoError(t, err)
-	assert.True(t, mock.IsRunning())
-	assert.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, serviceStatusOf(t, svc, dns))
+	listed := func() map[string]platformv1.ServiceStatus {
+		t.Helper()
+		resp, err := svc.ListServices(context.Background(), &platformv1.ListServicesRequest{})
+		require.NoError(t, err)
+		got := make(map[string]platformv1.ServiceStatus, len(resp.GetServices()))
+		for _, info := range resp.GetServices() {
+			got[info.GetName()] = info.GetStatus()
+		}
+		return got
+	}
+	running := platformv1.ServiceStatus_SERVICE_STATUS_RUNNING
+	stopped := platformv1.ServiceStatus_SERVICE_STATUS_STOPPED
 
-	_, err = svc.StopService(ctx, &platformv1.StopServiceRequest{Service: dns})
-	require.NoError(t, err)
-	assert.False(t, mock.IsRunning())
-	assert.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, serviceStatusOf(t, svc, dns))
+	assert.Equal(t, map[string]platformv1.ServiceStatus{"tpm": running, "dns": stopped}, listed())
+	assert.Equal(t, running, serviceStatusOf(t, svc, platformv1.ServiceType_SERVICE_TYPE_TPM))
 
-	_, err = svc.StartService(ctx, &platformv1.StartServiceRequest{Service: dns})
-	require.NoError(t, err)
-	_, err = svc.RestartService(ctx, &platformv1.RestartServiceRequest{Service: dns})
-	require.NoError(t, err)
-	assert.True(t, mock.IsRunning())
-	assert.Equal(t, int32(3), mock.startCount.Load())
-	assert.Equal(t, int32(2), mock.stopCount.Load())
+	tpmUp.Store(false)
+	assert.Equal(t, stopped, listed()["tpm"], "a subsystem that goes down is listed stopped")
+	assert.Equal(t, stopped, serviceStatusOf(t, svc, platformv1.ServiceType_SERVICE_TYPE_TPM))
 
-	// A service that stops on its own is reported stopped, whatever the
-	// registry last recorded.
-	mock.running.Store(false)
-	assert.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, serviceStatusOf(t, svc, dns))
+	tpmUp.Store(true)
+	assert.Equal(t, running, listed()["tpm"], "and running again when its probe says so")
 }
 
 func serviceStatusOf(t *testing.T, svc *Service, svcType platformv1.ServiceType) platformv1.ServiceStatus {
@@ -231,14 +234,25 @@ func serviceStatusOf(t *testing.T, svc *Service, svcType platformv1.ServiceType)
 	return resp.GetService().GetStatus()
 }
 
-// lifecycleTransport sends one lifecycle verb for the "tpm" service over one
-// transport and reports the transport's own answer as a gRPC class, so every
-// transport is held to the same class.
-type lifecycleTransport func(t *testing.T, svc *Service, verb string) codes.Code
+// removedVerbs maps each service verb row daemon (#3329) removed to its gRPC
+// method and its QUIC opcode, which stays reserved. Every service those verbs
+// could name belongs to the platformd process and refused all three.
+var removedVerbs = map[string]struct {
+	method string
+	opcode byte
+}{
+	"start":   {method: "/platform.v1.PlatformDaemon/StartService", opcode: 0x8D},
+	"stop":    {method: "/platform.v1.PlatformDaemon/StopService", opcode: 0x8E},
+	"restart": {method: "/platform.v1.PlatformDaemon/RestartService", opcode: 0x8F},
+}
 
-// grpcLifecycleOver serves svc's PlatformDaemon on lis and sends the verb
-// through a real gRPC client.
-func grpcLifecycleOver(t *testing.T, svc *Service, lis net.Listener, target string) platformv1.PlatformDaemonClient {
+// removedVerbTransport sends one removed verb for the "tpm" service over one
+// transport and fails unless the transport answers that it has no such
+// operation.
+type removedVerbTransport func(t *testing.T, svc *Service, verb string)
+
+// grpcDaemonOver serves svc's PlatformDaemon on lis and dials it.
+func grpcDaemonOver(t *testing.T, svc *Service, lis net.Listener, target string) *grpc.ClientConn {
 	t.Helper()
 	server := grpc.NewServer()
 	platformv1.RegisterPlatformDaemonServer(server, svc)
@@ -256,32 +270,27 @@ func grpcLifecycleOver(t *testing.T, svc *Service, lis net.Listener, target stri
 	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(local.NewCredentials()))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
-	return platformv1.NewPlatformDaemonClient(conn)
+	return conn
 }
 
-func sendGRPCLifecycle(client platformv1.PlatformDaemonClient, verb string) error {
-	ctx := context.Background()
-	tpm := platformv1.ServiceType_SERVICE_TYPE_TPM
-	var err error
-	switch verb {
-	case "start":
-		_, err = client.StartService(ctx, &platformv1.StartServiceRequest{Service: tpm})
-	case "stop":
-		_, err = client.StopService(ctx, &platformv1.StopServiceRequest{Service: tpm})
-	case "restart":
-		_, err = client.RestartService(ctx, &platformv1.RestartServiceRequest{Service: tpm})
-	}
-	return err
+// assertGRPCVerbAbsent invokes the removed method by name, as a client built
+// from an older descriptor would, and requires the server not to know it.
+func assertGRPCVerbAbsent(t *testing.T, conn *grpc.ClientConn, verb string) {
+	t.Helper()
+	method := removedVerbs[verb].method
+	err := conn.Invoke(context.Background(), method,
+		&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM},
+		&platformv1.GetServiceStatusResponse{})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "%s: %v", method, err)
 }
 
-var lifecycleTransports = map[string]lifecycleTransport{
-	"gRPC": func(t *testing.T, svc *Service, verb string) codes.Code {
+var removedVerbTransports = map[string]removedVerbTransport{
+	"gRPC": func(t *testing.T, svc *Service, verb string) {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		client := grpcLifecycleOver(t, svc, lis, lis.Addr().String())
-		return status.Code(sendGRPCLifecycle(client, verb))
+		assertGRPCVerbAbsent(t, grpcDaemonOver(t, svc, lis, lis.Addr().String()), verb)
 	},
-	"Unix": func(t *testing.T, svc *Service, verb string) codes.Code {
+	"Unix": func(t *testing.T, svc *Service, verb string) {
 		// A short directory keeps the socket path under the sun_path limit.
 		dir, err := os.MkdirTemp("", "svclife")
 		require.NoError(t, err)
@@ -289,66 +298,68 @@ var lifecycleTransports = map[string]lifecycleTransport{
 		socket := filepath.Join(dir, "d.sock")
 		lis, err := net.Listen("unix", socket)
 		require.NoError(t, err)
-		client := grpcLifecycleOver(t, svc, lis, "unix://"+socket)
-		return status.Code(sendGRPCLifecycle(client, verb))
+		assertGRPCVerbAbsent(t, grpcDaemonOver(t, svc, lis, "unix://"+socket), verb)
 	},
-	"REST": func(t *testing.T, svc *Service, verb string) codes.Code {
+	"REST": func(t *testing.T, svc *Service, verb string) {
 		server, err := NewRESTServer(DefaultConfig(), svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		require.NoError(t, err)
 		allowServiceRoutes(t, server)
 		rec := httptest.NewRecorder()
 		server.router.ServeHTTP(rec, servicesRequest(http.MethodPost, "/api/v1/services/tpm/"+verb, nil))
-		assert.Contains(t, rec.Body.String(), "cannot be started or stopped at runtime")
-		// 409 is how the platform REST mapper sends FailedPrecondition (#665).
-		if rec.Code == http.StatusConflict {
-			return codes.FailedPrecondition
-		}
-		return codes.Unknown
+		assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, rec.Code,
+			"POST /api/v1/services/tpm/%s answered %d: %s", verb, rec.Code, rec.Body.String())
 	},
-	"QUIC": func(t *testing.T, svc *Service, verb string) codes.Code {
-		h := &QUICServiceHandler{logger: logging.DefaultLogger(), daemonService: svc}
+	"QUIC": func(t *testing.T, svc *Service, verb string) {
+		h := newTestQUICServiceHandler(logging.DefaultLogger())
+		h.daemonService = svc
 		payload, err := quicwire.EncodePayload(QUICDaemonServiceRequest{Name: "tpm"})
 		require.NoError(t, err)
-		handlers := map[string]func(context.Context, *quicwire.Request) *quicwire.Response{
-			"start":   h.handleDaemonStartService,
-			"stop":    h.handleDaemonStopService,
-			"restart": h.handleDaemonRestartService,
-		}
-		resp := handlers[verb](context.Background(), &quicwire.Request{Payload: payload})
-		assert.Contains(t, string(resp.Payload), "cannot be started or stopped at runtime")
-		// StatusInvalidRequest is the QUIC status FailedPrecondition maps to.
-		if resp.Status == quicwire.StatusInvalidRequest {
-			return codes.FailedPrecondition
-		}
-		return codes.Unknown
+		opcode := removedVerbs[verb].opcode
+		resp := h.HandleRequest(context.Background(), &quicwire.Request{Opcode: opcode, Payload: payload})
+		require.NotNil(t, resp)
+		// A reserved byte has no permission, so it is refused as unclassified
+		// before any handler could run.
+		assert.Equal(t, quicwire.StatusPermissionDenied, resp.Status, "opcode 0x%02X", opcode)
+		assert.Equal(t, quic.ErrOperationNotClassified{Opcode: opcode}.Error(), string(resp.Payload))
 	},
-	"MCP": func(t *testing.T, svc *Service, verb string) codes.Code {
+	"MCP": func(t *testing.T, svc *Service, verb string) {
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{HealthService: svc, Logger: testLogger()})
+		tool := "platform_daemon_" + verb + "_service"
+		// The name is not registered, so no handler could run it.
 		registry := mcp.NewToolRegistry(provider, logging.DefaultLogger())
-		_, err := registry.ExecuteTool(context.Background(), "platform_daemon_"+verb+"_service",
+		_, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"name": "tpm"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unknown tool")
+		// A client sends tools/call, which looks the name up in the registry
+		// before authorization: a name it does not list is the caller's
+		// error, -32601 method not found naming the tool, and the IAM PEP
+		// is never asked (#3376).
+		resp, checks := callMCPToolAs(t, provider, "daemon:write", mcpTestTenant, tool,
 			map[string]interface{}{"name": "tpm"})
-		return status.Code(err)
+		assert.Zero(t, checks, "the IAM PEP decided the removed tool %s", tool)
+		require.NotNil(t, resp.Error, "tools/call %s answered %v, want an error", tool, resp.Result)
+		assert.Equal(t, mcpwire.MethodNotFound, resp.Error.Code)
+		assert.Equal(t, "unknown tool: "+tool, resp.Error.Message)
 	},
 }
 
-// A process-owned service refuses every lifecycle verb with the same class on
-// every transport, and the refusal leaves it running.
-func TestProcessOwnedService_RefusedOnEveryTransport(t *testing.T) {
-	for transport, send := range lifecycleTransports {
-		for _, verb := range []string{"start", "stop", "restart"} {
+// TestServiceVerbs_AbsentOnEveryTransport pins row daemon (#3329): no
+// transport offers start, stop or restart, and asking for one leaves the
+// service as it was.
+func TestServiceVerbs_AbsentOnEveryTransport(t *testing.T) {
+	for transport, send := range removedVerbTransports {
+		for verb := range removedVerbs {
 			t.Run(transport+"/"+verb, func(t *testing.T) {
 				svc, err := NewService(DefaultConfig())
 				require.NoError(t, err)
 				require.NoError(t, svc.RegisterService(newOwnedService("tpm", true)))
 
-				assert.Equal(t, codes.FailedPrecondition, send(t, svc, verb))
+				send(t, svc, verb)
 
 				resp, err := svc.GetServiceStatus(context.Background(),
 					&platformv1.GetServiceStatusRequest{Service: platformv1.ServiceType_SERVICE_TYPE_TPM})
 				require.NoError(t, err)
 				assert.Equal(t, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING, resp.GetService().GetStatus())
-				assert.Equal(t, "0", resp.GetService().GetMetadata()["start_count"])
-				assert.Equal(t, "0", resp.GetService().GetMetadata()["stop_count"])
 			})
 		}
 	}

@@ -71,7 +71,7 @@ func cannedRoute() *platformv1.ProxyRoute {
 func cannedPool() *platformv1.ProxyPool {
 	return &platformv1.ProxyPool{
 		Id:                   "pool-1",
-		Backends:             []*platformv1.ProxyBackend{{Url: "http://10.0.0.1:8080", Weight: 2}},
+		Backends:             []*platformv1.ProxyBackend{{Url: "http://192.0.2.1:8080", Weight: 2}},
 		MaxIdleConnsPerHost:  4,
 		IdleConnTimeoutNanos: 9000000000,
 	}

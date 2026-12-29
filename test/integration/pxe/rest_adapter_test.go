@@ -52,10 +52,9 @@ func TestPXERESTGRPCParity(t *testing.T) {
 		})
 	}
 
-	// The daemon only initializes the PXE backend; it never starts it.
-	// The suite starts it and checks readiness before the running-service
-	// and stop/restart cases.
-	restartPXEService(t, grpc)
+	// The daemon starts the PXE backend before it reports
+	// SYSTEM_STATUS_READY, which the runner waits for (#3130), so the
+	// service is running here; the suite never starts it itself.
 	requireServiceRunning(t, ctx, grpc, true)
 
 	t.Run("StartServiceRefusedWhileRunning", func(t *testing.T) {
@@ -116,7 +115,9 @@ func requireServiceRunning(t *testing.T, ctx context.Context, adapter *SDKAdapte
 	require.Equal(t, running, result.Running, "%s: GetStatus should report running=%t", adapter.Name(), running)
 }
 
-// restartPXEService starts the PXE service over adapter if it is stopped.
+// restartPXEService starts the PXE service over adapter if it is stopped. Only
+// a test that stops the daemon-started service calls it, to leave the shared
+// platformd's PXE service running as it found it.
 func restartPXEService(t *testing.T, adapter *SDKAdapter) {
 	ctx := context.Background()
 	result, err := adapter.GetStatus(ctx)

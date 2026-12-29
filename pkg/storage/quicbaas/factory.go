@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -63,12 +64,27 @@ type Factory struct {
 	registrationDAO  datastore.RegistrationDAO
 	invitationDAO    datastore.InvitationDAO
 	webAuthnDAO      datastore.WebAuthnDAO
-	deviceDAO        *DeviceDAO
-	deviceProfileDAO *DeviceProfileDAO
+	deviceDAO        devicedao.DeviceDAO
+	deviceProfileDAO devicedao.DeviceProfileDAO
+	templateDAO      devicedao.DeviceTemplateDAO
 	zoneDAO          dnsdao.ZoneDAO
+
+	// deviceIndexes selects the indexed qrdb device DAOs over the raw-key
+	// ones. NewFactory sets it from deviceQRDBIndexesServed; tests set it.
+	deviceIndexes bool
 
 	mu     sync.RWMutex
 	closed bool
+	// stopping records that a Stop has begun, or that a failed Start could
+	// not shut down what it started; closed is set only once every part has
+	// stopped, so a Stop after a failed shutdown tries that shutdown again.
+	// While stopping, Start is refused and the DAO getters answer
+	// ErrFactoryStopping.
+	stopping bool
+
+	// The parts a shutdown has stopped: stopParts skips them, so a later
+	// Stop shuts down again only the parts whose shutdown failed (#3430).
+	storageDown, sdkClientDown, clientDown, serverDown bool
 }
 
 // NewFactory creates a new QuicBaaS-backed datastore factory.
@@ -88,8 +104,9 @@ func NewFactory(config *Config, logger *logging.Logger, ca xkmssdk.TrustedCA) (*
 	}
 
 	factory := &Factory{
-		config: config,
-		logger: logger,
+		config:        config,
+		logger:        logger,
+		deviceIndexes: deviceQRDBIndexesServed,
 	}
 
 	// Create client for all modes
@@ -128,102 +145,129 @@ func NewFactory(config *Config, logger *logging.Logger, ca xkmssdk.TrustedCA) (*
 //
 // All modes use SDK-based storage for DAO operations, providing a unified
 // abstraction that supports all transports (embedded, Unix, gRPC, REST, QUIC).
+//
+// Start on a running factory changes nothing and returns nil.
 func (f *Factory) Start(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
+	// A factory whose Stop failed part way is not restarted.
+	if f.closed || f.stopping {
 		return ErrFactoryClosed{}
 	}
+	// A running factory stays as it is: starting its parts again could fail,
+	// and the rollback would then stop the server its callers use (#3668).
+	if f.storage != nil && f.storage.IsStarted() && f.kvStore != nil {
+		return nil
+	}
+	// This start opens a new datastore: a DAO cached on an earlier one would
+	// keep answering from it.
+	f.dropDAOs()
 
-	// For embedded mode, start the embedded server first
+	clientUp, serverUp, err := f.startParts(ctx)
+	if err == nil {
+		return nil
+	}
+
+	// Shut down what this Start brought up, and only that. A part whose
+	// shutdown fails is kept, and the factory left stopping: Start is
+	// refused from now on, a Stop shuts that part down again, and its
+	// error is returned with the start error rather than dropped (#3427).
+	f.clientDown, f.serverDown = !clientUp, !serverUp
+	if stopErr := f.stopParts(context.Background()); stopErr != nil {
+		f.stopping = true
+		return errors.Join(err, stopErr)
+	}
+	f.storage, f.kvStore, f.sdkClient = nil, nil, nil
+	f.storageDown, f.sdkClientDown, f.clientDown, f.serverDown = false, false, false, false
+	// The rollback may have stopped the embedded server, which closes it
+	// for good: a start that failed after the server came up, or a server
+	// whose start-up cleanup failed and whose shutdown here succeeded. The
+	// factory stays open, so a fresh embedded server is put in its place and
+	// the next Start builds a new one, rather than answering
+	// ErrServerClosed for ever (#3481). The same holds for a client the
+	// rollback stopped: a start that failed after the client came up (#3556).
+	if f.embeddedServer != nil {
+		f.embeddedServer.renew()
+	}
+	if f.client != nil {
+		f.client.renew()
+	}
+	return err
+}
+
+// dropDAOs forgets the cached DAOs, so the getters build them again on the
+// datastore attached then. The caller holds f.mu.
+func (f *Factory) dropDAOs() {
+	f.userDAO = nil
+	f.registrationDAO = nil
+	f.invitationDAO = nil
+	f.webAuthnDAO = nil
+	f.deviceDAO = nil
+	f.deviceProfileDAO = nil
+	f.zoneDAO = nil
+}
+
+// startParts brings up, in order, the embedded server (embedded mode), the
+// client, the SDK client wrapper and the SDK storage, then adopts the qrdb
+// data store. It reports whether the client and the embedded server came
+// up, so a failed Start shuts down only what it started. f.mu is held.
+func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err error) {
 	if f.config.IsEmbedded() {
+		// For embedded mode, start the embedded server first, then the
+		// client on the embedded service.
 		if err := f.embeddedServer.Start(ctx); err != nil {
-			return err
+			// A server whose failed start could not shut it down
+			// still owns its resources: it is reported up, so the
+			// failed Start shuts it down again and keeps it if that
+			// fails too (#3466).
+			return false, f.embeddedServer.holdsServer(), err
 		}
-
-		// Start client with embedded service
+		serverUp = true
 		if err := f.client.StartWithService(ctx, f.embeddedServer.Service()); err != nil {
-			// Stop the embedded server on client start failure
-			stopCtx := context.Background()
-			f.embeddedServer.Stop(stopCtx)
-			return err
+			return false, serverUp, err
 		}
-
-		// Create SDK client wrapper for additional functionality
+		clientUp = true
 		sdkClient, err := NewSDKClientWithEmbeddedServer(f.config, f.embeddedServer)
 		if err != nil {
-			// Clean up on failure
-			stopCtx := context.Background()
-			f.client.Stop(stopCtx)
-			f.embeddedServer.Stop(stopCtx)
-			return err
+			return clientUp, serverUp, err
 		}
 		f.sdkClient = sdkClient
 	} else {
-		// For remote modes, start client directly
+		// For remote modes, start the client directly.
 		if err := f.client.Start(ctx); err != nil {
-			return err
+			return false, false, err
 		}
-
-		// Create SDK client wrapper for remote transport
+		clientUp = true
 		sdkClient, err := NewSDKClient(f.config, nil)
 		if err != nil {
-			// Clean up on failure
-			stopCtx := context.Background()
-			f.client.Stop(stopCtx)
-			return err
+			return clientUp, serverUp, err
 		}
 		f.sdkClient = sdkClient
 	}
 
-	// Create SDK-based storage for DAO operations (all modes use SDK)
+	// Create and start SDK-based storage for DAO operations (all modes
+	// use SDK).
 	sdkStorage, err := NewSDKStorage(f.sdkClient.Client())
 	if err != nil {
-		return f.abortStart(nil, err)
+		return clientUp, serverUp, err
 	}
-
-	// Start the SDK storage
 	if err := sdkStorage.Start(ctx); err != nil {
-		return f.abortStart(nil, err)
+		return clientUp, serverUp, err
 	}
-
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store: the user, registration, WebAuthn,
-	// invitation and DNS zone types
-	// are served from it. Fail closed on error.
-	store, err := f.sdkClient.Client().DataStore()
+	// Adopt the qrdb data store: the user, registration, WebAuthn and
+	// invitation types are served from it. Fail closed on error.
+	store, err := openDataStore(f.sdkClient.Client())
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
 	}
 	if err != nil {
-		f.storage = nil
-		return f.abortStart(sdkStorage, err)
+		return clientUp, serverUp, err
 	}
 	f.warnLegacyKVRecords(ctx, sdkStorage)
-	return nil
-}
-
-// abortStart undoes a Start that failed after the SDK client was built and
-// returns cause. f.sdkClient is always set by then. A cleanup error is
-// logged, never returned: cause is what the caller needs.
-func (f *Factory) abortStart(storage Storage, cause error) error {
-	stopCtx := context.Background()
-	logCleanup := func(step string, err error) {
-		if err != nil && f.logger != nil {
-			f.logger.Warn("quicbaas factory start cleanup failed", "step", step, "error", err, "cause", cause)
-		}
-	}
-	if storage != nil {
-		logCleanup("storage stop", storage.Stop(stopCtx))
-	}
-	logCleanup("sdk client close", f.sdkClient.Close())
-	logCleanup("client stop", f.client.Stop(stopCtx))
-	if f.config.IsEmbedded() && f.embeddedServer != nil {
-		logCleanup("embedded server stop", f.embeddedServer.Stop(stopCtx))
-	}
-	return cause
+	return clientUp, serverUp, nil
 }
 
 // warnLegacyKVRecords logs a warning for each facade entity type that still
@@ -254,8 +298,14 @@ func (f *Factory) warnLegacyKVRecords(ctx context.Context, legacy Storage) []str
 	return found
 }
 
+// openDataStore obtains the qrdb data store from the SDK client. Tests
+// replace it to make a start fail after the client came up.
+var openDataStore = func(client quicbaas.Client) (quicbaas.QRDBKVStore, error) {
+	return client.DataStore()
+}
+
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
-// registration and WebAuthn DAOs and points the client's facade at it, so
+// registration, WebAuthn and invitation DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
 // The store stays sealed until the barrier gate unseals it after Start.
 func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
@@ -277,35 +327,63 @@ func (f *Factory) Stop(ctx context.Context) error {
 	if f.closed {
 		return nil
 	}
-
+	f.stopping = true
+	if err := f.stopParts(ctx); err != nil {
+		return err
+	}
 	f.closed = true
+	return nil
+}
 
-	// Stop SDK storage first
-	if f.storage != nil {
+// stopParts shuts down the parts not yet stopped: the SDK storage, the SDK
+// client wrapper, the client and, in embedded mode, the embedded server.
+// Every part is tried even when one fails. A part that stops is marked
+// down, so no later Stop stops it twice; a part whose shutdown fails stays
+// up for the next Stop to retry, and its error is returned (#3430), so the
+// caller keeps the factory until every part has stopped. f.mu is held.
+func (f *Factory) stopParts(ctx context.Context) error {
+	var errs []error
+	if f.storage != nil && !f.storageDown {
 		if err := f.storage.Stop(ctx); err != nil {
-			f.logger.Warn("SDK storage stop error", "error", err)
+			errs = append(errs, fmt.Errorf("stop SDK storage: %w", err))
+		} else {
+			f.storageDown = true
 		}
 	}
-
-	// Close SDK client wrapper
-	if f.sdkClient != nil {
+	if f.sdkClient != nil && !f.sdkClientDown {
 		if err := f.sdkClient.Close(); err != nil {
-			f.logger.Warn("SDK client close error", "error", err)
+			errs = append(errs, fmt.Errorf("close SDK client: %w", err))
+		} else {
+			f.sdkClientDown = true
 		}
 	}
-
-	// Stop the client
-	if f.client != nil {
+	if f.client != nil && !f.clientDown {
 		if err := f.client.Stop(ctx); err != nil {
-			f.logger.Warn("Client stop error", "error", err)
+			errs = append(errs, fmt.Errorf("stop client: %w", err))
+		} else {
+			f.clientDown = true
 		}
 	}
-
-	// For embedded mode, stop the embedded server
-	if f.config.IsEmbedded() && f.embeddedServer != nil {
-		return f.embeddedServer.Stop(ctx)
+	if f.config.IsEmbedded() && f.embeddedServer != nil && !f.serverDown {
+		if err := f.embeddedServer.Stop(ctx); err != nil {
+			errs = append(errs, err)
+		} else {
+			f.serverDown = true
+		}
 	}
+	return errors.Join(errs...)
+}
 
+// daoRefusal answers why a DAO getter refuses: the factory is closed, or a
+// Stop has begun, or a failed one left parts running, so its storage and
+// clients may already be closed (#3430). f.mu is held.
+func (f *Factory) daoRefusal() error {
+	if f.closed {
+		return ErrFactoryClosed{}
+	}
+	if f.stopping {
+		return ErrFactoryStopping{}
+	}
 	return nil
 }
 
@@ -314,8 +392,8 @@ func (f *Factory) UserDAO() (datastore.UserDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -341,8 +419,8 @@ func (f *Factory) RegistrationDAO() (datastore.RegistrationDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -368,8 +446,8 @@ func (f *Factory) InvitationDAO() (datastore.InvitationDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -395,8 +473,8 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -417,13 +495,25 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	return f.webAuthnDAO, nil
 }
 
+// rawDeviceStorage is the storage of the raw-key device, device profile and
+// device template DAOs: the factory's storage at the configured consistency
+// level (quicbaas.consistency-level). The other raw-key DAOs stay
+// linearizable, whatever the configuration says. f.mu is held.
+func (f *Factory) rawDeviceStorage() Storage {
+	sdk, ok := f.storage.(*SDKStorage)
+	if !ok {
+		return f.storage
+	}
+	return consistentStorage{SDKStorage: sdk, level: f.client.toSDKConsistency(f.config.ConsistencyLevel)}
+}
+
 // DeviceDAO returns the device DAO, creating it lazily if needed.
 func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -431,7 +521,18 @@ func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	}
 
 	if f.deviceDAO == nil {
-		f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
+		if !f.deviceIndexes {
+			f.deviceDAO = NewDeviceDAO(f.rawDeviceStorage(), f.logger)
+			return f.deviceDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.deviceDAO = dao
 	}
 	return f.deviceDAO, nil
 }
@@ -441,8 +542,8 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
@@ -450,29 +551,84 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	}
 
 	if f.deviceProfileDAO == nil {
-		f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
+		if !f.deviceIndexes {
+			f.deviceProfileDAO = NewDeviceProfileDAO(f.rawDeviceStorage(), f.logger)
+			return f.deviceProfileDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceProfileDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.deviceProfileDAO = dao
 	}
 	return f.deviceProfileDAO, nil
 }
 
-// ZoneDAO returns the zone DAO, creating it lazily if needed.
-func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
+// DeviceTemplateDAO returns the device template DAO, creating it lazily if
+// needed. Like DeviceDAO it serves the raw-key DAO until the device indexes
+// are served, then the qrdb one.
+func (f *Factory) DeviceTemplateDAO() (devicedao.DeviceTemplateDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
 	}
 
 	if f.storage == nil {
 		return nil, ErrStorageNotStarted{}
 	}
 
-	if f.kvStore == nil {
+	if f.templateDAO == nil {
+		if !f.deviceIndexes {
+			f.templateDAO = NewDeviceTemplateDAO(f.rawDeviceStorage(), f.logger)
+			return f.templateDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceTemplateDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.templateDAO = dao
+	}
+	return f.templateDAO, nil
+}
+
+// deviceQRDBIndexesServed is the default of Factory.deviceIndexes, which
+// selects the device, device profile and device template DAOs. While
+// false, the getters serve the raw-key DAOs and the client facade does not
+// list the device types: the embedded qrdb store has no index service yet, so
+// the indexed DAOs cannot be built on it ("IndexServicer must not be nil").
+// Flip it with the store that serves indexes, in the same change that adds
+// the device types to facadeEntityTypes.
+const deviceQRDBIndexesServed = false
+
+// ZoneDAO returns the zone DAO, creating it lazily if needed.
+func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
+	}
+
+	if f.storage == nil {
 		return nil, ErrStorageNotStarted{}
 	}
 
 	if f.zoneDAO == nil {
+		if !zoneQRDBIndexesServed {
+			f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+			return f.zoneDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
 		dao, err := NewQRDBZoneDAO(f.kvStore)
 		if err != nil {
 			return nil, err
@@ -481,6 +637,13 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 	}
 	return f.zoneDAO, nil
 }
+
+// zoneQRDBIndexesServed selects the zone DAO. While false, ZoneDAO serves
+// the raw-key zone DAO and the client facade does not list the zone type:
+// the embedded qrdb store has no index service yet, so no indexed DAO can be
+// built on it (#2735, "IndexServicer must not be nil"). Flip it with #2735,
+// in the same change that adds entityTypeZone to facadeEntityTypes.
+const zoneQRDBIndexesServed = false
 
 // SerializerType returns the serializer type used by this factory.
 // QuicBaaS stores data as JSON internally.

@@ -1,7 +1,6 @@
 package bmc
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 // writeClientKeyPair writes a self-signed ECDSA client certificate and its
@@ -105,7 +106,8 @@ func TestNewBMCHTTPClient_ClientCertFromEnvWithoutCA(t *testing.T) {
 	require.True(t, ok, "transport %T", client.Transport)
 	require.Len(t, tr.TLSClientConfig.Certificates, 1)
 	assert.Nil(t, tr.TLSClientConfig.RootCAs, "system roots stay in use without a CA bundle")
-	assert.Equal(t, uint16(tls.VersionTLS12), tr.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MaxVersion)
 }
 
 func TestNewBMCHTTPClient_ClientCertLoadFailed(t *testing.T) {
@@ -128,7 +130,15 @@ func TestNewBMCHTTPClient_ClientCertWithoutKeyIgnored(t *testing.T) {
 
 	client, err := newBMCHTTPClient(&bmcFlags{clientCert: certPath})
 	require.NoError(t, err)
-	assert.Nil(t, client.Transport, "a certificate without a key presents no client identity")
+	// The transport always exists now (it offers TLS 1.3 only); what
+	// matters is that it carries no client identity.
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok, "transport is %T", client.Transport)
+	require.NotNil(t, transport.TLSClientConfig)
+	assert.Empty(t, transport.TLSClientConfig.Certificates, "a certificate without a key presents no client identity")
+	assert.Nil(t, transport.TLSClientConfig.GetClientCertificate, "a certificate without a key presents no client identity")
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MaxVersion)
 }
 
 func TestDecodeResponse(t *testing.T) {
@@ -243,24 +253,37 @@ func TestDoPost_PayloadEncodeFailed(t *testing.T) {
 	assert.False(t, called.Load(), "nothing is sent when the payload cannot be encoded")
 }
 
-// failingWriter rejects every write, as a closed stdout does.
-type failingWriter struct{}
-
-var errWriteClosed = errors.New("write: broken pipe")
-
-func (failingWriter) Write([]byte) (int, error) { return 0, errWriteClosed }
-
-func TestEncodeJSON(t *testing.T) {
-	var buf bytes.Buffer
-	require.NoError(t, encodeJSON(&buf, map[string]int{"slot": 2}))
-	assert.Equal(t, "{\n  \"slot\": 2\n}\n", buf.String())
+func TestPrintStructured(t *testing.T) {
+	for format, want := range map[cli.OutputFormat]string{
+		cli.OutputFormatJSON: "{\n  \"slot\": 2\n}\n",
+		cli.OutputFormatYAML: "slot: 2\n",
+	} {
+		flags := &cli.CommonFlags{OutputFormat: format}
+		require.True(t, wantsStructured(flags), string(format))
+		out, err := captureStdout(t, func() error {
+			return printStructured(flags, map[string]int{"slot": 2})
+		})
+		require.NoError(t, err)
+		assert.Equal(t, want, out)
+	}
+	assert.False(t, wantsStructured(&cli.CommonFlags{OutputFormat: cli.OutputFormatTable}))
+	assert.False(t, wantsStructured(nil))
 }
 
-func TestEncodeJSON_WriteFailed(t *testing.T) {
-	err := encodeJSON(failingWriter{}, map[string]int{"slot": 2})
+func TestPrintStructured_WriteFailed(t *testing.T) {
+	closed, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	orig := os.Stdout
+	os.Stdout = closed
+	defer func() { os.Stdout = orig }()
 
-	var outErr ErrOutputWriteFailed
-	require.ErrorAs(t, err, &outErr)
-	require.ErrorIs(t, err, errWriteClosed)
-	assert.Equal(t, "bmc: failed to write output: write: broken pipe", err.Error())
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		err := printStructured(&cli.CommonFlags{OutputFormat: format}, map[string]int{"slot": 2})
+
+		var outErr ErrOutputWriteFailed
+		require.ErrorAs(t, err, &outErr, string(format))
+		require.ErrorIs(t, err, os.ErrClosed, string(format))
+		assert.Contains(t, err.Error(), "bmc: failed to write output: ")
+	}
 }

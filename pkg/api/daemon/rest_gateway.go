@@ -134,7 +134,6 @@ func protoGatewayStatusToREST(s *platformv1.GatewayStatus) *rest.GatewayStatusRe
 		NodeID:        s.GetNodeId(),
 		Modes:         s.GetModes(),
 		Tier:          s.GetTier(),
-		Reputation:    s.GetReputation(),
 		UptimeSeconds: s.GetUptimeSeconds(),
 		Healthy:       s.GetHealthy(),
 		Timestamp:     time.Now(),
@@ -349,11 +348,18 @@ func (s *gatewayRESTService) GetIPAMPool(ctx context.Context, poolID string) (*r
 
 // UpdateIPAMPool updates mutable fields of an IPAM pool. CIDR is immutable.
 func (s *gatewayRESTService) UpdateIPAMPool(ctx context.Context, poolID string, req *rest.UpdateIPAMPoolRequest) (*rest.IPAMPoolResponse, error) {
-	pool, err := s.ipam.GetPool(ctx, poolID)
+	updated, err := s.ipam.ModifyPool(ctx, poolID, func(pool *ipam.Pool) error {
+		return applyRESTPoolUpdate(pool, req)
+	})
 	if err != nil {
 		return nil, s.mapIPAMError(err)
 	}
+	return ipamPoolToRESTResponse(updated), nil
+}
 
+// applyRESTPoolUpdate applies the fields an update request carries to pool;
+// an omitted field keeps the pool's value.
+func applyRESTPoolUpdate(pool *ipam.Pool, req *rest.UpdateIPAMPoolRequest) error {
 	if req.Name != "" {
 		pool.Name = req.Name
 	}
@@ -366,7 +372,7 @@ func (s *gatewayRESTService) UpdateIPAMPool(ctx context.Context, poolID string, 
 	if req.Gateway != "" {
 		gw, parseErr := netip.ParseAddr(req.Gateway)
 		if parseErr != nil {
-			return nil, &WrappedError{Msg: "invalid gateway", Err: parseErr}
+			return &WrappedError{Msg: "invalid gateway", Err: parseErr}
 		}
 		pool.Gateway = gw
 	}
@@ -376,19 +382,7 @@ func (s *gatewayRESTService) UpdateIPAMPool(ctx context.Context, poolID string, 
 	if req.InactivityTimeoutNs > 0 {
 		pool.InactivityTimeout = time.Duration(req.InactivityTimeoutNs)
 	}
-	if err := applyRESTWindowUpdate(pool, req); err != nil {
-		return nil, s.mapIPAMError(err)
-	}
-
-	if err := s.ipam.UpdatePool(ctx, pool); err != nil {
-		return nil, s.mapIPAMError(err)
-	}
-
-	updated, err := s.ipam.GetPool(ctx, poolID)
-	if err != nil {
-		return nil, &WrappedError{Msg: "pool updated but could not be retrieved", Err: err}
-	}
-	return ipamPoolToRESTResponse(updated), nil
+	return pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd)
 }
 
 // DeleteIPAMPool removes an IPAM pool.
@@ -426,6 +420,9 @@ func (s *gatewayRESTService) AllocateIP(ctx context.Context, poolID, deviceID, h
 		PoolID:   poolID,
 		DeviceID: deviceID,
 		Hostname: hostname,
+	}
+	if err := checkGatewayPool(ctx, s.ipam, poolID); err != nil {
+		return nil, s.mapIPAMError(err)
 	}
 	alloc, err := s.ipam.Allocate(ctx, req)
 	if err != nil {
@@ -502,18 +499,17 @@ func (s *gatewayRESTService) mapIPAMError(err error) error {
 		return rest.ErrIPAMPoolHasAllocations{}
 	case errors.Is(err, ipam.ErrPoolExhausted):
 		return rest.ErrIPAMPoolExhausted{}
+	case errors.Is(err, ipam.ErrInvalidPoolID):
+		var unaddressable *ipam.ErrPoolIDUnaddressable
+		if errors.As(err, &unaddressable) {
+			return rest.ErrInvalidPoolID{ID: unaddressable.ID}
+		}
+		return rest.ErrInvalidPoolID{}
 	case isIPAMWindowError(err):
 		return rest.ErrIPAMWindow{Reason: err.Error()}
 	default:
 		return err
 	}
-}
-
-// applyRESTWindowUpdate applies the window fields present in an update
-// request to pool: a present field replaces the pool's value, an omitted
-// one keeps it.
-func applyRESTWindowUpdate(pool *ipam.Pool, req *rest.UpdateIPAMPoolRequest) error {
-	return pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd)
 }
 
 // =============================================================================

@@ -48,7 +48,7 @@ func goodProtoEnrollResponse() *platformv1.BMCEnrollResponse {
 	now := time.Now()
 	return &platformv1.BMCEnrollResponse{
 		DeviceId:       42,
-		Endpoint:       "10.0.0.1:443",
+		Endpoint:       "192.0.2.1:443",
 		Hostname:       "bmc.example.com",
 		DnsName:        "bmc.internal.example.com",
 		PinSpkiSha256:  "sha256/abc123",

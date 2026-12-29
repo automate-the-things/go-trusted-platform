@@ -17,6 +17,7 @@ package iam
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -422,4 +423,23 @@ type CheckPermissionResult struct {
 	MatchedPolicy    string `json:"matched_policy,omitempty"`
 	MatchedRule      string `json:"matched_rule,omitempty"`
 	EvaluationTimeNs int64  `json:"evaluation_time_ns,omitempty"`
+}
+
+// ============================================================================
+// Token Types
+// ============================================================================
+
+// VerifyTokenOptions contains options for verifying a token. The token comes
+// from TokenFile, or from Stdin when TokenFile is empty.
+type VerifyTokenOptions struct {
+	TokenFile string
+	Stdin     io.Reader
+}
+
+// VerifyTokenResult contains what a valid token holds
+type VerifyTokenResult struct {
+	Subject   string    `json:"subject"`
+	TenantID  string    `json:"tenant_id"`
+	Scopes    []string  `json:"scopes"`
+	ExpiresAt time.Time `json:"expires_at"`
 }

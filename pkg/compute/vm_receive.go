@@ -340,6 +340,7 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 	config := &InstanceConfig{}
 	if tr.spec.Config != nil {
 		*config = *tr.spec.Config
+		config.Interfaces = cloneInterfaces(config.Interfaces)
 	}
 	if qcfg := vm.GetConfig(); qcfg != nil {
 		config.WorkDir = qcfg.WorkDir
@@ -352,6 +353,9 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 		}
 		if qcfg.CPUs > 0 {
 			config.CPUs = qcfg.CPUs
+		}
+		if qcfg.MACAddress != "" {
+			config.MACAddress = qcfg.MACAddress
 		}
 	}
 
@@ -409,6 +413,9 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 			Metadata:           map[string]string{"migrated": "true"},
 			PID:                vm.GetPID(),
 		},
+	}
+	if holder, ok := tr.recv.(interface{ takePorts() interfacePorts }); ok {
+		qemuInst.ports = holder.takePorts()
 	}
 	// The run and its exit watcher are in place before the instance is
 	// published, so a stop that lands at once finds the run to wait on and
@@ -604,6 +611,18 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	if spec.Mode == MigrateModeLive && !o.config.SharedStorageEnabled() {
 		return nil, ErrLiveMigrationRequiresSharedStorage
 	}
+	if err := checkInterfaces(spec.Config.Interfaces); err != nil {
+		return nil, err
+	}
+	if _, err := managementMAC(spec.Config); err != nil {
+		return nil, err
+	}
+
+	// The network mode and the MAC come from the other host and become part
+	// of a QEMU option here. A receiver has no TAP device to give the guest.
+	if err := qemu.ValidateNetwork(spec.Config.NetworkMode, "", spec.Config.MACAddress); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidVMSpec, Cause: err}
+	}
 
 	serverTLS, ok := o.config.MigrationTLS.(MigrationServerTLSProvider)
 	if !ok || o.config.MigrationTLS == nil {
@@ -703,16 +722,21 @@ func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID stri
 		return nil
 	}
 
-	if tr.endLifetime != nil {
-		tr.endLifetime()
-	}
-	defer tr.cleanup()
+	err := tr.recv.Abort(ctx)
 	// An aborted receiver's lifetime ends with it.
 	if tr.cancel != nil {
-		defer tr.cancel()
+		tr.cancel()
 	}
-	if err := tr.recv.Abort(ctx); err != nil {
+	tr.cleanup()
+	if err != nil {
+		// The receiver stays known, so the abort can be repeated; its
+		// deadline and Close repeat it when the source does not.
+		tr.cleanup = func() {}
+		receiversFor(o).put(receiverID, tr)
 		return &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "abort received VM", Err: err}}
+	}
+	if tr.endLifetime != nil {
+		tr.endLifetime()
 	}
 	o.removeReceiverWorkDir(receiverID, tr.recv)
 	o.logger.Infof("Aborted migration receiver %s", receiverID)
@@ -733,6 +757,17 @@ type qemuIncomingReceiver struct {
 	// proc waits on the receiving QEMU from its launch, so an aborted
 	// receiver is reaped and an adopted one keeps the same waiter.
 	proc *receiverProcess
+	// ports are the host ports of the guest's interfaces: an abort removes
+	// them, an adopted guest takes them over.
+	orch  *QEMUOrchestrator
+	ports interfacePorts
+}
+
+// takePorts hands the host ports to the adopted instance.
+func (r *qemuIncomingReceiver) takePorts() interfacePorts {
+	ports := r.ports
+	r.ports = nil
+	return ports
 }
 
 // receiverStopGrace bounds each wait for the receiver process to exit:
@@ -822,11 +857,19 @@ func (r *qemuIncomingReceiver) Commit(ctx context.Context) error {
 	return nil
 }
 
-func (r *qemuIncomingReceiver) Abort(_ context.Context) error {
+// Abort ends the process and removes the guest's ports. After an error it can
+// be called again and does what is left.
+func (r *qemuIncomingReceiver) Abort(ctx context.Context) error {
+	var err error
 	if r.proc != nil {
-		return r.proc.terminate()
+		err = r.proc.terminate()
+	} else {
+		err = r.vm.Stop()
 	}
-	return r.vm.Stop()
+	if r.orch != nil {
+		err = errors.Join(err, r.orch.releasePorts(ctx, r.ports))
+	}
+	return err
 }
 
 // Done is closed once the receiver's process has been reaped.
@@ -880,7 +923,54 @@ func receiverDisk(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (stri
 	return disk, false, nil
 }
 
-func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) (incomingReceiver, error) {
+// receiverQEMUConfig builds the receiving QEMU's machine config for spec in
+// workDir, and reports whether its disk must be created. The receiver is
+// adopted as a managed instance, so it carries the same serial transcript and
+// console socket as one Create launches: StreamVMLogs and AttachConsole find
+// them under the instance's WorkDir (serialLogPath, consoleSocketPath).
+func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (*qemu.Config, bool, error) {
+	diskSize := spec.Config.DiskSize
+	if diskSize == "" {
+		diskSize = o.config.DefaultDiskSize
+	}
+	memory := spec.Config.Memory
+	if memory <= 0 {
+		memory = o.config.DefaultMemory
+	}
+	cpus := spec.Config.CPUs
+	if cpus <= 0 {
+		cpus = o.config.DefaultCPUs
+	}
+	networkMode := spec.Config.NetworkMode
+	if networkMode == "" {
+		networkMode = "bridge"
+	}
+
+	mac, err := managementMAC(spec.Config)
+	if err != nil {
+		return nil, false, err
+	}
+
+	qcfg := o.config.qemuBase()
+	diskPath, createDisk, err := receiverDisk(o, spec, workDir)
+	if err != nil {
+		return nil, false, err
+	}
+	qcfg.DiskPath = diskPath
+	qcfg.DiskSize = diskSize
+	qcfg.Memory = memory
+	qcfg.CPUs = cpus
+	qcfg.WorkDir = workDir
+	qcfg.SecureBoot = spec.Config.SecureBoot
+	qcfg.EnableKVM = spec.Config.EnableKVM
+	qcfg.NetworkMode = networkMode
+	qcfg.MACAddress = mac
+	qcfg.SerialLogFile = filepath.Join(workDir, "serial.log")
+	qcfg.ConsoleSocketPath = filepath.Join(workDir, "console.sock")
+	return qcfg, createDisk, nil
+}
+
+func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) (_ incomingReceiver, err error) {
 	o := p.orchestrator
 
 	workDir := filepath.Join(o.config.WorkDir, "incoming-"+generateInstanceID())
@@ -897,37 +987,23 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 		}
 	}()
 
-	diskSize := p.spec.Config.DiskSize
-	if diskSize == "" {
-		diskSize = o.config.DefaultDiskSize
-	}
-	memory := p.spec.Config.Memory
-	if memory <= 0 {
-		memory = o.config.DefaultMemory
-	}
-	cpus := p.spec.Config.CPUs
-	if cpus <= 0 {
-		cpus = o.config.DefaultCPUs
-	}
-	networkMode := p.spec.Config.NetworkMode
-	if networkMode == "" {
-		networkMode = "bridge"
-	}
-
-	qcfg := o.config.qemuBase()
-	diskPath, createDisk, err := receiverDisk(o, p.spec, workDir)
+	qcfg, createDisk, err := receiverQEMUConfig(o, p.spec, workDir)
 	if err != nil {
 		return nil, err
 	}
-	qcfg.DiskPath = diskPath
-	qcfg.DiskSize = diskSize
-	qcfg.Memory = memory
-	qcfg.CPUs = cpus
-	qcfg.WorkDir = workDir
-	qcfg.SecureBoot = p.spec.Config.SecureBoot
-	qcfg.EnableKVM = p.spec.Config.EnableKVM
-	qcfg.NetworkMode = networkMode
-	qcfg.MACAddress = p.spec.Config.MACAddress
+
+	// The guest's devices load only on the interfaces it left with, on the
+	// same root ports. Their host ports are this host's own, and closed.
+	nics, ports, err := o.openPorts(ctx, p.spec.InstanceID, p.spec.Config.NetworkInterfaces())
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !launched {
+			err = errors.Join(err, o.releasePorts(ctx, ports))
+		}
+	}()
+	qcfg.Interfaces = nics
 
 	vm, err := qemu.NewVM(qcfg, o.logger)
 	if err != nil {
@@ -977,7 +1053,7 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 	}
 
 	launched = true
-	return &qemuIncomingReceiver{vm: vm, monitor: mon, mgr: mgr, port: port, proc: proc}, nil
+	return &qemuIncomingReceiver{vm: vm, monitor: mon, mgr: mgr, port: port, proc: proc, orch: o, ports: ports}, nil
 }
 
 // receiverPort is the TCP port the receiver listens on: the configured port,

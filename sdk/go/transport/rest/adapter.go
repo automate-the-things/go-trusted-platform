@@ -50,6 +50,56 @@ import (
 
 func init() {
 	platform.RegisterProtocol(platform.ProtocolREST, Connect)
+
+	createTenant := platformv1.TenantService_CreateTenant_FullMethodName
+	restRequestEncoders[createTenant] = requestEncoder(createTenant, encodeCreateTenant)
+	restConflictCodes[createTenant] = createTenantConflictCode
+}
+
+// encodeCreateTenant sends the isolation class by its enum name, which every
+// REST server of the platform reads. A number that names no class travels as
+// text, and the server refuses it.
+func encodeCreateTenant(req *platformv1.CreateTenantRequest) (map[string]interface{}, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	body := make(map[string]interface{}, len(fields))
+	for name, value := range fields {
+		body[name] = value
+	}
+	if class := req.GetIsolationClass(); class != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		body["isolation_class"] = class.String()
+	}
+	return body, nil
+}
+
+// isolationClassNotAvailable starts the message of every creation refused
+// because the deployment does not give the class it asks for.
+const isolationClassNotAvailable = "tenant isolation class not available"
+
+// createTenantErrorWrappers are what the daemon and the web service put before
+// the message of a refused creation.
+var createTenantErrorWrappers = []string{
+	"tenant operation create_tenant failed: ",
+	"rpc error: code = FailedPrecondition desc = ",
+}
+
+// createTenantConflictCode tells an isolation class the deployment does not
+// give from a tenant name that is taken. The message of a taken name holds the
+// name, which may be any text, so only the start of the message counts.
+func createTenantConflictCode(message string) codes.Code {
+	for _, wrapper := range createTenantErrorWrappers {
+		message = strings.TrimPrefix(message, wrapper)
+	}
+	if strings.HasPrefix(message, isolationClassNotAvailable) {
+		return codes.FailedPrecondition
+	}
+	return codes.AlreadyExists
 }
 
 // Adapter implements the transport.Adapter interface for REST over HTTP/HTTPS.
@@ -484,6 +534,13 @@ var restReplyCompleters = map[string]func(args, reply interface{}){}
 // the method's request encoder, if it has one.
 func route(method string, args interface{}) (httpMethod, path string, body interface{}, err error) {
 	if entry, ok := templatedRouteTable[method]; ok {
+		if entry.checkRequest != nil {
+			checked, err := entry.checkRequest(args)
+			if err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			args = checked
+		}
 		path, body, err := buildTemplatedRequest(entry, args)
 		if err != nil {
 			return "", "", nil, err
@@ -661,6 +718,16 @@ func encodeQueryMap(m protoreflect.Map) []string {
 	return entries
 }
 
+// joinedStrings renders a repeated string field as one comma-separated value.
+func joinedStrings(v protoreflect.Value) string {
+	list := v.List()
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		parts = append(parts, list.Get(i).String())
+	}
+	return strings.Join(parts, ",")
+}
+
 // clearProtoFieldPath clears a dot-separated proto field path on a
 // (mutable) message, stopping silently when any segment is absent.
 func clearProtoFieldPath(rm protoreflect.Message, fieldPath string) {
@@ -836,6 +903,10 @@ type templatedRoute struct {
 	method      string
 	pathParams  []pathParam
 	queryParams []queryParam
+	// checkRequest, when set, validates args before any field of it is
+	// read into the path or query, and returns the message to send. An
+	// error it returns is reported as InvalidArgument.
+	checkRequest func(args interface{}) (proto.Message, error)
 	// encodeBody, when set, replaces the method's request encoder for
 	// this route: it receives the body with the templated fields cleared
 	// and returns what is sent (a route whose REST document differs
@@ -1065,6 +1136,22 @@ var templatedRouteTable = map[string]templatedRoute{
 	// docs/iam/api.md §3-§5. A fixture that builds no route is not a server
 	// that serves none.
 
+	// GET /api/v1/ca/certificates: the server reads the page and the filters
+	// from the query. The selector travels too, so that the server refuses it
+	// instead of answering an unfiltered list.
+	"/platform.v1.CAService/ListCertificates": {
+		path:   "/api/v1/ca/certificates",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+			{name: "status_filter", field: "status_filter"},
+			{name: "type_filter", field: "type_filter"},
+			{name: "issuer_filter", field: "issuer_filter"},
+			{name: "selector", field: "selector.match_labels"},
+			{name: "selector", field: "selector.match_expressions", encode: joinedStrings},
+		},
+	},
 	// GET /api/v1/ca/certificates/{serial}
 	"/platform.v1.CAService/GetCertificate": {
 		path:        "/api/v1/ca/certificates/{serial}",
@@ -1146,7 +1233,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/FinalizeMigration": itemRoute(
 		"/api/v1/compute/migrations/{receiverId}/finalize", http.MethodPost, "{receiverId}", "receiver_id"),
 
-	// GET /api/v1/devices/{id:[0-9]+} -- uint64, rendered decimal.
+	// GET /api/v1/platform/devices/{id:[0-9]+} -- uint64, rendered decimal.
 	//
 	// The three routes whose server template carries a :[0-9]+ constraint keep
 	// that constraint in the client template, and use it as the placeholder
@@ -1157,27 +1244,27 @@ var templatedRouteTable = map[string]templatedRoute{
 	// route actually accepts. Written as a bare {id}, the walk substitutes "x"
 	// and reports the claim as unroutable -- correctly, since a client sending
 	// a non-numeric id would 404.
-	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
-	// POST /api/v1/devices/{id:[0-9]+}/attest-cert/record -- the operator
+	// POST /api/v1/platform/devices/{id:[0-9]+}/attest-cert/record -- the operator
 	// verb that records a device's attestation certificate without
 	// re-enrolling it (#473). Server registration:
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; the remaining body is
 	// {"reissue": bool}.
-	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
-	// POST /api/v1/devices/{id}/disable and /enable -- the operator
+	// POST /api/v1/platform/devices/{id}/disable and /enable -- the operator
 	// Enable/Disable Device flow (#250), registered in
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; a disable body is
 	// {"reason": string}.
-	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
-	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/platform/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
 	// GET /api/v1/device/profiles/{id:[0-9]+} -- note the singular "device"
 	// prefix: profiles live under /api/v1/device and device records under
-	// /api/v1/devices, and no path is served under both (#266).
+	// /api/v1/platform/devices, and no path is served under both (#266).
 	"/platform.v1.DeviceService/GetProfile": itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
 	// The remaining DeviceService item and lookup routes, each written with
@@ -1186,26 +1273,42 @@ var templatedRouteTable = map[string]templatedRoute{
 	// the collection path or on invented by-serial / by-mac paths, so every
 	// one of them answered 404 or 405. Update requests carry the identifier
 	// inside the resource, hence the dotted field.
-	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
-	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
+	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
+	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/platform/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 	"/platform.v1.DeviceService/UpdateProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "profile.id"),
 	"/platform.v1.DeviceService/DeleteProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/FindProfileByMACAddress": itemRoute("/api/v1/device/profiles/mac/{mac}", http.MethodGet, "{mac}", "mac_address"),
 	"/platform.v1.DeviceService/FindProfileBySerial":     itemRoute("/api/v1/device/profiles/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 
-	// POST /api/v1/devices/{id}/attest (admin gate). The server leaves this
+	// POST /api/v1/platform/devices/{id}/attest (admin gate). The server leaves this
 	// id unconstrained; evidence travels in the body.
-	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
-	// POST /api/v1/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
-	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
+	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/platform/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
+	// POST /api/v1/platform/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
+	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/platform/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
 
 	// GET, PUT and DELETE /api/v1/device/templates/{id:[0-9]+}.
 	"/platform.v1.DeviceService/GetTemplate":    itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/UpdateTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "template.id"),
 	"/platform.v1.DeviceService/DeleteTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	// The template list pages by query parameter; a zero page or size is
-	// omitted, so the server's defaults apply.
+	// The device, profile and template lists page by query parameter; a zero
+	// page or size is omitted, so the server's defaults apply.
+	"/platform.v1.DeviceService/ListDevices": {
+		path:   "/api/v1/platform/devices",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
+	"/platform.v1.DeviceService/ListProfiles": {
+		path:   "/api/v1/device/profiles",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
 	"/platform.v1.DeviceService/ListTemplates": {
 		path:   "/api/v1/device/templates",
 		method: http.MethodGet,
@@ -1244,6 +1347,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/DeleteInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
+
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
 
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
@@ -1323,6 +1438,18 @@ var templatedRouteTable = map[string]templatedRoute{
 
 	// GET /api/v1/sdn/policies/{id}
 	"/platform.v1.SDNService/GetPolicy": itemRoute("/api/v1/sdn/policies/{id}", http.MethodGet, "{id}", "policy_id"),
+
+	// GET /api/v1/tenants?limit=&offset= -- both servers read the page from
+	// the query; a GET body is never read, so the page beyond the first was
+	// unreachable while offset rode the body.
+	"/platform.v1.TenantService/ListTenants": {
+		path:   "/api/v1/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "limit"},
+			{name: "offset", field: "offset"},
+		},
+	},
 
 	// GET /api/v1/tenants/{id}
 	"/platform.v1.TenantService/GetTenant": itemRoute("/api/v1/tenants/{id}", http.MethodGet, "{id}", "tenant_id"),
@@ -1437,6 +1564,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.PlatformIAMService/CreateGroup":     tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodPost),
 	"/platform.v1.PlatformIAMService/ListGroups":      tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodGet),
 	"/platform.v1.PlatformIAMService/CheckPermission": tenantItemRoute("/api/v1/iam/tenants/{tenant}/permissions/check", http.MethodPost),
+
+	// The tenant list reads its page from ?limit= and ?offset= only. As a
+	// flat GET route the page travelled in a body the server never reads,
+	// so every page was the first 50 tenants.
+	"/platform.v1.PlatformIAMService/ListTenants": {
+		path:   "/api/v1/iam/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "pagination.page_size"},
+			{name: "offset", field: "pagination", encode: paginationOffset},
+		},
+	},
 }
 
 // itemRoute constructs a templated route for a singular accessor: the
@@ -1585,7 +1724,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/GetCAInfo":         {"/api/v1/ca/info", http.MethodGet},
 	"/platform.v1.CAService/IssueCertificate":  {"/api/v1/ca/certificates", http.MethodPost},
 	"/platform.v1.CAService/SignCSR":           {"/api/v1/ca/sign-csr", http.MethodPost},
-	"/platform.v1.CAService/ListCertificates":  {"/api/v1/ca/certificates", http.MethodGet},
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},
@@ -1599,7 +1737,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	// and CheckPermission are templated routes above: the daemon's tenant
 	// guard reads the tenant from the path, never the body.
 	"/platform.v1.PlatformIAMService/CreateTenant": {"/api/v1/iam/tenants", http.MethodPost},
-	"/platform.v1.PlatformIAMService/ListTenants":  {"/api/v1/iam/tenants", http.MethodGet},
 
 	// GetCurrentUser was removed (#415): iam.proto declares no such rpc, and
 	// its path /iam/users/current routed to GetUser with id="current".
@@ -1650,20 +1787,18 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.TPMService/GetPlatformAttributes": {"/api/v1/tpm/platform", http.MethodGet},
 	"/platform.v1.TPMService/ExtendPCR":             {"/api/v1/tpm/pcrs/extend", http.MethodPost},
 	"/platform.v1.TPMService/GetEventLog":           {"/api/v1/tpm/eventlog", http.MethodGet},
-	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodGet},
+	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodPost},
 	"/platform.v1.TPMService/DefineNVRAM":           {"/api/v1/tpm/nvram", http.MethodPost},
 	"/platform.v1.TPMService/GetRandom":             {"/api/v1/tpm/random", http.MethodPost},
 
-	// Device Service. The item, lookup and nested-action routes live in
-	// templatedRouteTable; these are the collection, count and match routes.
+	// Device Service. The item, lookup, list and nested-action routes live in
+	// templatedRouteTable; these are the create, count and match routes.
 	// ActivateDevice targets the admin JSON route: /device/activate is the
 	// machine-facing mTLS route a device calls for itself.
-	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/devices", http.MethodPost},
-	"/platform.v1.DeviceService/ListDevices":         {"/api/v1/devices", http.MethodGet},
-	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/devices/count", http.MethodGet},
+	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/platform/devices", http.MethodPost},
+	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/platform/devices/count", http.MethodGet},
 	"/platform.v1.DeviceService/ActivateDevice":      {"/api/v1/device/activate-json", http.MethodPost},
 	"/platform.v1.DeviceService/CreateProfile":       {"/api/v1/device/profiles", http.MethodPost},
-	"/platform.v1.DeviceService/ListProfiles":        {"/api/v1/device/profiles", http.MethodGet},
 	"/platform.v1.DeviceService/CountProfiles":       {"/api/v1/device/profiles/count", http.MethodGet},
 	"/platform.v1.DeviceService/FindMatchingProfile": {"/api/v1/device/profiles/match", http.MethodPost},
 	// A diskless node's per-boot routes. BootDelivery's identity is the
@@ -1727,7 +1862,6 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Tenant Service
 	"/platform.v1.TenantService/CreateTenant": {"/api/v1/tenants", http.MethodPost},
-	"/platform.v1.TenantService/ListTenants":  {"/api/v1/tenants", http.MethodGet},
 	"/platform.v1.TenantService/Sync":         {"/api/v1/tenants/sync", http.MethodPost},
 
 	// PXE Service
@@ -1819,10 +1953,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
@@ -1995,5 +2128,8 @@ func restErrorMessage(body string) string {
 	return payload.Error
 }
 
-// Ensure Adapter implements transport.Adapter interface.
-var _ transport.Adapter = (*Adapter)(nil)
+// Ensure Adapter implements the transport interfaces.
+var (
+	_ transport.Adapter       = (*Adapter)(nil)
+	_ transport.RESTRequester = (*Adapter)(nil)
+)

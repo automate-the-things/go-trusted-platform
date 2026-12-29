@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -356,7 +357,15 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !assembled {
+			closeHostRuntime(host, logger)
+		}
+	}()
 	if err := wireProvisioningRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
+	if err := wireAnycastRuntime(ctx, cfg, anchor, host); err != nil {
 		return nil, err
 	}
 	gwCfg.Host = host
@@ -365,17 +374,6 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
-
-	// The reputation/age/uptime requirement gates are DHT-mesh admission
-	// criteria whose live values are fed by the control-plane telemetry
-	// loop. A locally provisioned gatewayd admits itself at its configured
-	// minimums so a fresh daemon can start; mesh admission still re-checks
-	// against control-plane-reported metrics.
-	gw.SetNodeMetrics(
-		gwCfg.MinReputation,
-		time.Duration(gwCfg.MinAgeDays)*24*time.Hour,
-		gwCfg.MinUptimePct,
-	)
 
 	switch {
 	case proxyEnabled && proxySupervised:
@@ -455,10 +453,12 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		return nil, &proxysvc.ErrClientCARequired{}
 	}
 
+	meter := metering.New()
 	deps := proxy.Deps{
 		ServerTLS: serverTLS,
 		Logger:    logger,
 		Audit:     buildAuditSink(pcfg.Audit, logger),
+		Meter:     meter,
 	}
 
 	var matrixProvider *proxysvc.ZoneMatrixProvider
@@ -514,6 +514,7 @@ func BuildProxyHandler(pcfg *proxysvc.Config, resolver trust.Resolver, anchor *t
 		Engine: engine,
 		Syncer: syncer,
 		Logger: logger,
+		Meter:  meter,
 	})
 }
 
@@ -616,6 +617,8 @@ func buildServerTLS(pcfg *proxysvc.Config, clientCAs *x509.CertPool) (*tls.Confi
 	if clientCAs != nil {
 		cfg.ClientCAs = clientCAs
 		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+		// A listener that checks client certificates resumes no session.
+		cfg.SessionTicketsDisabled = true
 	}
 	return cfg, nil
 }

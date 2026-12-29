@@ -560,7 +560,7 @@ func TestEnrolledDNSNameForHost_NoMatch(t *testing.T) {
 		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.102", DNSName: "node-01-bmc.internal."}},
 		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.104"}},
 	}
-	if got := enrolledDNSNameForHost(devices, "10.0.0.1"); got != "" {
+	if got := enrolledDNSNameForHost(devices, "192.0.2.1"); got != "" {
 		t.Errorf("unmatched host: got %q, want empty", got)
 	}
 	if got := enrolledDNSNameForHost(devices, "198.18.6.104"); got != "" {

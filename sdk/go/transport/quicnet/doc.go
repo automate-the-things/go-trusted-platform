@@ -28,9 +28,9 @@
 //     IPv6 source is its /64), kept in an LRU-bounded table; an attempt
 //     from a source over its budget is refused with ErrSourceRateLimited
 //     before the handshake starts.
-//   - Disable0RTT: the listener never accepts 0-RTT data, and the dialer
-//     never sends it. 0-RTT is on in the zero-value Config: early data can
-//     be replayed by an attacker, and Accept returns a connection before
-//     its handshake completes. A caller whose first request is not
-//     idempotent should set Disable0RTT or wait on HandshakeComplete().
+//
+// Early data and session resumption are off, with no setting to turn them
+// on: the listener never accepts 0-RTT data and issues no session ticket,
+// and the dialer keeps no session cache. Every connection makes a full
+// handshake in which the client proves its certificate.
 package quicnet

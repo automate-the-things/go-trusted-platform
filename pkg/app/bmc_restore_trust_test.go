@@ -85,13 +85,13 @@ func TestRunRestoreCore_PinUpdateFailureReported(t *testing.T) {
 // ID: the device whose enrollment a restore clears is the one enrolled at
 // the profile's BMC host.
 func TestRestoreDeviceForHost(t *testing.T) {
-	other := &entities.Device{ID: 7, BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.0.9"}}
-	target := &entities.Device{ID: 11, BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.0.5"}}
+	other := &entities.Device{ID: 7, BMCEnrollment: &entities.BMCEnrollment{Host: "192.0.2.9"}}
+	target := &entities.Device{ID: 11, BMCEnrollment: &entities.BMCEnrollment{Host: "192.0.2.5"}}
 	list := func(context.Context) ([]*entities.Device, error) {
 		return []*entities.Device{nil, {ID: 3}, other, target}, nil
 	}
 
-	load := restoreDeviceForHost(list, "10.0.0.5")
+	load := restoreDeviceForHost(list, "192.0.2.5")
 	dev, err := load(context.Background(), 3) // 3 is the profile ID; device 3 is not the BMC's
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -100,16 +100,16 @@ func TestRestoreDeviceForHost(t *testing.T) {
 		t.Fatalf("device = %+v, want device 11", dev)
 	}
 
-	_, err = restoreDeviceForHost(list, "10.0.0.6")(context.Background(), 3)
+	_, err = restoreDeviceForHost(list, "192.0.2.6")(context.Background(), 3)
 	var none ErrBMCRestoreNoEnrolledDevice
-	if !errors.As(err, &none) || none.Host != "10.0.0.6" {
-		t.Fatalf("err = %v, want ErrBMCRestoreNoEnrolledDevice for 10.0.0.6", err)
+	if !errors.As(err, &none) || none.Host != "192.0.2.6" {
+		t.Fatalf("err = %v, want ErrBMCRestoreNoEnrolledDevice for 192.0.2.6", err)
 	}
 
 	listErr := errors.New("device store down")
 	_, err = restoreDeviceForHost(func(context.Context) ([]*entities.Device, error) {
 		return nil, listErr
-	}, "10.0.0.5")(context.Background(), 3)
+	}, "192.0.2.5")(context.Background(), 3)
 	if !errors.Is(err, listErr) {
 		t.Fatalf("err = %v, want the list error", err)
 	}

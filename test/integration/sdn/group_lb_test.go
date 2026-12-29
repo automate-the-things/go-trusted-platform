@@ -22,8 +22,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,12 +49,12 @@ const (
 	// with the same 4-tuple: the reply divert then reverse-translates the
 	// probe's replies as the VIP connection's, the probe fails and the
 	// prober demotes a healthy backend.
-	lbHostIP    = "10.240.0.1"
-	lbClientIP  = "10.240.0.2"
-	lbBackend1  = "10.240.0.11"
-	lbBackend2  = "10.240.0.12"
-	lbSubnet    = "10.240.0.0/24"
-	lbVIPAddr   = "10.240.0.100"
+	lbHostIP    = "198.18.40.1"
+	lbClientIP  = "198.18.40.2"
+	lbBackend1  = "198.18.40.11"
+	lbBackend2  = "198.18.40.12"
+	lbSubnet    = "198.18.40.0/24"
+	lbVIPAddr   = "198.18.40.100"
 	lbVIPPort   = 8080
 	lbBackPort  = 9001
 	lbClientNS  = "" // root namespace
@@ -69,10 +71,10 @@ const (
 	// behind one gateway interface do. The backend answers an on-link
 	// client directly, so only source NAT to the VIP brings its reply
 	// back through the gateway.
-	lbHairpinNet     = "10.241.0.0/24"
-	lbHairpinClient  = "10.241.0.2"
-	lbHairpinBackend = "10.241.0.12"
-	lbHairpinVIP     = "10.241.0.101"
+	lbHairpinNet     = "198.18.41.0/24"
+	lbHairpinClient  = "198.18.41.2"
+	lbHairpinBackend = "198.18.41.12"
+	lbHairpinVIP     = "198.18.41.101"
 	lbSegmentNS      = "tplb-seg"
 	lbHairpinCNS     = "tplb-hc"
 	lbHairpinBNS     = "tplb-hb"
@@ -446,7 +448,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// #718: the harness supplies no reply flow, so a completed handshake
 	// and an answer through the VIP mean the load balancer reversed the
 	// backend's reply itself. Before the fix the client's SYN reached the
-	// backend and its SYN-ACK came back from 10.240.0.1x:9001, which the
+	// backend and its SYN-ACK came back from 198.18.40.1x:9001, which the
 	// client answers with a reset.
 	t.Run("RepliesAreReverseTranslated", func(t *testing.T) {
 		id, dialErr := dialVIPAndIdentify(t, 5*time.Second)
@@ -490,6 +492,115 @@ func TestGroupLoadBalancer(t *testing.T) {
 			require.Equal(t, lbHairpinVIP, srvHairpin.LastRemote(),
 				"the hairpin backend must see the VIP as the client, so it answers through the gateway")
 		}
+	})
+
+	// addSecondVIP installs one more VIP for one subtest.
+	addSecondVIP := func(t *testing.T, vip loadbalancer.VIP) {
+		t.Helper()
+		require.NoError(t, lbService.AddVIP(ctx, vip), "add the second VIP")
+		t.Cleanup(func() {
+			removeCtx, removeCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer removeCancel()
+			require.NoError(t, lbService.RemoveVIP(removeCtx, vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port)),
+				"remove the second VIP")
+		})
+		second, getErr := lbService.GetVIP(vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port))
+		require.NoError(t, getErr, "get the second VIP's status")
+		require.Equal(t, status.CTZone, second.CTZone, "every VIP's connections are in one zone")
+	}
+	// ask sends one request on an open connection and returns the ID of the
+	// backend that answered.
+	ask := func(t *testing.T, conn net.Conn) string {
+		t.Helper()
+		_, writeErr := fmt.Fprintln(conn, "who")
+		require.NoError(t, writeErr, "send a request to %s", conn.RemoteAddr())
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		// One request is outstanding, so the reader takes no byte of a
+		// later answer.
+		id, readErr := bufio.NewReader(conn).ReadString('\n')
+		require.NoError(t, readErr, "read the answer of %s", conn.RemoteAddr())
+		return strings.TrimSpace(id)
+	}
+
+	// Two services on one address share a zone, so the ports alone keep
+	// their connections apart. The client uses one source port for both: the
+	// two connections differ in nothing but the service's port and the
+	// backend's.
+	t.Run("TwoServicesOnOneAddress", func(t *testing.T) {
+		const secondPort, secondBackPort = lbVIPPort + 1, lbBackPort + 1
+		startLBBackend(t, lbBackend1N, fmt.Sprintf("%s:%d", lbBackend1, secondBackPort), "second-service")
+		addSecondVIP(t, loadbalancer.VIP{
+			Address:  netip.MustParseAddr(lbVIPAddr),
+			Port:     secondPort,
+			Protocol: "tcp",
+			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(lbBackend1), Port: secondBackPort}},
+		})
+
+		dialFrom := func(sourcePort, vipPort int) net.Conn {
+			dialer := net.Dialer{
+				Timeout:   5 * time.Second,
+				LocalAddr: &net.TCPAddr{IP: net.ParseIP(lbClientIP), Port: sourcePort},
+				Control: func(_, _ string, raw syscall.RawConn) error {
+					var optErr error
+					if ctlErr := raw.Control(func(fd uintptr) {
+						optErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+					}); ctlErr != nil {
+						return ctlErr
+					}
+					return optErr
+				},
+			}
+			conn, dialErr := dialer.Dial("tcp", net.JoinHostPort(lbVIPAddr, strconv.Itoa(vipPort)))
+			require.NoError(t, dialErr, "connect to port %d of the VIP", vipPort)
+			return conn
+		}
+		first := dialFrom(0, lbVIPPort)
+		defer first.Close()
+		firstID := ask(t, first)
+		require.Contains(t, []string{"backend-1", "backend-2"}, firstID)
+
+		second := dialFrom(first.LocalAddr().(*net.TCPAddr).Port, secondPort)
+		defer second.Close()
+		for i := 0; i < 3; i++ {
+			require.Equal(t, "second-service", ask(t, second), "exchange %d with the second service", i)
+			require.Equal(t, firstID, ask(t, first), "exchange %d with the first service", i)
+		}
+	})
+
+	// Two VIPs with hairpin clients: the zone no longer says which VIP a
+	// connection is for, so each backend must still see its own VIP as the
+	// client, on the first packet and on the later ones.
+	t.Run("HairpinToEachOfTwoVIPs", func(t *testing.T) {
+		const (
+			secondVIP      = "198.18.41.102"
+			secondBackPort = lbBackPort + 1
+		)
+		srvSecond := startLBBackend(t, lbHairpinBNS, fmt.Sprintf("%s:%d", lbHairpinBackend, secondBackPort), "second-hairpin")
+		for _, ns := range []string{lbHairpinCNS, lbHairpinBNS} {
+			runCmd(t, "ip", "-n", ns, "neigh", "replace", secondVIP, "lladdr", lbVIPMAC, "dev", ns+"-i")
+		}
+		addSecondVIP(t, loadbalancer.VIP{
+			Address:  netip.MustParseAddr(secondVIP),
+			Port:     lbVIPPort,
+			Protocol: "tcp",
+			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(lbHairpinBackend), Port: secondBackPort}},
+		})
+
+		dial := func(address string) net.Conn {
+			conn, dialErr := nsDial(lbHairpinCNS, fmt.Sprintf("%s:%d", address, lbVIPPort), 5*time.Second)
+			require.NoError(t, dialErr, "hairpin TCP handshake through %s", address)
+			return conn
+		}
+		first := dial(lbHairpinVIP)
+		defer first.Close()
+		second := dial(secondVIP)
+		defer second.Close()
+		for i := 0; i < 3; i++ {
+			require.Equal(t, "backend-hairpin", ask(t, first), "exchange %d through the first VIP", i)
+			require.Equal(t, "second-hairpin", ask(t, second), "exchange %d through the second VIP", i)
+		}
+		require.Equal(t, lbHairpinVIP, srvHairpin.LastRemote(), "the first VIP's backend sees the first VIP")
+		require.Equal(t, secondVIP, srvSecond.LastRemote(), "the second VIP's backend sees the second VIP")
 	})
 
 	t.Run("DistributionAcrossBackends", func(t *testing.T) {
@@ -543,9 +654,9 @@ func TestGroupLoadBalancer(t *testing.T) {
 			return healthy == 1
 		})
 		// The rebuilt group is installed, but the kernel still caches the
-		// megaflows that selected backend-1 until a revalidator pass drops
-		// them; an OpenFlow barrier does not wait for that.
-		runCmd(t, "ovs-appctl", "revalidator/wait")
+		// megaflows that selected backend-1 until they are purged; an
+		// OpenFlow barrier does not wait for that.
+		settleDatapath(t)
 
 		for i := 0; i < 8; i++ {
 			id, dialErr := dialVIPAndIdentify(t, 5*time.Second)
@@ -570,7 +681,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 			return true
 		})
 		// As above: drop the cached megaflows that still select backend-2.
-		runCmd(t, "ovs-appctl", "revalidator/wait")
+		settleDatapath(t)
 
 		_, dialErr := dialVIPAndIdentify(t, 2*time.Second)
 		require.Error(t, dialErr, "new connections must fail with zero healthy backends")

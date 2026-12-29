@@ -10,13 +10,9 @@
 
 ## 1. Exported surface
 
-Every identifier below was grepped in this repository before it was written
-down. Where a previous document named something that does not exist, the
-correction is noted inline.
-
 ### The interface
 
-`pkg/registry/registry.go:31` — `TrustedRegistry`:
+`pkg/registry/registry.go` — `TrustedRegistry`:
 
 ```go
 type TrustedRegistry interface {
@@ -27,24 +23,22 @@ type TrustedRegistry interface {
 	VerifyClient(ctx context.Context, attestation *AttestationEvidence) error
 	EncryptImage(ctx context.Context, ref string, keyID string) error
 	DecryptImage(ctx context.Context, ref string) (*Image, error)
+	Close() error
 }
 ```
 
-> **Correction.** An earlier draft of `architecture.md` gave
-> `List(ctx, opts ListOptions) ([]ImageManifest, error)` and passed `image
-> Image` by value. Both are wrong: the option type is **`RegistryListOptions`**,
-> not `ListOptions` (which is a different type belonging to other packages), and
-> images cross the boundary as **pointers**. An agent that built against the old
-> signature would not compile.
+`*Registry` (`pkg/registry/registry.go`) is the single implementation. These
+methods of it are not part of the interface:
 
-`*Registry` (`pkg/registry/registry.go`) is the single implementation and adds
-three methods beyond the interface:
-
-| Method | Line | Purpose |
-|---|---|---|
-| `Close() error` | `registry.go:758` | Releases storage and KMS handles |
-| `GetSession(clientID string) (*RegistrySessionView, bool)` | `registry.go:796` | Read-only view of a cached attestation session |
-| `InvalidateSession(clientID string)` | `registry.go:812` | Forces the next request from that client to re-attest |
+| Method | Purpose |
+|---|---|
+| `GetSession(clientID string) (*RegistrySessionView, bool)` | Read-only view of a cached attestation session |
+| `InvalidateSession(clientID string)` | Drops the cached session of that client |
+| `IssueNonce(ctx context.Context) ([]byte, error)` | Hands out the challenge a quote must sign |
+| `PullMetadata(ctx context.Context, ref string) (*Image, error)` | Manifest and image config without the layers |
+| `PutBlob`, `GetBlob`, `BlobExists` | Blob storage behind the `/v2/` routes (`ocidist_backend.go`) |
+| `PutManifest`, `GetManifest`, `DeleteManifest` | Manifest storage behind the `/v2/` routes |
+| `ListRepositories`, `ListTags` | Catalog and tag list behind the `/v2/` routes |
 
 `GetSession` returns a **`*RegistrySessionView`**, not the `*RegistrySession`
 the session manager holds. The view exists so callers cannot mutate live
@@ -55,63 +49,90 @@ session state; do not widen it to return the session itself.
 | Constructor | File | Notes |
 |---|---|---|
 | `NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOption) (*Registry, error)` | `registry.go` | The only supported way to build a registry |
-| `NewRegistryAuthHandler(...)` | `auth.go` | Attestation gate in front of every request |
-| `NewSessionManager(quicBaaS QuicBaaSClient, sessionDuration time.Duration) *SessionManager` | `auth.go` | Session cache; duration comes from `cache_session_duration` |
-| `NewImageEncryptor(kms KMSClient, opts ...EncryptorOption) (*ImageEncryptor, error)` | `encryption.go` | Per-layer DEK envelope encryption |
-| `NewQuicBaaSStorage(client QuicBaaSStorageClient, opts ...StorageOption) (*QuicBaaSStorage, error)` | `storage.go` | The production blob backend |
-| `NewFileStorageClient(root string) (*FileStorageClient, error)` | `file_storage.go` | Local filesystem backend for development and tests |
-| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only. **Reached by the shipped daemon** — see the correction below |
+| `NewRegistryAuthHandler(...)` | `auth.go` | Attestation check of an HTTP request (`Authenticate`). **Not wired by the daemon** |
+| `NewSessionManager(quicBaaS QuicBaaSClient, sessionDuration time.Duration) *SessionManager` | `auth.go` | Session store of the auth handler; the duration comes from `WithSessionDuration`, not from the configuration |
+| `NewImageEncryptor(kms KMSClient, opts ...EncryptorOption) (*ImageEncryptor, error)` | `encryption.go` | Per-layer DEK envelope encryption. **Not wired by the daemon** |
+| `NewQuicBaaSStorage(client QuicBaaSStorageClient, opts ...StorageOption) (*QuicBaaSStorage, error)` | `storage.go` | Blobs, manifests and tags over a storage client. With `WithMetadataDAO`, manifests and tags are entities in the QuicBaaS datastore |
+| `NewFileStorageClient(root string) (*FileStorageClient, error)` | `file_storage.go` | Storage client on local files. The daemon uses it, under `registry` in the platform directory |
+| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only, in tests. **Not wired by the daemon**, which holds no registry key on disk |
 | `NewSDKSigner(keys SDKKeyReader, crypto SDKSignClient) (*SDKSigner, error)` | `sdk_signer.go` | Manifest signer on the SDK KMS (`Security().KMS()`, `Security().Crypto()`); never creates a key |
 | `NewGRPCAdapter(r *Registry) *GRPCAdapter` | `grpc_adapter.go` | Bridges `*Registry` to the generated `RegistryService` server |
 
 The four option types — `RegistryOption`, `EncryptorOption`, `StorageOption`
-and the auth handler's — follow the portfolio functional-option convention:
-each is a `func(*T) error` applied in order by its constructor.
+and `AuthHandlerOption` — are each a `func(*T)` applied in order by its
+constructor.
+
+Some fields of the per-call options are declared and nothing reads them:
+`Timeout` and `Annotations` of `PushOptions`, and `IncludeEncrypted`, `SortBy`
+and `SortDesc` of `RegistryListOptions`. Bound a call with its context.
 
 ### Seams for substitution
 
-Three interfaces exist purely so the registry can be driven without hardware or
-a live backend. They are the fault-injection points:
+These interfaces let the registry be driven without hardware or a live backend.
+They are the fault-injection points:
 
-- `Attestor` — supplies and verifies attestation evidence. Test doubles return
-  canned `*AttestationEvidence`.
+- `Attestor` — verifies a quote and generates a nonce for the auth handler. Test
+  doubles return canned PCR values.
 - `KMSClient` — key wrap/unwrap. `LocalKMSClient` satisfies it on disk.
-- `QuicBaaSStorageClient` / `FileStorageClient` — blob persistence.
+- `QuicBaaSStorageClient` — persistence. `FileStorageClient` satisfies it.
+- `SigningKMSClient` — manifest signing, given with `WithSigner`. `SDKSigner`
+  satisfies it, over the two SDK interfaces `SDKKeyReader` and `SDKSignClient`.
+- `PolicyEngine` and `QuicBaaSClient` — policy decision and session store of the
+  auth handler.
 
 ---
 
 ## 2. Invariants
 
-1. **Attestation is the only authentication method.** When
-   `attestation.require_attestation` is true, `VerifyClient` runs before any
-   read or write path and a failure aborts the request. There is no password,
-   token, or bearer-credential fallback, and none may be added: an alternative
-   credential path would defeat the entire point of the feature.
+1. **Attestation is the registry core's only authentication method.** It has no
+   password, token or bearer credential, and none may be added. `VerifyClient`
+   is a call of its own: `Push`, `Pull`, `List` and `Delete` do not make it.
+   The daemon sets `require_attestation` to false and its transports
+   authenticate the caller ([architecture.md](architecture.md),
+   [api.md](api.md) §5).
 2. **A cached session never outlives its configured window.** Sessions are keyed
    by client ID and expire after `cache_session_duration`. Expiry is checked on
    read, not by a sweeper, so a clock jump backwards extends a session and a
    clock jump forwards ends it — the platform requires synchronised time
    (see [`docs/ntp/`](../ntp/)).
 3. **A quote older than `quote_max_age` is rejected** even if its signature and
-   PCRs are valid. Replay resistance comes from the nonce
-   (`nonce_validity_duration`) and freshness comes from this bound; both must
-   hold.
+   PCRs are valid. The quote signs the registry's nonce, and the registry
+   records when it issued it: a nonce is accepted for
+   `nonce_validity_duration` capped at `quote_max_age`, so an accepted quote
+   is never older than `quote_max_age`. The evidence's own timestamp is
+   unsigned and plays no part.
+
+   `VerifyClient` checks, in order, and refuses on the first failure
+   (`ErrAIKNotAllowed`, `ErrInvalidQuote` or `ErrPCRMismatch`, no session
+   created): the evidence's AIK is enrolled in `allowed_aiks`, by the SHA-256
+   fingerprint of its canonical public key; the quote's signature under that AIK with the scheme its
+   `signature_algorithm` names (an empty or unknown scheme is refused); the
+   quote's `extraData` equals the evidence nonce; every reported PCR is 32
+   bytes, the SHA-256 bank's width, and the reported PCRs hash to the digest
+   the quote signs; each of `required_pcrs` matches; and only then the nonce
+   is consumed, atomically: it must be one `IssueNonce` handed out, unexpired,
+   and is accepted once, so a replayed quote is refused and a refused quote
+   leaves its challenge outstanding.
 4. **Digests are verified on the way in and on the way out.** A blob whose
    computed digest does not match its descriptor produces `ErrDigestMismatch`
    and is never written to storage nor returned to a client.
-5. **Encryption is per layer, not per image.** Each layer carries its own DEK
-   (`EncryptedLayerMeta`); the DEKs are wrapped by a KMS key. Rotating the KMS
-   key rewraps DEKs and does not re-encrypt layer bytes.
-6. **`EncryptImage` is in-place and requires the image to already exist.**
-   Calling it on an absent reference is `ErrImageNotFound`, not an implicit
-   push.
+5. **Encryption is per layer, not per image.** Each layer has its own DEK, stored
+   in the layer's envelope (`encryptedLayerEnvelope`) wrapped by a KMS key. The
+   registry has no operation that wraps a DEK again under another key.
+6. **`Registry` does not carry out `EncryptImage` and `DecryptImage`.** After
+   their checks both return `ErrImageNotFound`, also for an image that exists.
+   Layers are encrypted only by a push with `Encrypt` set.
 7. **Concurrency is bounded by configuration, not by the caller.**
-   `max_concurrent_pulls` and `max_concurrent_pushes` gate the corresponding
-   paths; exceeding them blocks rather than failing.
+   `max_concurrent_pushes` gates `Push`; `max_concurrent_pulls` gates `Pull` and
+   `PullMetadata`. A call over the limit waits for a free slot or the end of its
+   context. `List`, `Delete` and the methods behind the `/v2/` routes take no
+   slot.
 8. **Push options travel as push-metadata annotations, not proto fields.**
    `overwrite`, `encrypt` (`PushAnnotationEncrypt`) and `encrypt-key-id`
    (`PushAnnotationKeyID`) set `PushOptions` in `pushOptionsOf`; only the
-   value `"true"` turns a flag on. An encrypted push stamps the manifest with
+   value `"true"` turns a flag on. Without `encrypt-key-id` an encrypted push
+   uses the key `registry-default`; if the KMS client has no key of the ID, the
+   encryptor asks it to create one. An encrypted push stamps the manifest with
    `ManifestAnnotationEncrypted` and the KMS key ID
    (`ManifestAnnotationKeyID`), which is how Push and Inspect report it.
    `sign` (`PushAnnotationSign`) sets `SignImage` and `signing-key-id`
@@ -145,37 +166,50 @@ ones a caller must handle by type:
 | Type | Returned when | Fails closed |
 |---|---|---|
 | `ErrAttestationRequired` | Evidence absent and attestation is required | yes |
-| `ErrAttestationFailed` | Evidence present but verification failed | yes |
+| `ErrAttestationFailed` | The evidence header is not valid or lacks a field (auth handler) | yes |
 | `ErrPCRMismatch` | A required PCR does not match `required_pcrs` | yes |
-| `ErrInvalidQuote` | Quote malformed, unsigned, or past `quote_max_age` | yes |
+| `ErrInvalidQuote` | The quote, its signature or its PCR values do not verify, or the nonce is unknown, used or expired | yes |
 | `ErrAIKNotAllowed` | AIK fingerprint not in `allowed_aiks` | yes |
-| `ErrPolicyEvaluationFailed` | The OPA attestation policy could not be evaluated | yes |
-| `ErrAccessDenied` | Attestation succeeded, authorization did not | yes |
-| `ErrInvalidSession` | Session expired, unknown, or invalidated | yes |
+| `ErrPolicyEvaluationFailed` | The attestation policy could not be evaluated (auth handler) | yes |
+| `ErrAccessDenied` | Attestation succeeded, the policy refused (auth handler) | yes |
+| `ErrSessionExpired` / `ErrSessionNotFound` | The session is past its end, or not stored (auth handler) | yes |
+| `ErrInvalidSession` | The session is empty, has no ID, or belongs to another client (auth handler) | yes |
 | `ErrImageNotFound` / `ErrManifestNotFound` / `ErrBlobNotFound` | Reference resolves to nothing | n/a |
-| `ErrImageExists` / `ErrImageAlreadyExists` | Push would overwrite without `--overwrite` | n/a |
+| `ErrImageAlreadyExists` | Push would overwrite without `--overwrite` | n/a |
+| `ErrStorageError` | The storage client failed, or a stored document could not be encoded or decoded; wraps the cause | yes |
+| `ErrStorageNotConfigured` | The registry was built without storage | yes |
+| `ErrRegistryClosed` | A call after `Close` | yes |
+| `ErrRegistryNotInitialized` | A call on a `Registry` that `NewRegistry` did not build | yes |
 | `ErrDigestMismatch` | Computed digest differs from the descriptor | yes |
 | `ErrInvalidDigest` / `ErrInvalidImageRef` / `ErrInvalidManifest` | Malformed input | yes |
 | `ErrImageEmpty` | Push carried no layers | yes |
 | `ErrEncryptionNotConfigured` | `--encrypt` with no encryption backend | yes |
 | `ErrSigningNotConfigured` | `--sign` with no signer; gRPC `FailedPrecondition`, never `Internal` | yes |
-| `ErrManifestSigningFailed` | The KMS refused to sign; nothing is stored | yes |
+| `ErrManifestSigningFailed` | The KMS refused to sign; nothing is stored. Wraps `ErrSigningKeyUnavailable` or `ErrSigningKeyUnsupported` when the key is the cause | yes |
+| `ErrSigningClientRequired` | `NewSDKSigner` was given a nil client | yes |
+| `ErrInvalidSigningRequest` | The signer was given an empty key ID, or a digest that is not 32 bytes | yes |
 | `ErrEncryptionFailed` / `ErrDecryptionFailed` | Crypto operation failed | yes |
-| `ErrKeyNotFound` / `ErrKeyNotFoundLocal` / `ErrKeyCreationFailed` / `ErrKeyWrapFailed` / `ErrKeyUnwrapFailed` | KMS path failures | yes |
-| `ErrInvalidConfig` | Rejected at construction, before the listener opens | yes |
+| `ErrUnsupportedEnvelopeVersion` | A stored layer envelope has a version other than 2 | yes |
+| `ErrKeyNotFoundLocal` / `ErrKeyCreationFailed` / `ErrKeyWrapFailed` / `ErrKeyUnwrapFailed` | KMS path failures | yes |
+| `ErrInvalidConfig` | Configuration rejected at construction, or `EncryptImage` called with an empty key ID | yes |
 | `ErrNilClient` / `ErrNilContext` | Programming errors caught at the boundary | yes |
-| `ErrOperationTimeout` | `read_timeout` / `write_timeout` / storage `request_timeout` elapsed | yes |
 
-**Every failure in the attestation and crypto columns fails closed.** There is
+`ErrImageExists`, `ErrKeyNotFound`, `ErrQuicBaaSConnection` and
+`ErrOperationTimeout` are declared and nothing returns them.
+
+**Every attestation and crypto failure fails closed.** There is
 no path on which a verification error yields a served image. When you add a
 branch to `VerifyClient` or to the encryption envelope, the default arm must
 deny.
 
 **Crossing the transport boundary.** The gRPC adapter maps these to status
-codes; REST maps them to the structured error envelope in
-`pkg/webservice/v1/response`. A registry service that is not wired into the
+codes; `/api/v1/compute/images` maps them to the structured error envelope in
+`pkg/webservice/v1/response`, and `/v2/` answers in the error format of the OCI
+Distribution specification (`writeOCIError`,
+`pkg/webservice/v1/rest/registry/ocidist.go`). A registry service that is not wired into the
 daemon returns **HTTP 503 with a structured "not configured" envelope** on
-every route — that is deliberate (`pkg/webservice/v1/rest/registry/router.go:44`),
+every `/api/v1/compute/images` route of the web service — that is deliberate (`requireService` in `computeImagesRoutes`,
+`pkg/webservice/v1/router.go`),
 so an operator can tell "disabled" from "broken". MCP tools return
 `ErrRegistryNotConfigured` for the same case rather than "unknown tool".
 
@@ -183,118 +217,92 @@ so an operator can tell "disabled" from "broken". MCP tools return
 
 ## 4. Configuration
 
-`RegistryConfig` (`pkg/registry/config.go:22`). YAML keys are the struct tags;
+`RegistryConfig` (`pkg/registry/config.go`). YAML keys are the struct tags;
 they are the contract, not the Go field names.
 
-| Key | Type | Meaning |
-|---|---|---|
-| `listen_addr` | string | Registry listener, e.g. `":5000"` |
-| `read_timeout`, `write_timeout`, `idle_timeout` | duration | HTTP server bounds |
-| `max_concurrent_pulls`, `max_concurrent_pushes` | int | Per-direction concurrency gate |
-| `tls.enabled` | bool | TLS on the registry listener |
-| `tls.cert_file`, `tls.key_file`, `tls.ca_file` | path | Server cert, key, and the CA used to verify clients |
-| `tls.client_auth` | `tls.ClientAuthType` | Client-certificate policy |
-| `tls.min_version`, `tls.cipher_suites` | uint16 / []uint16 | Constrained by FIPS mode when enabled |
-| `attestation.require_attestation` | bool | **The gate.** False disables the feature's whole premise; only ever set it false in a development sandbox |
-| `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
-| `attestation.allowed_aiks` | []string | AIK fingerprint allowlist; empty accepts any valid AIK |
-| `attestation.attestation_policy` | path | OPA policy evaluated for the attestation decision |
-| `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce |
-| `attestation.quote_max_age` | duration | Freshness bound on the TPM quote |
-| `attestation.cache_session_duration` | duration | How long a verified client skips re-attestation |
-| `storage.addr` | string | Backend address |
-| `storage.namespace` | string | Namespace for registry blobs |
-| `storage.encrypted` | bool | Encrypt blobs at rest |
-| `storage.key_id` | string | Key used for at-rest blob encryption |
-| `storage.connection_timeout`, `storage.request_timeout` | duration | Backend bounds |
-| `storage.max_retries`, `storage.retry_backoff` | int / duration | Retry ladder |
-| `encryption.quicbaas_addr` | string | Key-management endpoint |
-| `encryption.key_namespace` | string | Namespace for image encryption keys |
-| `encryption.algorithm` | string | e.g. `AES-256-GCM` |
-| `encryption.encrypt_by_default` | bool | Default `true`; platformd's `registry_init.go` forces it `false`. Only logged at construction (`encryption_enabled`) — a push is encrypted only with `--encrypt` |
-| `encryption.key_rotation_interval` | duration | Default 30 days. Parsed and not read: no rotation runs |
-| `encryption.dek_cache_size`, `encryption.dek_cache_ttl` | int / duration | Defaults 1000 / 1h. `Validate` rejects values `<= 0`; nothing else reads them |
+**No configuration file sets these keys on `platformd` today.** The daemon takes
+`DefaultRegistryConfig` and sets `tls.enabled`, `storage.encrypted`,
+`attestation.require_attestation` and `encryption.encrypt_by_default` to false
+(`initRegistryServiceOnConfig`, `pkg/daemon/commands/registry_init.go`). The keys
+matter to code that builds a `Registry` itself.
 
-`StorageConfig`'s doc comment states that the stack's object-storage service is
-**the only supported storage backend** for the trusted registry.
-`FileStorageClient` and `LocalKMSClient` are not a supported production
-*configuration* and must not be documented as one.
+"Checked only" means that `Validate` refuses a bad value, or the start log prints
+it, and nothing else reads the key.
 
-### FIPS: both AES-GCM call sites, and an envelope that never shipped (#209)
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `listen_addr` | string | `:5000` | Listener address. Checked only: the registry opens no listener |
+| `read_timeout`, `write_timeout` | duration | `30s`, `60s` | HTTP bounds. Checked only; must be positive |
+| `idle_timeout` | duration | `120s` | HTTP idle bound. Not read |
+| `max_concurrent_pulls`, `max_concurrent_pushes` | int | `100`, `50` | Per-direction concurrency gate; must be positive |
+| `tls.enabled` | bool | `true` | TLS on the registry's own listener. When true, `cert_file` and `key_file` are required |
+| `tls.cert_file`, `tls.key_file` | path | empty | Server certificate and key. Checked only |
+| `tls.ca_file` | path | empty | CA to verify clients. Not read |
+| `tls.client_auth` | `tls.ClientAuthType` | `RequireAndVerifyClientCert` | Client-certificate policy. Not read |
+| `tls.cipher_suites` | []uint16 | empty | Not read. TLS 1.3 has its own suites |
+| `tls.min_version` | removed | | The registry speaks TLS 1.3 only and has no version setting. A file that still names the key is refused with `ErrInvalidConfig` naming `tls.min_version` |
+| `attestation.require_attestation` | bool | `true` | When false, `VerifyClient` accepts every client without a check |
+| `attestation.required_pcrs` | map[int][]byte | empty | PCR values a client must match |
+| `attestation.allowed_aiks` | []string | empty | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key, derived from the trusted public key with `openssl pkey -pubin -in aik.pem -outform DER \| sha256sum`; a quote verifies only under an enrolled AIK, so empty refuses every client. An entry that is not 64 hex characters (such as the earlier 32-character prefix) fails registry construction: re-enroll it from the trusted public key. The HTTP auth handler's `WithAllowedAIKs` takes the same form and refuses the same entries |
+| `attestation.attestation_policy` | string | empty | Policy for the attestation decision. Not read; the auth handler takes its policy name from `WithPolicyName` |
+| `attestation.nonce_validity_duration` | duration | `5m` | How long an issued nonce is accepted; capped at `quote_max_age` |
+| `attestation.quote_max_age` | duration | `10m` | Freshness bound on the TPM quote: no nonce is accepted longer than this after it was issued |
+| `attestation.cache_session_duration` | duration | `1h` | How long `GetSession` returns a verified client |
+| `storage.addr` | string | `localhost:9000` | Backend address. Checked only; the storage is given with `WithStorage` |
+| `storage.namespace` | string | `registry` | Namespace. Checked only; `WithStorageNamespace` sets the one in use |
+| `storage.encrypted` | bool | `true` | Blob encryption at rest. Checked only: when true, `storage.key_id` is required. It encrypts nothing |
+| `storage.key_id` | string | empty | Key for that encryption. Checked only |
+| `storage.connection_timeout`, `storage.request_timeout` | duration | `10s`, `30s` | Backend bounds. Checked only; must be positive |
+| `storage.max_retries` | int | `3` | Retries. Checked only; not negative |
+| `storage.retry_backoff` | duration | `100ms` | First wait between retries. Not read |
+| `encryption.quicbaas_addr` | string | `localhost:9000` | Key-management address. Checked only |
+| `encryption.key_namespace` | string | `registry-keys` | Key namespace. Checked only; `WithKeyNamespace` sets the one in use |
+| `encryption.algorithm` | string | `AES-256-GCM` | `AES-256-GCM` or `AES-128-GCM`. Checked only: layers are always sealed with AES-256-GCM |
+| `encryption.encrypt_by_default` | bool | `true` | Printed at start as `encryption_enabled`. Checked only: a push is encrypted only when it asks for it |
+| `encryption.key_rotation_interval` | duration | `720h` | Not read: no rotation runs |
+| `encryption.dek_cache_size`, `encryption.dek_cache_ttl` | int, duration | `1000`, `1h` | Checked only; must be positive. No DEK is cached |
 
-`pkg/registry` seals bytes in two places. `cipher.NewGCM` — the explicit-nonce
-constructor — is refused outright under `GODEBUG=fips140=only`, so both moved to
-`cipher.NewGCMWithRandomNonce`, which generates the nonce itself and carries it
-inside the ciphertext. Both now produce the same framing:
+`LocalKMSClient` is for tests and must not be documented as a production
+configuration. `FileStorageClient` holds the daemon's blobs
+([architecture.md](architecture.md), Storage).
+
+### FIPS: AES-GCM framing
+
+`encryptContent`/`decryptContent` (`encryption.go`) and
+`LocalKMSClient.Encrypt`/`Decrypt` (`local_kms.go`) hold no cipher of their own.
+They call `Seal` and `Open` of `pkg/crypto/aesgcm`. Built on the Go Cryptographic
+Module v1.26.0, NIST certificate 5581, run in its approved mode. Both write the
+same framing:
 
 ```
 nonce (12) || ciphertext || tag (16)
 ```
 
-| site | before | after |
-|---|---|---|
-| `local_kms.go` `Encrypt`/`Decrypt` | `nonce \|\| ciphertext \|\| tag`, assembled by hand | identical bytes, assembled by the cipher |
-| `encryption.go` `encryptContent`/`decryptContent` | nonce in a separate `nonce` field of the envelope | nonce inside the ciphertext; envelope **v2** |
+`registry.NonceSize` and `TagSize` are the package's constants. A blob shorter
+than nonce + tag is refused with `aesgcm.ErrCiphertextTooShort` (inside
+`ErrDecryptionFailed` on the layer path) before any decryption is attempted.
+`TestLocalKMS_WireFormatUnchanged` holds the framing to a checked-in vector.
 
-`LocalKMSClient` already prepended a 12-byte nonce, which is exactly what
-`NewGCMWithRandomNonce` emits, so **the swap changed no stored bytes**. That is
-asserted by a checked-in vector in `TestLocalKMS_WireFormatUnchanged` rather
-than argued from the standard library's documentation — the vector is a literal
-because recomputing it would need the very API a FIPS build refuses, which would
-have forced the test to skip in exactly the build whose compatibility it exists
-to prove.
+`encryptedLayerEnvelopeVersion` is `2`. `decodeEncryptedLayer` refuses any other
+version by name (`TestDecodeEncryptedLayer_RejectsRetiredVersion`).
 
-**Both sites call `pkg/crypto/aesgcm` since #248.** `encryptContent`,
-`decryptContent` and `LocalKMSClient.Encrypt`/`Decrypt` hold no cipher of their
-own: they call `aesgcm.Seal`/`Open`, which produce the same framing, so no stored
-byte changed — `TestLocalKMS_WireFormatUnchanged` now opens its pre-#209 vector
-through `aesgcm.Open`. `registry.NonceSize` and `TagSize` are the package's
-constants. A blob shorter than nonce + tag is refused with
-`aesgcm.ErrCiphertextTooShort` (inside `ErrDecryptionFailed` on the layer path)
-before any decryption is attempted.
-
-**The envelope changed format, and there is deliberately no migration.** The
-nonce field is gone and `encryptedLayerEnvelopeVersion` is `2`; there is no v1
-decoder and no refusal path beyond the version check that already existed.
-
-**No registry had been deployed when the format changed**, so no v1 envelope
-has ever existed outside a test. "A FIPS build cannot read v1" is therefore not a compatibility
-risk that was accepted — it is a property of a format that never shipped.
-
-The version was bumped rather than v1 being redefined in place, for one
-concrete reason: `decodeEncryptedLayer` already rejected unknown versions, so
-the bump cost one constant and added **no new branch**. Had v1 kept its number,
-a v1 blob meeting the v2 reader would have had its first 12 bytes of ciphertext
-mistaken for a nonce and surfaced as a decryption failure — which reads as key
-trouble or corruption. It now names the version instead.
-`TestDecodeEncryptedLayer_RejectsRetiredVersion` pins that, and is a diagnosis
-path rather than a migration.
-
-**Correction (#209): "not supported" is not the same as "not
-reached", and this section previously implied it was.** `LocalKMSClient` is
-wired by `pkg/daemon/commands/registry_init.go` (`registryDistBackend`, called
-from `serve.go`), so the shipped daemon does construct it: it backs the
-image-encryption pipeline with keys under `<PlatformDir>/registry/keys`, which
-operators are told to back up. Until the XKMS-backed `KMSClient` lands it is
-what actually wraps per-layer DEKs on a running node.
-
-The distinction matters for triage. A defect in `LocalKMSClient` is a defect an
-operator can hit, not a test-only concern — #209 found its AES-GCM broken under
-`GODEBUG=fips140=only` with **no test covering it at all**, so the FIPS nightly
-showed five red packages while this one failed silently.
+The daemon wires no `LocalKMSClient` and no encryptor, so it keeps no registry
+key on disk; a push or pull that asks the registry to encrypt or decrypt is
+refused with `ErrEncryptionNotConfigured`. Layer keys live only in go-xkms, and
+images arrive encrypted in the ocicrypt encrypted-layer format.
 
 ---
 
 ## 5. Persistence
 
-- **Blobs** live in the configured storage namespace, addressed by digest.
-- **Manifests** are `ImageManifest` documents; an encrypted image additionally
-  carries `EncryptedImage` / `EncryptedLayer` / `EncryptedLayerMeta` describing
-  the per-layer DEK envelope.
+- **Blobs** live in the storage namespace, addressed by digest.
+- **Manifests** are `ImageManifest` documents. The manifest of an image the
+  registry encrypted has the annotations `ManifestAnnotationEncrypted` and
+  `ManifestAnnotationKeyID`, and each of its layer blobs is an
+  `encryptedLayerEnvelope`.
 - **Compatibility rule:** an unencrypted manifest must remain readable after
-  encryption is enabled, and an encrypted manifest must remain readable after
-  the KMS key rotates. Both are consequences of §2.5 — rotation rewraps DEKs
-  and leaves layer bytes untouched.
+  encryption is enabled. `Pull` decrypts only an image whose manifest has the
+  annotation.
 
 ---
 
@@ -304,31 +312,27 @@ showed five red packages while this one failed silently.
 |---|---|---|
 | Unit | `pkg/registry/*_test.go` | Digest handling, envelope encryption, session expiry, error mapping |
 | Integration | `test/integration/registry/` | End-to-end push/pull against a running daemon |
-| Transport parity | see [api.md](api.md) | REST, gRPC, MCP, Unix, embedded |
+| Transport parity | `TestRegistryMultiProtocol` in `test/integration/registry/` | The same scenarios through the CLI, REST, gRPC, QUIC, MCP and Unix adapters; [api.md](api.md) says what each transport carries |
 
-**Known gap — record, do not paper over.** This repository has **no
-`CommandDefinition` type**, so the parity
-requirement in `conventions/feature-docs.md` §4 — every `cli.md` verb has a
-`CommandDefinition` in the integration parity suite — is **unmet repo-wide**,
-not only here. It is listed as an owner question in the migration report rather
-than silently satisfied.
-
-Fault-injection seams are the three interfaces in §1: substitute `Attestor` to
-force `ErrAttestationFailed`, `KMSClient` to force `ErrKeyUnwrapFailed`, and the
-storage client to force `ErrBlobNotFound` and `ErrOperationTimeout`.
+Fault-injection seams are the interfaces in §1: substitute `Attestor` to
+force `ErrInvalidQuote`, `KMSClient` to force `ErrKeyUnwrapFailed`, and the
+storage client to force `ErrBlobNotFound` and `ErrStorageError`.
 
 ---
 
 ## 7. Observability
 
-- The registry takes an `*slog.Logger` at construction; every denial logs the
-  client ID and the deciding error type. **Attestation evidence and quotes are
+- The registry takes an `*slog.Logger` at construction. `VerifyClient` logs an
+  accepted client with its ID; a refusal is returned as a typed error and the
+  caller must log it. **Attestation evidence and quotes are
   not logged** — they are attestation material, and a log is not a trust store.
-- REST responses go through `pkg/webservice/v1/response`, so status codes and
-  error envelopes are uniform with the rest of the platform.
-- `platformctl registry status --metrics` surfaces the operational counters;
-  `--attestation` and `--encryption` print the effective policy, which is the
-  fastest way to confirm a deployed gate is actually on.
+- Responses of `/api/v1/compute/images` go through `pkg/webservice/v1/response`,
+  so status codes and error envelopes are uniform with the rest of the platform.
+  The exception is a pull in the `application/x-trusted-platform-image` format,
+  which returns the image document itself. The `/v2/` routes use the OCI format.
+- `platformctl registry status` shows health, version, uptime and the number of
+  images. The daemon reports the storage component only, so `--metrics`,
+  `--attestation` and `--encryption` add nothing.
 
 ---
 
@@ -338,5 +342,4 @@ storage client to force `ErrBlobNotFound` and `ErrOperationTimeout`.
 - [api.md](api.md) — the capability × transport matrix
 - [cli.md](cli.md) — `platformctl registry`
 - [user.md](user.md) — task-oriented usage
-- The pre-migration configuration.md is deleted; §4 holds the configuration
-  reference
+- §4 holds the configuration reference

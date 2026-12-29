@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,9 +17,9 @@ import (
 )
 
 const (
-	// Routes of pkg/provisioning/configdelivery (its handler tests name them).
-	deviceConfigNoncePath = "/api/v1/provision/nonce"
-	deviceConfigPath      = "/api/v1/provision/config"
+	// Routes registerProvisioningDeviceRoutes serves (pkg/webservice/v1/router).
+	deviceConfigNoncePath = "/api/v1/provisioning/config/nonce"
+	deviceConfigPath      = "/api/v1/provisioning/config"
 
 	// DefaultDeviceConfigTimeout bounds one device configuration fetch.
 	DefaultDeviceConfigTimeout = 30 * time.Second
@@ -46,8 +47,12 @@ type HTTPDeviceConfigFetcher struct {
 
 	MACAddress string
 	EKSerial   string
-	EABKeyID   string
-	EABHMAC    string
+	// EKCert is the node's TPM Endorsement Key certificate. The server
+	// releases a configuration bound to an EK only to the node presenting
+	// that EK's certificate.
+	EKCert   *x509.Certificate
+	EABKeyID string
+	EABHMAC  string
 
 	// Timeout bounds the fetch; DefaultDeviceConfigTimeout when zero.
 	Timeout time.Duration
@@ -56,6 +61,7 @@ type HTTPDeviceConfigFetcher struct {
 type deviceConfigRequest struct {
 	EKSerial   string `json:"ek_serial,omitempty"`
 	MACAddress string `json:"mac_address,omitempty"`
+	EKCert     string `json:"ek_cert,omitempty"`
 	EABKeyID   string `json:"eab_key_id"`
 	EABHMAC    string `json:"eab_hmac"`
 	Nonce      string `json:"nonce"`
@@ -96,9 +102,14 @@ func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid 
 	if nonce.Nonce == "" {
 		return nil, &MessageError{Msg: "nonce: the server returned no nonce"}
 	}
+	var ekCert string
+	if f.EKCert != nil {
+		ekCert = base64.StdEncoding.EncodeToString(f.EKCert.Raw)
+	}
 	body, err := json.Marshal(deviceConfigRequest{
 		EKSerial:   f.EKSerial,
 		MACAddress: f.MACAddress,
+		EKCert:     ekCert,
 		EABKeyID:   f.EABKeyID,
 		EABHMAC:    f.EABHMAC,
 		Nonce:      nonce.Nonce,
@@ -143,7 +154,7 @@ func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client
 		return nil, "", &MessageError{Msg: "no trust roots for the configuration server"}
 	}
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 		RootCAs:    f.RootCAs,
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{idevid.Raw},

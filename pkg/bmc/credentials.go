@@ -84,6 +84,13 @@ func (c *Credentials) IsAlive() bool {
 	return c.Password.IsAlive()
 }
 
+// checkHeld returns nil while c holds its password, and otherwise why it does
+// not: the lock error of a password that could not be put in locked memory, or
+// ErrSecretDestroyed.
+func (c *Credentials) checkHeld() error {
+	return c.Password.Open(func([]byte) error { return nil })
+}
+
 // Clone returns an independent copy of c whose password lives in a
 // fresh locked buffer. The returned value has its own lifecycle;
 // destroying the clone has no effect on the source.
@@ -116,6 +123,13 @@ type CredentialStore interface {
 	// reference creds again unless they have explicitly retained
 	// another handle via Clone.
 	Put(ctx context.Context, name string, creds *Credentials) error
+
+	// Create stores credentials for the given name only when the name
+	// has no stored account. It answers ErrCredentialsExist when one
+	// is stored and writes nothing. The store takes ownership of creds
+	// only when Create returns nil; on any error the caller still owns
+	// creds and must destroy them.
+	Create(ctx context.Context, name string, creds *Credentials) error
 
 	// Delete soft-deletes the current version of credentials for the
 	// given name. Previous versions are preserved for audit history.
@@ -184,7 +198,8 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 }
 
 // UnmarshalCredentials parses stored bytes back into a Credentials
-// value with the password restored to locked memory. The input slice
+// value with the password restored to locked memory. When the memory cannot
+// be locked it returns that error and no credentials. The input slice
 // b is zeroed before return regardless of outcome.
 func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	defer zero(b)
@@ -201,6 +216,9 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	// Go strings are immutable so we can only zero the copy we owned
 	// via []byte(rec.Password); that slice already became part of the
 	// memguard.MemoryEnclave and was wiped as "source" by memguard.New.
+	if err := creds.checkHeld(); err != nil {
+		return nil, err
+	}
 	return creds, nil
 }
 
@@ -234,7 +252,11 @@ func (s *MemoryStore) Get(_ context.Context, name string) (*Credentials, error) 
 	if !ok || !c.IsAlive() {
 		return nil, ErrCredentialsNotFound{Name: name}
 	}
-	return c.Clone(), nil
+	clone := c.Clone()
+	if err := clone.checkHeld(); err != nil {
+		return nil, err
+	}
+	return clone, nil
 }
 
 // Put stores or replaces the credentials for name. Any previously
@@ -250,6 +272,26 @@ func (s *MemoryStore) Put(_ context.Context, name string, creds *Credentials) er
 	defer s.mu.Unlock()
 	if existing, ok := s.data[name]; ok {
 		existing.Destroy()
+	}
+	s.data[name] = creds
+	return nil
+}
+
+// Create stores creds under name only when no live entry exists. The
+// check and the write happen under the store's lock, so of concurrent
+// creates of one name exactly one succeeds; the others answer
+// ErrCredentialsExist and keep ownership of their creds.
+func (s *MemoryStore) Create(_ context.Context, name string, creds *Credentials) error {
+	if name == "" {
+		return ErrInvalidCredentials{Reason: "empty name"}
+	}
+	if creds == nil || !creds.IsAlive() {
+		return ErrInvalidCredentials{Reason: "credentials are nil or destroyed"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.data[name]; ok && existing.IsAlive() {
+		return ErrCredentialsExist{Name: name}
 	}
 	s.data[name] = creds
 	return nil

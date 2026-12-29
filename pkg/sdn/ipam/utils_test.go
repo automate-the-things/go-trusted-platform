@@ -70,9 +70,9 @@ func TestCIDROverlaps(t *testing.T) {
 		want bool
 	}{
 		{"same CIDR", "192.0.2.0/24", "192.0.2.0/24", true},
-		{"contained", "192.168.0.0/16", "192.168.1.0/24", true},
-		{"contains", "192.168.1.0/24", "192.168.0.0/16", true},
-		{"adjacent", "192.168.1.0/24", "192.168.2.0/24", false},
+		{"contained", "198.18.0.0/16", "198.18.1.0/24", true},
+		{"contains", "198.18.1.0/24", "198.18.0.0/16", true},
+		{"adjacent", "198.18.1.0/24", "198.18.2.0/24", false},
 		{"disjoint", "192.0.2.0/24", "198.51.100.0/24", false},
 		{"IPv6 overlapping", "2001:db8::/32", "2001:db8:1::/48", true},
 		{"IPv6 disjoint", "2001:db8::/32", "2001:db9::/32", false},

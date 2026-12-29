@@ -135,6 +135,7 @@ func stagingConfigFile(t *testing.T) string {
 	dir := t.TempDir()
 	platformd := filepath.Join(dir, "platformd")
 	diskimagetest.WriteELF(t, platformd, elf.EM_X86_64)
+	diskimagetest.WriteELF(t, filepath.Join(dir, "platform-initrd"), elf.EM_X86_64)
 	platformConfig := filepath.Join(dir, "platform.yaml")
 	require.NoError(t, os.WriteFile(platformConfig, []byte("os:\n  hostname: node\nseal-pcrs: [0, 7, 9]\nsecure-boot:\n  enabled: false\n"), 0o600))
 	return writeConfigFile(t, "architecture: x86_64\n"+
@@ -212,6 +213,7 @@ func builderStage(t *testing.T, cfg *ISOBuilderConfig) (*pkgiso.InstallMedia, er
 	dir := t.TempDir()
 	platformd := filepath.Join(dir, "platformd")
 	diskimagetest.WriteELF(t, platformd, elf.EM_X86_64)
+	diskimagetest.WriteELF(t, filepath.Join(dir, "platform-initrd"), elf.EM_X86_64)
 	platformConfig := filepath.Join(dir, "platform.yaml")
 	require.NoError(t, os.WriteFile(platformConfig, []byte("os:\n  hostname: node\nseal-pcrs: [0, 7, 9]\nsecure-boot:\n  enabled: false\n"), 0o600))
 	cfg.WorkDir = t.TempDir()

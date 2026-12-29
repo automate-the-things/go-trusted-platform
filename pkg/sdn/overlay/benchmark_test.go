@@ -129,7 +129,7 @@ func BenchmarkController_LearnMACWithIP(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		n := uint64(i)
-		ip := netip.AddrFrom4([4]byte{172, 16, byte(n >> 8), byte(n)})
+		ip := netip.AddrFrom4([4]byte{198, 18, byte(n >> 8), byte(n)})
 		if err := ctrl.LearnMACWithIP(ctx, testMAC(n), ip, benchVNI(n), testVTEPIP(n%254+1)); err != nil {
 			b.Fatalf("LearnMACWithIP() error = %v", err)
 		}

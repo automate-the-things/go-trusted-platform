@@ -243,135 +243,6 @@ func TestUplinkPort_Valid(t *testing.T) {
 	}
 }
 
-func TestGatewayNode_MeetsMinReputation(t *testing.T) {
-	tests := []struct {
-		name       string
-		reputation float64
-		expected   bool
-	}{
-		{"exactly minimum", MinReputation, true},
-		{"above minimum", 0.90, true},
-		{"below minimum", 0.80, false},
-		{"zero", 0, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			node := &GatewayNode{Reputation: tt.reputation}
-			if got := node.MeetsMinReputation(); got != tt.expected {
-				t.Errorf("GatewayNode.MeetsMinReputation() = %v, want %v", got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGatewayNode_MeetsMinAge(t *testing.T) {
-	minAge := time.Duration(MinAgeDays) * 24 * time.Hour
-
-	tests := []struct {
-		name     string
-		age      time.Duration
-		expected bool
-	}{
-		{"exactly minimum", minAge, true},
-		{"above minimum", minAge + 24*time.Hour, true},
-		{"below minimum", minAge - 24*time.Hour, false},
-		{"zero", 0, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			node := &GatewayNode{Age: tt.age}
-			if got := node.MeetsMinAge(); got != tt.expected {
-				t.Errorf("GatewayNode.MeetsMinAge() = %v, want %v", got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGatewayNode_MeetsMinUptime(t *testing.T) {
-	tests := []struct {
-		name     string
-		uptime   float64
-		expected bool
-	}{
-		{"exactly minimum", MinUptimePct, true},
-		{"above minimum", 99.0, true},
-		{"below minimum", 90.0, false},
-		{"zero", 0, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			node := &GatewayNode{Uptime: tt.uptime}
-			if got := node.MeetsMinUptime(); got != tt.expected {
-				t.Errorf("GatewayNode.MeetsMinUptime() = %v, want %v", got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGatewayNode_MeetsAllRequirements(t *testing.T) {
-	minAge := time.Duration(MinAgeDays) * 24 * time.Hour
-
-	tests := []struct {
-		name       string
-		reputation float64
-		age        time.Duration
-		uptime     float64
-		expected   bool
-	}{
-		{
-			name:       "all requirements met",
-			reputation: 0.90,
-			age:        minAge + 24*time.Hour,
-			uptime:     99.0,
-			expected:   true,
-		},
-		{
-			name:       "reputation too low",
-			reputation: 0.80,
-			age:        minAge + 24*time.Hour,
-			uptime:     99.0,
-			expected:   false,
-		},
-		{
-			name:       "age too young",
-			reputation: 0.90,
-			age:        minAge - 24*time.Hour,
-			uptime:     99.0,
-			expected:   false,
-		},
-		{
-			name:       "uptime too low",
-			reputation: 0.90,
-			age:        minAge + 24*time.Hour,
-			uptime:     90.0,
-			expected:   false,
-		},
-		{
-			name:       "multiple requirements not met",
-			reputation: 0.50,
-			age:        0,
-			uptime:     50.0,
-			expected:   false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			node := &GatewayNode{
-				Reputation: tt.reputation,
-				Age:        tt.age,
-				Uptime:     tt.uptime,
-			}
-			if got := node.MeetsAllRequirements(); got != tt.expected {
-				t.Errorf("GatewayNode.MeetsAllRequirements() = %v, want %v", got, tt.expected)
-			}
-		})
-	}
-}
-
 func TestGatewayNode_HasService(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -863,12 +734,9 @@ func TestGatewayConfig_Validate(t *testing.T) {
 		{
 			name: "valid config with overlay",
 			config: &GatewayConfig{
-				Enabled:       true,
-				ID:            "gw-1",
-				MinReputation: MinReputation,
-				MinAgeDays:    MinAgeDays,
-				MinUptimePct:  MinUptimePct,
-				Overlay:       validOverlayServiceConfig(),
+				Enabled: true,
+				ID:      "gw-1",
+				Overlay: validOverlayServiceConfig(),
 			},
 			expectError: false,
 		},
@@ -890,11 +758,8 @@ func TestGatewayConfig_Validate(t *testing.T) {
 		{
 			name: "valid config no services",
 			config: &GatewayConfig{
-				Enabled:       true,
-				ID:            "gw-2",
-				MinReputation: MinReputation,
-				MinAgeDays:    MinAgeDays,
-				MinUptimePct:  MinUptimePct,
+				Enabled: true,
+				ID:      "gw-2",
 			},
 			expectError: false,
 		},

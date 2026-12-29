@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // =============================================================================
@@ -102,6 +103,42 @@ type CreateTenantRequest struct {
 	DisplayName string            `json:"display_name,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// IsolationClass is the class the tenant asks for: its word, or the enum
+	// name the web service's API uses for it. Empty asks for none.
+	IsolationClass string `json:"isolation_class,omitempty"`
+	// IsolationClassCamel is the same class under the key the web service's
+	// API uses for it. A body gives the class under one of the two keys.
+	IsolationClassCamel string `json:"isolationClass,omitempty"`
+}
+
+// isolationClass returns the class of the body, from either of its two keys. A
+// body that gives a different word under each key is refused.
+func (r *CreateTenantRequest) isolationClass() (tenant.IsolationClass, error) {
+	word := r.IsolationClass
+	if word == "" {
+		word = r.IsolationClassCamel
+	}
+	if r.IsolationClassCamel != "" && r.IsolationClassCamel != word {
+		return "", ErrInvalidRequestBody{Reason: "isolation_class and isolationClass name different classes"}
+	}
+	return requestedIsolationClass(word), nil
+}
+
+// isolationClassEnumNames maps the enum names of the isolation classes onto the
+// tenant package's classes.
+var isolationClassEnumNames = map[string]tenant.IsolationClass{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED.String():       "",
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK.String():    tenant.IsolationClassSharedNetwork,
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER.String(): tenant.IsolationClassDedicatedCluster,
+}
+
+// requestedIsolationClass reads the class of a creation. A word that names no
+// class is passed on, and the manager refuses it.
+func requestedIsolationClass(word string) tenant.IsolationClass {
+	if class, ok := isolationClassEnumNames[word]; ok {
+		return class
+	}
+	return tenant.IsolationClass(word)
 }
 
 // UpdateTenantRequest represents a request to update a tenant.
@@ -111,7 +148,9 @@ type UpdateTenantRequest struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
-// UpdateQuotasRequest represents a request to update tenant quotas.
+// UpdateQuotasRequest represents a request to update tenant quotas. A section
+// or limit the request leaves out keeps its value; a limit of zero is stored
+// and means no capacity.
 type UpdateQuotasRequest struct {
 	Compute *ComputeQuotaRequest `json:"compute,omitempty"`
 	Network *NetworkQuotaRequest `json:"network,omitempty"`
@@ -120,24 +159,24 @@ type UpdateQuotasRequest struct {
 
 // ComputeQuotaRequest represents compute quota settings in API requests.
 type ComputeQuotaRequest struct {
-	MaxVMs        int64 `json:"max_vms,omitempty"`
-	MaxContainers int64 `json:"max_containers,omitempty"`
-	MaxVCPUs      int64 `json:"max_vcpus,omitempty"`
-	MaxMemoryMB   int64 `json:"max_memory_mb,omitempty"`
-	MaxDiskGB     int64 `json:"max_disk_gb,omitempty"`
+	MaxVMs        *int64 `json:"max_vms,omitempty"`
+	MaxContainers *int64 `json:"max_containers,omitempty"`
+	MaxVCPUs      *int64 `json:"max_vcpus,omitempty"`
+	MaxMemoryMB   *int64 `json:"max_memory_mb,omitempty"`
+	MaxDiskGB     *int64 `json:"max_disk_gb,omitempty"`
 }
 
 // NetworkQuotaRequest represents network quota settings in API requests.
 type NetworkQuotaRequest struct {
-	MaxBridges       int64 `json:"max_bridges,omitempty"`
-	MaxPorts         int64 `json:"max_ports,omitempty"`
-	MaxBandwidthMbps int64 `json:"max_bandwidth_mbps,omitempty"`
+	MaxBridges       *int64 `json:"max_bridges,omitempty"`
+	MaxPorts         *int64 `json:"max_ports,omitempty"`
+	MaxBandwidthMbps *int64 `json:"max_bandwidth_mbps,omitempty"`
 }
 
 // StorageQuotaRequest represents storage quota settings in API requests.
 type StorageQuotaRequest struct {
-	MaxVolumesGB int64 `json:"max_volumes_gb,omitempty"`
-	MaxSnapshots int64 `json:"max_snapshots,omitempty"`
+	MaxVolumesGB *int64 `json:"max_volumes_gb,omitempty"`
+	MaxSnapshots *int64 `json:"max_snapshots,omitempty"`
 }
 
 // CheckQuotaRequest represents a request to check quota availability.
@@ -183,6 +222,10 @@ type TenantResponse struct {
 	Annotations  map[string]string `json:"annotations,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+
+	// IsolationClass is left out for a tenant that has neither of the two
+	// classes.
+	IsolationClass string `json:"isolation_class,omitempty"`
 }
 
 // ComputeQuotaResp represents compute quota in API responses.
@@ -474,6 +517,8 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 
 	// Get by name (before {id} to prevent conflict)
 	router.HandleFunc("/api/v1/tenants/name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
+	// The SDK's REST transport and the web service use /by-name/{name}.
+	router.HandleFunc("/api/v1/tenants/by-name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
 
 	// Individual tenant operations
 	router.HandleFunc("/api/v1/tenants/{id}", h.ownOrSystem(scopeTenantRead, h.handleGetTenant)).Methods(http.MethodGet)
@@ -493,8 +538,9 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 	// DEK operations
 	router.HandleFunc("/api/v1/tenants/{id}/dek/rotate", h.ownOrSystem(scopeTenantWrite, h.handleRotateTenantDEK)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/tenants/{id}/dek/status", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatus)).Methods(http.MethodGet)
-	// The SDK's getDEKStatus calls /dek; keep /dek/status for older clients.
-	router.HandleFunc("/api/v1/tenants/{id}/dek", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatus)).Methods(http.MethodGet)
+	// The SDK's GetTenantDEKStatus calls /dek and decodes the protobuf
+	// GetTenantDEKStatusResponse; /dek/status keeps the flat form for older clients.
+	router.HandleFunc("/api/v1/tenants/{id}/dek", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatusProto)).Methods(http.MethodGet)
 
 	// Per-tenant barrier operations
 	router.HandleFunc("/api/v1/tenants/{id}/barrier/init", h.ownOrSystem(scopeTenantWrite, h.handleInitTenantBarrier)).Methods(http.MethodPost)
@@ -555,7 +601,10 @@ func (h *TenantHandlers) handleListTenants(w http.ResponseWriter, r *http.Reques
 	}
 
 	limit := ParseIntParam(r, "limit", 100)
-	offset := ParseIntParam(r, "offset", 0)
+	if limit <= 0 {
+		limit = 100
+	}
+	offset := max(ParseIntParam(r, "offset", 0), 0)
 
 	tenants, total, err := h.manager.ListTenants(ctx, limit, offset)
 	if err != nil {
@@ -595,16 +644,29 @@ func (h *TenantHandlers) handleCreateTenant(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	class, err := req.isolationClass()
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	if req.Name == "" {
+		// An unknown class is named before a missing name: a client learns from
+		// this order that the server reads the class (docs/tenant/api.md).
+		if class != "" && !class.Valid() {
+			h.writeTenantError(w, "create_tenant", tenant.ErrInvalidIsolationClass{Value: string(class)})
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, ErrMissingRequiredField{Field: "name"})
 		return
 	}
 
 	createReq := &tenant.CreateTenantRequest{
-		Name:        req.Name,
-		DisplayName: req.DisplayName,
-		Labels:      req.Labels,
-		Annotations: req.Annotations,
+		Name:           req.Name,
+		DisplayName:    req.DisplayName,
+		Labels:         req.Labels,
+		Annotations:    req.Annotations,
+		IsolationClass: class,
 	}
 
 	entity, err := h.manager.CreateTenant(ctx, createReq)
@@ -888,6 +950,53 @@ func (h *TenantHandlers) handleGetQuotas(w http.ResponseWriter, r *http.Request)
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
+// quotaLimitUpdate is one limit of a quota update: the requested value, nil
+// when the request leaves it out, and the stored limit it replaces.
+type quotaLimitUpdate struct {
+	field     string
+	requested *int64
+	limit     *int64
+}
+
+// applyTo sets every limit the request carries on quotas, zero included, and
+// keeps the ones it leaves out. A negative limit is refused.
+func (r *UpdateQuotasRequest) applyTo(quotas *tenant.TenantQuotas) error {
+	var updates []quotaLimitUpdate
+	if compute := r.Compute; compute != nil {
+		updates = append(updates,
+			quotaLimitUpdate{"compute.max_vms", compute.MaxVMs, &quotas.Compute.MaxVMs},
+			quotaLimitUpdate{"compute.max_containers", compute.MaxContainers, &quotas.Compute.MaxContainers},
+			quotaLimitUpdate{"compute.max_vcpus", compute.MaxVCPUs, &quotas.Compute.MaxVCPUs},
+			quotaLimitUpdate{"compute.max_memory_mb", compute.MaxMemoryMB, &quotas.Compute.MaxMemoryMB},
+			quotaLimitUpdate{"compute.max_disk_gb", compute.MaxDiskGB, &quotas.Compute.MaxDiskGB},
+		)
+	}
+	if network := r.Network; network != nil {
+		updates = append(updates,
+			quotaLimitUpdate{"network.max_bridges", network.MaxBridges, &quotas.Network.MaxBridges},
+			quotaLimitUpdate{"network.max_ports", network.MaxPorts, &quotas.Network.MaxPorts},
+			quotaLimitUpdate{"network.max_bandwidth_mbps", network.MaxBandwidthMbps, &quotas.Network.MaxBandwidthMbps},
+		)
+	}
+	if storage := r.Storage; storage != nil {
+		updates = append(updates,
+			quotaLimitUpdate{"storage.max_volumes_gb", storage.MaxVolumesGB, &quotas.Storage.MaxVolumesGB},
+			quotaLimitUpdate{"storage.max_snapshots", storage.MaxSnapshots, &quotas.Storage.MaxSnapshots},
+		)
+	}
+
+	for _, u := range updates {
+		if u.requested == nil {
+			continue
+		}
+		if *u.requested < 0 {
+			return ErrInvalidRequestBody{Reason: u.field + " must not be negative"}
+		}
+		*u.limit = *u.requested
+	}
+	return nil
+}
+
 // handleUpdateQuotas handles PUT /api/v1/tenants/{id}/quotas
 func (h *TenantHandlers) handleUpdateQuotas(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -918,44 +1027,9 @@ func (h *TenantHandlers) handleUpdateQuotas(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Apply updates
-	if req.Compute != nil {
-		if req.Compute.MaxVMs > 0 {
-			existingQuotas.Compute.MaxVMs = req.Compute.MaxVMs
-		}
-		if req.Compute.MaxContainers > 0 {
-			existingQuotas.Compute.MaxContainers = req.Compute.MaxContainers
-		}
-		if req.Compute.MaxVCPUs > 0 {
-			existingQuotas.Compute.MaxVCPUs = req.Compute.MaxVCPUs
-		}
-		if req.Compute.MaxMemoryMB > 0 {
-			existingQuotas.Compute.MaxMemoryMB = req.Compute.MaxMemoryMB
-		}
-		if req.Compute.MaxDiskGB > 0 {
-			existingQuotas.Compute.MaxDiskGB = req.Compute.MaxDiskGB
-		}
-	}
-
-	if req.Network != nil {
-		if req.Network.MaxBridges > 0 {
-			existingQuotas.Network.MaxBridges = req.Network.MaxBridges
-		}
-		if req.Network.MaxPorts > 0 {
-			existingQuotas.Network.MaxPorts = req.Network.MaxPorts
-		}
-		if req.Network.MaxBandwidthMbps > 0 {
-			existingQuotas.Network.MaxBandwidthMbps = req.Network.MaxBandwidthMbps
-		}
-	}
-
-	if req.Storage != nil {
-		if req.Storage.MaxVolumesGB > 0 {
-			existingQuotas.Storage.MaxVolumesGB = req.Storage.MaxVolumesGB
-		}
-		if req.Storage.MaxSnapshots > 0 {
-			existingQuotas.Storage.MaxSnapshots = req.Storage.MaxSnapshots
-		}
+	if err := req.applyTo(existingQuotas); err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
 	}
 
 	if err := h.manager.UpdateQuotas(ctx, tenantID, existingQuotas); err != nil {
@@ -1063,6 +1137,11 @@ func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if req.Amount <= 0 {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: "amount must be positive"})
+		return
+	}
+
 	err := h.manager.CheckQuota(ctx, tenantID, resourceType, req.Amount)
 	// Only a quota refusal is an answer; any other failure, such as an
 	// unknown tenant, is an error the caller must see.
@@ -1134,24 +1213,8 @@ func (h *TenantHandlers) handleRotateTenantDEK(w http.ResponseWriter, r *http.Re
 
 // handleGetTenantDEKStatus handles GET /api/v1/tenants/{id}/dek/status
 func (h *TenantHandlers) handleGetTenantDEKStatus(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	if h.manager == nil {
-		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	tenantID := vars["id"]
-	if tenantID == "" {
-		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
-		return
-	}
-
-	status, err := h.manager.GetTenantDEKStatus(ctx, tenantID)
-	if err != nil {
-		h.logger.Error("Failed to get tenant DEK status", "error", err, "tenant_id", tenantID)
-		h.writeTenantError(w, "get_dek_status", err)
+	tenantID, status, ok := h.readTenantDEKStatus(w, r)
+	if !ok {
 		return
 	}
 
@@ -1186,6 +1249,95 @@ func (h *TenantHandlers) handleGetTenantDEKStatus(w http.ResponseWriter, r *http
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// handleGetTenantDEKStatusProto handles GET /api/v1/tenants/{id}/dek, the
+// path the Go SDK's GetTenantDEKStatus calls. It answers with the protojson
+// form of platform.v1.GetTenantDEKStatusResponse ({"dekStatus": {...}}),
+// which is what the SDK decodes; the flat DEKStatusResponse stays on
+// /dek/status for older clients.
+func (h *TenantHandlers) handleGetTenantDEKStatusProto(w http.ResponseWriter, r *http.Request) {
+	tenantID, status, ok := h.readTenantDEKStatus(w, r)
+	if !ok {
+		return
+	}
+
+	resp := &platformv1.GetTenantDEKStatusResponse{
+		DekStatus: &platformv1.TenantDEKStatus{
+			TenantId:       tenantID,
+			Path:           status.Path,
+			Version:        status.Version,
+			Algorithm:      status.Algorithm,
+			Status:         status.Status,
+			IsDefault:      status.IsDefault,
+			CreatedAt:      protoTime(status.CreatedAt),
+			RotatedAt:      protoTime(status.RotatedAt),
+			UsageCount:     status.UsageCount,
+			BytesUsed:      status.BytesUsed,
+			MaxUsageCount:  status.MaxUsageCount,
+			MaxBytesUsed:   status.MaxBytesUsed,
+			WarningPercent: status.WarningPercent,
+			UsagePercent:   status.UsagePercent,
+			NeedsRotation:  status.NeedsRotation,
+		},
+	}
+	if p := status.ReencryptProgress; p != nil {
+		resp.DekStatus.ReencryptProgress = &platformv1.DEKReencryptionProgress{
+			InProgress:          p.InProgress,
+			TotalKeys:           p.TotalKeys,
+			ProcessedKeys:       p.ProcessedKeys,
+			FailedKeys:          p.FailedKeys,
+			StartedAt:           protoTime(p.StartedAt),
+			EstimatedCompletion: protoTime(p.EstimatedCompletion),
+		}
+	}
+
+	out, err := protojson.Marshal(resp)
+	if err != nil {
+		h.logger.Error("Failed to encode tenant DEK status", "error", err, "tenant_id", tenantID)
+		h.writeError(w, http.StatusInternalServerError, fmt.Errorf("encode DEK status of tenant %s: %w", tenantID, err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(out); err != nil {
+		h.logger.Error("Failed to write tenant DEK status response", "error", err, "tenant_id", tenantID)
+	}
+}
+
+// readTenantDEKStatus reads the DEK status of the tenant named in the path.
+// On any failure it writes the error response and returns ok=false.
+func (h *TenantHandlers) readTenantDEKStatus(w http.ResponseWriter, r *http.Request) (string, *tenant.DEKStatus, bool) {
+	if h.manager == nil {
+		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
+		return "", nil, false
+	}
+
+	tenantID := mux.Vars(r)["id"]
+	if tenantID == "" {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
+		return "", nil, false
+	}
+
+	status, err := h.manager.GetTenantDEKStatus(r.Context(), tenantID)
+	if err != nil {
+		h.logger.Error("Failed to get tenant DEK status", "error", err, "tenant_id", tenantID)
+		h.writeTenantError(w, "get_dek_status", err)
+		return "", nil, false
+	}
+	if status == nil {
+		h.writeTenantError(w, "get_dek_status", fmt.Errorf("tenant %s: manager returned no DEK status", tenantID))
+		return "", nil, false
+	}
+	return tenantID, status, true
+}
+
+// protoTime converts t to a protobuf timestamp, leaving a zero time unset.
+func protoTime(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
 }
 
 // =============================================================================
@@ -1473,6 +1625,9 @@ func (h *TenantHandlers) tenantToResponse(entity *tenant.TenantEntity) TenantRes
 		CreatedAt:   entity.CreatedAt,
 		UpdatedAt:   entity.UpdatedAt,
 	}
+	if entity.IsolationClass.Valid() {
+		resp.IsolationClass = string(entity.IsolationClass)
+	}
 
 	resp.ComputeQuota = &ComputeQuotaResp{
 		MaxVMs:        entity.ComputeQuota.MaxVMs,
@@ -1525,6 +1680,10 @@ func (h *TenantHandlers) writeTenantError(w http.ResponseWriter, operation strin
 		status = http.StatusConflict
 	case tenant.ErrInvalidRequest:
 		status = http.StatusBadRequest
+	case tenant.ErrInvalidIsolationClass:
+		status = http.StatusBadRequest
+	case tenant.ErrIsolationClassUnavailable:
+		status = http.StatusConflict
 	case tenant.ErrInvalidState:
 		status = http.StatusBadRequest
 	case tenant.ErrInvalidTransition:

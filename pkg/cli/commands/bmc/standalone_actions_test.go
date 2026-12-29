@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 func TestStandaloneActions_TableOutput(t *testing.T) {
@@ -88,7 +89,7 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 		{
 			name: "get-boot-device",
 			args: []string{"get-boot-device"},
-			want: "Host:       192.0.2.10\nDevice:     disk\nPersistent: false\n",
+			want: "Host:       192.0.2.10\nDevice:     disk\n",
 		},
 		{
 			name: "mount-iso",
@@ -201,7 +202,7 @@ func TestStandaloneActions_JSONOutput(t *testing.T) {
 		{
 			name: "get-boot-device",
 			args: []string{"get-boot-device"},
-			want: bootDeviceResponse{ProfileID: "192.0.2.10", Device: "disk"},
+			want: standaloneBootDeviceResponse{ProfileID: "192.0.2.10", Device: "disk"},
 		},
 		{
 			name: "mount-iso",
@@ -253,6 +254,17 @@ func TestStandaloneActions_JSONOutput(t *testing.T) {
 			assert.Equal(t, tt.want, got.Elem().Interface())
 		})
 	}
+}
+
+// The BMC read does not return persistence, so the output must not claim it.
+func TestStandaloneGetBootDevice_DoesNotReportPersistence(t *testing.T) {
+	mock := bmc.NewMockClient()
+	mock.BootPersistent = true
+	defer withMockBMCClient(t, mock)()
+
+	out, err := runBMC(t, jsonGetFlags(), withArgs([]string{"get-boot-device"}, standaloneIPMIArgs...)...)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "persistent")
 }
 
 func TestStandaloneActions_ClientErrorsPropagate(t *testing.T) {
@@ -342,10 +354,13 @@ func TestStandaloneActions_JSONEncodeFailure(t *testing.T) {
 	mock.SensorData = []bmc.SensorReading{{Name: "broken", Value: math.NaN()}}
 	defer withMockBMCClient(t, mock)()
 
-	_, err := runBMC(t, jsonGetFlags(), withArgs([]string{"sensors"}, standaloneIPMIArgs...)...)
-	var encodeErr ErrResponseDecodeFailed
-	require.ErrorAs(t, err, &encodeErr)
-	require.Error(t, encodeErr.Cause)
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		getFlags := func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} }
+		_, err := runBMC(t, getFlags, withArgs([]string{"sensors"}, standaloneIPMIArgs...)...)
+		var outErr ErrOutputWriteFailed
+		require.ErrorAs(t, err, &outErr, string(format))
+		require.Error(t, outErr.Cause, string(format))
+	}
 }
 
 // Every subcommand that accepts both flag sets refuses to run with both, and

@@ -296,9 +296,6 @@ var grpcMethodToMCPToolMap = map[string]string{
 	"/platform.v1.PlatformDaemon/GetVersion":       "platform_daemon_version",
 	"/platform.v1.PlatformDaemon/ListServices":     "platform_daemon_list_services",
 	"/platform.v1.PlatformDaemon/GetServiceStatus": "platform_daemon_get_service",
-	"/platform.v1.PlatformDaemon/StartService":     "platform_daemon_start_service",
-	"/platform.v1.PlatformDaemon/StopService":      "platform_daemon_stop_service",
-	"/platform.v1.PlatformDaemon/RestartService":   "platform_daemon_restart_service",
 	"/platform.v1.PlatformDaemon/GetConfig":        "platform_daemon_get_config",
 	"/platform.v1.PlatformDaemon/ReloadConfig":     "platform_daemon_reload_config",
 

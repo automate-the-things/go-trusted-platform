@@ -186,7 +186,7 @@ func TestFlowAction_WithParameters(t *testing.T) {
 		VLANVid: &vlanVid,
 		VLANPcp: &vlanPcp,
 		MAC:     "00:11:22:33:44:55",
-		IPv4:    "192.168.1.1",
+		IPv4:    "192.0.2.1",
 		L4Port:  &l4Port,
 		Table:   &table,
 		GroupID: &groupID,
@@ -198,7 +198,7 @@ func TestFlowAction_WithParameters(t *testing.T) {
 	assert.Equal(t, uint16(100), *action.VLANVid)
 	assert.Equal(t, uint8(3), *action.VLANPcp)
 	assert.Equal(t, "00:11:22:33:44:55", action.MAC)
-	assert.Equal(t, "192.168.1.1", action.IPv4)
+	assert.Equal(t, "192.0.2.1", action.IPv4)
 	assert.Equal(t, uint16(80), *action.L4Port)
 	assert.Equal(t, uint8(1), *action.Table)
 	assert.Equal(t, uint32(10), *action.GroupID)

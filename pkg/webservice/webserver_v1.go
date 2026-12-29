@@ -69,7 +69,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webserver/embed"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
-	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -187,6 +186,11 @@ type WebServerV1 struct {
 	// because startHTTPS runs on its own goroutine, and Shutdown closes
 	// and joins it.
 	h3 atomic.Pointer[h3Listener]
+	// h3Mutex orders opening the HTTP/3 listener against Shutdown, and
+	// h3Stopped, which it guards, is set once Shutdown has looked for the
+	// listener: none is opened after that.
+	h3Mutex   sync.Mutex
+	h3Stopped bool
 	// surface and limits are resolved once from config (#571); limiter is
 	// the per-source token bucket both listeners share, nil when none.
 	surface             string
@@ -296,11 +300,11 @@ func (server *WebServerV1) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if server.plainServer != nil {
-		if err := server.plainServer.Shutdown(ctx); err != nil {
+		if err := drainHTTPServer(ctx, server.plainServer); err != nil {
 			server.logger.Warn("webserver: plaintext listener did not drain", slog.String("error", err.Error()))
 		}
 	}
-	if err := server.httpServer.Shutdown(ctx); err != nil {
+	if err := drainHTTPServer(ctx, server.httpServer); err != nil {
 		server.logger.Warn("webserver: TLS listener did not drain", slog.String("error", err.Error()))
 	}
 	if err := server.shutdownHTTP3(ctx); err != nil {
@@ -313,12 +317,50 @@ func (server *WebServerV1) Shutdown() {
 	}
 }
 
+// drainHTTPServer waits, within ctx, for the in-flight requests of srv, then
+// closes the connections that are left, which cancels the contexts of their
+// requests. It does not wait for a handler that ignores its context.
+func drainHTTPServer(ctx context.Context, srv *http.Server) error {
+	err := srv.Shutdown(ctx)
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, srv.Close())
+}
+
+// listenHTTP3 opens the UDP socket h3Server will serve and keeps it for
+// Shutdown. It returns http.ErrServerClosed, and opens nothing, once Shutdown
+// has run.
+func (server *WebServerV1) listenHTTP3(h3Server *http3.Server, network, address string) (*h3Listener, error) {
+	server.h3Mutex.Lock()
+	defer server.h3Mutex.Unlock()
+	if server.h3Stopped {
+		return nil, http.ErrServerClosed
+	}
+	udpConn, err := net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	h3 := &h3Listener{server: h3Server, conn: udpConn, done: make(chan struct{})}
+	server.h3.Store(h3)
+	return h3, nil
+}
+
+// stopHTTP3Listen makes listenHTTP3 open nothing from now on and returns the
+// listener it opened before, or nil.
+func (server *WebServerV1) stopHTTP3Listen() *h3Listener {
+	server.h3Mutex.Lock()
+	defer server.h3Mutex.Unlock()
+	server.h3Stopped = true
+	return server.h3.Load()
+}
+
 // shutdownHTTP3 drains the HTTP/3 server startHTTPS opened within ctx,
 // closes it when the drain fails or ctx expires, waits for its Serve
-// goroutine to return, then releases the UDP socket. It does nothing when
-// startHTTPS never ran.
+// goroutine to return, then releases the UDP socket. When startHTTPS has not
+// opened it yet, shutdownHTTP3 keeps it from doing so.
 func (server *WebServerV1) shutdownHTTP3(ctx context.Context) error {
-	h3 := server.h3.Load()
+	h3 := server.stopHTTP3Listen()
 	if h3 == nil {
 		return nil
 	}
@@ -550,7 +592,7 @@ func (e *ErrPlaintextExposure) Error() string {
 }
 
 // Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with platform_web tag), serves from
+// If the web frontend is embedded (built with the webui tag), serves from
 // the embedded filesystem. Otherwise, serves from the filesystem.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	// Check if we should use embedded filesystem
@@ -1059,21 +1101,22 @@ func (server *WebServerV1) startHTTPS() {
 	}
 
 	// Listen for UDP traffic for HTTP/3
-	udpConn, err := net.ListenPacket(tlsListenerCfg.Network("udp"), sTlsAddr)
+	h3, err := server.listenHTTP3(h3Server, tlsListenerCfg.Network("udp"), sTlsAddr)
+	if errors.Is(err, http.ErrServerClosed) {
+		server.logger.Info("webserver: shut down before the TLS listeners opened")
+		return
+	}
 	if err != nil {
 		server.logger.Fatalf("Failed to start HTTP/3 server: %v", err)
 	}
-
-	h3 := &h3Listener{server: h3Server, conn: udpConn, done: make(chan struct{})}
-	server.h3.Store(h3)
 
 	go func() {
 		defer close(h3.done)
 		server.logger.Info(
 			"Listening for incoming HTTP/3 connections",
-			slog.String("udp", udpConn.LocalAddr().String()))
+			slog.String("udp", h3.conn.LocalAddr().String()))
 
-		if err := h3Server.Serve(udpConn); err != nil && !isServerClosed(err) {
+		if err := h3Server.Serve(h3.conn); err != nil && !isServerClosed(err) {
 			server.logger.Fatalf("HTTP/3 server error: %v", err)
 		}
 	}()
@@ -1124,7 +1167,7 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 		if err != nil {
 			return nil, err
 		}
-		return requestOptionalClientCert(tlsConfig), nil
+		return requestOptionalClientCert(withTLS13Floor(tlsConfig)), nil
 	}
 	// ServerTLSConfig (not bare TLSConfig) makes the server intent explicit.
 	// Bare TLSConfig defaults IsServer:false and triggers "TLS: ServerName not
@@ -1135,7 +1178,33 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 	if err != nil {
 		return nil, err
 	}
-	return server.trustCallerAnchors(requestOptionalClientCert(tlsConfig)), nil
+	return server.trustCallerAnchors(requestOptionalClientCert(withTLS13Floor(tlsConfig))), nil
+}
+
+// withTLS13Floor returns a clone of the CA's configuration that refuses
+// anything below TLS 1.3. The CA picks its own floor, and this listener serves
+// the platform's own links (the image registry at /v2/ among them), so the
+// floor is set here and never taken from the CA. A stricter one is kept. A
+// configuration the CA selects per client replaces this one for the handshake,
+// so it gets the same floor.
+func withTLS13Floor(tlsConfig *tls.Config) *tls.Config {
+	if tlsConfig == nil {
+		return nil
+	}
+	tlsConfig = tlsConfig.Clone()
+	if tlsConfig.MinVersion < tls.VersionTLS13 {
+		tlsConfig.MinVersion = tls.VersionTLS13
+	}
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := perClient(hello)
+			if err != nil {
+				return nil, err
+			}
+			return withTLS13Floor(selected), nil
+		}
+	}
+	return tlsConfig
 }
 
 // trustCallerAnchors adds the attestation caller-admission anchors to the
@@ -1177,6 +1246,8 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 	if tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	}
+	// A listener that checks client certificates resumes no session.
+	tlsConfig.SessionTicketsDisabled = true
 	return tlsConfig
 }
 
@@ -1201,14 +1272,38 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 // verification, never from PeerCertificates. This mirrors gatewayd's own
 // front door (buildServerTLS, pkg/sdn/gateway/commands/assembly.go).
 //
-// With no ClientCAs there is nothing to verify against, so the config is
-// left alone and the cert-bound handlers fail closed on their own.
+// With no ClientCAs there is no CA of ours to verify against, so ClientAuth
+// is left as the CA set it, and with none set the cert-bound handlers fail
+// closed on their own.
+//
+// Session tickets are turned off whenever the resulting ClientAuth asks for
+// a certificate, with or without ClientCAs (crypto/tls verifies against the
+// system roots when the pool is nil), so every connection that offers a
+// certificate proves it in a full handshake. A configuration selected per
+// client replaces this one for the handshake, so it gets the same ticket policy.
 func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
-	if tlsConfig == nil || tlsConfig.ClientCAs == nil {
-		return tlsConfig
+	if tlsConfig == nil {
+		return nil
 	}
-	if tlsConfig.ClientAuth == tls.NoClientCert {
+	if tlsConfig.ClientCAs != nil && tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	// A listener that checks client certificates resumes no session: a
+	// resumed session would carry an earlier certificate without a new
+	// proof of its key.
+	if tlsConfig.ClientAuth != tls.NoClientCert {
+		tlsConfig.SessionTicketsDisabled = true
+	}
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := perClient(hello)
+			if err != nil || selected == nil || selected.ClientAuth == tls.NoClientCert {
+				return selected, err
+			}
+			selected = selected.Clone()
+			selected.SessionTicketsDisabled = true
+			return selected, nil
+		}
 	}
 	return tlsConfig
 }
@@ -1320,14 +1415,21 @@ func (server *WebServerV1) buildRoutes() {
 		server.restServiceRegistry,
 		responseWriter)
 
+	// MountSurface is the one route assembly every listener goes through,
+	// the one the route goldens in pkg/webservice/v1 walk.
+	mounted, err := v1Router.MountSurface(muxRouter, server.surface, server.baseURI)
+	if err != nil {
+		// A refused root mount (/v2) is a startup defect, not a degraded node.
+		server.logger.FatalError(err)
+	}
+
 	switch server.surface {
 	case v1.SurfaceEdge:
 		// A public edge listener carries the ACME routes, the virtual hosts
 		// above and the TLS redirect (plaintextHandler) — no console, no
 		// /api/v1, no /v2, no canonical root routes. A path it does not
 		// mount is 404 on a served host and 421 on any other.
-		acme := v1Router.RegisterEdgeRoutes(muxRouter, server.baseURI)
-		if !acme && !server.hasVirtualHosts() {
+		if !mounted && !server.hasVirtualHosts() {
 			// A public listener that would answer nothing but 404 and 421
 			// is a misconfiguration, not a quiet edge.
 			server.logger.FatalError(&ErrEdgeSurfaceEmpty{Name: server.config.Name})
@@ -1335,30 +1437,20 @@ func (server *WebServerV1) buildRoutes() {
 		muxRouter.PathPrefix("/").HandlerFunc(server.misdirectedUnlessServed())
 	case v1.SurfaceProvisioning:
 		// The provisioning listener carries the unauthenticated boot-time
-		// GET /api/v1/devices/config and nothing else (#177). Every other
+		// GET /api/v1/platform/devices/config and nothing else (#177). Every other
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.
-		if !v1Router.RegisterProvisioningRoutes(muxRouter, server.baseURI) {
+		if !mounted {
 			server.logger.FatalError(&ErrProvisioningSurfaceEmpty{Name: server.config.Name})
 		}
 		muxRouter.PathPrefix("/").HandlerFunc(writeJSONNotFound)
 	default:
-		// The OCI Distribution-spec surface lives at /v2 on the ROOT router —
-		// the spec mandates "/v2/" at the host root; under /api/v1 `crane pull
-		// cp.example.com/foo:1` would fail. The v1 router mounts it behind the
-		// same caller gate and admin chain as its attestation quote routes
-		// (#549); a refused mount is a startup defect, not a degraded node.
-		if err := v1Router.RegisterRootRoutes(muxRouter); err != nil {
-			server.logger.FatalError(err)
-		}
-
-		server.registerCanonicalRoutes(muxRouter, responseWriter)
-
-		apiRouter := muxRouter.PathPrefix(server.baseURI).Subrouter()
-
-		v1Router.RegisterRoutes(apiRouter)
-
+		// MountSurface put the OCI Distribution-spec surface at /v2 on the
+		// ROOT router (the spec mandates "/v2/" at the host root; under
+		// /api/v1 `crane pull cp.example.com/foo:1` would fail) behind the
+		// caller gate and admin chain (#549), the canonical trust-bootstrap
+		// route, and the API under the base URI.
 		// Default handler for unmatched routes: the console.
 		muxRouter.PathPrefix("/").HandlerFunc(
 			server.serveStaticFiles(server.config.Home, server.config.Index, server.config.RewriteRules),
@@ -1439,23 +1531,6 @@ func (server *WebServerV1) registerVirtualHosts(root *mux.Router) {
 			server.logger.Infof("Virtual hosts %v mapped to directory %s with index %s", vhost.Hosts, vhostDir, indexFile)
 		}
 	}
-}
-
-// registerCanonicalRoutes mounts the unauthenticated trust-bootstrap bundle
-// at its canonical root-relative path, in addition to the /api/v1-prefixed
-// route the v1 router registers. The canonical path is defined by the go-xkms
-// trust fetcher (its DefaultBundlePath) and is what
-// `xkey trust import-platform <host:port>` fetches; a client making first
-// contact has no credential and no way to discover this platform's API
-// prefix. It goes on the ROOT router, alongside the OCI /v2 surface, because
-// both are contracts anchored at the host root.
-func (server *WebServerV1) registerCanonicalRoutes(
-	router *mux.Router, responseWriter response.HttpWriter) {
-
-	restca.NewCARouter(
-		server.logger,
-		server.ca,
-		responseWriter).RegisterCanonicalRoutes(router)
 }
 
 // DebugRoutes prints the routes to the log

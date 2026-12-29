@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // AuthErrorType categorizes authorization errors.
@@ -827,11 +828,10 @@ type ServiceProvider interface {
 	// Daemon management operations
 	DaemonStatus(ctx context.Context) (interface{}, error)
 	DaemonVersion(ctx context.Context) (interface{}, error)
+	// DaemonListServices lists every managed service. A filtered list is
+	// served by a provider that also implements daemonServiceListFilterer.
 	DaemonListServices(ctx context.Context) (interface{}, error)
 	DaemonGetService(ctx context.Context, name string) (interface{}, error)
-	DaemonStartService(ctx context.Context, name string) (interface{}, error)
-	DaemonStopService(ctx context.Context, name string) (interface{}, error)
-	DaemonRestartService(ctx context.Context, name string) (interface{}, error)
 	DaemonListProtocols(ctx context.Context) (interface{}, error)
 	// DaemonGetConfig returns the daemon configuration; an empty section
 	// returns every section.
@@ -844,7 +844,7 @@ type ServiceProvider interface {
 	CAIssue(ctx context.Context, req *CAIssueRequest) (interface{}, error)
 	CASignCSR(ctx context.Context, req *CASignCSRRequest) (interface{}, error)
 	CAGet(ctx context.Context, serial string, includePEM, includeDER bool) (interface{}, error)
-	CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error)
+	CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error)
 	CARevoke(ctx context.Context, serial string, reason int, deleteKeys bool) (interface{}, error)
 	CARenew(ctx context.Context, serial string, extendDays int, preserveAttrs bool) (interface{}, error)
 	CAVerify(ctx context.Context, certificatePEM string, certificateDER []byte, checkRevoked bool) (interface{}, error)

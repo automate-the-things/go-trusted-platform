@@ -242,15 +242,25 @@ func daemonServerSANs(a *app.App) daemonSANs {
 // ACME challenge wiring
 // =============================================================================
 
+// ErrChallengeVerifierUnavailable is returned at start-up when a web
+// service's ACME configuration asks for a challenge this build has no
+// verifier for: an unknown challenge type, or device-attest-01 while
+// newDeviceAttestVerifier is nil.
+var ErrChallengeVerifierUnavailable = errors.New("acme: a configured challenge has no verifier in this build")
+
 // buildChallengeMap creates a challenge verifier map from configured
 // challenge types. Each challenge type (e.g., "http-01", "dns-01",
 // "enroll-01") is mapped to its corresponding verifier function that
 // performs the ACME challenge validation.
 //
-// device-attest-01 is registered only when it is listed and
+// device-attest-01 is registered when it is listed and
 // newDeviceAttestVerifier is set; the verifier is built with deviceAttest,
-// the admission policy (allow-not-secure) of row #1095.
-func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
+// the admission policy (allow-not-secure) of row #1095. A listed challenge
+// with no verifier in this build, device-attest-01 while the constructor is
+// nil or an unknown challenge type, fails with
+// ErrChallengeVerifierUnavailable, so every challenge a configuration names
+// is offered.
+func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) (map[string]quicbaassdk.ACMEChallengeVerifierFunc, error) {
 	challengeMap := make(map[string]quicbaassdk.ACMEChallengeVerifierFunc)
 
 	for _, challengeType := range challenges {
@@ -273,23 +283,60 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.
 			challengeMap["endorse-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
 				return quicbaassdk.ACMEVerifyEndorse01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
-		case "device-attest-01":
-			if newDeviceAttestVerifier != nil {
-				if _, done := challengeMap["device-attest-01"]; !done {
-					challengeMap["device-attest-01"] = newDeviceAttestVerifier(deviceAttest)
-				}
+		case v1.ChallengeDeviceAttest01:
+			if _, done := challengeMap[v1.ChallengeDeviceAttest01]; done {
+				continue
 			}
+			if newDeviceAttestVerifier == nil {
+				return nil, fmt.Errorf("%w: %s", ErrChallengeVerifierUnavailable, challengeType)
+			}
+			challengeMap[v1.ChallengeDeviceAttest01] = newDeviceAttestVerifier(deviceAttest)
+		default:
+			return nil, fmt.Errorf("%w: unknown challenge type %q", ErrChallengeVerifierUnavailable, challengeType)
 		}
 	}
 
-	return challengeMap
+	return challengeMap, nil
+}
+
+// acmeChallengeMaps is the start-up preflight of every web service's ACME
+// configuration. It runs before the daemon opens any listener, checks each
+// enabled ACME block (ValidateDeviceAttest, then buildChallengeMap), logs the
+// soft-root warning, and returns each web service's challenge map keyed by
+// its name ("default" when unnamed). The first refused configuration is
+// returned as the error, so nothing is served from an invalid policy.
+func acmeChallengeMaps(webServices []*v1.Config, ca tcgEnrollmentCA, logger *logging.Logger) (map[string]map[string]quicbaassdk.ACMEChallengeVerifierFunc, error) {
+	maps := make(map[string]map[string]quicbaassdk.ACMEChallengeVerifierFunc)
+	for _, ws := range webServices {
+		if ws == nil || ws.ACME == nil || !ws.ACME.Enabled {
+			continue
+		}
+		name := ws.Name
+		if name == "" {
+			name = "default"
+		}
+		if err := ws.ACME.ValidateDeviceAttest(); err != nil {
+			return nil, fmt.Errorf("webservice %s: %w", name, err)
+		}
+		challengeMap, err := buildChallengeMap(ws.ACME.Challenges, ca, ws.ACME.DeviceAttest)
+		if err != nil {
+			return nil, fmt.Errorf("webservice %s: %w", name, err)
+		}
+		if logger != nil && ws.ACME.DeviceAttest.AllowNotSecure {
+			logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+				"name", name)
+		}
+		maps[name] = challengeMap
+	}
+	return maps, nil
 }
 
 // newDeviceAttestVerifier builds the ACME device-attest-01 verifier with the
 // admission policy of the web service. It stays nil until main adopts the
 // go-quicbaas SDK tag that carries the DICE evidence verifier (row #1095,
-// docs/plans/1095.md open question 1); while nil, device-attest-01 is not
-// registered. Tests swap it to observe the policy handed over.
+// docs/plans/1095.md open question 1); while nil, a web service that lists
+// device-attest-01 is refused at start-up. Tests swap it to observe the
+// policy handed over.
 var newDeviceAttestVerifier func(policy v1.ACMEDeviceAttestConfig) quicbaassdk.ACMEChallengeVerifierFunc
 
 // =============================================================================
@@ -379,7 +426,7 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 	if vtpmSvc != nil {
 		gen, genErr := vtpm.NewGenerator(nil, vtpmSvc, logger)
 		if genErr != nil {
-			logger.Warn("failed to construct vTPM generator for compute; VMs fall back to identity-less swtpm unless their profile requires an identity", "error", genErr)
+			logger.Warn("failed to construct vTPM generator for compute; a VM that asks for a TPM is refused", "error", genErr)
 		} else {
 			deps.VTPMGenerator = gen
 		}
@@ -765,21 +812,49 @@ Example:
 			App.RunBootstrapRegistration()
 		}
 
-		webservicesEnabled := App != nil && len(App.WebServices) > 0
-
-		logger.Info("Webservice mode check",
-			"app_not_nil", App != nil,
-			"webservices_count", len(App.WebServices),
-			"webservices_enabled", webservicesEnabled)
-
-		if webservicesEnabled {
-			logger.Info("Starting webservices mode")
-			return runWithWebservices(cmd, ctx, sigChan, logger, jsonlQuerier)
-		} else {
-			logger.Info("Starting daemon-only mode", "app_err", appErr)
-			return runDaemonOnly(cmd, ctx, sigChan, logger, appErr)
-		}
+		return serveAndCloseApp(cmd, ctx, sigChan, logger, jsonlQuerier, appErr)
 	},
+}
+
+// appCloseTimeout bounds the close of the initialized app when serve ends, so
+// a datastore that does not finish its work cannot hold the process forever.
+const appCloseTimeout = 30 * time.Second
+
+// serveAndCloseApp runs the platform in the mode the configuration selects and
+// closes the app once that mode has returned, on a stop and on a failed
+// startup alike. The close comes last because everything the run function
+// stops still uses the datastores: it stops the device heartbeat and shuts the
+// embedded datastore down, which lets its running jobs finish. A failed close
+// is logged and does not replace the result of the run.
+func serveAndCloseApp(cmd *cobra.Command, ctx context.Context, sigChan chan os.Signal, logger *logging.Logger, jsonlQuerier *jsonfile.Querier, appErr error) error {
+	if App != nil {
+		initialized := App
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appCloseTimeout)
+			defer cancel()
+			if err := initialized.Close(closeCtx); err != nil {
+				logger.Error(err, "Failed to close the application")
+			}
+		}()
+	}
+
+	webservicesCount := 0
+	if App != nil {
+		webservicesCount = len(App.WebServices)
+	}
+	webservicesEnabled := webservicesCount > 0
+
+	logger.Info("Webservice mode check",
+		"app_not_nil", App != nil,
+		"webservices_count", webservicesCount,
+		"webservices_enabled", webservicesEnabled)
+
+	if webservicesEnabled {
+		logger.Info("Starting webservices mode")
+		return runWithWebservices(cmd, ctx, sigChan, logger, jsonlQuerier)
+	}
+	logger.Info("Starting daemon-only mode", "app_err", appErr)
+	return runDaemonOnly(cmd, ctx, sigChan, logger, appErr)
 }
 
 // runWithWebservices starts the platform with full webservice support
@@ -1078,6 +1153,18 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		}
 	}
 
+	// Every web service's ACME policy is checked before anything listens:
+	// a refused configuration stops start-up with nothing served.
+	acmeMaps, err := acmeChallengeMaps(App.WebServices, App.CA, logger)
+	if err != nil {
+		logger.Error(err, "Refused ACME configuration")
+		cmd.PrintErrln(fmt.Sprintf("Refused ACME configuration: %v", err))
+		return ErrServeStartup{Phase: "ACME configuration", Cause: err}
+	}
+
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(platformDaemon.Service(), sigChan)
 	if err := platformDaemon.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start platform daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start platform daemon: %v", err))
@@ -1098,6 +1185,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	})
 
 	var wg sync.WaitGroup
+	var webServers []webServer // drained after the stop signal
 	for _, wsConfig := range App.WebServices {
 		wg.Add(1)
 
@@ -1120,15 +1208,8 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			baseRESTURI := strings.TrimSuffix(wsConfig.ACME.DirectoryURL, "/acme/directory")
 			logger.Info("ACME server enabled for webservice", "name", wsName, "directory", wsConfig.ACME.DirectoryURL, "baseURI", baseRESTURI)
 
-			if err := wsConfig.ACME.ValidateDeviceAttest(); err != nil {
-				return fmt.Errorf("webservice %s: %w", wsName, err)
-			}
-			if wsConfig.ACME.DeviceAttest.AllowNotSecure {
-				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
-					"name", wsName)
-			}
-
-			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA, wsConfig.ACME.DeviceAttest)
+			// Checked and built by the preflight before the daemon started.
+			challengeMap := acmeMaps[wsName]
 			logger.Info("ACME challenges configured", "count", len(challengeMap), "challenges", wsConfig.ACME.Challenges)
 
 			var internalDomain string
@@ -1540,6 +1621,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			wsConfig,
 			restHandlerRegistry,
 			wsKeyAttrs)
+		webServers = append(webServers, webserver)
 
 		// Let certificate renewal put a new certificate into service on this
 		// listener. Without it the sweep issues certificates the endpoint never
@@ -1594,6 +1676,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
+
+	// The web handlers use the switches and the daemon, so drain them first.
+	drainWebServers(webServers)
 
 	if noiseServer != nil {
 		if stopErr := noiseServer.Stop(ctx); stopErr != nil {
@@ -1859,6 +1944,9 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 		"mcp", listeners.MCP.Address(),
 	)
 
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(d.Service(), sigChan)
 	if err := d.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start daemon: %v", err))

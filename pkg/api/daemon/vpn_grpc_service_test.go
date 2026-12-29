@@ -105,7 +105,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 				EnrolledPeers:     3,
 				LeasesByDataPlane: map[string]int{"masque": 1},
 				Leases: []gwstate.VPNLeaseState{{
-					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "10.99.0.2",
+					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "198.19.199.2",
 					DataPlane: "masque", Zones: []string{"management"},
 					IssuedAt: reported, ExpiresAt: reported.Add(time.Hour), Renewals: 4,
 				}},
@@ -250,10 +250,10 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The unbound local operator lists every tenant with an empty tenant: the
-// service routes it to the system-scope lists, never to a tenant-scoped list
-// with "". authorizeVPNTenant has refused every tenant-bound caller by then.
-func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
+// The unbound local operator cannot list every tenant with an empty tenant:
+// the list routes refuse it (InvalidArgument), and naming a tenant lists that
+// tenant only (#2421).
+func TestVPNGRPCService_OperatorEmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 	ctx := operatorContext()
 	for _, tenant := range []string{"acme", "globex"} {
@@ -263,25 +263,27 @@ func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// #2421: an empty tenant is refused even for the unbound local operator;
+	// no tenant-scoped API reaches the every-tenant read.
 	listed, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: ""})
-	require.NoError(t, err)
-	tenants := make([]string, 0, len(listed.GetPeers()))
-	for _, p := range listed.GetPeers() {
-		tenants = append(tenants, p.GetTenantId())
-	}
-	assert.ElementsMatch(t, []string{"acme", "globex"}, tenants)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, listed)
+	policies, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, policies)
 
-	// Without the opa build tag no posture policy can be stored, so this pins
-	// only that the empty tenant is listed rather than refused.
-	_, err = server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	// Naming a tenant lists that tenant only.
+	listed, err = server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	require.NoError(t, err)
+	require.Len(t, listed.GetPeers(), 1)
+	assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId())
 }
 
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
 
-	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{})
+	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
@@ -302,7 +304,7 @@ func TestVPNGRPCService_GetStatusReportsGatewayTelemetry(t *testing.T) {
 	assert.Equal(t, uint32(3), vpnGateway.GetEnrolledPeers())
 	assert.Equal(t, map[string]uint32{"masque": 1}, vpnGateway.GetLeasesByDataPlane())
 	require.Len(t, vpnGateway.GetLeases(), 1)
-	assert.Equal(t, "10.99.0.2", vpnGateway.GetLeases()[0].GetAddress())
+	assert.Equal(t, "198.19.199.2", vpnGateway.GetLeases()[0].GetAddress())
 	assert.Equal(t, uint32(4), vpnGateway.GetLeases()[0].GetRenewals())
 	assert.Equal(t, []string{"globex/corp: compile failed"}, vpnGateway.GetPosturePolicyErrors())
 	require.Len(t, vpnGateway.GetRejectedPeers(), 1, "a refused peer is reported with its gateway")

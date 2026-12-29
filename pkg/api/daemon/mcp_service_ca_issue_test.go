@@ -43,7 +43,7 @@ func TestMCPServiceProvider_CAIssue_NilService_AllFields(t *testing.T) {
 		Province:           "California",
 		Locality:           "San Francisco",
 		DNSNames:           []string{"www.example.com", "api.example.com"},
-		IPAddresses:        []string{"192.168.1.1", "10.0.0.1"},
+		IPAddresses:        []string{"192.0.2.1", "198.18.0.1"},
 		EmailAddresses:     []string{"admin@example.com"},
 		URIs:               []string{"spiffe://cluster.local/ns/default/sa/service"},
 		ValidDays:          365,
@@ -128,68 +128,6 @@ func TestMCPServiceProvider_CAIssue_NilService_VariousAlgorithms(t *testing.T) {
 			}
 
 			_, err := provider.CAIssue(ctx, req)
-			if err == nil {
-				t.Fatal("expected error for nil CA service")
-			}
-
-			svcErr, ok := err.(ErrServiceNotAvailable)
-			if !ok {
-				t.Fatalf("expected ErrServiceNotAvailable, got %T: %v", err, err)
-			}
-			if svcErr.Service != "ca" {
-				t.Errorf("expected service='ca', got %q", svcErr.Service)
-			}
-		})
-	}
-}
-
-// =============================================================================
-// CAList Nil Service Tests
-// =============================================================================
-
-func TestMCPServiceProvider_CAList_NilService_DefaultPageSize(t *testing.T) {
-	ctx := context.Background()
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		Logger: slog.Default(),
-	})
-
-	// Test with limit=0 which should use default page size
-	_, err := provider.CAList(ctx, 0, "", "")
-	if err == nil {
-		t.Fatal("expected error for nil CA service")
-	}
-
-	svcErr, ok := err.(ErrServiceNotAvailable)
-	if !ok {
-		t.Fatalf("expected ErrServiceNotAvailable, got %T: %v", err, err)
-	}
-	if svcErr.Service != "ca" {
-		t.Errorf("expected service='ca', got %q", svcErr.Service)
-	}
-}
-
-func TestMCPServiceProvider_CAList_NilService_CustomPageSize(t *testing.T) {
-	ctx := context.Background()
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
-		Logger: slog.Default(),
-	})
-
-	testCases := []struct {
-		name   string
-		limit  int
-		cursor string
-		status string
-	}{
-		{"small page", 5, "", ""},
-		{"medium page", 25, "", "active"},
-		{"large page", 100, "", "revoked"},
-		{"with cursor", 10, "abc123", ""},
-		{"all params", 50, "cursor-token", "expired"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := provider.CAList(ctx, tc.limit, tc.cursor, tc.status)
 			if err == nil {
 				t.Fatal("expected error for nil CA service")
 			}

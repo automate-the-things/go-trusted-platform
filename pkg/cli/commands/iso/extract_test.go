@@ -106,6 +106,55 @@ func TestRunExtract_RefusesNonEmptyOutputWithoutForce(t *testing.T) {
 	assert.FileExists(t, keep, "the existing tree is left alone")
 }
 
+func TestRunExtract_RefusesISOInsideOutputDir(t *testing.T) {
+	pipe := withPipelineFake(t)
+	outputDir := t.TempDir()
+	isoPath := filepath.Join(outputDir, "images", "test.iso")
+	require.NoError(t, os.MkdirAll(filepath.Dir(isoPath), 0o755))
+	require.NoError(t, os.WriteFile(isoPath, []byte("iso"), 0o600))
+
+	err := runExtract(context.Background(), getTestFlags(), &extractFlags{iso: isoPath, outputDir: outputDir, force: true}, new(bytes.Buffer))
+
+	var refused *MessageError
+	require.ErrorAs(t, err, &refused)
+	assert.Contains(t, refused.Msg, "inside the output directory")
+	assert.Empty(t, pipe.extracts, "the extraction does not start")
+}
+
+func TestInsideDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "out")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	inner := filepath.Join(dir, "inner.iso")
+	outer := filepath.Join(root, "out.iso")
+	require.NoError(t, os.WriteFile(inner, []byte("iso"), 0o600))
+	require.NoError(t, os.WriteFile(outer, []byte("iso"), 0o600))
+	linkOut := filepath.Join(dir, "link-out.iso")
+	linkIn := filepath.Join(root, "link-in.iso")
+	linkDir := filepath.Join(root, "link-dir")
+	require.NoError(t, os.Symlink(outer, linkOut))
+	require.NoError(t, os.Symlink(inner, linkIn))
+	require.NoError(t, os.Symlink(dir, linkDir))
+
+	for _, tc := range []struct {
+		name, path, dir string
+		want            bool
+	}{
+		{"file inside", inner, dir, true},
+		{"file beside with the same prefix", outer, dir, false},
+		{"link inside to a file outside", linkOut, dir, true},
+		{"link outside to a file inside", linkIn, dir, true},
+		{"directory given through a link", inner, linkDir, true},
+		{"directory does not exist", outer, filepath.Join(root, "missing"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := insideDir(tc.path, tc.dir)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestRunExtract_DefaultOutputDirIsUnderWorkDir(t *testing.T) {
 	isoPath := filepath.Join(t.TempDir(), "test.iso")
 	require.NoError(t, os.WriteFile(isoPath, []byte("iso"), 0o600))

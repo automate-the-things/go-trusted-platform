@@ -34,8 +34,6 @@ export interface GatewayStatus {
   modes: number;
   /** Tier (backbone, datacenter, coordinator) */
   tier?: string;
-  /** Reputation score */
-  reputation: number;
   /** Uptime in seconds */
   uptimeSeconds: number;
   /** Whether healthy */
@@ -329,6 +327,244 @@ export interface ReleaseIPResponse {
 export interface ListAllocationsResponse {
   /** Allocations */
   allocations: IPAllocation[];
+}
+
+// =============================================================================
+// IPAM pool CRUD (/api/v1/sdn/gateway/ipam/pools)
+// =============================================================================
+
+/**
+ * An IPAM pool as the pool CRUD surface answers it
+ * (pkg/webservice/v1/rest/gateway/ipam.go IPAMPoolResponse). The wire is
+ * snake_case; the SDK maps it to these camelCase names.
+ */
+export interface IPAMPoolRecord {
+  /** Pool ID */
+  id: string;
+  /** Pool name */
+  name: string;
+  /** Pool CIDR */
+  cidr: string;
+  /** Gateway address */
+  gateway?: string;
+  /** SDN zone */
+  zone?: string;
+  /** Description */
+  description?: string;
+  /** Total addresses */
+  total: number;
+  /** Allocated addresses */
+  allocated: number;
+  /** Available addresses */
+  available: number;
+  /** Default lease duration, in nanoseconds */
+  defaultLeaseDurationNanos?: number;
+  /** Inactivity timeout, in nanoseconds */
+  inactivityTimeoutNanos?: number;
+  /** Never-allocatable prefixes */
+  reserved?: string[];
+  /** First address of dynamic allocation */
+  rangeStart?: string;
+  /** Last address of dynamic allocation */
+  rangeEnd?: string;
+  /** Creation time (RFC 3339) */
+  createdAt?: string;
+  /** Last update time (RFC 3339) */
+  updatedAt?: string;
+}
+
+/** The pool fields that both createIPAMPool and updateIPAMPool take. */
+interface IPAMPoolMutableFields {
+  /** Gateway address */
+  gateway?: string;
+  /** SDN zone */
+  zone?: string;
+  /** Description */
+  description?: string;
+  /** Default lease duration, in nanoseconds */
+  defaultLeaseDurationNanos?: number;
+  /** Inactivity timeout, in nanoseconds */
+  inactivityTimeoutNanos?: number;
+  /** Never-allocatable prefixes; [] clears them on update */
+  reserved?: string[];
+  /** First address of dynamic allocation; '' clears it on update */
+  rangeStart?: string;
+  /** Last address of dynamic allocation; '' clears it on update */
+  rangeEnd?: string;
+}
+
+/**
+ * Body of createIPAMPool. The server refuses a pool without a name or a
+ * CIDR.
+ */
+export interface IPAMPoolCreateRequest extends IPAMPoolMutableFields {
+  /** Pool ID; the server assigns one when omitted */
+  id?: string;
+  /** Pool name */
+  name: string;
+  /** Pool CIDR; it cannot change after creation */
+  cidr: string;
+}
+
+/**
+ * Body of updateIPAMPool. The server keeps every field the request omits,
+ * so the SDK sends only the fields set here. An empty `reserved` list
+ * clears the pool's reserved prefixes, and an empty `rangeStart` or
+ * `rangeEnd` clears that bound.
+ *
+ * A pool's ID and CIDR are fixed at creation: the types refuse them here,
+ * because the server ignores them in an update body.
+ */
+export interface IPAMPoolUpdateRequest extends IPAMPoolMutableFields {
+  /** Pool name */
+  name?: string;
+  id?: never;
+  cidr?: never;
+}
+
+/**
+ * Answer to deleteIPAMPool (IPAMActionResponse on the wire).
+ */
+export interface IPAMPoolActionResponse {
+  /** ID of the resource acted on */
+  resourceId: string;
+  /** Type of the resource acted on */
+  resourceType: string;
+  /** Action performed */
+  action: string;
+  /** Whether it succeeded */
+  success: boolean;
+  /** Message */
+  message?: string;
+}
+
+// =============================================================================
+// Load balancer (/api/v1/sdn/gateway/lb)
+// =============================================================================
+
+/**
+ * One load-balanced endpoint behind a VIP. The wire of the load balancer
+ * types is snake_case (pkg/api/rest/gateway_lb_handlers.go); the SDK maps it
+ * to these camelCase names.
+ */
+export interface LBBackend {
+  /** Backend address */
+  address: string;
+  /** Backend port, 1-65535 */
+  port: number;
+  /** Relative weight; absent when the backend has none */
+  weight?: number;
+}
+
+/**
+ * Body of addVIP
+ */
+export interface AddVIPRequest {
+  /** Virtual address */
+  address: string;
+  /** Virtual port, 1-65535 */
+  port: number;
+  /** Transport protocol, such as 'tcp' or 'udp' */
+  protocol: string;
+  /** Balancing algorithm; the server chooses one when omitted */
+  algorithm?: string;
+  /** The endpoints behind the VIP */
+  backends: LBBackend[];
+}
+
+/**
+ * One backend and its probed health
+ */
+export interface LBBackendStatus {
+  /** The backend */
+  backend: LBBackend;
+  /** Whether the last health probe succeeded */
+  healthy: boolean;
+}
+
+/**
+ * One VIP and its datapath state
+ */
+export interface LBVIP {
+  /** Virtual address */
+  address: string;
+  /** Virtual port */
+  port: number;
+  /** Transport protocol */
+  protocol: string;
+  /** Balancing algorithm */
+  algorithm: string;
+  /** Conntrack zone of the VIP's flows */
+  ctZone: number;
+  /** OpenFlow group that selects the backend */
+  groupId: number;
+  /** The backends and their health */
+  backends: LBBackendStatus[];
+}
+
+/**
+ * Answer to listVIPs
+ */
+export interface ListVIPsResponse {
+  /** The VIPs */
+  vips: LBVIP[];
+  /** Number of VIPs */
+  count: number;
+  /** Time of the answer (RFC 3339) */
+  timestamp: string;
+}
+
+/**
+ * Answer to getLBStatus: the health of the load balancer service
+ */
+export interface LBStatus {
+  /** Whether the load balancer runs */
+  active: boolean;
+  /** Number of VIPs */
+  vipCount: number;
+  /** Number of backends whose probe succeeds */
+  healthyBackends: number;
+  /** Number of backends */
+  totalBackends: number;
+  /** Time of the last reconcile (RFC 3339); absent before the first one */
+  lastReconcile?: string;
+  /** Time of the answer (RFC 3339) */
+  timestamp: string;
+}
+
+// =============================================================================
+// Datapath counters (/api/v1/sdn/gateway/perf)
+// =============================================================================
+
+/**
+ * Answer to getPerfDatapath: the flow-table counters of the datapath
+ * (pkg/api/rest/gateway_perf_handlers.go PerfDatapathResponse).
+ */
+export interface PerfDatapath {
+  /** Packets that matched a datapath flow */
+  hits: number;
+  /** Packets that matched no datapath flow */
+  misses: number;
+  /** Packets dropped before they reached userspace */
+  lost: number;
+  /** Number of flows offloaded to hardware */
+  offloadedFlowCount: number;
+  /** Whether hardware offload is on */
+  hwOffloadEnabled: boolean;
+  /** Datapath type of the bridge */
+  datapathType: string;
+  /** The bridge the counters are for */
+  bridge: string;
+}
+
+/**
+ * Answer to getPerfConntrack: a summary of the connection tracking table
+ */
+export interface PerfConntrack {
+  /** Number of tracked connections */
+  totalEntries: number;
+  /** Number of tracked connections by conntrack zone */
+  perZone: Record<string, number>;
 }
 
 // =============================================================================

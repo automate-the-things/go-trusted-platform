@@ -1,7 +1,7 @@
 /**
  * KMSService wire shapes (#2057): the crypto helpers post the server's
  * snake_case bodies (pkg/webservice/v1/rest/kms/types.go) to the routes the
- * KMS router serves (/hash, /random, /hmac/{name}, /hmac/{name}/verify,
+ * KMS router serves (/hash, /random, /rewrap, /hmac/{name}, /hmac/{name}/verify,
  * /data-keys, /data-keys/wrapped, /backend/status), and map the server's
  * snake_case answers onto the SDK's camelCase response types. The API client
  * does no case conversion, so a mismatch here is a broken call.
@@ -51,6 +51,134 @@ const HELLO_DIGESTS: Readonly<Record<string, string>> = {
 /** A 32-byte (AES-256) plaintext data key, the size the /data-keys route mints. */
 const KEY32 = Buffer.alloc(32, 7).toString('base64');
 
+describe('KMSService encrypt and decrypt wire shapes', () => {
+  const notFound = { success: false, error: { code: 'HTTP_404', message: 'no route', status: 404 } };
+  let service: KMSService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new KMSService(mockClient);
+  });
+
+  it('encrypt posts the snake_case body and maps the daemon answer', async () => {
+    answer(mockClient, 'post', {
+      key_id: 'k1', key_version: 3, ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', timestamp: 1700000000,
+    });
+    const resp = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=', context: 'Y3R4', nonce: 'bm9uY2U=' });
+    expect(posted(mockClient)).toEqual({
+      url: '/v1/kms/encrypt',
+      body: { key_id: 'k1', plaintext: 'aGVsbG8=', context: 'Y3R4', nonce: 'bm9uY2U=' },
+    });
+    expect(resp).toEqual({
+      success: true,
+      data: {
+        status: { success: true, message: 'ok' },
+        keyId: 'k1', keyVersion: 3, ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', timestamp: 1700000000,
+      },
+    });
+  });
+
+  it('decrypt posts the snake_case body and maps the daemon answer', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 3, plaintext: 'aGVsbG8=', timestamp: 1700000000 });
+    const resp = await service.decrypt({
+      keyId: 'k1', ciphertext: 'Y2lwaGVy', context: 'Y3R4', nonce: 'bm9uY2U=', keyVersion: 3,
+    });
+    expect(posted(mockClient)).toEqual({
+      url: '/v1/kms/decrypt',
+      body: { key_id: 'k1', ciphertext: 'Y2lwaGVy', context: 'Y3R4', nonce: 'bm9uY2U=', key_version: 3 },
+    });
+    expect(resp).toEqual({
+      success: true,
+      data: {
+        status: { success: true, message: 'ok' },
+        keyId: 'k1', keyVersion: 3, plaintext: 'aGVsbG8=', timestamp: 1700000000,
+      },
+    });
+  });
+
+  it('leaves unset optional fields out of both bodies', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1, ciphertext: 'Y2lwaGVy', plaintext: '' });
+    await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    const opened = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    const bodies = vi.mocked(mockClient.post).mock.calls.map((c) => c[1]);
+    expect(bodies.map((b) => Object.keys(b as object))).toEqual([
+      ['key_id', 'plaintext'],
+      ['key_id', 'ciphertext'],
+    ]);
+    // An empty plaintext is a valid one.
+    expect(opened.data?.plaintext).toBe('');
+  });
+
+  // The webservice routes only /encrypt/{name} and /decrypt/{name}.
+  it.each(['returned', 'thrown'])('uses the webservice routes after a %s 404', async (kind) => {
+    const post = vi.mocked(mockClient.post);
+    const missing = (): void => {
+      if (kind === 'thrown') {
+        post.mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404 }));
+      } else {
+        post.mockResolvedValueOnce(notFound as never);
+      }
+    };
+    missing();
+    post.mockResolvedValueOnce({ success: true, data: { key_id: 'a/b', version: 4, ciphertext: 'Y2lwaGVy' } } as never);
+    const sealed = await service.encrypt({ keyId: 'a/b', plaintext: 'aGVsbG8=', context: 'Y3R4' });
+    missing();
+    post.mockResolvedValueOnce({ success: true, data: { plaintext: 'aGVsbG8=' } } as never);
+    const opened = await service.decrypt({ keyId: 'a/b', ciphertext: 'Y2lwaGVy', context: 'Y3R4' });
+
+    expect(post.mock.calls[1]).toEqual(['/v1/kms/encrypt/a%2Fb', { plaintext: 'aGVsbG8=', context: 'Y3R4' }]);
+    expect(post.mock.calls[3]).toEqual(['/v1/kms/decrypt/a%2Fb', { ciphertext: 'Y2lwaGVy', context: 'Y3R4' }]);
+    expect(sealed.data).toMatchObject({ keyId: 'a/b', keyVersion: 4, ciphertext: 'Y2lwaGVy' });
+    expect(opened.data).toMatchObject({ keyId: 'a/b', keyVersion: 0, plaintext: 'aGVsbG8=' });
+  });
+
+  it('keeps the first answer when neither route is there, and never drops a nonce or a key version', async () => {
+    const post = vi.mocked(mockClient.post);
+    post.mockResolvedValueOnce(notFound as never);
+    post.mockResolvedValueOnce({ success: false, error: { code: 'HTTP_404', message: 'second', status: 404 } } as never);
+    const both = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    expect(both.error?.message).toBe('no route');
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockClear();
+    post.mockResolvedValue(notFound as never);
+    await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=', nonce: 'bm9uY2U=' });
+    await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=' });
+    await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', keyVersion: 2 });
+    expect(post.mock.calls.map((c) => c[0])).toEqual(['/v1/kms/encrypt', '/v1/kms/decrypt', '/v1/kms/decrypt']);
+  });
+
+  it('does not try the second route after a refusal that is no 404', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: false, error: { code: 'HTTP_403', message: 'denied', status: 403 },
+    } as never);
+    const resp = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    expect(resp.error?.code).toBe('HTTP_403');
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a key version a number cannot hold exactly', async () => {
+    const asked = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', keyVersion: 2 ** 53 });
+    expect(asked.error?.code).toBe('INVALID_KEY_VERSION');
+    expect(mockClient.post).not.toHaveBeenCalled();
+
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 2 ** 53, ciphertext: 'Y2lwaGVy', plaintext: 'aGVsbG8=' });
+    const sealed = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    const opened = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    expect(sealed.error?.code).toBe('MALFORMED_KEY_VERSION');
+    expect(opened.error?.code).toBe('MALFORMED_KEY_VERSION');
+  });
+
+  it('refuses an answer without a ciphertext, a usable nonce or a plaintext', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1 });
+    expect((await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' })).error?.code).toBe('MALFORMED_CIPHERTEXT');
+    expect((await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' })).error?.code).toBe('MALFORMED_PLAINTEXT');
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1, ciphertext: 'Y2lwaGVy', nonce: '!' });
+    expect((await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' })).error?.code).toBe('MALFORMED_NONCE');
+  });
+});
+
 describe('KMSService crypto wire shapes', () => {
   let service: KMSService;
   let mockClient: ApiClient;
@@ -59,7 +187,9 @@ describe('KMSService crypto wire shapes', () => {
     mockClient = createMockApiClient();
     answer(mockClient, 'get', {});
     answer(mockClient, 'post', {});
-    service = new KMSService(mockClient);
+    // A server whose HMAC tags verify: the known-broken backend's gate is
+    // covered by its own tests below.
+    service = new KMSService(mockClient, { hmacKnownBroken: false });
   });
 
   it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
@@ -217,11 +347,8 @@ describe('KMSService crypto wire shapes', () => {
     const { url, body } = posted(mockClient);
     expect(url.endsWith('/v1/kms/hmac/mac%20key')).toBe(true);
     expect(body).toEqual({ data: 'bXNn', hash: wire });
-    // Each tag is checked against the verify route before it is answered.
-    expect(mockClient.post).toHaveBeenCalledTimes(2);
-    const check = vi.mocked(mockClient.post).mock.calls[1];
-    expect(String(check?.[0]).endsWith('/v1/kms/hmac/mac%20key/verify')).toBe(true);
-    expect(check?.[1]).toEqual({ data: 'bXNn', hmac: tag, hash: wire });
+    // Computing a tag is one request: verifying it is verifyHMAC's own.
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
     expect(resp.success).toBe(true);
     expect(resp.data?.hmac).toBe(tag);
     expect(resp.data?.keyId).toBe('mac key');
@@ -270,10 +397,10 @@ describe('KMSService crypto wire shapes', () => {
 
   it('a fresh client verifies a tag another client generated', async () => {
     answerMac(mockClient, { key_id: 'k', hmac: TAG256 });
-    const mac = await new KMSService(mockClient).hmac({ keyId: 'k', message: 'bXNn' });
+    const mac = await new KMSService(mockClient, { hmacKnownBroken: false }).hmac({ keyId: 'k', message: 'bXNn' });
     expect(mac.success).toBe(true);
     vi.mocked(mockClient.post).mockClear();
-    const resp = await new KMSService(mockClient).verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: mac.data?.hmac ?? '' });
+    const resp = await new KMSService(mockClient, { hmacKnownBroken: false }).verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: mac.data?.hmac ?? '' });
     expect(resp.success).toBe(true);
     expect(resp.data?.valid).toBe(true);
     const { url, body } = posted(mockClient);
@@ -283,7 +410,6 @@ describe('KMSService crypto wire shapes', () => {
 
   it.each([
     ['answers valid=false', (c: ApiClient) => answerMac(c, { key_id: 'k', hmac: TAG256 }, false)],
-    ['answers no boolean verdict', (c: ApiClient) => answerMac(c, { key_id: 'k', hmac: TAG256 }, 'true')],
     [
       'fails the verify request',
       (c: ApiClient) => {
@@ -296,33 +422,41 @@ describe('KMSService crypto wire shapes', () => {
         );
       },
     ],
-  ])('hmac refuses a tag when the server %s for it', async (_name, setup) => {
-    // The pinned go-quicbaas keys each HMAC with a fresh data key: its tags
-    // never verify, so they are no usable HMAC.
+  ])('on a working backend hmac answers the tag even when the verify route %s', async (_name, setup) => {
+    // A key rotation or a transient verify error after the tag is computed
+    // is no failure of the computation: hmac() never asks the verify route.
     setup(mockClient);
     const resp = await service.hmac({ keyId: 'k', message: 'bXNn' });
-    expect(resp.success).toBe(false);
-    expect(resp.error?.code).toBe('HMAC_UNVERIFIABLE');
-    expect(resp.data).toBeUndefined();
+    expect(resp.success).toBe(true);
+    expect(resp.data?.hmac).toBe(TAG256);
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
   });
 
-  it('an invalid verdict leaves later HMAC operations on every key to the server', async () => {
-    // A rotation between compute and verify answers valid=false on a
-    // healthy backend: that verdict is the answer to that call only.
-    answerMac(mockClient, { key_id: 'k', hmac: TAG256 }, false);
-    expect((await service.hmac({ keyId: 'k', message: 'bXNn' })).success).toBe(false);
-    const stale = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
-    expect(stale.success).toBe(true);
-    expect(stale.data?.valid).toBe(false);
-    answerMac(mockClient, { key_id: 'other', hmac: TAG256 }, true);
-    const mac = await service.hmac({ keyId: 'other', message: 'bXNn' });
-    expect(mac.success).toBe(true);
-    expect(mac.data?.hmac).toBe(TAG256);
-    const ver = await service.verifyHMAC({ keyId: 'other', message: 'bXNn', hmac: TAG256 });
-    expect(ver.success).toBe(true);
-    expect(ver.data?.valid).toBe(true);
-    expect(mockClient.post).toHaveBeenCalledTimes(6);
+  it('on a working backend a failed verify request keeps its own HTTP error', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'HTTP_503', message: 'unavailable' } } as never);
+    const resp = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('HTTP_503');
   });
+
+  it.each([undefined, { hmacKnownBroken: true }])(
+    'the known-broken backend (options %o) refuses hmac with HMAC_UNAVAILABLE and sends nothing',
+    async (options) => {
+      // The pinned go-quicbaas keys each HMAC with a fresh data key
+      // (go-quicbaas#1782): its tags never verify, so none is computed.
+      answerMac(mockClient, { key_id: 'k', hmac: TAG256 });
+      const gated = new KMSService(mockClient, options);
+      const resp = await gated.hmac({ keyId: 'k', message: 'bXNn' });
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('HMAC_UNAVAILABLE');
+      expect(resp.data).toBeUndefined();
+      expect(mockClient.post).not.toHaveBeenCalled();
+      // Verification stays the server's verdict on the gated backend too.
+      const ver = await gated.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: TAG256 });
+      expect(ver.success).toBe(true);
+      expect(ver.data?.valid).toBe(true);
+    },
+  );
 
   it('verifyHMAC accepts the tag, key, hash and key version hmac() answered', async () => {
     answerMac(mockClient, { key_id: 'k1', hmac: TAG384 });
@@ -512,6 +646,33 @@ describe('KMSService crypto wire shapes', () => {
     expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES_256', key_size: 256 });
   });
 
+  // NaN and Infinity serialize as null, which the server reads as 0, its
+  // default size: a bad size must fail, not mint a default key (#3107).
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['a fraction', 128.5],
+    ['a negative size', -256],
+    ['a string', '256'],
+  ])('both data-key calls refuse %s as keySize and send nothing', async (_name, keySize) => {
+    const plain = await service.generateDataKey({ keyId: 'kek', keySize: keySize as never });
+    const wrapped = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: keySize as never });
+    for (const resp of [plain, wrapped]) {
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('INVALID_KEY_SIZE');
+    }
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('both data-key calls send keySize 0 as the documented default', async () => {
+    await service.generateDataKey({ keyId: 'kek', keySize: 0 });
+    await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: 0 });
+    const calls = vi.mocked(mockClient.post).mock.calls;
+    expect(calls[0]?.[1]).toEqual({ key_id: 'kek', key_size: 0 });
+    expect(calls[1]?.[1]).toEqual({ wrapping_key_id: 'wk', key_size: 0 });
+  });
+
   it('generateDataKey refuses a nonempty context and sends no request', async () => {
     const resp = await service.generateDataKey({ keyId: 'kek', context: 'Y3R4' });
     expect(resp.success).toBe(false);
@@ -582,6 +743,77 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.success).toBe(false);
     expect(resp.error?.message).toMatch(/wrapping algorithm/i);
     expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('rewrap posts the key as source and destination to /v1/kms/rewrap and maps the answer', async () => {
+    answer(mockClient, 'post', {
+      source_key_id: 'kek',
+      destination_key_id: 'kek',
+      source_key_version: 4,
+      dest_key_version: 5,
+      ciphertext: 'bmV3',
+      nonce: 'bm9uY2U=',
+      timestamp: 1700000000,
+    });
+    const resp = await service.rewrap('kek', { ciphertext: 'b2xk', context: 'YWFk', nonce: 'b24=' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/rewrap')).toBe(true);
+    expect(body).toEqual({
+      source_key_id: 'kek',
+      destination_key_id: 'kek',
+      ciphertext: 'b2xk',
+      source_context: 'YWFk',
+      source_nonce: 'b24=',
+    });
+    expect(resp.success).toBe(true);
+    expect(resp.data).toEqual({
+      status: { success: true, message: 'ok' },
+      keyId: 'kek',
+      sourceKeyVersion: 4,
+      destKeyVersion: 5,
+      ciphertext: 'bmV3',
+      nonce: 'bm9uY2U=',
+      timestamp: 1700000000,
+    });
+  });
+
+  it('rewrap sends no context or nonce that is unset and answers no nonce the server did not', async () => {
+    answer(mockClient, 'post', { source_key_id: 'k', source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3' });
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(posted(mockClient).body).toEqual({ source_key_id: 'k', destination_key_id: 'k', ciphertext: 'b2xk' });
+    expect(resp.success).toBe(true);
+    expect(resp.data).not.toHaveProperty('nonce');
+  });
+
+  it.each([
+    ['no ciphertext', { source_key_version: 1, dest_key_version: 2 }, 'MALFORMED_CIPHERTEXT'],
+    ['a ciphertext that is not base64', { source_key_version: 1, dest_key_version: 2, ciphertext: '!!!!' }, 'MALFORMED_CIPHERTEXT'],
+    ['no key versions', { ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a negative source key version', { source_key_version: -1, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a negative destination key version', { source_key_version: 1, dest_key_version: -1, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a fractional source key version', { source_key_version: 1.5, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a fractional destination key version', { source_key_version: 1, dest_key_version: 1.5, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['an unsafe source key version', { source_key_version: Number.MAX_SAFE_INTEGER + 1, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['an unsafe destination key version', { source_key_version: 1, dest_key_version: Number.MAX_SAFE_INTEGER + 1, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a NaN source key version', { source_key_version: Number.NaN, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a NaN destination key version', { source_key_version: 1, dest_key_version: Number.NaN, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a text source key version', { source_key_version: '1', dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a text destination key version', { source_key_version: 1, dest_key_version: '1', ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a nonce that is not base64', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: '!!!!' }, 'MALFORMED_NONCE'],
+    ['an empty nonce', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: '' }, 'MALFORMED_NONCE'],
+    ['a null nonce', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: null }, 'MALFORMED_NONCE'],
+    ['a nonce that is no text', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: {} }, 'MALFORMED_NONCE'],
+  ])('rewrap refuses an answer with %s', async (_name, data, code) => {
+    answer(mockClient, 'post', data);
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe(code);
+  });
+
+  it('rewrap passes a server refusal through', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'x', message: 'no key' } } as never);
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(resp).toEqual({ success: false, error: { code: 'x', message: 'no key' } });
   });
 
   it('getBackendStatus maps backend_type, status, device and capabilities', async () => {

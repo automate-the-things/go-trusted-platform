@@ -31,7 +31,7 @@ import (
 func readBackThroughTheEnvelope(t *testing.T, sent, received any) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 	newTestResponseWriter().Success200(recorder, request, sent)
 	require.Equal(t, http.StatusOK, recorder.Code)
 
@@ -63,8 +63,8 @@ func TestProfileResponseSurvivesTheEnvelope(t *testing.T) {
 			"admitted": {
 				VLAN:       100,
 				AuthMethod: string(entities.AuthMethod802_1X),
-				DNS:        []string{"10.0.0.53"},
-				DHCPPool:   &DHCPPoolResponse{Network: "10.0.0.0/24", LeaseTime: 3600},
+				DNS:        []string{"192.0.2.53"},
+				DHCPPool:   &DHCPPoolResponse{Network: "192.0.2.0/24", LeaseTime: 3600},
 				ACLs:       []ACLResponse{{Priority: 10, Protocol: "tcp", DstPort: 443, Action: "allow"}},
 				Zone:       "edge-admitted",
 			},

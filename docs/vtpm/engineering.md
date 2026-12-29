@@ -1,6 +1,6 @@
 # Virtual TPM — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -28,16 +28,19 @@
 
 They are not the same thing and the API keeps them separate throughout.
 
-- A **template** is a specification. `CreateTemplate`, `GetTemplate`,
+- A **template** is a specification with the NVRAM and Secure Boot keys its
+  clones share. `CreateTemplate`, `GetTemplate`,
   `ListTemplates`, `DeleteTemplate`, `CloneTemplate`.
 - A **bundle** is an instantiated vTPM — its state, its NVRAM, its socket.
   `CreateBundle`, `GetBundle`, `ListBundles`, `DeleteBundle`, plus the runtime
   verbs.
 
-`CloneTemplate` produces a bundle from a template. Errors are separate per noun
-(`ErrTemplateNotFound` / `ErrBundleNotFound`,
-`ErrTemplateAlreadyExists` / `ErrBundleAlreadyExists`), which is the fastest way
-to tell which one you got wrong.
+`CloneTemplate` produces a bundle from a template: it copies the NVRAM and the
+Secure Boot keys and manufactures a new TPM. Errors are separate per noun
+(`ErrTemplateNotFound` / `ErrBundleNotFound`), which is the fastest way to tell
+which one you got wrong. `ErrInvalidTemplateID` refuses a template id that is
+not a single path element, and `ErrBundleAlreadyExists` an import whose bundle
+id is taken.
 
 The CLI reflects this: `platformctl vtpm template ...` for templates,
 `platformctl vtpm <verb>` for bundles.
@@ -60,21 +63,29 @@ is unusually specific because each failure means something different:
 | `ErrTPMDeviceOpenFailed` | Found and could not be opened — permissions, or in use |
 | `ErrNilTPMConfig` | No TPM configuration at all |
 
+`ErrNotCharDevice` arrives wrapped in `ErrHardwareTPMUnavailable`, and
+`ErrNotUnixSocket` in `ErrSwtpmSocketUnavailable`; use `errors.As`.
+A **bundle** never goes through target resolution: the vTPM service talks to the
+swtpm it started.
+
 **`ErrNotCharDevice` and `ErrNotUnixSocket` exist because pointing a hardware
 path at a socket (or the reverse) is a common configuration mistake** that would
 otherwise surface as an unreadable open error. The type-check happens first.
 
 ## 4. Bundle generation
 
-`generator.go` builds a bundle's identity. Its failures are individually named:
-
-`ErrEKGenerationFailed`, `ErrSRKGenerationFailed`, `ErrEKCertInjectionFailed`,
+`Service.CreateBundle` (`service.go`) builds a bundle; `generator.go` calls it
+for a device profile. The failures are individually named: `ErrEKGenerationFailed`,
+`ErrEKCertInjectionFailed`, `ErrSecureBootKeyGenFailed`,
 `ErrSecureBootEnrollmentFailed`, `ErrGenerationFailed`,
 `ErrSWTPMOperationFailed`.
 
-**EK certificate injection is a distinct step from EK generation.** A bundle can
-have an EK and no certificate, which is a bundle that will fail attestation for
-a reason that has nothing to do with its keys.
+`swtpm.NewSWTPM` needs both `swtpm` and `swtpm_setup` on `PATH`; without them a
+create, clone or start fails.
+
+**EK certificate injection is a distinct step from EK generation.** With a
+CA configured, a failed injection fails the create or the clone. With no CA the
+bundle is created without a certificate, and it gets its EK on the first start.
 
 **The certificate is written in `TPM_PT_NV_BUFFER_MAX` chunks.** TPM2_NV_Write
 and TPM2_NV_Read move at most `TPM_PT_NV_BUFFER_MAX` bytes per command (TPM 2.0
@@ -86,26 +97,30 @@ platform-hierarchy index carries the TCG EK Credential Profile attributes.
 `ErrNVBufferMaxUnavailable` names a TPM that does not report the property.
 
 Secure Boot enrollment happens at bundle generation — the enrolled keys are part
-of the vTPM's initial state, not something applied later to a running instance.
+of the bundle's initial NVRAM, not something applied later to a running
+instance. The PK, KEK and DB certificates are each self-signed.
 
 ## 5. Other errors
 
 `ErrVTPMNotFound`, `ErrVTPMAlreadyExists`, `ErrProfileNotAssociated`,
-`ErrProfileAssignmentFailed`, `ErrMissingHostname`, `ErrInvalidManifest`.
+`ErrProfileAssignmentFailed`, `ErrMissingHostname`, `ErrInvalidManifest`,
+`ErrChecksumMismatch`, `ErrArchiveOperationFailed`.
 
-**`ErrMissingHostname` is required, not optional.** A bundle is bound to a
-hostname; a bundle without one cannot be pre-assigned to a machine, which is
-what `vtpm create` means by "pre-assigned".
+**A pre-assigned bundle needs a hostname.** `CreateBundle` without one is
+`ErrInvalidConfig` naming the field `Hostname`; `CloneTemplate` without one is
+`ErrMissingHostname`. The hostname must be a DNS name: at most 253 bytes, in
+labels of 1 to 63 letters, digits and hyphens.
 
 `ErrProfileNotAssociated` / `ErrProfileAssignmentFailed` connect vTPM bundles to
-device profiles ([`docs/device/`](../device/)) — a bundle can be pre-assigned to
-a device profile so a machine picks up its vTPM at provisioning time.
+device profiles ([`docs/device/`](../device/)). `GeneratorService` keeps the
+profile → bundle index in memory and the manifest does not record the profile,
+so the binding lasts as long as the daemon that made it.
 
 ## 6. Invariants
 
 1. **A bundle is a filesystem artefact with three paths.** `GetBundlePath`,
    `GetTPMSocketPath` and `GetNVRAMPath` are separate RPCs because they are
-   three different things: state directory, control socket, NVRAM store.
+   three different things: bundle directory, TPM socket, NVRAM store.
 2. **The swtpm daemon has a lifecycle independent of the bundle.**
    `StartVTPM`, `StopVTPM`, `IsVTPMRunning`. A bundle can exist and not be
    running; quote, seal, unseal, PCR read and extend, and stop on a stopped
@@ -114,8 +129,12 @@ a device profile so a machine picks up its vTPM at provisioning time.
    `ImportBundle` a client stream — a bundle carries NVRAM and state and does
    not fit a unary message.
 4. **`ValidateBundle` is separate from `GetBundle`.** Fetching a bundle does not
-   check it; validation is an explicit operation.
-5. **A bundle is bound to a hostname.** See `ErrMissingHostname`.
+   check it; validation is an explicit operation. It compares the files with the
+   checksums taken at creation, so a bundle that has run can fail with
+   `ErrChecksumMismatch`. A cloned bundle has no checksums to compare.
+5. **A pre-assigned bundle is bound to a hostname.** See §5.
+6. **The TPM state is not encrypted.** The service creates the directories with
+   mode 0700 and the manifest with 0600; that is the only protection at rest.
 
 ## 7. Configuration
 
@@ -133,8 +152,43 @@ decision point for which TPM an operation reaches:
 An explicit setting never falls back: a hardware path that is not usable is
 `ErrHardwareTPMUnavailable`, a socket that is not there is
 `ErrSwtpmSocketUnavailable`, and the type mismatches are the errors in §3.
-`pkg/vtpm/config.go` holds the bundle settings
-([configuration.md](configuration.md)).
+
+### The `vtpm:` section
+
+`Config` (`pkg/vtpm/config.go`) is the `vtpm:` section of the platformd
+configuration (`App.VTPMConfig` in `pkg/app/app.go`). Without the section every
+key has its default. No environment variable overrides these keys.
+
+| Key | Type | Default | Read by |
+|---|---|---|---|
+| `base-dir` | string | `/var/lib/trusted-platform/vtpm` | `Config.BundlesDir`, `Config.TemplatesDir`; `NewService` creates `bundles/` and `templates/` under it with mode 0700 |
+| `ovmf-vars` | string | `/usr/share/OVMF/OVMF_VARS_4M.fd` | `Service.buildBundle` copies it into each bundle; `Service.setupSecureBoot` enrolls the keys |
+| `ovmf-code` | string | `/usr/share/OVMF/OVMF_CODE_4M.fd` | `Config.Validate` and `Config.OVMFAvailable` only |
+| `ovmf-code-secure` | string | `/usr/share/OVMF/OVMF_CODE_4M.secboot.fd` | not read by the vTPM service |
+| `pcr-banks` | list of string | `[sha256]` | swtpm set-up in `Service.buildBundle` and `Service.CloneTemplate`; `sha1`, `sha256`, `sha384` or `sha512` |
+| `secure-boot-keys-dir` | string | none | `Config.Validate` only; no keys are read from it |
+| `secure-boot-key-size` | int | `2048` | `Service.setupSecureBoot` (RSA bits) |
+| `secure-boot-valid-years` | int | `10` | `Service.setupSecureBoot` |
+| `secure-boot-common-name` | string | `Trusted Platform` | `Service.setupSecureBoot` |
+| `secure-boot-organization` | string | `Trusted Platform` | `Service.setupSecureBoot` |
+| `ek-algorithm` | string | `RSA` | `Service.CreateBundle`, when the request names none; `RSA` (2048) or `ECC` (P-256) |
+| `debug` | bool | `false` | the swtpm configuration and the Secure Boot enroller |
+
+The firmware a VM boots comes from the compute service's own OVMF settings
+(`pkg/compute/config.go`), not from `ovmf-code` or `ovmf-code-secure`.
+
+`NewService` fills empty keys with `Config.ApplyDefaults` and then runs
+`Config.Validate`, which refuses:
+
+- a PCR bank other than the four above;
+- a `secure-boot-key-size` below 2048;
+- an `ek-algorithm` other than `RSA` or `ECC` in capitals (a request may use
+  any letter case);
+- a `secure-boot-keys-dir` that does not exist.
+
+It does not check that the OVMF files exist: a missing `ovmf-vars` fails the
+first create. When the service cannot be built, `platformd` logs a warning,
+starts without it, and vTPM operations fail.
 
 ## 8. Test strategy
 
@@ -151,15 +205,11 @@ end to end. `test/integration/vtpm/` keeps what needs the real binaries:
 `swtpm_setup` accepting several PCR banks, the daemon creating its socket,
 EK certificate persistence across a restart, and the QEMU paths.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
-
 ## 9. Observability
 
 `IsVTPMRunning` is the liveness check. Bundle paths are the debugging entry
 point: if a quote fails, confirm the socket path exists and is a socket before
-looking at anything else.
+looking at anything else. swtpm writes its log to the state directory.
 
 **Sealed data and unseal results must not be logged.** `SealVTPM` and
 `UnsealVTPM` carry secrets by definition.
@@ -168,6 +218,6 @@ looking at anything else.
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/attestation/`](../attestation/) — what consumes a vTPM quote
-- [`docs/compute/`](../compute/) — `compute create --tpm` provisions one of these
+- [`docs/compute/`](../compute/) — `compute create` provisions one for each VM unless `--tpm=false`
 - [`docs/tpm/`](../tpm/) — the physical TPM surface
-- [`docs/device/`](../device/) — device profiles a bundle can be pre-assigned to
+- [`docs/device/`](../device/) — device profiles a bundle is generated for

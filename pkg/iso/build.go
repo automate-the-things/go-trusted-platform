@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,9 +78,17 @@ func (b *Builder) BuildISO(ctx context.Context, config *ISOConfig) (retErr error
 		"iso_dir", config.ISODir)
 
 	// Copy secure boot keys if provided
-	if config.KeysDir != "" && isDir(config.KeysDir) {
-		if err := b.copySecureBootKeys(config); err != nil {
-			b.logger.Warn("Failed to copy secure boot keys", "error", err)
+	if config.KeysDir != "" {
+		info, present, err := statOptional(config.KeysDir)
+		if err != nil {
+			return &WrappedError{Msg: "failed to examine the Secure Boot keys directory (KeysDir)", Err: err}
+		}
+		if !present {
+			b.logger.Warn("The configured Secure Boot keys directory (KeysDir) does not exist, no keys are copied from it")
+		} else if info.IsDir() {
+			if err := b.copySecureBootKeys(config); err != nil {
+				return &WrappedError{Msg: "failed to copy secure boot keys", Err: err}
+			}
 		}
 	}
 
@@ -456,7 +465,11 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 	// Copy FIPS kernel if present
 	if config.WorkDir != "" {
 		fipsKernelDir := filepath.Join(config.WorkDir, "fips-kernel")
-		if isDir(fipsKernelDir) && fileExists(filepath.Join(fipsKernelDir, "vmlinuz-fips")) {
+		hasFIPSKernel, err := hasOptionalFile(fipsKernelDir, "vmlinuz-fips")
+		if err != nil {
+			return &WrappedError{Msg: "failed to examine FIPS kernel fips-kernel/vmlinuz-fips", Err: err}
+		}
+		if hasFIPSKernel {
 			b.logger.Info("Adding FIPS-enabled kernel to ISO")
 			fipsDestDir := filepath.Join(config.ISODir, ".fips-data")
 			if err := os.MkdirAll(fipsDestDir, 0755); err != nil {
@@ -465,13 +478,14 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 
 			files := []string{"vmlinuz-fips", "modules-fips-*.tar.gz", "config-fips", "System.map-fips"}
 			for _, pattern := range files {
-				matches, _ := filepath.Glob(filepath.Join(fipsKernelDir, pattern))
+				matches, err := filepath.Glob(filepath.Join(fipsKernelDir, pattern))
+				if err != nil {
+					return &WrappedError{Msg: "failed to list FIPS files " + pattern, Err: err}
+				}
 				for _, src := range matches {
 					dest := filepath.Join(fipsDestDir, filepath.Base(src))
 					if err := copyFile(src, dest); err != nil {
-						b.logger.Warn("Failed to copy FIPS file",
-							"file", filepath.Base(src),
-							"error", err)
+						return &WrappedError{Msg: "failed to copy FIPS file " + filepath.Base(src), Err: err}
 					}
 				}
 			}
@@ -479,7 +493,11 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 
 		// Copy pre-signed UKI if present
 		hostUKIDir := filepath.Join(config.WorkDir, "host-uki")
-		if fileExists(filepath.Join(hostUKIDir, "BOOTX64.EFI")) {
+		hasUKI, err := hasOptionalFile(hostUKIDir, "BOOTX64.EFI")
+		if err != nil {
+			return &WrappedError{Msg: "failed to examine pre-signed UKI host-uki/BOOTX64.EFI", Err: err}
+		}
+		if hasUKI {
 			b.logger.Info("Adding pre-signed UKI to ISO")
 			ukiDestDir := filepath.Join(config.ISODir, ".signed-uki")
 			if err := os.MkdirAll(ukiDestDir, 0755); err != nil {
@@ -488,13 +506,14 @@ func (b *Builder) prepareISOContents(config *ISOConfig) error {
 
 			ukiFiles := []string{"BOOTX64.EFI", "linux-*.efi"}
 			for _, pattern := range ukiFiles {
-				matches, _ := filepath.Glob(filepath.Join(hostUKIDir, pattern))
+				matches, err := filepath.Glob(filepath.Join(hostUKIDir, pattern))
+				if err != nil {
+					return &WrappedError{Msg: "failed to list UKI files " + pattern, Err: err}
+				}
 				for _, src := range matches {
 					dest := filepath.Join(ukiDestDir, filepath.Base(src))
 					if err := copyFile(src, dest); err != nil {
-						b.logger.Warn("Failed to copy UKI file",
-							"file", filepath.Base(src),
-							"error", err)
+						return &WrappedError{Msg: "failed to copy UKI file " + filepath.Base(src), Err: err}
 					}
 				}
 			}
@@ -628,6 +647,37 @@ func isDir(path string) bool {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// statOptional examines an input that may be absent. present is false only
+// when path itself does not exist; a path that exists but cannot be examined
+// (a dangling link, a link loop, no permission) is an error. The path is
+// cleaned first, because a trailing separator would make Lstat follow a link.
+func statOptional(path string) (info os.FileInfo, present bool, err error) {
+	path = filepath.Clean(path)
+	if _, err := os.Lstat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	return info, true, nil
+}
+
+// hasOptionalFile reports whether the optional directory dir holds name. It is
+// false when either is absent or dir is not a directory. dir is examined on
+// its own first, so a dangling link in its place is an error, not an absence.
+func hasOptionalFile(dir, name string) (bool, error) {
+	info, present, err := statOptional(dir)
+	if err != nil || !present || !info.IsDir() {
+		return false, err
+	}
+	_, present, err = statOptional(filepath.Join(dir, name))
+	return present, err
 }
 
 func copyFile(src, dst string) error {

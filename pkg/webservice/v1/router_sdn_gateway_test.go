@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -57,6 +58,10 @@ func (f *fakeSDNGatewayRegistry) GatewayControlPlane() (restgateway.GatewayState
 
 func (f *fakeSDNGatewayRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink { return nil }
 
+// TenantID names the system tenant the load balancer, NAT64 and perf
+// routes admit; the session JSONWebTokenHandler publishes is in it.
+func (f *fakeSDNGatewayRegistry) TenantID() string { return "system" }
+
 // JSONWebTokenHandler and PlatformTokenMiddleware are declared because
 // gating /sdn and /sdn/gateway gave those routes a real dependency on the
 // inbound authentication seam: v1Router.gated() resolves it at
@@ -67,9 +72,13 @@ func (f *fakeSDNGatewayRegistry) GatewayVPNLeases() restgateway.VPNLeaseSink { r
 // It publishes an admin session rather than denying, so these tests assert
 // what they are actually about — that the request reaches the zone and
 // IPAM handlers instead of a 404 or the sdn 503 stub. A denying seam would
-// turn every case into a 401 and prove nothing about routing.
+// turn every case into a 401 and prove nothing about routing. It holds every
+// sdn scope, which the load balancer, NAT64 and perf routes check.
 func (f *fakeSDNGatewayRegistry) JSONWebTokenHandler() jwt.TokenHandler {
-	return &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"}
+	return &scopedSessionAuth{
+		sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		scopes:      gatewaySDNScopes,
+	}
 }
 
 func (f *fakeSDNGatewayRegistry) PlatformTokenMiddleware() middleware.AuthMiddleware {
@@ -116,6 +125,33 @@ func TestSDNGatewayIPAM_NotShadowedBySDNStub(t *testing.T) {
 	}
 	if svc, _ := body["service"].(string); svc == "sdn" {
 		t.Fatalf("/sdn/gateway/ipam/pools was shadowed by the sdn 503 stub: %s", rec.Body.String())
+	}
+}
+
+func TestSDNGatewayStatusRoutes_NotShadowedBySDNStub(t *testing.T) {
+	// SDN unconfigured (503 stub on /sdn), gateway configured: the load
+	// balancer, NAT64 and perf routes register first and must be reached.
+	// UnimplementedGatewayServiceServer answers Unimplemented (501), which
+	// proves the request dispatched to the gateway handler.
+	mr := newSDNGatewayTestRouter(t, nil, &platformv1.UnimplementedGatewayServiceServer{})
+
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/sdn/gateway/lb/vips"},
+		{http.MethodGet, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443"},
+		{http.MethodDelete, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443"},
+		{http.MethodGet, "/sdn/gateway/lb/status"},
+		{http.MethodGet, "/sdn/gateway/nat64/status"},
+		{http.MethodGet, "/sdn/gateway/perf/datapath"},
+		{http.MethodGet, "/sdn/gateway/perf/conntrack"},
+		{http.MethodPost, "/sdn/gateway/perf/flows"},
+	} {
+		// Only the flow measurement reads a body.
+		rec := httptest.NewRecorder()
+		mr.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader("{}")))
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("%s %s: status = %d, want 501 from the gateway handler (body=%s)",
+				rt.method, rt.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 

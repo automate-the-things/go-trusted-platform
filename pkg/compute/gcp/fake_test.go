@@ -183,7 +183,7 @@ func runningInstance(name string) *computepb.Instance {
 			Source:     ptr("projects/proj-1/zones/us-central1-a/disks/" + name),
 		}},
 		NetworkInterfaces: []*computepb.NetworkInterface{{
-			NetworkIP: ptr("10.0.0.5"),
+			NetworkIP: ptr("192.0.2.5"),
 		}},
 	}
 }

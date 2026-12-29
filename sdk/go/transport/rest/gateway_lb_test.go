@@ -25,9 +25,9 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-const sampleVIPJSON = `{"address":"10.100.0.10","port":443,"protocol":"tcp","algorithm":"hash",` +
+const sampleVIPJSON = `{"address":"203.0.113.10","port":443,"protocol":"tcp","algorithm":"hash",` +
 	`"ct_zone":7,"group_id":12,` +
-	`"backends":[{"backend":{"address":"10.0.1.5","port":8443,"weight":2},"healthy":true}]}`
+	`"backends":[{"backend":{"address":"198.51.100.5","port":8443,"weight":2},"healthy":true}]}`
 
 // lbCall is what the fake daemon saw for one SDK call.
 type lbCall struct {
@@ -59,7 +59,7 @@ func lbServer(t *testing.T) (*Adapter, *lbCall) {
 		case r.URL.Path == "/api/v1/sdn/gateway/lb/vips" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"vips":[` + sampleVIPJSON + `],"count":1,"timestamp":"2026-10-01T12:00:01Z"}`))
 		case r.Method == http.MethodDelete:
-			_, _ = w.Write([]byte(`{"resource_id":"tcp/10.100.0.10:443","resource_type":"vip","action":"remove","success":true}`))
+			_, _ = w.Write([]byte(`{"resource_id":"tcp/203.0.113.10:443","resource_type":"vip","action":"remove","success":true}`))
 		default:
 			_, _ = w.Write([]byte(sampleVIPJSON))
 		}
@@ -68,7 +68,7 @@ func lbServer(t *testing.T) (*Adapter, *lbCall) {
 }
 
 func TestLBVIPRoutes_ResolveToTheServedDaemonRoutes(t *testing.T) {
-	const item = "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/443"
+	const item = "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/443"
 	cases := []struct {
 		name       string
 		method     string
@@ -77,19 +77,19 @@ func TestLBVIPRoutes_ResolveToTheServedDaemonRoutes(t *testing.T) {
 		wantPath   string
 	}{
 		{"AddVIP", platformv1.GatewayService_AddVIP_FullMethodName,
-			&platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{Address: "10.100.0.10", Port: 443, Protocol: "tcp"}},
+			&platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{Address: "203.0.113.10", Port: 443, Protocol: "tcp"}},
 			&platformv1.AddVIPResponse{}, http.MethodPost, "/api/v1/sdn/gateway/lb/vips"},
 		{"ListVIPs", platformv1.GatewayService_ListVIPs_FullMethodName,
 			&platformv1.ListVIPsRequest{}, &platformv1.ListVIPsResponse{}, http.MethodGet, "/api/v1/sdn/gateway/lb/vips"},
 		{"GetVIP", platformv1.GatewayService_GetVIP_FullMethodName,
-			&platformv1.GetVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443},
+			&platformv1.GetVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443},
 			&platformv1.GetVIPResponse{}, http.MethodGet, item},
 		{"RemoveVIP", platformv1.GatewayService_RemoveVIP_FullMethodName,
-			&platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443},
+			&platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443},
 			&platformv1.RemoveVIPResponse{}, http.MethodDelete, item},
 		{"SetVIPBackends", platformv1.GatewayService_SetVIPBackends_FullMethodName,
-			&platformv1.SetVIPBackendsRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443,
-				Backends: []*platformv1.VIPBackend{{Address: "10.0.1.9", Port: 9000}}},
+			&platformv1.SetVIPBackendsRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443,
+				Backends: []*platformv1.VIPBackend{{Address: "198.51.100.9", Port: 9000}}},
 			&platformv1.SetVIPBackendsResponse{}, http.MethodPut, item + "/backends"},
 		{"GetLBStatus", platformv1.GatewayService_GetLBStatus_FullMethodName,
 			&platformv1.GetLBStatusRequest{}, &platformv1.GetLBStatusResponse{}, http.MethodGet, "/api/v1/sdn/gateway/lb/status"},
@@ -110,8 +110,8 @@ func TestLBVIPRoutes_ResolveToTheServedDaemonRoutes(t *testing.T) {
 func TestAddVIP_SendsTheFlatVIPDocument(t *testing.T) {
 	a, seen := lbServer(t)
 	req := &platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{
-		Address: "10.100.0.10", Port: 443, Protocol: "tcp", Algorithm: "hash",
-		Backends: []*platformv1.VIPBackend{{Address: "10.0.1.5", Port: 8443, Weight: 2}},
+		Address: "203.0.113.10", Port: 443, Protocol: "tcp", Algorithm: "hash",
+		Backends: []*platformv1.VIPBackend{{Address: "198.51.100.5", Port: 8443, Weight: 2}},
 	}}
 	reply := &platformv1.AddVIPResponse{}
 	if err := a.Connection().Invoke(context.Background(), platformv1.GatewayService_AddVIP_FullMethodName, req, reply); err != nil {
@@ -132,15 +132,15 @@ func TestAddVIP_SendsTheFlatVIPDocument(t *testing.T) {
 	if err := json.Unmarshal(seen.body, &sent); err != nil {
 		t.Fatalf("body %q is not the flat VIP document: %v", seen.body, err)
 	}
-	if sent.Address != "10.100.0.10" || sent.Port != 443 || sent.Protocol != "tcp" || sent.Algorithm != "hash" {
+	if sent.Address != "203.0.113.10" || sent.Port != 443 || sent.Protocol != "tcp" || sent.Algorithm != "hash" {
 		t.Errorf("sent %+v, want the VIP fields at the top level", sent)
 	}
-	if len(sent.Backends) != 1 || sent.Backends[0].Address != "10.0.1.5" || sent.Backends[0].Port != 8443 || sent.Backends[0].Weight != 2 {
+	if len(sent.Backends) != 1 || sent.Backends[0].Address != "198.51.100.5" || sent.Backends[0].Port != 8443 || sent.Backends[0].Weight != 2 {
 		t.Errorf("sent backends %+v, want the one backend", sent.Backends)
 	}
 
 	vip := reply.GetVip()
-	if vip.GetVip().GetAddress() != "10.100.0.10" || vip.GetCtZone() != 7 || vip.GetGroupId() != 12 {
+	if vip.GetVip().GetAddress() != "203.0.113.10" || vip.GetCtZone() != 7 || vip.GetGroupId() != 12 {
 		t.Errorf("reply %v, want the served VIP folded into VIPStatus", vip)
 	}
 	if len(vip.GetBackends()) != 1 || !vip.GetBackends()[0].GetHealthy() {
@@ -150,8 +150,8 @@ func TestAddVIP_SendsTheFlatVIPDocument(t *testing.T) {
 
 func TestSetVIPBackends_SendsTheBackendsAndFoldsTheVIP(t *testing.T) {
 	a, seen := lbServer(t)
-	req := &platformv1.SetVIPBackendsRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443,
-		Backends: []*platformv1.VIPBackend{{Address: "10.0.1.9", Port: 9000, Weight: 3}}}
+	req := &platformv1.SetVIPBackendsRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443,
+		Backends: []*platformv1.VIPBackend{{Address: "198.51.100.9", Port: 9000, Weight: 3}}}
 	reply := &platformv1.SetVIPBackendsResponse{}
 	if err := a.Connection().Invoke(context.Background(), platformv1.GatewayService_SetVIPBackends_FullMethodName, req, reply); err != nil {
 		t.Fatalf("SetVIPBackends: %v", err)
@@ -167,8 +167,8 @@ func TestSetVIPBackends_SendsTheBackendsAndFoldsTheVIP(t *testing.T) {
 	if err := json.Unmarshal(seen.body, &sent); err != nil {
 		t.Fatalf("body %q is not the backends document: %v", seen.body, err)
 	}
-	if len(sent.Backends) != 1 || sent.Backends[0].Address != "10.0.1.9" || sent.Backends[0].Port != 9000 || sent.Backends[0].Weight != 3 {
-		t.Errorf("sent backends %+v, want the one backend 10.0.1.9:9000 weight 3", sent.Backends)
+	if len(sent.Backends) != 1 || sent.Backends[0].Address != "198.51.100.9" || sent.Backends[0].Port != 9000 || sent.Backends[0].Weight != 3 {
+		t.Errorf("sent backends %+v, want the one backend 198.51.100.9:9000 weight 3", sent.Backends)
 	}
 
 	if !reply.GetStatus().GetSuccess() {
@@ -176,14 +176,14 @@ func TestSetVIPBackends_SendsTheBackendsAndFoldsTheVIP(t *testing.T) {
 	}
 	vip := reply.GetVip()
 	cfg := vip.GetVip()
-	if cfg.GetAddress() != "10.100.0.10" || cfg.GetPort() != 443 || cfg.GetProtocol() != "tcp" || cfg.GetAlgorithm() != "hash" {
+	if cfg.GetAddress() != "203.0.113.10" || cfg.GetPort() != 443 || cfg.GetProtocol() != "tcp" || cfg.GetAlgorithm() != "hash" {
 		t.Errorf("reply VIP %v, want the served VIP config", cfg)
 	}
 	if vip.GetCtZone() != 7 || vip.GetGroupId() != 12 {
 		t.Errorf("reply %v, want ct_zone 7 and group_id 12", vip)
 	}
 	if len(vip.GetBackends()) != 1 || !vip.GetBackends()[0].GetHealthy() ||
-		vip.GetBackends()[0].GetBackend().GetAddress() != "10.0.1.5" || vip.GetBackends()[0].GetBackend().GetWeight() != 2 {
+		vip.GetBackends()[0].GetBackend().GetAddress() != "198.51.100.5" || vip.GetBackends()[0].GetBackend().GetWeight() != 2 {
 		t.Errorf("reply backends %v, want the one served healthy backend", vip.GetBackends())
 	}
 }
@@ -211,7 +211,7 @@ func TestLBVIP_RepliesFoldIntoTheProtoReplies(t *testing.T) {
 
 	rm := &platformv1.RemoveVIPResponse{}
 	if err := a.Connection().Invoke(ctx, platformv1.GatewayService_RemoveVIP_FullMethodName,
-		&platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}, rm); err != nil {
+		&platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}, rm); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
 	if rm.GetStatus() == nil {

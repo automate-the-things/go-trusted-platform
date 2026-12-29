@@ -15,6 +15,8 @@ package commands
 
 import (
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/spf13/cobra"
@@ -25,14 +27,20 @@ var versionCmd = &cobra.Command{
 	Short: "Prints the daemon version",
 	Long:  `Displays platformd build and version details.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("Name:\t\t\t%s (daemon)\n", app.Name)
-		fmt.Printf("Version:\t\t%s\n", app.Version)
-		fmt.Printf("Repository:\t\t%s\n", app.Repository)
-		fmt.Printf("Package:\t\t%s\n", app.Package)
-		fmt.Printf("Git Branch:\t\t%s\n", app.GitBranch)
-		fmt.Printf("Git Tag:\t\t%s\n", app.GitTag)
-		fmt.Printf("Git Hash:\t\t%s\n", app.GitHash)
-		fmt.Printf("Build User:\t\t%s\n", app.BuildUser)
-		fmt.Printf("Build Date:\t\t%s\n", app.BuildDate)
+		printVersion(cmd.OutOrStdout(), app.BuildTags())
 	},
+}
+
+// printVersion writes the build stamps and, on the last line, the build tags
+// or "none".
+func printVersion(w io.Writer, tags []string) {
+	tagSet := "none"
+	if len(tags) > 0 {
+		tagSet = strings.Join(tags, " ")
+	}
+	// A failed write to stdout leaves nothing to report it on.
+	_, _ = fmt.Fprintf(w,
+		"Name:\t\t\t%s (daemon)\nVersion:\t\t%s\nRepository:\t\t%s\nPackage:\t\t%s\n"+
+			"Git Tag:\t\t%s\nGit Hash:\t\t%s\nBuild Date:\t\t%s\nBuild Tags:\t\t%s\n",
+		app.Name, app.Version, app.Repository, app.Package, app.GitTag, app.GitHash, app.BuildDate, tagSet)
 }

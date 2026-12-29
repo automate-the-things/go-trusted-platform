@@ -103,8 +103,16 @@ func controlPlaneRouter(cp *ControlPlane) *mux.Router {
 	parent := mux.NewRouter()
 	sub := parent.PathPrefix("/api/v1").Subrouter()
 	cp.RegisterGatewayFacingRoutes(sub)
+	admitOperators(cp)
 	cp.RegisterRoutes(sub)
 	return parent
+}
+
+func TestControlPlane_OperatorRoutesWithoutAGuardRefuse(t *testing.T) {
+	assertRefusesWithoutAGuard(t, func() operatorRouter {
+		// A request that reaches the store answers 200 or 404, not 403.
+		return newControlPlane(newMemStore(), nil)
+	}, 3)
 }
 
 // registeredControlPlanePaths returns the "METHOD /path" set one
@@ -360,10 +368,10 @@ func sampleDesiredConfig() *gwstate.DesiredConfig {
 	return &gwstate.DesiredConfig{
 		Version: "rev-7",
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{{
-			Address: "10.0.200.10", Port: 443, Protocol: "tcp",
-			Backends: []gwstate.DesiredBackend{{Address: "10.0.100.11", Port: 8443}},
+			Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+			Backends: []gwstate.DesiredBackend{{Address: "192.0.2.11", Port: 8443}},
 		}}},
-		NAT: &gwstate.DesiredNAT{SNATInternalCIDR: "10.0.100.0/24"},
+		NAT: &gwstate.DesiredNAT{SNATInternalCIDR: "192.0.2.0/24"},
 	}
 }
 

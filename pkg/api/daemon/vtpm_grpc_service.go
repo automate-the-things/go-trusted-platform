@@ -913,7 +913,8 @@ func mapVTPMError(err error) error {
 	errMsg := err.Error()
 
 	var invalidEKAlgorithm vtpm.ErrInvalidEKAlgorithm
-	if errors.As(err, &invalidEKAlgorithm) {
+	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &invalidEKAlgorithm) || errors.As(err, &unsupportedVersion) {
 		return status.Error(codes.InvalidArgument, errMsg)
 	}
 

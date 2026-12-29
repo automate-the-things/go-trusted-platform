@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -66,26 +67,26 @@ func TestActionCT_GoldenBytes(t *testing.T) {
 			expected: "ffff00180000232000230001000000000005ff000000" + "0000",
 		},
 		{
-			// ovs-ofctl parse-actions: ct(commit,zone=7,nat(src=10.0.0.1:1024-65535))
+			// ovs-ofctl parse-actions: ct(commit,zone=7,nat(src=192.0.2.1:1024-65535))
 			name: "ct commit with nested source NAT",
 			action: NewActionCTCommit(7,
-				NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.Addr{}, 1024, 65535)),
+				NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.Addr{}, 1024, 65535)),
 			// CT:  ffff | 0030 | 00002320 | 0023 | 0001 | 00000000 | 0007 | ff | 000000 | 0000
 			// NAT: ffff | 0018 | 00002320 | 0024 | 0000(pad) | 0001(src) | 0031(ipv4min|pmin|pmax)
-			//      | 0a000001(10.0.0.1) | 0400(1024) | ffff(65535)
+			//      | c0000201(192.0.2.1) | 0400(1024) | ffff(65535)
 			expected: "ffff00300000232000230001000000000007ff000000" + "0000" +
-				"ffff0018000023200024" + "0000" + "0001" + "0031" + "0a000001" + "0400" + "ffff",
+				"ffff0018000023200024" + "0000" + "0001" + "0031" + "c0000201" + "0400" + "ffff",
 		},
 		{
-			// ovs-ofctl parse-actions: ct(commit,nat(dst=192.168.1.10:8080))
+			// ovs-ofctl parse-actions: ct(commit,nat(dst=198.51.100.10:8080))
 			name: "ct commit with nested destination NAT",
 			action: NewActionCTCommit(0,
-				NewActionNATDst(netip.MustParseAddr("192.168.1.10"), 8080)),
+				NewActionNATDst(netip.MustParseAddr("198.51.100.10"), 8080)),
 			// CT:  ffff | 0030 | 00002320 | 0023 | 0001 | 00000000 | 0000 | ff | 000000 | 0000
 			// NAT: ffff | 0018 | 00002320 | 0024 | 0000(pad) | 0002(dst) | 0011(ipv4min|pmin)
-			//      | c0a8010a(192.168.1.10) | 1f90(8080) | 0000(pad to 8)
+			//      | c633640a(198.51.100.10) | 1f90(8080) | 0000(pad to 8)
 			expected: "ffff00300000232000230001000000000000ff000000" + "0000" +
-				"ffff0018000023200024" + "0000" + "0002" + "0011" + "c0a8010a" + "1f90" + "0000",
+				"ffff0018000023200024" + "0000" + "0002" + "0011" + "c633640a" + "1f90" + "0000",
 		},
 	}
 
@@ -115,22 +116,36 @@ func TestActionNAT_GoldenBytes(t *testing.T) {
 	}{
 		{
 			name:   "source NAT single address with port range",
-			action: NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.Addr{}, 1024, 65535),
-			// ffff | 0018 | 00002320 | 0024 | 0000 | 0001 | 0031 | 0a000001 | 0400 | ffff
-			expected: "ffff0018000023200024000000010031" + "0a000001" + "0400" + "ffff",
+			action: NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.Addr{}, 1024, 65535),
+			// ffff | 0018 | 00002320 | 0024 | 0000 | 0001 | 0031 | c0000201 | 0400 | ffff
+			expected: "ffff0018000023200024000000010031" + "c0000201" + "0400" + "ffff",
 		},
 		{
 			name: "source NAT address range without ports",
-			action: NewActionNATSrc(netip.MustParseAddr("10.0.0.1"),
-				netip.MustParseAddr("10.0.0.9"), 0, 0),
+			action: NewActionNATSrc(netip.MustParseAddr("192.0.2.1"),
+				netip.MustParseAddr("192.0.2.9"), 0, 0),
 			// range_present = ipv4 min | ipv4 max = 0x0003, 16+8 = 24 bytes, no pad
-			expected: "ffff0018000023200024000000010003" + "0a000001" + "0a000009",
+			expected: "ffff0018000023200024000000010003" + "c0000201" + "c0000209",
 		},
 		{
 			name:   "destination NAT single address and port",
-			action: NewActionNATDst(netip.MustParseAddr("192.168.1.10"), 8080),
+			action: NewActionNATDst(netip.MustParseAddr("198.51.100.10"), 8080),
 			// range_present = ipv4 min | proto min = 0x0011, 16+6 = 22, pad to 24
-			expected: "ffff0018000023200024000000020011" + "c0a8010a" + "1f90" + "0000",
+			expected: "ffff0018000023200024000000020011" + "c633640a" + "1f90" + "0000",
+		},
+		{
+			name:   "IPv6 destination NAT single address and port",
+			action: NewActionNATDst(netip.MustParseAddr("2001:db8::10"), 8080),
+			// range_present = ipv6 min | proto min = 0x0014, 16+18 = 34, pad to 40
+			expected: "ffff0028000023200024000000020014" + "20010db8000000000000000000000010" + "1f90" + "000000000000",
+		},
+		{
+			name: "IPv6 source NAT address range with port range",
+			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"),
+				netip.MustParseAddr("2001:db8::9"), 1024, 65535),
+			// range_present = every ipv6 and proto bit = 0x003c, 16+36 = 52, pad to 56
+			expected: "ffff003800002320002400000001003c" + "20010db8000000000000000000000001" +
+				"20010db8000000000000000000000009" + "0400" + "ffff" + "00000000",
 		},
 		{
 			name:   "bare NAT with no ranges",
@@ -220,16 +235,20 @@ func TestActionNAT_Invalid(t *testing.T) {
 		action *ActionNAT
 	}{
 		{
-			name:   "IPv6 range bits set",
+			name:   "IPv6 min bit with no address",
 			action: &ActionNAT{Flags: NXNATFSrc, RangePresent: NXNATRangeIPv6Min},
 		},
 		{
 			name:   "IPv4 min bit with IPv6 address",
-			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"), netip.Addr{}, 0, 0),
+			action: &ActionNAT{RangePresent: NXNATRangeIPv4Min, AddrMin: netip.MustParseAddr("2001:db8::1")},
 		},
 		{
-			name: "IPv4 max bit with IPv6 address",
-			action: NewActionNATSrc(netip.MustParseAddr("10.0.0.1"),
+			name:   "IPv6 min bit with IPv4-mapped address",
+			action: NewActionNATDst(netip.MustParseAddr("::ffff:192.0.2.1"), 80),
+		},
+		{
+			name: "range of two families",
+			action: NewActionNATSrc(netip.MustParseAddr("192.0.2.1"),
 				netip.MustParseAddr("2001:db8::2"), 0, 0),
 		},
 	}
@@ -295,6 +314,54 @@ func TestMatch_AddCTZoneAndCTMark(t *testing.T) {
 	}
 }
 
+// TestMatch_ConnectionOrigin encodes the fields of a connection's original
+// direction, compares the bytes and decodes them again.
+func TestMatch_ConnectionOrigin(t *testing.T) {
+	match := NewMatch()
+	match.AddCTNwProto(6)
+	match.AddCTNwSrc(net.IPv4(192, 0, 2, 0), net.CIDRMask(24, 32))
+	match.AddCTNwDst(net.IPv4(198, 51, 100, 7), nil)
+	match.AddCTIPv6Src(net.ParseIP("2001:db8::"), net.CIDRMask(32, 128))
+	match.AddCTIPv6Dst(net.ParseIP("2001:db8::5"), nil)
+	match.AddCTTpDst(443, 0xffff)
+	match.AddCTTpDst(0x0400, 0xfc00)
+
+	data, err := match.MarshalBinary()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Each TLV: class=0001, field<<1 with the mask bit, payload length, value, mask.
+	// The match is 4+5+12+8+36+20+6+8 = 99 (0x63) bytes, padded to 104.
+	expected := mustHex(t, "00010063"+
+		"0001ee01"+"06"+
+		"0001f108"+"c0000200"+"ffffff00"+
+		"0001f204"+"c6336407"+
+		"0001f520"+"20010db8000000000000000000000000"+"ffffffff000000000000000000000000"+
+		"0001f610"+"20010db8000000000000000000000005"+
+		"0001fa02"+"01bb"+
+		"0001fb04"+"0400"+"fc00"+
+		"0000000000")
+	if !bytes.Equal(data, expected) {
+		t.Errorf("encoding mismatch:\n  got:  %x\n  want: %x", data, expected)
+	}
+
+	decoded := NewMatch()
+	if err := decoded.UnmarshalBinary(data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(decoded.Fields) != len(match.Fields) {
+		t.Fatalf("decoded %d fields, want %d", len(decoded.Fields), len(match.Fields))
+	}
+	for i, want := range match.Fields {
+		got := decoded.Fields[i]
+		if got.Class != want.Class || got.Field != want.Field || got.HasMask != want.HasMask ||
+			got.Length != want.Length || !bytes.Equal(got.Value, want.Value) || !bytes.Equal(got.Mask, want.Mask) {
+			t.Errorf("field %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
 // TestFlowModBuilder_Conntrack verifies the builder conntrack match and
 // action methods produce a well-formed FlowMod
 func TestFlowModBuilder_Conntrack(t *testing.T) {
@@ -304,7 +371,7 @@ func TestFlowModBuilder_Conntrack(t *testing.T) {
 		MatchCTState(CTStateTrk|CTStateEst, CTStateTrk|CTStateEst).
 		MatchCTZone(5).
 		MatchCTMark(0xaa, 0xff).
-		ActionCT(NewActionCTCommit(5, NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.Addr{}, 0, 0))).
+		ActionCT(NewActionCTCommit(5, NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.Addr{}, 0, 0))).
 		Build()
 
 	if len(flow.Match.Fields) != 4 {
@@ -369,22 +436,22 @@ func TestNATRangePresent(t *testing.T) {
 	}{
 		{
 			name:     "single address only min bit",
-			action:   NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.Addr{}, 0, 0),
+			action:   NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.Addr{}, 0, 0),
 			expected: NXNATRangeIPv4Min,
 		},
 		{
 			name:     "equal min and max collapses to min bit",
-			action:   NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.1"), 0, 0),
+			action:   NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.1"), 0, 0),
 			expected: NXNATRangeIPv4Min,
 		},
 		{
 			name:     "single port collapses to proto min bit",
-			action:   NewActionNATSrc(netip.MustParseAddr("10.0.0.1"), netip.Addr{}, 80, 80),
+			action:   NewActionNATSrc(netip.MustParseAddr("192.0.2.1"), netip.Addr{}, 80, 80),
 			expected: NXNATRangeIPv4Min | NXNATRangeProtoMin,
 		},
 		{
 			name:     "destination NAT without port",
-			action:   NewActionNATDst(netip.MustParseAddr("10.0.0.2"), 0),
+			action:   NewActionNATDst(netip.MustParseAddr("192.0.2.2"), 0),
 			expected: NXNATRangeIPv4Min,
 		},
 		{

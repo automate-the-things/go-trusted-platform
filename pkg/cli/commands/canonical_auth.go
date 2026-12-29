@@ -151,7 +151,7 @@ to the quicbaas SDK Security().Auth().Factors() surface (M10 + M14).`,
 }
 
 // newAuthLoginCommand implements "auth login [--method mtls|fido2|piv]
-// [--factor <id>] [--username <subject>] [--client-cert <path>]
+// [--factor <id>] [--username <subject>] [--tenant <id>] [--client-cert <path>]
 // [--device <id>] [--reader <name>] [--slot 9a] [--pin <pin>]
 // [--rp-id <id>] [--save-token] [--token-path <path>]".
 func newAuthLoginCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
@@ -181,6 +181,7 @@ PIV-compliant device.`,
 	cmd.Flags().StringVar(&opts.Method, "method", "", "Auth method: mtls | fido2 | piv (default: auto-discover)")
 	cmd.Flags().StringVar(&opts.FactorID, "factor", "", "Enrolled factor id")
 	cmd.Flags().StringVar(&opts.Username, "username", "", "Username (subject) for login")
+	cmd.Flags().StringVar(&opts.Tenant, "tenant", "", "Tenant ID the login runs in (required for --method fido2)")
 	cmd.Flags().StringVar(&opts.ClientCertPath, "client-cert", "", "Client certificate PEM path (--method mtls)")
 	cmd.Flags().StringVar(&opts.Device, "device", "", "FIDO2 device id (--method fido2)")
 	cmd.Flags().StringVar(&opts.RPID, "rp-id", "", "WebAuthn relying-party id (--method fido2; default: platform)")
@@ -198,6 +199,7 @@ type authLoginOptions struct {
 	Method         string
 	FactorID       string
 	Username       string
+	Tenant         string
 	ClientCertPath string
 	Device         string
 	RPID           string
@@ -339,6 +341,13 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 		return err
 	}
 
+	if isStructuredOutput(flags) {
+		if resp == nil {
+			resp = &authsvc.ListResult{}
+		}
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(resp)
+	}
+
 	out := os.Stdout
 	if resp == nil || len(resp.Enrollments) == 0 {
 		fmt.Fprintln(out, "(no enrolled factors)")
@@ -357,6 +366,31 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 	return nil
 }
 
+// enrollmentResult is what "auth factor add" and "auth factor rotate" print
+// with --output json or yaml.
+type enrollmentResult struct {
+	EnrollmentID string    `json:"enrollment_id"`
+	FactorName   string    `json:"factor_name"`
+	UserID       string    `json:"user_id"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	EnrolledAt   time.Time `json:"enrolled_at"`
+	Label        string    `json:"label,omitempty"`
+	// RevokedID is the enrollment that a rotation replaced.
+	RevokedID string `json:"revoked_id,omitempty"`
+}
+
+func newEnrollmentResult(resp *authsvc.EnrollmentResult, label, revokedID string) enrollmentResult {
+	return enrollmentResult{
+		EnrollmentID: resp.EnrollmentID,
+		FactorName:   resp.FactorName,
+		UserID:       resp.UserID,
+		TenantID:     resp.TenantID,
+		EnrolledAt:   resp.EnrolledAt,
+		Label:        label,
+		RevokedID:    revokedID,
+	}
+}
+
 // runAuthFactorAdd enrolls a factor.
 func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.AddFactorRequest) error {
 	svc, err := authClientFactory(ctx, flags)
@@ -369,6 +403,10 @@ func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, ""))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Enrollment ID: %s\n", resp.EnrollmentID)
 	fmt.Fprintf(out, "Type:          %s\n", resp.FactorName)
@@ -410,6 +448,10 @@ func runAuthFactorRotate(ctx context.Context, flags *cli.CommonFlags, oldID stri
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, oldID))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Old factor revoked: %s\n", oldID)
 	fmt.Fprintf(out, "New enrollment ID:  %s\n", resp.EnrollmentID)
@@ -450,6 +492,7 @@ func runAuthLogin(ctx context.Context, flags *cli.CommonFlags, opts *authLoginOp
 
 	resp, err := svc.Login(ctx, &authsvc.LoginRequest{
 		Username:       opts.Username,
+		Tenant:         opts.Tenant,
 		Method:         opts.Method,
 		FactorID:       opts.FactorID,
 		ClientCertPath: opts.ClientCertPath,

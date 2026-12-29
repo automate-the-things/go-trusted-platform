@@ -1,0 +1,33 @@
+{
+  "version": "1.0",
+  "id": "fixture-bundle",
+  "description": "a stored vTPM manifest fixture",
+  "mode": "pre-assigned",
+  "hostname": "vm.example.com",
+  "created_at": "2026-01-02T03:04:05Z",
+  "ek_certificate": {
+    "subject": "CN=fixture-ek",
+    "issuer": "CN=fixture-ca",
+    "serial_number": "0a1b",
+    "not_before": "2026-01-01T00:00:00Z",
+    "not_after": "2036-01-01T00:00:00Z",
+    "fingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+  },
+  "ek_algorithm": "ECC",
+  "ek_handle": 29360138,
+  "secure_boot_enabled": true,
+  "secure_boot_keys": {
+    "pk_fingerprint": "11",
+    "kek_fingerprint": "22",
+    "db_fingerprint": "33",
+    "owner_guid": "00000000-0000-0000-0000-000000000001"
+  },
+  "checksums": {
+    "tpm/tpm2-00.permall": "44"
+  },
+  "labels": {
+    "env": "fixture"
+  },
+  "cloned_from": "fixture-template",
+  "device_profile_id": 7
+}

@@ -15,6 +15,7 @@ package app
 
 import (
 	"encoding/json"
+	"runtime/debug"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,8 +29,6 @@ func TestGetVersion(t *testing.T) {
 	origPackage := Package
 	origVersion := Version
 	origBuildDate := BuildDate
-	origBuildUser := BuildUser
-	origGitBranch := GitBranch
 	origGitTag := GitTag
 	origGitHash := GitHash
 
@@ -40,8 +39,6 @@ func TestGetVersion(t *testing.T) {
 		Package = origPackage
 		Version = origVersion
 		BuildDate = origBuildDate
-		BuildUser = origBuildUser
-		GitBranch = origGitBranch
 		GitTag = origGitTag
 		GitHash = origGitHash
 	}()
@@ -52,8 +49,6 @@ func TestGetVersion(t *testing.T) {
 	Package = "platformctl"
 	Version = "1.4.0"
 	BuildDate = "2025-12-19T00:00:00Z"
-	BuildUser = "test-user"
-	GitBranch = "main"
 	GitTag = "v1.4.0"
 	GitHash = "abc123def456"
 
@@ -65,8 +60,6 @@ func TestGetVersion(t *testing.T) {
 	assert.Equal(t, "platformctl", version.Package)
 	assert.Equal(t, "1.4.0", version.Version)
 	assert.Equal(t, "2025-12-19T00:00:00Z", version.BuildDate)
-	assert.Equal(t, "test-user", version.BuildUser)
-	assert.Equal(t, "main", version.GitBranch)
 	assert.Equal(t, "v1.4.0", version.GitTag)
 	assert.Equal(t, "abc123def456", version.GitHash)
 }
@@ -78,8 +71,6 @@ func TestGetVersionWithEmptyFields(t *testing.T) {
 	origPackage := Package
 	origVersion := Version
 	origBuildDate := BuildDate
-	origBuildUser := BuildUser
-	origGitBranch := GitBranch
 	origGitTag := GitTag
 	origGitHash := GitHash
 
@@ -90,8 +81,6 @@ func TestGetVersionWithEmptyFields(t *testing.T) {
 		Package = origPackage
 		Version = origVersion
 		BuildDate = origBuildDate
-		BuildUser = origBuildUser
-		GitBranch = origGitBranch
 		GitTag = origGitTag
 		GitHash = origGitHash
 	}()
@@ -102,8 +91,6 @@ func TestGetVersionWithEmptyFields(t *testing.T) {
 	Package = ""
 	Version = ""
 	BuildDate = ""
-	BuildUser = ""
-	GitBranch = ""
 	GitTag = ""
 	GitHash = ""
 
@@ -115,8 +102,6 @@ func TestGetVersionWithEmptyFields(t *testing.T) {
 	assert.Empty(t, version.Package)
 	assert.Empty(t, version.Version)
 	assert.Empty(t, version.BuildDate)
-	assert.Empty(t, version.BuildUser)
-	assert.Empty(t, version.GitBranch)
 	assert.Empty(t, version.GitTag)
 	assert.Empty(t, version.GitHash)
 }
@@ -127,11 +112,9 @@ func TestAppVersionJSONMarshal(t *testing.T) {
 		Repository: "github.com/jeremyhahn/go-trusted-platform",
 		Package:    "platformctl",
 		Version:    "1.4.0",
-		GitBranch:  "main",
 		GitTag:     "v1.4.0",
 		GitHash:    "abc123def456",
 		BuildDate:  "2025-12-19T00:00:00Z",
-		BuildUser:  "test-user",
 	}
 
 	data, err := json.Marshal(version)
@@ -147,11 +130,25 @@ func TestAppVersionJSONMarshal(t *testing.T) {
 	assert.Equal(t, version.Repository, unmarshaled.Repository)
 	assert.Equal(t, version.Package, unmarshaled.Package)
 	assert.Equal(t, version.Version, unmarshaled.Version)
-	assert.Equal(t, version.GitBranch, unmarshaled.GitBranch)
 	assert.Equal(t, version.GitTag, unmarshaled.GitTag)
 	assert.Equal(t, version.GitHash, unmarshaled.GitHash)
 	assert.Equal(t, version.BuildDate, unmarshaled.BuildDate)
-	assert.Equal(t, version.BuildUser, unmarshaled.BuildUser)
+}
+
+// TestAppVersionCarriesNoBuilderStamps checks that the version a binary
+// reports depends on the commit alone (reproducible-builds): no build user
+// and no branch, in the struct's JSON or as a field set from the Makefile.
+func TestAppVersionCarriesNoBuilderStamps(t *testing.T) {
+	data, err := json.Marshal(GetVersion())
+	require.NoError(t, err)
+
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.NotContains(t, fields, "buildUser")
+	assert.NotContains(t, fields, "gitBranch")
+	assert.Contains(t, fields, "buildDate")
+	assert.Contains(t, fields, "gitTag")
+	assert.Contains(t, fields, "gitHash")
 }
 
 func TestAppVersionJSONUnmarshal(t *testing.T) {
@@ -168,22 +165,18 @@ func TestAppVersionJSONUnmarshal(t *testing.T) {
 				"repository": "github.com/jeremyhahn/go-trusted-platform",
 				"package": "platformctl",
 				"version": "1.4.0",
-				"gitBranch": "main",
 				"gitTag": "v1.4.0",
 				"gitHash": "abc123def456",
-				"buildDate": "2025-12-19T00:00:00Z",
-				"buildUser": "test-user"
+				"buildDate": "2025-12-19T00:00:00Z"
 			}`,
 			want: &AppVersion{
 				Name:       "test-platform",
 				Repository: "github.com/jeremyhahn/go-trusted-platform",
 				Package:    "platformctl",
 				Version:    "1.4.0",
-				GitBranch:  "main",
 				GitTag:     "v1.4.0",
 				GitHash:    "abc123def456",
 				BuildDate:  "2025-12-19T00:00:00Z",
-				BuildUser:  "test-user",
 			},
 			wantErr: false,
 		},
@@ -229,11 +222,9 @@ func TestAppVersionJSONUnmarshal(t *testing.T) {
 				assert.Equal(t, tt.want.Repository, got.Repository)
 				assert.Equal(t, tt.want.Package, got.Package)
 				assert.Equal(t, tt.want.Version, got.Version)
-				assert.Equal(t, tt.want.GitBranch, got.GitBranch)
 				assert.Equal(t, tt.want.GitTag, got.GitTag)
 				assert.Equal(t, tt.want.GitHash, got.GitHash)
 				assert.Equal(t, tt.want.BuildDate, got.BuildDate)
-				assert.Equal(t, tt.want.BuildUser, got.BuildUser)
 			}
 		})
 	}
@@ -246,8 +237,6 @@ func TestGlobalVersionVariables(t *testing.T) {
 	origPackage := Package
 	origVersion := Version
 	origBuildDate := BuildDate
-	origBuildUser := BuildUser
-	origGitBranch := GitBranch
 	origGitTag := GitTag
 	origGitHash := GitHash
 	origImage := Image
@@ -259,8 +248,6 @@ func TestGlobalVersionVariables(t *testing.T) {
 		Package = origPackage
 		Version = origVersion
 		BuildDate = origBuildDate
-		BuildUser = origBuildUser
-		GitBranch = origGitBranch
 		GitTag = origGitTag
 		GitHash = origGitHash
 		Image = origImage
@@ -272,8 +259,6 @@ func TestGlobalVersionVariables(t *testing.T) {
 	Package = "test-pkg"
 	Version = "1.0.0-test"
 	BuildDate = "test-date"
-	BuildUser = "test-user"
-	GitBranch = "test-branch"
 	GitTag = "test-tag"
 	GitHash = "test-hash"
 	Image = "test-image"
@@ -283,8 +268,6 @@ func TestGlobalVersionVariables(t *testing.T) {
 	assert.Equal(t, "test-pkg", Package)
 	assert.Equal(t, "1.0.0-test", Version)
 	assert.Equal(t, "test-date", BuildDate)
-	assert.Equal(t, "test-user", BuildUser)
-	assert.Equal(t, "test-branch", GitBranch)
 	assert.Equal(t, "test-tag", GitTag)
 	assert.Equal(t, "test-hash", GitHash)
 	assert.Equal(t, "test-image", Image)
@@ -322,4 +305,40 @@ func TestGetVersionReflectsGlobalVariables(t *testing.T) {
 	// First version object should still have old values
 	assert.Equal(t, "dynamic-test", version.Name)
 	assert.Equal(t, "2.0.0", version.Version)
+}
+
+// buildInfo returns a reader of build information that holds the settings.
+func buildInfo(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+	return func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Settings: settings}, true
+	}
+}
+
+func TestBuildTags_FromTheBuildInformation(t *testing.T) {
+	want := []string{"iam", "rest", "webui"}
+	for name, value := range map[string]string{
+		"commas":            "webui,iam,rest",
+		"spaces":            "webui iam rest",
+		"commas and spaces": " webui, iam  rest,",
+		"a tag named twice": "webui,iam,rest,iam",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := buildTags(buildInfo(
+				debug.BuildSetting{Key: "-compiler", Value: "gc"},
+				debug.BuildSetting{Key: "-tags", Value: value},
+				debug.BuildSetting{Key: "CGO_ENABLED", Value: "1"},
+			))
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestBuildTags_NoTagIsEmpty(t *testing.T) {
+	assert.Empty(t, buildTags(buildInfo()))
+	assert.Empty(t, buildTags(buildInfo(debug.BuildSetting{Key: "-compiler", Value: "gc"})))
+	assert.Empty(t, buildTags(buildInfo(debug.BuildSetting{Key: "-tags", Value: ""})))
+}
+
+func TestBuildTags_NoBuildInformationIsEmpty(t *testing.T) {
+	assert.Empty(t, buildTags(func() (*debug.BuildInfo, bool) { return nil, false }))
 }

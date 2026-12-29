@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -74,11 +75,11 @@ func TestFactory_AdoptQRDBStoreServesQRDBDAOs(t *testing.T) {
 	assert.Error(t, f.adoptQRDBStore(ctx, nil), "nil store accepted")
 }
 
-// TestFactory_InvitationAndZoneDAOsOnDataStore checks that after adoption
-// the invitation and zone getters return the qrdb DAOs on the adopted store,
-// that their lookups answer from it, that the client reads the same records
-// at the same keys, and that without an adopted store the getters refuse.
-func TestFactory_InvitationAndZoneDAOsOnDataStore(t *testing.T) {
+// TestFactory_InvitationDAOOnDataStore checks that after adoption the
+// invitation getter returns the qrdb DAO on the adopted store, that its
+// lookups answer from it, that the client reads the same records at the same
+// keys, and that without an adopted store the getter refuses.
+func TestFactory_InvitationDAOOnDataStore(t *testing.T) {
 	ctx := context.Background()
 	client := &Client{config: &Config{RequestTimeout: 5 * time.Second}, logger: logging.DefaultLogger()}
 	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger(), client: client}
@@ -99,23 +100,12 @@ func TestFactory_InvitationAndZoneDAOsOnDataStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, found, "client must read the invitation the DAO saved")
 
-	zoneDAO, err := f.ZoneDAO()
+	again, err := f.InvitationDAO()
 	require.NoError(t, err)
-	zones, ok := zoneDAO.(*QRDBZoneDAO)
-	require.True(t, ok, "ZoneDAO = %T, want *QRDBZoneDAO", zoneDAO)
-	require.NoError(t, client.Put(ctx, entityTypeZone, 52, []byte(`{"id":52,"name":"example.test."}`), 0))
-	zone, err := zones.GetByName(ctx, "example.test.")
-	require.NoError(t, err)
-	assert.Equal(t, uint64(52), zone.ID)
-
-	again, err := f.ZoneDAO()
-	require.NoError(t, err)
-	assert.Same(t, zoneDAO, again, "ZoneDAO must be built once")
+	assert.Same(t, invDAO, again, "InvitationDAO must be built once")
 
 	bare := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
 	_, err = bare.InvitationDAO()
-	assert.ErrorIs(t, err, ErrStorageNotStarted{})
-	_, err = bare.ZoneDAO()
 	assert.ErrorIs(t, err, ErrStorageNotStarted{})
 }
 
@@ -156,4 +146,39 @@ func TestFactory_SharedBackendAdoptNeverOverwritesUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Contains(t, string(data), "after")
+}
+
+// While zoneQRDBIndexesServed is false the zone stays on the raw-key DAO,
+// before and after the qrdb store is adopted, and the client facade does not
+// serve the zone type (#2735 flips both together).
+func TestFactory_ZoneDAOStaysRawUntilIndexesServed(t *testing.T) {
+	require.False(t, zoneQRDBIndexesServed, "flip with #2735 and update this test")
+	ctx := context.Background()
+	raw := NewMockStorage()
+	require.NoError(t, raw.Start(ctx))
+	f := &Factory{storage: raw, logger: logging.DefaultLogger(), client: &Client{}}
+
+	before, err := f.ZoneDAO()
+	require.NoError(t, err)
+	_, ok := before.(*ZoneDAO)
+	require.True(t, ok, "ZoneDAO before adopt = %T, want *ZoneDAO", before)
+
+	store := newCountingKVStore()
+	require.NoError(t, f.adoptQRDBStore(ctx, store))
+	f.zoneDAO = nil
+
+	after, err := f.ZoneDAO()
+	require.NoError(t, err)
+	zones, ok := after.(*ZoneDAO)
+	require.True(t, ok, "ZoneDAO after adopt = %T, want *ZoneDAO", after)
+	require.NoError(t, zones.Save(ctx, &dnsentities.Zone{ID: 7, Name: "raw.example", TTL: 300}))
+	got, err := zones.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "raw.example", got.Name)
+	assert.Equal(t, 1, raw.Count(entityTypeZone), "zone not stored at its raw key")
+	for key := range store.data {
+		assert.NotContains(t, key, entityTypeZone+"/", "zone written to the qrdb store")
+	}
+
+	assert.NotContains(t, facadeEntityTypes, entityTypeZone, "client facade serves the zone type")
 }

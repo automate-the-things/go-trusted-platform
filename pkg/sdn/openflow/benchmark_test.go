@@ -285,7 +285,7 @@ func BenchmarkMatch_AddVLANVid(b *testing.B) {
 }
 
 func BenchmarkMatch_AddIPv4Src(b *testing.B) {
-	ip := net.ParseIP("10.0.0.1")
+	ip := net.ParseIP("192.0.2.1")
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -298,7 +298,7 @@ func BenchmarkMatch_AddIPv4Src(b *testing.B) {
 }
 
 func BenchmarkMatch_AddIPv4Dst(b *testing.B) {
-	ip := net.ParseIP("10.0.0.2")
+	ip := net.ParseIP("192.0.2.2")
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -311,7 +311,7 @@ func BenchmarkMatch_AddIPv4Dst(b *testing.B) {
 }
 
 func BenchmarkMatch_AddIPv4SrcMasked(b *testing.B) {
-	ip := net.ParseIP("10.0.0.0")
+	ip := net.ParseIP("192.0.2.0")
 	mask := net.IPMask{255, 255, 255, 0}
 
 	b.ReportAllocs()
@@ -361,8 +361,8 @@ func BenchmarkMatch_MarshalBinary(b *testing.B) {
 	m := NewMatch()
 	m.AddInPort(1)
 	m.AddEthType(0x0800)
-	m.AddIPv4Src(net.ParseIP("10.0.0.1"))
-	m.AddIPv4Dst(net.ParseIP("10.0.0.2"))
+	m.AddIPv4Src(net.ParseIP("192.0.2.1"))
+	m.AddIPv4Dst(net.ParseIP("192.0.2.2"))
 	m.AddIPProto(6)
 	m.AddTCPDst(80)
 
@@ -387,9 +387,9 @@ func BenchmarkMatch_MarshalBinary_Sizes(b *testing.B) {
 				case 1:
 					m.AddEthType(0x0800)
 				case 2:
-					m.AddIPv4Src(net.ParseIP(fmt.Sprintf("10.0.0.%d", i)))
+					m.AddIPv4Src(net.ParseIP(fmt.Sprintf("192.0.2.%d", i)))
 				case 3:
-					m.AddIPv4Dst(net.ParseIP(fmt.Sprintf("10.0.1.%d", i)))
+					m.AddIPv4Dst(net.ParseIP(fmt.Sprintf("203.0.113.%d", i)))
 				case 4:
 					m.AddIPProto(6)
 				case 5:
@@ -539,8 +539,8 @@ func BenchmarkMatch_MarshalBinary_Parallel(b *testing.B) {
 	m := NewMatch()
 	m.AddInPort(1)
 	m.AddEthType(0x0800)
-	m.AddIPv4Src(net.ParseIP("10.0.0.1"))
-	m.AddIPv4Dst(net.ParseIP("10.0.0.2"))
+	m.AddIPv4Src(net.ParseIP("192.0.2.1"))
+	m.AddIPv4Dst(net.ParseIP("192.0.2.2"))
 
 	b.ReportAllocs()
 	b.ResetTimer()

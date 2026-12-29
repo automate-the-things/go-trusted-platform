@@ -74,6 +74,9 @@ func (a *CLIAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions)
 	if opts.DisplayName != "" {
 		args = append(args, "--display-name", opts.DisplayName)
 	}
+	if opts.IsolationClass != "" {
+		args = append(args, "--isolation-class", opts.IsolationClass)
+	}
 	t, err := a.runTenant(ctx, "CreateTenant", args...)
 	if err != nil {
 		return nil, err
@@ -431,6 +434,20 @@ func (a *CLIAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrier
 		Strategy:       resp.Strategy,
 		HardwareBacked: resp.HardwareBacked,
 	}, nil
+}
+
+// CreateInitialAdminInvitation runs
+// `platformctl tenant invite-owner <name> --email <address> [--expires-in <d>]`.
+func (a *CLIAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	name, err := a.nameForID(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var resp cliInvitation
+	if err := a.runJSON(ctx, "CreateInitialAdminInvitation", &resp, inviteOwnerArgs(name, opts)...); err != nil {
+		return nil, err
+	}
+	return resp.toInvitationData()
 }
 
 // =============================================================================

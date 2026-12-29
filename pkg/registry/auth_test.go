@@ -14,12 +14,16 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,10 +114,16 @@ func (m *mockQuicBaaSClient) Delete(ctx context.Context, entityType, key string)
 // Helper to create valid attestation evidence
 func createTestEvidence(t *testing.T, clientID string) string {
 	t.Helper()
+	return createTestEvidenceWithAIK(t, clientID, []byte("test-aik-public-key-bytes"))
+}
+
+// createTestEvidenceWithAIK is createTestEvidence carrying aik.
+func createTestEvidenceWithAIK(t *testing.T, clientID string, aik []byte) string {
+	t.Helper()
 	evidence := AttestationEvidence{
 		Quote:     []byte("test-quote-data"),
 		Signature: []byte("test-signature"),
-		AIK:       []byte("test-aik-public-key-bytes"),
+		AIK:       aik,
 		ClientID:  clientID,
 		PCRs: map[int][]byte{
 			0: {0x00, 0x01, 0x02, 0x03},
@@ -157,7 +167,7 @@ func TestNewRegistryAuthHandler_WithOptions(t *testing.T) {
 	requiredPCRs := map[int][]byte{
 		0: {0x00, 0x01, 0x02, 0x03},
 	}
-	allowedAIKs := []string{"aik1", "aik2"}
+	allowedAIKs := []string{mustAIKFingerprint(t, newTestQuoter(t).aik), mustAIKFingerprint(t, newTestQuoter(t).aik)}
 
 	handler, err := NewRegistryAuthHandler(
 		attestor, policy, db,
@@ -253,6 +263,96 @@ func TestAuthenticate_Success(t *testing.T) {
 	}
 	if !session.IsValid() {
 		t.Error("expected session to be valid")
+	}
+}
+
+// TestAuthenticate_AllowedAIKsMatchCanonicalFingerprint: the handler matches
+// an AIK by the SHA-256 of its canonical public key. Two P-256 keys share
+// their first 16 PKIX bytes; enrolling one admits it (in DER or PEM, the
+// entry upper-cased and padded) and refuses the other, naming its
+// fingerprint.
+func TestAuthenticate_AllowedAIKsMatchCanonicalFingerprint(t *testing.T) {
+	enrolled, other := newTestQuoter(t), newTestQuoter(t)
+	if !bytes.Equal(enrolled.aik[:legacyAIKPrefixLen], other.aik[:legacyAIKPrefixLen]) {
+		t.Fatal("test keys do not share their first 16 bytes")
+	}
+	handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
+		WithAllowedAIKs([]string{" " + strings.ToUpper(mustAIKFingerprint(t, enrolled.aik)) + " "}))
+	if err != nil {
+		t.Fatalf("failed to create handler: %v", err)
+	}
+
+	pemAIK := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: enrolled.aik})
+	for name, aik := range map[string][]byte{"DER": enrolled.aik, "PEM": pemAIK} {
+		req := httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+		req.Header.Set(HeaderAttestationEvidence, createTestEvidenceWithAIK(t, "enrolled-client", aik))
+		if _, err := handler.Authenticate(context.Background(), req); err != nil {
+			t.Fatalf("enrolled AIK (%s) refused: %v", name, err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+	req.Header.Set(HeaderAttestationEvidence, createTestEvidenceWithAIK(t, "other-client", other.aik))
+	_, err = handler.Authenticate(context.Background(), req)
+	var notAllowed ErrAIKNotAllowed
+	if !errors.As(err, &notAllowed) {
+		t.Fatalf("AIK sharing the enrolled key's prefix: want ErrAIKNotAllowed, got %v", err)
+	}
+	if want := mustAIKFingerprint(t, other.aik); notAllowed.AIK != want {
+		t.Errorf("ErrAIKNotAllowed.AIK = %q, want %q", notAllowed.AIK, want)
+	}
+}
+
+// TestAuthenticate_AllowedAIKsRefuseUnparsableAIK: with an allowlist, an AIK
+// that is not a public key has no fingerprint and is refused, even when its
+// raw bytes begin with an enrolled entry's text.
+func TestAuthenticate_AllowedAIKsRefuseUnparsableAIK(t *testing.T) {
+	fingerprint := mustAIKFingerprint(t, newTestQuoter(t).aik)
+	handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
+		WithAllowedAIKs([]string{fingerprint}))
+	if err != nil {
+		t.Fatalf("failed to create handler: %v", err)
+	}
+	for name, aik := range map[string][]byte{
+		"garbage":     []byte("test-aik-public-key-bytes"),
+		"fingerprint": []byte(fingerprint),
+		"short":       []byte("aik"),
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+		req.Header.Set(HeaderAttestationEvidence, createTestEvidenceWithAIK(t, "client-"+name, aik))
+		_, err := handler.Authenticate(context.Background(), req)
+		var invalid ErrInvalidQuote
+		if !errors.As(err, &invalid) || invalid.Reason != "AIK" {
+			t.Fatalf("%s AIK: want ErrInvalidQuote for the AIK, got %v", name, err)
+		}
+	}
+}
+
+// TestNewRegistryAuthHandler_RefusesLegacyAllowedAIKs: a WithAllowedAIKs
+// entry that is not a SHA-256 fingerprint (the old 16-byte key prefix, a
+// non-hex string, an empty entry) fails construction with a re-enroll error
+// that does not echo the entry.
+func TestNewRegistryAuthHandler_RefusesLegacyAllowedAIKs(t *testing.T) {
+	q := newTestQuoter(t)
+	for name, entry := range map[string]string{
+		"old 16-byte prefix": hex.EncodeToString(q.aik[:legacyAIKPrefixLen]),
+		"not hex":            "pasted-secret-value-" + strings.Repeat("z", 44),
+		"empty":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
+				WithAllowedAIKs([]string{mustAIKFingerprint(t, q.aik), entry}))
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) || handler != nil {
+				t.Fatalf("NewRegistryAuthHandler = %v, %v; want nil, ErrInvalidConfig", handler, err)
+			}
+			if invalid.Field != "WithAllowedAIKs" || !strings.Contains(invalid.Reason, "re-enroll") {
+				t.Fatalf("error %v does not name WithAllowedAIKs and the re-enrollment", err)
+			}
+			if entry != "" && strings.Contains(err.Error(), entry) {
+				t.Fatalf("error %v echoes the refused entry", err)
+			}
+		})
 	}
 }
 

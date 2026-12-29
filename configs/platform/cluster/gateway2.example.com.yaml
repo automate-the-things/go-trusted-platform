@@ -223,7 +223,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: true
   default-validity: 365
@@ -233,6 +233,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -281,6 +282,7 @@ certificate-authority:
           - hostmaster@gateway2.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -338,9 +340,6 @@ gateway:
   modes:
     - transit
   tier: datacenter
-  min-reputation: 0.85
-  min-age-days: 175
-  min-uptime-pct: 95.0
   anycast-ip: "192.0.2.1"
   node-ip: "192.0.2.11"
   ipv6-pool: ""

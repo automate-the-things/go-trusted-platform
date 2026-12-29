@@ -1115,9 +1115,6 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	"/platform.v1.PlatformDaemon/Readiness":        quicwire.OpReadiness,
 	"/platform.v1.PlatformDaemon/ListServices":     quicwire.OpDaemonListServices,
 	"/platform.v1.PlatformDaemon/GetServiceStatus": quicwire.OpDaemonGetService,
-	"/platform.v1.PlatformDaemon/StartService":     quicwire.OpDaemonStartService,
-	"/platform.v1.PlatformDaemon/StopService":      quicwire.OpDaemonStopService,
-	"/platform.v1.PlatformDaemon/RestartService":   quicwire.OpDaemonRestartService,
 }
 
 // NewStream serves a server-streaming method by long-polling its unary

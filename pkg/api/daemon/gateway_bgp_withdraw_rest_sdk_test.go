@@ -56,10 +56,20 @@ func newBGPWithdrawRESTClient(t *testing.T, speaker BGPSpeakerInterface) (platfo
 
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()
-	gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).RegisterRoutes(api)
+	r := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	r.SetScopeAuthorizer(admitGatewayScopes{})
+	r.RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
 	return platformv1.NewGatewayServiceClient(adapter.Connection()), svc
+}
+
+// admitGatewayScopes is a scope authorizer that admits every caller.
+type admitGatewayScopes struct{}
+
+func (admitGatewayScopes) RequireScope(string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return next }
 }
 
 // newWebserviceRESTMux returns a root router that answers the /health probe
@@ -95,7 +105,7 @@ func TestGatewayBGPWithdraw_RESTSDKRefusesBadPrefixLikeGRPC(t *testing.T) {
 	cases := []struct{ prefix, reason string }{
 		{prefix: "", reason: "prefix is required"},
 		{prefix: "not-a-prefix", reason: "invalid prefix"},
-		{prefix: "10.0.0.1", reason: "invalid prefix"},
+		{prefix: "198.18.0.1", reason: "invalid prefix"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.reason+" "+tc.prefix, func(t *testing.T) {

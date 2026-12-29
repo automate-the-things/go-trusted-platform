@@ -50,6 +50,8 @@ type ContainerCommands interface {
 	List(ctx context.Context, opts ListOptions) ([]*Container, error)
 	Logs(ctx context.Context, id string, opts LogOptions) ([]string, error)
 	Attest(ctx context.Context, id string) (*AttestationReport, error)
+	Exec(ctx context.Context, id string, opts ExecOptions) (*ExecResult, error)
+	Metrics(ctx context.Context, id string) (*ContainerMetrics, error)
 }
 
 // =============================================================================
@@ -249,6 +251,43 @@ type LogOptions struct {
 
 	// Timestamps includes timestamps in the output.
 	Timestamps bool `json:"timestamps,omitempty"`
+}
+
+// ExecOptions contains options for running a command in a container.
+type ExecOptions struct {
+	// Command is the command and its arguments.
+	Command []string
+
+	// Environment contains environment variables of the command.
+	Environment map[string]string
+
+	// WorkingDir is the working directory of the command.
+	WorkingDir string
+}
+
+// ExecResult is what a command run in a container answered. A command that
+// ends with a status other than 0 is a result, not an error.
+type ExecResult struct {
+	// ExitCode is the command's exit status.
+	ExitCode int `json:"exit_code"`
+
+	// Stdout is what the command wrote to standard output.
+	Stdout string `json:"stdout"`
+
+	// Stderr is what the command wrote to standard error.
+	Stderr string `json:"stderr"`
+}
+
+// ContainerMetrics are the resource usage figures of a container.
+type ContainerMetrics struct {
+	CPUUsagePercent float64 `json:"cpu_usage_percent"`
+	MemoryUsedMB    uint64  `json:"memory_used_mb"`
+	MemoryLimitMB   uint64  `json:"memory_limit_mb"`
+	DiskReadBytes   uint64  `json:"disk_read_bytes"`
+	DiskWriteBytes  uint64  `json:"disk_write_bytes"`
+	NetworkRxBytes  uint64  `json:"network_rx_bytes"`
+	NetworkTxBytes  uint64  `json:"network_tx_bytes"`
+	UptimeSeconds   uint32  `json:"uptime_seconds"`
 }
 
 // =============================================================================

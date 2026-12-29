@@ -90,14 +90,22 @@ func TestClient_AttestDeviceWithChallenge(t *testing.T) {
 	}
 }
 
-func TestClient_AttestDevice_SendsNoChallenge(t *testing.T) {
-	fake := &fakeChallengeClient{attestResp: &platformv1.AttestDeviceResponse{DeviceId: 42}}
+func TestClient_AttestDevice_RefusesWithoutAChallenge(t *testing.T) {
+	fake := &fakeChallengeClient{attestResp: &platformv1.AttestDeviceResponse{DeviceId: 42, Verified: true}}
 
-	if _, err := NewClientFromGRPC(fake).AttestDevice(context.Background(), 42, []byte{1}); err != nil {
-		t.Fatalf("AttestDevice: %v", err)
+	resp, err := NewClientFromGRPC(fake).AttestDeviceWithChallenge(context.Background(), 42, "", []byte{1})
+	var required *ErrAttestChallengeIDRequired
+	if !errors.As(err, &required) || required.ID != 42 {
+		t.Fatalf("err = %v, want ErrAttestChallengeIDRequired for 42", err)
 	}
-	if fake.attestReq.GetChallengeId() != "" {
-		t.Errorf("challenge_id = %q, want empty", fake.attestReq.GetChallengeId())
+	if resp != nil {
+		t.Errorf("response = %+v, want none", resp)
+	}
+	if fake.attestReq != nil {
+		t.Errorf("the server was called with %+v; an attest with no challenge must not be sent", fake.attestReq)
+	}
+	if !strings.Contains(err.Error(), "42") {
+		t.Errorf("message %q does not name the device", err.Error())
 	}
 }
 

@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -23,17 +22,15 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
-// emitJSON writes the value as JSON when the user requested JSON output and
-// reports whether the caller should suppress the human-readable rendering.
-func emitJSON(getFlags func() *cli.CommonFlags, v any) (bool, error) {
+// emitStructured prints the value as JSON or YAML when the user asked for one
+// of them and reports whether the caller should suppress the human-readable
+// rendering.
+func emitStructured(getFlags func() *cli.CommonFlags, v any) (bool, error) {
 	common := getFlags()
-	if common == nil || common.OutputFormat != cli.OutputFormatJSON {
+	if !wantsStructured(common) {
 		return false, nil
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
-		return true, ErrResponseDecodeFailed{Cause: err}
-	}
-	return true, nil
+	return true, printStructured(common, v)
 }
 
 // withStandaloneClient is the common entry point for standalone-mode dispatch.
@@ -76,7 +73,7 @@ func runStandalonePower(ctx context.Context, standalone *standaloneBMCFlags, act
 			Action:    string(action),
 			Status:    "success",
 		}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
@@ -93,7 +90,7 @@ func runStandalonePowerStatus(ctx context.Context, standalone *standaloneBMCFlag
 			return err
 		}
 		resp := powerStatusResponse{ProfileID: standalone.host, PowerState: string(state)}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
@@ -113,13 +110,20 @@ func runStandaloneSetBootDevice(ctx context.Context, standalone *standaloneBMCFl
 			return err
 		}
 		resp := bootDeviceResponse{ProfileID: standalone.host, Device: device, Persistent: persistent}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
 		fmt.Fprintf(os.Stdout, "Host:       %s\nDevice:     %s\nPersistent: %t\n", resp.ProfileID, resp.Device, resp.Persistent)
 		return nil
 	})
+}
+
+// standaloneBootDeviceResponse is the boot device read from a BMC. The read
+// does not say whether the override is persistent, so neither does this.
+type standaloneBootDeviceResponse struct {
+	ProfileID string `json:"profile_id"`
+	Device    string `json:"device"`
 }
 
 // runStandaloneGetBootDevice queries the boot device override via a direct bmc.Client.
@@ -129,12 +133,12 @@ func runStandaloneGetBootDevice(ctx context.Context, standalone *standaloneBMCFl
 		if err != nil {
 			return err
 		}
-		resp := bootDeviceResponse{ProfileID: standalone.host, Device: string(dev)}
-		done, err := emitJSON(getFlags, resp)
+		resp := standaloneBootDeviceResponse{ProfileID: standalone.host, Device: string(dev)}
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
-		fmt.Fprintf(os.Stdout, "Host:       %s\nDevice:     %s\nPersistent: %t\n", resp.ProfileID, resp.Device, resp.Persistent)
+		fmt.Fprintf(os.Stdout, "Host:       %s\nDevice:     %s\n", resp.ProfileID, resp.Device)
 		return nil
 	})
 }
@@ -146,7 +150,7 @@ func runStandaloneMountISO(ctx context.Context, standalone *standaloneBMCFlags, 
 			return err
 		}
 		resp := mediaActionResponse{ProfileID: standalone.host, Action: "mount", Status: "success", ISOURL: isoURL}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
@@ -162,7 +166,7 @@ func runStandaloneUnmountISO(ctx context.Context, standalone *standaloneBMCFlags
 			return err
 		}
 		resp := mediaActionResponse{ProfileID: standalone.host, Action: "unmount", Status: "success"}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
@@ -179,7 +183,7 @@ func runStandaloneMediaStatus(ctx context.Context, standalone *standaloneBMCFlag
 			return err
 		}
 		resp := mediaStatusResponse{ProfileID: standalone.host, Mounted: info.Mounted, ISOURL: info.ImageURL}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
@@ -202,7 +206,7 @@ func runStandaloneSensors(ctx context.Context, standalone *standaloneBMCFlags, g
 		for _, r := range readings {
 			out.Sensors = append(out.Sensors, sensorReading{Name: r.Name, Value: r.Value, Units: r.Units, Status: r.Status})
 		}
-		done, err := emitJSON(getFlags, out)
+		done, err := emitStructured(getFlags, out)
 		if err != nil || done {
 			return err
 		}
@@ -230,7 +234,7 @@ func runStandaloneSystemInfo(ctx context.Context, standalone *standaloneBMCFlags
 			BMCVersion:   info.FirmwareVersion,
 			PowerState:   string(info.PowerState),
 		}
-		done, err := emitJSON(getFlags, resp)
+		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
 			return err
 		}

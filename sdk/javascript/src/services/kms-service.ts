@@ -16,10 +16,12 @@ import type {
   ListKeysRequest,
   DeleteKeyRequest,
   RotateKeyRequest,
+  KeyStatus,
   UpdateKeyStatusRequest,
   ExportKeyRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -40,6 +42,7 @@ import type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse,
   HashResponse,
@@ -139,6 +142,11 @@ function isWrappedKey(s: string): boolean {
   return n !== undefined && n > 0;
 }
 
+/** A key version is a whole number a double holds exactly, zero or above. */
+function isKeyVersion(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
 function base64ByteLength(s: string): number | undefined {
   if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
     return undefined;
@@ -184,6 +192,27 @@ function throwsOnError(client: unknown): boolean {
   return config?.throwOnError === true;
 }
 
+/**
+ * HMAC_KNOWN_BROKEN is the default of the HMAC gate. The server this SDK
+ * ships with pins go-quicbaas v0.12.0-alpha, which keys each HMAC with a
+ * fresh random data key (go-quicbaas#1782): no tag it computes ever
+ * verifies. It turns false with the pin bump that fixes it (#2735).
+ */
+const HMAC_KNOWN_BROKEN = true;
+
+/**
+ * A data-key size the caller names must be a whole number of bits: NaN and
+ * Infinity serialize as null, which the server reads as 0 (its default), so
+ * a bad size would mint a default key instead of failing. 0 and an omitted
+ * size both ask for the server's default.
+ */
+function invalidKeySize(keySize: unknown): boolean {
+  return keySize !== undefined && !(typeof keySize === 'number' && Number.isSafeInteger(keySize) && keySize >= 0);
+}
+
+const INVALID_KEY_SIZE = 'INVALID_KEY_SIZE';
+const KEY_SIZE_REFUSAL = 'keySize must be a non-negative integer number of bits; leave it unset or 0 for the server default';
+
 /** refusal is a failed answer the SDK gives without a request. */
 function refusal<T>(code: string, message: string): ApiResponse<T> {
   return { success: false, error: { code, message } };
@@ -200,6 +229,80 @@ const CONTEXT_REFUSAL = 'the server does not bind a data key to a context yet; l
  */
 function hasContext(context: unknown): boolean {
   return context !== undefined && context !== '';
+}
+
+/**
+ * Makes the first call, and the second when the first answers 404. The two
+ * listeners serve encrypt and decrypt on different routes: the daemon
+ * (pkg/api/rest) reads the key from key_id at /encrypt and /decrypt, the
+ * webservice (pkg/webservice/v1/rest/kms) routes only /encrypt/{name} and
+ * /decrypt/{name}. A 404 means nothing ran, so the second call is never a
+ * replay. When both answer 404, or there is no second call, the first answer
+ * stands. A client built with throwOnError throws its 404 instead.
+ */
+async function firstServed<W>(
+  first: () => Promise<ApiResponse<W>>,
+  second: (() => Promise<ApiResponse<W>>) | undefined,
+): Promise<ApiResponse<W>> {
+  let firstAnswer: () => ApiResponse<W>;
+  try {
+    const reply = await first();
+    if (reply.success || reply.error?.status !== 404) {
+      return reply;
+    }
+    firstAnswer = () => reply;
+  } catch (err) {
+    if (!isNotFound(err)) {
+      throw err;
+    }
+    firstAnswer = () => {
+      throw err;
+    };
+  }
+  if (second === undefined) {
+    return firstAnswer();
+  }
+  try {
+    const reply = await second();
+    return !reply.success && reply.error?.status === 404 ? firstAnswer() : reply;
+  } catch (err) {
+    return isNotFound(err) ? firstAnswer() : Promise.reject(err);
+  }
+}
+
+function isNotFound(err: unknown): boolean {
+  return isRecord(err) && err.status === 404;
+}
+
+/**
+ * The encrypt answer: the daemon listener names the version key_version and
+ * stamps the answer, the webservice names it version and sends no nonce.
+ */
+interface WireEncryptResponse {
+  key_id?: string;
+  key_version?: number;
+  version?: number;
+  ciphertext?: string;
+  nonce?: string;
+  timestamp?: number;
+}
+
+/** The decrypt answer; the webservice sends the plaintext alone. */
+interface WireDecryptResponse {
+  key_id?: string;
+  key_version?: number;
+  plaintext?: string;
+  timestamp?: number;
+}
+
+/** The rewrap answer; the webservice and daemon listeners share its shape. */
+interface WireRewrapResponse {
+  source_key_id?: string;
+  source_key_version?: number;
+  dest_key_version?: number;
+  ciphertext?: string;
+  nonce?: string;
+  timestamp?: number;
 }
 
 /** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
@@ -277,9 +380,19 @@ export class KMSService extends BaseService {
    *
    * @param client - The API client to use for requests
    */
-  constructor(client: Transport | ApiClient) {
+  constructor(client: Transport | ApiClient, options: { hmacKnownBroken?: boolean } = {}) {
     super(client, '/v1/kms');
+    this.hmacKnownBroken = options.hmacKnownBroken ?? HMAC_KNOWN_BROKEN;
   }
+
+  /**
+   * hmacKnownBroken gates HMAC computation on the known-broken backend: when
+   * set, hmac() refuses with HMAC_UNAVAILABLE and sends nothing. A client of
+   * a server whose go-quicbaas computes verifiable tags passes
+   * `{ hmacKnownBroken: false }`; hmac() and verifyHMAC() are then one
+   * independent request each.
+   */
+  private readonly hmacKnownBroken: boolean;
 
   /**
    * refuse answers a failure the SDK finds itself (a refused input or an
@@ -381,10 +494,17 @@ export class KMSService extends BaseService {
    * @returns Updated key status
    */
   async updateKeyStatus(request: UpdateKeyStatusRequest): Promise<ApiResponse<UpdateKeyStatusResponse>> {
-    return this.client.patch<UpdateKeyStatusResponse>(
+    const resp = await this.client.put<{ key_id: string; version: number; status: KeyStatus }>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/status`),
       { version: request.version, status: request.status }
     );
+    return mapAnswer(resp, (wire) => ({
+      status: okStatus(),
+      keyId: wire.key_id,
+      version: wire.version,
+      keyStatus: wire.status,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
@@ -430,7 +550,40 @@ export class KMSService extends BaseService {
    * @returns Ciphertext
    */
   async encrypt(request: EncryptRequest): Promise<ApiResponse<EncryptResponse>> {
-    return this.client.post<EncryptResponse>(this.buildUrl('/encrypt'), request);
+    const { keyId } = request;
+    const body = {
+      plaintext: request.plaintext,
+      ...(request.context ? { context: request.context } : {}),
+      ...(request.nonce ? { nonce: request.nonce } : {}),
+    };
+    const resp = await firstServed(
+      () => this.client.post<WireEncryptResponse>(this.buildUrl('/encrypt'), { key_id: keyId, ...body }),
+      // The webservice route reads no nonce, so a request naming one is not sent there.
+      keyId && !request.nonce
+        ? () => this.client.post<WireEncryptResponse>(this.buildUrl(`/encrypt/${this.encodePathSegment(keyId)}`), body)
+        : undefined,
+    );
+    if (resp.success) {
+      const w: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+      if (typeof w.ciphertext !== 'string' || !isWrappedKey(w.ciphertext)) {
+        return this.refuse('MALFORMED_CIPHERTEXT', 'the server answered no base64 ciphertext');
+      }
+      if (!isKeyVersion(w.key_version ?? w.version)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable key version');
+      }
+      // Without a nonce it names, the caller cannot open the ciphertext.
+      if (w.nonce !== undefined && (typeof w.nonce !== 'string' || !isWrappedKey(w.nonce))) {
+        return this.refuse('MALFORMED_NONCE', 'the server answered a nonce that is not base64');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      keyVersion: w.key_version ?? w.version ?? 0,
+      ciphertext: w.ciphertext ?? '',
+      ...(w.nonce ? { nonce: w.nonce } : {}),
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**
@@ -440,7 +593,93 @@ export class KMSService extends BaseService {
    * @returns Plaintext
    */
   async decrypt(request: DecryptRequest): Promise<ApiResponse<DecryptResponse>> {
-    return this.client.post<DecryptResponse>(this.buildUrl('/decrypt'), request);
+    // A version a double cannot hold exactly would name another version.
+    if (request.keyVersion !== undefined && !isKeyVersion(request.keyVersion)) {
+      return this.refuse('INVALID_KEY_VERSION', 'keyVersion must be a whole number from 0 to 2^53 - 1');
+    }
+    const { keyId } = request;
+    const body = {
+      ciphertext: request.ciphertext,
+      ...(request.context ? { context: request.context } : {}),
+      ...(request.nonce ? { nonce: request.nonce } : {}),
+      // 0 names the current version, as an unset one does.
+      ...(request.keyVersion ? { key_version: request.keyVersion } : {}),
+    };
+    const resp = await firstServed(
+      () => this.client.post<WireDecryptResponse>(this.buildUrl('/decrypt'), { key_id: keyId, ...body }),
+      // The webservice route reads no nonce and takes no key version, so a
+      // request naming one is not sent there.
+      keyId && !request.nonce && !request.keyVersion
+        ? () => this.client.post<WireDecryptResponse>(this.buildUrl(`/decrypt/${this.encodePathSegment(keyId)}`), body)
+        : undefined,
+    );
+    if (resp.success) {
+      const w: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+      // An empty plaintext is a valid one; an answer without any is not.
+      if (typeof w.plaintext !== 'string' || base64ByteLength(w.plaintext) === undefined) {
+        return this.refuse('MALFORMED_PLAINTEXT', 'the server answered no base64 plaintext');
+      }
+      if (w.key_version !== undefined && !isKeyVersion(w.key_version)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable key version');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      // The webservice does not name the version it used: 0.
+      keyVersion: w.key_version ?? 0,
+      plaintext: w.plaintext ?? '',
+      timestamp: receivedAt(w.timestamp),
+    }));
+  }
+
+  /**
+   * Move a ciphertext to the newest version of its key without decrypting it
+   * here (POST /rewrap)
+   *
+   * @param keyId - Key the ciphertext was made with
+   * @param request - Rewrap request
+   * @returns New ciphertext and both key versions
+   */
+  async rewrap(keyId: string, request: RewrapRequest): Promise<ApiResponse<RewrapResponse>> {
+    const body: Record<string, unknown> = {
+      source_key_id: keyId,
+      destination_key_id: keyId,
+      ciphertext: request.ciphertext,
+    };
+    if (request.context) {
+      body.source_context = request.context;
+    }
+    if (request.nonce) {
+      body.source_nonce = request.nonce;
+    }
+    const resp = await this.client.post<WireRewrapResponse>(this.buildUrl('/rewrap'), body);
+    const wire: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+    const { ciphertext, source_key_version: sourceKeyVersion, dest_key_version: destKeyVersion, nonce } = wire;
+    if (resp.success) {
+      // A caller replaces the stored ciphertext with this one, so an answer
+      // without a usable ciphertext is no success.
+      if (typeof ciphertext !== 'string' || !isWrappedKey(ciphertext)) {
+        return this.refuse('MALFORMED_CIPHERTEXT', 'the server answered no base64 ciphertext');
+      }
+      if (!isKeyVersion(sourceKeyVersion) || !isKeyVersion(destKeyVersion)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable source and destination key versions');
+      }
+      // An answer without a nonce has none; one that names a nonce must name
+      // a usable one, or the caller cannot open the new ciphertext.
+      if (nonce !== undefined && (typeof nonce !== 'string' || !isWrappedKey(nonce))) {
+        return this.refuse('MALFORMED_NONCE', 'the server answered a nonce that is not base64');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.source_key_id ?? keyId,
+      sourceKeyVersion: w.source_key_version ?? 0,
+      destKeyVersion: w.dest_key_version ?? 0,
+      ciphertext: w.ciphertext ?? '',
+      ...(w.nonce ? { nonce: w.nonce } : {}),
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**
@@ -563,6 +802,16 @@ export class KMSService extends BaseService {
     if (!DIGEST_HASHES.has(hash)) {
       return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
     }
+    // A tag the server cannot verify is no usable HMAC. The known-broken
+    // backend (go-quicbaas#1782, see HMAC_KNOWN_BROKEN) is gated here, by
+    // name, without a request; on any other backend computing a tag is one
+    // request, and verifying it is verifyHMAC's own.
+    if (this.hmacKnownBroken) {
+      return this.refuse(
+        'HMAC_UNAVAILABLE',
+        'the server keys each HMAC with a fresh data key (go-quicbaas#1782), so its tags never verify; HMAC is unavailable until the go-quicbaas pin bump (#2735)',
+      );
+    }
     const resp = await this.client.post<WireHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
       { data: request.message, hash },
@@ -571,24 +820,6 @@ export class KMSService extends BaseService {
       const tag = isRecord(resp.data) ? resp.data.hmac : undefined;
       if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
         return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
-      }
-      // A tag the server cannot verify is no usable HMAC: the pinned
-      // go-quicbaas (go-quicbaas#1782) keys each HMAC with a fresh random
-      // data key, so every verdict on its tags is valid=false. Each tag is
-      // checked against the verify route before it is answered; the check
-      // is this call's only, never a client-wide verdict.
-      const check = await this.client.post<WireVerifyHMACResponse>(
-        this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
-        { data: request.message, hmac: tag, hash },
-      );
-      if (!check.success) {
-        return this.refuse(
-          'HMAC_UNVERIFIABLE',
-          `the server computed an HMAC but could not verify it: ${check.error?.message ?? 'no verdict'}`,
-        );
-      }
-      if (!(isRecord(check.data) && check.data.valid === true)) {
-        return this.refuse('HMAC_UNVERIFIABLE', 'the server cannot verify the HMAC it computed; this backend offers no usable HMAC');
       }
     }
     return mapAnswer(resp, (w) => ({
@@ -697,6 +928,9 @@ export class KMSService extends BaseService {
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
     }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
+    }
     const body: Record<string, unknown> = { key_id: request.keyId };
     if (request.algorithm !== undefined) {
       body.algorithm = request.algorithm;
@@ -755,6 +989,9 @@ export class KMSService extends BaseService {
     }
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
     }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {

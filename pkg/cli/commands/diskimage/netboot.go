@@ -2,7 +2,10 @@ package diskimage
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,10 +18,14 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/netboot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/rpi"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // DefaultARM64IPXE is where `make ipxe-build` leaves the arm64 iPXE.
 const DefaultARM64IPXE = "build/docker/ipxe-builder/output/bin-arm64-efi/snponly.efi"
+
+// DefaultX86IPXE is where `make ipxe-build` leaves the x86-64 iPXE.
+const DefaultX86IPXE = "build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi"
 
 type netbootFlags struct {
 	mediaFlags
@@ -27,6 +34,7 @@ type netbootFlags struct {
 	x86BinariesDir   string
 	arm64BinariesDir string
 	ipxe             string
+	x86IPXE          string
 	model            string
 	sets             []string
 	diskless         bool
@@ -45,7 +53,7 @@ func newNetbootCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 container: one media set per architecture and board — the x86_64 installer,
 the Raspberry Pi installer and the arm64 (QEMU virt) installer — each its
 install media, payload list and db-signed kernel, plus the Raspberry Pi TFTP
-tree and the db-signed arm64 iPXE. Point bootstrap.yaml's
+tree and the db-signed arm64 and x86-64 iPXE. Point bootstrap.yaml's
 deployer.netboot_media_dir at the output.
 
 The sets are served over the network, so they never carry a private key:
@@ -80,6 +88,7 @@ Examples:
 	f.StringVar(&flags.x86BinariesDir, "x86-binaries-dir", "", "x86_64 platformd, platformctl, platform-initrd, gatewayd (default: next to this binary)")
 	f.StringVar(&flags.arm64BinariesDir, "arm64-binaries-dir", "", "arm64 binaries (default: aarch64/ next to this binary)")
 	f.StringVar(&flags.ipxe, "ipxe", DefaultARM64IPXE, "The arm64 iPXE to sign (make ipxe-build)")
+	f.StringVar(&flags.x86IPXE, "x86-ipxe", DefaultX86IPXE, "The x86-64 iPXE to sign (make ipxe-build); left out when the default file is absent")
 	f.StringVar(&flags.model, "model", rpi.DefaultModel, "Raspberry Pi board the TFTP tree's config.txt is written for: "+joinModels())
 	f.StringSliceVar(&flags.sets, "sets", nil, "Media sets to build (default all: "+strings.Join(setNames(netboot.DefaultSets), ", ")+")")
 	f.BoolVar(&flags.diskless, "diskless", false, "Also build the signed dm-verity squashfs root diskless nodes boot (needs Secure Boot)")
@@ -163,6 +172,21 @@ func selectSets(names []string) ([]netboot.Set, error) {
 	return sets, nil
 }
 
+// x86IPXEFile is the x86-64 iPXE the build signs. The default is optional: a
+// builder host that cannot build it leaves none, and the container then
+// serves upstream's. A file named by the operator is always used.
+func x86IPXEFile(file string, logger *logging.Logger) string {
+	if file != DefaultX86IPXE {
+		return file
+	}
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		logger.Warn("no x86-64 iPXE to sign: the unsigned upstream ipxe.efi is served, which x86-64 nodes with Secure Boot on refuse (run `make ipxe-build`)",
+			slog.String("file", file))
+		return ""
+	}
+	return file
+}
+
 func runNetboot(common *cli.CommonFlags, flags *netbootFlags) (err error) {
 	logger := newLogger(flags.verbose, flags.debug)
 	platformClient := cli.NewLazyClient(common)
@@ -184,15 +208,16 @@ func runNetboot(common *cli.CommonFlags, flags *netbootFlags) (err error) {
 		return err
 	}
 	cfg := &netboot.Config{
-		HTTPBoot:  httpBoot,
-		Build:     flags.imageBuild(isoBuild, platformClient, logger),
-		Model:     flags.model,
-		IPXEFile:  flags.ipxe,
-		CacheDir:  flags.cacheDir,
-		OutputDir: flags.output,
-		Sets:      sets,
-		Diskless:  flags.diskless,
-		Version:   isoBuild.PlatformVersion,
+		HTTPBoot:    httpBoot,
+		Build:       flags.imageBuild(isoBuild, platformClient, logger),
+		Model:       flags.model,
+		IPXEFile:    flags.ipxe,
+		X86IPXEFile: x86IPXEFile(flags.x86IPXE, logger),
+		CacheDir:    flags.cacheDir,
+		OutputDir:   flags.output,
+		Sets:        sets,
+		Diskless:    flags.diskless,
+		Version:     isoBuild.PlatformVersion,
 	}
 	sets = cfg.SetsToBuild()
 	cfg.Sets = sets

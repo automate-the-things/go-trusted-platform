@@ -15,7 +15,7 @@ package store
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"time"
@@ -135,6 +135,11 @@ func (s *DAOStore) PutManifest(m *manifest.HostManifest) error {
 	if err := validManifestID(m.ID); err != nil {
 		return err
 	}
+	// A manifest of a version this build does not read is never written:
+	// the stored record it would replace stays readable.
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	return s.manifests.Save(context.Background(), &AttestationManifestEntity{
 		ID:         attestationEntityID(m.ID),
 		ManifestID: m.ID,
@@ -144,29 +149,94 @@ func (s *DAOStore) PutManifest(m *manifest.HostManifest) error {
 	})
 }
 
-// GetManifest loads a manifest by ID.
-func (s *DAOStore) GetManifest(id string) (*manifest.HostManifest, error) {
-	if err := validManifestID(id); err != nil {
-		return nil, err
+// manifestRecordHead is the part of a stored manifest record read before
+// its full schema: the record's identity, and the manifest as stored, whose
+// version may have any JSON type.
+type manifestRecordHead struct {
+	ManifestID string          `json:"manifest_id"`
+	Manifest   json.RawMessage `json:"manifest"`
+}
+
+// hasManifest reports whether the record holds a manifest: an absent one
+// and a JSON null are none.
+func (h *manifestRecordHead) hasManifest() bool {
+	return len(h.Manifest) != 0 && string(h.Manifest) != "null"
+}
+
+// version decodes the format version of the record's manifest.
+func (h *manifestRecordHead) version() (string, error) {
+	var m struct{ Version string }
+	if err := json.Unmarshal(h.Manifest, &m); err != nil {
+		return "", quicbaas.ErrDeserializationFailed{EntityType: entityTypeAttestationManifest, Cause: err}
 	}
-	e, err := s.manifests.Get(context.Background(), attestationEntityID(id))
+	return m.Version, nil
+}
+
+// decodeManifestRecordHead decodes the head of a stored manifest record.
+func decodeManifestRecordHead(data []byte) (*manifestRecordHead, error) {
+	var head manifestRecordHead
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, quicbaas.ErrDeserializationFailed{EntityType: entityTypeAttestationManifest, Cause: err}
+	}
+	return &head, nil
+}
+
+// lookupManifest reads the stored record of manifest id and checks its
+// identity, not its version, so a record of any version can be found (and
+// deleted). It returns the record's raw data and its head.
+func (s *DAOStore) lookupManifest(id string) ([]byte, *manifestRecordHead, error) {
+	if err := validManifestID(id); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.manifests.RequestTimeout())
+	defer cancel()
+	data, found, err := s.storage.Get(ctx, s.manifests.EntityType(), attestationEntityID(id), s.manifests.ShardID())
 	if err != nil {
-		var nf quicbaas.ErrNotFound
-		if errors.As(err, &nf) {
-			return nil, ErrManifestNotFound{ID: id}
-		}
-		return nil, err
+		return nil, nil, err
+	}
+	if !found {
+		return nil, nil, ErrManifestNotFound{ID: id}
+	}
+	head, err := decodeManifestRecordHead(data)
+	if err != nil {
+		return nil, nil, err
 	}
 	// A hash collision or an empty record is not this manifest.
-	if e == nil || e.Manifest == nil || e.ManifestID != id {
+	if !head.hasManifest() || head.ManifestID != id {
+		return nil, nil, ErrManifestNotFound{ID: id}
+	}
+	return data, head, nil
+}
+
+// GetManifest loads a manifest by ID. The record's version is read before
+// its full schema, so a manifest of a version this build does not read is
+// ErrUnsupportedManifestVersion whatever shape its other fields have.
+func (s *DAOStore) GetManifest(id string) (*manifest.HostManifest, error) {
+	data, head, err := s.lookupManifest(id)
+	if err != nil {
+		return nil, err
+	}
+	version, err := head.version()
+	if err != nil {
+		return nil, err
+	}
+	if err := (&manifest.HostManifest{Version: version}).CheckVersion(); err != nil {
+		return nil, err
+	}
+	var e AttestationManifestEntity
+	if err := datastore.DecodeEntity(data, &e); err != nil {
+		return nil, quicbaas.ErrDeserializationFailed{EntityType: entityTypeAttestationManifest, Cause: err}
+	}
+	if e.Manifest == nil {
 		return nil, ErrManifestNotFound{ID: id}
 	}
 	return e.Manifest, nil
 }
 
-// DeleteManifest removes a manifest; a missing one is ErrManifestNotFound.
+// DeleteManifest removes a manifest of any version; a missing one is
+// ErrManifestNotFound.
 func (s *DAOStore) DeleteManifest(id string) error {
-	if _, err := s.GetManifest(id); err != nil {
+	if _, _, err := s.lookupManifest(id); err != nil {
 		return err
 	}
 	return s.manifests.Delete(context.Background(), &AttestationManifestEntity{ID: attestationEntityID(id)})
@@ -217,7 +287,10 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	ctx := context.Background()
 	var out []*manifest.HostManifest
 	add := func(e *AttestationManifestEntity) {
-		if e == nil || e.Manifest == nil || !matchesManifest(filter, e.Manifest) {
+		if e == nil || e.Manifest == nil {
+			return
+		}
+		if !matchesManifest(filter, e.Manifest) {
 			return
 		}
 		out = append(out, e.Manifest)
@@ -225,8 +298,25 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	// Storage.Query returns only its first page and does not filter, and
 	// offset pages re-read storage per page, so a write between pages
 	// repeats or drops records. Walk storage once and filter here.
+	// A manifest of a version this build does not read fails the listing
+	// with ErrUnsupportedManifestVersion rather than vanish from it; its
+	// version is read before its full schema.
+	checkVersion := func(data []byte) error {
+		head, err := decodeManifestRecordHead(data)
+		if err != nil || !head.hasManifest() {
+			return nil // left to the full decode, which skips it
+		}
+		version, err := head.version()
+		if err != nil {
+			return nil // left to the full decode, which skips it
+		}
+		if err := (&manifest.HostManifest{Version: version}).CheckVersion(); err != nil {
+			return &WrappedError{Msg: "attestation/store: list manifests: manifest " + head.ManifestID, Err: err}
+		}
+		return nil
+	}
 	err := daoSnapshot(ctx, s, s.manifests.EntityType(), s.manifests.ShardID(), s.manifests.RequestTimeout(),
-		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, add)
+		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, checkVersion, add)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +342,7 @@ func (s *DAOStore) ListEvents(filter EventFilter) ([]*Event, error) {
 	// offset pages re-read storage per page, so a write between pages
 	// repeats or drops records. Walk storage once and filter here.
 	err := daoSnapshot(ctx, s, s.events.EntityType(), s.events.ShardID(), s.events.RequestTimeout(),
-		func() *AttestationEventEntity { return &AttestationEventEntity{} }, add)
+		func() *AttestationEventEntity { return &AttestationEventEntity{} }, nil, add)
 	if err != nil {
 		return nil, err
 	}
@@ -274,8 +364,9 @@ func (e errDAOListToken) Error() string {
 // storage List continuation tokens, and passes each decoded entity to fn.
 // It is one traversal, unlike GenericDAO.ForEachPage, whose every page
 // re-reads the whole set and applies an offset to it. An entity that does
-// not decode is logged and skipped, as GenericDAO.Page does.
-func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, shardID uint64, timeout time.Duration, newEntity func() E, fn func(E)) error {
+// not decode is logged and skipped, as GenericDAO.Page does. check, when
+// set, sees each entity's raw data first; an error from it ends the walk.
+func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, shardID uint64, timeout time.Duration, newEntity func() E, check func([]byte) error, fn func(E)) error {
 	token := ""
 	for {
 		if err := ctx.Err(); err != nil {
@@ -293,6 +384,11 @@ func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, sha
 		for _, raw := range batch {
 			if raw == nil {
 				continue
+			}
+			if check != nil {
+				if err := check(raw.Data); err != nil {
+					return err
+				}
 			}
 			entity := newEntity()
 			if err := datastore.DecodeEntity(raw.Data, entity); err != nil {

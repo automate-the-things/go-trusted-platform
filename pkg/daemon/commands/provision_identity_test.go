@@ -860,7 +860,7 @@ func TestProvisionDaemonIdentity_PersistFailureSurfaced(t *testing.T) {
 // =============================================================================
 
 func TestDaemonServerCertRequest_KeyGeneratedInKeystore(t *testing.T) {
-	req := daemonServerCertRequest(daemonServerCN, []string{"a.example"}, []string{"10.0.0.1"})
+	req := daemonServerCertRequest(daemonServerCN, []string{"a.example"}, []string{"192.0.2.1"})
 	if req.KeyAttributes == nil {
 		t.Fatal("the request must carry KeyAttributes so the CA generates the key in its keystore")
 	}
@@ -873,7 +873,7 @@ func TestDaemonServerCertRequest_KeyGeneratedInKeystore(t *testing.T) {
 	if req.KeyAttributes.KeyType != xkmssdk.KeyTypeTLS {
 		t.Errorf("KeyType = %v, want TLS", req.KeyAttributes.KeyType)
 	}
-	if len(req.SANS.IPs) != 1 || req.SANS.IPs[0] != "10.0.0.1" {
+	if len(req.SANS.IPs) != 1 || req.SANS.IPs[0] != "192.0.2.1" {
 		t.Errorf("IP SANs = %v", req.SANS.IPs)
 	}
 }
@@ -1081,7 +1081,7 @@ func TestCertCoversDNSNames(t *testing.T) {
 }
 
 func TestDaemonCertSANs_AddsLoopback(t *testing.T) {
-	dns, ips := daemonCertSANs(daemonSANs{DNS: []string{"node-01"}, IPs: []string{"10.0.0.1"}})
+	dns, ips := daemonCertSANs(daemonSANs{DNS: []string{"node-01"}, IPs: []string{"192.0.2.1"}})
 	wantDNS := []string{"localhost", "platformd.localhost", "node-01"}
 	if len(dns) != len(wantDNS) {
 		t.Fatalf("dns len = %d, want %d", len(dns), len(wantDNS))
@@ -1091,7 +1091,7 @@ func TestDaemonCertSANs_AddsLoopback(t *testing.T) {
 			t.Errorf("dns[%d] = %s, want %s", i, dns[i], n)
 		}
 	}
-	wantIPs := []string{"127.0.0.1", "::1", "10.0.0.1"}
+	wantIPs := []string{"127.0.0.1", "::1", "192.0.2.1"}
 	if len(ips) != len(wantIPs) {
 		t.Fatalf("ips len = %d, want %d", len(ips), len(wantIPs))
 	}

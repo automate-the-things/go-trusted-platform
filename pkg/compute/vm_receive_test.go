@@ -549,8 +549,9 @@ func TestFinalizeIncoming_UnsolicitedExitAfterAdoption(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		state, err := orch.GetState(context.Background(), spec.InstanceID)
-		return err == nil && state != StateRunning
-	}, 10*time.Second, 20*time.Millisecond, "an unsolicited exit must leave the running state")
+		// The exit passes through stopping, so wait for the state it ends in.
+		return err == nil && state == StateStopped
+	}, 10*time.Second, 20*time.Millisecond, "an unsolicited exit must end in the stopped state")
 
 	state, err := orch.GetState(context.Background(), spec.InstanceID)
 	require.NoError(t, err)
@@ -716,7 +717,7 @@ func TestClose_ReapsPendingReceivers(t *testing.T) {
 func TestReceiveIncoming_ListensOnTheConfiguredAddress(t *testing.T) {
 	orch := newOpsOrchestrator(t)
 	orch.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
-	orch.config.MigrationListenAddress = "10.20.0.11:49152"
+	orch.config.MigrationListenAddress = "192.0.2.11:49152"
 
 	var gotParams *incomingReceiverParams
 	swapReceiverLauncher(t, func(ctx context.Context, p *incomingReceiverParams) (incomingReceiver, error) {
@@ -731,11 +732,11 @@ func TestReceiveIncoming_ListensOnTheConfiguredAddress(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, gotParams)
-	assert.Equal(t, netip.MustParseAddrPort("10.20.0.11:49152"), gotParams.listen)
+	assert.Equal(t, netip.MustParseAddrPort("192.0.2.11:49152"), gotParams.listen)
 }
 
 func TestReceiveIncoming_RefusesAnUndeterminedListenAddress(t *testing.T) {
-	for _, address := range []string{"", "eth0:49152", "10.20.0.11", "224.0.0.1:49152"} {
+	for _, address := range []string{"", "eth0:49152", "192.0.2.11", "224.0.0.1:49152"} {
 		t.Run(address, func(t *testing.T) {
 			orch := newOpsOrchestrator(t)
 			tlsProv := &fakeServerTLS{dir: t.TempDir()}
@@ -787,8 +788,8 @@ func TestReceiverPort_UnbindableListenAddress(t *testing.T) {
 }
 
 func TestMigrateIncomingURI(t *testing.T) {
-	assert.Equal(t, "tcp:10.20.0.11:49152", migrateIncomingURI(netip.MustParseAddr("10.20.0.11"), 49152))
-	assert.Equal(t, "tcp:[fd00::11]:49152", migrateIncomingURI(netip.MustParseAddr("fd00::11"), 49152))
+	assert.Equal(t, "tcp:192.0.2.11:49152", migrateIncomingURI(netip.MustParseAddr("192.0.2.11"), 49152))
+	assert.Equal(t, "tcp:[2001:db8::11]:49152", migrateIncomingURI(netip.MustParseAddr("2001:db8::11"), 49152))
 }
 
 func TestMigrationListenAddress_Defaults(t *testing.T) {
@@ -800,21 +801,21 @@ func TestMigrationListenAddress_Defaults(t *testing.T) {
 	require.NoError(t, unset.applyLocalQEMUDefaults("amd64"))
 	assert.Equal(t, DefaultMigrationListenAddress, unset.MigrationListenAddress)
 
-	configured := &OrchestratorConfig{MigrationListenAddress: "10.20.0.11:0"}
+	configured := &OrchestratorConfig{MigrationListenAddress: "192.0.2.11:0"}
 	require.NoError(t, configured.applyLocalQEMUDefaults("amd64"))
-	assert.Equal(t, "10.20.0.11:0", configured.MigrationListenAddress, "the defaults never replace a configured value")
+	assert.Equal(t, "192.0.2.11:0", configured.MigrationListenAddress, "the defaults never replace a configured value")
 }
 
 func TestMigrationListenAddress_DecodesFromTheComputeSection(t *testing.T) {
 	v := viper.New()
 	v.SetConfigType("yaml")
-	require.NoError(t, v.ReadConfig(strings.NewReader("compute:\n  migration_listen_address: 10.20.0.11:49152\n")))
+	require.NoError(t, v.ReadConfig(strings.NewReader("compute:\n  migration_listen_address: 192.0.2.11:49152\n")))
 	var file struct {
 		Compute *OrchestratorConfig `mapstructure:"compute"`
 	}
 	require.NoError(t, v.Unmarshal(&file))
 	require.NotNil(t, file.Compute)
-	assert.Equal(t, "10.20.0.11:49152", file.Compute.MigrationListenAddress)
+	assert.Equal(t, "192.0.2.11:49152", file.Compute.MigrationListenAddress)
 }
 
 func TestReceiveIncoming_MissingSpecConfig(t *testing.T) {
@@ -946,6 +947,42 @@ func TestReceiveIncoming_RefusesATPMReceiver(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "vTPM migration receive is not supported")
 	assert.False(t, tlsProv.materialized, "no credentials are issued for a vTPM receive")
+}
+
+// refusedReceive asks for a receiver of cfg and returns the error, after
+// checking that no credential was issued and no QEMU started.
+func refusedReceive(t *testing.T, cfg *InstanceConfig) error {
+	t.Helper()
+	orch := newOpsOrchestrator(t)
+	tlsProv := &fakeServerTLS{dir: t.TempDir()}
+	orch.config.MigrationTLS = tlsProv
+	launched := false
+	swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) {
+		launched = true
+		return &fakeIncomingReceiver{port: 49200}, nil
+	})
+	_, err := orch.ReceiveIncoming(context.Background(), MigrationSpec{
+		Arch: orch.config.Arch, VMName: "guest", Mode: MigrateModeCold, Config: cfg,
+	})
+	assert.False(t, launched, "no receiver is launched")
+	assert.False(t, tlsProv.materialized, "no credentials are issued")
+	return err
+}
+
+func TestReceiveMigration_UnknownNetworkModeRefused(t *testing.T) {
+	for _, mode := range []string{"socket", "user,smb=/srv", "tap"} {
+		t.Run(mode, func(t *testing.T) {
+			require.ErrorIs(t, refusedReceive(t, &InstanceConfig{Memory: 1024, NetworkMode: mode}), ErrInvalidVMSpec)
+		})
+	}
+}
+
+func TestReceiveMigration_MalformedMACRefused(t *testing.T) {
+	for _, mac := range []string{"nonsense", "52:54:00:00:00:01,driver=x", "02:00:5e:10:00:00:00:01"} {
+		t.Run(mac, func(t *testing.T) {
+			require.ErrorIs(t, refusedReceive(t, &InstanceConfig{Memory: 1024, NetworkMode: "bridge", MACAddress: mac}), ErrInvalidVMSpec)
+		})
+	}
 }
 
 func TestReceiveIncoming_EmptySourceArchMatchesAnX86_64Host(t *testing.T) {

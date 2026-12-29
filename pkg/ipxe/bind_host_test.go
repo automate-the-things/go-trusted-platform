@@ -111,12 +111,23 @@ func TestServerConfig_GetServerIP_BindHost(t *testing.T) {
 	})
 }
 
-// startHTTPServer starts an HTTP server on cfg and returns once it is
-// bound, or returns the Start error when the bind fails.
-func startHTTPServer(t *testing.T, cfg *ServerConfig) error {
+// startHTTPServer starts an HTTP server on cfg through the production
+// bind, on port 0 so the OS picks a port no one else holds, and returns
+// once it is bound with the port it got, or with the Start error when the
+// bind fails.
+func startHTTPServer(t *testing.T, cfg *ServerConfig) (int, error) {
 	t.Helper()
+	cfg.HTTPPort = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
+	port := make(chan int, 1)
+	server.listen = func(network, address string) (net.Listener, error) {
+		ln, err := net.Listen(network, address)
+		if err == nil {
+			port <- ln.Addr().(*net.TCPAddr).Port
+		}
+		return ln, err
+	}
 	bound := newBoundSignal()
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(ctx, bound) }()
@@ -125,25 +136,34 @@ func startHTTPServer(t *testing.T, cfg *ServerConfig) error {
 	case <-bound:
 	case err := <-errCh:
 		cancel()
-		return err
+		return 0, err
 	}
 	t.Cleanup(func() {
 		cancel()
 		<-errCh
 	})
-	return nil
+	return <-port, nil
 }
 
 // startTFTPServer is startHTTPServer for the TFTP server, with the
 // required firmware preloaded and downloads forbidden.
-func startTFTPServer(t *testing.T, cfg *ServerConfig) error {
+func startTFTPServer(t *testing.T, cfg *ServerConfig) (int, error) {
 	t.Helper()
+	cfg.TFTPPort = 0
 	cfg.FirmwareDir = t.TempDir()
 	cfg.FirmwareOffline = true
 	server := NewTFTPServer(cfg, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
 	server.firmwareMu.Lock()
 	server.firmware["ipxe.efi"] = []byte("test firmware")
 	server.firmwareMu.Unlock()
+	port := make(chan int, 1)
+	server.listenPacket = func(network, address string) (net.PacketConn, error) {
+		conn, err := net.ListenPacket(network, address)
+		if err == nil {
+			port <- conn.LocalAddr().(*net.UDPAddr).Port
+		}
+		return conn, err
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	bound := newBoundSignal()
@@ -154,13 +174,13 @@ func startTFTPServer(t *testing.T, cfg *ServerConfig) error {
 	case <-bound:
 	case err := <-errCh:
 		cancel()
-		return err
+		return 0, err
 	}
 	t.Cleanup(func() {
 		cancel()
 		<-errCh
 	})
-	return nil
+	return <-port, nil
 }
 
 func TestHTTPServer_BindsBindHost(t *testing.T) {
@@ -174,11 +194,10 @@ func TestHTTPServer_BindsBindHost(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			port := freeTCPPort(t)
 			cfg := DefaultServerConfig()
 			cfg.BindHost = tc.bindHost
-			cfg.HTTPPort = port
-			require.NoError(t, startHTTPServer(t, cfg))
+			port, err := startHTTPServer(t, cfg)
+			require.NoError(t, err)
 
 			conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 			require.NoError(t, err, "the server answers on 127.0.0.1")
@@ -198,26 +217,24 @@ func TestHTTPServer_BindsBindHost(t *testing.T) {
 func TestHTTPServer_BindHostNotOnHost(t *testing.T) {
 	cfg := DefaultServerConfig()
 	cfg.BindHost = unassignedHost
-	cfg.HTTPPort = freeTCPPort(t)
-	assert.Error(t, startHTTPServer(t, cfg), "binding an address the host does not hold must fail")
+	_, err := startHTTPServer(t, cfg)
+	assert.Error(t, err, "binding an address the host does not hold must fail")
 }
 
 // TestHTTPServer_StartReleasesPortOnReturn pins the shutdown contract a
 // restart depends on: once Start has returned after its context was
-// cancelled, the port is free again. Cancelling straight after the bind
-// signal is the race that left the listener open: Shutdown ran before
-// Serve had tracked the listener, so only Serve's own deferred Close,
-// still pending when Start returned, released the port.
+// cancelled, its listener is closed and the port free again. Cancelling
+// straight after the bind signal is the race that left the listener open:
+// Shutdown ran before Serve had tracked the listener, so only Serve's own
+// deferred Close, still pending when Start returned, released the port.
+// Each iteration hands Start a socket the test holds, so the check is on
+// that very listener rather than on a re-bind another process could win.
 func TestHTTPServer_StartReleasesPortOnReturn(t *testing.T) {
-	port := freeTCPPort(t)
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	cfg := DefaultServerConfig()
-	cfg.BindHost = "127.0.0.1"
-	cfg.HTTPPort = port
-
 	for i := 0; i < 50; i++ {
+		cfg := DefaultServerConfig()
+		held := holdLoopback(t, cfg)
 		ctx, cancel := context.WithCancel(context.Background())
-		server := NewHTTPServer(cfg, logging.DefaultLogger())
+		server := held.intoHTTP(NewHTTPServer(cfg, logging.DefaultLogger()))
 		bound := newBoundSignal()
 		errCh := make(chan error, 1)
 		go func() { errCh <- server.Start(ctx, bound) }()
@@ -231,9 +248,8 @@ func TestHTTPServer_StartReleasesPortOnReturn(t *testing.T) {
 		cancel()
 		require.NoError(t, <-errCh, "iteration %d: Start must shut down cleanly", i)
 
-		ln, err := net.Listen("tcp", addr)
-		require.NoError(t, err, "iteration %d: the port must be free once Start has returned", i)
-		require.NoError(t, ln.Close())
+		require.ErrorIs(t, held.tcp.Close(), net.ErrClosed,
+			"iteration %d: the listener must be closed once Start has returned", i)
 	}
 }
 
@@ -264,9 +280,9 @@ func TestTFTPServer_BindsBindHost(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			port := freeUDPPort(t)
-			cfg := &ServerConfig{BindHost: tc.bindHost, TFTPPort: port}
-			require.NoError(t, startTFTPServer(t, cfg))
+			cfg := &ServerConfig{BindHost: tc.bindHost}
+			port, err := startTFTPServer(t, cfg)
+			require.NoError(t, err)
 
 			other, err := net.ListenPacket("udp", net.JoinHostPort(otherLoopback, strconv.Itoa(port)))
 			if tc.otherBindFree {
@@ -280,6 +296,7 @@ func TestTFTPServer_BindsBindHost(t *testing.T) {
 }
 
 func TestTFTPServer_BindHostNotOnHost(t *testing.T) {
-	cfg := &ServerConfig{BindHost: unassignedHost, TFTPPort: freeUDPPort(t)}
-	assert.Error(t, startTFTPServer(t, cfg), "binding an address the host does not hold must fail")
+	cfg := &ServerConfig{BindHost: unassignedHost}
+	_, err := startTFTPServer(t, cfg)
+	assert.Error(t, err, "binding an address the host does not hold must fail")
 }

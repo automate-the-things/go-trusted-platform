@@ -323,7 +323,7 @@ func (b *manifestBuilder) BuildWithNonce(ctx context.Context, nonce []byte) (*Ho
 		VMs:        b.vmAttestations,
 		Containers: b.containerAtts,
 		MerkleRoot: merkleRoot,
-		Version:    b.config.Version,
+		Version:    HostManifestVersion,
 		Metadata:   make(map[string]string),
 	}
 
