@@ -568,13 +568,17 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 	// Bring up TAP device after QEMU opens it
 	// QEMU with script=no,downscript=no doesn't run helper scripts to bring the TAP up
 	// so we must do it ourselves after QEMU has opened the device
-	for _, tap := range vm.config.tapDevices() {
+	raiseLink := vm.config.RaiseLink
+	if raiseLink == nil {
+		raiseLink = bringTapUp
+	}
+	for _, tap := range vm.config.startupTAPs() {
 		// QEMU creates the TAP device when it opens it
 		tapPath := filepath.Join(sysClassNet, tap)
 		if !waitForPath(ctx, tapPath, tapOpenTimeout) {
 			vm.logger.Warnf("TAP device %s did not appear within %s", tap, tapOpenTimeout)
 		}
-		if err := bringTapUp(tap); err != nil {
+		if err := raiseLink(tap); err != nil {
 			vm.logger.Warnf("Failed to bring up TAP device %s: %v", tap, err)
 		} else {
 			vm.logger.Infof("TAP device %s is UP", tap)

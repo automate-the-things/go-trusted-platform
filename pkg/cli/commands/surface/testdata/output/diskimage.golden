@@ -1,0 +1,33 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The field names and types of each result platformctl prints with --output json and --output yaml from package pkg/cli/commands/diskimage.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/diskimage.inspectResult
+
+result pkg/cli/commands/diskimage.inspectResult: pkg/cli/commands/diskimage.inspectResult
+
+type pkg/cli/commands/diskimage.inspectResult
+  image string
+  size_bytes number
+  partitions array of pkg/cli/commands/diskimage.partitionResult
+  esp bool
+  luks2 bool
+  installer_luks bool
+  provisioned bool
+  uki pkg/cli/commands/diskimage.ukiResult omitempty
+  config_txt string omitempty
+  esp_files array of string
+
+type pkg/cli/commands/diskimage.partitionResult
+  index number
+  type number
+  bootable bool
+  start_lba number
+  sectors number
+  size_bytes number
+
+type pkg/cli/commands/diskimage.ukiResult
+  path string
+  machine number
+  signed bool
