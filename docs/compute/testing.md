@@ -1,6 +1,6 @@
 # Cloud Compute Testing
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How the cloud compute orchestrators are tested: faked-client unit tests, the Floci emulator and real-cloud runs.
 
 The cloud compute orchestrators (`pkg/compute/aws`, `pkg/compute/gcp`,
@@ -60,7 +60,8 @@ guaranteed a NitroTPM device and attestation MUST NOT be relied upon.
 The test never skips: if `FLOCI_EC2_ENDPOINT` is
 unset it uses `http://localhost:4566`; if Floci is unreachable it fails with a
 typed `flociUnavailableError` that names the expected container and how to start
-it.
+it. `FLOCI_EC2_AMI` and `FLOCI_EC2_INSTANCE_TYPE` override the placeholder AMI ID
+and the `m5.large` instance type.
 
 ### What Floci cannot test
 
@@ -88,7 +89,8 @@ there is driven from inside the guest.
 The tests provision real, billable resources. Instance `Delete` and snapshot
 `DeleteSnapshot` are registered with `t.Cleanup` at creation time, so teardown
 runs after an assertion failure too. The tests never skip: with the build tag
-present and a required variable missing they fail with a typed message.
+present and a required variable missing they fail with a message that names the
+required variables. Snapshot restore is covered by Tier 1 only.
 
 | Target | Test | Required env (plus provider credentials) |
 |--------|------|------------------------------------------|

@@ -1,6 +1,6 @@
 # Intel TDX: user guide
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 TDX guests cannot be launched yet. What you can use today is the `vm` policy's

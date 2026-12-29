@@ -14,9 +14,7 @@
 package switchcmd
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -74,13 +72,8 @@ func runPortStatus(flags *switchFlags, getFlags func() *cli.CommonFlags) error {
 	}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(status)
-	}
-
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatYAML {
-		printer := cli.NewPrinter(cli.OutputFormatYAML, commonFlags.NoColor)
-		return printer.Print(status)
+	if commonFlags != nil && (commonFlags.OutputFormat == cli.OutputFormatJSON || commonFlags.OutputFormat == cli.OutputFormatYAML) {
+		return cli.NewPrinter(commonFlags.OutputFormat, commonFlags.NoColor).Print(status)
 	}
 
 	// Key-value output

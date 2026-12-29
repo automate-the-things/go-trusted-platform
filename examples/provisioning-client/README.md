@@ -125,6 +125,8 @@ else
 fi
 ```
 
+The client also exits with `0` when the server answers `quarantined`. To tell the two results apart, read the `Status` entry in its log.
+
 ## See Also
 
 - [Provisioning Client Documentation](../../docs/provisioning/client.md)

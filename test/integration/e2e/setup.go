@@ -35,12 +35,18 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/swtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testenv"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 )
 
 // TestInfrastructure holds all infrastructure components for the test
 type TestInfrastructure struct {
 	Config *TestConfig
 	Logger *logging.Logger
+
+	// TPMDir holds the TPM state and socket of both VMs. It is under the
+	// temporary directory, not the work directory: the AppArmor profile a
+	// host's swtpm package loads can refuse swtpm the workspace (#3806).
+	TPMDir string
 
 	// Network components
 	OVSClient          *ovs.Client
@@ -59,19 +65,46 @@ type TestInfrastructure struct {
 	ClientTapName string
 }
 
+// newTestInfrastructure returns the infrastructure of the run t, with nothing
+// built yet. TPMDir lasts until t ends, so t must be the test that runs the
+// VMs, not the subtest that sets one up.
+func newTestInfrastructure(t *testing.T, config *TestConfig) *TestInfrastructure {
+	t.Helper()
+	return &TestInfrastructure{
+		Config: config,
+		Logger: createTestLogger(t),
+		TPMDir: socktest.Dir(t),
+	}
+}
+
+// startTPM initializes and starts the software TPM of the named VM, with its
+// state and socket under TPMDir.
+func (i *TestInfrastructure) startTPM(ctx context.Context, name string) (*swtpm.SWTPM, error) {
+	tpm, err := swtpm.NewSWTPM(&swtpm.Config{
+		StateDir: filepath.Join(i.TPMDir, name, "tpm"),
+		PCRBanks: []string{"sha256"},
+	}, i.Logger)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create %s TPM: %w", name, err)
+	}
+	if err := tpm.Initialize(ctx); err != nil {
+		return nil, fmt.Errorf("failed to initialize %s TPM: %w", name, err)
+	}
+	if err := tpm.Start(ctx); err != nil {
+		return nil, fmt.Errorf("failed to start %s TPM: %w", name, err)
+	}
+	return tpm, nil
+}
+
 // SetupTestInfrastructure creates and configures all test infrastructure
 func SetupTestInfrastructure(ctx context.Context, t *testing.T, config *TestConfig) (*TestInfrastructure, error) {
 	t.Helper()
 
-	logger := createTestLogger(t)
+	infra := newTestInfrastructure(t, config)
+	logger := infra.Logger
 	logger.Info("Setting up test infrastructure",
 		"provisioning_vlan", config.ProvisioningNetwork.VLAN,
 		"production_vlan", config.ProductionNetwork.VLAN)
-
-	infra := &TestInfrastructure{
-		Config: config,
-		Logger: logger,
-	}
 
 	// Validate configuration
 	if err := config.Validate(); err != nil {
@@ -214,37 +247,13 @@ func (i *TestInfrastructure) SetupServerVM(ctx context.Context, t *testing.T) er
 	}
 
 	// Setup server TPM
-	tpmStateDir := filepath.Join(i.Config.ServerWorkDir, "tpm")
-	tpmSocketPath := filepath.Join(tpmStateDir, "swtpm.sock")
-
-	if err := os.MkdirAll(tpmStateDir, 0755); err != nil {
-		return fmt.Errorf("failed to create TPM state directory: %w", err)
-	}
-
-	tpmConfig := &swtpm.Config{
-		StateDir:   tpmStateDir,
-		SocketPath: tpmSocketPath,
-		PCRBanks:   []string{"sha256"},
-	}
-
-	serverTPM, err := swtpm.NewSWTPM(tpmConfig, i.Logger)
+	serverTPM, err := i.startTPM(ctx, "server")
 	if err != nil {
-		return fmt.Errorf("failed to create server TPM: %w", err)
+		return err
 	}
-
-	if err := serverTPM.Initialize(ctx); err != nil {
-		return fmt.Errorf("failed to initialize server TPM: %w", err)
-	}
-
-	if err := serverTPM.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start server TPM: %w", err)
-	}
-
 	i.ServerTPM = serverTPM
 
-	// swtpm serves from a temp directory when the state directory is outside
-	// /tmp (the e2e work dir is relative), so the socket is wherever it says.
-	tpmSocketPath = serverTPM.SocketPath()
+	tpmSocketPath := serverTPM.SocketPath()
 	i.Logger.Info("Server TPM started", "socket", tpmSocketPath)
 
 	// Wait for TPM socket
@@ -289,37 +298,13 @@ func (i *TestInfrastructure) SetupClientVM(ctx context.Context, t *testing.T) er
 	}
 
 	// Setup client TPM
-	tpmStateDir := filepath.Join(i.Config.ClientWorkDir, "tpm")
-	tpmSocketPath := filepath.Join(tpmStateDir, "swtpm.sock")
-
-	if err := os.MkdirAll(tpmStateDir, 0755); err != nil {
-		return fmt.Errorf("failed to create TPM state directory: %w", err)
-	}
-
-	tpmConfig := &swtpm.Config{
-		StateDir:   tpmStateDir,
-		SocketPath: tpmSocketPath,
-		PCRBanks:   []string{"sha256"},
-	}
-
-	clientTPM, err := swtpm.NewSWTPM(tpmConfig, i.Logger)
+	clientTPM, err := i.startTPM(ctx, "client")
 	if err != nil {
-		return fmt.Errorf("failed to create client TPM: %w", err)
+		return err
 	}
-
-	if err := clientTPM.Initialize(ctx); err != nil {
-		return fmt.Errorf("failed to initialize client TPM: %w", err)
-	}
-
-	if err := clientTPM.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start client TPM: %w", err)
-	}
-
 	i.ClientTPM = clientTPM
 
-	// swtpm serves from a temp directory when the state directory is outside
-	// /tmp (the e2e work dir is relative), so the socket is wherever it says.
-	tpmSocketPath = clientTPM.SocketPath()
+	tpmSocketPath := clientTPM.SocketPath()
 	i.Logger.Info("Client TPM started", "socket", tpmSocketPath)
 
 	// Wait for TPM socket

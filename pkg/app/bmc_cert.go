@@ -455,6 +455,22 @@ func issueBMCCertificateCore(
 		return nil, ErrMissingLocalCAIssuer
 	}
 
+	// The deploy chain is built first: a configuration it refuses gets no
+	// certificate and no TLSA record.
+	deployer := opts.Deployer
+	if deployer == nil {
+		backend := opts.BackendOverride
+		if backend == "" {
+			backend = bmcCfg.Backend
+		}
+		mgr, err := bmc.NewAutoCertManager(bmcCfg, backend, opts.Logger)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = mgr.Close() }()
+		deployer = mgr
+	}
+
 	privKey, keyPEM, err := generateBMCKeyPair(toCommonKeyConfig(bmcCfg.Key))
 	if err != nil {
 		return nil, err
@@ -544,28 +560,8 @@ func issueBMCCertificateCore(
 
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 
-	deployer := opts.Deployer
-	ownDeployer := false
-	if deployer == nil {
-		backend := opts.BackendOverride
-		if backend == "" {
-			backend = bmcCfg.Backend
-		}
-		mgr, deployErr := bmc.NewAutoCertManager(bmcCfg, backend, opts.Logger)
-		if deployErr != nil {
-			return nil, deployErr
-		}
-		deployer = mgr
-		ownDeployer = true
-	}
 	if err := deployer.ReplaceWebCertificate(ctx, certPEM, keyPEM); err != nil {
-		if ownDeployer {
-			_ = deployer.Close()
-		}
 		return nil, ErrBMCDeploy{DeviceID: deviceID, Cause: err}
-	}
-	if ownDeployer {
-		_ = deployer.Close()
 	}
 	// keyPEM ownership was transferred to the deploy chain which is
 	// responsible for scrubbing it; mark success so our deferred

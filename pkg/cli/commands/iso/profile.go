@@ -84,7 +84,7 @@ func newProfileCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 Profiles provide pre-configured installation settings for different use cases:
 - dev: Development workstation with debug enabled and relaxed security
 - production: Production server with balanced security and integrity lockdown
-- fips: FIPS 140-3 compliant with FIPS mode and integrity lockdown
+- fips: FIPS mode and integrity lockdown
 - production-hs: High-security production with FIPS and confidentiality lockdown`,
 	}
 
@@ -107,7 +107,7 @@ func newProfileListCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 Each profile provides a different security and feature configuration:
 - dev: Development environment with debug enabled
 - production: Secure production setup with TPM and integrity lockdown
-- fips: FIPS 140-3 compliant configuration
+- fips: FIPS mode with integrity lockdown
 - production-hs: Maximum security with confidentiality lockdown`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runProfileList(getFlags(), cmd.OutOrStdout())

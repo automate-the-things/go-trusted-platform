@@ -253,23 +253,33 @@ func runIDevIDInstallWithClient(base BaseCommandInterface, certFile string) erro
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(output)
+		if err := printer.Print(output); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if installed {
 			printer.PrintSuccess("IDevID certificate installed successfully")
 		} else {
-			msg := "unknown error"
-			if message != "" {
-				msg = message
-			}
-			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", msg))
+			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", installFailure(message)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !installed {
+		return &cli.RenderedError{Err: ErrInstallIDevIDCertificateFailed{Reason: installFailure(message)}}
+	}
+	return nil
+}
+
+// installFailure returns the server's reason for refusing a certificate.
+func installFailure(message string) string {
+	if message != "" {
+		return message
+	}
+	return "unknown error"
 }
 
 // runIDevIDCertWithClient runs IDevID cert with a testable interface
@@ -438,23 +448,25 @@ func runIAKInstallWithClient(base BaseCommandInterface, certFile string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(output)
+		if err := printer.Print(output); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if installed {
 			printer.PrintSuccess("IAK certificate installed successfully")
 		} else {
-			msg := "unknown error"
-			if message != "" {
-				msg = message
-			}
-			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", msg))
+			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", installFailure(message)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !installed {
+		return &cli.RenderedError{Err: ErrInstallIAKCertificateFailed{Reason: installFailure(message)}}
+	}
+	return nil
 }
 
 // runIAKCertWithClient runs IAK cert with a testable interface

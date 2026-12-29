@@ -1,6 +1,6 @@
 # Trusted Registry — API
 
-> **Status: NORMATIVE** · Scope: registry routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: registry routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability, showing its form on each of the six transports. A
 > transport that does not carry a capability is written `MISSING`, never
@@ -83,7 +83,9 @@ REST transport use these routes (`sdk/go/transport/rest/registry_reads.go`,
 `registry_delete.go`). `Inspect` and `Delete` need both `repository` and
 `reference` and send `{repository}:{reference}` in the path; an empty one is
 refused with `InvalidArgument` before a request is sent, so an `Inspect` by
-digest alone is not carried over REST. `Inspect` decodes the artifact and its
+digest alone is not carried over REST. `List` carries `repository`, `limit` and
+`offset` only; a type, label selector, cursor or sort order is refused with
+`InvalidArgument` in the same way. `Inspect` decodes the artifact and its
 tags only. The transport carries no `Push` and no `Pull`.
 
 **QUIC carries no registry opcode**: `sdk/go/wire/quicwire` defines none.
@@ -106,7 +108,7 @@ specification, not a gap. Registered in
 | GET | `/v2/{name}/manifests/{reference}` | Fetch manifest |
 | PUT | `/v2/{name}/manifests/{reference}` | Publish manifest |
 | DELETE | `/v2/{name}/manifests/{reference}` | Delete manifest |
-| POST | `/v2/{name}/blobs/uploads/` | Begin a blob upload |
+| POST | `/v2/{name}/blobs/uploads/` | Begin a blob upload; with `?digest=` the body is the whole blob and is stored at once |
 | PATCH | `/v2/{name}/blobs/uploads/{uuid}` | Append to an upload |
 | PUT | `/v2/{name}/blobs/uploads/{uuid}` | Complete an upload |
 | DELETE | `/v2/{name}/blobs/uploads/{uuid}` | Cancel an upload |
@@ -234,7 +236,8 @@ The registry applies three inputs of a list request: `repository`, `limit` and
 `match_expressions` on MCP); the registry does not apply them. The answer's total
 is the number of images returned, `has_more` is false and there is no next
 cursor. To page, raise `offset` by `limit` until fewer images than `limit` come
-back.
+back. A `limit` of `0` over gRPC returns every image; the REST route takes 200 when
+the parameter is left out.
 
 The OCI `_catalog` and `tags/list` routes return the whole list: `n` and `last`
 are not applied.

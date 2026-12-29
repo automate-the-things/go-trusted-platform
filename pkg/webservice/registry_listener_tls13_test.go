@@ -19,6 +19,7 @@ package webservice
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -57,15 +58,23 @@ func TestStartHTTPS_RegistryRefusesATLS12Client(t *testing.T) {
 	for name, tc := range map[string]struct {
 		floor       uint16
 		crossSigned bool
+		perClient   bool
 	}{
 		"CA sets no floor":                      {},
 		"CA sets a TLS 1.2 floor":               {floor: tls.VersionTLS12},
 		"cross-signed, CA sets no floor":        {crossSigned: true},
 		"cross-signed, CA sets a TLS 1.2 floor": {floor: tls.VersionTLS12, crossSigned: true},
+		"CA selects a configuration per client": {floor: tls.VersionTLS12, perClient: true},
+		"cross-signed, CA selects per client":   {floor: tls.VersionTLS12, crossSigned: true, perClient: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cert := newCert964(t, "registry-tls13")
-			ca := &fakeTLSCA964{config: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tc.floor}}
+			fromCA := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tc.floor}
+			if tc.perClient {
+				selected := fromCA.Clone()
+				fromCA.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return selected, nil }
+			}
+			ca := &fakeTLSCA964{config: fromCA}
 			server := newListenerServer964(t, ca)
 			if tc.crossSigned {
 				server.config.Certificate.ACME = &v1.ACMEIdentityConfig{
@@ -122,4 +131,29 @@ func TestWithTLS13Floor_KeepsAStricterFloor(t *testing.T) {
 	require.Equal(t, uint16(tls.VersionTLS13), withTLS13Floor(fromCA).MinVersion)
 	require.Equal(t, uint16(tls.VersionTLS12), fromCA.MinVersion)
 	require.Nil(t, withTLS13Floor(nil))
+}
+
+// TestWithTLS13Floor_CoversAPerClientConfiguration: what the CA selects for a
+// client gets the floor on a clone; its refusal, or its choice of nothing, is
+// passed on.
+func TestWithTLS13Floor_CoversAPerClientConfiguration(t *testing.T) {
+	var selected *tls.Config
+	var refusal error
+	cfg := withTLS13Floor(&tls.Config{
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return selected, refusal },
+	})
+
+	got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	selected = &tls.Config{MinVersion: tls.VersionTLS12}
+	got, err = cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	require.Equal(t, uint16(tls.VersionTLS13), got.MinVersion)
+	require.Equal(t, uint16(tls.VersionTLS12), selected.MinVersion, "the CA's configuration was changed")
+
+	refusal = errors.New("no configuration for this client")
+	_, err = cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.ErrorIs(t, err, refusal)
 }

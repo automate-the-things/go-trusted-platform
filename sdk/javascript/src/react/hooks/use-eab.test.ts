@@ -45,15 +45,15 @@ describe('useEAB', () => {
     }
     const result = useEAB();
 
-    await fnOf(result.revoke)(3);
-    await fnOf(result.deleteCredential)(4);
-    await fnOf(result.getQRCode)({ id: 5, size: 128 });
-    await fnOf(result.getEnrollmentURL)(6);
+    await fnOf(result.revoke)('9007199254740993');
+    await fnOf(result.deleteCredential)('9007199254740994');
+    await fnOf(result.getQRCode)({ id: '9007199254740995', size: 128 });
+    await fnOf(result.getEnrollmentURL)('9007199254740996');
 
-    expect(service.revoke).toHaveBeenCalledWith(3);
-    expect(service.delete).toHaveBeenCalledWith(4);
-    expect(service.getQRCode).toHaveBeenCalledWith(5, 128);
-    expect(service.getEnrollmentURL).toHaveBeenCalledWith(6);
+    expect(service.revoke).toHaveBeenCalledWith('9007199254740993');
+    expect(service.delete).toHaveBeenCalledWith('9007199254740994');
+    expect(service.getQRCode).toHaveBeenCalledWith('9007199254740995', 128);
+    expect(service.getEnrollmentURL).toHaveBeenCalledWith('9007199254740996');
   });
 
   it('marks a credential used through service.markUsed', async () => {
@@ -61,8 +61,8 @@ describe('useEAB', () => {
     service.markUsed.mockResolvedValue(used);
     const result = useEAB();
 
-    await expect(fnOf(result.markUsed)(9)).resolves.toBe(used);
-    expect(service.markUsed).toHaveBeenCalledWith(9);
+    await expect(fnOf(result.markUsed)('9007199254740999')).resolves.toBe(used);
+    expect(service.markUsed).toHaveBeenCalledWith('9007199254740999');
   });
 
   it('cleans up expired credentials through service.cleanupExpired', async () => {
@@ -78,12 +78,12 @@ describe('useEAB', () => {
   });
 
   it('gets a credential by id through service.get', async () => {
-    const got = { success: true, data: { credential: { id: 7 } } };
+    const got = { success: true, data: { credential: { id: '9007199254740997' } } };
     service.get.mockResolvedValue(got);
     const result = useEAB();
 
-    await expect(fnOf(result.get)(7)).resolves.toBe(got);
-    expect(service.get).toHaveBeenCalledWith(7);
+    await expect(fnOf(result.get)('9007199254740997')).resolves.toBe(got);
+    expect(service.get).toHaveBeenCalledWith('9007199254740997');
   });
 
   it('gets a credential by key id through service.getByKeyId', async () => {

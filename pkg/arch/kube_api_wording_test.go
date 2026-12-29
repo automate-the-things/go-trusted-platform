@@ -27,6 +27,10 @@ import (
 // sentence that names it speaks of that run, not of the API front.
 const kubernetesConformanceRow = "kubernetes-conformance"
 
+// kubeAPIGap matches what parts two words of one phrase: space, Markdown
+// emphasis and quotes, no other punctuation.
+const kubeAPIGap = "[\\s\"'`*_]+"
+
 var (
 	// kubeAPIRowName matches the row's name, not a longer one holding it.
 	kubeAPIRowName = regexp.MustCompile(`\bkubernetes-api\b`)
@@ -35,9 +39,15 @@ var (
 	kubeAPIClaimWord = regexp.MustCompile(`(?i)conformant|conformance|certified`)
 
 	// kubeAPIDenial matches the text before a claim word that denies it: a
-	// negation in the same clause, with no "only" or "but" to turn it round.
-	kubeAPIDenial = regexp.MustCompile(`(?i)\b(?:never|not|no|nor|neither)\b([^,]*)$`)
-	kubeAPITurn   = regexp.MustCompile(`(?i)\b(?:only|but)\b`)
+	// negation joined to the word by nothing but the words listed here, or by
+	// another claim word it denies too ("not conformant or certified"). Any
+	// other word between them may carry the negation away, as in "not merely
+	// compatible and is conformant", so the sentence is a finding.
+	kubeAPIDenial = regexp.MustCompile("(?i)\\b(?:never|not|no|nor|neither)" + kubeAPIGap +
+		"(?:yet" + kubeAPIGap + ")?" +
+		"(?:(?:be|described|called|as|an?|the)" + kubeAPIGap + ")*" +
+		"(?:(?:conformant|conformance|certified)" + kubeAPIGap + "or" + kubeAPIGap +
+		"(?:(?:as|an?|the)" + kubeAPIGap + ")*)*$")
 
 	// kubeAPISentenceEnd ends a sentence. A colon and a semicolon end one
 	// too: a denial or a row named after it does not excuse what is before.
@@ -82,8 +92,7 @@ func kubeAPIWordingFindings(text string) []string {
 			continue
 		}
 		for _, at := range kubeAPIClaimWord.FindAllStringIndex(sentence, -1) {
-			denial := kubeAPIDenial.FindStringSubmatch(sentence[:at[0]])
-			if len(denial) != 2 || kubeAPITurn.MatchString(denial[1]) {
+			if !kubeAPIDenial.MatchString(sentence[:at[0]]) {
 				findings = append(findings, sentence)
 				break
 			}
@@ -167,9 +176,17 @@ func TestKubernetesAPIWordingFindingsRejectAClaim(t *testing.T) {
 		{"denial after the word", "The conformant front is never slow.", []string{"The conformant front is never slow."}},
 		{"denial turned round", "It is not only compatible but conformant.", []string{"It is not only compatible but conformant."}},
 		{"one denial and one claim", "It is not conformant, yet certified.", []string{"It is not conformant, yet certified."}},
+		{"denial of another word", "The API front is not merely compatible and is conformant.", []string{"The API front is not merely compatible and is conformant."}},
+		{"denial of one word, claim of the other", "The API front is not yet certified but is conformant.", []string{"The API front is not yet certified but is conformant."}},
+		{"denial and claim joined by and", "It is not certified and is conformant.", []string{"It is not certified and is conformant."}},
+		{"denial and claim joined by yet", "It is not certified yet conformant.", []string{"It is not certified yet conformant."}},
+		{"denial of a noun", "There is no doubt it is conformant.", []string{"There is no doubt it is conformant."}},
 		{"row named after a colon", "It is conformant: see `kubernetes-conformance`.", []string{"It is conformant"}},
 		{"denied", "It is described as compatible, never as conformant.", nil},
 		{"both words denied", "It is not conformant or certified.", nil},
+		{"neither word", "It is neither certified nor conformant.", nil},
+		{"denied for now", "It is not yet certified.", nil},
+		{"denied with emphasis", "It is **never** called \"conformant\" or a *certified* API.", nil},
 		{"row named", "A conformance run applies to full Kubernetes (`kubernetes-conformance`).", nil},
 		{"none of the words", "The front is compatible.", nil},
 	} {

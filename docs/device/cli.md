@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl device`, `platformctl profile` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl device`, `platformctl profile` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -80,7 +80,9 @@ verbs have no embedded route (§2.8).
 
 Table columns are `ID`, `SERIAL`, `MODEL`, followed by a
 `Page N of M (Total: K devices)` line. `--output json` returns
-`{page, page_size, total, total_pages, devices[]}`.
+`{page, page_size, total, total_pages, devices[]}`. The table cuts the serial to
+20 characters and the model to 30; JSON carries both in full. A page or page
+size below one fails before connecting.
 
 ```bash
 platformctl device list --page 2 --page-size 50
@@ -179,12 +181,15 @@ platformctl device attest 123 --evidence-file quote.json --challenge-id <challen
 **A failed verification is not an error**: the command exits 0 and prints
 `verified: false` with each check (`signature_valid`, `nonce_valid`,
 `pcrs_valid`, `ak_certificate_verified`), `attestation_status` and `message`.
+JSON output adds `device_id`, `serial`, `model`, `attested_at`,
+`pcr_baseline_source` and `pcr_baseline_captured`.
 Checked before connecting: a non-numeric or zero id, `device attest:
 --evidence-file is required`, an unreadable file (`device attest: failed to
 read evidence file <path>: <reason>`), an empty one (`device attest:
 evidence file <path> is empty`) and a missing `--challenge-id` (`attest device
 <id>: a challenge ID is required: issue an attestation challenge and quote its
-nonce`). An unknown device fails with `device not found: <id>`; evidence that cannot be evaluated fails with `device attest:
+nonce`). The server requires the challenge too: it answers a request without a
+`challenge_id` with `InvalidArgument` (400). An unknown device fails with `device not found: <id>`; evidence that cannot be evaluated fails with `device attest:
 failed to attest device <id>: <reason>`.
 
 #### 2.6.1 `device attest-challenge <id>`
@@ -210,7 +215,7 @@ for device <id>: <reason>`.
 ### 2.7 `device attest-cert record <id> [--reissue] [--clear-on-refusal]`
 
 Records — or re-records — the device's attestation (IAK/AK) certificate on
-its platform record without re-enrolling the device ([api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling-473)).
+its platform record without re-enrolling the device ([api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling)).
 It is the operator's step for a device whose record holds no attestation
 certificate: the device's quotes are denied until one is recorded.
 
@@ -296,8 +301,15 @@ nothing fails the command with its stderr (`ErrBootQuoteCommandFailed`).
 `--transport unix`, `--transport mcp` and `--transport embedded` exit non-zero
 without sending anything: none of them gives the boot service a TLS connection
 to bind the proof to. A refusal from the
-control plane exits non-zero with its reason. A diskless node makes the real
-requests itself; the commands exist to exercise the same path by hand.
+control plane exits non-zero with its reason.
+
+On success `certificate` prints the identity; its JSON output is
+`{identity, idevid_chain}`. `delivery` prints the serial, the admitted VLAN and
+the PCR baseline source; its JSON output is `{serial, idevid_chain,
+attest_cert, ca_bundle, admitted_vlan, pcr_baseline_source,
+pcr_baseline_captured}`, with `attest_cert` omitted when empty.
+
+A diskless node makes the real requests itself; the commands exist to exercise the same path by hand.
 
 ### 2.9 `device disable <id> [--reason]` and `device enable <id>`
 
@@ -313,7 +325,7 @@ never a device update.
 `disable` blocks the device's switch port and records it `suspended`. `enable`
 re-admits the port to the quarantine zone, records the device `quarantined` and
 asks the attestation collector to quote it now; only a passing verdict restores
-its previous state. Neither verb asks for confirmation.
+its network placement and records it `attested`. Neither verb asks for confirmation.
 
 ```bash
 platformctl device disable 4398046511105 --reason "decommissioning rack 3"
@@ -324,7 +336,7 @@ Table output leads with `Device disabled` or `Device enabled; it stays
 quarantined until it re-attests`, then ID, State, Previous State, Reason (when
 set) and, for `enable`, Re-attestation Requested. JSON output is
 `{id, state, previous_state, state_reason, reattestation_requested}` with `id`
-a number. A refusal exits non-zero with `device <id> not disabled: <control
+a number and `state_reason` omitted when empty. A refusal exits non-zero with `device <id> not disabled: <control
 plane message>` (or `not enabled`); the control plane refuses on a daemon with
 no SDN policy engine, for a device with no switch port, and for a transition
 the lifecycle does not allow — the refusals are tabled in [user.md](user.md)
@@ -511,12 +523,13 @@ failed to find config: <reason>`.
 | `--match-model` | string | | Match rule: exact device model |
 | `--match-model-pattern` | string | | Match rule: device model, exact match (legacy `model_pattern` field), for example `r650` |
 | `--match-serial-pattern` | string | | Match rule: literal serial number prefix (legacy `serial_pattern` field), for example `SN12` |
-| `--match-manufacturer` | string | | Match rule: device manufacturer (`manufacturer_match`) |
-| `--match-tpm-vendor` | string | | Match rule: TPM vendor, e.g. `IFX` (`tpm_vendor`) |
+| `--match-manufacturer` | string | | Stored as `manufacturer_match`; no lookup evaluates it |
+| `--match-tpm-vendor` | string | | Stored as `tpm_vendor`, e.g. `IFX`; no lookup evaluates it |
 
 **The match-rule flags set only the rules given.** On `update` every other
-stored rule keeps its value; `match` (§3.0a) and boot-time profile lookup read
-them. The rendered profile carries them as `match_rules` (`Match Rules` in the
+stored rule keeps its value. `match` (§3.0a) reads the MAC, serial and model
+rules; `find-config` (§3.0b) reads the MAC prefix rule only. A profile whose
+only rules are the manufacturer or the TPM vendor matches nothing. The rendered profile carries them as `match_rules` (`Match Rules` in the
 table).
 
 **`--ek-cert` decides path-versus-inline by looking for `-----BEGIN`.** A value

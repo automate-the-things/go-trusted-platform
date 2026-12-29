@@ -17,13 +17,59 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
+
+// TestRun_YAMLPrintsTheJSONFields runs each command that reads a result from
+// platformd in both formats and compares the documents.
+func TestRun_YAMLPrintsTheJSONFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{"profile_id":"server-01"}`
+		if strings.HasSuffix(r.URL.Path, "/sensors") {
+			body = `[{"name":"CPU1 Temp","value":45.5,"units":"C","status":"ok"}]`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	flags := &bmcFlags{serverURL: server.URL, profileID: "server-01"}
+
+	for name, run := range map[string]func(func() *cli.CommonFlags) error{
+		"power on":     func(f func() *cli.CommonFlags) error { return runPowerAction(flags, PowerActionOn, f) },
+		"power status": func(f func() *cli.CommonFlags) error { return runPowerStatus(flags, f) },
+		"boot set":     func(f func() *cli.CommonFlags) error { return runSetBootDevice(flags, "pxe", false, f) },
+		"boot get":     func(f func() *cli.CommonFlags) error { return runGetBootDevice(flags, f) },
+		"iso mount":    func(f func() *cli.CommonFlags) error { return runMountISO(flags, "https://iso.example/a.iso", f) },
+		"iso unmount":  func(f func() *cli.CommonFlags) error { return runUnmountISO(flags, f) },
+		"iso status":   func(f func() *cli.CommonFlags) error { return runMediaStatus(flags, f) },
+		"sensors":      func(f func() *cli.CommonFlags) error { return runSensors(flags, f) },
+		"system info":  func(f func() *cli.CommonFlags) error { return runSystemInfo(flags, f) },
+		"provision":    func(f func() *cli.CommonFlags) error { return runProvision(flags, "https://iso.example/a.iso", f) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			printed := func(format cli.OutputFormat) string {
+				out, err := captureStdout(t, func() error {
+					return run(func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} })
+				})
+				require.NoError(t, err)
+				return out
+			}
+			var fromJSON, fromYAML interface{}
+			require.NoError(t, json.Unmarshal([]byte(printed(cli.OutputFormatJSON)), &fromJSON))
+			yamlText := printed(cli.OutputFormatYAML)
+			require.NoError(t, yaml.Unmarshal([]byte(yamlText), &fromYAML))
+			assert.Equal(t, fromJSON, fromYAML)
+			assert.NotContains(t, yamlText, "{", "the YAML output is the JSON document itself")
+		})
+	}
+}
 
 // =============================================================================
 // runPowerAction Integration Tests

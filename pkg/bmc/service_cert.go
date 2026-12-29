@@ -20,17 +20,13 @@ import (
 	"time"
 )
 
-// certManagerFor builds a CertificateManager for the given profile. The
+// certManagerFor builds a CertificateManager for cfg. The
 // returned manager is per-call (not cached) because cert managers own
 // short-lived TLS state and may run vendor probes lazily.
 //
 // Callers that obtain a ManagedCertificateManager via this helper must
 // Close it when finished to release any open backend resources.
-func (s *Service) certManagerFor(ctx context.Context, profileID uint64) (ManagedCertificateManager, error) {
-	cfg, err := s.profileConfig(ctx, profileID)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) certManagerFor(cfg *Config) (ManagedCertificateManager, error) {
 	backend := cfg.Backend
 	if backend == "" {
 		backend = CertBackendAuto
@@ -42,7 +38,11 @@ func (s *Service) certManagerFor(ctx context.Context, profileID uint64) (Managed
 // currently presented by the BMC's HTTPS interface for the given
 // profile.
 func (s *Service) GetWebCertificate(ctx context.Context, profileID uint64) (*CertificateInfo, error) {
-	mgr, err := s.certManagerFor(ctx, profileID)
+	cfg, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	mgr, err := s.certManagerFor(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,13 @@ func (s *Service) GetWebCertificate(ctx context.Context, profileID uint64) (*Cer
 // scrubbed by this method — callers responsible for sensitive material
 // should zero it after the call returns.
 func (s *Service) ReplaceWebCertificate(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error {
-	mgr, err := s.certManagerFor(ctx, profileID)
+	// The profile is read once: the manager and both trust hooks work on the
+	// same controller even when the profile is edited meanwhile.
+	cfg, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	mgr, err := s.certManagerFor(cfg)
 	if err != nil {
 		return err
 	}
@@ -73,10 +79,6 @@ func (s *Service) ReplaceWebCertificate(ctx context.Context, profileID uint64, c
 		return ErrCertTrustTransitionUnavailable{ProfileID: profileID}
 	}
 	leaf, err := parseLeafCertificatePEM(certPEM)
-	if err != nil {
-		return err
-	}
-	cfg, err := s.profileConfig(ctx, profileID)
 	if err != nil {
 		return err
 	}

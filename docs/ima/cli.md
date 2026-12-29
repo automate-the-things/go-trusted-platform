@@ -1,6 +1,6 @@
 # Linux IMA — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl` verbs for IMA · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl` verbs for IMA · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 

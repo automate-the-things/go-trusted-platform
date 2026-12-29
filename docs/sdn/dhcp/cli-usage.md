@@ -1,6 +1,6 @@
 # DHCP CLI Usage
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Reading DHCP pools and allocations with `platformctl sdn ipam`.
 
 There is no `platformctl sdn dhcp` command group. gatewayd serves DHCP from
@@ -30,6 +30,6 @@ starts again with a DISCOVER.
 
 ## See Also
 
-- [README](architecture.md#who-runs-the-dhcp-server) — Service overview
+- [Who runs the DHCP server](architecture.md#who-runs-the-dhcp-server) — Service overview
 - [Configuration](configuration.md) — The `dhcp:` sections
 - [SDN CLI Usage](../cli-usage.md) — Full SDN CLI reference

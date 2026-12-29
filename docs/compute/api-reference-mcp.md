@@ -217,8 +217,11 @@ The service does not read `delete_disks`, on any transport.
 The destination half of a staged migration (`PrepareMigration`, `vm:write`).
 `spec` is a `VMMigrationSpec` describing the guest: `memory_mb` and `cpus`
 (integers), `disk_size`, `boot_mode`, `network_mode`, `mac_address` and `arch`
-(strings), `secure_boot`, `enable_kvm` and `tpm_enabled` (booleans). The reply
-is `PrepareMigrationResponse`, whose `receiver_id`, `port` and `tls_hostname`
+(strings), `secure_boot`, `enable_kvm` and `tpm_enabled` (booleans), and
+`interfaces`, the list of its network interfaces with the management interface
+first (`id`, `network`, `mac_address`, `ip_addresses`, `root_port`,
+`management`). Without `interfaces` the guest has the one interface of
+`network_mode` and `mac_address`. The reply is `PrepareMigrationResponse`, whose `receiver_id`, `port` and `tls_hostname`
 the source dials.
 
 ```json

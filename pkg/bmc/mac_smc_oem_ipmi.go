@@ -52,7 +52,7 @@ var ipmiOEMHostMAC = func(ctx context.Context, config *Config, logger *slog.Logg
 //
 // The command is gated to Supermicro-family BMCs using the same
 // IANA-based vendor detection that routes the OEM boot override
-// (manufacturerName → ianaToVendor). The check is deliberately
+// (hardwareIdentity → ianaToVendor). The check is deliberately
 // model-independent: rebadged boards such as the VeloCloud EDGE840
 // (Supermicro X10SDV silicon under an OEM SMBIOS skin with an empty
 // model string) still report the Supermicro IANA enterprise number over
@@ -63,12 +63,21 @@ var ipmiOEMHostMAC = func(ctx context.Context, config *Config, logger *slog.Logg
 // callers' fallback behavior is unchanged. Malformed responses surface
 // ErrOEMMACParse; wire failures surface ErrOEMMACCommand.
 func (c *ipmiClient) HostMACAddress(ctx context.Context) (string, error) {
+	return retryUnsent(func() (string, error) { return c.hostMACAddressOnce(ctx) })
+}
+
+// hostMACAddressOnce is one attempt of HostMACAddress.
+func (c *ipmiClient) hostMACAddressOnce(ctx context.Context) (string, error) {
 	release, acqErr := c.acquire()
 	if acqErr != nil {
 		return "", acqErr
 	}
 	defer release()
-	if c.manufacturerName(ctx) != vendorKeySupermicro {
+	id, idErr := c.hardwareIdentityLocked(ctx)
+	if sessionLost(idErr) {
+		return "", ErrOEMMACCommand{Cause: idErr}
+	}
+	if id.Manufacturer != vendorKeySupermicro {
 		return "", ErrMACDiscoveryUnsupported{Protocol: ProtocolIPMI}
 	}
 	return sendSmcOEMHostMAC(c.session, c.logger)

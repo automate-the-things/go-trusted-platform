@@ -1,6 +1,6 @@
 # Linux IMA — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus `installer.IMAConfig` and the IMA provisioning path · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus `installer.IMAConfig` and the IMA provisioning path · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -311,8 +311,8 @@ Trimmed, hex-decoded, and length-checked against the bank: sha1 → 20, sha256 �
    `ReadEventLogFromFile` and `ReadPolicyFromFile` map `os.IsNotExist` to
    `ErrNotAvailable`; every other open failure is wrapped.
 3. **A missing violations file is zero, not an error.** `ReadViolations` returns
-   `(0, nil)` on `os.IsNotExist`, because a kernel with no appraisal never
-   creates the file.
+   `(0, nil)` on `os.IsNotExist`: it reads an absent file as "no violations", so
+   a caller that must tell the two apart checks `IsAvailable` first.
 4. **Malformed event lines are counted, not fatal.** `ParseEventLog` increments
    `ParseErrors` and continues. Only a `bufio.Scanner` error aborts.
 5. **PCR replay skips events whose `PCR != 10`.** `ComputePCR10` starts from a
@@ -489,7 +489,9 @@ Directory `/etc/ima` is created `0755`. The OpenRC `local` service, which runs
 | `critical_data` | `measure func=CRITICAL_DATA pcr=10 template=ima-buf` |
 | empty or anything else | A three-rule TCB subset (`BPRM_CHECK`, `MMAP_CHECK`, `MODULE_CHECK`) |
 
-Every generated policy ends with noise-reduction rules:
+Every generated policy ends with noise-reduction rules. The kernel takes the
+first rule that matches, so they do not exclude a file that a `measure` rule
+above them already matches:
 
 ```
 dont_measure fsmagic=0x9fa0        # procfs
