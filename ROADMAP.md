@@ -175,6 +175,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
 - **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
 - **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
+- **idevid-chain** — the certificate chain of a device's identity with the server's verdict, on every transport; the console shows it — [#4361](../../issues/4361), [docs/plans/4361.md](docs/plans/4361.md) — open
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
 - **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**
 - **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259) — blocked: **shared-files**, **kubernetes-csi**
