@@ -8,6 +8,19 @@ swtpm_listening() {
     : < /dev/tcp/127.0.0.1/2321
 }
 
+# platformd_listening succeeds once platformd accepts a connection on its HTTPS
+# port, which it opens only after the platform is initialized.
+platformd_listening() {
+    : < /dev/tcp/127.0.0.1/9443
+}
+
+# mark_initialized records the first start as done once platformd listens, so
+# a failed one is initialized again.
+mark_initialized() {
+    wait_for 300 "platformd on 127.0.0.1:9443" platformd_listening &&
+        touch /opt/trusted-platform/trusted-data/.initialized
+}
+
 # Start TPM simulator in background if enabled
 if [ "${TPM_SIMULATOR}" = "true" ]; then
     echo "Starting TPM simulator..."
@@ -17,40 +30,58 @@ if [ "${TPM_SIMULATOR}" = "true" ]; then
     export TPM2TOOLS_TCTI="swtpm:host=127.0.0.1,port=2321"
 fi
 
+# init_platform runs the first start, copies its output to /tmp/init.log and
+# passes a stop signal on to platformd. It sets init_status to platformd's exit
+# status, and init_stopped to true when a signal ended it.
+init_platform() {
+    local platformd_pid="" tee_pid
+    init_stopped=false
+    trap 'init_stopped=true; [ -z "$platformd_pid" ] || kill -TERM "$platformd_pid" 2> /dev/null' TERM INT
+    rm -f /tmp/init.pipe
+    mkfifo /tmp/init.pipe || exit 1
+    tee /tmp/init.log < /tmp/init.pipe &
+    tee_pid=$!
+    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve > /tmp/init.pipe 2>&1 &
+    platformd_pid=$!
+    wait "$platformd_pid"
+    init_status=$?
+    # A signal ends wait before platformd has stopped.
+    while kill -0 "$platformd_pid" 2> /dev/null; do
+        wait "$platformd_pid"
+        init_status=$?
+    done
+    trap - TERM INT
+    wait "$tee_pid"
+}
+
 # Check if platform is already initialized
 if [ ! -f /opt/trusted-platform/trusted-data/.initialized ]; then
     echo "Initializing platform for the first time..."
     # Clean up any partial initialization
     rm -rf /opt/trusted-platform/trusted-data/platform/keystore/hmac-keys/platform.pin
-    # Run initialization - allow it to fail on enrollment
-    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve 2>&1 | tee /tmp/init.log || true
-    
-    # Check if core platform files were created
-    if [ -d /opt/trusted-platform/trusted-data/platform ]; then
-        touch /opt/trusted-platform/trusted-data/.initialized
-        echo "Platform initialization complete (enrollment may be pending)."
-        
-        # Check if enrollment failed
-        if grep -q "failed to wait for authorization" /tmp/init.log; then
-            echo "NOTE: ACME enrollment failed. This is expected in Docker environment."
-            echo "The client will run without TLS certificates."
-            echo "In production, use proper DNS or a reverse proxy for ACME validation."
-        fi
-    else
-        echo "Platform initialization failed completely. Exiting."
-        exit 1
+    mark_initialized &
+    mark_pid=$!
+    init_platform
+    kill "$mark_pid" 2> /dev/null
+
+    # With a successful enrollment the first start keeps serving until it is
+    # stopped, and the container ends with it.
+    if [ "$init_stopped" = "true" ] || [ "$init_status" -eq 0 ]; then
+        exit "$init_status"
     fi
+
+    # The one failure expected in Docker: the server cannot validate the
+    # enrollment challenge.
+    if ! grep -q "enrollment failed: authorization failed" /tmp/init.log; then
+        echo "Platform initialization failed. Exiting." >&2
+        exit "$init_status"
+    fi
+    touch /opt/trusted-platform/trusted-data/.initialized
+    echo "NOTE: ACME enrollment failed. This is expected in Docker environment."
+    echo "The client will run without TLS certificates."
+    echo "In production, use proper DNS or a reverse proxy for ACME validation."
 fi
 
-# Run the webservice
+# Run the webservice, without --init
 echo "Starting webservice..."
-
-# Check if we were successfully initialized
-if [ -d /opt/trusted-platform/trusted-data/platform ]; then
-    # Run without --init flag
-    exec /usr/local/bin/platformd serve --enable-mtls
-else
-    echo "Platform not properly initialized. Keeping container running for debugging..."
-    # Keep container running
-    tail -f /dev/null
-fi
+exec /usr/local/bin/platformd serve --enable-mtls
