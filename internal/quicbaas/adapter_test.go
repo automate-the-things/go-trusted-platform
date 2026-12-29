@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1136,36 +1137,75 @@ func TestTransportTypes(t *testing.T) {
 // TLS and Pool Config Tests
 // =============================================================================
 
-func TestPoolConfig(t *testing.T) {
-	t.Run("empty_pool_config", func(t *testing.T) {
-		cfg := &PoolConfig{}
-		if cfg.MaxConnections != 0 {
-			t.Error("expected MaxConnections to be 0")
+// TestAdapter_PoolReachesTheClient pins that the pool section is passed to the
+// SDK client, which refuses one it cannot build a pool from.
+func TestAdapter_PoolReachesTheClient(t *testing.T) {
+	newPoolAdapter := func(t *testing.T, pool *PoolConfig) *Adapter {
+		t.Helper()
+		adapter, err := NewAdapter(&Config{
+			Transport: TransportGRPC,
+			Address:   "localhost:10443",
+			TLS:       &TLSConfig{CACert: testCACertPath},
+			Pool:      pool,
+		}, logging.NewLogger(slog.LevelDebug, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.MinConnections != 0 {
-			t.Error("expected MinConnections to be 0")
+		return adapter
+	}
+	options := func(t *testing.T, pool *PoolConfig) int {
+		t.Helper()
+		var got int
+		adapter := newPoolAdapter(t, pool)
+		adapter.clientFactory = func(_ string, opts ...quicbaas.Option) (quicbaas.Client, error) {
+			got = len(opts)
+			return NewMockClient(), nil
 		}
-		if cfg.MaxIdleTime != 0 {
-			t.Error("expected MaxIdleTime to be 0")
+		if err := adapter.Start(context.Background(), nil); err != nil {
+			t.Fatalf("start: %v", err)
 		}
-	})
+		return got
+	}
 
-	t.Run("populated_pool_config", func(t *testing.T) {
-		cfg := &PoolConfig{
-			MaxConnections: 100,
-			MinConnections: 10,
-			MaxIdleTime:    5 * time.Minute,
+	plain := options(t, nil)
+	if got := options(t, &PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: time.Minute}); got != plain+2 {
+		t.Errorf("a full pool section adds %d options, want 2", got-plain)
+	}
+
+	for name, tc := range map[string]struct {
+		pool PoolConfig
+		want string
+	}{
+		"no minimum":         {PoolConfig{MaxConnections: 2}, "minSize must be positive"},
+		"minimum over limit": {PoolConfig{MinConnections: 5, MaxConnections: 2}, "maxSize must be >= minSize"},
+		"negative age":       {PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: -1}, "max age must be positive"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			adapter := newPoolAdapter(t, &tc.pool)
+			adapter.config.TLS = nil // the option before the pool reads the CA file
+			err := adapter.Start(context.Background(), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestConfig_PoolNeedsGRPC pins that a transport without a pool refuses the
+// section instead of ignoring it.
+func TestConfig_PoolNeedsGRPC(t *testing.T) {
+	for _, transport := range []Transport{TransportEmbedded, TransportUnix, TransportREST, TransportQUIC} {
+		cfg := &Config{
+			Transport:  transport,
+			Address:    "localhost:10443",
+			UnixSocket: "/run/quicbaas.sock",
+			TLS:        &TLSConfig{CACert: testCACertPath},
+			Pool:       &PoolConfig{MinConnections: 1, MaxConnections: 2},
 		}
-		if cfg.MaxConnections != 100 {
-			t.Errorf("expected 100, got %d", cfg.MaxConnections)
+		if err := cfg.Validate(); !errors.Is(err, ErrPoolNeedsGRPC) {
+			t.Errorf("%s: expected ErrPoolNeedsGRPC, got %v", transport, err)
 		}
-		if cfg.MinConnections != 10 {
-			t.Errorf("expected 10, got %d", cfg.MinConnections)
-		}
-		if cfg.MaxIdleTime != 5*time.Minute {
-			t.Errorf("expected 5m, got %v", cfg.MaxIdleTime)
-		}
-	})
+	}
 }
 
 // =============================================================================

@@ -74,7 +74,8 @@ type Config struct {
 	// TLS configuration for secure connections.
 	TLS *TLSConfig `yaml:"tls,omitempty" json:"tls,omitempty"`
 
-	// Pool configuration for connection pooling (remote modes).
+	// Pool configures the connection pool of the grpc transport, the only one
+	// that has a pool; Validate refuses it on the others.
 	Pool *PoolConfig `yaml:"pool,omitempty" json:"pool,omitempty"`
 }
 
@@ -95,7 +96,8 @@ type TLSConfig struct {
 	ClientKey string `yaml:"client_key,omitempty" json:"client_key,omitempty"`
 }
 
-// PoolConfig holds connection pool configuration for remote transports.
+// PoolConfig sizes the connection pool of the grpc transport. A section needs
+// both connection counts: Start refuses one the SDK cannot build a pool from.
 type PoolConfig struct {
 	// MaxConnections is the maximum number of connections in the pool.
 	MaxConnections int `yaml:"max_connections,omitempty" json:"max_connections,omitempty"`
@@ -103,7 +105,8 @@ type PoolConfig struct {
 	// MinConnections is the minimum number of connections to maintain.
 	MinConnections int `yaml:"min_connections,omitempty" json:"min_connections,omitempty"`
 
-	// MaxIdleTime is the maximum time a connection can be idle before closing.
+	// MaxIdleTime is the age at which a pooled connection is replaced. The SDK
+	// limits a connection's age, not its idle time. Zero keeps the SDK default.
 	MaxIdleTime time.Duration `yaml:"max_idle_time,omitempty" json:"max_idle_time,omitempty"`
 }
 
@@ -143,6 +146,9 @@ func (c *Config) Validate() error {
 		}
 	default:
 		return ErrUnsupportedTransport{Transport: c.Transport}
+	}
+	if c.Pool != nil && c.Transport != TransportGRPC {
+		return ErrPoolNeedsGRPC
 	}
 
 	return nil
