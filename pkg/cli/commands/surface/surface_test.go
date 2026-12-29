@@ -355,6 +355,7 @@ var ownEncoders = map[string]string{
 	"db.entityYAML":                        "the files db dump writes",
 	"device.loadProfileConfig":             "the configuration of a request",
 	"iso.ApplyNetworkConfig":               "a configuration file",
+	"kube.WriteExecCredential":             "the answer kubectl reads from a credential plugin, whose form kubectl sets",
 	"provision.decodeConfig":               "the configuration file fetch-config writes",
 	"provision.sendConfigRequest":          "a request body",
 	"registry.(*StatusResult).MarshalJSON": "the JSON form of a printed type, which YAML output also has",
