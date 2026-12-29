@@ -63,7 +63,12 @@ Each check has a result and, where it needs one, a reason.
 A service that refuses the caller for lack of permission does answer, so its
 check passes and the reason says so. A service that has no read without
 arguments is asked with an empty argument. Its refusal of that argument is its
-answer.
+answer. Two more refusals are answers, each for its own service only:
+
+- `IDevIDService` says that the node has no IDevID.
+- `InvitationService` says that the question names no tenant.
+
+A node that does not have the method, or over REST the route, fails the check.
 
 Some checks need a certain transport:
 

@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -37,6 +38,12 @@ type question struct {
 	// sends names the empty argument of a service that has no read without
 	// arguments. The service refuses it as invalid, and that is its answer.
 	sends string
+
+	// answers names the refusals, by status code, with which the service
+	// answers this question on a node where all is well, and what each one
+	// says. Only the service itself gives them: a method or a route the node
+	// does not have is Unimplemented on every transport.
+	answers map[codes.Code]string
 
 	// transports lists the transports that carry the RPC. Empty means all.
 	transports []string
@@ -138,11 +145,13 @@ var questions = map[string]question{
 	"IDevIDService": {
 		method:     "GetIDevIDInfo",
 		ask:        read(platform.Client.IDevID, platformv1.IDevIDServiceClient.GetIDevIDInfo),
+		answers:    map[codes.Code]string{codes.NotFound: "the node has no IDevID"},
 		transports: grpcREST,
 	},
 	"InvitationService": {
-		method: "ListInvitations",
-		ask:    read(platform.Client.Invitation, platformv1.InvitationServiceClient.ListInvitations),
+		method:  "ListInvitations",
+		ask:     read(platform.Client.Invitation, platformv1.InvitationServiceClient.ListInvitations),
+		answers: map[codes.Code]string{codes.InvalidArgument: "the question names no tenant"},
 	},
 	"KeyManagementService": {
 		method: "ListKeys",

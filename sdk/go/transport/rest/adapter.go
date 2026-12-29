@@ -2016,6 +2016,9 @@ func translateErrorToGRPC(err error) error {
 
 	switch e := err.(type) {
 	case ErrHTTPStatus:
+		if isMissingRoute(e) {
+			return status.Error(codes.Unimplemented, ErrRouteNotServed{StatusCode: e.StatusCode}.Error())
+		}
 		code, ok := httpStatusToGRPCMap[e.StatusCode]
 		if !ok {
 			code = codes.Unknown

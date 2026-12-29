@@ -200,6 +200,9 @@ func judge(ctx context.Context, node *Node, service string, q question, required
 		}
 		return "not configured on this node", nil
 	}
+	if says, ok := q.answers[status.Code(err)]; ok {
+		return fmt.Sprintf("%s was refused because %s, so the service answers", q.method, says), nil
+	}
 	switch code := status.Code(err); code {
 	case codes.PermissionDenied:
 		return q.method + " was refused for lack of permission, so the service answers", nil
