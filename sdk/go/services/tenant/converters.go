@@ -31,6 +31,13 @@ var protoStateToTenantState = map[platformv1.TenantState]TenantState{
 	platformv1.TenantState_TENANT_STATE_DELETED:     StateDeleted,
 }
 
+// protoIsolationClassToIsolationClass converts a platformv1.TenantIsolationClass
+// to the domain IsolationClass. A value it does not hold is no class.
+var protoIsolationClassToIsolationClass = map[platformv1.TenantIsolationClass]IsolationClass{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:    IsolationClassSharedNetwork,
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER: IsolationClassDedicatedCluster,
+}
+
 // tenantFromProto converts a platformv1.Tenant to the domain Tenant type.
 func tenantFromProto(p *platformv1.Tenant) *Tenant {
 	if p == nil {
@@ -43,14 +50,15 @@ func tenantFromProto(p *platformv1.Tenant) *Tenant {
 	}
 
 	t := &Tenant{
-		ID:          p.Id,
-		Name:        p.Name,
-		DisplayName: p.DisplayName,
-		State:       state,
-		Labels:      p.Labels,
-		Annotations: p.Annotations,
-		CreatedAt:   timestampToTime(p.CreatedAt),
-		UpdatedAt:   timestampToTime(p.UpdatedAt),
+		ID:             p.Id,
+		Name:           p.Name,
+		DisplayName:    p.DisplayName,
+		State:          state,
+		IsolationClass: protoIsolationClassToIsolationClass[p.IsolationClass],
+		Labels:         p.Labels,
+		Annotations:    p.Annotations,
+		CreatedAt:      timestampToTime(p.CreatedAt),
+		UpdatedAt:      timestampToTime(p.UpdatedAt),
 	}
 
 	if p.ComputeQuota != nil {

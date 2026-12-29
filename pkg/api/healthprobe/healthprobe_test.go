@@ -27,7 +27,7 @@ func (c *fixedChecker) Check(ctx context.Context) health.ComponentHealth {
 		Name:    c.name,
 		Status:  c.status,
 		Message: "secret-message-" + c.name,
-		Details: map[string]interface{}{"address": "10.9.8.7"},
+		Details: map[string]interface{}{"address": "203.0.113.7"},
 	}
 }
 
@@ -94,7 +94,7 @@ func TestHandlers_BodyCarriesNoComponent(t *testing.T) {
 	registry := newTestRegistry(t, health.StatusHealthy, health.StatusUnhealthy)
 	for _, path := range []string{HealthPath, LivenessPath, ReadinessPath} {
 		body := serve(t, registry, path).Body.String()
-		for _, leak := range []string{"component-", "secret-message", "10.9.8.7"} {
+		for _, leak := range []string{"component-", "secret-message", "203.0.113.7"} {
 			if strings.Contains(body, leak) {
 				t.Errorf("GET %s body %s leaks %q", path, body, leak)
 			}

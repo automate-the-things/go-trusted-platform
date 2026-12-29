@@ -469,6 +469,41 @@ func TestKMSCreateKey_Success(t *testing.T) {
 	}
 }
 
+// TestKMSCreateKey_ForwardsMetadata checks that the one generate call carries
+// the description, tags and owner the tool was given.
+func TestKMSCreateKey_ForwardsMetadata(t *testing.T) {
+	var got *service.GenerateKeyRequest
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		KMSService: &mockKMSServiceForMCPTests{
+			generateKeyFunc: func(_ context.Context, req *service.GenerateKeyRequest) (*service.GenerateKeyResponse, error) {
+				got = req
+				return &service.GenerateKeyResponse{Key: &service.KeyHandle{KeyID: req.Name, Version: 1}}, nil
+			},
+		},
+		Logger: slog.Default(),
+	})
+
+	if _, err := provider.KMSCreateKey(context.Background(), &mcp.KMSCreateKeyRequest{
+		Name:        "tagged-key",
+		Description: "a description",
+		Algorithm:   "AES-256-GCM",
+		KeyUsage:    []string{"ENCRYPT"},
+		Tags:        map[string]string{"team": "security"},
+		Owner:       "an-owner",
+	}); err != nil {
+		t.Fatalf("KMSCreateKey: %v", err)
+	}
+	if got == nil {
+		t.Fatal("no generate request reached the KMS service")
+	}
+	if got.Description != "a description" || got.Owner != "an-owner" {
+		t.Errorf("description=%q owner=%q, want the requested values", got.Description, got.Owner)
+	}
+	if len(got.Tags) != 1 || got.Tags["team"] != "security" {
+		t.Errorf("tags = %v, want team=security", got.Tags)
+	}
+}
+
 func TestKMSCreateKey_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	mockKMS := &mockKMSServiceForMCPTests{

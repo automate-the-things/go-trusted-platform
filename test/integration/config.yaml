@@ -37,7 +37,7 @@ quicbaas:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -46,6 +46,7 @@ certificate-authority:
   require-password: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -90,6 +91,7 @@ certificate-authority:
           - test@localhost
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software

@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func (m *mockLBGatewayService) GetPerfConntrack(ctx context.Context, req *platfo
 func admitAll(next http.Handler) http.Handler { return next }
 
 // newGatewayStatusTestRouter mounts the load balancer, NAT64 and perf
-// routers on one mux, each behind guard.
+// routers on one mux, each behind guard; a nil guard is left unset.
 func newGatewayStatusTestRouter(t *testing.T, svc platformv1.GatewayServiceServer, guard func(http.Handler) http.Handler) *mux.Router {
 	t.Helper()
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
@@ -174,7 +175,7 @@ func testVIPStatus(address string, port uint32) *platformv1.VIPStatus {
 			Address:   address,
 			Port:      port,
 			Protocol:  "tcp",
-			Algorithm: "round_robin",
+			Algorithm: "round-robin",
 		},
 		CtZone:  7,
 		GroupId: 42,
@@ -207,14 +208,14 @@ func TestLBRouter_AddVIP(t *testing.T) {
 		Address:   "198.51.100.5",
 		Port:      443,
 		Protocol:  "tcp",
-		Algorithm: "round_robin",
+		Algorithm: "round-robin",
 		Backends:  []rest.LBBackend{{Address: "192.0.2.10", Port: 8080, Weight: 3}},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
 	vip := got.GetVip()
-	if vip.GetAddress() != "198.51.100.5" || vip.GetPort() != 443 || vip.GetProtocol() != "tcp" || vip.GetAlgorithm() != "round_robin" {
+	if vip.GetAddress() != "198.51.100.5" || vip.GetPort() != 443 || vip.GetProtocol() != "tcp" || vip.GetAlgorithm() != "round-robin" {
 		t.Fatalf("backend got VIP %+v", vip)
 	}
 	if len(vip.GetBackends()) != 1 || vip.GetBackends()[0].GetPort() != 8080 || vip.GetBackends()[0].GetWeight() != 3 {
@@ -402,6 +403,74 @@ func TestLBRouter_RefusesBadPort(t *testing.T) {
 				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls)
 			}
 		})
+	}
+}
+
+// TestLBRouter_RefusesOversizedBody: add and replace stop reading a body
+// past maxLBRequestBody and answer 400 with no backend call.
+func TestLBRouter_RefusesOversizedBody(t *testing.T) {
+	oversized := `{"address":"` + strings.Repeat("a", maxLBRequestBody) + `","port":443,"protocol":"tcp"}`
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/sdn/gateway/lb/vips"},
+		{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends"},
+	} {
+		t.Run(rt.method, func(t *testing.T) {
+			svc := &mockLBGatewayService{}
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(oversized))
+			rec := httptest.NewRecorder()
+			newGatewayStatusTestRouter(t, svc, admitAll).ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", rec.Code)
+			}
+			if svc.calls != 0 {
+				t.Fatalf("an oversized body reached the backend")
+			}
+		})
+	}
+}
+
+// TestLBRouter_RefusesDataAfterTheBody: a complete, valid first JSON value
+// does not admit what follows it. A stream of unknown length that runs past
+// maxLBRequestBody after that value, and one that carries a second value,
+// both answer 400 with no backend call; trailing white space within the cap
+// is still accepted.
+func TestLBRouter_RefusesDataAfterTheBody(t *testing.T) {
+	const valid = `{"address":"198.51.100.5","port":443,"protocol":"tcp",` +
+		`"backends":[{"address":"192.0.2.10","port":8080,"weight":1}]}`
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/sdn/gateway/lb/vips"},
+		{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends"},
+	} {
+		for _, tc := range []struct {
+			name, trailer string
+			refused       bool
+		}{
+			{"past the cap", strings.Repeat(" ", maxLBRequestBody), true},
+			{"second value", valid, true},
+			{"white space", "\n", false},
+		} {
+			t.Run(rt.method+" "+tc.name, func(t *testing.T) {
+				svc := &mockLBGatewayService{}
+				// A MultiReader hides the length, as a chunked body does.
+				req := httptest.NewRequest(rt.method, rt.path,
+					io.MultiReader(strings.NewReader(valid), strings.NewReader(tc.trailer)))
+				if req.ContentLength != -1 {
+					t.Fatalf("ContentLength = %d, want unknown", req.ContentLength)
+				}
+				rec := httptest.NewRecorder()
+				newGatewayStatusTestRouter(t, svc, admitAll).ServeHTTP(rec, req)
+				if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
+					t.Fatalf("status = %d, want refused = %v (body=%s)", rec.Code, tc.refused, rec.Body.String())
+				}
+				wantCalls := 1
+				if tc.refused {
+					wantCalls = 0
+				}
+				if svc.calls != wantCalls {
+					t.Fatalf("backend called %d times, want %d", svc.calls, wantCalls)
+				}
+			})
+		}
 	}
 }
 

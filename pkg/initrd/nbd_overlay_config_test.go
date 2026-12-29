@@ -39,9 +39,9 @@ func testWGKey(b byte) string {
 func deliveredConfigJSON(mutate func(string) string) []byte {
 	doc := `{"hostname":"node-7","diskless_nbd":{` +
 		`"overlay":{"interface":"wg-nbd","private_key":"` + testWGKey(1) + `",` +
-		`"address":"10.99.0.7/32","peer_public_key":"` + testWGKey(2) + `",` +
-		`"peer_endpoint":"192.0.2.1:51820","routes":["10.99.0.0/24"]},` +
-		`"nbd_server":"10.99.0.1:10809","export":"node-7-root"}}`
+		`"address":"198.51.100.7/32","peer_public_key":"` + testWGKey(2) + `",` +
+		`"peer_endpoint":"192.0.2.1:51820","routes":["198.51.100.0/24"]},` +
+		`"nbd_server":"198.51.100.1:10809","export":"node-7-root"}}`
 	if mutate != nil {
 		doc = mutate(doc)
 	}
@@ -75,16 +75,16 @@ func TestDeliveredDeviceConfig_KeysFromDeviceConfigOnly(t *testing.T) {
 	if got := base64.StdEncoding.EncodeToString(cfg.Tunnel.PeerPublicKey); got != testWGKey(2) {
 		t.Errorf("PeerPublicKey = %s", got)
 	}
-	if cfg.Tunnel.Address != netip.MustParsePrefix("10.99.0.7/32") {
+	if cfg.Tunnel.Address != netip.MustParsePrefix("198.51.100.7/32") {
 		t.Errorf("Address = %s", cfg.Tunnel.Address)
 	}
 	if cfg.Tunnel.PeerEndpoint != netip.MustParseAddrPort("192.0.2.1:51820") {
 		t.Errorf("PeerEndpoint = %s", cfg.Tunnel.PeerEndpoint)
 	}
-	if len(cfg.Tunnel.Routes) != 1 || cfg.Tunnel.Routes[0] != netip.MustParsePrefix("10.99.0.0/24") {
+	if len(cfg.Tunnel.Routes) != 1 || cfg.Tunnel.Routes[0] != netip.MustParsePrefix("198.51.100.0/24") {
 		t.Errorf("Routes = %v", cfg.Tunnel.Routes)
 	}
-	if cfg.NBDServer != netip.MustParseAddrPort("10.99.0.1:10809") || cfg.Export != "node-7-root" {
+	if cfg.NBDServer != netip.MustParseAddrPort("198.51.100.1:10809") || cfg.Export != "node-7-root" {
 		t.Errorf("NBD = %s %q", cfg.NBDServer, cfg.Export)
 	}
 }
@@ -143,7 +143,7 @@ func TestDeliveredDeviceConfig_Refuses(t *testing.T) {
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "peer_public_key"},
 		{"bad address", func() *DeliveredDeviceConfig {
-			raw := deliveredConfigJSON(replace(`"10.99.0.7/32"`, `"10.99.0.7"`))
+			raw := deliveredConfigJSON(replace(`"198.51.100.7/32"`, `"198.51.100.7"`))
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "address"},
 		{"bad endpoint", func() *DeliveredDeviceConfig {
@@ -151,7 +151,7 @@ func TestDeliveredDeviceConfig_Refuses(t *testing.T) {
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "peer_endpoint"},
 		{"bad route", func() *DeliveredDeviceConfig {
-			raw := deliveredConfigJSON(replace(`"10.99.0.0/24"`, `"nope"`))
+			raw := deliveredConfigJSON(replace(`"198.51.100.0/24"`, `"nope"`))
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "routes"},
 		{"bad interface", func() *DeliveredDeviceConfig {
@@ -159,7 +159,7 @@ func TestDeliveredDeviceConfig_Refuses(t *testing.T) {
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "interface"},
 		{"bad nbd server", func() *DeliveredDeviceConfig {
-			raw := deliveredConfigJSON(replace(`"10.99.0.1:10809"`, `"10.99.0.1"`))
+			raw := deliveredConfigJSON(replace(`"198.51.100.1:10809"`, `"198.51.100.1"`))
 			return &DeliveredDeviceConfig{Fetcher: &fakeDeviceConfigFetcher{raw: raw}, Identity: enrolledIdentity()}
 		}, "nbd_server"},
 	}

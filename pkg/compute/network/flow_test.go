@@ -391,7 +391,7 @@ func TestFlowManager_InstallRule(t *testing.T) {
 			Type:     FlowRuleTypeDrop,
 			Priority: 500,
 			VLAN:     0,
-			Match:    &FlowMatch{IPSrc: "10.0.0.1/32"},
+			Match:    &FlowMatch{IPSrc: "192.0.2.1/32"},
 			Actions:  []FlowAction{{Type: FlowActionTypeDrop}},
 		}
 

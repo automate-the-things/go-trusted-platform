@@ -13,6 +13,28 @@
 
 package qemu
 
+import (
+	"errors"
+	"strconv"
+)
+
+// ErrInterfaceHeldByGuest is returned when the guest has not given a network
+// device up before the caller's context ended. The device and its back end
+// are still there, and the removal can be asked for again.
+var ErrInterfaceHeldByGuest = errors.New("the guest still holds the network interface")
+
+// ErrNoRootPort is returned when a machine has no PCIe root port left for
+// another hot-plugged device.
+type ErrNoRootPort struct {
+	// Ports is the number of root ports the machine was started with.
+	Ports int
+}
+
+// Error implements the error interface.
+func (e ErrNoRootPort) Error() string {
+	return "all " + strconv.Itoa(e.Ports) + " PCIe root ports of the machine are in use"
+}
+
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap
 // another error.

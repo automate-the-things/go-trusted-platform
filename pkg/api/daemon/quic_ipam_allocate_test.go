@@ -29,14 +29,14 @@ import (
 )
 
 // newQUICIPAMAdapter returns the daemon's QUIC gateway adapter over a real
-// memory allocator holding pool "p1" (10.9.0.0/29) and pool "p2".
+// memory allocator holding pool "p1" (198.19.90.0/29) and pool "p2".
 func newQUICIPAMAdapter(t *testing.T) (*fullGatewayQUICAdapter, ipam.Allocator) {
 	t.Helper()
 	alloc := ipamBackends.NewMemoryBackend()
 	t.Cleanup(func() { _ = alloc.Close() })
 	ctx := context.Background()
-	require.NoError(t, alloc.CreatePool(ctx, &ipam.Pool{ID: "p1", Name: "p1", CIDR: netip.MustParsePrefix("10.9.0.0/29")}))
-	require.NoError(t, alloc.CreatePool(ctx, &ipam.Pool{ID: "p2", Name: "p2", CIDR: netip.MustParsePrefix("10.9.1.0/29")}))
+	require.NoError(t, alloc.CreatePool(ctx, &ipam.Pool{ID: "p1", Name: "p1", CIDR: netip.MustParsePrefix("198.19.90.0/29")}))
+	require.NoError(t, alloc.CreatePool(ctx, &ipam.Pool{ID: "p2", Name: "p2", CIDR: netip.MustParsePrefix("198.19.91.0/29")}))
 	return newFullGatewayQUICAdapter(alloc, nil, nil, nil, nil, nil), alloc
 }
 
@@ -68,11 +68,11 @@ func TestQUICAllocate_SpecificAddressAndConflict(t *testing.T) {
 	ctx := context.Background()
 	a, _ := newQUICIPAMAdapter(t)
 
-	info, err := a.AllocateIP(ctx, "p1", &quic.AllocateIPOptions{Owner: "dev-1", IPAddress: "10.9.0.5", Type: "static"})
+	info, err := a.AllocateIP(ctx, "p1", &quic.AllocateIPOptions{Owner: "dev-1", IPAddress: "198.19.90.5", Type: "static"})
 	require.NoError(t, err)
-	assert.Equal(t, "10.9.0.5", info.IPAddress)
+	assert.Equal(t, "198.19.90.5", info.IPAddress)
 
-	_, err = a.AllocateIP(ctx, "p1", &quic.AllocateIPOptions{Owner: "dev-2", IPAddress: "10.9.0.5"})
+	_, err = a.AllocateIP(ctx, "p1", &quic.AllocateIPOptions{Owner: "dev-2", IPAddress: "198.19.90.5"})
 	assert.ErrorIs(t, err, quic.ErrGatewayIPAlreadyAllocated)
 }
 
@@ -113,7 +113,7 @@ func TestQUICRelease_Errors(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.ErrorIs(t, a.ReleaseIP(ctx, "", "garbage"), quic.ErrGatewayInvalidIPAddress)
-	assert.ErrorIs(t, a.ReleaseIP(ctx, "", "10.9.0.6"), quic.ErrGatewayAllocationNotFound)
+	assert.ErrorIs(t, a.ReleaseIP(ctx, "", "198.19.90.6"), quic.ErrGatewayAllocationNotFound)
 	assert.ErrorIs(t, a.ReleaseIP(ctx, "p2", info.IPAddress), quic.ErrGatewayAllocationNotFound,
 		"an address held in another pool is not released")
 
@@ -160,7 +160,7 @@ func TestActiveAllocations_ExcludesExpired(t *testing.T) {
 	ctx := context.Background()
 	_, alloc := newQUICIPAMAdapter(t)
 	require.NoError(t, alloc.CreatePool(ctx, &ipam.Pool{
-		ID: "idle", Name: "idle", CIDR: netip.MustParsePrefix("10.9.2.0/29"), InactivityTimeout: time.Nanosecond,
+		ID: "idle", Name: "idle", CIDR: netip.MustParsePrefix("198.19.92.0/29"), InactivityTimeout: time.Nanosecond,
 	}))
 
 	kept, err := alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: "a"})

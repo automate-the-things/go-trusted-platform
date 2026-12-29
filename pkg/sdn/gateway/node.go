@@ -58,6 +58,10 @@ const (
 	// hub device and serves VPNPlaneService. EnabledServices enables it with
 	// the management VPN when its data-planes offer wireguard (#1698).
 	ServiceVPNWireGuard = "vpn-wireguard"
+	// ServiceInspection is the inspection of a tenant's outbound TLS
+	// (docs/gateway-inspection/). It runs the backend the assembly injects;
+	// without one it is refused.
+	ServiceInspection = "inspection"
 )
 
 // Gateway manages the lifecycle and operations of a gateway node.
@@ -648,7 +652,7 @@ func (g *Gateway) LBService() (*loadbalancer.Service, bool) {
 func (g *Gateway) lbService() (*loadbalancer.Service, error) {
 	svc, ok := g.LBService()
 	if !ok {
-		return nil, &ErrServiceNotActive{Service: ServiceLoadBalancer}
+		return nil, g.serviceNotActive(ServiceLoadBalancer)
 	}
 	return svc, nil
 }
@@ -752,7 +756,7 @@ func (g *Gateway) NAT64Service() (*nat64.Service, bool) {
 func (g *Gateway) NAT64Status(ctx context.Context) (nat64.Health, error) {
 	svc, ok := g.NAT64Service()
 	if !ok {
-		return nat64.Health{}, &ErrServiceNotActive{Service: ServiceNAT64}
+		return nat64.Health{}, g.serviceNotActive(ServiceNAT64)
 	}
 	return svc.Health(), nil
 }

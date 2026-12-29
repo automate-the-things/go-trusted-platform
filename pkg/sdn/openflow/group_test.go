@@ -20,6 +20,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestGroupMod_GoldenBytes verifies the OFPT_GROUP_MOD wire encoding against
@@ -240,6 +243,32 @@ func TestParseGroupDesc_Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestClient_FlushConntrackZone checks the message against the layout of
+// NXT_CT_FLUSH_ZONE and that a refusal of the switch is returned.
+func TestClient_FlushConntrackZone(t *testing.T) {
+	server, client := connectMock(t)
+	require.NoError(t, client.FlushConntrackZone(context.Background(), 0x1234))
+
+	server.mu.Lock()
+	assert.Equal(t, [][]byte{{
+		0x00, 0x00, 0x23, 0x20, // vendor
+		0x00, 0x00, 0x00, 0x1d, // subtype 29
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // zero
+		0x12, 0x34, // zone
+	}}, server.receivedExperimenters)
+	server.sendErrorOnExperimenter = true
+	server.errorType = 1
+	server.errorCode = 3
+	server.mu.Unlock()
+
+	var ofErr *OFError
+	require.ErrorAs(t, client.FlushConntrackZone(context.Background(), 1), &ofErr)
+	assert.Equal(t, uint16(1), ofErr.Type)
+
+	require.NoError(t, client.Disconnect())
+	require.ErrorIs(t, client.FlushConntrackZone(context.Background(), 1), ErrNotConnected)
 }
 
 // TestClient_GroupOperations tests group add/modify/delete against the mock server

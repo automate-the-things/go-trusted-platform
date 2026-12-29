@@ -33,7 +33,8 @@ const bytesPerGiB int64 = 1 << 30
 // uses so tests can inject a fake QMP seam.
 type diskMonitorOps interface {
 	BlockdevAddQcow2(ctx context.Context, nodeName, filename string) error
-	AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName string) error
+	RootPortsInUse(ctx context.Context) ([]string, error)
+	AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName, rootPort string) error
 	DeviceDel(ctx context.Context, deviceID string) error
 	BlockdevDel(ctx context.Context, nodeName string) error
 	BlockResize(ctx context.Context, nodeName, device string, sizeBytes int64) error
@@ -77,8 +78,10 @@ func nextVirtioSlot(disks []DiskInfo) int {
 }
 
 // AttachDisk hot-plugs a virtio-blk disk onto a running VM. It performs the QMP
-// two-step (blockdev-add then device_add), creating the backing qcow2 image
-// first when it does not yet exist, and records the disk on the instance.
+// two-step (blockdev-add then device_add on a free root port), creating the
+// backing qcow2 image first when it does not yet exist, and records the disk
+// on the instance. A machine with no free root port is refused with
+// ErrInvalidState and qemu.ErrNoRootPort.
 func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, req DiskAttachRequest) (*DiskInfo, error) {
 	if instanceID == "" {
 		return nil, ErrInvalidInstanceID
@@ -123,6 +126,23 @@ func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, re
 		}
 	}
 
+	mon, err := vmDiskMonitorFor(ctx, o, inst)
+	if err != nil {
+		return nil, err
+	}
+
+	// Pick the root port first: a full machine must not leave a new image or
+	// a block node behind. QEMU is asked, not the disk list, because a
+	// detached disk keeps its port until the guest lets go.
+	used, err := mon.RootPortsInUse(ctx)
+	if err != nil {
+		return nil, &WrappedError{Msg: "reading the root ports failed", Err: err}
+	}
+	rootPort, err := qemu.FreeRootPort(used)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidState, Cause: err}
+	}
+
 	// Create the backing image on demand.
 	if _, statErr := os.Stat(req.Path); statErr != nil {
 		if !os.IsNotExist(statErr) {
@@ -136,18 +156,13 @@ func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, re
 		}
 	}
 
-	mon, err := vmDiskMonitorFor(ctx, o, inst)
-	if err != nil {
-		return nil, err
-	}
-
 	nodeName := "node-" + diskID
 	deviceID := "disk-" + diskID
 
 	if err := mon.BlockdevAddQcow2(ctx, nodeName, req.Path); err != nil {
 		return nil, &WrappedError{Msg: "blockdev-add failed", Err: err}
 	}
-	if err := mon.AddVirtioBlkDevice(ctx, deviceID, nodeName); err != nil {
+	if err := mon.AddVirtioBlkDevice(ctx, deviceID, nodeName, rootPort); err != nil {
 		// Roll back the orphaned block node so a retry can succeed.
 		if delErr := mon.BlockdevDel(ctx, nodeName); delErr != nil {
 			o.logger.Warnf("disk attach rollback: blockdev-del %s failed: %v", nodeName, delErr)

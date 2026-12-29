@@ -20,7 +20,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 // platformTenantManager builds the platform tenant.Manager the daemon serves
@@ -34,8 +36,9 @@ import (
 // answered every call with "tenant manager not initialized", served no
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
-// The manager is IAM-only: DEK isolation and the VLAN, quota and bridge
-// subsystems stay off until they are constructed at startup too (#721).
+// The manager is IAM-only: DEK isolation, quota enforcement and the VLAN and
+// bridge subsystems stay off until they are constructed at startup too (#721).
+// The tenants' limits are kept in the platform's store (#4112).
 func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if a == nil {
 		return nil
@@ -50,7 +53,15 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role())
+	// quotaStore stays an untyped nil without a store, which the manager
+	// reads as limits kept in memory.
+	var quotaStore quota.RecordStore
+	if store, err := quicbaas.NewQuotaStore(a.QuicBaaSService()); err != nil {
+		logger.Warn("tenant quotas are not stored and are lost at a restart", "error", err)
+	} else {
+		quotaStore = store
+	}
+	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), quotaStore)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
 		return nil
@@ -72,15 +83,16 @@ func platformTenantID(a *app.App) string {
 }
 
 // newIAMOnlyTenantManager constructs a tenant.Manager over the IAM tenant
-// client with the subsystems that are not yet constructed at startup turned
-// off, so NewManager does not refuse it for a missing DEK, VLAN or bridge
-// dependency.
-func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler) (*tenant.Manager, error) {
+// client and the quota store with the subsystems that are not yet constructed
+// at startup turned off, so NewManager does not refuse it for a missing DEK,
+// VLAN or bridge dependency. A nil quota store keeps the limits in memory.
+func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, qs quota.RecordStore) (*tenant.Manager, error) {
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = false
 	return tenant.NewManager(&tenant.ManagerConfig{
 		IAMTenantClient: tc,
 		IAMRoleClient:   rc,
+		QuotaStore:      qs,
 		Config:          cfg,
 		Logger:          slog.Default(),
 	})

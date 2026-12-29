@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
 type fakeDiskMon struct {
@@ -33,6 +35,10 @@ type fakeDiskMon struct {
 	resizeDevice []string
 	resizeSize   []int64
 
+	deviceAddPort []string
+	portsInUse    []string
+	portsErr      error
+
 	addErr    error
 	devAddErr error
 	devDelErr error
@@ -43,8 +49,12 @@ func (f *fakeDiskMon) BlockdevAddQcow2(ctx context.Context, nodeName, filename s
 	f.blockdevAdd = append(f.blockdevAdd, nodeName)
 	return f.addErr
 }
-func (f *fakeDiskMon) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName string) error {
+func (f *fakeDiskMon) RootPortsInUse(ctx context.Context) ([]string, error) {
+	return f.portsInUse, f.portsErr
+}
+func (f *fakeDiskMon) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName, rootPort string) error {
 	f.deviceAdd = append(f.deviceAdd, deviceID)
+	f.deviceAddPort = append(f.deviceAddPort, rootPort)
 	return f.devAddErr
 }
 func (f *fakeDiskMon) DeviceDel(ctx context.Context, deviceID string) error {
@@ -191,6 +201,44 @@ func TestAttachDisk_DeviceAddRollback(t *testing.T) {
 	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d1", Path: diskPath})
 	require.Error(t, err)
 	assert.Equal(t, []string{"node-d1"}, mon.blockdevDel, "orphaned node must be rolled back")
+}
+
+func TestAttachDisk_TakesARootPort(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	diskPath := filepath.Join(wd, "d.qcow2")
+	require.NoError(t, os.WriteFile(diskPath, []byte("x"), 0o644))
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+
+	// QEMU says which ports are taken: rp1 by an interface, and rp2 by a disk
+	// already detached that the guest has not let go of.
+	mon := &fakeDiskMon{portsInUse: []string{"rp1", "rp2"}}
+	installDiskSeams(t, mon, nil)
+
+	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d1", Path: diskPath})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"rp3"}, mon.deviceAddPort)
+}
+
+func TestAttachDisk_NoRootPortLeft(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+
+	mon := &fakeDiskMon{portsInUse: []string{"rp1", "rp2", "rp3", "rp4", "rp5", "rp6", "rp7", "rp8"}}
+	imgCalls := installDiskSeams(t, mon, nil)
+
+	_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d9", Path: filepath.Join(wd, "new.qcow2"), SizeGB: 1})
+	var full qemu.ErrNoRootPort
+	require.ErrorAs(t, err, &full)
+	assert.Equal(t, 8, full.Ports)
+	assert.ErrorIs(t, err, ErrInvalidState, "the transports answer a failed precondition")
+	assert.Empty(t, *imgCalls, "no image is made for a disk that cannot be attached")
+	assert.Empty(t, mon.blockdevAdd)
+
+	mon.portsInUse, mon.portsErr = nil, errors.New("qom-list boom")
+	_, err = orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{ID: "d9", Path: filepath.Join(wd, "new.qcow2"), SizeGB: 1})
+	assert.ErrorIs(t, err, mon.portsErr)
 }
 
 func TestDetachDisk(t *testing.T) {

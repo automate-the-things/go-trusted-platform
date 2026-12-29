@@ -459,7 +459,7 @@ func TestExecuteDNSAddRecord_ServiceError(t *testing.T) {
 	args := map[string]interface{}{
 		"name":        "test.example.com",
 		"record_type": "A",
-		"value":       "192.168.1.1",
+		"value":       "198.51.100.1",
 		"ttl":         float64(300),
 	}
 

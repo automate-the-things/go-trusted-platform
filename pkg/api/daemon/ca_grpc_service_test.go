@@ -233,7 +233,7 @@ func TestCAGRPCService_IssueCertificate_Success(t *testing.T) {
 			ExtKeyUsage:  []string{"SERVER_AUTH", "CLIENT_AUTH"},
 			Sans: &platformv1.SubjectAlternativeNames{
 				DnsNames:    []string{"test.example.com", "www.example.com"},
-				IpAddresses: []string{"192.168.1.1"},
+				IpAddresses: []string{"192.0.2.1"},
 			},
 			StoreType: "software",
 		},
@@ -996,7 +996,7 @@ func TestCAGRPCService_RenewCertificate_WithNewSANs(t *testing.T) {
 		ValidDays: 365,
 		NewSans: &platformv1.SubjectAlternativeNames{
 			DnsNames:    []string{"new.example.com"},
-			IpAddresses: []string{"10.0.0.1"},
+			IpAddresses: []string{"198.18.0.1"},
 		},
 	})
 
@@ -2379,7 +2379,7 @@ func createTestCertificateWithSANs(t *testing.T) *x509.Certificate {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		DNSNames:              []string{"test.example.com", "www.example.com"},
-		IPAddresses:           []net.IP{net.ParseIP("192.168.1.1")},
+		IPAddresses:           []net.IP{net.ParseIP("192.0.2.1")},
 		EmailAddresses:        []string{"test@example.com"},
 		URIs:                  []*url.URL{{Scheme: "https", Host: "example.com"}},
 	}

@@ -43,19 +43,19 @@ gateway:
     version: rev-4
     load-balancer:
       vips:
-        - address: 10.0.200.10
+        - address: 198.51.100.10
           port: 443
           protocol: tcp
           backends:
-            - address: 10.0.100.11
+            - address: 192.0.2.11
               port: 8443
               weight: 2
     nat:
-      snat-internal-cidr: 10.0.100.0/24
+      snat-internal-cidr: 192.0.2.0/24
       dnat:
         - protocol: tcp
           external: 203.0.113.10:2222
-          internal: 10.0.100.5:22
+          internal: 192.0.2.5:22
 `)
 	cfg, err := src.DesiredConfig("node-01-gateway")
 	require.NoError(t, err)

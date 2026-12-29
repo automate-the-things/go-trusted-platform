@@ -59,6 +59,18 @@ var ErrLUKSMalformedBody = errors.New("luks: malformed request body")
 // refusal stands until the SDK seam for a PIN-capable handler ships (#584).
 var ErrLUKSFIDO2PINUnsupported = errors.New("luks: fido2 require-pin is refused: the SDK has no PIN-capable fido2 handler yet (SDK seam #584)")
 
+// ErrLUKSFIDO2NotWired indicates the LUKS backend has no FIDO2 handler, so a
+// FIDO2 enrolment cannot start.
+var ErrLUKSFIDO2NotWired = errors.New("luks backend: fido2 handler not configured")
+
+// ErrLUKSTPMNotWired indicates the LUKS backend has no TPM handler, so a TPM
+// enrolment cannot start.
+var ErrLUKSTPMNotWired = errors.New("luks backend: tpm handler not configured")
+
+// ErrLUKSHardwareUnavailable indicates a handler is configured but its
+// hardware (TPM device, FIDO2 authenticator) could not be reached.
+var ErrLUKSHardwareUnavailable = errors.New("luks backend: hardware unavailable")
+
 // LUKSKeyType enumerates the LUKS2 keyslot backends.
 type LUKSKeyType string
 

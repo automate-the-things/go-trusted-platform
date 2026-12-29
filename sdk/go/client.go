@@ -16,6 +16,7 @@ package platform
 import (
 	"context"
 	"os"
+	"sync"
 
 	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -320,10 +321,21 @@ func isRootUser() bool {
 }
 
 // platformClient is the concrete implementation of the Client interface.
+//
+// It is safe for concurrent use: a service accessor racing Close returns
+// either a working service client, whose calls then fail with the closed
+// connection's error, or nil.
 type platformClient struct {
 	adapter  transport.Adapter
-	services *ServiceClients
 	protocol Protocol
+
+	// closeMu lets one Close run at a time. It is separate from mu so an
+	// accessor never waits for the connection to tear down.
+	closeMu sync.Mutex
+
+	// mu guards services and quicbaas, which Close clears.
+	mu       sync.RWMutex
+	services *ServiceClients
 
 	// quicbaas is the QuicBaaS SDK client used to reach quicbaasd.
 	// It is constructed lazily by newClientFromAdapter when the
@@ -456,67 +468,91 @@ func (c *platformClient) initQuicBaaSClient(opts *Options) {
 	c.quicbaas = sdk
 }
 
+// loadServices returns the service clients, or nil when the client has no
+// connection or has been closed.
+func (c *platformClient) loadServices() *ServiceClients {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.services
+}
+
+// loadQuicBaaS returns the QuicBaaS SDK client, or nil when none was
+// configured or it has been closed.
+func (c *platformClient) loadQuicBaaS() quicbaassdk.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.quicbaas
+}
+
 // Daemon returns the platform daemon service client.
 func (c *platformClient) Daemon() platformv1.PlatformDaemonClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Daemon
+	return services.Daemon
 }
 
 // TPM returns the TPM service client.
 func (c *platformClient) TPM() platformv1.TPMServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.TPM
+	return services.TPM
 }
 
 // CA returns the CA service client.
 func (c *platformClient) CA() platformv1.CAServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.CA
+	return services.CA
 }
 
 // Device returns the device service client.
 func (c *platformClient) Device() platformv1.DeviceServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Device
+	return services.Device
 }
 
 // VTPM returns the virtual TPM service client.
 func (c *platformClient) VTPM() platformv1.VTPMServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.VTPM
+	return services.VTPM
 }
 
 // IAM returns the IAM service client.
 func (c *platformClient) IAM() platformv1.PlatformIAMServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.IAM
+	return services.IAM
 }
 
 // KMS returns the KMS service client.
 func (c *platformClient) KMS() platformv1.KeyManagementServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.KMS
+	return services.KMS
 }
 
 func (c *platformClient) DEK() kmspb.DEKManagementClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.DEK
+	return services.DEK
 }
 
 // Barrier returns the barrier service client.
@@ -527,226 +563,254 @@ func (c *platformClient) DEK() kmspb.DEKManagementClient {
 // on the interface for legacy non-CLI callers that still talk to
 // platformd's local BarrierServiceClient.
 func (c *platformClient) Barrier() platformv1.BarrierServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Barrier
+	return services.Barrier
 }
 
 // SDN returns the SDN service client.
 func (c *platformClient) SDN() platformv1.SDNServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.SDN
+	return services.SDN
 }
 
 // Compute returns the compute service client.
 func (c *platformClient) Compute() platformv1.ComputeServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Compute
+	return services.Compute
 }
 
 // BMC returns the BMC service client.
 func (c *platformClient) BMC() platformv1.BMCServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.BMC
+	return services.BMC
 }
 
 // IDevID returns the IDevID service client.
 func (c *platformClient) IDevID() platformv1.IDevIDServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.IDevID
+	return services.IDevID
 }
 
 // Attestation returns the attestation service client.
 func (c *platformClient) Attestation() platformv1.AttestationServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Attestation
+	return services.Attestation
 }
 
 // Tenant returns the tenant service client.
 func (c *platformClient) Tenant() platformv1.TenantServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Tenant
+	return services.Tenant
 }
 
 // PXE returns the PXE service client.
 func (c *platformClient) PXE() platformv1.PXEServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.PXE
+	return services.PXE
 }
 
 // DNS returns the DNS service client.
 func (c *platformClient) DNS() platformv1.DNSServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.DNS
+	return services.DNS
 }
 
 // NTP returns the time-synchronization service client.
 func (c *platformClient) NTP() platformv1.NTPServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.NTP
+	return services.NTP
 }
 
 // VPN returns the management-VPN control-plane service client.
 func (c *platformClient) VPN() platformv1.VPNServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.VPN
+	return services.VPN
 }
 
 // Gateway returns the Gateway service client.
 func (c *platformClient) Gateway() platformv1.GatewayServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Gateway
+	return services.Gateway
 }
 
 // Proxy returns the Proxy service client.
 func (c *platformClient) Proxy() platformv1.ProxyServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Proxy
+	return services.Proxy
 }
 
 // Overlay returns the Overlay service client.
 func (c *platformClient) Overlay() platformv1.OverlayServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Overlay
+	return services.Overlay
 }
 
 // Registry returns the Registry service client.
 func (c *platformClient) Registry() platformv1.RegistryServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Registry
+	return services.Registry
 }
 
 // Cluster returns the Cluster service client.
 func (c *platformClient) Cluster() platformv1.ClusterServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Cluster
+	return services.Cluster
 }
 
 // PIV returns the PIV smartcard service client.
 func (c *platformClient) PIV() platformv1.PIVServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.PIV
+	return services.PIV
 }
 
 // FIDO2 returns the FIDO2 authenticator service client.
 func (c *platformClient) FIDO2() platformv1.FIDO2ServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.FIDO2
+	return services.FIDO2
 }
 
 // Ceremony returns the ceremony service client.
 func (c *platformClient) Ceremony() platformv1.CeremonyServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Ceremony
+	return services.Ceremony
 }
 
 // LUKS returns the LUKS volume service client.
 func (c *platformClient) LUKS() platformv1.LUKSServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.LUKS
+	return services.LUKS
 }
 
 // Invitation returns the tenant invitation service client.
 func (c *platformClient) Invitation() platformv1.InvitationServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Invitation
+	return services.Invitation
 }
 
 // EAB returns the ACME External Account Binding service client.
 func (c *platformClient) EAB() platformv1.EABServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.EAB
+	return services.EAB
 }
 
 // Switch returns the physical switch port service client.
 func (c *platformClient) Switch() platformv1.SwitchServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Switch
+	return services.Switch
 }
 
 // ConfigDelivery returns the config-delivery provisioning service client.
 func (c *platformClient) ConfigDelivery() platformv1.ConfigDeliveryServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.ConfigDelivery
+	return services.ConfigDelivery
 }
 
 // Cache returns the cache service client.
 func (c *platformClient) Cache() platformv1.CacheServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Cache
+	return services.Cache
 }
 
 // Scheduler returns the scheduler service client.
 func (c *platformClient) Scheduler() platformv1.SchedulerServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Scheduler
+	return services.Scheduler
 }
 
 // Messaging returns the messaging service client.
 func (c *platformClient) Messaging() platformv1.MessagingServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.Messaging
+	return services.Messaging
 }
 
 // ObjectStorage returns the object storage service client.
 func (c *platformClient) ObjectStorage() platformv1.ObjectStorageServiceClient {
-	if c.services == nil {
+	services := c.loadServices()
+	if services == nil {
 		return nil
 	}
-	return c.services.ObjectStorage
+	return services.ObjectStorage
 }
 
 // QuicBaaS returns the QuicBaaS SDK client used to reach quicbaasd.
@@ -761,24 +825,31 @@ func (c *platformClient) QuicBaaS() (quicbaassdk.Client, error) {
 	if c.quicbaasInitErr != nil {
 		return nil, c.quicbaasInitErr
 	}
-	if c.quicbaas == nil {
+	quicbaas := c.loadQuicBaaS()
+	if quicbaas == nil {
 		return nil, ErrQuicBaaSNotConfigured{}
 	}
-	return c.quicbaas, nil
+	return quicbaas, nil
 }
 
 // Close closes the client connection, including the QuicBaaS SDK
-// connection when one was constructed.
+// connection when one was constructed. It may be called while other
+// goroutines use the client.
 func (c *platformClient) Close() error {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+
 	// Close the QuicBaaS client first so its in-flight RPCs cancel
 	// before the platform adapter tears down.
-	if c.quicbaas != nil {
-		if qErr := c.quicbaas.Close(); qErr != nil {
+	if quicbaas := c.loadQuicBaaS(); quicbaas != nil {
+		if qErr := quicbaas.Close(); qErr != nil {
 			// Wrap with the platform protocol so consumers can match
 			// the close error with errors.As(ErrCloseFailed{}).
 			return ErrCloseFailed{Protocol: c.protocol, Err: qErr}
 		}
+		c.mu.Lock()
 		c.quicbaas = nil
+		c.mu.Unlock()
 	}
 
 	// Close platform adapter
@@ -787,7 +858,9 @@ func (c *platformClient) Close() error {
 			return ErrCloseFailed{Protocol: c.protocol, Err: err}
 		}
 	}
+	c.mu.Lock()
 	c.services = nil
+	c.mu.Unlock()
 	return nil
 }
 
@@ -810,12 +883,13 @@ func (c *platformClient) Ping(ctx context.Context) error {
 		return ErrNotConnected
 	}
 
-	if c.services == nil || c.services.Daemon == nil {
+	services := c.loadServices()
+	if services == nil || services.Daemon == nil {
 		return ErrServiceUnavailable{Service: "daemon"}
 	}
 
 	// Use GetVersion as a simple ping
-	_, err := c.services.Daemon.GetVersion(ctx, &platformv1.GetVersionRequest{})
+	_, err := services.Daemon.GetVersion(ctx, &platformv1.GetVersionRequest{})
 	if err != nil {
 		return ErrConnectionFailed{
 			Protocol: c.protocol,

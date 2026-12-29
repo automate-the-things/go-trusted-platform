@@ -33,7 +33,7 @@ import (
 // other boot model installs as before.
 func TestInstaller_NBDBootModel_RefusedWithoutTag(t *testing.T) {
 	for _, cmdline := range []string{
-		"alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809",
+		"alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809",
 		"alpine_start=autoinstall platform_boot_model=diskless-nbd",
 	} {
 		model, err := checkBootModel(cmdline)
@@ -48,7 +48,7 @@ func TestInstaller_NBDBootModel_RefusedWithoutTag(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, disklessroot.BootModel, model)
 
-	r := newInstallRecorder(t, "console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809")
+	r := newInstallRecorder(t, "console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809")
 	r.disk.On("CreatePartitionTable", mock.Anything, mock.Anything).Return(errors.New("disk touched")).Maybe()
 	err = r.installer.Install(context.Background())
 	assert.ErrorIs(t, err, disklessroot.ErrNBDNotBuilt)

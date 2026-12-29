@@ -85,7 +85,7 @@ func TestVIPEntry_Serialization(t *testing.T) {
 func TestVIPEntry_EntityID(t *testing.T) {
 	v1 := &VIPEntry{Address: "203.0.113.1/24"}
 	v2 := &VIPEntry{Address: "203.0.113.1/24"}
-	v3 := &VIPEntry{Address: "10.0.0.1/32"}
+	v3 := &VIPEntry{Address: "198.51.100.1/32"}
 
 	// Same address produces same ID.
 	assert.Equal(t, v1.EntityID(), v2.EntityID())
@@ -95,7 +95,7 @@ func TestVIPEntry_EntityID(t *testing.T) {
 }
 
 func TestVIPEntry_SetEntityID(t *testing.T) {
-	v := &VIPEntry{Address: "192.168.1.1/24"}
+	v := &VIPEntry{Address: "192.0.2.1/24"}
 	original := v.EntityID()
 
 	// SetEntityID is a no-op.
@@ -105,7 +105,7 @@ func TestVIPEntry_SetEntityID(t *testing.T) {
 
 func TestVIPEntry_JSONFields(t *testing.T) {
 	entry := &VIPEntry{
-		Address:   "10.0.0.1/32",
+		Address:   "198.51.100.1/32",
 		OwnerNode: "node-1",
 		Priority:  50,
 		LastSeen:  time.Date(2026, 4, 13, 12, 0, 0, 0, time.UTC),
@@ -135,8 +135,8 @@ func TestConnTrackEntry_Serialization(t *testing.T) {
 	entry := &ConnTrackEntry{
 		ID:          "ct-12345",
 		Protocol:    6,
-		SrcAddr:     "192.168.1.100",
-		DstAddr:     "10.0.0.1",
+		SrcAddr:     "192.0.2.100",
+		DstAddr:     "198.51.100.1",
 		SrcPort:     54321,
 		DstPort:     443,
 		State:       "ESTABLISHED",
@@ -193,7 +193,7 @@ func TestNATSessionEntry_Serialization(t *testing.T) {
 	entry := &NATSessionEntry{
 		ID:          "nat-1234",
 		ConnTrackID: "ct-1234",
-		OrigSrcAddr: "192.168.1.100",
+		OrigSrcAddr: "192.0.2.100",
 		OrigSrcPort: 54321,
 		TransAddr:   "203.0.113.1",
 		TransPort:   10001,
@@ -306,7 +306,7 @@ func TestBGPRouteEntry_Serialization(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	entry := &BGPRouteEntry{
 		Prefix:      "203.0.113.0/24",
-		NextHop:     "10.255.0.1",
+		NextHop:     "198.18.255.1",
 		ASPath:      []uint32{64512, 64515},
 		LocalPref:   100,
 		MED:         0,
@@ -338,7 +338,7 @@ func TestBGPRouteEntry_Serialization(t *testing.T) {
 func TestBGPRouteEntry_EntityID(t *testing.T) {
 	b1 := &BGPRouteEntry{Prefix: "203.0.113.0/24"}
 	b2 := &BGPRouteEntry{Prefix: "203.0.113.0/24"}
-	b3 := &BGPRouteEntry{Prefix: "10.0.0.0/8"}
+	b3 := &BGPRouteEntry{Prefix: "198.18.0.0/15"}
 
 	assert.Equal(t, b1.EntityID(), b2.EntityID())
 	assert.NotEqual(t, b1.EntityID(), b3.EntityID())
@@ -353,7 +353,7 @@ func TestBGPRouteEntry_SetEntityID(t *testing.T) {
 
 func TestBGPRouteEntry_EmptyASPath(t *testing.T) {
 	entry := &BGPRouteEntry{
-		Prefix:  "10.0.0.0/8",
+		Prefix:  "198.18.0.0/15",
 		NextHop: "0.0.0.0",
 		Origin:  "igp",
 		Source:  "local",

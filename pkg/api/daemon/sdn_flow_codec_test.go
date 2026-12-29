@@ -35,8 +35,8 @@ func TestPbToOvsFlowMod_IPAndTransportMatches(t *testing.T) {
 	}{
 		{
 			name:  "IPv4 addresses imply the IPv4 EtherType",
-			match: &platformv1.FlowMatch{IpSrc: "10.0.0.0/24", IpDst: "10.0.1.5"},
-			want:  "dl_type=0x0800,nw_src=10.0.0.0/24,nw_dst=10.0.1.5",
+			match: &platformv1.FlowMatch{IpSrc: "198.18.0.0/24", IpDst: "198.18.1.5"},
+			want:  "dl_type=0x0800,nw_src=198.18.0.0/24,nw_dst=198.18.1.5",
 		},
 		{
 			name:  "IPv6 addresses imply the IPv6 EtherType",
@@ -72,10 +72,10 @@ func TestPbToOvsFlowMod_IPAndTransportMatches(t *testing.T) {
 			name: "every layer, prerequisites first",
 			match: &platformv1.FlowMatch{
 				InPort: "1", VlanId: 10, EthSrc: "00:11:22:33:44:55", EthDst: "66:77:88:99:aa:bb",
-				EthType: 0x0800, IpProto: 6, IpSrc: "10.0.0.1", IpDst: "10.0.0.2", TcpDst: 22,
+				EthType: 0x0800, IpProto: 6, IpSrc: "198.18.0.1", IpDst: "198.18.0.2", TcpDst: 22,
 			},
 			want: "in_port=1,dl_vlan=10,dl_src=00:11:22:33:44:55,dl_dst=66:77:88:99:aa:bb," +
-				"dl_type=0x0800,nw_proto=6,nw_src=10.0.0.1,nw_dst=10.0.0.2,tp_dst=22",
+				"dl_type=0x0800,nw_proto=6,nw_src=198.18.0.1,nw_dst=198.18.0.2,tp_dst=22",
 		},
 	}
 
@@ -97,8 +97,8 @@ func TestPbToOvsFlowMod_Actions(t *testing.T) {
 	}{
 		{
 			name:   "SET_FIELD writes the value into the field",
-			action: &platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "10.0.0.9"},
-			want:   "set_field:10.0.0.9->ip_dst",
+			action: &platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "198.18.0.9"},
+			want:   "set_field:198.18.0.9->ip_dst",
 		},
 		{
 			name:   "SET_FIELD keeps a MAC value whole",
@@ -138,13 +138,13 @@ func TestPbToOvsFlowMod_Actions(t *testing.T) {
 		flowMod, err := svc.pbToOvsFlowMod(&platformv1.FlowConfig{
 			Table: platformv1.FlowTable_FLOW_TABLE_0,
 			Actions: []*platformv1.FlowAction{
-				{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_src", Value: "10.0.0.1"},
+				{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_src", Value: "198.18.0.1"},
 				{Type: platformv1.FlowActionType_FLOW_ACTION_CONTROLLER},
 				{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 2},
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, "set_field:10.0.0.1->ip_src,CONTROLLER,goto_table:2", flowMod.Actions)
+		assert.Equal(t, "set_field:198.18.0.1->ip_src,CONTROLLER,goto_table:2", flowMod.Actions)
 	})
 }
 
@@ -168,8 +168,8 @@ func TestPbToOvsFlowMod_RefusesWhatOVSCannotInstallExactly(t *testing.T) {
 	}{
 		{"tcp and udp ports", tcpRule(&platformv1.FlowMatch{TcpDst: 80, UdpDst: 53}), "match"},
 		{"ip_proto conflicts with tcp ports", tcpRule(&platformv1.FlowMatch{IpProto: 17, TcpDst: 80}), "match.ip_proto"},
-		{"mixed address families", tcpRule(&platformv1.FlowMatch{IpSrc: "10.0.0.1", IpDst: "2001:db8::1"}), "match.ip_dst"},
-		{"address family against eth_type", tcpRule(&platformv1.FlowMatch{EthType: 0x86dd, IpSrc: "10.0.0.1"}), "match.ip_src"},
+		{"mixed address families", tcpRule(&platformv1.FlowMatch{IpSrc: "198.18.0.1", IpDst: "2001:db8::1"}), "match.ip_dst"},
+		{"address family against eth_type", tcpRule(&platformv1.FlowMatch{EthType: 0x86dd, IpSrc: "198.18.0.1"}), "match.ip_src"},
 		{"not an address", tcpRule(&platformv1.FlowMatch{IpSrc: "not-an-ip"}), "match.ip_src"},
 		{"an address with a zone", tcpRule(&platformv1.FlowMatch{IpDst: "fe80::1%eth0"}), "match.ip_dst"},
 		{"match metadata", tcpRule(&platformv1.FlowMatch{Metadata: map[string]string{"ct_state": "+trk"}}), "match.metadata"},
@@ -178,7 +178,7 @@ func TestPbToOvsFlowMod_RefusesWhatOVSCannotInstallExactly(t *testing.T) {
 		{"priority out of range", &platformv1.FlowConfig{Priority: 70000}, "priority"},
 		{"unspecified action", action(&platformv1.FlowAction{}), "actions[0].type"},
 		{"SET_FIELD with no value", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst"}), "actions.field"},
-		{"SET_FIELD splicing an action", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "10.0.0.1,output:9"}), "actions.field"},
+		{"SET_FIELD splicing an action", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "198.18.0.1,output:9"}), "actions.field"},
 		{"SET_VLAN out of range", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_VLAN, VlanId: 5000}), "actions.vlan_id"},
 		{"GOTO_TABLE to its own table", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 2}), "actions.table_id"},
 		{"GOTO_TABLE past OFPTT_MAX", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 255}), "actions.table_id"},
@@ -224,11 +224,11 @@ func TestSDNService_FlowRoundTrip(t *testing.T) {
 			HardTimeout: 300,
 			Match: &platformv1.FlowMatch{
 				InPort: "1", VlanId: 10, EthSrc: "00:11:22:33:44:55", EthDst: "66:77:88:99:aa:bb",
-				EthType: 0x0800, IpProto: 6, IpSrc: "10.0.0.0/24", IpDst: "10.0.1.5", TcpSrc: 1024, TcpDst: 443,
+				EthType: 0x0800, IpProto: 6, IpSrc: "198.18.0.0/24", IpDst: "198.18.1.5", TcpSrc: 1024, TcpDst: 443,
 			},
 			Actions: []*platformv1.FlowAction{
 				{Type: platformv1.FlowActionType_FLOW_ACTION_SET_VLAN, VlanId: 20},
-				{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "10.0.0.9"},
+				{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "198.18.0.9"},
 				{Type: platformv1.FlowActionType_FLOW_ACTION_OUTPUT, Port: "2"},
 				{Type: platformv1.FlowActionType_FLOW_ACTION_OUTPUT},
 				{Type: platformv1.FlowActionType_FLOW_ACTION_STRIP_VLAN},

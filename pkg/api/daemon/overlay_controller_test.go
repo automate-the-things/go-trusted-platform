@@ -118,7 +118,7 @@ func TestBuildOverlayController_RegistersTheVTEPItIsGiven(t *testing.T) {
 	logger := logging.NewLoggerWithFormat(slog.LevelError, logging.FormatJSON, io.Discard)
 	a := overlayTestApp(t)
 	a.PublicIPv4 = net.ParseIP("203.0.113.7")
-	vtep := overlayVTEP{addr: netip.MustParseAddr("10.20.0.11"), iface: "bond0"}
+	vtep := overlayVTEP{addr: netip.MustParseAddr("198.19.20.11"), iface: "bond0"}
 	ctrl, err := buildOverlayController(context.Background(), a, vtep, "", logger)
 	if err != nil {
 		t.Fatalf("buildOverlayController: %v", err)
@@ -133,14 +133,14 @@ func TestBuildOverlayController_RegistersTheVTEPItIsGiven(t *testing.T) {
 }
 
 // overlayOnFabric is an enabled overlay whose IPsec local endpoint is the
-// private fabric address 10.20.0.11 on bond0.
+// private fabric address 198.19.20.11 on bond0.
 func overlayOnFabric() *sdn.OverlayConfig {
 	return &sdn.OverlayConfig{
 		Enabled: true,
 		IPsec: &ipsecconfig.Config{
 			Enabled:         true,
 			FabricInterface: "bond0",
-			LocalAddress:    "10.20.0.11",
+			LocalAddress:    "198.19.20.11",
 		},
 	}
 }
@@ -157,11 +157,11 @@ func TestResolveOverlayVTEP_IsTheIPsecEndpoint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := overlayOnFabric()
 			cfg.UnderlayInterface = tt.underlay
-			vtep, err := resolveOverlayVTEP(public, cfg, fabricAddrs("fe80::1", "10.20.0.11"))
+			vtep, err := resolveOverlayVTEP(public, cfg, fabricAddrs("fe80::1", "198.19.20.11"))
 			if err != nil {
 				t.Fatalf("resolveOverlayVTEP: %v", err)
 			}
-			want := overlayVTEP{addr: netip.MustParseAddr("10.20.0.11"), iface: "bond0"}
+			want := overlayVTEP{addr: netip.MustParseAddr("198.19.20.11"), iface: "bond0"}
 			if vtep != want {
 				t.Fatalf("VTEP %+v, want the IPsec endpoint %+v (not the public %s)", vtep, want, public)
 			}
@@ -179,13 +179,13 @@ func TestResolveOverlayVTEP_WithoutIPsec(t *testing.T) {
 		{"configured loopback node", nil, &sdn.OverlayConfig{Enabled: true, VTEPAddress: "127.0.0.1", UnderlayInterface: "lo"}, loopbackVTEP},
 		{
 			"configured address wins over the public one", net.ParseIP("203.0.113.7"),
-			&sdn.OverlayConfig{Enabled: true, VTEPAddress: "10.20.0.11", UnderlayInterface: "bond0"},
-			overlayVTEP{addr: netip.MustParseAddr("10.20.0.11"), iface: "bond0"},
+			&sdn.OverlayConfig{Enabled: true, VTEPAddress: "198.19.20.11", UnderlayInterface: "bond0"},
+			overlayVTEP{addr: netip.MustParseAddr("198.19.20.11"), iface: "bond0"},
 		},
 		{
 			"configured IPv4-mapped address is unmapped", nil,
-			&sdn.OverlayConfig{Enabled: true, VTEPAddress: "::ffff:10.20.0.11", UnderlayInterface: "bond0"},
-			overlayVTEP{addr: netip.MustParseAddr("10.20.0.11"), iface: "bond0"},
+			&sdn.OverlayConfig{Enabled: true, VTEPAddress: "::ffff:198.19.20.11", UnderlayInterface: "bond0"},
+			overlayVTEP{addr: netip.MustParseAddr("198.19.20.11"), iface: "bond0"},
 		},
 		{
 			"public address on the uplink", net.ParseIP("203.0.113.7"),
@@ -194,7 +194,7 @@ func TestResolveOverlayVTEP_WithoutIPsec(t *testing.T) {
 		},
 		{
 			"IPsec disabled", net.ParseIP("203.0.113.7"),
-			&sdn.OverlayConfig{Enabled: true, UnderlayInterface: "eth0", IPsec: &ipsecconfig.Config{FabricInterface: "bond0", LocalAddress: "10.20.0.11"}},
+			&sdn.OverlayConfig{Enabled: true, UnderlayInterface: "eth0", IPsec: &ipsecconfig.Config{FabricInterface: "bond0", LocalAddress: "198.19.20.11"}},
 			overlayVTEP{addr: netip.MustParseAddr("203.0.113.7"), iface: "eth0"},
 		},
 	} {
@@ -255,8 +255,8 @@ func TestResolveOverlayVTEP_RefusesAVTEPTheFloorDoesNotProtect(t *testing.T) {
 		addrs    interfaceAddrsFunc
 		want     error
 	}{
-		{"address not on the fabric", "", fabricAddrs("10.20.0.12", "fe80::1"), ErrVTEPNotOnFabric},
-		{"underlay is not the fabric", "eth0", fabricAddrs("10.20.0.11"), ErrUnderlayNotFabric},
+		{"address not on the fabric", "", fabricAddrs("198.19.20.12", "fe80::1"), ErrVTEPNotOnFabric},
+		{"underlay is not the fabric", "eth0", fabricAddrs("198.19.20.11"), ErrUnderlayNotFabric},
 		{"fabric interface unreadable", "", func(string) ([]netip.Addr, error) { return nil, errInterfaceLookup }, errInterfaceLookup},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -267,7 +267,7 @@ func TestResolveOverlayVTEP_RefusesAVTEPTheFloorDoesNotProtect(t *testing.T) {
 			if !errors.As(err, &vtepErr) || !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want an OverlayVTEPError wrapping %v", err, tt.want)
 			}
-			if vtepErr.Address != netip.MustParseAddr("10.20.0.11") {
+			if vtepErr.Address != netip.MustParseAddr("198.19.20.11") {
 				t.Fatalf("error names %s, want the IPsec local address", vtepErr.Address)
 			}
 		})
@@ -277,7 +277,7 @@ func TestResolveOverlayVTEP_RefusesAVTEPTheFloorDoesNotProtect(t *testing.T) {
 func TestResolveOverlayVTEP_RefusesAnUnusableLocalAddress(t *testing.T) {
 	cfg := overlayOnFabric()
 	cfg.IPsec.LocalAddress = "0.0.0.0"
-	_, err := resolveOverlayVTEP(nil, cfg, fabricAddrs("10.20.0.11"))
+	_, err := resolveOverlayVTEP(nil, cfg, fabricAddrs("198.19.20.11"))
 	var cfgErr *ipsecconfig.ConfigError
 	if !errors.As(err, &cfgErr) || cfgErr.Field != "local-address" {
 		t.Fatalf("err = %v, want a ConfigError on local-address", err)
@@ -285,8 +285,8 @@ func TestResolveOverlayVTEP_RefusesAnUnusableLocalAddress(t *testing.T) {
 }
 
 func TestOverlayVTEPError_Message(t *testing.T) {
-	err := &OverlayVTEPError{Address: netip.MustParseAddr("10.20.0.11"), Interface: "bond0", Err: ErrVTEPNotOnFabric}
-	want := "daemon: overlay VTEP 10.20.0.11 on bond0: " + ErrVTEPNotOnFabric.Error()
+	err := &OverlayVTEPError{Address: netip.MustParseAddr("198.19.20.11"), Interface: "bond0", Err: ErrVTEPNotOnFabric}
+	want := "daemon: overlay VTEP 198.19.20.11 on bond0: " + ErrVTEPNotOnFabric.Error()
 	if err.Error() != want {
 		t.Fatalf("Error() = %q, want %q", err.Error(), want)
 	}

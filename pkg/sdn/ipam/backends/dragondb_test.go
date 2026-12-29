@@ -455,7 +455,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
 		closedBackend.Close()
 
-		_, err := closedBackend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.0.0.0/8"))
+		_, err := closedBackend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.18.0.0/15"))
 		if err != ipam.ErrBackendUnavailable {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}

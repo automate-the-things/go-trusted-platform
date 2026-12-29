@@ -62,6 +62,17 @@ func (e ErrInvalidState) Error() string {
 	return fmt.Sprintf("invalid tenant state: %s", e.Current)
 }
 
+// ErrInvalidIsolationClass is returned when a value names neither of the two
+// tenant isolation classes.
+type ErrInvalidIsolationClass struct {
+	Value string
+}
+
+func (e ErrInvalidIsolationClass) Error() string {
+	return fmt.Sprintf("invalid tenant isolation class: %q (want %s or %s)",
+		e.Value, IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
+}
+
 // ErrInvalidTransition is returned when a state transition is not allowed.
 type ErrInvalidTransition struct {
 	From State

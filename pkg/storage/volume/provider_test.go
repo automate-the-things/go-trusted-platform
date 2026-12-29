@@ -180,3 +180,49 @@ func TestResolver_Defaults(t *testing.T) {
 		t.Fatalf("Defaults(fast) error = %v, want ErrUnknownClass", err)
 	}
 }
+
+// fakeFullProvider also implements the optional operations.
+type fakeFullProvider struct {
+	fakeProvider
+	detached, deleted []string
+}
+
+func (p *fakeFullProvider) Detach(identity string) error {
+	p.detached = append(p.detached, identity)
+	return nil
+}
+
+func (p *fakeFullProvider) Delete(identity string) error {
+	p.deleted = append(p.deleted, identity)
+	return nil
+}
+
+func TestProvider_OptionalInterfaces(t *testing.T) {
+	var basic Provider = &fakeProvider{}
+	if _, ok := basic.(Detacher); ok {
+		t.Fatal("a Provider without Detach is a Detacher")
+	}
+	if _, ok := basic.(Deleter); ok {
+		t.Fatal("a Provider without Delete is a Deleter")
+	}
+
+	fake := &fakeFullProvider{}
+	var full Provider = fake
+	detacher, ok := full.(Detacher)
+	if !ok {
+		t.Fatal("a Provider with Detach is not a Detacher")
+	}
+	deleter, ok := full.(Deleter)
+	if !ok {
+		t.Fatal("a Provider with Delete is not a Deleter")
+	}
+	if err := detacher.Detach("a"); err != nil {
+		t.Fatalf("Detach() error = %v", err)
+	}
+	if err := deleter.Delete("b"); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if !reflect.DeepEqual(fake.detached, []string{"a"}) || !reflect.DeepEqual(fake.deleted, []string{"b"}) {
+		t.Fatalf("detached = %v, deleted = %v; want [a] and [b]", fake.detached, fake.deleted)
+	}
+}

@@ -204,6 +204,23 @@ func masqueEndpointOf(lease *gwvpn.LeaseWire) (masqueEndpoint, error) {
 	}, nil
 }
 
+// checkRoutes refuses a lease with a route over the gateway's own address: it
+// would send the tunnel's QUIC packets into the tunnel. The address is known
+// only once the gateway is dialled, since the template may name a host.
+func (ep masqueEndpoint) checkRoutes(gateway net.Addr) error {
+	udp, ok := gateway.(*net.UDPAddr)
+	if !ok {
+		return nil
+	}
+	addr := udp.AddrPort().Addr().Unmap().WithZone("")
+	for _, r := range ep.routes {
+		if r.Contains(addr) {
+			return &ErrLeaseUnusable{Kind: gwvpn.DataPlaneMASQUE, Reason: "route " + r.String() + " covers the gateway " + addr.String()}
+		}
+	}
+	return nil
+}
+
 // masqueTunnel is one CONNECT-IP session and the TUN carrying it.
 type masqueTunnel struct {
 	quic   *quic.Conn
@@ -220,6 +237,9 @@ type masqueTunnel struct {
 // open requests the session, waits for the gateway's address assignment and
 // route advertisement, and opens the TUN.
 func (t *masqueTunnel) open(ctx context.Context, ep masqueEndpoint, openTUN openTUNFunc) error {
+	if err := ep.checkRoutes(t.quic.RemoteAddr()); err != nil {
+		return err
+	}
 	setup, cancel := context.WithTimeout(ctx, masqueSetupTimeout)
 	defer cancel()
 	cc := (&http3.Transport{EnableDatagrams: true}).NewClientConn(t.quic)

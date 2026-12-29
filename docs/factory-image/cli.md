@@ -1,10 +1,10 @@
 # Factory Image — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl diskimage` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: `platformctl diskimage` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> Every verb and flag below was read out of `pkg/cli/commands/diskimage/` on 2026-10-09.
+> The verbs and flags are defined in `pkg/cli/commands/diskimage/`.
 
 ---
 
@@ -23,9 +23,16 @@ platformctl diskimage test       Boot a factory image under emulation
 platformctl diskimage test boot  Boot an image (interactive console, or wait for a serial milestone)
 ```
 
-All verbs except `rpi-eeprom-hsm` run on a build host without a running daemon;
-the root `--transport` / `--server` flags are accepted and ignored there.
-`rpi-eeprom-hsm` uses the root context to reach platformd's KMS and CA clients.
+The verbs run on a build host without a running daemon, with these exceptions,
+which reach platformd's KMS and CA clients through the root context
+(`--context`, `--transport`, `--server`):
+
+- `create` and `netboot`, when the platform config names a `kms://` Secure Boot
+  key;
+- `create` with `--manifest-key`, and `netboot` with `--fleet-key`;
+- `rpi-eeprom-hsm`, always.
+
+In every other case the root connection flags are accepted and have no effect.
 Exit status is `0` on success and non-zero on any error, with the typed error
 message on stderr ([engineering.md §4](engineering.md#4-error-semantics)).
 Output is plain text; `--output` on the root command does not apply.
@@ -44,8 +51,9 @@ Builds an image end to end: preflight, Secure Boot keys, U-Boot (built or
 located), media staging, boot firmware, and the assemble step inside the
 assemble container, which runs at the build host's platform (for a foreign
 target it runs the host-architecture installer at
-`/installer/platformctl-static`). Prints the image path, SHA-256, size, the U-Boot binary used
-and the staged media directory.
+`/installer/platformctl-static`). Prints the image path, SHA-256, size, the
+U-Boot binary used, the measurement manifest (its path and whether it was
+registered, or `none` with the reason) and the staged media directory.
 
 ### Build flags
 
@@ -57,6 +65,9 @@ and the staged media directory.
 | `--size` | int | `4096` | image size in MB; minimum `2048` |
 | `--output` | string | `<work-dir>/trusted-platform-<target>.img` | output image path |
 | `--binaries-dir` | string | `aarch64/` next to the running binary | directory holding the target-architecture `platformd`, `platformctl`, `platform-initrd`, `gatewayd`; its `platformctl-static` (or, when it has none, its static `platformctl`) is the media's `platformctl-static` |
+| `--manifest-key` | string | | `kms://` reference of the key that signs the measurement manifest `<image>.corim` beside the image (see below); empty writes no manifest |
+| `--manifest-cert` | string | the `--manifest-key` id | `kms://` reference of that key's certificate on the platform CA; `kms://<ref>#sha256=<fingerprint>` pins it (§2a) |
+| `--register` | bool | `false` | register the signed manifest in the reference-values store; `create` has no connection to the store, so with Secure Boot on it refuses the flag before it builds |
 | `--builder-image` | string | `trusted-platform-diskimage-builder` | assemble container image repository, without a tag or digest (a registry port such as `registry:5000/foo` is fine; `foo:latest` and `foo@sha256:…` are rejected); tagged `:<arch>` (host arch for assemble, target arch for netboot-initfs and diskless-root) so each platform has its own image |
 | `--builder-dir` | string | `build/docker/diskimage-builder` | assemble container build context |
 | `--container-runtime` | string | `docker` | container runtime binary |
@@ -65,7 +76,7 @@ and the staged media directory.
 | `--uboot-output-dir` | string | `<uboot-builder-dir>/output` | U-Boot builder output directory |
 | `--virt-kernel-dir` | string | | prebuilt virt kernel artifacts for `qemu-virt` (skips the kernel build) |
 | `--virt-kernel-builder-dir` | string | `build/docker/virt-kernel-builder` | virt kernel builder context |
-| `--virt-kernel-output-dir` | string | `<builder-dir>/output` | where the built kernel lives (`make virt-kernel-build`) |
+| `--virt-kernel-output-dir` | string | `<virt-kernel-builder-dir>/output` | where the built kernel lives (`make virt-kernel-build`) |
 | `--virt-kernel-cache-volume` | string | `trusted-platform-virt-kernel-src` | docker volume caching the kernel tarball |
 | `--uboot-cache-volume` | string | `trusted-platform-uboot-src` | docker volume caching the U-Boot tarball |
 | `--skip-preflight` | bool | `false` | skip the build-host checks (binfmt, container runtime, kernel modules) |
@@ -97,9 +108,30 @@ and the staged media directory.
 | `--debug` | bool | `false` | debug output (also passed to the assemble step) |
 | `--verbose` | bool | `false` | verbose output |
 
+Templates are read from `configs/platform/templates/` in the working directory,
+or from `$PLATFORM_CONFIG_DIR/templates/` when that variable is set. When it is
+set and the template is not there, the build fails
+(`ErrPlatformTemplateMissing`); it does not fall back to the working directory.
+
 No flag is required. `--binaries-dir` must contain `platformd`
 (`ErrBinariesNotFound` otherwise — run `make rpi-binaries`). `--overrides`
 without a `--platform-config` (explicit or auto-detected) is an error.
+
+### The measurement manifest
+
+With Secure Boot on, the build computes the PCR values the image will produce.
+`--manifest-key` signs them into `<image>.corim`, the file a verifier imports as
+reference values ([architecture.md §8](architecture.md)).
+The platform is reached, and the key and its certificate are checked, before the
+build starts:
+
+- a reference that is not `kms://` is refused (`ManifestKeyRefError`);
+- the key must be ECDSA on P-256, P-384 or P-521; an RSA key is refused
+  (`ErrKMSPSSUnsupported`);
+- the certificate must chain to a platform root and be valid for code signing.
+
+Without `--manifest-key` the image is measured and no manifest is written. With
+Secure Boot off the image is not measured, and `--manifest-key` signs nothing.
 
 ### Examples
 
@@ -122,6 +154,10 @@ platformctl diskimage create --target qemu-virt --output bin/trusted-platform-qe
 # Custom platform config with per-node overrides (for example seal-pcrs: [0, 4, 7, 9])
 platformctl diskimage create --platform-config configs/platform/templates/single-node/default.yaml \
   --overrides node.yaml --output bin/node-01.img
+
+# A signed measurement manifest, bin/trusted-platform-rpi.img.corim, beside the image
+platformctl diskimage create --target rpi --model rpi4 \
+  --manifest-key kms://release-signer --output bin/trusted-platform-rpi.img
 ```
 
 ## 2a. `platformctl diskimage netboot`
@@ -132,9 +168,12 @@ Builds a netboot media build (`container.NetbootMedia`, layout in
 the db-signed arm64 iPXE, and — with `--diskless` — the diskless root of every
 set that installs a target image.
 `bootstrap.yaml`'s `deployer.netboot_media_dir`
-points at the output. It takes every **Build** and **Media** flag of `create`
-(one `--platform-config` bakes into every set; the node's own config fetched
-per MAC replaces it at install), and:
+points at the output. It takes every **Media** flag of `create`, and these
+**Build** flags: `--builder-image`, `--builder-dir`, `--container-runtime`,
+`--skip-preflight`, the four `--uboot-*` flags and the four `--virt-kernel-*`
+flags. One `--platform-config` bakes into every set (default
+`single-node/default.yaml`); the node's own config, fetched per MAC, replaces it
+at install. It also takes:
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -148,7 +187,7 @@ per MAC replaces it at install), and:
 | `--diskless` | bool | `false` | also build the diskless root: `rootfs.squashfs` and `rootfs.verity` in the set, and `cdrom/diskless/manifest.json` (+ `.sig`) signed by the DB key; needs Secure Boot and a platform version. With no `--sets`, sets that have no diskless image (x86_64) are left out of the defaults with a logged notice; naming one in `--sets` fails with `UnsupportedDisklessSetError` |
 | `--fleet-key` | string | `""` | `kms://` reference of the RSA-2048 fleet key that signs the Pi's HTTP `boot.sig`; turns HTTP boot on (needs the `aarch64-rpi` set and a board with an EEPROM, not the 3B+) |
 | `--fleet-cert` | string | the `--fleet-key` id | `kms://` reference of the fleet key's certificate, which carries its public key; `kms://<ref>#sha256=<fingerprint>` pins it |
-| `--source-date-epoch` | int | `$SOURCE_DATE_EPOCH`; for `boot.sig`, now | the build time as a Unix time: the diskless root's every timestamp and, with the platform version, its verity salt, and `boot.sig`'s `ts`; with `--diskless`, missing or invalid is `ErrSourceDateEpoch` |
+| `--source-date-epoch` | int | for `--diskless`, `$SOURCE_DATE_EPOCH`; for `boot.sig`, now | the build time as a Unix time: the diskless root's every timestamp and, with the platform version, its verity salt, and `boot.sig`'s `ts`; with `--diskless`, missing or invalid is `ErrSourceDateEpoch` |
 | `--target-soc` | string | `""` | optional `boot.sig` `target-soc` (`2711` or `2712`); omitted by default for fleet `boot.img` |
 
 `--fleet-cert` and `--target-soc` without `--fleet-key`, and
@@ -164,8 +203,8 @@ certificate under the reference is a `CertPinError` and nothing is signed; a
 malformed pin is a `CertPinFormatError`. `rpi-eeprom-hsm` takes the same
 form. With `--fleet-key` the build also writes
 `http-boot/{boot.img,boot.sig,pubkey.bin}`, verifies them as the bootloader
-does, and prints the OTP customer key hash plus the EEPROM's `HTTP_HOST`,
-`HTTP_PORT`, and `HTTP_PATH` inputs. The hash is what an operator burns into
+does, and prints the OTP customer key hash, the EEPROM settings `HTTP_HOST`,
+`HTTP_PATH` and `SIGNED_BOOT=1`, and the size of `boot.img`. The hash is what an operator burns into
 OTP - **irreversible**; the runbook is
 [user.md](user.md#provision-a-fleet-signed-http-boot).
 
@@ -242,8 +281,8 @@ sealed.
 | `--serial-log` | string | | write the serial transcript here instead of the terminal |
 | `--console-socket` | string | | also expose the console on this unix socket (`harness.Console`) |
 | `--expect` | string | | return once this text appears in `--serial-log` (requires it) |
-| `--timeout` | duration | `45m` | give up waiting for `--expect` (TCG emulation is slow) |
-| `--forward` | `host:guest[/udp]` | | user-mode port forward, repeatable |
+| `--timeout` | duration | `45m` | give up waiting for `--expect` (TCG emulation is slow); no effect without it |
+| `--forward` | `host:guest[/tcp\|/udp]` | | user-mode port forward, repeatable |
 | `--debug` | bool | `false` | QEMU and swtpm debug output |
 
 Without `--serial-log` the console is interactive on the terminal (`Ctrl-A X`
@@ -309,7 +348,12 @@ layout Alpine's init mounts).
 | `--flavour` | string | names `initramfs-<flavour>` and `modloop-<flavour>` |
 | `--output` | string | directory receiving both |
 
-All four are required.
+All four are required and none has a default.
+
+```sh
+platformctl-static diskimage netboot-initfs --modules /kernel/modules-virt.tar.gz \
+  --release "$RELEASE" --flavour virt --output /out
+```
 
 ## 5b. `platformctl diskimage diskless-root` (hidden)
 
@@ -330,18 +374,25 @@ dm-verity tree with pinned parameters (sha256, 4096/4096, no
 superblock, the given salt). It writes `rootfs.squashfs`, `rootfs.verity` and
 `rootfs.roothash`; the host signs the manifest and drops `rootfs.roothash`.
 
-| Flag | Type | Meaning |
-|---|---|---|
-| `--config` / `--platform-config` | string | the install configuration, as for `assemble` (exactly one) |
-| `--size` | int | scratch image size in MB |
-| `--work-dir` | string | scratch image and mount point |
-| `--output` | string | directory receiving the three files |
-| `--source-date-epoch` | int | every timestamp in the squashfs |
-| `--salt` | string | dm-verity salt, 64 hex characters |
-| `--debug` | bool | rejected: debug mode (SSH root login, host keys) cannot be baked into the shared public root |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--config` / `--platform-config` | string | | the install configuration, as for `assemble` (exactly one) |
+| `--size` | int | `0` | scratch image size in MB; at least `2048`, so it must be given |
+| `--work-dir` | string | | scratch image and mount point |
+| `--output` | string | | directory receiving the three files |
+| `--source-date-epoch` | int | `0` | every timestamp in the squashfs |
+| `--salt` | string | | dm-verity salt, 64 hex characters |
+| `--debug` | bool | `false` | rejected: debug mode (SSH root login, host keys) cannot be baked into the shared public root |
+
+```sh
+# what a diskless media build runs inside the builder container
+platformctl-static diskimage diskless-root --platform-config /media/cdrom/configs/installer.yaml \
+  --size 4096 --work-dir /work/scratch --output /work/out \
+  --source-date-epoch 1766448000 --salt "$SALT"
+```
 
 ## 6. Parity gap
 
 `conventions/feature-docs.md` §4 requires a `CommandDefinition` per verb in
 the integration parity suite. This repository defines no `CommandDefinition`
-type (grepped repo-wide, 2026-09-16); see [engineering.md §9](engineering.md#9-parity-gap).
+type; see [engineering.md §9](engineering.md#9-parity-gap).

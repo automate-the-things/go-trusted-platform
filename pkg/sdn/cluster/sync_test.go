@@ -1372,9 +1372,9 @@ func TestBuildMatchString(t *testing.T) {
 				InPort:  ptrUint32(1),
 				EthSrc:  "00:11:22:33:44:55",
 				EthType: ptrUint16(0x0800),
-				IPv4Src: "192.168.1.0/24",
+				IPv4Src: "192.0.2.0/24",
 			},
-			expected: "in_port=1,dl_src=00:11:22:33:44:55,dl_type=0x0800,nw_src=192.168.1.0/24",
+			expected: "in_port=1,dl_src=00:11:22:33:44:55,dl_type=0x0800,nw_src=192.0.2.0/24",
 		},
 		{
 			name: "VLAN and protocol",
@@ -2209,16 +2209,16 @@ func TestBuildActionsString_AllActionTypes(t *testing.T) {
 		{
 			name: "set_ipv4_src action",
 			actions: []*FlowAction{
-				{Type: ActionSetIPv4Src, IPv4: "192.168.1.1"},
+				{Type: ActionSetIPv4Src, IPv4: "192.0.2.1"},
 			},
-			expected: "mod_nw_src:192.168.1.1",
+			expected: "mod_nw_src:192.0.2.1",
 		},
 		{
 			name: "set_ipv4_dst action",
 			actions: []*FlowAction{
-				{Type: ActionSetIPv4Dst, IPv4: "10.0.0.1"},
+				{Type: ActionSetIPv4Dst, IPv4: "198.51.100.1"},
 			},
-			expected: "mod_nw_dst:10.0.0.1",
+			expected: "mod_nw_dst:198.51.100.1",
 		},
 		{
 			name: "goto_table action",
@@ -2377,16 +2377,16 @@ func TestBuildMatchString_AllMatchFields(t *testing.T) {
 		{
 			name: "ipv4_src match",
 			match: &FlowMatch{
-				IPv4Src: "192.168.1.0/24",
+				IPv4Src: "192.0.2.0/24",
 			},
-			contains: []string{"nw_src=192.168.1.0/24"},
+			contains: []string{"nw_src=192.0.2.0/24"},
 		},
 		{
 			name: "ipv4_dst match",
 			match: &FlowMatch{
-				IPv4Dst: "10.0.0.0/8",
+				IPv4Dst: "198.18.0.0/15",
 			},
-			contains: []string{"nw_dst=10.0.0.0/8"},
+			contains: []string{"nw_dst=198.18.0.0/15"},
 		},
 		{
 			name: "ip_proto match",

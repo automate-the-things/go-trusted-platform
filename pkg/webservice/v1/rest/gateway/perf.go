@@ -14,7 +14,9 @@
 package gateway
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gorilla/mux"
@@ -62,12 +64,15 @@ func NewPerfRouter(
 }
 
 // SetSystemTenantGuard sets the guard that admits only callers in the
-// system tenant. Without one every route answers 403.
+// system tenant; the caller composes any further check into it, as the
+// web service does with the route's sdn scope. Without one every route
+// answers 403.
 func (r *PerfRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the perf routes.
+// RegisterRoutes mounts the perf routes. Both need the admin role (the
+// parent's gate) and the system tenant guard.
 //
 //	GET /api/v1/sdn/gateway/perf/datapath  - GetPerfDatapath (?bridge=)
 //	GET /api/v1/sdn/gateway/perf/conntrack - GetPerfConntrack (?zone=)
@@ -85,12 +90,28 @@ func (r *PerfRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// query parses the request's query string and answers 400 when it is
+// malformed. URL.Query drops a malformed pair, so ?zone=%zz would read the
+// table of every zone instead of being refused.
+func (r *PerfRouter) query(w http.ResponseWriter, req *http.Request) (url.Values, bool) {
+	q, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		r.respWriter.Error400(w, req, fmt.Errorf("malformed query string: %w", err))
+		return nil, false
+	}
+	return q, true
+}
+
 func (r *PerfRouter) datapath(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
+	q, ok := r.query(w, req)
+	if !ok {
+		return
+	}
 	resp, err := r.server.GetPerfDatapath(req.Context(), &platformv1.GetPerfDatapathRequest{
-		Bridge: req.URL.Query().Get("bridge"),
+		Bridge: q.Get("bridge"),
 	})
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
@@ -111,8 +132,12 @@ func (r *PerfRouter) conntrack(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
+	q, ok := r.query(w, req)
+	if !ok {
+		return
+	}
 	in := &platformv1.GetPerfConntrackRequest{}
-	if q := req.URL.Query(); q.Has("zone") {
+	if q.Has("zone") {
 		value := q.Get("zone")
 		parsed, err := strconv.ParseUint(value, 10, 16)
 		if err != nil {

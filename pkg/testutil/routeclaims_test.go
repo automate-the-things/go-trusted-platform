@@ -181,7 +181,7 @@ func TestConcreteClaim(t *testing.T) {
 }
 
 func TestNormalisePlaceholders(t *testing.T) {
-	require.Equal(t, "/api/v1/devices/{}/disable", NormalisePlaceholders("/api/v1/devices/{id:[0-9]+}/disable"))
+	require.Equal(t, "/api/v1/platform/devices/{}/disable", NormalisePlaceholders("/api/v1/platform/devices/{id:[0-9]+}/disable"))
 	require.Equal(t, NormalisePlaceholders("/a/{x}/b/{y}"), NormalisePlaceholders("/a/{id}/b/{port:[0-9]+}"))
 	require.NotEqual(t, NormalisePlaceholders("/a/{x}/b"), NormalisePlaceholders("/a/{x}/c"),
 		"literal segments must still differ")

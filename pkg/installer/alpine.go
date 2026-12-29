@@ -1135,8 +1135,18 @@ func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 		content.WriteString("\n")
 	}
 
+	// A module is present only when a line names it: "igbvf" is not "igb", and
+	// a comment loads nothing.
+	present := make(map[string]bool)
+	for _, line := range strings.Split(existing, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && !strings.HasPrefix(fields[0], "#") {
+			present[fields[0]] = true
+		}
+	}
+
 	for _, mod := range modules {
-		if !strings.Contains(existing, mod) {
+		if !present[mod] {
+			present[mod] = true
 			content.WriteString(mod)
 			content.WriteString("\n")
 			ai.logger.Info("[ALPINE] Added kernel module", "module", mod)
@@ -2115,7 +2125,8 @@ func (ai *alpineInstaller) configureDNSWithDnsmasq(ctx context.Context, rootPath
 	if ai.hasPreFetchedPackages() {
 		dnsmasqArgs = append(dnsmasqArgs, "--allow-untrusted")
 	}
-	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq")
+	// dnsmasq-openrc carries the init script rc-update enables below.
+	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq", "dnsmasq-openrc")
 	cmd := exec.CommandContext(ctx, "chroot", dnsmasqArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		ai.logger.Errorf("[ALPINE] Failed to install dnsmasq: output=%s, error=%v", string(output), err)
@@ -2208,6 +2219,12 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 		config.WriteString("    hostname $(hostname)\n")
 
 	case InterfaceTypeStatic:
+		// Validation accepts an IPv6-only static interface: it has no IPv4
+		// address to write, and its address is in the inet6 stanza below.
+		if iface.IPv4Address == "" {
+			fmt.Fprintf(&config, "iface %s inet manual\n", iface.Name)
+			break
+		}
 		fmt.Fprintf(&config, "iface %s inet static\n", iface.Name)
 
 		// Handle CIDR notation or separate netmask
@@ -2280,7 +2297,7 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 // race ovs-vswitchd for the bridge name. Member interfaces still get
 // their "manual" stanzas so they come up cleanly for OVS to claim.
 //
-// For Type=linux (or unset, for legacy configs), we emit the
+// An unset Type means ovs. For Type=linux, we emit the
 // traditional bridge-utils /etc/network/interfaces stanza.
 func (ai *alpineInstaller) generateBridgeConfig(br *BridgeConfig) string {
 	var config strings.Builder
@@ -2495,8 +2512,9 @@ func (ai *alpineInstaller) generateVLANConfig(vlan *VLANConfig, plan *netplan.Pl
 	return config.String(), nil
 }
 
-// installNetworkPackages installs required packages for advanced networking
-func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+// networkPackages lists, without duplicates, the packages the network
+// configuration needs on the installed system.
+func networkPackages(netConfig *NetworkConfig) []string {
 	var packages []string
 
 	// Always install ifupdown-ng. busybox's built-in /sbin/ifup cannot
@@ -2509,7 +2527,8 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 	// Check if we need bridge utilities
 	if len(netConfig.Bridges) > 0 {
 		for _, br := range netConfig.Bridges {
-			if br.Type == BridgeTypeOVS {
+			// The interfaces file defaults a bridge without a type to OVS.
+			if br.Type == "" || br.Type == BridgeTypeOVS {
 				packages = append(packages, "openvswitch")
 			} else {
 				packages = append(packages, "bridge")
@@ -2535,10 +2554,6 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 		packages = append(packages, "nftables")
 	}
 
-	if len(packages) == 0 {
-		return nil
-	}
-
 	// Deduplicate packages
 	seen := make(map[string]bool)
 	unique := []string{}
@@ -2548,14 +2563,19 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 			unique = append(unique, pkg)
 		}
 	}
+	return unique
+}
 
-	ai.logger.Info("[ALPINE] Installing network packages", "packages", unique)
+// installNetworkPackages installs required packages for advanced networking
+func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+	packages := networkPackages(netConfig)
+	ai.logger.Info("[ALPINE] Installing network packages", "packages", packages)
 
 	args := []string{rootPath, "apk", "add", "--no-cache"}
 	if ai.hasPreFetchedPackages() {
 		args = append(args, "--allow-untrusted")
 	}
-	args = append(args, unique...)
+	args = append(args, packages...)
 
 	cmd := exec.CommandContext(ctx, "chroot", args...)
 	output, err := cmd.CombinedOutput()

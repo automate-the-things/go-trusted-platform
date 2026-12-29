@@ -1,6 +1,6 @@
 # Go SDK — Engineering
 
-> **Status: NORMATIVE** · Scope: building, extending and testing `sdk/go` · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: building, extending and testing `sdk/go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -8,19 +8,20 @@
 ## 1. Module
 
 `sdk/go/go.mod` declares `github.com/jeremyhahn/go-trusted-platform/sdk/go`.
-It requires `github.com/jeremyhahn/go-quicbaas/sdk/go` and nothing from the root
+It requires `github.com/jeremyhahn/go-quicbaas/sdk/go` and
+`github.com/jeremyhahn/go-quicbaas` (generated messages), and nothing from the root
 module `github.com/jeremyhahn/go-trusted-platform`, and it has no `replace`
-directives. A tag of `sdk/go` therefore builds on its own (#840).
+directives. A tag of `sdk/go` therefore builds on its own.
 
 The dependency runs one way. The root module requires `sdk/go` through
 `replace ./sdk/go` and imports the wire contract from it:
 
 | Package | Wire contract | Root importers |
 |---|---|---|
-| `wire/quicwire` | QUIC frame and message types, opcodes, codecs, status codes, `ClientConfig`, the client | `pkg/api/quic`, `pkg/api/daemon` |
+| `wire/quicwire` | QUIC frame and message types, opcodes, codecs, status codes, `ClientConfig`, the client | `pkg/api/quic`, `pkg/api/daemon`, `pkg/api/errclass` |
 | `wire/mcpwire` | JSON-RPC request, response and error types, the MCP client | `pkg/api/mcp` |
-| `wire/restwire` | `WebServiceResponse`, the `/api/v1` response envelope; the device role and auth-method strings and `NormalizeProfileJSON` | `pkg/webservice/v1/response` and the REST handlers |
-| `wire/switchwire` | `PortMode`, `PortStatus` | `pkg/switch` and the switch REST handlers |
+| `wire/restwire` | `WebServiceResponse`, the `/api/v1` response envelope; the device role and auth-method strings and `NormalizeProfileJSON` | `pkg/webservice/v1`, `pkg/provisioning/configdelivery` |
+| `wire/switchwire` | `PortMode`, `PortStatus` | `pkg/switch`, `pkg/api/daemon` |
 
 Server behaviour stays in root: the QUIC server and `ServerConfig`, the MCP tool
 argument structs and handlers, the response writer, the proxy protobuf
@@ -32,14 +33,13 @@ converters (`pkg/proxy/proto.go`). A type both sides put on the wire belongs in
 throwaway consumer module with `GOWORK=off`, and fails if any root-module
 package is in the dependency graph. Run it after changing an SDK import.
 
-`sdk/go` is tagged in lockstep with the root (release-versioning.md §6).
+`sdk/go` is tagged in lockstep with the root.
 `make release-alpha VERSION=vX.Y.Z-alpha`, run on `main`, writes `VERSION`,
 re-pins the root's `sdk/go` requirement to the new version, commits, and tags
-`vX.Y.Z-alpha` and `sdk/go/vX.Y.Z-alpha` on that commit: annotated, signed
-through `agent-git.sh`, and pushed with the commit in one atomic push that
-carries no other tag. The version is never inferred; `CHANGELOG.md` must hold a
-`## [X.Y.Z-alpha]` section first. The recipe is the handbook template, copied
-verbatim into `build/make/`.
+`vX.Y.Z-alpha` and `sdk/go/vX.Y.Z-alpha` on that commit: annotated, signed,
+and pushed with the commit in one atomic push that carries no other tag. The version is never inferred; `CHANGELOG.md` must hold a
+`## [X.Y.Z-alpha]` section first. The recipe is in
+`build/make/release-common.mk`.
 
 The module has its own build. Run Go commands from `sdk/go/` and take the tags
 from the root Makefile; never type the tag list:
@@ -60,14 +60,24 @@ go test -tags "$(make -C ../.. -s print-build-tags)" ./transport/rest/ -run Test
 | `errors.go` | typed connection errors (§5) |
 | `wire/<protocol>wire/` | the wire contract shared with the daemon (§1) |
 | `transport/adapter.go` | `transport.Adapter` |
+| `transport/binding.go` | binding a call to its TLS channel, with its errors (§5) |
+| `transport/pollstream/` | serves one streaming RPC over the unary transports (§3) |
+| `transport/quicnet/` | QUIC listener and dialer for plugin units |
+| `transport/internal/` | code the adapters share |
 | `transport/<protocol>/` | one adapter per protocol; each registers from `init()` |
 | `gen/` | generated protobuf and gRPC code, package `platformv1`, 36 services |
 | `services/<name>/` | domain wrappers over the generated clients, plus `common` (pagination, shared errors) |
 | `services/quicbaas/`, `services/auth/` | typed frontage over the go-quicbaas SDK |
 | `services/orchestration/` | container-trust aliases over `go-quicbaas/sdk/go/orchestration` |
 | `services/{orchestrator,project,account,sdlc}/` | request, response and record aliases over the matching `go-quicbaas/sdk/go/client/*` package |
-| `services/{cache,vector,timeseries,objectstorage,scheduler,messaging}/` | request, response and value aliases over the matching `go-quicbaas/sdk/go/client/*` package |
+| `services/{kv,batch,transaction,query,cache,vector,timeseries,objectstorage,scheduler,messaging,backup,parameterstore,operations,objectstorageadmin,objecttransfer,embedding,ollama,rag}/` | request, response and value aliases over the matching `go-quicbaas/sdk/go/client/*` package |
+| `services/gate/` | HTTP client for the daemon's first-boot listener |
+| `services/metering/` | traffic counter types per tenant |
 | `auth/` | `Provider`, `MTLSProvider`, `TokenProvider`, `NoneProvider` |
+| `appraisal/` | attestation appraisal, re-exported from go-xkms through go-quicbaas |
+| `quotebind/` | checks that a TPM quote was made for the caller's TLS connection |
+| `plugin/unit/` | the host side of a plugin unit |
+| `internal/apisurface/` | the guard on the exported API (§6) |
 
 ### Service wrapper constructors
 
@@ -78,13 +88,19 @@ Most wrappers have two constructors:
 - `NewClientFromGRPC(platformv1.<Service>Client) *Client`, which wraps an
   accessor from `platform.Client` (e.g. `ca.NewClientFromGRPC(c.CA())`).
 
-`fido2`, `piv`, `luks` and `ceremony` are different. They expose
-`NewGRPCClient(*grpc.ClientConn)` and
-`NewGRPCClientFromClient(platformv1.<Service>Client)`, which wraps the
-matching accessor (e.g. `luks.NewGRPCClientFromClient(c.LUKS())`).
+The others:
 
-`switch` (package `switchsdk`) is HTTP-only: `NewClient(baseURL, *http.Client)`.
-`invitation` and `tenant` (user client) have both REST and gRPC constructors.
+| Package | Constructors |
+|---|---|
+| `dns`, `pxe` | `NewClient(transport.Adapter)` only |
+| `db` | `NewClientFromGRPC(platformv1.PlatformDaemonClient)` only |
+| `fido2`, `piv`, `luks`, `ceremony` | `NewGRPCClient(*grpc.ClientConn)` and `NewGRPCClientFromClient(platformv1.<Service>Client)` (e.g. `luks.NewGRPCClientFromClient(c.LUKS())`) |
+| `switch` (package `switchsdk`) | HTTP only: `NewClient(baseURL string, httpClient *http.Client) (*Client, error)` |
+| `gate` | HTTP only: `NewClient(endpoint string)` |
+| `invitation` | `NewClient(*ClientConfig)`, `NewRESTClient(baseURL, authToken)`, `NewGRPCClient(transport.Adapter)` |
+| `tenant`, user client | `NewUserClient(*UserClientConfig)`, `NewRESTUserClient`, `NewGRPCUserClient(transport.Adapter)` |
+| `quicbaas` | `NewClient(address, opts...)`, `NewClientFromSDK` |
+| `auth` | `NewClient(ClientConfig)`, `NewClientFromSDK` |
 
 ### Re-exporting a go-quicbaas capability
 
@@ -122,28 +138,24 @@ change set:
    `initServiceClients`. Add a domain wrapper under `services/<name>/` when
    callers need more than raw protobuf.
 3. **REST.** Add the method to `grpcMethodToRESTMap`. Use `templatedRouteTable`
-   when the route has path parameters, or query parameters — a handler that
-   reads `r.URL.Query()` never sees a field sent in the body, and BGP withdraw
-   and overlay MAC forget once failed every REST call that way
-   ([../bgp/api.md](../bgp/api.md#1-the-six-transports) §1,
-   [../sdn/api.md](../sdn/api.md) §6). When the handler's request type is not
+   when the route has path parameters, or query parameters: a handler that
+   reads `r.URL.Query()` never sees a field sent in the body. When the handler's request type is not
    the gRPC message, register a `restRequestEncoders` entry that builds the
    body it decodes; when its reply is not the gRPC reply, a
    `restResponseDecoders` entry. Prove both against the real handler, not a
-   fixture — the device profile routes once sent `{"profile": {...}}` to a
-   handler that decodes a flat `ProfileRequest`
-   ([../device/api.md](../device/api.md) §1b). A path parameter may name a nested field with a dotted
+   fixture. A path parameter may name a nested field with a dotted
    path (`device.id`) when the request carries the id inside the resource;
    the field is cleared from the body, and a zero value is
    `codes.InvalidArgument` before anything is sent. An unmapped method falls back to a guessed
-   `POST /api/v1/<service>/<method>`. Do not rely on the fallback: map the
+   `POST /api/v1/<service>/<method>`, both in lower case and the service without
+   its `service` suffix. Do not rely on the fallback: map the
    method explicitly. Two servers answer `/api/v1`, and every route claim is
    checked against the built table of the one that serves its prefix:
    `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_coverage_test.go`) for the
    webservice router, `TestDaemonRESTRouteClaims_ResolveAgainstBuiltRoutes`
    (`pkg/api/daemon/rest_route_claims_test.go`) for the daemon REST server.
    The prefixes only the daemon serves are `DaemonOnlyPrefixes` in
-   `pkg/testutil/routeclaims.go`; [../api/rest-routers.md](../api/rest-routers.md)
+   `pkg/testutil/routeclaims.go`; [REST router layer (/api/v1)](../web/engineering.md#rest-router-layer-apiv1)
    §"Where SDK route claims are served" lists them.
 4. **QUIC.** Add the method to `grpcMethodToOpcodeMap`. For a method in a
    category opcode, also add it to `categorySubOpcodeMap`. A missing
@@ -159,9 +171,12 @@ change set:
 7. **Docs.** Update the row in [api.md](api.md) and the feature folder's own
    `api.md`.
 
-Streaming RPCs work only on unix and grpc. REST, QUIC, MCP and embedded return
-`codes.Unimplemented` from `NewStream`. A capability that needs a streaming RPC
-also needs a unary form, or it is `MISSING` on four transports.
+Streaming RPCs are native on unix and grpc. REST, QUIC, MCP and embedded serve
+only the methods in the `openers` table of `transport/pollstream`, each by
+polling a unary twin; today that is `AttestationService/StreamDeviceVerdicts`.
+`NewStream` returns `codes.Unimplemented` for the rest. A capability that needs
+a streaming RPC therefore also needs a unary form, and an opener when callers
+use the stream, or it is `MISSING` on four transports.
 
 ## 4. Transport contracts
 
@@ -169,7 +184,7 @@ also needs a unary form, or it is `MISSING` on four transports.
 |---|---|---|---|---|
 | unix | `UnixSocket` (default `/run/platformd.sock`) exists (`os.Stat`) | `MaxMessageSize` | `BearerToken`, `TLSConfig`, `TLSServerName` (`ErrUnsupportedOption`) | `ErrConnectionFailed` if the socket is missing; the connection itself is lazy |
 | grpc | `GRPCAddr` (`ErrEmptyAddress`) | `ClientTLSConfig()`, `BearerToken` per RPC, `MaxMessageSize` | — | `ErrConnectionFailed` only for an unusable target; the connection is lazy, so a dead endpoint fails on the first RPC |
-| rest | `RESTAddr`; `https://` is added when no scheme is given | `ClientTLSConfig()`, `Timeout`, `BearerToken` | any `http://` address (`ErrInsecureTransport`) | `ErrConnectionFailed` when `GET /health/live` fails or is not 2xx; wrapping `ErrTimeout` when it runs out of time |
+| rest | `RESTAddr`; `https://` is added when no scheme is given | `ClientTLSConfig()`, `Timeout`, `BearerToken`, `PXEWebhookKey` | any `http://` address (`ErrInsecureTransport`); a `PXEWebhookKey` shorter than `MinPXEWebhookKeyLen`, 14 bytes (`ErrPXEWebhookKeyShort`) | `ErrConnectionFailed` when `GET /health/live` fails or is not 2xx; wrapping `ErrTimeout` when it runs out of time |
 | quic | `QUICAddr` | `ClientTLSConfig()`, ALPN `platform-quic`, idle timeout `2 × Timeout`, `BearerToken` in every request | — | `ErrConnectionFailed` when the dial or handshake fails; wrapping `ErrTimeout` when it runs out of time |
 | mcp | `MCPAddr`; `https://` is added when no scheme is given | over `https://`: `ClientTLSConfig()`, `BearerToken`; always `Timeout` | `BearerToken`, `TLSConfig`, `TLSServerName` over `http://` (`ErrInsecureTransport`) | `ErrConnectionFailed` when `initialize` fails; wrapping `ErrTimeout` when it runs out of time |
 | embedded | `EmbeddedServices` holding `*embedded.ServiceRegistry` (`ErrNilRegistry`) | none | `BearerToken`, `TLSConfig`, `TLSServerName` (`ErrUnsupportedOption`) | `ErrNilRegistry` |
@@ -181,8 +196,7 @@ is never modified. `Options.CredentialOptions()` lists which of `BearerToken`,
 the connection when it is non-empty. `ErrUnsupportedOption.Option` names the
 first one set, in that order.
 
-platformd serves MCP over TLS 1.3 only and has no plaintext MCP listener
-(#844), so against the daemon the mcp adapter always dials `https://` and
+platformd serves MCP over TLS 1.3 only and has no plaintext MCP listener, so against the daemon the mcp adapter always dials `https://` and
 verifies the server against `ClientTLSConfig()`. The `http://` pass-through
 exists only for third-party MCP servers, and only without credentials.
 
@@ -204,8 +218,8 @@ HTTP → gRPC status mapping (REST, and a non-2xx answer on MCP):
 | 401 | `Unauthenticated` |
 | 403 | `PermissionDenied` |
 | 404 | `NotFound` |
-| 409 | `AlreadyExists`; on a `DELETE`, `FailedPrecondition` (a delete cannot collide with an existing resource, #665) |
-| 412 | `FailedPrecondition` |
+| 409 | `AlreadyExists`; on REST, `FailedPrecondition` for a `DELETE` (a delete cannot collide with an existing resource) and for the methods in `restConflictCodes` (`transport/rest/daemon_services.go`), whose conflict is a state conflict |
+| 412 | `FailedPrecondition` on REST, `Unknown` on MCP |
 | 429 | `ResourceExhausted` |
 | 500 | `Internal` |
 | 501 | `Unimplemented` |
@@ -238,12 +252,19 @@ them with a value target:
 The embedded transport has its own types (`transport/embedded/errors.go`):
 `ErrNilRegistry`, `ErrNotConnected`, `ErrMethodNotFound`, `ErrTypeMismatch`,
 `ErrMarshalFailed`, `ErrUnmarshalFailed`, `ErrServiceNotRegistered`. The auth
-providers have theirs in `auth/errors.go`. After a call reaches a service,
+providers have theirs in `auth/errors.go`. `transport/binding.go` adds
+`ErrChannelBindingUnavailable` and `ErrChannelUnbound` for calls bound to their
+TLS channel. After a call reaches a service,
 errors are gRPC status errors on every transport.
 
 ## 6. Tests
 
-- Unit tests live beside each package and run in-process.
+- Unit tests live beside each package and run in-process. `make test-sdk-go`,
+  run from the repository root, runs all of them with the build tags.
+- `internal/apisurface` compares the exported API with
+  `testdata/exported_api.golden`. After an intended change, run
+  `make update-public-surface` and commit the golden file with it
+  ([../public-surface/README.md](../public-surface/README.md)).
 - `test/integration/<feature>/` drives each feature through `platformctl` and
   through per-protocol adapters (CLI, REST, gRPC, QUIC, MCP, Unix) against a
   real daemon in the devcontainer. Run them with `make integration-test-<feature>`.

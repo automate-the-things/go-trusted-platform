@@ -55,8 +55,8 @@ type VM struct {
 	running   atomic.Bool
 	reaped    atomic.Bool // set once Wait has collected the process
 	mu        sync.Mutex
-	stdoutBuf bytes.Buffer
-	stderrBuf bytes.Buffer
+	stdoutBuf *bytes.Buffer // output of cmd; every start makes new buffers
+	stderrBuf *bytes.Buffer
 	monitor   *Monitor
 
 	// runtimeDir is the socket directory this VM created and must remove.
@@ -294,6 +294,12 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		"-device", "virtio-rng-pci,rng=rng0",
 	)
 
+	// The root ports come after every other device of the root bus: QEMU
+	// hands out PCI addresses in this order, and the guest knows its
+	// hardware by them.
+	args = append(args, rootPortArgs()...)
+	args = append(args, interfaceArgs(c.Interfaces)...)
+
 	// QMP socket configuration for runtime control
 	// This enables graceful shutdown, pause/resume, and status queries
 	qmpSocketPath := c.GetQMPSocketPath()
@@ -510,17 +516,17 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 	vm.cmd = cmd
 	vm.logger.Infof("Starting VM in %s mode", mode)
 
-	// Clear previous output buffers
-	vm.stdoutBuf.Reset()
-	vm.stderrBuf.Reset()
+	// New buffers: a process stopped earlier may still write to its own.
+	vm.stdoutBuf = new(bytes.Buffer)
+	vm.stderrBuf = new(bytes.Buffer)
 
 	// Configure stdout/stderr based on serial console setting
 	// When using SerialLogFile, QEMU writes serial output to file, so we capture stdout/stderr for errors
 	switch {
 	case vm.config.SerialLogFile != "":
 		// Serial goes to file, capture stdout/stderr for QEMU errors
-		vm.cmd.Stdout = &vm.stdoutBuf
-		vm.cmd.Stderr = &vm.stderrBuf
+		vm.cmd.Stdout = vm.stdoutBuf
+		vm.cmd.Stderr = vm.stderrBuf
 		vm.logger.Infof("Serial output will be written to: %s", vm.config.SerialLogFile)
 	case vm.config.SerialConsole:
 		// Pass stdin/stdout/stderr directly to parent process for interactive console
@@ -529,8 +535,8 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 		vm.cmd.Stderr = os.Stderr
 	default:
 		// Capture stdout and stderr for error reporting
-		vm.cmd.Stdout = &vm.stdoutBuf
-		vm.cmd.Stderr = &vm.stderrBuf
+		vm.cmd.Stdout = vm.stdoutBuf
+		vm.cmd.Stderr = vm.stderrBuf
 	}
 
 	// Start QEMU process
@@ -553,16 +559,16 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 	// Bring up TAP device after QEMU opens it
 	// QEMU with script=no,downscript=no doesn't run helper scripts to bring the TAP up
 	// so we must do it ourselves after QEMU has opened the device
-	if vm.config.TapDevice != "" {
+	for _, tap := range vm.config.tapDevices() {
 		// QEMU creates the TAP device when it opens it
-		tapPath := filepath.Join(sysClassNet, vm.config.TapDevice)
+		tapPath := filepath.Join(sysClassNet, tap)
 		if !waitForPath(ctx, tapPath, tapOpenTimeout) {
-			vm.logger.Warnf("TAP device %s did not appear within %s", vm.config.TapDevice, tapOpenTimeout)
+			vm.logger.Warnf("TAP device %s did not appear within %s", tap, tapOpenTimeout)
 		}
-		if err := vm.bringTapUp(); err != nil {
-			vm.logger.Warnf("Failed to bring up TAP device %s: %v", vm.config.TapDevice, err)
+		if err := bringTapUp(tap); err != nil {
+			vm.logger.Warnf("Failed to bring up TAP device %s: %v", tap, err)
 		} else {
-			vm.logger.Infof("TAP device %s is UP", vm.config.TapDevice)
+			vm.logger.Infof("TAP device %s is UP", tap)
 		}
 	}
 
@@ -572,7 +578,7 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 // Wait waits for the VM to exit
 func (vm *VM) Wait() error {
 	vm.mu.Lock()
-	cmd := vm.cmd
+	cmd, stdoutBuf, stderrBuf := vm.cmd, vm.stdoutBuf, vm.stderrBuf
 	vm.mu.Unlock()
 
 	if cmd == nil || cmd.Process == nil {
@@ -582,34 +588,39 @@ func (vm *VM) Wait() error {
 	vm.logger.Debug("Waiting for VM to exit...")
 
 	err := cmd.Wait()
-	vm.reaped.Store(true)
-	vm.running.Store(false)
 
-	// Close monitor connection if active
+	// A Stop marks the VM stopped before the process is gone, so a new process
+	// may have been started meanwhile: only the exit of the VM's own process
+	// changes the VM's state.
 	vm.mu.Lock()
-	if vm.monitor != nil {
-		_ = vm.monitor.Close()
-		vm.monitor = nil
+	if vm.cmd == cmd {
+		vm.reaped.Store(true)
+		vm.running.Store(false)
+		if vm.monitor != nil {
+			_ = vm.monitor.Close()
+			vm.monitor = nil
+		}
+		vm.releaseRuntimeDir()
 	}
-	vm.releaseRuntimeDir()
 	vm.mu.Unlock()
 
 	if err != nil {
+		stdout, stderr := bufferText(stdoutBuf), bufferText(stderrBuf)
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			vm.logger.Debugf("VM exited with code: %d", exitErr.ExitCode())
 		}
 		// Log captured stderr and stdout for debugging
-		if vm.stderrBuf.Len() > 0 {
-			vm.logger.Errorf("QEMU stderr: %s", vm.stderrBuf.String())
+		if stderr != "" {
+			vm.logger.Errorf("QEMU stderr: %s", stderr)
 		}
-		if vm.stdoutBuf.Len() > 0 {
-			vm.logger.Debugf("QEMU stdout: %s", vm.stdoutBuf.String())
+		if stdout != "" {
+			vm.logger.Debugf("QEMU stdout: %s", stdout)
 		}
 		// QEMU explains why it exited on stderr (no KVM, missing firmware,
 		// a refused netdev); the error carries it to whoever reports the exit.
 		msg := err.Error()
-		if stderr := strings.TrimSpace(vm.stderrBuf.String()); stderr != "" {
-			msg += ": " + stderr
+		if detail := strings.TrimSpace(stderr); detail != "" {
+			msg += ": " + detail
 		}
 		return &SentinelCauseError{Sentinel: ErrQEMUFailed, Cause: &MessageError{Msg: msg}}
 	}
@@ -618,10 +629,18 @@ func (vm *VM) Wait() error {
 	return nil
 }
 
+// bufferText returns what b captured, and nothing for a nil buffer.
+func bufferText(b *bytes.Buffer) string {
+	if b == nil {
+		return ""
+	}
+	return b.String()
+}
+
 // bringTapUp brings up the TAP device using the ip command
 // This is needed because QEMU with script=no doesn't bring up the TAP device
-func (vm *VM) bringTapUp() error {
-	cmd := exec.Command("ip", "link", "set", vm.config.TapDevice, "up")
+func bringTapUp(tap string) error {
+	cmd := exec.Command("ip", "link", "set", tap, "up")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return &CommandOutputError{Msg: "failed to bring up TAP device", Err: err, Detail: ": " + string(output)}

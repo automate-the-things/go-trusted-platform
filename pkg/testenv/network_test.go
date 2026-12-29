@@ -135,26 +135,26 @@ func TestNetworkConfigValidate(t *testing.T) {
 		{
 			name: "gateway IP outside subnet",
 			modify: func(cfg *NetworkConfig) {
-				cfg.GatewayIP = net.ParseIP("192.168.1.1")
+				cfg.GatewayIP = net.ParseIP("198.18.1.1")
 			},
 			expectErr: true,
-			errMsg:    "gateway IP 192.168.1.1 is not within subnet",
+			errMsg:    "gateway IP 198.18.1.1 is not within subnet",
 		},
 		{
 			name: "server IP outside subnet",
 			modify: func(cfg *NetworkConfig) {
-				cfg.ServerIP = net.ParseIP("192.168.1.2")
+				cfg.ServerIP = net.ParseIP("198.18.1.2")
 			},
 			expectErr: true,
-			errMsg:    "server IP 192.168.1.2 is not within subnet",
+			errMsg:    "server IP 198.18.1.2 is not within subnet",
 		},
 		{
 			name: "client IP outside subnet",
 			modify: func(cfg *NetworkConfig) {
-				cfg.ClientIP = net.ParseIP("192.168.1.3")
+				cfg.ClientIP = net.ParseIP("198.18.1.3")
 			},
 			expectErr: true,
-			errMsg:    "client IP 192.168.1.3 is not within subnet",
+			errMsg:    "client IP 198.18.1.3 is not within subnet",
 		},
 	}
 

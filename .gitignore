@@ -105,6 +105,11 @@ go.work.sum
 # and stay tracked.
 build/docker/bootstrap/pxeboot
 
+# The per-architecture platformd copies the runtime images are built from,
+# written by `make binaries` in the same directory.
+/build/docker/trusted-platform/platformd-amd64
+/build/docker/trusted-platform/platformd-arm64
+
 # FIPS builder outputs, written by each builder's `make build` and removed with
 # the directory by its `make clean`, so the ignore lives here and not in an
 # output/.gitignore. The ISO build reruns the builder; nothing reads these.

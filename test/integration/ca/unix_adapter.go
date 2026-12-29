@@ -138,9 +138,16 @@ func (u *UnixAdapter) Info(ctx context.Context) (*InfoResult, error) {
 // =============================================================================
 
 // Init initializes the CA via Unix socket.
-// Note: CA initialization is done during daemon startup, not via gRPC.
 func (u *UnixAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "CA init"}
+	resp, err := u.ca.InitCA(ctx, &pb.InitCARequest{Force: opts.Force})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "InitCA", Err: err}
+	}
+	return &InitResult{
+		Success:       resp.GetStatus().GetSuccess(),
+		IsInitialized: resp.GetCaInfo().GetIsInitialized(),
+		Message:       resp.GetStatus().GetMessage(),
+	}, nil
 }
 
 // =============================================================================
@@ -492,16 +499,33 @@ func (u *UnixAdapter) ExportBundle(ctx context.Context, output string) (*ExportB
 // Install/Uninstall Operations
 // =============================================================================
 
-// InstallCACertificates installs CA certificates via Unix socket.
-// Note: CA certificate installation is a local OS operation, not exposed via gRPC.
+// InstallCACertificates installs the root and intermediate certificates via
+// Unix socket, as platformctl does by default.
 func (u *UnixAdapter) InstallCACertificates(ctx context.Context) (*InstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "install CA certificates"}
+	resp, err := u.ca.InstallCACertificates(ctx, &pb.InstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "InstallCACertificates", Err: err}
+	}
+	return &InstallCACertificatesResult{
+		Success:               resp.GetStatus().GetSuccess(),
+		CertificatesInstalled: resp.GetCertificatesInstalled(),
+		InstallPath:           resp.GetInstallPath(),
+		Message:               resp.GetStatus().GetMessage(),
+	}, nil
 }
 
-// UninstallCACertificates uninstalls CA certificates via Unix socket.
-// Note: CA certificate uninstallation is a local OS operation, not exposed via gRPC.
+// UninstallCACertificates removes the root and intermediate certificates via
+// Unix socket, as platformctl does by default.
 func (u *UnixAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "Unix", Operation: "uninstall CA certificates"}
+	resp, err := u.ca.UninstallCACertificates(ctx, &pb.UninstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "Unix", Method: "UninstallCACertificates", Err: err}
+	}
+	return &UninstallCACertificatesResult{
+		Success:             resp.GetStatus().GetSuccess(),
+		CertificatesRemoved: resp.GetCertificatesRemoved(),
+		Message:             resp.GetStatus().GetMessage(),
+	}, nil
 }
 
 // Ensure UnixAdapter implements CACommands interface.

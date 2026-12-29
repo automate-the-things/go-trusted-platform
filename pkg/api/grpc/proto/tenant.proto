@@ -61,6 +61,18 @@ enum TenantState {
   TENANT_STATE_DELETED = 5;
 }
 
+// TenantIsolationClass says how a tenant's records are kept apart from those
+// of other tenants.
+enum TenantIsolationClass {
+  // The tenant shows no isolation class.
+  TENANT_ISOLATION_CLASS_UNSPECIFIED = 0;
+  // A cluster shared with other tenants, with the tenant's groups confined to
+  // its serving set.
+  TENANT_ISOLATION_CLASS_SHARED_NETWORK = 1;
+  // A cluster engine of the tenant's own.
+  TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER = 2;
+}
+
 // ComputeQuota represents compute resource quotas.
 message ComputeQuota {
   int64 max_vms = 1;
@@ -100,6 +112,8 @@ message Tenant {
   map<string, string> annotations = 14;
   google.protobuf.Timestamp created_at = 15;
   google.protobuf.Timestamp updated_at = 16;
+  // The tenant's isolation class; unspecified when the tenant has none.
+  TenantIsolationClass isolation_class = 17;
 }
 
 // TenantUsage represents current resource usage for a tenant.

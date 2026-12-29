@@ -122,6 +122,13 @@ func runStandaloneSetBootDevice(ctx context.Context, standalone *standaloneBMCFl
 	})
 }
 
+// standaloneBootDeviceResponse is the boot device read from a BMC. The read
+// does not say whether the override is persistent, so neither does this.
+type standaloneBootDeviceResponse struct {
+	ProfileID string `json:"profile_id"`
+	Device    string `json:"device"`
+}
+
 // runStandaloneGetBootDevice queries the boot device override via a direct bmc.Client.
 func runStandaloneGetBootDevice(ctx context.Context, standalone *standaloneBMCFlags, getFlags func() *cli.CommonFlags) error {
 	return withStandaloneClient(ctx, standalone, func(ctx context.Context, client bmc.Client) error {
@@ -129,12 +136,12 @@ func runStandaloneGetBootDevice(ctx context.Context, standalone *standaloneBMCFl
 		if err != nil {
 			return err
 		}
-		resp := bootDeviceResponse{ProfileID: standalone.host, Device: string(dev)}
+		resp := standaloneBootDeviceResponse{ProfileID: standalone.host, Device: string(dev)}
 		done, err := emitJSON(getFlags, resp)
 		if err != nil || done {
 			return err
 		}
-		fmt.Fprintf(os.Stdout, "Host:       %s\nDevice:     %s\nPersistent: %t\n", resp.ProfileID, resp.Device, resp.Persistent)
+		fmt.Fprintf(os.Stdout, "Host:       %s\nDevice:     %s\n", resp.ProfileID, resp.Device)
 		return nil
 	})
 }

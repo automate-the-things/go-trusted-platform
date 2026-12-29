@@ -356,6 +356,14 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 		return h.mapTPM2Error(err)
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := h.tpm2Service.EKCertificate()
+	if err != nil {
+		h.logger.Error(err, "failed to read EK certificate")
+		return h.mapTPM2Error(err)
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := h.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -364,14 +372,14 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		h.logger.Error(err, "failed to create IDevID")
 		return h.mapTPM2Error(err)
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(idevidAttrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(idevidAttrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -379,7 +387,7 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 
 	resp := &IDevIDGenerateResponse{
 		Handle:    uint32(idevidAttrs.TPMAttributes.Handle),
-		Algorithm: normalizeKeyAlgorithm(genReq.Algorithm),
+		Algorithm: devicePublicKeyAlgorithm(idevidAttrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -416,7 +424,7 @@ func (h *QUICServiceHandler) handleIDevIDInfo(ctx context.Context, req *quicwire
 		}
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -425,7 +433,7 @@ func (h *QUICServiceHandler) handleIDevIDInfo(ctx context.Context, req *quicwire
 	resp := &IDevIDInfoResponse{
 		Exists:    true,
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: "ECDSA-P256", // Default, could be determined from attrs
+		Algorithm: devicePublicKeyAlgorithm(attrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -734,7 +742,7 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 		return h.mapTPM2Error(err)
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(iakAttrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(iakAttrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -742,7 +750,7 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 
 	resp := &IAKGenerateResponse{
 		Handle:    uint32(iakAttrs.TPMAttributes.Handle),
-		Algorithm: normalizeKeyAlgorithm(genReq.Algorithm),
+		Algorithm: devicePublicKeyAlgorithm(iakAttrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -779,7 +787,7 @@ func (h *QUICServiceHandler) handleIAKInfo(ctx context.Context, req *quicwire.Re
 		}
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -788,7 +796,7 @@ func (h *QUICServiceHandler) handleIAKInfo(ctx context.Context, req *quicwire.Re
 	resp := &IAKInfoResponse{
 		Exists:    true,
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: "ECDSA-P256",
+		Algorithm: devicePublicKeyAlgorithm(attrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -1135,11 +1143,4 @@ func certToQUIC(cert *x509.Certificate) *IDevIDCertificateQUIC {
 		Fingerprint:  hex.EncodeToString(fingerprint[:]),
 		PEM:          string(certPEM),
 	}
-}
-
-// encodePublicKeyPEM encodes a TPM public key to PEM format.
-func encodePublicKeyPEM(pub interface{}) (string, error) {
-	// For TPMTPublic, we need to extract the actual public key
-	// This is a simplified version - in practice you'd use the TPM library's conversion
-	return "", nil // Placeholder - actual implementation depends on TPM public key type
 }
