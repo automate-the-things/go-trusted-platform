@@ -3,6 +3,9 @@ package commands
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -227,4 +230,48 @@ func TestServeStop_StopsEverythingOnceInOrder(t *testing.T) {
 	stop.run(context.Background())
 	stop.run(context.Background()) // the deferred call after a clean shutdown
 	require.Equal(t, []string{"web", "noise", "switches", "daemon"}, order)
+}
+
+// TestRunWithWebservices_DefersStopOnceStarted pins that no startup step can
+// return between the daemon's start and the deferred stop. It reads the source,
+// because running runWithWebservices needs a fully constructed application.
+func TestRunWithWebservices_DefersStopOnceStarted(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "serve.go", nil, 0)
+	require.NoError(t, err)
+	fn, ok := file.Scope.Lookup("runWithWebservices").Decl.(*ast.FuncDecl)
+	require.True(t, ok)
+
+	calls := func(n ast.Node, receiver, method string) bool {
+		found := false
+		ast.Inspect(n, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == method {
+				id, ok := sel.X.(*ast.Ident)
+				found = found || ok && id.Name == receiver
+			}
+			return !found
+		})
+		return found
+	}
+	returns := func(n ast.Node) bool {
+		found := false
+		ast.Inspect(n, func(n ast.Node) bool {
+			_, ok := n.(*ast.ReturnStmt)
+			found = found || ok
+			return !found
+		})
+		return found
+	}
+
+	started := false
+	for _, stmt := range fn.Body.List {
+		if !started {
+			started = calls(stmt, "platformDaemon", "Start")
+			continue
+		}
+		if d, ok := stmt.(*ast.DeferStmt); ok && calls(d, "stop", "run") {
+			return
+		}
+		require.False(t, returns(stmt), "a startup step returns before the stop is deferred")
+	}
+	t.Fatal("runWithWebservices does not defer stop.run after the daemon started")
 }
