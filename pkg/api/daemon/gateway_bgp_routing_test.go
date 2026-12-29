@@ -188,8 +188,13 @@ var bgpRESTRoutes = []struct {
 	{http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/" + url.PathEscape(routedPrefix), "sdn:write", nil},
 }
 
-// bgpAdminToken is an administrator of the system tenant.
-const bgpAdminToken = "system-admin"
+// The administrators of the system tenant: one that holds every scope, and
+// two whose tokens are limited to one of the sdn scopes.
+const (
+	bgpAdminToken      = "system-admin"
+	bgpReadAdminToken  = "system-admin-sdn-read"
+	bgpWriteAdminToken = "system-admin-sdn-write"
+)
 
 // bgpOperatorContext is a call from the operator's own shell: root on the
 // platform's Unix socket, with no token.
@@ -197,12 +202,16 @@ func bgpOperatorContext() context.Context {
 	return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 0})
 }
 
-// bgpCallers is s6RESTCallers with callers that hold every scope and differ
-// in tenant and role.
+// bgpCallers is s6RESTCallers with the administrators of the system tenant,
+// and with callers that hold every scope and lack the tenant or the role.
 func bgpCallers() iamRESTTokens {
 	callers := s6RESTCallers()
-	callers[bgpAdminToken] = platformtoken.AuthorizedContext{
-		Subject: bgpAdminToken, TenantID: iamRESTSystemTenant, Scopes: s6Scopes, Roles: []string{common.ROLE_ADMIN},
+	for token, scopes := range map[string][]string{
+		bgpAdminToken: s6Scopes, bgpReadAdminToken: {"sdn:read"}, bgpWriteAdminToken: {"sdn:write"},
+	} {
+		callers[token] = platformtoken.AuthorizedContext{
+			Subject: token, TenantID: iamRESTSystemTenant, Scopes: scopes, Roles: []string{common.ROLE_ADMIN},
+		}
 	}
 	callers["system-user"] = platformtoken.AuthorizedContext{
 		Subject: "system-user", TenantID: iamRESTSystemTenant, Scopes: s6Scopes, Roles: []string{"user"},
@@ -214,8 +223,8 @@ func bgpCallers() iamRESTTokens {
 }
 
 // scopedCallers is bgpCallers with the scope check the platform token
-// validator makes: a caller without the scope the interceptor asks for is
-// refused.
+// validator makes: a caller without the scope the listener asks for is
+// refused. QUIC asks for none here and checks the scope itself.
 type scopedCallers struct{ iamRESTTokens }
 
 func (c scopedCallers) AuthorizeToken(ctx context.Context, token, scope, proof, method, uri string) (*platformtoken.AuthorizedContext, error) {
@@ -223,7 +232,7 @@ func (c scopedCallers) AuthorizeToken(ctx context.Context, token, scope, proof, 
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(caller.Scopes, scope) {
+	if scope != "" && !slices.Contains(caller.Scopes, scope) {
 		return nil, &platformtoken.ScopeDeniedError{Required: scope}
 	}
 	return caller, nil
