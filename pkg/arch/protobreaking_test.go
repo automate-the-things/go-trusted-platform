@@ -37,6 +37,7 @@ const (
 	protoBreakingVersion = "pkg/api/wireversion/wireversion.go"
 	protoBreakingConfig  = protoBreakingDir + "/buf.yaml"
 	protoBreakingFile    = protoBreakingDir + "/thing.proto"
+	protoBreakingList    = "docs/public-surface/surfaces.yaml"
 
 	protoBase = `syntax = "proto3";
 package t.v1;
@@ -110,6 +111,7 @@ func newProtoRepo(t *testing.T, base, change map[string]string) protoRepo {
 		require.NoError(t, err)
 		r.write(t, rel, string(data))
 	}
+	r.write(t, protoBreakingList, "frozen: false\n")
 	releaseGit(t, r.dir, "init", "-q", "-b", "main")
 	r.commit(t, "base", base)
 	r.commit(t, "change", change)
@@ -190,6 +192,24 @@ func TestProtoBreaking_BreakWithVersionPasses(t *testing.T) {
 	require.Contains(t, out, "WireVersion rose from 0 to 1")
 }
 
+// TestProtoBreaking_RaisedVersionFailsWhenFrozen: once the surfaces are frozen
+// a raised WireVersion accepts no breaking change; an addition still passes.
+func TestProtoBreaking_RaisedVersionFailsWhenFrozen(t *testing.T) {
+	frozen := func(proto, version string) map[string]string {
+		tree := protoTree(proto, version)
+		tree[protoBreakingList] = "# the switch\nfrozen: true # set by the owner\n"
+		return tree
+	}
+	for _, version := range []string{"4", "5"} {
+		out, ok := newProtoRepo(t, frozen(protoBase, "4"), frozen(protoBreaking, version)).check(t)
+		require.False(t, ok, out)
+		require.Contains(t, out, `Field "1" with name "name" on message "Thing" changed type`)
+		require.Contains(t, out, "no WireVersion accepts it (it is 4 -> "+version+")")
+	}
+	out, ok := newProtoRepo(t, frozen(protoBase, "4"), frozen(protoAdditive, "5")).check(t)
+	require.True(t, ok, out)
+}
+
 // TestProtoBreaking_AdditivePasses: a new field needs no new number, and
 // PROTO_BREAKING_BASE compares with another commit than HEAD^1.
 func TestProtoBreaking_AdditivePasses(t *testing.T) {
@@ -254,6 +274,10 @@ func TestProtoBreaking_UnknownAnswerFails(t *testing.T) {
 			want: "cannot read WireVersion from " + protoBreakingVersion + " in base HEAD^1"},
 		{name: "this tree has no number", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingVersion: ""},
 			want: protoBreakingVersion + " is missing in this tree"},
+		{name: "this tree has no list of surfaces", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingList: ""},
+			want: protoBreakingList + " is missing in this tree"},
+		{name: "the list has no freeze switch", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingList: "surfaces: []\n"},
+			want: "cannot read the freeze switch from " + protoBreakingList},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, ok := newProtoRepo(t, tc.base, tc.change).check(t, tc.env...)

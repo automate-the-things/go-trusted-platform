@@ -12,17 +12,22 @@
 # higher than in the base by exactly one. A number lower than the base's fails
 # with or without a breaking change. A base without that file counts as 0.
 #
+# Once docs/public-surface/surfaces.yaml says `frozen: true`, a breaking change
+# fails whatever WireVersion says: it waits for a new major version of the API,
+# which is a new proto package.
+#
 # PROTO_BREAKING_BASE names the base commit; the default is HEAD^1, the commit
 # a pull request, a merge group or a push to main lands on.
 #
 # It needs no network: the .proto files import only each other and the
 # google/protobuf files buf carries. Every way of not knowing the answer (no
-# buf, no base, a .proto file that does not compile, a number that cannot be
-# read) fails, whatever WireVersion says.
+# buf, no base, a .proto file that does not compile, a number or a freeze
+# switch that cannot be read) fails, whatever WireVersion says.
 set -euo pipefail
 
 proto_dir=pkg/api/grpc/proto
 version_file=pkg/api/wireversion/wireversion.go
+surface_list=docs/public-surface/surfaces.yaml
 
 fail() {
   echo "check-proto-breaking: $*" >&2
@@ -40,6 +45,17 @@ wire_version() {
   printf '%s\n' "${found[0]}"
 }
 
+# freeze_switch: the value of the one `frozen:` line of the list on stdin.
+freeze_switch() {
+  local line re='^frozen:[[:space:]]*(true|false)[[:space:]]*(#.*)?$' found=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then found+=("${BASH_REMATCH[1]}"); fi
+  done
+  [ "${#found[@]}" -eq 1 ] \
+    || fail "cannot read the freeze switch from $surface_list: want one line 'frozen: true' or 'frozen: false', found ${#found[@]}"
+  printf '%s\n' "${found[0]}"
+}
+
 cd "$(git rev-parse --show-toplevel)"
 
 buf=${BUF:-}
@@ -50,6 +66,9 @@ fi
 base=${PROTO_BREAKING_BASE:-HEAD^1}
 base_sha=$(git rev-parse --verify --quiet --end-of-options "$base^{commit}") \
   || fail "base '$base' is not a commit in this checkout: fetch it (a shallow clone needs depth 2 for HEAD^1) or set PROTO_BREAKING_BASE"
+
+[ -f "$surface_list" ] || fail "$surface_list is missing in this tree: it holds the freeze switch"
+frozen=$(freeze_switch <"$surface_list")
 
 # The numbers. Read before buf runs: a lowered number fails either way.
 [ -f "$version_file" ] || fail "$version_file is missing in this tree"
@@ -102,6 +121,9 @@ if [ "$rc" -ne 100 ] || [ ! -s "${tmp:?}/found" ]; then
 fi
 
 cat "${tmp:?}/found"
+if [ "$frozen" = true ]; then
+  fail "breaking change since $base, and $surface_list says frozen: true: no WireVersion accepts it (it is $old -> $new); undo it, or add it as a new major version in a new proto package"
+fi
 if [ "$new" -ne $((old + 1)) ]; then
   fail "breaking change since $base with WireVersion $old -> $new: undo it, or set WireVersion to $((old + 1)) in $version_file in the same change"
 fi
