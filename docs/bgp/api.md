@@ -105,9 +105,11 @@ unreachable. A process that accepts the call and does not answer within ten
 seconds counts as unreachable.
 
 `platformd` uses either socket only while the owner of its directory, the
-supervisor, owns it too. The kernel processes share the supervisor's user ID,
-so `platformd` also refuses `routing.sock` when the process listening on it
-runs under that ID (`ipc.DialRouting`). `process.user` therefore has to be an
+supervisor, owns it too. On every connection to `routing.sock` it also compares
+the listening process with the routing process that the supervisor names on
+`supervisor.sock` at that moment, and refuses any other. The kernel processes
+share the supervisor's user ID, so a listener under that ID is refused as well
+(`ipc.DialRouting`). `process.user` therefore has to be an
 account other than the supervisor's: with the same one, every BGP verb answers
 that the routing process cannot be reached.
 
