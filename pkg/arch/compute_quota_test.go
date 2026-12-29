@@ -1,0 +1,376 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package arch_test
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// computeRoot holds every package that creates a tenant's machine or container.
+const computeRoot = "pkg/compute"
+
+// computeBackends are the packages through which a machine or a container can
+// be created. A file outside computeRoot is checked when it imports one; the
+// harness under test/ runs its machines on the test host, for no tenant.
+var computeBackends = []string{
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu",
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/podman",
+	"github.com/aws/aws-sdk-go-v2/service/ec2",
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute",
+	"cloud.google.com/go/compute",
+	"github.com/containers/podman",
+}
+
+// noTenantCreates are the functions that make a machine no tenant's quota
+// counts, with the reason. A key is "file function".
+var noTenantCreates = map[string]string{
+	"pkg/compute/vm_receive.go defaultNewIncomingReceiver": "a migrated machine stays counted where it was created",
+	"pkg/diskimage/boot.go Boot":                           "boots a factory image on the build host",
+	"pkg/cli/commands/iso/host_seams.go newQEMUVM":         "boots an installer image on the operator's host",
+}
+
+var (
+	createVerb = regexp.MustCompile(`^(Create|BeginCreate|Insert|Run|Launch|Provision|New)`)
+	unitMethod = regexp.MustCompile(`^((Create|Insert|Run|Launch|Provision)(VM|VirtualMachine|Machine|Instance|Server|Domain|Container)s?|New(VM|VirtualMachine))$`)
+	unitHolder = regexp.MustCompile(`(?i)(vm|virtualmachine|machine|instance|server|domain|container)s?$`)
+	bareCreate = regexp.MustCompile(`^(Create|BeginCreate|Insert|Run|Launch|Provision)(OrUpdate)?$`)
+)
+
+// lastName returns the last name of a selector chain: "vms" for c.vms.
+func lastName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	case *ast.CallExpr:
+		return lastName(e.Fun)
+	}
+	return ""
+}
+
+// createsUnit reports whether sel names the creation of a machine or a
+// container: client.RunInstances, qemu.NewVM, c.vms.BeginCreateOrUpdate.
+func createsUnit(sel *ast.SelectorExpr) bool {
+	name := sel.Sel.Name
+	if !createVerb.MatchString(name) {
+		return false
+	}
+	return unitMethod.MatchString(name) || bareCreate.MatchString(name) && unitHolder.MatchString(lastName(sel.X))
+}
+
+// returnsHold reports whether fn answers a *QuotaHold.
+func returnsHold(fn *ast.FuncDecl) bool {
+	if fn.Type.Results == nil {
+		return false
+	}
+	return slices.ContainsFunc(fn.Type.Results.List, func(field *ast.Field) bool {
+		star, ok := field.Type.(*ast.StarExpr)
+		return ok && lastName(star.X) == "QuotaHold"
+	})
+}
+
+// computePackage is what the rule reads of one package.
+type computePackage struct {
+	funcs map[string][]*ast.FuncDecl
+	types map[string]map[string]*ast.FuncDecl
+}
+
+// reservation returns where fn reserves from the quota on every path: the
+// first statement of its body, outside any branch or loop, that calls the
+// guard's Reserve or a function of the package that answers its hold. It is
+// token.NoPos when fn has none.
+func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
+	if fn.Body == nil {
+		return token.NoPos
+	}
+	for _, stmt := range fn.Body.List {
+		var exprs []ast.Expr
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+			exprs = s.Rhs
+		case *ast.ReturnStmt:
+			exprs = s.Results
+		}
+		for _, expr := range exprs {
+			if call, ok := expr.(*ast.CallExpr); ok && p.reserves(call) {
+				return call.Pos()
+			}
+		}
+	}
+	return token.NoPos
+}
+
+func (p *computePackage) reserves(call *ast.CallExpr) bool {
+	name := lastName(call.Fun)
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && name == "Reserve" {
+		return lastName(sel.X) == "quotaGuard"
+	}
+	return slices.ContainsFunc(p.funcs[name], func(fn *ast.FuncDecl) bool {
+		return returnsHold(fn) && p.reservation(fn).IsValid()
+	})
+}
+
+// reaches reports whether fn, or a function of the package it calls, reserves.
+func (p *computePackage) reaches(fn *ast.FuncDecl, seen map[*ast.FuncDecl]bool) bool {
+	if seen[fn] || fn.Body == nil {
+		return false
+	}
+	seen[fn] = true
+	if p.reservation(fn).IsValid() {
+		return true
+	}
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && !found {
+			found = slices.ContainsFunc(p.funcs[lastName(call.Fun)], func(callee *ast.FuncDecl) bool {
+				return p.reaches(callee, seen)
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+// importsBackend reports whether file imports a compute backend.
+func importsBackend(file *ast.File) bool {
+	return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
+		imported := strings.Trim(spec.Path.Value, `"`)
+		return slices.ContainsFunc(computeBackends, func(backend string) bool {
+			return imported == backend || strings.HasPrefix(imported, backend+"/")
+		})
+	})
+}
+
+// orchestratorMethods returns the method names of compute.Orchestrator.
+func orchestratorMethods(files map[string]*ast.File) []string {
+	var methods []string
+	for name, file := range files {
+		if path.Dir(name) != computeRoot {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.TypeSpec)
+			if !ok || spec.Name.Name != "Orchestrator" {
+				return true
+			}
+			if iface, ok := spec.Type.(*ast.InterfaceType); ok {
+				for _, method := range iface.Methods.List {
+					for _, id := range method.Names {
+						methods = append(methods, id.Name)
+					}
+				}
+			}
+			return false
+		})
+	}
+	return methods
+}
+
+// unreservedCreates returns every place in files that makes a machine or a
+// container without a reservation from its tenant's quota before it, the
+// number of creation calls it judged, and the noTenantCreates it met.
+func unreservedCreates(fset *token.FileSet, files map[string]*ast.File) (findings []string, judged int, exempt map[string]bool) {
+	exempt = map[string]bool{}
+	packages := map[string]*computePackage{}
+	checked := map[string]*ast.File{}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		file := files[name]
+		if strings.HasPrefix(name, "test/") || !strings.HasPrefix(name, computeRoot+"/") && !importsBackend(file) {
+			continue
+		}
+		checked[name] = file
+		dir := path.Dir(name)
+		if packages[dir] == nil {
+			packages[dir] = &computePackage{funcs: map[string][]*ast.FuncDecl{}, types: map[string]map[string]*ast.FuncDecl{}}
+		}
+		pkg := packages[dir]
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			pkg.funcs[fn.Name.Name] = append(pkg.funcs[fn.Name.Name], fn)
+			if recv := receiverName(fn); recv != "" {
+				if pkg.types[recv] == nil {
+					pkg.types[recv] = map[string]*ast.FuncDecl{}
+				}
+				pkg.types[recv][fn.Name.Name] = fn
+			}
+		}
+	}
+
+	// A type that is an Orchestrator reserves in its Create, whatever its
+	// backend calls its own creation.
+	methods := orchestratorMethods(files)
+	for _, dir := range slices.Sorted(maps.Keys(packages)) {
+		pkg := packages[dir]
+		for _, typ := range slices.Sorted(maps.Keys(pkg.types)) {
+			declared := pkg.types[typ]
+			if len(methods) == 0 || slices.ContainsFunc(methods, func(m string) bool { return declared[m] == nil }) {
+				continue
+			}
+			judged++
+			if !pkg.reaches(declared["Create"], map[*ast.FuncDecl]bool{}) {
+				findings = append(findings, fmt.Sprintf("%s: %s.Create reaches no reservation from the tenant's quota", fset.Position(declared["Create"].Pos()), typ))
+			}
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(checked)) {
+		pkg := packages[path.Dir(name)]
+		for _, decl := range checked[name].Decls {
+			owner, reserved := "", token.NoPos
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				owner, reserved = fn.Name.Name, pkg.reservation(fn)
+				if unitMethod.MatchString(owner) && fn.Recv != nil {
+					// A client's own create call: its callers are judged.
+					continue
+				}
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				if spec, ok := n.(*ast.ValueSpec); ok && len(spec.Names) > 0 {
+					if _, inFunc := decl.(*ast.FuncDecl); !inFunc {
+						owner = spec.Names[0].Name
+					}
+				}
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok || !createsUnit(sel) {
+					return true
+				}
+				judged++
+				key := name + " " + owner
+				if noTenantCreates[key] != "" {
+					exempt[key] = true
+					return true
+				}
+				if reserved.IsValid() && reserved < sel.Pos() {
+					return true
+				}
+				// The package's own create, which reserves for its callers.
+				if own := pkg.funcs[sel.Sel.Name]; bareCreate.MatchString(sel.Sel.Name) && slices.ContainsFunc(own, func(fn *ast.FuncDecl) bool {
+					return pkg.reservation(fn).IsValid()
+				}) {
+					return true
+				}
+				findings = append(findings, fmt.Sprintf("%s: %s calls %s.%s with no reservation from the tenant's quota before it",
+					fset.Position(sel.Pos()), owner, lastName(sel.X), sel.Sel.Name))
+				return true
+			})
+		}
+	}
+	return findings, judged, exempt
+}
+
+// TestCompute_CreatesOnlyThroughAReservation asserts that every create of a
+// machine or a container, on every backend and behind every build tag, takes
+// it from its tenant's quota first.
+func TestCompute_CreatesOnlyThroughAReservation(t *testing.T) {
+	fset := token.NewFileSet()
+	files := parseModuleSources(t, fset, moduleRoot(t))
+	if len(orchestratorMethods(files)) == 0 {
+		t.Fatal("compute.Orchestrator was not found; the guard does not know what an orchestrator is")
+	}
+	findings, judged, exempt := unreservedCreates(fset, files)
+	if judged == 0 {
+		t.Fatal("no create was found; the guard is not reading the backends")
+	}
+	for _, finding := range findings {
+		t.Error(finding)
+	}
+	for key := range noTenantCreates {
+		if !exempt[key] {
+			t.Errorf("noTenantCreates names %q, which creates nothing", key)
+		}
+	}
+}
+
+// TestComputeReservationRule shows what the rule refuses and what it lets pass.
+func TestComputeReservationRule(t *testing.T) {
+	const iface = `package compute
+type Orchestrator interface { Create() error; Delete() error }
+`
+	for _, tc := range []struct {
+		name, file, src string
+		want            int
+	}{
+		{"reserved before the call", "pkg/compute/aws/a.go", `package aws
+func (o *orch) launch() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil { return err }
+	defer hold.GiveBack()
+	return o.client.RunInstances()
+}`, 0},
+		{"reserved through a helper", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*compute.QuotaHold, error) { return o.quotaGuard.Reserve() }
+func (o *orch) launch() error {
+	hold, err := o.take()
+	return o.client.RunInstances()
+}`, 0},
+		{"no reservation", "pkg/compute/aws/a.go", `package aws
+func (o *orch) clone() error { return o.client.RunInstances() }`, 1},
+		{"reserved after the call", "pkg/compute/aws/a.go", `package aws
+func (o *orch) clone() error {
+	err := o.client.RunInstances()
+	hold, err := o.quotaGuard.Reserve()
+	return err
+}`, 1},
+		{"reserved on one branch only", "pkg/compute/aws/a.go", `package aws
+func (o *orch) clone() error {
+	if o.counted { hold, err := o.quotaGuard.Reserve() }
+	return o.client.RunInstances()
+}`, 1},
+		{"another reservation", "pkg/compute/aws/a.go", `package aws
+func (o *orch) clone() error {
+	port, err := o.ports.Reserve()
+	return o.client.RunInstances()
+}`, 1},
+		{"create named by its client", "pkg/compute/azure/a.go", `package azure
+func (o *orch) restore() error { return o.vms.BeginCreateOrUpdate() }`, 1},
+		{"disk", "pkg/compute/azure/a.go", `package azure
+func (o *orch) restore() error { return o.disks.BeginCreateOrUpdate() }`, 0},
+		{"new backend with its own verbs", "pkg/compute/new/a.go", `package new
+type cloud struct{}
+func (c *cloud) Create() error { return c.api.Spawn() }
+func (c *cloud) Delete() error { return nil }`, 1},
+		{"backend used outside the compute packages", "pkg/api/a.go", `package api
+import "github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+func quick() error { return qemu.NewVM() }`, 1},
+		{"client of the compute service", "pkg/api/a.go", `package api
+func (h *handler) create() error { return h.server.CreateVM() }`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			files := map[string]*ast.File{}
+			for name, src := range map[string]string{computeRoot + "/orchestrator.go": iface, tc.file: tc.src} {
+				file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+				if err != nil {
+					t.Fatalf("parse %s: %v", name, err)
+				}
+				files[name] = file
+			}
+			if findings, _, _ := unreservedCreates(fset, files); len(findings) != tc.want {
+				t.Errorf("findings = %q, want %d", findings, tc.want)
+			}
+		})
+	}
+}
