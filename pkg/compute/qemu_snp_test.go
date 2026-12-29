@@ -188,6 +188,37 @@ func TestQEMUSNP_RefusesMigrateSnapshotSuspend(t *testing.T) {
 	assert.Equal(t, StateRunning, state, "a refused operation leaves the guest as it was")
 }
 
+func TestQEMUSNP_RefusesHotplug(t *testing.T) {
+	orch := newSNPOrchestrator(t)
+	host := &fakeNetHost{}
+	host.install(orch)
+	disk := &fakeDiskMon{}
+	imgCalls := installDiskSeams(t, disk, nil)
+	dir := t.TempDir()
+	newConfig := func() *InstanceConfig {
+		return &InstanceConfig{WorkDir: dir, NetworkMode: "bridge", MACAddress: "52:54:00:00:00:01",
+			SNP: &SNPConfig{Policy: qemu.SNPDefaultPolicy}}
+	}
+	insertVMInstance(t, orch, "running", true, newConfig())
+	insertVMInstance(t, orch, "stopped", false, newConfig())
+	ctx := context.Background()
+
+	_, err := orch.AttachDisk(ctx, "running", DiskAttachRequest{ID: "d1", Path: filepath.Join(dir, "d1.qcow2"), SizeGB: 1})
+	assert.ErrorIs(t, err, ErrSNPGuestUnsupported, "disk")
+	assert.Empty(t, *imgCalls, "no image is made for a refused disk")
+	assert.Empty(t, disk.blockdevAdd)
+	assert.Empty(t, disk.deviceAdd)
+
+	_, err = orch.AttachInterface(ctx, "running", InterfaceRequest{Network: "blue"})
+	assert.ErrorIs(t, err, ErrSNPGuestUnsupported, "network interface")
+	assert.Empty(t, host.log, "no port is opened and no device is added")
+	assert.Len(t, listInterfaces(t, orch, "running"), 1)
+
+	_, err = orch.AttachInterface(ctx, "stopped", InterfaceRequest{Network: "blue"})
+	require.NoError(t, err, "a stopped guest has the interface on its next command line")
+	assert.Len(t, listInterfaces(t, orch, "stopped"), 2)
+}
+
 // assertNothingCreated checks a refused create left no work directory and
 // no instance behind.
 func assertNothingCreated(t *testing.T, orch *QEMUOrchestrator) {

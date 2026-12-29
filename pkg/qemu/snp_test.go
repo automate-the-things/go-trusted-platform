@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/klauspost/cpuid/v2"
@@ -64,6 +65,21 @@ func TestBuildQEMUCommand_SNPLaunchArguments(t *testing.T) {
 		assert.Equal(t, "sev-snp-guest,id=snp0,cbitpos=51,reduced-phys-bits=1,policy=0x30000",
 			buildArgs(t, cfg, BootModeBoot)[13])
 	})
+}
+
+func TestBuildQEMUCommand_SNPInterfacesUseThePlatformIOMMU(t *testing.T) {
+	f := newArchFixture(t)
+	cfg := f.snpConfig(t)
+	cfg.Interfaces = []NetworkInterface{{ID: "nic1", TapDevice: "tap1", MACAddress: "52:54:00:00:00:02", RootPort: "rp1", HoldDown: true}}
+
+	var found bool
+	for _, arg := range buildArgs(t, cfg, BootModeBoot) {
+		if strings.HasPrefix(arg, "virtio-net-pci,id="+nicID("nic1")+",") {
+			found = true
+			assert.True(t, strings.HasSuffix(arg, ",iommu_platform=on,disable-legacy=on"), arg)
+		}
+	}
+	assert.True(t, found, "the added interface is on the command line")
 }
 
 func TestInitializeNVRAM_SNPHasNoNVRAM(t *testing.T) {

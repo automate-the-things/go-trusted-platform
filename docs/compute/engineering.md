@@ -183,7 +183,11 @@ provisioned:
 - no SNP on the host (`qemu.ErrSNPUnavailable` is the cause).
 
 `MigrateVM`, snapshots, suspend and resume refuse an SNP guest with
-`ErrSNPGuestUnsupported` before any QMP command is sent.
+`ErrSNPGuestUnsupported` before any QMP command is sent. `AttachDisk` and
+`AttachInterface` refuse a running SNP guest the same way: a device added over
+QMP does not get `iommu_platform`, so the guest could not use it. An interface
+attached while the VM is stopped is on the next start's command line and does
+get it.
 
 **Networking:**
 

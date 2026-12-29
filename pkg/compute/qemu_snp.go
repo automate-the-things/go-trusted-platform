@@ -21,9 +21,11 @@ import (
 )
 
 // ErrSNPGuestUnsupported is returned when an operation cannot be done on an
-// AMD SEV-SNP guest: live or cold migration, snapshots, suspend and resume.
-// The guest's memory is encrypted with a key only its secure processor
-// holds, so the platform refuses these before any QMP command is sent.
+// AMD SEV-SNP guest: live or cold migration, snapshots, suspend and resume,
+// because the guest's memory is encrypted with a key only its secure
+// processor holds; and adding a disk or a network interface while it runs,
+// because a device added over QMP has no iommu_platform. The platform refuses
+// these before any QMP command is sent.
 var ErrSNPGuestUnsupported = errors.New("operation not supported for an SEV-SNP guest")
 
 // SNPConfig asks for a VM to be launched as an AMD SEV-SNP guest. The

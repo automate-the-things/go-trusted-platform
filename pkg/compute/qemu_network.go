@@ -426,7 +426,8 @@ func (o *QEMUOrchestrator) ListInterfaces(ctx context.Context, instanceID string
 
 // AttachInterface adds a network interface to a machine. A running machine
 // gets the device at once, with its port closed and its link down; a stopped
-// one has it at the next start. A failed attach leaves no port behind.
+// one has it at the next start. A failed attach leaves no port behind. A running
+// SEV-SNP guest is refused with ErrSNPGuestUnsupported.
 func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID string, req InterfaceRequest) (*InstanceInterface, error) {
 	inst, state, err := o.lockForInterfaces(instanceID)
 	if err != nil {
@@ -444,6 +445,9 @@ func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID strin
 	var mon netMonitorOps
 	var used []string
 	if state == StateRunning {
+		if err := refuseSNPGuest(inst, "add a network interface to running"); err != nil {
+			return nil, err
+		}
 		if mon, err = o.netMonitorFor(ctx, inst); err != nil {
 			return nil, err
 		}

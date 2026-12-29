@@ -102,7 +102,7 @@ The host swtpm is never the register of an SNP guest, with or without a digest o
 
 ## 7. Launch
 
-SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. The QEMU/KVM launch is built (slice 3) and untried on an SNP host: an `SNP` block on `VMSpec` and `InstanceConfig`, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP ([compute engineering](../compute/engineering.md)). **No transport or CLI carries the block yet**: `platformctl compute create --confidential-class sev-snp` and the same request on every transport are slice 8. Migration, snapshot, suspend and resume are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
+SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. The QEMU/KVM launch is built (slice 3) and untried on an SNP host: an `SNP` block on `VMSpec` and `InstanceConfig`, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP ([compute engineering](../compute/engineering.md)). **No transport or CLI carries the block yet**: `platformctl compute create --confidential-class sev-snp` and the same request on every transport are slice 8. Migration, snapshot, suspend, resume, and adding a disk or network interface while it runs are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
 
 ## 8. Related
 

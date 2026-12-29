@@ -81,7 +81,8 @@ func nextVirtioSlot(disks []DiskInfo) int {
 // two-step (blockdev-add then device_add on a free root port), creating the
 // backing qcow2 image first when it does not yet exist, and records the disk
 // on the instance. A machine with no free root port is refused with
-// ErrInvalidState and qemu.ErrNoRootPort.
+// ErrInvalidState and qemu.ErrNoRootPort, an SEV-SNP guest with
+// ErrSNPGuestUnsupported.
 func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, req DiskAttachRequest) (*DiskInfo, error) {
 	if instanceID == "" {
 		return nil, ErrInvalidInstanceID
@@ -114,6 +115,9 @@ func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, re
 	}
 	if state != StateRunning {
 		return nil, &SentinelCauseError{Sentinel: ErrInstanceNotRunning, Cause: &MessageError{Msg: "disk hotplug requires a running VM"}}
+	}
+	if err := refuseSNPGuest(inst, "add a disk to running"); err != nil {
+		return nil, err
 	}
 
 	inst.mu.Lock()
