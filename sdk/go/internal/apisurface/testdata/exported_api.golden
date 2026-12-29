@@ -7196,6 +7196,9 @@ sdk/go/transport/rest.ErrRequestFailed.Error method (ErrRequestFailed) func() st
 sdk/go/transport/rest.ErrRequestFailed.Method field string
 sdk/go/transport/rest.ErrRequestFailed.Path field string
 sdk/go/transport/rest.ErrRequestFailed.Unwrap method (ErrRequestFailed) func() error
+sdk/go/transport/rest.ErrRouteNotServed type struct
+sdk/go/transport/rest.ErrRouteNotServed.Error method (ErrRouteNotServed) func() string
+sdk/go/transport/rest.ErrRouteNotServed.StatusCode field int
 sdk/go/transport/rest.ErrSwitchActionNotAcknowledged type struct
 sdk/go/transport/rest.ErrSwitchActionNotAcknowledged.Error method (ErrSwitchActionNotAcknowledged) func() string
 sdk/go/transport/rest.ErrSwitchActionNotAcknowledged.Method field string
