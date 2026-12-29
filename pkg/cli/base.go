@@ -65,6 +65,12 @@ type BaseCommand struct {
 
 // NewBaseCommand creates a new base command with SDK client
 func NewBaseCommand(flags *CommonFlags) (*BaseCommand, error) {
+	return NewBaseCommandContext(context.Background(), flags)
+}
+
+// NewBaseCommandContext is NewBaseCommand with a connection attempt that ends
+// when connectCtx does. The command it returns outlives connectCtx.
+func NewBaseCommandContext(connectCtx context.Context, flags *CommonFlags) (*BaseCommand, error) {
 	// Check for nil flags or GetContext
 	if flags == nil || flags.GetContext == nil {
 		return nil, ErrNoContextSet{}
@@ -88,7 +94,7 @@ func NewBaseCommand(flags *CommonFlags) (*BaseCommand, error) {
 	}
 
 	// Create SDK client
-	client, err := platform.Connect(context.Background(), opts)
+	client, err := platform.Connect(connectCtx, opts)
 	if err != nil {
 		if host != nil {
 			err = errors.Join(err, host.Stop(context.Background()))

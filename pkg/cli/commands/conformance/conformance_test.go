@@ -32,8 +32,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/conformance/provider"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 )
 
 // fakeNode is a node without services on a Unix socket. It counts the
@@ -202,6 +204,31 @@ func TestProvider_UnreachableNodeIsReported(t *testing.T) {
 	}
 	if first := report.Results[0]; first.Check != provider.CheckNodeAnswers || first.Transport != "unix" || first.Status != provider.StatusFailed {
 		t.Errorf("first result = %+v", first)
+	}
+}
+
+// The suite gives an open a time limit, which the connection attempt must see.
+func TestProvider_ConnectingEndsWithTheContextOfTheSuite(t *testing.T) {
+	var got context.Context
+	platform.RegisterProtocol(platform.ProtocolQUIC, func(ctx context.Context, _ *platform.Options) (transport.Adapter, error) {
+		got = ctx
+		return nil, errors.New("not connected")
+	})
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatJSON,
+		GetContext: func() (*cli.Context, error) {
+			return &cli.Context{Name: "test", Type: cli.ContextTypeRemote,
+				Remote: &cli.RemoteContext{Server: "127.0.0.1:1", Protocol: "quic"}}, nil
+		},
+	}
+	if _, err := run(t, flags, check("one", "", nil)); err == nil {
+		t.Error("a node that cannot be opened exits with 0")
+	}
+	if got == nil {
+		t.Fatal("the command did not connect")
+	}
+	if _, ok := got.Deadline(); !ok {
+		t.Error("the connection attempt has no deadline")
 	}
 }
 

@@ -48,7 +48,9 @@ type Target struct {
 	// Transport names the transport in the report.
 	Transport string
 
-	// Open connects to the node. The suite calls it once per run.
+	// Open connects to the node. The suite calls it once per run, with a
+	// context that ends when the time of one check is over. The suite closes
+	// the client of a node that Open returns later than that.
 	Open func(ctx context.Context) (*Node, error)
 }
 
@@ -142,10 +144,8 @@ func (s *Suite) runTarget(ctx context.Context, target Target, report *Report) {
 	node, err := s.open(ctx, target)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrUnreachable, err)
-	} else if node.Client != nil {
-		// The checks only read, so a close that fails loses nothing and says
-		// nothing about the node's contract.
-		defer func() { _ = node.Client.Close() }()
+	} else {
+		defer closeNode(node)
 	}
 	for _, c := range s.checks {
 		if err != nil {
@@ -154,17 +154,28 @@ func (s *Suite) runTarget(ctx context.Context, target Target, report *Report) {
 		}
 		note, checkErr := bounded(ctx, s.limit(), func(ctx context.Context) (string, error) {
 			return c.Run(ctx, node)
-		})
+		}, nil)
 		report.add(c, target.Transport, note, checkErr)
 	}
 }
 
-// open opens the target within the time of one check.
+// closeNode closes the client of a node that the suite opened, if it has one.
+func closeNode(node *Node) {
+	if node == nil || node.Client == nil {
+		return
+	}
+	// The checks only read, so a close that fails loses nothing and says
+	// nothing about the node's contract.
+	_ = node.Client.Close()
+}
+
+// open opens the target within the time of one check. A node that opens later
+// is closed when it does.
 func (s *Suite) open(ctx context.Context, target Target) (*Node, error) {
 	if target.Open == nil {
 		return nil, errNoOpen
 	}
-	node, err := bounded(ctx, s.limit(), target.Open)
+	node, err := bounded(ctx, s.limit(), target.Open, closeNode)
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +195,9 @@ func (s *Suite) limit() time.Duration {
 
 // bounded calls run and returns its result. A panic is an error, and so is a
 // call that has not returned when its time is over: that call is left behind,
-// because Go cannot end it.
-func bounded[T any](ctx context.Context, limit time.Duration, run func(context.Context) (T, error)) (T, error) {
+// because Go cannot end it. late, if it is not nil, gets the value that such a
+// call returns in the end.
+func bounded[T any](ctx context.Context, limit time.Duration, run func(context.Context) (T, error), late func(T)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
@@ -209,6 +221,13 @@ func bounded[T any](ctx context.Context, limit time.Duration, run func(context.C
 	case got := <-done:
 		return got.value, got.err
 	case <-ctx.Done():
+		if late != nil {
+			go func() {
+				if got := <-done; got.err == nil {
+					late(got.value)
+				}
+			}()
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return none, fmt.Errorf("%w (%s)", ErrCheckTimeout, limit)
 		}

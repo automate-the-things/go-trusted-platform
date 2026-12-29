@@ -142,8 +142,8 @@ func runProvider(ctx context.Context, w io.Writer, flags *cli.CommonFlags, check
 func target(flags *cli.CommonFlags, transport string) provider.Target {
 	return provider.Target{
 		Transport: transport,
-		Open: func(context.Context) (*provider.Node, error) {
-			base, err := cli.NewBaseCommand(flags)
+		Open: func(ctx context.Context) (*provider.Node, error) {
+			base, err := cli.NewBaseCommandContext(ctx, flags)
 			if err != nil {
 				return nil, err
 			}

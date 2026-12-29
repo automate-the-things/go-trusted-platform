@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 )
 
 // reachable returns a target whose node opens without a network.
@@ -213,6 +215,71 @@ func TestSuite_CheckPastItsTimeIsAFailedCheck(t *testing.T) {
 	}
 	if after := only(t, report, "after"); after.Status != StatusPassed {
 		t.Errorf("the check after a hung one = %q, want %q", after.Status, StatusPassed)
+	}
+}
+
+// closeCounter is a client that counts how often it is closed.
+type closeCounter struct {
+	platform.Client
+	closed chan struct{}
+}
+
+func (c *closeCounter) Close() error {
+	c.closed <- struct{}{}
+	return nil
+}
+
+// A client that opens when its time is over has no other owner than the suite.
+func TestSuite_ClosesAClientThatOpensTooLate(t *testing.T) {
+	client := &closeCounter{closed: make(chan struct{}, 2)}
+	release := make(chan struct{})
+	suite := newSuite(t, check("asks", passes))
+	suite.CheckTimeout = 20 * time.Millisecond
+	report := suite.Run(context.Background(), Target{
+		Transport: "grpc",
+		Open: func(ctx context.Context) (*Node, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("Open got a context without a deadline")
+			}
+			<-release
+			return &Node{Transport: "grpc", Client: client}, nil
+		},
+	})
+	if got := only(t, report, "asks"); got.Status != StatusFailed || !strings.Contains(got.Reason, ErrCheckTimeout.Error()) {
+		t.Errorf("result = %+v, want a failure that names the time limit", got)
+	}
+	if len(client.closed) != 0 {
+		t.Error("the client was closed before it opened")
+	}
+	close(release)
+	select {
+	case <-client.closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the late client was not closed")
+	}
+	select {
+	case <-client.closed:
+		t.Error("the late client was closed twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSuite_ClosesTheClientOnceAfterTheLastCheck(t *testing.T) {
+	client := &closeCounter{closed: make(chan struct{}, 2)}
+	open := func(context.Context, *Node) (string, error) {
+		if len(client.closed) != 0 {
+			return "", errors.New("the client is closed")
+		}
+		return "", nil
+	}
+	report := newSuite(t, check("first", open), check("last", open)).Run(context.Background(), Target{
+		Transport: "grpc",
+		Open: func(context.Context) (*Node, error) {
+			return &Node{Transport: "grpc", Client: client}, nil
+		},
+	})
+	if !report.Passed || len(client.closed) != 1 {
+		t.Errorf("closed %d times, want 1: %+v", len(client.closed), report.Results)
 	}
 }
 
