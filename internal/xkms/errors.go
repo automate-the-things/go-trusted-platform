@@ -71,7 +71,6 @@ func (e ErrUnsupportedTransport) Error() string {
 	return fmt.Sprintf("xkms adapter: unsupported transport: %s", e.Transport)
 }
 
-// ErrConnectionFailed is returned when the adapter fails to connect.
 // ErrSettingNotSupported is returned when a configuration sets a setting that
 // the adapter does not apply. Setting is its YAML key.
 type ErrSettingNotSupported struct {
@@ -83,6 +82,7 @@ func (e ErrSettingNotSupported) Error() string {
 	return fmt.Sprintf("xkms adapter: setting not supported, remove it from the configuration: %s", e.Setting)
 }
 
+// ErrConnectionFailed is returned when the adapter fails to connect.
 type ErrConnectionFailed struct {
 	Address   string
 	Transport Transport
