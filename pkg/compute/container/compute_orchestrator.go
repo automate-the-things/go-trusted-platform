@@ -338,6 +338,12 @@ func (o *ComputeOrchestrator) Engine() *Orchestrator {
 	return o.engine
 }
 
+// SetQuotaGuard makes every create reserve through guard. Set it once, before
+// the orchestrator handles requests.
+func (o *ComputeOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+	o.engine.SetQuotaGuard(guard)
+}
+
 // generateInstanceSuffix generates a unique container-name suffix so
 // multiple instances can be created from the same device profile.
 func generateInstanceSuffix() (string, error) {
