@@ -231,8 +231,11 @@ func grpcCodeToQUICStatus(err error) byte {
 	if mapped, ok := deviceGRPCCodeToQUICStatus[status.Code(err)]; ok {
 		return mapped
 	}
-	if status.Code(err) == codes.Unimplemented {
+	switch status.Code(err) {
+	case codes.Unimplemented:
 		return quicwire.StatusNotImplemented
+	case codes.ResourceExhausted:
+		return quicwire.StatusResourceExhausted
 	}
 	return quicwire.StatusInternalError
 }

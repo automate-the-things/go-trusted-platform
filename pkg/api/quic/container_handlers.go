@@ -19,6 +19,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
@@ -868,7 +869,7 @@ func (h *ContainerHandler) containerErrorResponse(err error) *quicwire.Response 
 	case errors.Is(err, container.ErrImagePullFailed):
 		status = quicwire.StatusInternalError
 	default:
-		status = quicwire.StatusInternalError
+		status = errclass.QUICStatus(err)
 	}
 
 	return h.errorResponse(status, err)
