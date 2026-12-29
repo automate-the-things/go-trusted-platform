@@ -34,6 +34,9 @@ var (
 	// ErrBridgeExists is returned when attempting to create a bridge that already exists
 	ErrBridgeExists = errors.New("bridge already exists")
 
+	// ErrInvalidPortUUID is returned when a port UUID is empty
+	ErrInvalidPortUUID = errors.New("invalid port UUID")
+
 	// ErrPortNotFound is returned when a port does not exist
 	ErrPortNotFound = errors.New("port not found")
 

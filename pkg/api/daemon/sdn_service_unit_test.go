@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netlink"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
@@ -707,40 +708,189 @@ func TestSDNServiceUnit_DeletePort_KnownOnlyToOVS(t *testing.T) {
 			})
 			_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "uuid-br0", PortId: id})
 			require.NoError(t, err)
-			assert.Equal(t, []string{"br0/port0"}, deleted)
+			assert.Equal(t, []string{"br0/uuid-port0"}, deleted)
 		})
 	}
 }
 
-// TestSDNServiceUnit_DeletePort_MissingInOVS pins that a tracked port OVS no
-// longer has answers NotFound and is forgotten, whether the lookup or the
-// delete finds it gone.
-func TestSDNServiceUnit_DeletePort_MissingInOVS(t *testing.T) {
-	for name, live := range map[string][]*ovs.Port{
-		"at the lookup": nil,
-		"at the delete": {{UUID: "uuid-port0", Name: "port0"}},
+// fakeTAPs is a kernel with the named TAP devices, by interface index.
+type fakeTAPs map[string]int
+
+func (f fakeTAPs) CreateTAP(config *netlink.TAPConfig) error {
+	f[config.Name] = 7
+	return nil
+}
+func (f fakeTAPs) SetTAPUp(string) error { return nil }
+func (f fakeTAPs) GetTAP(name string) (*netlink.TAPInfo, error) {
+	index, ok := f[name]
+	if !ok {
+		return nil, netlink.ErrNotFound(name)
+	}
+	return &netlink.TAPInfo{LinkInfo: netlink.LinkInfo{Index: index, Name: name}}, nil
+}
+func (f fakeTAPs) DeleteTAP(name string) error {
+	if f[name] < 0 {
+		return errors.New("device is busy")
+	}
+	delete(f, name)
+	return nil
+}
+
+// deletePort deletes the port on br0 as a process-internal caller.
+func deletePort(svc *SDNService, port string) error {
+	_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: port})
+	return err
+}
+
+// tapPort is a port whose TAP device this platform created with index 7.
+func tapPort() *ovs.Port {
+	return &ovs.Port{UUID: "uuid-tap0", Name: "tap0", ExternalIDs: map[string]string{tapIfindexKey: "7"}}
+}
+
+// TestSDNServiceUnit_DeletePort_AbsentHasNoSideEffect pins that a port or a
+// bridge that is not there answers NotFound at every read, and that the TAP
+// device of a port moved to another bridge stays.
+func TestSDNServiceUnit_DeletePort_AbsentHasNoSideEffect(t *testing.T) {
+	gone := func(context.Context, string) ([]*ovs.Port, error) { return nil, ovs.ErrBridgeNotFound }
+	for name, tc := range map[string]struct {
+		live  []*ovs.Port
+		setup func(*ConfigurableMockOVSClient)
+	}{
+		"port at the lookup":   {},
+		"port at the delete":   {live: []*ovs.Port{tapPort()}, setup: func(m *ConfigurableMockOVSClient) { m.deletePortFunc = failDelete(ovs.ErrPortNotFound) }},
+		"bridge at the delete": {live: []*ovs.Port{tapPort()}, setup: func(m *ConfigurableMockOVSClient) { m.deletePortFunc = failDelete(ovs.ErrBridgeNotFound) }},
+		"bridge at the list":   {setup: func(m *ConfigurableMockOVSClient) { m.OnListPorts(gone) }},
+		"bridge at the last read": {setup: func(m *ConfigurableMockOVSClient) {
+			m.OnGetBridge(func(context.Context, string) (*ovs.Bridge, error) { return nil, ovs.ErrBridgeNotFound })
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			svc, mockClient := deletePortFixture(live...)
-			mockClient.OnDeletePort(func(context.Context, string, string) error { return ovs.ErrPortNotFound })
-			svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "uuid-br0"}
+			svc, mockClient := deletePortFixture(tc.live...)
+			if tc.setup != nil {
+				tc.setup(mockClient)
+			}
+			mockClient.OnGetPort(func(context.Context, string) (*ovs.Port, error) { return nil, ovs.ErrPortNotFound })
+			taps := fakeTAPs{"tap0": 7}
+			svc.netlinkManager = taps
+			svc.ports["tap0"] = &portResource{id: "uuid-tap0", name: "tap0", bridgeID: "uuid-br0", portType: platformv1.PortType_PORT_TYPE_TAP}
 
-			_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
-			assert.Equal(t, codes.NotFound, status.Code(err))
-			assert.NotContains(t, svc.ports, "port0")
+			assert.Equal(t, codes.NotFound, status.Code(deletePort(svc, "tap0")))
+			assert.Contains(t, taps, "tap0")
 		})
 	}
 }
 
-// TestSDNServiceUnit_DeletePort_OtherBridgeStaysTracked pins that asking the
-// wrong bridge does not forget a port tracked on another one.
-func TestSDNServiceUnit_DeletePort_OtherBridgeStaysTracked(t *testing.T) {
-	svc, _ := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
-	svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "uuid-br0"}
+func failDelete(err error) func(context.Context, string, string) error {
+	return func(context.Context, string, string) error { return err }
+}
 
-	_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br1", PortId: "port0"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-	assert.Contains(t, svc.ports, "port0")
+// TestSDNServiceUnit_DeletePort_TenantCallerRefused pins that only the system
+// tenant deletes a host port, and that no port is looked up for another.
+func TestSDNServiceUnit_DeletePort_TenantCallerRefused(t *testing.T) {
+	svc, mockClient := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
+	svc.systemTenantID = "system"
+	req := &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"}
+
+	_, err := svc.DeletePort(tenantCallerCtx("acme"), req)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Zero(t, mockClient.GetCallCount("ListPorts"))
+	assert.Zero(t, mockClient.GetCallCount("DeletePortByUUID"))
+
+	_, err = svc.DeletePort(tenantCallerCtx("system"), req)
+	require.NoError(t, err)
+	assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+}
+
+// TestSDNServiceUnit_DeletePort_BridgeOwnPortRefused pins that a bridge's own
+// port is not deleted, by name or by UUID.
+func TestSDNServiceUnit_DeletePort_BridgeOwnPortRefused(t *testing.T) {
+	for _, id := range []string{"br0", "uuid-local"} {
+		svc, mockClient := deletePortFixture(&ovs.Port{UUID: "uuid-local", Name: "br0"})
+		assert.Equal(t, codes.FailedPrecondition, status.Code(deletePort(svc, id)), id)
+		assert.Zero(t, mockClient.GetCallCount("DeletePortByUUID"), id)
+	}
+}
+
+// TestSDNServiceUnit_DeletePort_TAPAfterRestart pins that the TAP device this
+// platform created goes with its port when the process no longer tracks it, and
+// that any other device stays.
+func TestSDNServiceUnit_DeletePort_TAPAfterRestart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		port     *ovs.Port
+		index    int
+		attached bool
+		want     codes.Code
+		stays    bool
+	}{
+		"created here":    {port: tapPort(), index: 7},
+		"not created":     {port: &ovs.Port{UUID: "uuid-tap0", Name: "tap0"}, index: 7, stays: true},
+		"device replaced": {port: tapPort(), index: 8, stays: true},
+		"port re-created": {port: tapPort(), index: 7, attached: true, stays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, mockClient := deletePortFixture(tc.port)
+			mockClient.OnGetPort(func(context.Context, string) (*ovs.Port, error) {
+				if tc.attached {
+					return &ovs.Port{UUID: "uuid-new", Name: "tap0"}, nil
+				}
+				return nil, ovs.ErrPortNotFound
+			})
+			taps := fakeTAPs{"tap0": tc.index}
+			svc.netlinkManager = taps
+			require.NoError(t, deletePort(svc, "tap0"))
+			_, stays := taps["tap0"]
+			assert.Equal(t, tc.stays, stays)
+		})
+	}
+
+	t.Run("device not deleted", func(t *testing.T) {
+		port := tapPort()
+		port.ExternalIDs[tapIfindexKey] = "-1"
+		svc, mockClient := deletePortFixture(port)
+		mockClient.OnGetPort(func(context.Context, string) (*ovs.Port, error) { return nil, ovs.ErrPortNotFound })
+		svc.netlinkManager = fakeTAPs{"tap0": -1}
+		err := deletePort(svc, "tap0")
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.ErrorContains(t, err, "the port was deleted, but its TAP device was not")
+	})
+}
+
+// TestSDNServiceUnit_AddPort_RecordsTAP pins that AddPort writes the TAP device
+// to the port, and leaves neither behind when it cannot.
+func TestSDNServiceUnit_AddPort_RecordsTAP(t *testing.T) {
+	add := func(updateErr error) (fakeTAPs, *ConfigurableMockOVSClient, error) {
+		svc, mockClient := deletePortFixture()
+		taps := fakeTAPs{}
+		svc.netlinkManager = taps
+		mockClient.updatePortFunc = func(context.Context, string, map[string]interface{}) error { return updateErr }
+		_, err := svc.AddPort(context.Background(), &platformv1.AddPortRequest{BridgeId: "br0",
+			Config: &platformv1.PortConfig{Name: "tap0", Type: platformv1.PortType_PORT_TYPE_TAP}})
+		return taps, mockClient, err
+	}
+
+	taps, mockClient, err := add(nil)
+	require.NoError(t, err)
+	assert.Contains(t, taps, "tap0")
+	require.Len(t, mockClient.GetCalls("UpdatePort"), 1)
+	assert.Equal(t, []interface{}{"tap0", map[string]interface{}{
+		"external_ids": ovs.MarshalMap(map[string]string{tapIfindexKey: "7"}),
+	}}, mockClient.GetCalls("UpdatePort")[0].Args)
+
+	taps, mockClient, err = add(ovs.ErrConnectionClosed)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.NotContains(t, taps, "tap0")
+	assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+}
+
+// TestSDNServiceUnit_DeletePort_ConnectionLost pins that a switch that went away
+// is Unavailable at the lookup and at the delete.
+func TestSDNServiceUnit_DeletePort_ConnectionLost(t *testing.T) {
+	svc, mockClient := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
+	mockClient.OnDeletePort(failDelete(ovs.ErrConnectionClosed))
+	assert.Equal(t, codes.Unavailable, status.Code(deletePort(svc, "port0")))
+
+	mockClient.OnListPorts(func(context.Context, string) ([]*ovs.Port, error) { return nil, ovs.ErrConnectionClosed })
+	assert.Equal(t, codes.Unavailable, status.Code(deletePort(svc, "port0")))
 }
 
 // TestSDNServiceUnit_DeletePort_LookupFailureIsNotAbsence pins that an OVS

@@ -51,7 +51,7 @@ type SDNService struct {
 	// systemTenantID is the only tenant whose callers may write host port
 	// state (WithSDNSystemTenant).
 	systemTenantID string
-	netlinkManager *netlink.Manager
+	netlinkManager tapDevices
 	zoneSvc        gateway.ZoneService
 	mu             sync.RWMutex
 	// policyMu is held for the whole of ApplyPolicy and DeletePolicy, from
@@ -91,6 +91,14 @@ type bridgeResource struct {
 	bridgeType platformv1.BridgeType
 	mtu        uint32
 	createdAt  time.Time
+}
+
+// tapDevices is what the service does to TAP devices; *netlink.Manager does it.
+type tapDevices interface {
+	CreateTAP(config *netlink.TAPConfig) error
+	GetTAP(name string) (*netlink.TAPInfo, error)
+	SetTAPUp(name string) error
+	DeleteTAP(name string) error
 }
 
 type portResource struct {
@@ -198,7 +206,7 @@ func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
 		return nil
 	}
 	return status.Error(codes.PermissionDenied,
-		"host port state is managed by the system tenant only")
+		"host ports are managed by the system tenant only")
 }
 
 // NewSDNService creates a new SDN service
@@ -518,6 +526,19 @@ func (s *SDNService) AddPort(ctx context.Context, req *platformv1.AddPortRequest
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to add port: %v", err))
 	}
 
+	// The switch keeps which TAP device is this port's, so a delete after a
+	// restart removes the device too.
+	if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
+		if err := s.recordPortTAP(ctx, client, config.GetName()); err != nil {
+			rollback := []error{err, client.DeletePortByUUID(ctx, bridgeName, ovsPort.UUID),
+				s.netlinkManager.DeleteTAP(config.GetName())}
+			s.mu.Lock()
+			delete(s.taps, config.GetName())
+			s.mu.Unlock()
+			return nil, ovsCallError("failed to record the port's TAP device", errors.Join(rollback...))
+		}
+	}
+
 	// Set VLAN if specified (best-effort, no lock needed for OVS call)
 	if config.GetVlan() > 0 {
 		_ = client.SetPortVLAN(ctx, config.GetName(), int64(config.GetVlan()))
@@ -558,6 +579,15 @@ func (s *SDNService) DeletePort(ctx context.Context, req *platformv1.DeletePortR
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
+	// Ownership before OVS: no port is looked up for a tenant caller.
+	if err := s.requireSystemTenantCaller(ctx); err != nil {
+		return nil, err
+	}
+
+	client := s.getOVSClient()
+	if client == nil {
+		return nil, errOVSUnavailable
+	}
 	bridgeName, found, err := s.lookupBridgeName(ctx, req.GetBridgeId())
 	if err != nil {
 		return nil, ovsCallError("failed to look up the bridge", err)
@@ -568,28 +598,35 @@ func (s *SDNService) DeletePort(ctx context.Context, req *platformv1.DeletePortR
 
 	// The live bridge decides, as it does for GetPort: a port this process
 	// did not add is found too.
-	portName, found, err := s.resolvePortName(ctx, bridgeName, req.GetPortId())
+	port, err := s.resolvePort(ctx, bridgeName, req.GetPortId())
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		s.untrackMissingPort(ctx, bridgeName, req.GetPortId())
+	if port == nil {
 		return nil, status.Error(codes.NotFound, "port not found")
 	}
-
-	_, tracked := s.trackedPort(portName)
-
-	// Delete port from bridge via OVS without holding the lock
-	if err := s.getOVSClient().DeletePort(ctx, bridgeName, portName); err != nil {
-		if errors.Is(err, ovs.ErrPortNotFound) {
-			// The port went away after the lookup.
-			s.untrackPort(portName, tracked)
-			return nil, status.Error(codes.NotFound, "port not found")
-		}
-		return nil, ovsCallError("failed to delete port", err)
+	if port.Name == bridgeName {
+		return nil, status.Error(codes.FailedPrecondition,
+			"the port is the bridge's own interface: it is deleted with the bridge")
 	}
 
-	s.untrackPort(portName, tracked)
+	// The port that was found is deleted, not one re-created under its name.
+	// A port that is not on the bridge has no side effect: it, and its TAP
+	// device, may be in use on another one.
+	err = client.DeletePortByUUID(ctx, bridgeName, port.UUID)
+	switch {
+	case errors.Is(err, ovs.ErrPortNotFound):
+		return nil, status.Error(codes.NotFound, "port not found")
+	case errors.Is(err, ovs.ErrBridgeNotFound):
+		return nil, status.Error(codes.NotFound, "bridge not found")
+	case err != nil:
+		return nil, ovsCallError("failed to delete port", err)
+	}
+	s.untrackPort(port)
+
+	if err := s.deletePortTAP(ctx, client, port); err != nil {
+		return nil, ovsCallError("the port was deleted, but its TAP device was not", err)
+	}
 
 	return &platformv1.DeletePortResponse{
 		Status: &platformv1.Status{
@@ -3029,62 +3066,72 @@ func (s *SDNService) lookupBridgeName(ctx context.Context, id string) (string, b
 	return "", false, nil
 }
 
-// untrackPort forgets a tracked port and deletes its TAP device if it had one.
-// An entry that was replaced since the caller read it stays.
-func (s *SDNService) untrackPort(name string, res *portResource) {
-	if res == nil {
-		return
-	}
-	isTAP := res.portType == platformv1.PortType_PORT_TYPE_TAP
-
+// untrackPort forgets a deleted port. An entry for a port re-created under the
+// same name stays.
+func (s *SDNService) untrackPort(port *ovs.Port) {
 	s.mu.Lock()
-	if s.ports[name] != res {
-		s.mu.Unlock()
-		return
-	}
-	delete(s.ports, name)
-	if isTAP {
-		delete(s.taps, name)
-	}
-	s.mu.Unlock()
-
-	// The TAP device goes with its port (netlink ops are independent).
-	if isTAP {
-		_ = s.netlinkManager.DeleteTAP(name)
+	defer s.mu.Unlock()
+	if res := s.ports[port.Name]; res != nil && res.id == port.UUID {
+		delete(s.ports, port.Name)
+		delete(s.taps, port.Name)
 	}
 }
 
-// trackedPort returns the port this process added, by UUID or name, or nil.
-func (s *SDNService) trackedPort(id string) (string, *portResource) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for name, res := range s.ports {
-		if res.id == id || name == id {
-			return name, res
-		}
+// tapIfindexKey is the external_ids key of a port whose TAP device this
+// platform created. Its value is the device's interface index, which tells it
+// from a later device of the same name.
+const tapIfindexKey = "tp-tap-ifindex"
+
+// recordPortTAP writes the named port's TAP device to the port.
+func (s *SDNService) recordPortTAP(ctx context.Context, client ovs.ClientInterface, name string) error {
+	tap, err := s.netlinkManager.GetTAP(name)
+	if err != nil {
+		return err
 	}
-	return "", nil
+	return client.UpdatePort(ctx, name, map[string]interface{}{
+		"external_ids": ovs.MarshalMap(map[string]string{tapIfindexKey: strconv.Itoa(tap.Index)}),
+	})
 }
 
-// untrackMissingPort forgets a tracked port that the live bridge no longer
-// has. A port tracked on another bridge stays: it may still be live there.
-func (s *SDNService) untrackMissingPort(ctx context.Context, bridgeName, portID string) {
-	name, res := s.trackedPort(portID)
-	if res == nil {
-		return
+// deletePortTAP deletes the TAP device this platform created for a deleted
+// port. A device that is gone, was replaced, or carries a new port stays.
+func (s *SDNService) deletePortTAP(ctx context.Context, client ovs.ClientInterface, port *ovs.Port) error {
+	ifindex, owned := port.ExternalIDs[tapIfindexKey]
+	if !owned {
+		return nil
 	}
-	owner, found, err := s.lookupBridgeName(ctx, res.bridgeID)
-	if err != nil || (found && owner != bridgeName) {
-		return
+	if _, err := client.GetPort(ctx, port.Name); err == nil {
+		return nil
+	} else if !errors.Is(err, ovs.ErrPortNotFound) {
+		return err
 	}
-	s.untrackPort(name, res)
+	tap, err := s.netlinkManager.GetTAP(port.Name)
+	if isLinkNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strconv.Itoa(tap.Index) != ifindex {
+		return nil
+	}
+	if err := s.netlinkManager.DeleteTAP(port.Name); err != nil && !isLinkNotFound(err) {
+		return err
+	}
+	return nil
 }
 
-// resolvePortName finds a port on the given bridge by UUID or name. Ports
-// this process added are found in memory; ports created before this process
-// started, or outside it, are known only to OVS, so on a miss the bridge's
-// ports are listed from OVS.
+// isLinkNotFound reports whether netlink answered that a device does not exist.
+func isLinkNotFound(err error) bool {
+	var netlinkErr *netlink.NetlinkError
+	return errors.As(err, &netlinkErr) && netlinkErr.Type == netlink.ErrorTypeNotFound
+}
+
+// resolvePortName finds the name of a port on the given bridge by UUID or name.
 func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID string) (string, bool, error) {
+	if s.getOVSClient() == nil {
+		return "", false, errOVSUnavailable
+	}
 	bridgeName, found, err := s.lookupBridgeName(ctx, bridgeID)
 	if err != nil {
 		return "", false, ovsCallError("failed to look up the bridge", err)
@@ -3092,20 +3139,28 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 	if !found {
 		return "", false, nil
 	}
-	// The port cache never answers on its own: a port removed or re-created
-	// outside this process would still be there. The live bridge decides,
-	// by the port's UUID or its name.
+	port, err := s.resolvePort(ctx, bridgeName, portID)
+	if err != nil || port == nil {
+		return "", false, err
+	}
+	return port.Name, true, nil
+}
+
+// resolvePort finds a port on the named bridge by UUID or name; nil when the
+// bridge does not have it. The port cache never answers: a port removed or
+// re-created outside this process would still be there. The live bridge decides.
+func (s *SDNService) resolvePort(ctx context.Context, bridgeName, portID string) (*ovs.Port, error) {
 	client := s.getOVSClient()
 	if client == nil {
-		return "", false, errOVSUnavailable
+		return nil, errOVSUnavailable
 	}
 	ovsPorts, err := client.ListPorts(ctx, bridgeName)
 	if errors.Is(err, ovs.ErrBridgeNotFound) {
-		return "", false, nil // the bridge is gone, and its ports with it
+		return nil, nil // the bridge is gone, and its ports with it
 	}
 	if err != nil {
 		// A failed lookup is not absence: never answer NotFound for it.
-		return "", false, ovsCallError("failed to list the bridge's ports", err)
+		return nil, ovsCallError("failed to list the bridge's ports", err)
 	}
 	listed := make(map[string]bool, len(ovsPorts))
 	for _, p := range ovsPorts {
@@ -3113,7 +3168,7 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 			continue
 		}
 		if p.UUID == portID || p.Name == portID {
-			return p.Name, true, nil
+			return p, nil
 		}
 		listed[p.UUID] = true
 	}
@@ -3121,19 +3176,22 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 	// with a nil error. Absence is only proven when every port the bridge
 	// carries was read.
 	ovsBridge, err := client.GetBridge(ctx, bridgeName)
+	if errors.Is(err, ovs.ErrBridgeNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return "", false, ovsCallError("failed to look up the bridge's ports", err)
+		return nil, ovsCallError("failed to look up the bridge's ports", err)
 	}
 	if ovsBridge == nil {
-		return "", false, nil
+		return nil, nil
 	}
 	for _, uuid := range ovsBridge.Ports {
 		if !listed[uuid] {
-			return "", false, ovsCallError("failed to read every port on the bridge",
+			return nil, ovsCallError("failed to read every port on the bridge",
 				fmt.Errorf("port %s on bridge %s could not be read", uuid, bridgeName))
 		}
 	}
-	return "", false, nil
+	return nil, nil
 }
 
 // FindPortBridge looks up the bridge ID associated with a port by port ID or name.
@@ -3166,7 +3224,7 @@ var errOVSUnavailable = status.Error(codes.Unavailable, "sdn: Open vSwitch is no
 // ovsCallError maps an OVS call failure to a gRPC status: a failed connect
 // (no socket, connection refused) is Unavailable, anything else Internal.
 func ovsCallError(msg string, err error) error {
-	if errors.Is(err, ovs.ErrConnectionFailed) {
+	if errors.Is(err, ovs.ErrConnectionFailed) || errors.Is(err, ovs.ErrConnectionClosed) {
 		return status.Errorf(codes.Unavailable, "%s: %v", msg, err)
 	}
 	return status.Errorf(codes.Internal, "%s: %v", msg, err)
