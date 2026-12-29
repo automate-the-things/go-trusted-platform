@@ -100,6 +100,10 @@ var _ ManagedCertificateManager = (*AutoCertManager)(nil)
 //   - CertBackendRedfish: force Redfish CertificateService
 //   - CertBackendSMCCGI: force Supermicro ATEN CGI (no fallback)
 //
+// Every request goes to the controller's HTTPS port (HTTPSEndpoint): 443 for
+// an IPMI configuration on port 623. An IPMI configuration on any other port
+// is refused, because its controller's HTTPS port is not known.
+//
 // Vendor probing is deferred to first use so construction never does
 // network I/O.
 func NewAutoCertManager(cfg *Config, backend CertBackend, logger *slog.Logger) (*AutoCertManager, error) {
@@ -115,8 +119,12 @@ func NewAutoCertManager(cfg *Config, backend CertBackend, logger *slog.Logger) (
 	if !backend.IsValid() {
 		return nil, ErrInvalidConfig{Field: "backend", Reason: "unrecognized backend: " + string(backend)}
 	}
+	web, err := webConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	return &AutoCertManager{
-		cfg:     cfg,
+		cfg:     web,
 		backend: backend,
 		logger:  logger,
 	}, nil

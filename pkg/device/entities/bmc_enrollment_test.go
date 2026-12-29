@@ -67,6 +67,31 @@ func TestBMCEnrollment_JSONRoundTrip(t *testing.T) {
 	}
 }
 
+// The TLSA records an earlier enrollment left are remembered in both forms.
+func TestBMCEnrollment_LegacyTLSARoundTrip(t *testing.T) {
+	orig := BMCEnrollment{LegacyTLSAName: "node-01-bmc.internal.", LegacyTLSAPin: strings.Repeat("ab", 32)}
+	for name, codec := range map[string]struct {
+		marshal   func(any) ([]byte, error)
+		unmarshal func([]byte, any) error
+	}{
+		"JSON": {json.Marshal, json.Unmarshal},
+		"YAML": {yaml.Marshal, yaml.Unmarshal},
+	} {
+		data, err := codec.marshal(orig)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", name, err)
+		}
+		var decoded BMCEnrollment
+		if err := codec.unmarshal(data, &decoded); err != nil {
+			t.Fatalf("%s: unmarshal: %v", name, err)
+		}
+		if decoded.LegacyTLSAName != orig.LegacyTLSAName || decoded.LegacyTLSAPin != orig.LegacyTLSAPin {
+			t.Errorf("%s: name, pin = %q, %q; want %q, %q", name,
+				decoded.LegacyTLSAName, decoded.LegacyTLSAPin, orig.LegacyTLSAName, orig.LegacyTLSAPin)
+		}
+	}
+}
+
 func TestBMCEnrollment_YAMLRoundTrip(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	orig := &BMCEnrollment{

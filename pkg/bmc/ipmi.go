@@ -761,6 +761,8 @@ func definitiveIPMIError(err error) bool {
 
 // ensureRedfishClient lazily creates a Redfish client for virtual media operations.
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
+// A config with a nonstandard IPMI port is refused before any connection:
+// port 443 may be another controller's (see checkAlternatePort).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
 // When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
@@ -774,9 +776,12 @@ func (c *ipmiClient) ensureRedfishClient() error {
 	if c.redfishClient != nil {
 		return nil
 	}
+	if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+		return err
+	}
 	redfishConfig := &Config{
 		Address:  c.config.Address,
-		Port:     443,
+		Port:     redfishProbePort,
 		Username: c.config.Username,
 		Password: c.config.Password,
 		Protocol: ProtocolRedfish,
@@ -852,8 +857,9 @@ func (c *ipmiClient) UnmountVirtualMedia(ctx context.Context) error {
 
 // VirtualMediaStatus returns virtual media status via Redfish.
 // Falls back to a default "not mounted" status if Redfish is unavailable. A
-// controller that refuses TLS 1.3 is an error (ErrTLS13Required), not an
-// unmounted drive: its media state is unknown.
+// controller that refuses TLS 1.3 is an error (ErrTLS13Required), and so is a
+// nonstandard IPMI port, whose Redfish service is not known (ErrInvalidConfig,
+// see checkAlternatePort): the media state is unknown, not unmounted.
 func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
@@ -862,6 +868,9 @@ func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo,
 	if acqErr != nil {
 		if refused, ok := tls13Refused(acqErr); ok {
 			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
+		if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+			return nil, err
 		}
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}

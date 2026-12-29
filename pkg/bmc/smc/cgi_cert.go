@@ -98,6 +98,8 @@ func NewCertManager(cfg *bmc.Config, logger *slog.Logger) (*CertManager, error) 
 		httpClient: &http.Client{
 			Timeout:   60 * time.Second,
 			Transport: bmc.NewTLS13Transport(tlsCfg),
+			// The login and the session cookie stay with this controller.
+			CheckRedirect: bmc.SameOriginRedirect,
 		},
 		logger:         logger,
 		resetWaitCheck: 2 * time.Second,

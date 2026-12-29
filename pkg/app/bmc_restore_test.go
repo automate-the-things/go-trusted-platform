@@ -348,9 +348,9 @@ func TestRunRestoreCore_UnknownDeviceChangesNothing(t *testing.T) {
 // passes its first step (the device load) in an App harness.
 func seedRestoreDevice(t *testing.T, a *App, id uint64) {
 	t.Helper()
-	// The restore finds its device by the BMC host it is enrolled at
-	// (harnessBMCConfig's address), not by the profile ID.
-	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1"}}
+	// The restore finds its device by the BMC host and port it is enrolled
+	// at (those of harnessBMCConfig), not by the profile ID.
+	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1", Port: 1}}
 	if err := a.saveDeviceForEnroll(context.Background(), dev); err != nil {
 		t.Fatalf("seed device %d: %v", id, err)
 	}
@@ -426,7 +426,7 @@ func TestBMCDeviceRefusalMarkers(t *testing.T) {
 	// may return for a missing ID is too.
 	_, nilDevErr := resolveEnrollDevice(context.Background(),
 		func(context.Context, uint64) (*entities.Device, error) { return nil, nil },
-		nil, 9, "h")
+		bmcControllers{}, 9, "h", 443)
 	var nilDevLoad ErrBMCEnrollDeviceLoad
 	if !errors.As(nilDevErr, &nilDevLoad) {
 		t.Fatalf("nil device: err = %T(%v), want ErrBMCEnrollDeviceLoad", nilDevErr, nilDevErr)

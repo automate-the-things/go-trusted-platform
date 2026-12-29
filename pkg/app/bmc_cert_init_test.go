@@ -122,6 +122,7 @@ func TestInitBMCCert_UnreachableBMCStillLeavesRenewalWired(t *testing.T) {
 	// immediately (connection refused) instead of timing out.
 	opts.BMCConfig.Address = "127.0.0.1"
 	opts.BMCConfig.Port = 1
+	opts.BMCConfig.Protocol = bmc.ProtocolRedfish
 	localCA := &fakeLocalCA{}
 	opts.LocalCAIssuer = localCA
 	sched := newFakeScheduler()

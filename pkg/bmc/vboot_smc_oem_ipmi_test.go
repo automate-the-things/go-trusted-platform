@@ -782,7 +782,8 @@ func TestIPMIClient_ResolveSOLPayloadInstance(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(999)
 		c := oemTestClient(fake)
-		c.config.Port = 1
+		c.config.Port = ipmiBMCPort
+		setRedfishProbePort(t, 1)
 
 		if got := c.resolveSOLPayloadInstance(context.Background()); got != defaultSOLPayloadInstance {
 			t.Errorf("instance = %#x, want the IPMI default", got)

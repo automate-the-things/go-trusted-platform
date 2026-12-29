@@ -29,6 +29,17 @@ type BMCEnrollment struct {
 	// Device entity itself carries no BMC address.
 	Host string `yaml:"host" json:"host"`
 
+	// Port is the HTTPS port of the controller at Host: 443 for one on the
+	// standard ports. With Host it names one controller, because several can
+	// share an address. Zero means the record was stored before the port was
+	// recorded, so its controller is known only by Host.
+	Port int `yaml:"port,omitempty" json:"port,omitempty"`
+
+	// IPMIPort is true when Port is the UDP port of an IPMI service on a
+	// port of its own instead of an HTTPS port. That controller is not the
+	// one on the TCP port of the same number.
+	IPMIPort bool `yaml:"ipmi_port,omitempty" json:"ipmi_port,omitempty"`
+
 	// PinSPKISHA256 is the hex-encoded SHA-256 of the SubjectPublicKeyInfo
 	// of the BMC's current TLS leaf certificate (platform-issued if
 	// ReplaceCertificate was true, factory otherwise). This matches the
@@ -53,6 +64,16 @@ type BMCEnrollment struct {
 	// TLSAPublished indicates whether DANE TLSA records were successfully
 	// published for this BMC during enrollment.
 	TLSAPublished bool `yaml:"tlsa_published" json:"tlsa_published"`
+
+	// LegacyTLSAName is the DNS name of the TLSA records published for this
+	// BMC under port 443 before the platform kept them under the BMC's own
+	// port. Another controller can have records there as well. Empty when no
+	// such record is left to remove.
+	LegacyTLSAName string `yaml:"legacy_tlsa_name,omitempty" json:"legacy_tlsa_name,omitempty"`
+
+	// LegacyTLSAPin is the hex-encoded SHA-256 of the SubjectPublicKeyInfo of
+	// the certificate the records at LegacyTLSAName were published for.
+	LegacyTLSAPin string `yaml:"legacy_tlsa_pin,omitempty" json:"legacy_tlsa_pin,omitempty"`
 
 	// FactoryCertSHA256 is the hex-encoded SHA-256 fingerprint of the BMC's
 	// factory TLS certificate as it existed at enrollment time. Used for
