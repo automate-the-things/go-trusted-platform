@@ -139,6 +139,27 @@ func TestRunList_PrintsEntityTypeTable(t *testing.T) {
 	assert.Equal(t, []string{"tenant", "0", "empty"}, strings.Fields(tenantRow))
 }
 
+func TestRunList_JSONAndYAML(t *testing.T) {
+	flags := startDBDaemon(t, &fakeDBDaemon{list: &platformv1.ListEntityTypesResponse{
+		DatabasePath:  "/var/lib/platform/db",
+		TotalEntities: 7,
+		ActiveTypes:   1,
+		EntityTypes:   []*platformv1.EntityTypeInfo{{Name: "device", EntityCount: 7, Status: "active"}},
+	}})
+	const want = `{"database_path":"/var/lib/platform/db","total_entities":7,"active_types":1,
+		"entity_types":[{"name":"device","entity_count":7,"status":"active"}]}`
+
+	flags.OutputFormat = cli.OutputFormatJSON
+	out, err := captureDBStdout(t, func() error { return runList(flags, &listFlags{}) })
+	require.NoError(t, err)
+	assert.JSONEq(t, want, out)
+
+	flags.OutputFormat = cli.OutputFormatYAML
+	out, err = captureDBStdout(t, func() error { return runList(flags, &listFlags{}) })
+	require.NoError(t, err)
+	assert.YAMLEq(t, want, out)
+}
+
 func TestRunList_DaemonErrorIsWrapped(t *testing.T) {
 	flags := startDBDaemon(t, &fakeDBDaemon{failList: true})
 

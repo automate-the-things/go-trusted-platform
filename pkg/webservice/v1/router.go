@@ -20,7 +20,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -806,27 +805,27 @@ func (v1Router *Router) eabRoutes() {
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
+// gatewayRoutes mounts the gateway's operator routes under /gateway and
+// /sdn/gateway/ipam and the routes gatewayd calls with its certificate.
+//
+// The gateway, its telemetry and its address pools belong to the deployment,
+// not to one tenant. Every operator route needs the admin role, then the
+// system tenant, then the sdn scope of its RPC, as on gRPC. A guard that
+// cannot be built mounts none of the operator routes. Without the platform
+// token middleware no scope authorizer is set and every operator route
+// answers 403, so the capabilities listing reports them unavailable.
 func (v1Router *Router) gatewayRoutes() {
+	mountOperator := v1Router.gatewayOperatorMount()
+
 	server := v1Router.restHandlerRegistry.GatewayServiceServer()
 	if server != nil {
-		r := restgateway.NewGatewayRouter(
-			v1Router.logger,
-			server,
-			v1Router.responseWriter)
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
-		v1Router.guardBGPRoutes(r)
-		group := v1Router.gated(common.ROLE_ADMIN)
-		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
-		if _, scoped := v1Router.authMiddleware().(middleware.ScopeAuthorizer); !scoped && v1Router.serviceRegistry != nil {
-			// Every BGP route answers 403 without a scope authorizer.
-			for route := range routes {
-				if path, err := route.GetPathTemplate(); err == nil && strings.Contains(path, "/gateway/bgp/") {
-					v1Router.serviceRegistry.recordUnavailable("platform-token", route)
-				}
-			}
-		}
+		mountOperator(restgateway.NewGatewayRouter(
+			v1Router.logger,
+			server,
+			v1Router.responseWriter))
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's
 		// Networking → IPAM contract (docs/sdn/ipam). Registered here,
@@ -834,15 +833,10 @@ func (v1Router *Router) gatewayRoutes() {
 		// never shadow it (gated() is a path-matcher-less subrouter of
 		// v1Router.router, so registration order on the parent is
 		// preserved and mux still matches in that order).
-		//
-		// Pool create, update and delete are operator controls over the
-		// address plan, so the surface carries the same admin gate as the
-		// rest of the gateway routes.
-		ipamRouter := restgateway.NewIPAMRouter(
+		mountOperator(restgateway.NewIPAMRouter(
 			v1Router.logger,
 			server,
-			v1Router.responseWriter)
-		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+			v1Router.responseWriter))
 
 		v1Router.gatewayStatusRoutes(server)
 	} else {
@@ -865,33 +859,47 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.SetVPNLeaseSink(v1Router.restHandlerRegistry.GatewayVPNLeases())
 		// The control plane is split by PRINCIPAL, not by verb. The
 		// operator half (the fleet-wide /gateway/state surface) takes the
-		// admin gate; the gatewayd-facing half authenticates itself with a
-		// verified mTLS client certificate and binds the request's
+		// operator checks; the gatewayd-facing half authenticates itself
+		// with a verified mTLS client certificate and binds the request's
 		// gateway_id to that certificate, so it must stay off the role
 		// gate or every gateway in the fleet stops reporting. See the two
 		// methods' own documentation.
 		cp.RegisterGatewayFacingRoutes(v1Router.router)
-		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		mountOperator(cp)
 	}
 }
 
-// guardBGPRoutes sets the guard of the BGP routes. The speaker is one for the
-// whole deployment, with no tenant filter, and these routes call the service
-// in process, past the gRPC scope interceptor: the guard admits the system
-// tenant only, then the RPC's scope as on gRPC (sdn:read for the reads,
-// sdn:write to announce or withdraw). A guard that cannot be built leaves the
-// routes answering 403.
-func (v1Router *Router) guardBGPRoutes(r *restgateway.GatewayRouter) {
+// gatewayOperatorMountable is a gateway router whose operator routes check the
+// system tenant and their scope.
+type gatewayOperatorMountable interface {
+	SetSystemTenantGuard(func(http.Handler) http.Handler)
+	SetScopeAuthorizer(middleware.ScopeAuthorizer)
+	RegisterRoutes(*mux.Router)
+}
+
+// gatewayOperatorMount returns the function that mounts a gateway router's
+// operator routes behind the admin gate with the system tenant guard and the
+// scope authorizer.
+func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) {
 	_, guard, err := v1Router.authorization()
 	if err != nil {
-		v1Router.logger.Error(err, "Gateway BGP routes refuse every caller: the RBAC guard could not be built")
-		return
+		v1Router.logger.Error(err,
+			"Gateway operator routes not registered: the RBAC guard could not be built")
+		return func(gatewayOperatorMountable) {}
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
-	scoped, _ := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
-	r.SetSystemTenantGuard(func(next http.Handler) http.Handler {
-		return systemTenant(methodScope(scoped, bgpScopes, next))
-	})
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	return func(r gatewayOperatorMountable) {
+		r.SetSystemTenantGuard(systemTenant)
+		if hasScopes {
+			r.SetScopeAuthorizer(scoped)
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		if !hasScopes && v1Router.serviceRegistry != nil {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", slices.Collect(maps.Keys(routes))...)
+		}
+	}
 }
 
 // gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
@@ -978,38 +986,21 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 // sdnMethodScope admits to next a caller holding the sdn scope of the
 // request's method, as the gateway RPC behind each load balancer, NAT64 and
 // perf route needs on gRPC: sdn:read to read, sdn:write to add or replace,
-// sdn:delete to remove.
-func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
-	return methodScope(authorizer, map[string]string{
-		http.MethodGet:    "sdn:read",
-		http.MethodPost:   "sdn:write",
-		http.MethodPut:    "sdn:write",
-		http.MethodDelete: "sdn:delete",
-	}, next)
-}
-
-// bgpScopes are the scopes of the BGP RPCs by the method of their route.
-// WithdrawPrefix needs sdn:write, as AnnouncePrefix does.
-var bgpScopes = map[string]string{
-	http.MethodGet:    "sdn:read",
-	http.MethodPost:   "sdn:write",
-	http.MethodDelete: "sdn:write",
-}
-
-// methodScope admits to next a caller holding the scope that scopes names
-// for the request's method. With no authorizer (the legacy JWT handler, whose
+// sdn:delete to remove. With no authorizer (the legacy JWT handler, whose
 // role-only session carries no scopes), and for any other method, it fails
 // closed with 403.
-func methodScope(authorizer middleware.ScopeAuthorizer, scopes map[string]string, next http.Handler) http.Handler {
+func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
 	forbidden := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 	})
 	if authorizer == nil {
 		return forbidden
 	}
-	byMethod := make(map[string]http.Handler, len(scopes))
-	for method, scope := range scopes {
-		byMethod[method] = authorizer.RequireScope(scope)(next)
+	byMethod := map[string]http.Handler{
+		http.MethodGet:    authorizer.RequireScope("sdn:read")(next),
+		http.MethodPost:   authorizer.RequireScope("sdn:write")(next),
+		http.MethodPut:    authorizer.RequireScope("sdn:write")(next),
+		http.MethodDelete: authorizer.RequireScope("sdn:delete")(next),
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if h, ok := byMethod[req.Method]; ok {
@@ -1365,6 +1356,13 @@ func (v1Router *Router) tenantRoutes() {
 	// barrier. Every route is an administrative operation on tenancy state,
 	// so the whole subtree keeps the admin gate as well.
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	if v1Router.serviceRegistry == nil {
+		return
+	}
+	for _, f := range r.Features() {
+		v1Router.serviceRegistry.recordBackendCheck(f.Name,
+			func(context.Context) bool { return !f.Configured() }, f.Routes...)
+	}
 }
 
 func (v1Router *Router) tpmRoutes() {

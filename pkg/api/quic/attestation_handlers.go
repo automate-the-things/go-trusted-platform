@@ -1016,7 +1016,11 @@ func (h *AttestationHandler) handleAttestContainer(ctx context.Context, req *qui
 	}
 }
 
-// handleAttestDevice performs device attestation
+// handleAttestDevice decodes a device workload attestation request and passes
+// it to the service. Its nonce is the caller's own and it names no
+// server-issued challenge, so it is not a path to device quote verification:
+// platformd's service refuses the operation as not implemented, and a device
+// quote goes to the device service's attest opcode (#2136).
 func (h *AttestationHandler) handleAttestDevice(ctx context.Context, req *quicwire.Request) *quicwire.Response {
 	if h.service == nil {
 		return h.errorResponse(quicwire.StatusUnavailable, ErrAttestationServiceNotAvailable)

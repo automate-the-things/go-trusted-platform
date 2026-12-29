@@ -14,7 +14,6 @@
 package switchcmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -70,8 +69,8 @@ func runEnablePort(flags *switchFlags, getFlags func() *cli.CommonFlags) error {
 	}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
+	if commonFlags != nil && (commonFlags.OutputFormat == cli.OutputFormatJSON || commonFlags.OutputFormat == cli.OutputFormatYAML) {
+		return cli.NewPrinter(commonFlags.OutputFormat, commonFlags.NoColor).Print(map[string]interface{}{
 			"switch": flags.switchName,
 			"port":   flags.port,
 			"action": "enable",
