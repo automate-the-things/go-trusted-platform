@@ -20,11 +20,14 @@ import (
 	"testing"
 	"time"
 
+	sdkservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -190,6 +193,53 @@ func TestProfileService_FindBoundProfile_ReadsTheRecordedProfileByID(t *testing.
 
 	_, err = service.FindBoundProfile(ctx, &entities.Device{ID: 77, EKCert: newEKCertForTest(t, 7601), ProfileID: 1})
 	require.ErrorAs(t, err, new(ErrNoProfileForDevice))
+}
+
+// listCountingStorage counts the reads of a collection at the storage backend.
+type listCountingStorage struct {
+	*quicbaas.MockStorage
+	lists int
+}
+
+func (s *listCountingStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*sdkservice.Entity, string, error) {
+	s.lists++
+	return s.MockStorage.List(ctx, entityType, pageSize, pageToken, shardID)
+}
+
+// TestFindBoundProfile_ReadsTheStoreOnce proves that the search among all
+// profiles reads each of them once from the storage backend, however many there
+// are, and still sees the last one. The search for an IDevID uses the same pass.
+func TestFindBoundProfile_ReadsTheStoreOnce(t *testing.T) {
+	ctx := context.Background()
+	storage := &listCountingStorage{MockStorage: quicbaas.NewMockStorage()}
+	require.NoError(t, storage.Start(ctx))
+	ds := NewDatastore(storage, logging.DefaultLogger())
+	profiles, err := NewProfileService(ds)
+	require.NoError(t, err)
+	devices, err := NewService(ds)
+	require.NoError(t, err)
+	const count = 650
+	ek := newEKCertForTest(t, 7901)
+	for id := uint64(1); id < count; id++ {
+		require.NoError(t, profiles.profileDAO.Save(ctx, &entities.DeviceProfile{ID: id, Name: "p" + strconv.FormatUint(id, 10)}))
+		require.NoError(t, devices.deviceDAO.Save(ctx, &entities.Device{ID: id, Serial: "sn-" + strconv.FormatUint(id, 10)}))
+	}
+	require.NoError(t, profiles.profileDAO.Save(ctx, &entities.DeviceProfile{ID: count, Name: "last", EKCert: ek}))
+	require.NoError(t, devices.deviceDAO.Save(ctx, &entities.Device{ID: count, Serial: "sn-last", IDevIDCert: ek}))
+
+	storage.lists = 0
+	profile, err := profiles.FindBoundProfile(ctx, &entities.Device{ID: 79, EKCert: ek})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(count), profile.ID)
+	assert.Equal(t, 1, storage.lists, "reads of the profiles")
+
+	leaf, err := entities.ParseEKCertPEM(ek)
+	require.NoError(t, err)
+	storage.lists = 0
+	dev, err := devices.ResolveIDevID(ctx, "", leaf)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(count), dev.ID)
+	assert.Equal(t, 1, storage.lists, "reads of the devices")
 }
 
 // TestProfileService_ReassignmentMovesTheConfiguration proves that a profile
