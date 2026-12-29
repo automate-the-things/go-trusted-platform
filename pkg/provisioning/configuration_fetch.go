@@ -41,7 +41,8 @@ const (
 // anything else is ErrConfigurationOrigin, so no answer is taken from a peer
 // the TLS configuration of client did not authenticate as the control plane. A
 // delivered configuration above MaxConfigurationResponse is
-// ErrInvalidResponse; the body of a refusal is cut there.
+// ErrInvalidResponse. The status alone tells a refusal: its body is what
+// arrived of it, cut at the same limit.
 func GetConfiguration(ctx context.Context, client *http.Client, serverURL string) (int, []byte, error) {
 	origin, err := url.Parse(serverURL)
 	if err != nil {
@@ -75,7 +76,7 @@ func GetConfiguration(ctx context.Context, client *http.Client, serverURL string
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxConfigurationResponse+1))
-	if err != nil {
+	if err != nil && resp.StatusCode == http.StatusOK {
 		clear(body)
 		return 0, nil, &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
 	}
