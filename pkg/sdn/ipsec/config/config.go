@@ -22,8 +22,11 @@ package config
 
 import (
 	"encoding/hex"
+	"errors"
+	"math"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,11 +83,13 @@ const (
 type Config struct {
 	// Enabled turns overlay IPsec on. With it on, the fabric interface
 	// carries nothing but IKE, ESP, traffic an SA protects and the ICMPv6
-	// the link needs -- received, sent or routed through the node.
+	// the link needs -- received, sent or routed through the node. With
+	// SinglePort set, only that port is held to this.
 	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 
 	// FabricInterface is the underlay interface the fail-closed filter
-	// guards.
+	// guards. With SinglePort set it is the interface the port is reached
+	// through.
 	FabricInterface string `yaml:"fabric-interface" json:"fabric_interface" mapstructure:"fabric-interface"`
 
 	// LocalAddress is this node's VTEP address: the IKE endpoint and the
@@ -136,7 +141,35 @@ type Config struct {
 	// needs. Off by default: an unauthenticated advertisement can readdress
 	// or reroute the node.
 	UnderlaySLAAC bool `yaml:"underlay-slaac,omitempty" json:"underlay_slaac,omitempty" mapstructure:"underlay-slaac"`
+
+	// SinglePort limits the section to one TCP port of one server: IPsec
+	// carries that port alone, and the floor guards that port alone. Absent,
+	// IPsec carries every packet between two nodes and the floor guards the
+	// whole fabric interface.
+	SinglePort *SinglePortConfig `yaml:"single-port,omitempty" json:"single_port,omitempty" mapstructure:"single-port"`
 }
+
+// SinglePortConfig names the one TCP port IPsec carries. The server and its
+// clients name the same two values; a node whose local address is Server is
+// the server.
+type SinglePortConfig struct {
+	// Server is the address the port is served on: the local address or one
+	// of the static peers.
+	Server string `yaml:"server" json:"server" mapstructure:"server"`
+
+	// Port is the server's TCP port, 1 to 65535.
+	Port int `yaml:"port" json:"port" mapstructure:"port"`
+}
+
+// The rules only SinglePortConfig has.
+var (
+	// ErrInvalidPort is returned when a port is not 1 to 65535.
+	ErrInvalidPort = errors.New("ipsec: port must be 1 to 65535")
+	// ErrUnknownServer is returned when the server of a single port is
+	// neither the local address nor a static peer: no connection would run
+	// to it.
+	ErrUnknownServer = errors.New("ipsec: server must be the local address or a static peer")
+)
 
 // TokenConfig locates the IKE key: a sign-only object in the node-local
 // token, reached through p11-kit.
@@ -170,6 +203,9 @@ func (c *Config) Validate() error {
 		return &ConfigError{Field: "local-address", Err: err}
 	}
 	if err := validatePeers(local, c.StaticPeers); err != nil {
+		return err
+	}
+	if err := c.validateSinglePort(local); err != nil {
 		return err
 	}
 	if c.VICISocket != "" && !filepath.IsAbs(c.VICISocket) {
@@ -224,6 +260,29 @@ func validatePeers(local netip.Addr, peers []string) error {
 			return &ConfigError{Field: field, Err: ErrDuplicatePeer}
 		}
 		seen[addr] = struct{}{}
+	}
+	return nil
+}
+
+// validateSinglePort checks single-port against the local address and the
+// static peers, which are valid by now.
+func (c *Config) validateSinglePort(local netip.Addr) error {
+	if c.SinglePort == nil {
+		return nil
+	}
+	server, err := parseUnicast(c.SinglePort.Server)
+	if err != nil {
+		return &ConfigError{Field: "single-port.server", Err: err}
+	}
+	if c.SinglePort.Port < 1 || c.SinglePort.Port > math.MaxUint16 {
+		return &ConfigError{Field: "single-port.port", Err: ErrInvalidPort}
+	}
+	peers, err := c.Peers()
+	if err != nil {
+		return err
+	}
+	if server != local && !slices.Contains(peers, server) {
+		return &ConfigError{Field: "single-port.server", Err: ErrUnknownServer}
 	}
 	return nil
 }
@@ -329,6 +388,19 @@ func (c *Config) Peers() ([]netip.Addr, error) {
 		out = append(out, addr)
 	}
 	return out, nil
+}
+
+// ServerPort is the server and the TCP port of single-port, or false when
+// the section has none, or one Validate refuses.
+func (c *Config) ServerPort() (netip.Addr, uint16, bool) {
+	if c.SinglePort == nil || c.SinglePort.Port < 1 || c.SinglePort.Port > math.MaxUint16 {
+		return netip.Addr{}, 0, false
+	}
+	server, err := parseUnicast(c.SinglePort.Server)
+	if err != nil {
+		return netip.Addr{}, 0, false
+	}
+	return server, uint16(c.SinglePort.Port), true
 }
 
 // EffectiveVICISocket is the configured socket or DefaultVICISocket.

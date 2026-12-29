@@ -55,10 +55,14 @@ type xfrmHandle interface {
 // policies, which the kernel consults first. On an IPv6 underlay, the
 // link ICMPv6 (linkICMPv6) is exempt. Watch keeps the forward block on the
 // fabric interface when the interface is created again.
+//
+// In the port form (config.SinglePort) the policies block the server's TCP
+// port alone, and everything else needs no exemption.
 type BlockPolicy struct {
 	local     netip.Addr
 	iface     string
 	slaac     bool
+	port      portForm
 	handle    xfrmHandle
 	subscribe linkSubscriber
 
@@ -90,7 +94,18 @@ func NewBlockPolicy(cfg *config.Config, ns netns.NsHandle) (*BlockPolicy, error)
 	subscribe := func(ch chan<- netlink.LinkUpdate, done <-chan struct{}) error {
 		return netlink.LinkSubscribeWithOptions(ch, done, netlink.LinkSubscribeOptions{Namespace: &ns})
 	}
-	return &BlockPolicy{local: local, iface: cfg.FabricInterface, slaac: cfg.UnderlaySLAAC, handle: h, subscribe: subscribe}, nil
+	return newBlockPolicy(cfg, local, h, subscribe), nil
+}
+
+func newBlockPolicy(cfg *config.Config, local netip.Addr, handle xfrmHandle, subscribe linkSubscriber) *BlockPolicy {
+	return &BlockPolicy{
+		local:     local,
+		iface:     cfg.FabricInterface,
+		slaac:     cfg.UnderlaySLAAC,
+		port:      newPortForm(cfg, local),
+		handle:    handle,
+		subscribe: subscribe,
+	}
 }
 
 // Install writes the policies. Each one replaces any policy with the same
@@ -255,7 +270,7 @@ func (b *BlockPolicy) policies() []*netlink.XfrmPolicy {
 	all := b.everything()
 
 	var out []*netlink.XfrmPolicy
-	if b.local.Is6() {
+	if b.local.Is6() && !b.port.enabled() {
 		// An ICMPv6 selector matches the message type in its source port.
 		for _, typ := range linkICMPv6(b.slaac) {
 			out = append(out,
@@ -267,10 +282,10 @@ func (b *BlockPolicy) policies() []*netlink.XfrmPolicy {
 		}
 	}
 	out = append(out,
-		&netlink.XfrmPolicy{Src: local, Dst: all, Dir: netlink.XFRM_DIR_OUT,
-			Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK},
-		&netlink.XfrmPolicy{Src: all, Dst: local, Dir: netlink.XFRM_DIR_IN,
-			Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK},
+		b.limit(&netlink.XfrmPolicy{Src: local, Dst: all, Dir: netlink.XFRM_DIR_OUT,
+			Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK}),
+		b.limit(&netlink.XfrmPolicy{Src: all, Dst: local, Dir: netlink.XFRM_DIR_IN,
+			Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK}),
 	)
 	if b.ifindex != 0 {
 		out = append(out, b.forwardBlock(b.ifindex))
@@ -284,8 +299,32 @@ func (b *BlockPolicy) policies() []*netlink.XfrmPolicy {
 // selects.
 func (b *BlockPolicy) forwardBlock(index int) *netlink.XfrmPolicy {
 	all := b.everything()
-	return &netlink.XfrmPolicy{Src: all, Dst: all, Dir: netlink.XFRM_DIR_FWD, Ifindex: index,
-		Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK}
+	return b.limit(&netlink.XfrmPolicy{Src: all, Dst: all, Dir: netlink.XFRM_DIR_FWD, Ifindex: index,
+		Priority: blockPriority, Action: netlink.XFRM_POLICY_BLOCK})
+}
+
+// limit narrows block policy p to the server's TCP port in the port form,
+// and returns it as it is in the form between nodes. The port is at the
+// local end on the server and at the remote end on a client, where the
+// remote end is the server's address too.
+func (b *BlockPolicy) limit(p *netlink.XfrmPolicy) *netlink.XfrmPolicy {
+	if !b.port.enabled() {
+		return p
+	}
+	p.Proto = unix.IPPROTO_TCP
+	port := int(b.port.port)
+	inbound := p.Dir == netlink.XFRM_DIR_IN
+	switch {
+	case b.port.serving && inbound:
+		p.DstPort = port
+	case b.port.serving:
+		p.SrcPort = port
+	case inbound:
+		p.Src, p.SrcPort = hostNet(b.port.server), port
+	default:
+		p.Dst, p.DstPort = hostNet(b.port.server), port
+	}
+	return p
 }
 
 // everything is the selector address matching every address of the local
