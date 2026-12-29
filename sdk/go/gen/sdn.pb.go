@@ -668,6 +668,9 @@ type TopologyHostState int32
 const (
 	TopologyHostState_TOPOLOGY_HOST_STATE_UNSPECIFIED TopologyHostState = 0
 	TopologyHostState_TOPOLOGY_HOST_STATE_ANSWERING   TopologyHostState = 1
+	// The host is a member of the cluster whose record is absent or more than
+	// 90 seconds old. It has what its last record had.
+	TopologyHostState_TOPOLOGY_HOST_STATE_NOT_ANSWERING TopologyHostState = 2
 )
 
 // Enum value maps for TopologyHostState.
@@ -675,10 +678,12 @@ var (
 	TopologyHostState_name = map[int32]string{
 		0: "TOPOLOGY_HOST_STATE_UNSPECIFIED",
 		1: "TOPOLOGY_HOST_STATE_ANSWERING",
+		2: "TOPOLOGY_HOST_STATE_NOT_ANSWERING",
 	}
 	TopologyHostState_value = map[string]int32{
-		"TOPOLOGY_HOST_STATE_UNSPECIFIED": 0,
-		"TOPOLOGY_HOST_STATE_ANSWERING":   1,
+		"TOPOLOGY_HOST_STATE_UNSPECIFIED":   0,
+		"TOPOLOGY_HOST_STATE_ANSWERING":     1,
+		"TOPOLOGY_HOST_STATE_NOT_ANSWERING": 2,
 	}
 )
 
@@ -7392,10 +7397,11 @@ const file_sdn_proto_rawDesc = "" +
 	"\x19POLICY_TARGET_TYPE_BRIDGE\x10\x01\x12\x1b\n" +
 	"\x17POLICY_TARGET_TYPE_PORT\x10\x02\x12\x1b\n" +
 	"\x17POLICY_TARGET_TYPE_VLAN\x10\x03\x12 \n" +
-	"\x1cPOLICY_TARGET_TYPE_INTERFACE\x10\x04*[\n" +
+	"\x1cPOLICY_TARGET_TYPE_INTERFACE\x10\x04*\x82\x01\n" +
 	"\x11TopologyHostState\x12#\n" +
 	"\x1fTOPOLOGY_HOST_STATE_UNSPECIFIED\x10\x00\x12!\n" +
-	"\x1dTOPOLOGY_HOST_STATE_ANSWERING\x10\x01*\x93\x01\n" +
+	"\x1dTOPOLOGY_HOST_STATE_ANSWERING\x10\x01\x12%\n" +
+	"!TOPOLOGY_HOST_STATE_NOT_ANSWERING\x10\x02*\x93\x01\n" +
 	"\x10TopologyLinkKind\x12\"\n" +
 	"\x1eTOPOLOGY_LINK_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18TOPOLOGY_LINK_KIND_PATCH\x10\x01\x12\x1d\n" +

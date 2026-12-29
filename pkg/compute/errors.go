@@ -13,9 +13,17 @@
 
 package compute
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+)
 
 var (
+	// ErrSharedFolderRefused is returned for anything that would show a guest
+	// a folder of its host, such as a directory given as a disk
+	ErrSharedFolderRefused = qemu.ErrSharedFolderRefused
+
 	// ErrInstanceNotFound is returned when an instance cannot be found
 	ErrInstanceNotFound = errors.New("instance not found")
 
@@ -97,7 +105,31 @@ var (
 	// no identity to attest. The operator must wire the vTPM subsystem or create
 	// the VM without a TPM.
 	ErrVTPMIdentityRequired = errors.New("a VM with a vTPM requires a vTPM generator, but none is configured")
+
+	// ErrInvalidLogRequest is returned when a page of a log is asked for with
+	// a line count out of bounds or a cursor that is not at the start of a line
+	ErrInvalidLogRequest = errors.New("invalid log request")
+
+	// ErrLogPositionGone is returned when a cursor belongs to an earlier run
+	// or to a part of the log that is gone; LogPositionGoneError carries it
+	ErrLogPositionGone = errors.New("log position is gone")
 )
+
+// LogPositionGoneError is ErrLogPositionGone with the oldest position left.
+type LogPositionGoneError struct {
+	// Oldest is the cursor of the first line the log still holds.
+	Oldest string
+}
+
+// Error implements the error interface.
+func (e *LogPositionGoneError) Error() string {
+	return ErrLogPositionGone.Error() + ": the oldest position left is " + e.Oldest
+}
+
+// Unwrap returns ErrLogPositionGone.
+func (e *LogPositionGoneError) Unwrap() error {
+	return ErrLogPositionGone
+}
 
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap

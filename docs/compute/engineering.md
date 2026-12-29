@@ -14,7 +14,7 @@
 | Orchestration | `orchestrator.go`, `provider.go`, `provider_vm.go`, `lifecycle.go` |
 | Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
-| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_log_read.go`, `qemu_log_times.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
 | VM command line and QMP monitor | `pkg/qemu/`: `config.go`, `arch.go`, `qemu.go`, `monitor.go`, `monitor_blockdev.go`, `monitor_netdev.go` |
 | GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
 | VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
@@ -297,6 +297,9 @@ log-follow remain streaming-only and daemon-native"*
 (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). A console session is not available over
 REST or MCP, and will not be — it is not a gap to close by adding a route.
 
+A VM's log can be read in pages inside the package: `VMLogReader.ReadVMLogs`
+([§8](#8-observability)). No RPC or route serves it yet.
+
 ## 7. Test strategy
 
 | Layer | Location | Covers |
@@ -316,6 +319,27 @@ Cloud integration tests need both `cloud_integration` and the provider tag.
 `GetVMMetrics` and `GetContainerMetrics` are unary; `GetVMLogs` and
 `GetContainerLogs` stream. `qemu_metrics.go` and `qemu_logs.go` are the QEMU-side
 implementations.
+
+**A VM's log is its serial transcript**, `serial.log` in the instance's work
+directory. `StreamVMLogs` and `ReadVMLogs` use one reader, so both give the same
+lines with the same times:
+
+- **Times.** The transcript holds none. While the VM runs, the orchestrator looks
+  at it once a second and records how far it has grown in `serial.log.times`. A
+  line's time is that of the first record that covers the whole line, so it is
+  the same in every read. Lines written while nothing follows the transcript get
+  the time of the next look. The follow of a VM received by migration begins with
+  the first read of its log.
+- **Runs.** Each start empties the transcript and begins a new run.
+- **Pages.** A page holds 500 lines unless the request names 1 to 5,000, and ends
+  at 1 MiB with a whole line. A single longer line is a page of its own. A page
+  with fewer lines is not the last one: `End` says so.
+- **Cursor.** It names the run and a position. A cursor of an earlier run, or
+  past the end, is a `LogPositionGoneError` that carries the oldest cursor still
+  valid. One that is not at the start of a line is `ErrInvalidLogRequest`.
+- **Unfinished lines.** A line without its end is held back until the end arrives
+  or the VM stops.
+- **`Since` and `Until`** compare with the line's time.
 
 VM attestation results are observable through the attestation feature's event
 surface, not through compute.

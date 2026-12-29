@@ -96,11 +96,17 @@ func (h *Handlers) CreateTenant(w http.ResponseWriter, r *http.Request) {
 	if !h.ensure(w, r) {
 		return
 	}
+	class, err := requestedIsolationClass(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 	req := &platformv1.CreateTenantRequest{}
 	if err := protorest.DecodeRequest(r, req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	req.IsolationClass = class
 	resp, err := h.server.CreateTenant(r.Context(), req)
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)

@@ -88,6 +88,7 @@ Examples:
 	cmd.AddCommand(newSystemInfoCommand(getFlags))
 	cmd.AddCommand(newMACCommand(getFlags))
 	cmd.AddCommand(newProvisionCommand(getFlags))
+	cmd.AddCommand(newProvisionStatusCommand(getFlags))
 	cmd.AddCommand(newConsoleCommand(getFlags))
 	cmd.AddCommand(newCertCommand(getFlags))
 	cmd.AddCommand(newEnrollCommand(getFlags))

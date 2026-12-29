@@ -14,11 +14,12 @@
 | `manager.go` | `Manager` — the service; `NewManager(cfg *ManagerConfig)` |
 | `entity.go` | The tenant entity |
 | `state.go` | The five-state lifecycle and its transition map |
-| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today |
+| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today: `CreateTenant` takes a class and refuses each one that is not in `ManagerConfig.IsolationClasses`, and `NewManager` refuses a list that is not empty |
 | `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
 | `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
 | `quota/` | `Enforcer` (checks and reservations), `Tracker` (usage) and `Record`, the stored quota record (§6). `quicbaas.QuotaStore` (`pkg/storage/quicbaas/quota_store.go`) stores it |
+| `admission/` | Payment of a sign-up: `PaymentProvider`, the interface to a payment provider, and `Asker`, which asks it for the state of a payment. A provider error, a timeout or an unknown answer is an error, never a state. No part of platformd uses the package yet |
 | `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
 | `dek_client.go` | Per-tenant DEK operations; `NewTenantDEKClient(dek quicbaas.DEKClient) TenantDEKClient` |
 | `config.go` | `Config` (§9) |
@@ -129,7 +130,8 @@ Typed structs, plus two sentinels:
 `ErrNilBarrierStatus` (a value of `ErrNilBarrierStatusType`).
 
 **Typed:** `ErrTenantExists`, `ErrTenantNotFound`, `ErrInvalidRequest`,
-`ErrInvalidState`, `ErrInvalidIsolationClass`, `ErrInvalidTransition`,
+`ErrInvalidState`, `ErrInvalidIsolationClass`,
+`ErrIsolationClassUnavailable`, `ErrInvalidTransition`,
 `ErrStorageFailed`, `ErrQuotaExceeded`, `ErrResourceLimitReached`,
 `ErrDEKOperationFailed`, `ErrDefaultRolesFailed`, `ErrConfigValidation`,
 `ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `MessageError`,
