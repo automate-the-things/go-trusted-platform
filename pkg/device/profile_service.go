@@ -306,6 +306,10 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 
 // Update updates an existing device profile. An empty TLSServerName keeps
 // the stored name unless opts carries ClearTLSServerName.
+//
+// An edit that names another EK serial or MAC address and sends the stored EK
+// certificate back moves the profile to another device: the certificate stays
+// only when it belongs to that device (certStays), as in AssignToDeviceWithEK.
 func (s *ProfileService) Update(ctx context.Context, profile *entities.DeviceProfile, opts ...ProfileUpdateOption) error {
 	if profile == nil || profile.ID == 0 {
 		return ErrInvalidProfileID{}
@@ -385,7 +389,32 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 		profile.WorkloadPCR = existing.WorkloadPCR
 	}
 
+	// The certificate the profile already held, sent back by a caller that
+	// merged its edit onto the stored record, stays under the same rule as in
+	// an assignment. Another certificate is the caller's own and is stored.
+	if bindingChanged(existing, profile) && sameEKCert(existing.EKCert, profile.EKCert) &&
+		!certStays(existing, profile.EKSerial, profile.MACAddress) {
+		profile.EKCert = ""
+	}
+
 	return s.saveValidated(ctx, profile, "failed to update profile")
+}
+
+// bindingChanged reports whether profile names another EK serial or MAC
+// address than stored does.
+func bindingChanged(stored, profile *entities.DeviceProfile) bool {
+	return stored.EKSerial != profile.EKSerial || macDigits(stored.MACAddress) != macDigits(profile.MACAddress)
+}
+
+// sameEKCert reports whether both PEM texts hold one certificate, whatever
+// their white space.
+func sameEKCert(a, b string) bool {
+	if a == b {
+		return true
+	}
+	certA, errA := entities.ParseEKCertPEM(a)
+	certB, errB := entities.ParseEKCertPEM(b)
+	return errA == nil && errB == nil && certA.Equal(certB)
 }
 
 // Count returns the total number of device profiles.
