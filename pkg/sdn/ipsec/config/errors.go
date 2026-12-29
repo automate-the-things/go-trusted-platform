@@ -45,6 +45,9 @@ var (
 	// ErrLifetimeTooShort is returned when the certificate lifetime is
 	// shorter than OutageFactor times the tolerated control-plane outage.
 	ErrLifetimeTooShort = errors.New("ipsec: certificate lifetime shorter than 3x the tolerated control-plane outage")
+	// ErrRekeyTooShort is returned when a tunnel's rekey interval is below
+	// MinRekeyInterval.
+	ErrRekeyTooShort = errors.New("ipsec: rekey interval below the minimum of 5m")
 	// ErrNegativeDuration is returned when a duration is negative.
 	ErrNegativeDuration = errors.New("ipsec: duration must not be negative")
 	// ErrInvalidRate is returned when a rate limit has a burst below its
@@ -55,9 +58,15 @@ var (
 	ErrNotEnabled = errors.New("ipsec: overlay IPsec is not enabled")
 )
 
-// ConfigError names the overlay.ipsec field that failed validation.
+// overlaySection is the section a ConfigError without one is about.
+const overlaySection = "overlay.ipsec"
+
+// ConfigError names the configuration field that failed validation.
 type ConfigError struct {
-	// Field is the YAML path below overlay.ipsec ("local-address",
+	// Section is the YAML path of the section holding the field. Empty
+	// means overlay.ipsec.
+	Section string
+	// Field is the YAML path below the section ("local-address",
 	// "static-peers[2]", "token.handle", ...).
 	Field string
 	// Err is the rule it broke.
@@ -66,7 +75,11 @@ type ConfigError struct {
 
 // Error implements the error interface.
 func (e *ConfigError) Error() string {
-	return "overlay.ipsec." + e.Field + ": " + e.Err.Error()
+	section := e.Section
+	if section == "" {
+		section = overlaySection
+	}
+	return section + "." + e.Field + ": " + e.Err.Error()
 }
 
 // Unwrap implements errors.Unwrap.

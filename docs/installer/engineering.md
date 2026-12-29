@@ -136,6 +136,14 @@ Profiles: `GetProfile`, `GetProfileWithDescription`, `ListProfiles`,
 
 FIDO2: `NewFIDO2Enrollment(*FIDO2EnrollmentConfig)`, `DetectFIDO2Device`,
 `IsFIDO2Available`, `NewFIDO2Unlock(luksDevice string, debug bool)`.
+Both types derive the keyslot key with the SDK's `fido2.Handler.UnlockWithKey`
+from the credential, the salt and the relying party in the header's
+`fido2-manual` token, without user verification, as `platformd` and the initrd
+do, so the initrd `FIDO2Strategy` opens a keyslot the installer enrolled.
+`fido2-token` and `fido2-cred` only find the device and create the credential.
+A token without one of the three fields is refused with
+`FIDO2TokenInvalidError`. If the token cannot be written, the new keyslot is
+removed again and the enrollment fails with `FIDO2TokenWriteError`.
 
 Network (host addressing by role, §7): `NetworkConfig.Validate(*netplan.Plan)`,
 `Config.Plan`, `HostRole` (`HostRoleGateway`, `HostRoleControlPlane`,
@@ -769,6 +777,17 @@ override the per-node `network.conf`. After mounting the overlay, and before
 `switch_root`, `platformd_seed_node_settings` writes the node's hostname,
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
+
+With `platform_boot_image=network` on the command line
+([kernel-cmdline](../reference/kernel-cmdline.md)) the image came from the boot
+server, and the same hook mounts no local partition and reads no
+`network.conf`. It asks for a DHCP lease on each Ethernet interface that has a
+link, in the order of their MAC addresses, and tries to fetch the root over
+each lease until one brings it. When none does, the boot stops with
+`No network interface brought the root`. The host name in the lease
+(option 12, which the boot server sends to the devices in its manifest) is for
+display only: it is used when it is one DNS label and otherwise ignored with
+one line on the console.
 
 **`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open.** The NBD export server is built
 (`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));

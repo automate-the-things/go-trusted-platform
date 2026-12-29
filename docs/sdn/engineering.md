@@ -798,6 +798,8 @@ required options:
 - **vsock:** `VSOCKETS`, `VIRTIO_VSOCKETS`, `VHOST_VSOCK`
 - **hardening:** `MODULE_SIG_FORCE`, `SECURITY_LOCKDOWN_LSM`, `IMA_APPRAISE`,
   `SCHED_CORE`, `CRYPTO_FIPS` and the DRBGs
+- **shared files:** `FUSE_FS`, because a share is mounted through `/dev/fuse`
+  on a node and inside a guest
 
 It also lists the dependencies those options need to survive `olddefconfig`.
 

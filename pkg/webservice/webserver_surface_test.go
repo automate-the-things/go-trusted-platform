@@ -124,7 +124,7 @@ func TestEdgeSurface_RouteSetIsAWhitelist(t *testing.T) {
 	assert.Contains(t, routes, "/api/v1/acme/directory")
 
 	// What must NOT be there.
-	for _, forbidden := range []string{"/v2", "/api/v1/devices", "/api/v1/platform", "/v1/ca/bootstrap"} {
+	for _, forbidden := range []string{"/v2", "/api/v1/platform/devices", "/api/v1/platform", "/v1/ca/bootstrap"} {
 		for _, tmpl := range routes {
 			assert.False(t, strings.HasPrefix(tmpl, forbidden), "edge surface mounted %q", tmpl)
 		}
@@ -144,6 +144,8 @@ func TestEdgeSurface_UnknownHostIs421_ServedHostIs404(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "<html")
 
 	// The API and registry are not there at all on the edge.
+	rec = get(server.router, "gw.example.com", "/api/v1/platform/devices")
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 	rec = get(server.router, "gw.example.com", "/api/v1/devices")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	rec = get(server.router, "gw.example.com", "/v2/")

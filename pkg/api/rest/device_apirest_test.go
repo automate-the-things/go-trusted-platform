@@ -80,7 +80,7 @@ func TestDeviceAPIRest_ActivateRefusals(t *testing.T) {
 		svc.addDevice(&entities.Device{ID: 7, Serial: "SN7", State: entities.DeviceStateRevoked})
 		_, router := setupDeviceTestHandler(svc, nil)
 
-		rec := serveDevice(router, http.MethodPost, "/api/v1/devices/7/activate", "")
+		rec := serveDevice(router, http.MethodPost, "/api/v1/platform/devices/7/activate", "")
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Equal(t, ErrDeviceActivationFailed{ID: 7, Reason: "device cannot be activated from state: revoked"}.Error(),
@@ -95,7 +95,7 @@ func TestDeviceAPIRest_ActivateRefusals(t *testing.T) {
 		svc.addDevice(&entities.Device{ID: 8, Serial: "SN8", State: entities.DeviceStateUnknown})
 		_, router := setupDeviceTestHandler(svc, nil)
 
-		rec := serveDevice(router, http.MethodPost, "/api/v1/devices/8/activate", "")
+		rec := serveDevice(router, http.MethodPost, "/api/v1/platform/devices/8/activate", "")
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		transitionErr := entities.ErrInvalidTransition{From: entities.DeviceStateUnknown, To: entities.DeviceStateActivated}
@@ -108,7 +108,7 @@ func TestDeviceAPIRest_ActivateRefusals(t *testing.T) {
 		svc.updateErr = errors.New("disk full")
 		_, router := setupDeviceTestHandler(svc, nil)
 
-		rec := serveDevice(router, http.MethodPost, "/api/v1/devices/9/activate", `{"nonce":"AQID"}`)
+		rec := serveDevice(router, http.MethodPost, "/api/v1/platform/devices/9/activate", `{"nonce":"AQID"}`)
 
 		require.Equal(t, http.StatusInternalServerError, rec.Code)
 		assert.Equal(t, ErrDeviceOperationFailed{Operation: "update", Cause: svc.updateErr}.Error(), deviceErrorMessage(t, rec))
@@ -148,7 +148,7 @@ func TestDeviceAPIRest_DeviceState(t *testing.T) {
 	svc.addDevice(&entities.Device{ID: 3, Serial: "SN3", LastAttestedAt: attested, LastHeartbeatAt: heartbeat})
 	_, router := setupDeviceTestHandler(svc, nil)
 
-	rec := serveDevice(router, http.MethodGet, "/api/v1/devices/3/state", "")
+	rec := serveDevice(router, http.MethodGet, "/api/v1/platform/devices/3/state", "")
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp DeviceStateResponse
@@ -165,7 +165,7 @@ func TestDeviceAPIRest_UpdateProfileNetworkFields(t *testing.T) {
 	profiles.addProfile(&entities.DeviceProfile{ID: 4, Name: "edge"})
 	_, router := setupDeviceTestHandler(nil, profiles)
 
-	rec := serveDevice(router, http.MethodPut, "/api/v1/devices/profiles/4",
+	rec := serveDevice(router, http.MethodPut, "/api/v1/platform/devices/profiles/4",
 		`{"zone":"dmz","enrollment_network":"enroll","post_enrollment_network":"prod","failure_network":"quarantine"}`)
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
