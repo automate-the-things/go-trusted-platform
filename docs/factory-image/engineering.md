@@ -19,7 +19,7 @@
 | `pkg/diskimage/manifest.go` | the signed measurement manifest beside the image: `ManifestSuffix` (`.corim`), `ManifestPath`, `UnsignedNoManifestKey`, `ReferenceValueRegistrar`, `ManifestKeyRefError` |
 | `pkg/diskimage/measure/` | `Predict`, `ReadImage` (the PCR prediction); `EncodeManifest`, `DecodeManifest`, `SignManifest`, `VerifyManifest` (the CoRIM); `ParseEventLog`, `ReplayEventLog`, `CheckEventLog`, `CheckManifestEventLog` |
 | `pkg/diskimage/boot.go` | `Boot`, `BootOptions`, `BootResult`, `DefaultBootWorkDir`, `DefaultBootMemory` — the emulated boot (QEMU virt + swtpm) behind `diskimage test boot` and the integration suite |
-| `pkg/diskimage/errors.go` | `UnknownTargetError`, `PreflightError`, `StageError`, `AssembleError`, `HostInstallerMissingError`, `LoopDeviceError`, `InspectError`, `BootError` |
+| `pkg/diskimage/errors.go` | `UnknownTargetError`, `PreflightError`, `StageError`, `AssembleError`, `HostInstallerMissingError`, `LoopDeviceError`, `InspectError`, `DisklessBootPartError`, `BootError` |
 | `pkg/diskimage/rpi/` | `Name`, `KernelPackage`, `DefaultModel`, `Model`, `Models`, `LookupModel`, `New`, `Target`, `ConfigTxt`; `apk.go` (apk extraction); `errors.go` |
 | `pkg/diskimage/qemuvirt/` | `Name`, `KernelPackage`, `New`, `Target` |
 | `pkg/diskimage/uboot/` | `Board`, `Boards`, `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate`; `errors.go` |
@@ -48,6 +48,8 @@
 | `build/docker/diskimage-builder/Dockerfile` | the Alpine assemble container (apk-tools, parted, dosfstools, e2fsprogs, lvm2, util-linux, kmod, cpio, xz, mkinitfs, squashfs-tools, cryptsetup — no platform binaries, no keys); it also runs `diskimage netboot-initfs` and `diskimage diskless-root`. One image per platform: `BuildConfig.builderImageFor(arch)` tags `<BuilderImage>:<arch>` — host arch for assemble, target arch for netboot-initfs and diskless-root — so no step can run another platform's image |
 | `pkg/diskimage/netboot_initfs.go` | `GenerateNetbootInitfs` (in-container), `StagedMedia.BuildNetbootInitfs` (host side), `NetbootInitfsOptions`, `NetbootInitfs`, `NetbootInitfsFeatures` |
 | `pkg/diskimage/diskless_root.go` | `GenerateDisklessRoot` (in-container), `StagedMedia.BuildDisklessRoot` (host side through `runner.Container`), `DisklessRootOptions`, `DisklessRoot`, `DisklessRootHashFile` |
+| `pkg/diskimage/diskless_boot_parts.go` | `DisklessBootParts`, `DisklessBootPartsDir`: the four files of a diskless node's boot image that the in-container step makes from the installed tree (invariant 7) |
+| `pkg/installer/initramfs.go` | `BootTree` (`Kernel`, `Stub`, `OSRelease`, `BuildInitramfs`): the initramfs step for an installed tree and a command line, which the installer's own UKI build uses too; `InitramfsFormatError` |
 | `pkg/disklessroot/` | what the builder and the initramfs share: the published file names `RootFSFile` (`rootfs.squashfs`) and `VerityFile` (`rootfs.verity`), the signed manifest, the `platform_*` kernel parameters |
 | `pkg/diskimage/diskless_secrets.go` | `refuseRootPrivateKeys`, the pre-`mksquashfs` walk that refuses a root carrying private key material, and its `DisklessRootPrivateKeyError` |
 | `pkg/diskimage/diskless_credentials.go` | `lockRootAccounts` (locks usable shadow hashes before packing), `refuseRootCredentials` and its `DisklessRootCredentialError` |
@@ -184,6 +186,29 @@ release and are held equal to `build/docker/uboot-builder/Makefile` by
    initramfs. dm-verity checks each block as it is read, starting with the
    squashfs superblock at mount; one that does not hash up to the signed root
    panics the node (`panic_on_corruption`) rather than serve it.
+
+   Once the root is packed, the same container step makes the files of the
+   node's boot image from the installed tree and leaves them in `boot-parts/`
+   of its output (`DisklessBootParts`):
+
+   | File | From | What it is for |
+   |---|---|---|
+   | `vmlinuz` | the tree's `/boot`; the FIPS kernel when the configuration asks for it | the kernel the node runs, the one its root's modules belong to |
+   | `initramfs` | dracut in the tree, with `platform-initrd` put in | brings up the network, opens the root and switches to it |
+   | `stub.efi` | the tree's systemd EFI stub for its architecture | the EFI program the image starts as; it hands the kernel, the initramfs and the command line over |
+   | `os-release` | the installed release | the release text the image carries |
+
+   A part the tree does not give stops the build with a
+   `DisklessBootPartError` that names it, and the host checks all four again.
+   The step runs after `mksquashfs`, so the squashfs and the hash tree do not
+   depend on it. The initramfs embeds `platform_boot_model=diskless` and no
+   root hash. The parts are unsigned: the container holds no key.
+
+   Two builds of one tree with one `SOURCE_DATE_EPOCH` give the same four
+   files as far as the platform writes them. dracut runs with `--reproducible`
+   and that epoch, and `BootTree.BuildInitramfs` writes its archive again:
+   entries in name order, owned by root, dated the epoch and renumbered, then
+   compressed with fixed settings. What dracut puts inside a file is dracut's.
 8. **The cache key is one value in two implementations, over every input
    that shapes the binary.** `uboot.CacheKey` and `make cache-key` hash
    `uboot:<version>`, `owner:<GUID>` (the SignatureOwner written into every
@@ -254,6 +279,8 @@ platform root are errors without an exported type.
 | `ManifestKeyRefError` | `diskimage` | `--manifest-key` is not a usable `kms://` reference |
 | `BootError{Step, Err}` | `diskimage` | a step of `Boot`, the emulated boot, failed |
 | `DisklessRootInputError{Field, Reason}`; `DisklessRootHashError{Output, Err}`; `DisklessRootContentError{Where, Path}`; `DisklessRootPrivateKeyError`; `DisklessRootCredentialError`; `DisklessRootConfigSecretError` | `diskimage` | a missing or invalid diskless-root input; `veritysetup` output without a valid root hash; a root missing `/sbin/init` or `/usr/bin/platformd` (invariant 7); private key material, a usable password hash, or a plaintext `secret:"true"` config field in the public root |
+| `DisklessBootPartError{Part, Err}` | `diskimage` | the installed root gave no kernel, initramfs, EFI stub or release file, or the container did not hand it over (invariant 7) |
+| `InitramfsFormatError{Reason}` | `installer` | the initramfs dracut left cannot be written again whole: cut short, not newc, more than one archive, no `/bin`, or lzop-compressed |
 | `ManifestError`; `InputError`; `BuildError` | `virtkernel` | the kernel builder's manifest, inputs or build, as for `uboot` |
 | `BuildError`, `PrivateKeyMaterialError`, `UnpinnedReleaseError`, `MissingFileError`, `UnsupportedDisklessSetError`; `HTTPBootError`, `NoPiSetError`, `NoEEPROMError`, `FleetKeyRefError` | `netboot` | the netboot media build and its signed HTTP boot (§6) |
 | `UnknownModelError{Model, Models}`; `PackageMissingError{Package, Dir}`; `PackageError{Package, Err}`; `FirmwareMissingError{File}`; `StageError{Step, Err}` | `rpi` | unknown `--model`; a required apk not prefetched; a malformed apk; a required boot file not produced; the staging directory could not be laid out |

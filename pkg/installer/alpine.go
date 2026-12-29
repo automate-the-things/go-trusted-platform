@@ -404,8 +404,8 @@ func (ai *alpineInstaller) InstallBase(ctx context.Context, rootPath string) err
 		ai.logger.Info("[ALPINE] Adding FIDO2 packages for security key support")
 		packages = append(packages,
 			"libfido2",  // FIDO2 library
-			"fido2",     // FIDO2 command-line tools (fido2-token, fido2-cred, fido2-assert)
-			"coreutils", // Required for FIDO2 enrollment scripts (base64, etc.)
+			"fido2",     // FIDO2 command-line tools (fido2-token, fido2-cred)
+			"coreutils", // GNU userland; pkg/iso prefetches the same list
 		)
 	}
 
