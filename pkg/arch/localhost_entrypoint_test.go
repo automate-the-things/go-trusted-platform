@@ -14,7 +14,6 @@
 package arch
 
 import (
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,8 +25,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// platformdStub records its arguments. An --init start then does what
-// INIT_FAILURE says: fail with that message, or serve until it is stopped.
+// platformdReady is what the entrypoints take for a successful first start.
+const platformdReady = "Platform daemon running with webservices."
+
+// platformdStub records its arguments. An --init start then fails with the
+// message INIT_FAILURE, or says INIT_READY and serves until it is stopped.
 const platformdStub = `#!/bin/bash
 if [ "$1" = --init ] && [ -n "$INIT_FAILURE" ]; then
   echo "init" >> "$STUB_LOG"
@@ -36,7 +38,16 @@ if [ "$1" = --init ] && [ -n "$INIT_FAILURE" ]; then
 fi
 trap 'echo stopped >> "$STUB_LOG"; exit 0' TERM
 [ "$1" = --init ] && echo "init" >> "$STUB_LOG" || echo "$*" >> "$STUB_LOG"
+[ "$1" = --init ] && [ -n "$INIT_READY" ] && echo "$INIT_READY" >&2
 while :; do sleep 0.05; done
+`
+
+// signalingMkfifo sends its caller the stop signal: at that point the client's
+// and the server's first start have installed their trap and have no platformd.
+const signalingMkfifo = `#!/bin/bash
+kill -TERM "$PPID"
+PATH="${PATH#*:}"
+exec mkfifo "$@"
 `
 
 // localhostExample is one entrypoint of examples/docker/localhost, run on the
@@ -47,11 +58,11 @@ type localhostExample struct {
 	cmd     *exec.Cmd
 	done    chan error
 	initErr string
+	ready   string
 }
 
-// newLocalhostExample prepares role's entrypoint. platformd's port is a closed
-// one unless listen is set.
-func newLocalhostExample(t *testing.T, role string, listen bool) *localhostExample {
+// newLocalhostExample prepares role's entrypoint.
+func newLocalhostExample(t *testing.T, role string) *localhostExample {
 	t.Helper()
 	e := &localhostExample{t: t, root: t.TempDir(), done: make(chan error, 1)}
 	// The image creates the platform directory, so it proves nothing about init.
@@ -60,16 +71,6 @@ func newLocalhostExample(t *testing.T, role string, listen bool) *localhostExamp
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "platformd"), []byte(platformdStub), 0o755))
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(listener.Addr().String())
-	require.NoError(t, err)
-	if listen {
-		t.Cleanup(func() { _ = listener.Close() })
-	} else {
-		require.NoError(t, listener.Close())
-	}
-
 	repo := repoRoot(t)
 	script, err := os.ReadFile(filepath.Join(repo, "examples", "docker", "localhost", role, "entrypoint.sh"))
 	require.NoError(t, err)
@@ -77,8 +78,6 @@ func newLocalhostExample(t *testing.T, role string, listen bool) *localhostExamp
 		"/usr/local/lib/wait-for.sh", filepath.Join(repo, "build", "docker", "devcontainer", "wait-for.sh"),
 		"/usr/local/bin/platformd", filepath.Join(e.root, "platformd"),
 		"/opt/trusted-platform", filepath.Join(e.root, "data"),
-		"127.0.0.1/8443", "127.0.0.1/"+port,
-		"127.0.0.1/9443", "127.0.0.1/"+port,
 		"/tmp/", filepath.Join(e.root, "tmp")+"/",
 	).Replace(string(script))
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "entrypoint.sh"), []byte(text), 0o755))
@@ -93,7 +92,8 @@ func (e *localhostExample) marker() string {
 func (e *localhostExample) start() {
 	e.t.Helper()
 	e.cmd = exec.Command("bash", filepath.Join(e.root, "entrypoint.sh"))
-	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "STUB_LOG="+filepath.Join(e.root, "calls.log"))
+	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "INIT_READY="+e.ready,
+		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"))
 	e.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(e.t, e.cmd.Start())
 	e.t.Cleanup(func() { _ = syscall.Kill(-e.cmd.Process.Pid, syscall.SIGKILL) })
@@ -130,7 +130,7 @@ func TestLocalhostExampleStopReachesPlatformd(t *testing.T) {
 	for _, role := range []string{"server", "client"} {
 		for start, call := range map[string]string{"first": "init", "later": "serve"} {
 			t.Run(role+" "+start, func(t *testing.T) {
-				e := newLocalhostExample(t, role, false)
+				e := newLocalhostExample(t, role)
 				if start == "later" {
 					require.NoError(t, os.WriteFile(e.marker(), nil, 0o644))
 				}
@@ -139,22 +139,51 @@ func TestLocalhostExampleStopReachesPlatformd(t *testing.T) {
 				require.NoError(t, e.cmd.Process.Signal(syscall.SIGTERM))
 				require.Equal(t, 0, e.waitExit())
 				require.Equal(t, []string{call, "stopped"}, e.calls())
+				if start == "first" {
+					require.NoFileExists(t, e.marker(), "platformd did not say it is ready")
+				}
 			})
 		}
 	}
 }
 
-// TestLocalhostExampleMarksAListeningPlatform pins that a first start counts as
-// done once platformd listens, without waiting for it to stop.
-func TestLocalhostExampleMarksAListeningPlatform(t *testing.T) {
+// TestLocalhostExampleEarlyStopEndsTheFirstStart pins that a stop signal that
+// comes before platformd has a process ID still stops it.
+func TestLocalhostExampleEarlyStopEndsTheFirstStart(t *testing.T) {
 	for _, role := range []string{"server", "client"} {
 		t.Run(role, func(t *testing.T) {
-			e := newLocalhostExample(t, role, true)
+			e := newLocalhostExample(t, role)
+			bin := filepath.Join(e.root, "bin")
+			require.NoError(t, os.Mkdir(bin, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "mkfifo"), []byte(signalingMkfifo), 0o755))
+			e.start()
+			e.waitExit()
+			require.NotContains(t, e.calls(), "serve")
+			require.NoFileExists(t, e.marker())
+		})
+	}
+}
+
+// TestLocalhostExampleMarksAReadyPlatform pins that a first start counts as
+// done once its platformd says it is ready, without waiting for it to stop.
+func TestLocalhostExampleMarksAReadyPlatform(t *testing.T) {
+	serve, err := os.ReadFile(filepath.Join(repoRoot(t), "pkg", "daemon", "commands", "serve.go"))
+	require.NoError(t, err)
+	require.Contains(t, string(serve), `cmd.Println("`+platformdReady, "platformd no longer prints what the entrypoints wait for")
+
+	for _, role := range []string{"server", "client"} {
+		t.Run(role, func(t *testing.T) {
+			e := newLocalhostExample(t, role)
+			e.ready = platformdReady + " Press Ctrl+C to stop."
 			e.start()
 			require.Eventually(t, func() bool {
 				_, err := os.Stat(e.marker())
 				return err == nil
 			}, 10*time.Second, 20*time.Millisecond)
+			require.Equal(t, []string{"init"}, e.calls(), "platformd still serves")
+			require.NoError(t, e.cmd.Process.Signal(syscall.SIGTERM))
+			require.Equal(t, 0, e.waitExit())
+			require.FileExists(t, e.marker())
 		})
 	}
 }
@@ -164,7 +193,7 @@ func TestLocalhostExampleMarksAListeningPlatform(t *testing.T) {
 func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
 	for _, role := range []string{"server", "client"} {
 		t.Run(role, func(t *testing.T) {
-			e := newLocalhostExample(t, role, false)
+			e := newLocalhostExample(t, role)
 			e.initErr = "FATAL: App initialization failed: the TPM is in lockout"
 			e.start()
 			require.Equal(t, 3, e.waitExit())
@@ -178,7 +207,7 @@ func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
 // failure: the message the ACME client gives when the server cannot validate
 // the enrollment challenge.
 func TestLocalhostExampleClientAcceptsAFailedEnrollment(t *testing.T) {
-	e := newLocalhostExample(t, "client", false)
+	e := newLocalhostExample(t, "client")
 	e.initErr = "FATAL: App initialization failed: enrollment failed: authorization failed: acme: authorization error"
 	e.start()
 	e.waitCalls("init", "serve")
