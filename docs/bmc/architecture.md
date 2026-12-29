@@ -38,8 +38,8 @@ paths.**
   boot-entry clear, close. Both `ipmiClient` and `redfishClient` implement it.
 - `bmc.Service` (`pkg/bmc/service.go`) is the profile-facing layer: it resolves
   a device profile ID to a `*bmc.Config` through a `ProfileStore`, builds a
-  client through a `ClientFactory`, and caches it in a `sync.Map` keyed by
-  profile ID.
+  client through a `ClientFactory`, and caches it by profile ID while the
+  profile keeps the endpoint and account the client was built from.
 - **Vendor deviations are data, never branches.** `pkg/quirks` holds the only
   table in the codebase permitted to contain manufacturer and model strings
   (`registry.go` says so in its own doc comment). Callers invoke
@@ -124,22 +124,28 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                             │
                             ├─▶ bmc.Service.PowerOn(ctx, 42)
                             │       │
-                            │       ├─▶ clients.Load(42)  ── hit ──▶ cached Client
+                            │       ├─▶ ProfileStore.Get(ctx, 42)
+                            │       │      deviceProfileStore →
+                            │       │      entities.DeviceProfile.BMC
+                            │       │      → *bmc.Config (+ TLSProvider)
                             │       │
-                            │       └─ miss ─▶ ProfileStore.Get(ctx, 42)
-                            │                    │  deviceProfileStore →
-                            │                    │  entities.DeviceProfile.BMC
-                            │                    │  → *bmc.Config (+ TLSProvider)
-                            │                    └─▶ ClientFactory.NewClient(cfg)
-                            │                          └─▶ Config.Validate()
+                            │       ├─▶ clients[42], same endpoint and account ─▶ cached Client
+                            │       │
+                            │       └─ else ─▶ ClientFactory.NewClient(cfg)
+                            │                    └─▶ Config.Validate()
                             │
                             └─▶ Client.PowerOn(ctx)
                                    └─ IPMI 2.0 RMCP+ Chassis Control  (UDP 623)
 ```
 
-The client cache is `sync.Map` with `LoadOrStore`: two concurrent requests for
-the same profile may both construct a client, and the loser closes its own copy
-rather than taking a lock across a network dial.
+The profile's configuration is read on every call, and the cached client is used
+only while its endpoint and account are the current ones. The client cache is a
+map under a mutex: two concurrent requests for the same profile may both
+construct a client, and the loser closes its own copy rather than taking a lock
+across a network dial. When the winner has other settings, such as a rotated
+password, the loser reads the profile again. A client replaced because its
+settings changed is closed after the operations running on it ended; calls with
+the new settings do not wait for that.
 
 **What crosses a host boundary:** the RMCP+ / HTTPS leg to the BMC, on the
 out-of-band management network. **What is persisted:** nothing on this path —
@@ -275,13 +281,14 @@ see [engineering.md](engineering.md) §6.
    - At rest, credentials live in the QuicBaaS secrets service via
      `credentials.QuicBaaSStore` at path `bmc/<name>`, versioned.
    - A daemon profile operation, and both enrollment entry points (REST and
-     gRPC) with restore, connect with the account stored under the profile's
-     BMC address (`bmc/<address>`, the name enrollment stores it under) when
-     there is one, and with the profile's own `username`/`password` when there
-     is none. When the secrets service cannot answer, the lookup fails
+     gRPC) with restore, connect with the account stored for the profile's
+     controller (`bmc/<address>`, or `bmc/<address>:<port>` when the port is not
+     443, or 623 for IPMI; the name enrollment stores it under) when there is
+     one, and with the profile's own `username`/`password` when there is none. When the secrets service cannot answer, the lookup fails
      (`ErrProfileLookup`); it never falls back to the profile's password,
      which can be an old one. A daemon with no secrets service uses the
-     profile's account.
+     profile's account. An account whose controller is not known is refused
+     too: see [user.md](user.md#one-address-several-controllers).
    - `--bmc-pass-file` is rejected unless the file mode is `0600` or stricter
      (`ErrBMCInsecurePasswordFile`).
 2. **The BMC's TLS identity is a trust boundary.** Until enrollment runs, the

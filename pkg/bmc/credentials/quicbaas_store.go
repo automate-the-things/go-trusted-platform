@@ -329,7 +329,10 @@ func isNotFound(err error) bool {
 }
 
 // notFoundChain walks err and reports whether it met a coded error and
-// whether every coded error it met says not found.
+// whether every coded error it met says not found. The branches of a
+// joined error are independent failures, so each one must itself carry a
+// not-found code: a branch without a code is an unexplained failure and
+// refuses absence.
 func notFoundChain(err error) (coded, absent bool) {
 	if err == nil {
 		return false, true
@@ -356,7 +359,7 @@ func notFoundChain(err error) (coded, absent bool) {
 		for _, inner := range multi.Unwrap() {
 			c, a := notFoundChain(inner)
 			coded = coded || c
-			absent = absent && a
+			absent = absent && c && a
 		}
 		return coded, absent
 	}

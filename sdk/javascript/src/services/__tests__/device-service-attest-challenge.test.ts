@@ -1,6 +1,6 @@
 /**
  * DeviceService attestation challenge: issueAttestationChallenge reaches the
- * served POST /api/v1/devices/{id}/attest/challenge, and attestDevice sends the
+ * served POST /api/v1/platform/devices/{id}/attest/challenge, and attestDevice sends the
  * challenge_id with the quote evidence (#2048).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -32,7 +32,7 @@ describe('DeviceService attestation challenge', () => {
     service = new DeviceService(mockClient);
   });
 
-  it('issues a challenge on POST /v1/devices/{id}/attest/challenge', async () => {
+  it('issues a challenge on POST /v1/platform/devices/{id}/attest/challenge', async () => {
     const response: ApiResponse<DeviceAttestChallengeResponse> = {
       success: true,
       data: {
@@ -46,7 +46,7 @@ describe('DeviceService attestation challenge', () => {
     const result = await service.issueAttestationChallenge('9007199254740993');
 
     expect(mockClient.post).toHaveBeenCalledWith(
-      '/v1/devices/9007199254740993/attest/challenge',
+      '/v1/platform/devices/9007199254740993/attest/challenge',
       {}
     );
     expect(result.data?.challenge_id).toBe('ch-1');
@@ -70,7 +70,7 @@ describe('DeviceService attestation challenge', () => {
     await service.attestDevice(7, { evidence: 'ZQ==', challenge_id: 'ch-1' });
 
     expect(mockClient.post).toHaveBeenCalledWith(
-      '/v1/devices/7/attest',
+      '/v1/platform/devices/7/attest',
       { evidence: 'ZQ==', challenge_id: 'ch-1' },
       { retry: { enabled: false } }
     );

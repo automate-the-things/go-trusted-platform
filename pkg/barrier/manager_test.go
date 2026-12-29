@@ -16,6 +16,7 @@ package barrier
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -474,14 +475,14 @@ func (f *fakeBarrierClient) BarrierStatus(context.Context) (*quicbaassdk.QRDBBar
 
 type fakeSecurity struct {
 	quicbaassdk.SecurityService
-	barrier *fakeBarrierClient
+	barrier quicbaassdk.QRDBBarrierClient
 }
 
 func (s fakeSecurity) Barrier() (quicbaassdk.QRDBBarrierClient, error) { return s.barrier, nil }
 
 type fakeSDK struct {
 	quicbaassdk.Client
-	barrier *fakeBarrierClient
+	barrier quicbaassdk.QRDBBarrierClient
 }
 
 func (c fakeSDK) Security() quicbaassdk.SecurityService { return fakeSecurity{barrier: c.barrier} }
@@ -587,6 +588,198 @@ func TestManager_SyncStatus_UnsealedClearsUnsealing(t *testing.T) {
 	}
 	if m.IsUnsealing() {
 		t.Fatal("share progress from before an unseal must not survive it")
+	}
+}
+
+// restartBarrierClient is a barrier client whose status answer the test sets.
+// It counts the initialize and unseal calls that reach it.
+type restartBarrierClient struct {
+	quicbaassdk.QRDBBarrierClient
+	status    *quicbaassdk.QRDBBarrierStatusResponse
+	statusErr error
+	initErr   error
+
+	initCalls   int
+	shamirCalls int
+}
+
+func (c *restartBarrierClient) BarrierStatus(context.Context) (*quicbaassdk.QRDBBarrierStatusResponse, error) {
+	return c.status, c.statusErr
+}
+
+func (c *restartBarrierClient) BarrierInitialize(context.Context, *quicbaassdk.QRDBBarrierInitializeRequest) error {
+	c.initCalls++
+	return c.initErr
+}
+
+func (c *restartBarrierClient) BarrierInitializeShamir(context.Context, *quicbaassdk.QRDBBarrierInitializeShamirRequest) (*quicbaassdk.QRDBBarrierInitializeShamirResponse, error) {
+	c.shamirCalls++
+	return &quicbaassdk.QRDBBarrierInitializeShamirResponse{}, c.initErr
+}
+
+func (c *restartBarrierClient) BarrierUnseal(context.Context, *quicbaassdk.QRDBBarrierUnsealRequest) error {
+	return nil
+}
+
+func (c *restartBarrierClient) BarrierUnsealWithShare(context.Context, *quicbaassdk.QRDBBarrierUnsealShareRequest) (*quicbaassdk.QRDBBarrierUnsealShareResponse, error) {
+	return &quicbaassdk.QRDBBarrierUnsealShareResponse{Complete: true, Submitted: 2, Required: 2}, nil
+}
+
+// newRestartedManager builds a manager the way a starting daemon does, over a
+// client that may already hold an initialized barrier.
+func newRestartedManager(t *testing.T, client *restartBarrierClient) *Manager {
+	t.Helper()
+	m, err := NewManager(fakeSDK{barrier: client}, DefaultConfig(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	return m
+}
+
+// assertInitializeRefused checks that both initialize calls fail with want
+// and that neither reaches the SDK.
+func assertInitializeRefused(t *testing.T, m *Manager, client *restartBarrierClient, want error) {
+	t.Helper()
+	if err := m.Initialize(context.Background(), "secret"); !errors.Is(err, want) {
+		t.Errorf("Initialize = %v, want %v", err, want)
+	}
+	if _, err := m.InitializeShamir(context.Background(), "secret", 2, 3); !errors.Is(err, want) {
+		t.Errorf("InitializeShamir = %v, want %v", err, want)
+	}
+	if client.initCalls != 0 || client.shamirCalls != 0 {
+		t.Errorf("refused initialize reached the SDK: Initialize %d, InitializeShamir %d", client.initCalls, client.shamirCalls)
+	}
+}
+
+// TestManager_SyncStatus_InitialisedBarrierIsSealedAfterRestart starts a new
+// manager over a barrier an earlier process initialized: it is initialized and
+// sealed, and is never initialized a second time, whether or not SyncStatus
+// ran before the attempt.
+func TestManager_SyncStatus_InitialisedBarrierIsSealedAfterRestart(t *testing.T) {
+	for _, synced := range []bool{true, false} {
+		t.Run(fmt.Sprintf("synced=%v", synced), func(t *testing.T) {
+			client := &restartBarrierClient{status: &quicbaassdk.QRDBBarrierStatusResponse{Sealed: true, InitializedAt: "2026-10-11T00:00:00Z"}}
+			m := newRestartedManager(t, client)
+			if synced {
+				if err := m.SyncStatus(context.Background()); err != nil {
+					t.Fatalf("SyncStatus: %v", err)
+				}
+			}
+			assertInitializeRefused(t, m, client, ErrAlreadyInitialized)
+			if err := m.StateError(); err != nil {
+				t.Errorf("StateError = %v, want nil after a status read", err)
+			}
+			if !m.IsInitialized() || !m.IsSealed() {
+				t.Errorf("initialized=%v sealed=%v, want both true", m.IsInitialized(), m.IsSealed())
+			}
+		})
+	}
+}
+
+// TestManager_SyncStatus_UnreadableStateIsAnError covers a status read that
+// fails and one that answers nothing: both leave the state unknown and refuse
+// an initialize, and the next successful read ends it.
+func TestManager_SyncStatus_UnreadableStateIsAnError(t *testing.T) {
+	unreadable := errors.New("metadata unreadable")
+	cases := []struct {
+		name      string
+		statusErr error
+		want      error
+	}{
+		{"read fails", unreadable, unreadable},
+		{"nil status", nil, ErrNoStatus},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &restartBarrierClient{statusErr: tc.statusErr}
+			m := newRestartedManager(t, client)
+			if err := m.StateError(); !errors.Is(err, ErrStateNotRead) {
+				t.Errorf("StateError before any read = %v, want ErrStateNotRead", err)
+			}
+
+			err := m.SyncStatus(context.Background())
+			var managerErr *ManagerError
+			if !errors.As(err, &managerErr) || managerErr.Op != "SyncStatus" || !errors.Is(err, tc.want) {
+				t.Fatalf("SyncStatus = %v, want a SyncStatus ManagerError wrapping %v", err, tc.want)
+			}
+			if err := m.StateError(); !errors.Is(err, tc.want) {
+				t.Errorf("StateError = %v, want %v", err, tc.want)
+			}
+			assertInitializeRefused(t, m, client, tc.want)
+
+			client.statusErr = nil
+			client.status = &quicbaassdk.QRDBBarrierStatusResponse{Sealed: true}
+			if err := m.SyncStatus(context.Background()); err != nil {
+				t.Fatalf("SyncStatus once readable: %v", err)
+			}
+			if err := m.StateError(); err != nil {
+				t.Errorf("StateError once readable = %v, want nil", err)
+			}
+
+			client.status, client.statusErr = nil, tc.statusErr
+			if err := m.SyncStatus(context.Background()); !errors.Is(err, tc.want) {
+				t.Fatalf("SyncStatus = %v, want %v", err, tc.want)
+			}
+			if err := m.StateError(); !errors.Is(err, tc.want) {
+				t.Errorf("a failed read after a good one: StateError = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestManager_SuccessfulOperationMakesTheStateKnown checks that an initialize
+// or an unseal that succeeds tells the manager the state without another read:
+// the barrier is initialized and unsealed.
+func TestManager_SuccessfulOperationMakesTheStateKnown(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		call func(*Manager) error
+	}{
+		{"Initialize", func(m *Manager) error { return m.Initialize(ctx, "secret") }},
+		{"InitializeShamir", func(m *Manager) error {
+			_, err := m.InitializeShamir(ctx, "secret", 2, 3)
+			return err
+		}},
+		{"Unseal", func(m *Manager) error { return m.Unseal(ctx, "secret") }},
+		{"UnsealWithShare", func(m *Manager) error {
+			_, err := m.UnsealWithShare(ctx, "share")
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newRestartedManager(t, &restartBarrierClient{status: &quicbaassdk.QRDBBarrierStatusResponse{Sealed: true}})
+			if err := tc.call(m); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if err := m.StateError(); err != nil {
+				t.Errorf("StateError = %v, want nil", err)
+			}
+			if !m.IsInitialized() || m.IsSealed() {
+				t.Errorf("initialized=%v sealed=%v, want initialized and unsealed", m.IsInitialized(), m.IsSealed())
+			}
+		})
+	}
+}
+
+// TestManager_Initialize_UpstreamFailureAfterReadableStatus checks that an
+// initialize the SDK refuses is reported and leaves the barrier uninitialized.
+func TestManager_Initialize_UpstreamFailureAfterReadableStatus(t *testing.T) {
+	refused := errors.New("initialize refused")
+	client := &restartBarrierClient{status: &quicbaassdk.QRDBBarrierStatusResponse{Sealed: true}, initErr: refused}
+	m := newRestartedManager(t, client)
+	if err := m.Initialize(context.Background(), "secret"); !errors.Is(err, refused) {
+		t.Errorf("Initialize = %v, want %v", err, refused)
+	}
+	if _, err := m.InitializeShamir(context.Background(), "secret", 2, 3); !errors.Is(err, refused) {
+		t.Errorf("InitializeShamir = %v, want %v", err, refused)
+	}
+	if client.initCalls != 1 || client.shamirCalls != 1 {
+		t.Errorf("SDK calls: Initialize %d, InitializeShamir %d, want 1 each", client.initCalls, client.shamirCalls)
+	}
+	if m.IsInitialized() || !m.IsSealed() {
+		t.Errorf("initialized=%v sealed=%v, want uninitialized and sealed", m.IsInitialized(), m.IsSealed())
 	}
 }
 

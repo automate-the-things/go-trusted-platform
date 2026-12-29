@@ -43,28 +43,28 @@ export interface UseEABResult {
   create: UseMutationResult<CreateEABCredentialResponse, CreateEABCredentialRequest>;
 
   /** Mutation for getting one EAB credential by id */
-  get: UseMutationResult<GetEABCredentialResponse, number>;
+  get: UseMutationResult<GetEABCredentialResponse, string>;
 
   /** Mutation for getting one EAB credential by its key id */
   getByKeyId: UseMutationResult<GetEABCredentialByKeyIdResponse, string>;
 
   /** Mutation for revoking EAB credentials */
-  revoke: UseMutationResult<RevokeEABCredentialResponse, number>;
+  revoke: UseMutationResult<RevokeEABCredentialResponse, string>;
 
   /** Mutation for validating EAB credentials */
   validate: UseMutationResult<ValidateEABCredentialResponse, ValidateEABCredentialRequest>;
 
   /** Mutation for deleting EAB credentials */
-  deleteCredential: UseMutationResult<DeleteEABCredentialResponse, number>;
+  deleteCredential: UseMutationResult<DeleteEABCredentialResponse, string>;
 
   /** Mutation for getting QR code */
-  getQRCode: UseMutationResult<GetEABQRCodeResponse, { id: number; size?: number }>;
+  getQRCode: UseMutationResult<GetEABQRCodeResponse, { id: string; size?: number }>;
 
   /** Mutation for getting enrollment URL */
-  getEnrollmentURL: UseMutationResult<GetEnrollmentURLResponse, number>;
+  getEnrollmentURL: UseMutationResult<GetEnrollmentURLResponse, string>;
 
   /** Mutation for marking an EAB credential used */
-  markUsed: UseMutationResult<MarkEABCredentialUsedResponse, number>;
+  markUsed: UseMutationResult<MarkEABCredentialUsedResponse, string>;
 
   /** Mutation for deleting expired EAB credentials (optionally one tenant's) */
   cleanupExpired: UseMutationResult<
@@ -86,7 +86,7 @@ export interface UseEABResult {
  * function EABManager() {
  *   const { create, revoke, service } = useEAB();
  *
- *   const handleCreate = async (profileId: number, tenantId: string) => {
+ *   const handleCreate = async (profileId: string, tenantId: string) => {
  *     create.mutate({
  *       profileId,
  *       tenantId,
@@ -94,14 +94,14 @@ export interface UseEABResult {
  *     });
  *   };
  *
- *   const handleRevoke = (id: number) => {
+ *   const handleRevoke = (id: string) => {
  *     revoke.mutate(id);
  *   };
  *
  *   return (
  *     <div>
  *       <button
- *         onClick={() => handleCreate(1, 'tenant-123')}
+ *         onClick={() => handleCreate('1', 'tenant-123')}
  *         disabled={create.isLoading}
  *       >
  *         {create.isLoading ? 'Creating...' : 'Create Credential'}
@@ -122,8 +122,8 @@ export function useEAB(): UseEABResult {
       service.create(request)
   );
 
-  const get = useMutation<GetEABCredentialResponse, number>(
-    (id: number): Promise<ApiResponse<GetEABCredentialResponse>> => service.get(id)
+  const get = useMutation<GetEABCredentialResponse, string>(
+    (id: string): Promise<ApiResponse<GetEABCredentialResponse>> => service.get(id)
   );
 
   const getByKeyId = useMutation<GetEABCredentialByKeyIdResponse, string>(
@@ -131,8 +131,8 @@ export function useEAB(): UseEABResult {
       service.getByKeyId(keyId)
   );
 
-  const revoke = useMutation<RevokeEABCredentialResponse, number>(
-    (id: number): Promise<ApiResponse<RevokeEABCredentialResponse>> =>
+  const revoke = useMutation<RevokeEABCredentialResponse, string>(
+    (id: string): Promise<ApiResponse<RevokeEABCredentialResponse>> =>
       service.revoke(id)
   );
 
@@ -141,23 +141,23 @@ export function useEAB(): UseEABResult {
       service.validate(request)
   );
 
-  const deleteCredential = useMutation<DeleteEABCredentialResponse, number>(
-    (id: number): Promise<ApiResponse<DeleteEABCredentialResponse>> =>
+  const deleteCredential = useMutation<DeleteEABCredentialResponse, string>(
+    (id: string): Promise<ApiResponse<DeleteEABCredentialResponse>> =>
       service.delete(id)
   );
 
-  const getQRCode = useMutation<GetEABQRCodeResponse, { id: number; size?: number }>(
-    (params: { id: number; size?: number }): Promise<ApiResponse<GetEABQRCodeResponse>> =>
+  const getQRCode = useMutation<GetEABQRCodeResponse, { id: string; size?: number }>(
+    (params: { id: string; size?: number }): Promise<ApiResponse<GetEABQRCodeResponse>> =>
       service.getQRCode(params.id, params.size)
   );
 
-  const getEnrollmentURL = useMutation<GetEnrollmentURLResponse, number>(
-    (id: number): Promise<ApiResponse<GetEnrollmentURLResponse>> =>
+  const getEnrollmentURL = useMutation<GetEnrollmentURLResponse, string>(
+    (id: string): Promise<ApiResponse<GetEnrollmentURLResponse>> =>
       service.getEnrollmentURL(id)
   );
 
-  const markUsed = useMutation<MarkEABCredentialUsedResponse, number>(
-    (id: number): Promise<ApiResponse<MarkEABCredentialUsedResponse>> => service.markUsed(id)
+  const markUsed = useMutation<MarkEABCredentialUsedResponse, string>(
+    (id: string): Promise<ApiResponse<MarkEABCredentialUsedResponse>> => service.markUsed(id)
   );
 
   const cleanupExpired = useMutation<

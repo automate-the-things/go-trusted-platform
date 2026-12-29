@@ -268,6 +268,11 @@ protocols (CLI, REST, gRPC, QUIC, MCP and Unix socket):
 
 `acme`, `authenticode`, `cli` and `iso` drive the CLI only.
 
+`conformance` runs the provider suite ([docs/public-surface/provider-suite.md](../public-surface/provider-suite.md))
+on the shared `platformd`, which is its reference node: with the SDK over gRPC,
+and as `platformctl conformance provider` over REST, gRPC, QUIC, MCP and the
+Unix socket. It needs every service of `provider.HostingServices` configured.
+
 ## Directory Structure
 
 ```
@@ -425,7 +430,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` |
+| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |
@@ -717,9 +722,16 @@ fails instead of swapping the host.
 
 `scripts/in-toolchain-image.sh` takes the limit from `IN_IMAGE_MEMORY`
 (default `8g`) and passes `--memory` and `--memory-swap`; the `/tmp` tmpfs is
-charged to it. It also sets `GOMAXPROCS` in the container from
-`IN_IMAGE_GOMAXPROCS` (default 16), which bounds how many packages compile, link
-and test at once, and `GOMEMLIMIT` from `IN_IMAGE_GOMEMLIMIT` when that is set.
+charged to it. It sets `GOMEMLIMIT` in the container from `IN_IMAGE_GOMEMLIMIT`
+when that is set.
+
+The script also limits the CPUs of a stage, so one job cannot take every core of
+a runner host. It passes `--cpus` with the job's own CPU quota, or the host's
+CPU count when the job has none (`IN_IMAGE_CPUS` overrides both), and never more
+than `IN_IMAGE_CPUS_MAX` (default 8). `GOMAXPROCS`, which bounds how many
+packages compile, link and test at once, is the same number;
+`IN_IMAGE_GOMAXPROCS` can lower it, not raise it.
+
 The integration service in `build/docker/devcontainer/compose.yaml` takes
 `mem_limit` and `memswap_limit` from the Makefile's `IT_MEMORY` (default `16g`),
 which `make integration-test` exports, and the `docker run` in
@@ -830,7 +842,10 @@ pull request, and `CI Gate` needs it there. It is a separate file rather than a
   file's rows. A FIPS row therefore can never excuse an Integration failure,
   and an Integration row can never excuse a FIPS one.
 
-`make test-fips` always consults the FIPS baseline. The unit tests' output
+`make test-fips` links the tests with the Go Cryptographic Module the Makefile
+pins (`GOFIPS140=$(FIPS_MODULE)`, v1.26.0); `make test-fips FIPS_MODULE=latest`
+runs them on the module source of the installed Go release. Both runs always
+consult the FIPS baseline. The unit tests' output
 also goes to `FIPS_LOG`. When `make test` fails,
 `scripts/foreignfailures -job fips` decides the result. A failure is foreign
 only when **all** of these hold:

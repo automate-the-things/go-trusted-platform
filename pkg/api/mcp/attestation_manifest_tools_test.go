@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -236,6 +237,8 @@ func TestAttestationManifestTools_InvalidArgumentsNeverReachBackend(t *testing.T
 		{"pcr indices not an array", "attestation_create_manifest", map[string]interface{}{"pcr_indices": "0,7"}},
 		{"negative limit", "attestation_list_manifests", map[string]interface{}{"limit": float64(-1)}},
 		{"offset above uint32", "attestation_list_manifests", map[string]interface{}{"offset": float64(1 << 33)}},
+		{"non-numeric limit", "attestation_list_manifests", map[string]interface{}{"limit": "abc"}},
+		{"fractional offset", "attestation_list_manifests", map[string]interface{}{"offset": float64(1.5)}},
 		{"malformed start time", "attestation_list_manifests", map[string]interface{}{"start_time": "yesterday"}},
 		{"malformed end time", "attestation_list_manifests", map[string]interface{}{"end_time": "2023-11-14"}},
 		{"start time not a string", "attestation_list_manifests", map[string]interface{}{"start_time": float64(1700000000)}},
@@ -255,6 +258,27 @@ func TestAttestationManifestTools_InvalidArgumentsNeverReachBackend(t *testing.T
 			assert.Zero(t, p.calls)
 		})
 	}
+}
+
+func TestManifestUint32Arg_Bounds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]interface{}
+		want uint32
+	}{
+		{"absent", map[string]interface{}{}, 0},
+		{"zero", map[string]interface{}{"limit": float64(0)}, 0},
+		{"maximum", map[string]interface{}{"limit": float64(math.MaxUint32)}, math.MaxUint32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := manifestUint32Arg(tc.args, "limit")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	_, err := manifestUint32Arg(map[string]interface{}{"limit": "abc"}, "limit")
+	require.ErrorContains(t, err, "limit")
 }
 
 func TestAttestationManifestTools_BackendErrorPassesThrough(t *testing.T) {

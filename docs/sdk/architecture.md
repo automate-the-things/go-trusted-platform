@@ -1,6 +1,6 @@
 # Go SDK — Architecture
 
-> **Status: NORMATIVE** · Scope: the `sdk/go` module · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the `sdk/go` module · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -39,11 +39,12 @@ These packages do not wrap a single generated client of the same name:
 |---|---|
 | `sdk/go/services/db` | Database administration over the `PlatformDaemon` client; `platformctl db` uses it |
 | `sdk/go/services/provision` | Configuration delivery over the `ConfigDeliveryService` client: nonces, configuration fetch, Secure Boot digest signing, sessions |
-| `sdk/go/services/gate` | HTTP client for the daemon's first-boot listener (`/healthz`, `/init`, `/unseal`), which is not one of the six transports; `platformctl init` uses it |
+| `sdk/go/services/gate` | HTTP client for `POST /init` on the daemon's pre-unseal listener, which is not one of the six transports. It dials a Unix socket or a literal loopback address and calls neither `/healthz` nor `/unseal`; `platformctl init` uses it |
 | `sdk/go/services/metering` | Traffic counter types per tenant, used by the gateway and the proxy; no RPC of its own |
 | `sdk/go/appraisal` | The go-xkms attestation appraisal, re-exported through `go-quicbaas/sdk/go/xkms` |
 | `sdk/go/quotebind` | Checks that a TPM quote was made for the caller's own TLS connection |
 | `sdk/go/plugin/unit` | The host side of a plugin unit: its grant, its listeners and its state |
+| `sdk/go/wire/{restwire,quicwire,mcpwire,switchwire}` | The wire contracts of the REST envelope, the QUIC frames and opcodes, the MCP messages and the switch port status; the daemon imports the same definitions |
 
 ## 2. Layering
 
@@ -90,7 +91,15 @@ therefore see one API and one error model whichever transport carried the call.
 The one streaming RPC the last four carry is
 `AttestationService/StreamDeviceVerdicts`: `sdk/go/transport/pollstream` serves
 it by repeating the unary `PollDeviceVerdicts`. `NewStream` for any other method
-returns `codes.Unimplemented`.
+returns `codes.Unimplemented`. `Invoke` returns the same code for a method that
+QUIC, MCP or embedded does not map, and for one in REST's `restRefusedMethods`.
+REST sends any other method missing from its maps to a path derived from the
+service and method names.
+
+A call can ask for the TLS channel binding of the connection it travels on, with
+the call option `transport.WithChannelBinding`; `sdk/go/quotebind` uses it. gRPC,
+REST and QUIC can provide one. Unix, MCP and embedded refuse such a call with
+`ErrChannelBindingUnavailable` before they send anything.
 
 `sdk/go/transport/quicnet` is not an adapter. It is the QUIC listener and dialer
 plugin units use, with mutual TLS 1.3 and the X25519MLKEM768 key exchange only.
@@ -117,9 +126,10 @@ with a blank import. A protocol nobody imported fails with
   gets that error too; it must name Unix with `OnlyProtocol` or
   `PreferredProtocol`.
 
-After the adapter connects, `Connect` builds every generated service client on
+After the adapter connects, `Connect` builds the generated service clients on
 `adapter.Connection()`. Accessors such as `TPM()` and `CA()` then return those
-clients.
+clients. `ProvisioningGateway` is the one platform service without an accessor:
+`platform.Client` does not build its client.
 
 ## 4. Authentication model
 
@@ -144,6 +154,10 @@ credential options or refuses them with a typed error; none drops them:
 - Unix and embedded refuse any of them with `ErrUnsupportedOption`. Unix
   authenticates by `SO_PEERCRED`; embedded calls never leave the process.
 
+`Options.PXEWebhookKey` is not a caller credential. REST signs the
+`PXEService/WebhookComplete` report with it (HMAC-SHA256) and refuses to connect
+with a key shorter than `MinPXEWebhookKeyLen`; no other adapter reads it.
+
 [../daemon/api.md §1](../daemon/api.md#1-the-six-transports) states the
 credential rules per transport alongside the server listeners, and
 [§5](../daemon/api.md#5-authorization--the-platform-wide-picture) covers how the
@@ -166,6 +180,9 @@ in `Options.QuicBaaSTLSConfig`. `Client.QuicBaaS()` returns it.
   `ErrQuicBaaSInitFailed`. An address without `QuicBaaSTLSConfig` is such a
   failure (`ErrQuicBaaSTLSNotConfigured`): the go-quicbaas SDK refuses every
   connection without TLS.
+- `QuicBaaSTransport` takes `unix`, `grpc`, `rest`, `quic` or `mcp`; empty lets
+  the go-quicbaas SDK pick from the address. Any other name is an
+  `ErrQuicBaaSInitFailed` too.
 - With no address configured, `QuicBaaS()` returns `ErrQuicBaaSNotConfigured`.
 - `Close()` closes the side-client first, then the platform adapter.
 

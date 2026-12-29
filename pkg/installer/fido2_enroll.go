@@ -20,9 +20,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 )
@@ -31,6 +33,9 @@ import (
 // This follows the reference implementation at build/iso/alpine/amd64/scripts/host/fido2-enroll.sh
 type FIDO2Enrollment struct {
 	config *FIDO2EnrollmentConfig
+
+	// handler derives the key; nil opens the host's security key.
+	handler fido2.Handler
 }
 
 // FIDO2EnrollmentConfig contains enrollment parameters
@@ -143,18 +148,16 @@ func IsFIDO2Available() bool {
 // CheckRequiredTools verifies that all required tools are available
 func (f *FIDO2Enrollment) CheckRequiredTools() error {
 	// Note: cryptsetup is no longer required - LUKS operations use pure Go luks2 library
-	// Token import/export also uses pure Go luks2 library now
+	// Token import/export also uses pure Go luks2 library now, and the SDK
+	// derives the key. The tools find the device and create the credential.
 	tools := []string{
 		"fido2-token",
 		"fido2-cred",
-		"fido2-assert",
-		"base64",
-		"xxd",
 	}
 
 	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {
-			return &MessageError{Msg: fmt.Sprintf("%s command not found. Install required packages: apk add libfido2 fido2 coreutils", tool)}
+			return &MessageError{Msg: fmt.Sprintf("%s command not found. Install required packages: apk add libfido2 fido2", tool)}
 		}
 	}
 
@@ -340,7 +343,7 @@ func (f *FIDO2Enrollment) Enroll(ctx context.Context) error {
 		fmt.Printf("Using credential ID from line 4: %s\n", credentialIDB64)
 	}
 
-	return f.enrollWithCredentialID(ctx, devicePath, credentialIDB64, saltB64, challengeB64)
+	return f.enrollWithCredentialID(ctx, credentialIDB64, saltB64)
 }
 
 // findFreeTokenSlot finds the next available LUKS token slot using pure Go
@@ -364,53 +367,24 @@ func randomRead(b []byte) (n int, err error) {
 
 // enrollWithCredentialID performs FIDO2 enrollment using a known credential ID
 // This is used when we can extract the credential ID directly from fido2-cred output
-func (f *FIDO2Enrollment) enrollWithCredentialID(ctx context.Context, devicePath, credentialID, saltB64, challengeB64 string) error {
-	// Step 7: Derive LUKS key using hmac-secret
+func (f *FIDO2Enrollment) enrollWithCredentialID(ctx context.Context, credentialID, saltB64 string) error {
+	// Step 7: Derive the LUKS key from the token this enrollment writes, as
+	// every unlock does
 	fmt.Println("Deriving LUKS key from FIDO2 device (touch your security key again)...")
 
-	// fido2-assert -G -h input format for non-resident credentials (per Yubico libfido2 documentation):
-	// Line 1: client_data_hash (challenge) - base64
-	// Line 2: relying_party_id
-	// Line 3: credential_id - base64 (required for non-resident credentials)
-	// Line 4: hmac_salt - base64 (for -h flag)
-	assertParams := fmt.Sprintf("%s\n%s\n%s\n%s\n",
-		challengeB64,
-		f.config.RelyingPartyID,
-		credentialID,
-		saltB64,
-	)
-
-	// Use non-resident credential format (no -r flag) - CanoKey QEMU has issues with resident keys
-	assertCmd := exec.CommandContext(ctx, "fido2-assert", "-G", "-h", devicePath)
-	assertCmd.Stdin = strings.NewReader(assertParams)
-	assertOutput, err := assertCmd.CombinedOutput()
+	token := &FIDO2Token{
+		Type:            "fido2-manual",
+		Keyslots:        []string{strconv.Itoa(f.config.TargetKeyslot)},
+		FIDO2Credential: credentialID,
+		FIDO2Salt:       saltB64,
+		FIDO2RP:         f.config.RelyingPartyID,
+		FIDO2UPRequired: true,
+	}
+	key, err := deriveFIDO2Key(ctx, f.handler, token)
 	if err != nil {
-		if f.config.Debug {
-			fmt.Printf("fido2-assert input:\n%s\n", assertParams)
-			fmt.Printf("fido2-assert output: %s\n", string(assertOutput))
-		}
-		return &CommandOutputError{Msg: "failed to get HMAC-secret", Err: err, Detail: fmt.Sprintf("\nDevice output: %s", string(assertOutput))}
+		return err
 	}
-
-	// Extract HMAC-secret (last line, base64 encoded)
-	assertLines := strings.Split(strings.TrimSpace(string(assertOutput)), "\n")
-	if len(assertLines) == 0 {
-		return &MessageError{Msg: "failed to extract HMAC-secret from fido2-assert output"}
-	}
-	hmacSecretB64 := assertLines[len(assertLines)-1]
-
-	hmacSecret, err := base64.StdEncoding.DecodeString(hmacSecretB64)
-	if err != nil {
-		return &WrappedError{Msg: "failed to decode HMAC-secret", Err: err}
-	}
-
-	if len(hmacSecret) != 32 {
-		return &MessageError{Msg: fmt.Sprintf("invalid HMAC-secret length: expected 32 bytes, got %d", len(hmacSecret))}
-	}
-
-	if f.config.Debug {
-		fmt.Printf("HMAC-secret derived successfully (%d bytes)\n", len(hmacSecret))
-	}
+	defer clear(key)
 
 	// Step 8: Add LUKS keyslot with derived key using pure Go luks2 library
 	fmt.Printf("Adding LUKS key slot %d...\n", f.config.TargetKeyslot)
@@ -435,7 +409,7 @@ func (f *FIDO2Enrollment) enrollWithCredentialID(ctx context.Context, devicePath
 	}
 
 	// Add the FIDO2-derived key to LUKS
-	if err := luks2.AddKey(f.config.LUKSDevice, []byte(f.config.LUKSPassphrase), hmacSecret, addKeyOpts); err != nil {
+	if err := luks2.AddKey(f.config.LUKSDevice, []byte(f.config.LUKSPassphrase), key, addKeyOpts); err != nil {
 		return &WrappedError{Msg: "failed to add LUKS key slot", Err: err}
 	}
 
@@ -446,32 +420,39 @@ func (f *FIDO2Enrollment) enrollWithCredentialID(ctx context.Context, devicePath
 	// Step 9: Store metadata in LUKS token using pure Go
 	fmt.Println("Storing FIDO2 metadata in LUKS token...")
 
-	tokenID, err := f.findFreeTokenSlot()
-	if err != nil {
-		fmt.Printf("Warning: %v\n", err)
-		fmt.Println("FIDO2 key enrolled but metadata not stored - manual unlock required")
-	} else {
-		// Create luks2.Token for import
-		luksToken := &luks2.Token{
-			Type:            "fido2-manual",
-			Keyslots:        []string{fmt.Sprintf("%d", f.config.TargetKeyslot)},
-			FIDO2Credential: credentialID,
-			FIDO2Salt:       saltB64,
-			FIDO2RP:         f.config.RelyingPartyID,
-			FIDO2UPRequired: true,
-		}
-
-		// Import token using pure Go luks2 library
-		if err := luks2.ImportToken(f.config.LUKSDevice, tokenID, luksToken); err != nil {
-			fmt.Printf("Warning: Failed to store FIDO2 metadata in token: %v\n", err)
-			fmt.Println("FIDO2 key enrolled but metadata not stored - manual unlock required")
-		} else if f.config.Debug {
-			fmt.Printf("FIDO2 metadata stored in token %d\n", tokenID)
+	if err := f.storeToken(token); err != nil {
+		// No unlock finds a keyslot without its token; do not leave it behind.
+		return &FIDO2TokenWriteError{
+			Keyslot:     f.config.TargetKeyslot,
+			Err:         err,
+			RollbackErr: luks2.KillKeyslot(f.config.LUKSDevice, f.config.TargetKeyslot),
 		}
 	}
 
 	fmt.Println("FIDO2 enrollment complete!")
 	fmt.Printf("Your LUKS device can now be unlocked with your security key (slot %d)\n", f.config.TargetKeyslot)
 
+	return nil
+}
+
+// storeToken writes token to the first free token slot of the LUKS header.
+func (f *FIDO2Enrollment) storeToken(token *FIDO2Token) error {
+	tokenID, err := f.findFreeTokenSlot()
+	if err != nil {
+		return err
+	}
+	if err := luks2.ImportToken(f.config.LUKSDevice, tokenID, &luks2.Token{
+		Type:            token.Type,
+		Keyslots:        token.Keyslots,
+		FIDO2Credential: token.FIDO2Credential,
+		FIDO2Salt:       token.FIDO2Salt,
+		FIDO2RP:         token.FIDO2RP,
+		FIDO2UPRequired: token.FIDO2UPRequired,
+	}); err != nil {
+		return err
+	}
+	if f.config.Debug {
+		fmt.Printf("FIDO2 metadata stored in token %d\n", tokenID)
+	}
 	return nil
 }

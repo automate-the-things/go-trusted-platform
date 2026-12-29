@@ -7,7 +7,7 @@ Planned, not built. Today: `platformd serve` runs the platform's services in one
 
 ## Scope
 
-Builds on `platform-services`, which is planned too. A service will be written once against the SDK client; the transport will follow the mode. Design: [architecture](../kubernetes/architecture.md#2-the-unit-model).
+Builds on `platform-services`, which is planned too. A service will be written once against the SDK client; the transport will follow the mode. Design: [architecture](../kubernetes/architecture.md#2-the-unit-model). Plan: [2987](../plans/2987.md).
 
 ## Acceptance
 

@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -184,6 +185,93 @@ func TestService_AddTLSARecord_MultipleRecords(t *testing.T) {
 		assert.Equal(t, expected.MatchingType, actual.MatchingType)
 		assert.Equal(t, expected.Data, actual.Data)
 		assert.Equal(t, expected.TTL, actual.TTL)
+	}
+}
+
+// newTLSATestService returns a service whose store holds the zone
+// example.com. and nothing else.
+func newTLSATestService(t *testing.T) *Service {
+	t.Helper()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+	require.NoError(t, svc.CreateZone(context.Background(), "example.com."))
+	return svc
+}
+
+// storedTLSARecords returns the TLSA records the store holds for example.com.
+func storedTLSARecords(t *testing.T, svc *Service) []*entities.TLSARecord {
+	t.Helper()
+	zone, err := svc.Zone(context.Background(), "example.com.")
+	require.NoError(t, err)
+	return zone.RecordSet.TLSARecords
+}
+
+// TestService_AddTLSARecord_SameRecordOnce: a record the zone holds is not
+// added again, whatever the letter case of its data, and by either call that
+// adds a TLSA record.
+func TestService_AddTLSARecord_SameRecordOnce(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+	const name = "_443._tcp.www.example.com."
+
+	for _, data := range []string{"abcdef01", "abcdef01", "ABCDEF01"} {
+		require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, data, 3600)))
+	}
+	require.NoError(t, svc.AddRecord(ctx, name, "TLSA", "2 1 1 abcdef01", 3600))
+	assert.Len(t, storedTLSARecords(t, svc), 1)
+
+	// A rollover publishes a second association beside the first.
+	require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, "abcdef02", 3600)))
+	assert.Len(t, storedTLSARecords(t, svc), 2)
+}
+
+// TestService_AddTLSARecord_NewTTLReplaces: the same record with another TTL
+// takes the place of the stored one.
+func TestService_AddTLSARecord_NewTTLReplaces(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+	const name = "_443._tcp.www.example.com."
+
+	for _, ttl := range []uint32{3600, 7200} {
+		require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, "abcdef01", ttl)))
+	}
+
+	records := storedTLSARecords(t, svc)
+	require.Len(t, records, 1)
+	assert.Equal(t, uint32(7200), records[0].TTL)
+}
+
+// TestService_AddTLSARecord_Concurrent: parallel calls leave one copy of a
+// record they all add, and lose none of the records only one of them adds.
+func TestService_AddTLSARecord_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+
+	const callers = 16
+	errs := make(chan error, 2*callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- svc.AddTLSARecord(ctx, "example.com.",
+				NewTLSARecord("_443._tcp.www.example.com.", 2, 1, 1, "abcdef01", 3600))
+			errs <- svc.AddTLSARecord(ctx, "example.com.",
+				NewTLSARecord(fmt.Sprintf("_%d._tcp.www.example.com.", 8000+i), 2, 1, 1, "abcdef01", 3600))
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	copies := map[string]int{}
+	for _, record := range storedTLSARecords(t, svc) {
+		copies[record.Name]++
+	}
+	assert.Len(t, copies, callers+1, "every record is stored")
+	for name, n := range copies {
+		assert.Equal(t, 1, n, name)
 	}
 }
 
@@ -1222,8 +1310,8 @@ func TestService_Register_InvalidPrivateIP(t *testing.T) {
 // address rule: Register refuses a private address in the public zone and
 // requires one in the internal zone (util.IsPrivateSubnet). The rule is about
 // block membership, so no documentation-range address can stand in; the
-// address names no deployment's plan, and it is built from its octets so the
-// pkg/arch address-plan guard still refuses plan literals in this package.
+// address names no deployment's plan. The pkg/arch address-plan guard exempts
+// this declaration alone and refuses every other private address here.
 var rfc1918TestAddr = net.IPv4(10, 0, 0, 1).String()
 
 func TestService_Register_InvalidPublicIP(t *testing.T) {

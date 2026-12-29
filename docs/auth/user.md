@@ -1,6 +1,6 @@
 # Platform Authentication — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -31,10 +31,13 @@ policies live in [`docs/iam/`](../iam/); certificates live in
 
 A brand-new node has an administrator already — but nobody owns it yet.
 
-The first boot creates a passwordless, certificate-based `admin` user in the
-system tenant on every node, and writes its credential bundle to
-`/var/lib/trusted-platform/quicbaas/admin/` (mode 0600, root). Until you claim
-it, no one can sign in to the console as the system administrator.
+On a node that runs the embedded QuicBaaS, the first boot creates a passwordless,
+certificate-based `admin` user in the system tenant, and writes its credential
+bundle to `/var/lib/trusted-platform/quicbaas/admin/` (mode 0600, root). Until
+you claim it, no one can sign in to the console as the system administrator. If
+you set `quicbaas.bootstrap-admin-csr-path` or
+`quicbaas.bootstrap-admin-piv-cert-path` before the first boot, the private key
+stays with you and the bundle holds no key.
 
 **Claiming is the certificate's job.** There is no invitation email, no setup
 link mailed to you, and no default password. The certificate on the node *is*
@@ -123,18 +126,20 @@ state:          unclaimed
 platformctl auth login --save-token
 ```
 
-With no `--method`, the CLI looks for a client certificate at the default path
-first. If there is none, it uses the attached security key or the certificate in
-the smart-card slot. If both are present it fails and asks for `--method`. Be
-explicit when it matters:
+With no `--method`, the CLI looks for a client certificate first: the file named
+by `--client-cert` or `PLATFORMCTL_CLIENT_CERT`, then `~/.platformctl/admin.pem`,
+then `~/.config/platformctl/admin.pem`. If there is none, it uses the attached
+security key or the certificate in the smart-card slot. If both are present it
+fails and asks for `--method`. Be explicit when it matters:
 
 ```bash
-platformctl auth login --method fido2
+platformctl auth login --method fido2 --tenant acme
 platformctl auth login --method piv --reader pkcs11 --slot 9a
 platformctl auth login --method mtls --client-cert ./client.pem
 ```
 
-With more than one security key attached, name one with `--device`. `--reader`
+A security-key login needs `--tenant`, the ID of the tenant your account belongs
+to. With more than one security key attached, name one with `--device`. `--reader`
 is the name of the PIV backend on the server, not the name of a card reader; it
 defaults to `software`.
 
@@ -239,9 +244,10 @@ The platform reads the certificate and derives:
 
 - an **identity** — by default the email SAN, falling back to Common Name, then
   the subject serial number, then the first DNS SAN;
-- a **tenant** — by default the first Organizational Unit (OU) of the subject.
+- a **tenant** — always the first Organizational Unit (OU) of the subject. No
+  setting selects another field.
 
-That default matters: **whatever a certificate says in its first
+This matters: **whatever a certificate says in its first
 Organizational Unit is the tenant it gets**, so a CA that will issue arbitrary
 Organizational Units is a CA that will issue arbitrary tenants. Keep certificate issuance policy and tenancy
 policy in the same conversation.
@@ -279,6 +285,11 @@ For the same reason registration requires your authenticator to store the
 passkey on itself (a resident, or discoverable, credential): one that cannot is
 refused by your browser at registration rather than leaving you with a passkey
 that can never sign in.
+
+**You need an invitation to register**, unless the operator set
+`quicbaas.self-service-registration.enabled: true`. The default is `false`, and
+a registration without an invitation token then answers 403.
+
 Registration asks for your email address, because that is when the account is
 named. It must be a full address (`name@example.com`): the platform refuses
 anything else before it creates the account, rather than leaving behind a user
@@ -315,8 +326,9 @@ The MCP server advertises OAuth 2.1 protected-resource metadata:
 curl -s https://platform.example.com:9445/.well-known/oauth-protected-resource
 ```
 
-It returns the resource identifier, the authorization servers, and the list of
-supported scopes. The list is exactly the scopes that the tools require. See
+It returns the list of supported scopes. The resource identifier and the list of
+authorization servers are in the answer but empty: the platform has no setting
+that fills them. The scopes are exactly the scopes that the tools require. See
 [api.md](api.md) §5.
 
 ---
@@ -336,10 +348,11 @@ The TLS handshake completed without a client certificate. Either the client did
 not offer one, or the server is not requesting one.
 
 **`mtls: auth: certificate chain validation failed`.**
-Three usual causes: the certificate was not issued by a CA in the server's trust
-bundle; it lacks the **client authentication** extended key usage (a
-server-auth-only certificate fails here even though its chain is sound); or the
-intermediates were not sent.
+Two usual causes: the CA that issued the certificate is not in the server's trust
+bundle; or the certificate lacks the **client authentication** extended key usage
+(a server-auth-only certificate fails here even though its chain is sound).
+Sending the intermediates does not help: this check uses only the client
+certificate and the server's bundle, so the bundle must hold the issuing CA.
 
 **`mtls: auth: certificate expired` / `mtls: auth: certificate invalid: certificate not yet valid`.**
 Check the certificate dates *and* the clock on both ends. A machine whose clock
@@ -356,13 +369,11 @@ nothing to name the holder.
 
 **Authentication succeeds for a certificate you expected to be rejected.**
 Check two things:
-1. **Is revocation checking on?** It is **off by default**. When it is on, a
-   revoked certificate is refused, and so is one whose status cannot be looked
-   up.
-2. **Did you expect the device-identity check to reject it?** In the general
-   authentication path an IDevID failure is logged and does not refuse the
-   login, because not every client certificate is a device certificate. Paths
-   that must have a device certificate check it explicitly.
+1. **Did you expect a revocation check?** It is **off** on the platform's
+   listeners.
+2. **Did you expect the device-identity check to reject it?** The listeners do
+   not require an IDevID, because not every client certificate is a device
+   certificate. A proxy route checks for one when it sets `require-idevid`.
 
 Both are documented in [architecture.md](architecture.md).
 

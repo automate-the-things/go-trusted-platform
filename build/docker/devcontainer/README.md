@@ -4,7 +4,7 @@ This development container provides a complete environment for integration testi
 
 ## Features
 
-- **Go Development**: Go 1.25.5 with all standard tooling
+- **Go Development**: Go 1.27.5 with all standard tooling
 - **TPM Support**: swtpm (software TPM) for TPM 2.0 simulation
 - **QEMU/KVM**: Full virtualization support with KVM acceleration
 - **Open vSwitch**: Complete SDN/networking stack for integration tests
@@ -34,7 +34,7 @@ make devcontainer-shell
 # Shell with full capabilities (OVS auto-started)
 make devcontainer-shell-full
 
-# Shell specifically for SDN testing
+# Shell with /dev/net/tun for SDN testing (OVS is not started)
 make integration-test-sdn-shell
 ```
 
@@ -43,10 +43,11 @@ make integration-test-sdn-shell
 ### SDN/OVS Tests
 
 ```bash
-# Basic SDN tests
+# SDN suite through run-integration-tests.sh (OVS, swtpm and platformd started)
 make integration-test-sdn
 
-# Full SDN tests with OVS auto-started
+# Every package under test/integration/sdn, stress tests included
+# (OVS started, no swtpm and no platformd)
 make integration-test-sdn-full
 
 # Device profile network transition tests
@@ -76,7 +77,8 @@ make integration-test-e2e
 ### All Tests
 
 ```bash
-# Run every devcontainer-runnable suite
+# Run every suite of the runner's `all` target. It builds its own image
+# (go-trusted-platform-it:local), so make build-devcontainer is not needed first
 make integration-test
 
 # Run one suite: <key> is a TARGET_PACKAGES key in run-integration-tests.sh
@@ -154,8 +156,18 @@ The container entrypoint supports several commands:
 - `ovs-start`: Start OVS services
 - `ovs-stop`: Stop OVS services
 - `ovs-shell`: Start OVS and drop to shell
-- `bash` / `sh`: Interactive shell
+- `platformd-start`: Start `platformd`
+- `platformd-stop`: Stop `platformd`
+- `platformd-shell`: Start OVS and `platformd`, then drop to shell
+- `swtpm-start`: Provision a software TPM and start it on `/tmp/swtpm/swtpm.sock`
+- `swtpm-stop`: Stop the software TPM
+- `integration-shell`: Set up devices, start OVS and `platformd`, then drop to shell
+- `bash` / `sh`: Interactive shell (both run `bash`)
 - `help`: Show detailed usage information
+
+Any other command runs as given. The start and stop commands return when they
+are done. Run them inside a running container; as the command of `docker run`
+they end the container. Use a `-shell` command to keep the services up.
 
 ### Examples
 
@@ -176,8 +188,17 @@ docker run --rm --privileged \
 ## Environment Variables
 
 - `AUTO_START_OVS`: Set to "true" to automatically start OVS on container start
-- `QEMU_ENABLE_KVM`: Set to "true" to enable KVM acceleration
-- `OVS_MANAGER`: OVS manager connection string (default: tcp:127.0.0.1:6640)
+- `AUTO_START_PLATFORMD`: Set to "true" to automatically start `platformd` on container start
+- `PLATFORM_REST_PORT`: `platformd` REST port (default: 8443)
+- `PLATFORM_GRPC_PORT`: `platformd` gRPC port (default: 10443)
+- `PLATFORM_QUIC_PORT`: `platformd` QUIC port (default: 9444)
+- `PLATFORM_MCP_PORT`: `platformd` MCP port (default: 9445)
+- `PLATFORM_SOCKET_PATH`: `platformd` Unix socket (default: /run/platformd.sock)
+- `PLATFORM_BIND_HOST`: Address `platformd` listens on (default: 0.0.0.0)
+
+The compose files also set `QEMU_ENABLE_KVM` and `OVS_MANAGER`. Nothing reads
+them: QEMU uses KVM when `/dev/kvm` is usable, and the OVSDB server listens on
+`tcp:127.0.0.1:6640`.
 
 ## Required Docker Options
 
@@ -211,31 +232,41 @@ For full functionality, the container requires specific Docker options:
 --cap-add=IPC_LOCK
 --shm-size=2g
 -e AUTO_START_OVS=true
--e QEMU_ENABLE_KVM=true
 ```
 
 ## Docker Compose Services
 
-The `docker-compose.yml` defines three services:
+The `docker-compose.yml` defines five services:
 
 ### 1. devcontainer (Main Development Service)
 
-- Full capabilities enabled
-- OVS auto-started
-- Persistent volumes for Go caches and OVS data
-- Devices: /dev/net/tun, /dev/kvm (if available)
+- Container name `trusted-platform-devcontainer`
+- Runs privileged, with OVS auto-started
+- Publishes the `platformd` ports 8443, 10443, 9444/udp and 9445
+- Persistent volumes for the Go build cache, OVS and swtpm data
+- Devices: /dev/net/tun, and the host's /dev/kvm when there is one
 
-### 2. ovs-standalone (Dedicated OVS Service)
+### 2. ovs (Dedicated OVS Service)
 
-- Runs OVS independently for distributed testing
-- Health checks ensure OVS is ready
+- Container name `trusted-platform-ovs`
+- Runs its own OVS; its OVSDB server listens on the container's loopback only
+- Health check runs `ovs-vsctl show`
 - Separate persistent volumes
 
-### 3. qemu-coordinator (QEMU Test Coordinator)
+### 3. qemu (Shell for QEMU Work)
 
-- Manages QEMU VM instances for E2E tests
-- Depends on ovs-standalone
+- Container name `trusted-platform-qemu`
+- Opens a shell with the workspace mounted and OVS auto-started
+- Starts after `ovs` is healthy
 - 4GB shared memory for VM operations
+
+### 4. vbmc-supermicro and 5. vbmc-dell (Virtual BMCs)
+
+- Stand-ins for a Supermicro and a Dell BMC, for the BMC tests
+- Built from `test/integration/bmc/vbmc/`; see the `README.md` there
+
+`compose.yaml` in the same directory is a different file: it holds
+the services behind `make integration-test` and `make docker-run`.
 
 ### Network
 
@@ -244,10 +275,12 @@ All services are connected to `trusted-platform-net` bridge network (198.18.28.0
 ## Integration Test Structure
 
 Each directory under `test/integration/` holds one suite (`sdn/`, `vtpm/`,
-`dns/`, ...). Every `make integration-test-<key>` target runs its suite
-through `run-integration-tests.sh` in this container, which:
-1. Sets up required services (OVS, swtpm, a shared `platformd` unless the key
-   is in `TARGET_NO_DAEMON`)
+`dns/`, ...). Most `make integration-test-<key>` targets run their suite
+through `run-integration-tests.sh` in this container; `sdn-full`,
+`sdn-topology` and `diskimage-userspace` do not. The runner:
+1. Sets up required services (OVS, swtpm, a shared `platformd`). The keys in
+   `TARGET_NO_DAEMON` and the suites that start their own daemon or guest get
+   no shared `platformd`
 2. Runs the tests with the tags `make -s print-build-tags` gives, plus `integration`
 3. Cleans up resources
 
@@ -340,20 +373,22 @@ go test -v -tags "integration $(make -s print-build-tags)" -run TestSpecificTest
 
 ### Go Module Caching
 
-The docker-compose setup uses named volumes for Go caches:
-- `go-mod-cache`: Module downloads (~500MB)
-- `go-build-cache`: Build artifacts (~1GB)
+The Go modules are part of the image, in `/gomodcache`, and `GOPROXY` is `off`.
+After a change to `go.mod`, rebuild the image.
 
-This significantly speeds up subsequent builds and tests.
+The docker-compose setup keeps the Go build cache in the named volume
+`trusted-platform-go-build-cache`. This speeds up later builds and tests.
 
 ### Persistent OVS Configuration
 
 OVS configuration is persisted in named volumes:
-- `ovs-db`: OVSDB database
-- `ovs-run`: Runtime data
-- `ovs-log`: Logs
+- `trusted-platform-ovs-db`: OVSDB database
+- `trusted-platform-ovs-run`: Runtime data
+- `trusted-platform-ovs-log`: Logs
 
-This allows OVS to maintain state across container restarts.
+The `ovs` service has its own set, named `trusted-platform-ovs-standalone-*`.
+OVS keeps its state across container restarts, until
+`make devcontainer-compose-down` removes the volumes.
 
 ### KVM Acceleration
 
@@ -366,10 +401,11 @@ The devcontainer can be used in CI/CD pipelines:
 ```yaml
 # GitHub Actions example
 - name: Run Integration Tests
-  run: |
-    make build-devcontainer
-    make integration-test
+  run: make integration-test
 ```
+
+`make integration-test` builds the image it runs in. The single-suite targets
+(`make integration-test-<key>`) need `make build-devcontainer` first.
 
 Without KVM the same targets run; QEMU falls back to software emulation.
 
@@ -379,12 +415,8 @@ Without KVM the same targets run; QEMU falls back to software emulation.
 # Remove devcontainer image
 make devcontainer-clean
 
-# Remove compose volumes and networks
+# Remove compose containers, networks and volumes (OVS state, Go build cache)
 make devcontainer-compose-down
-
-# Full cleanup (images + volumes)
-make devcontainer-clean
-docker volume prune
 ```
 
 ## Advanced Usage
@@ -392,9 +424,7 @@ docker volume prune
 ### QEMU
 
 The container carries Debian's `qemu-system-x86_64` and `qemu-system-aarch64`
-(with OVMF and AAVMF) for the compute suite's `local-qemu` provider. The custom
-CanoKey QEMU build is gone: no suite used it, and its build dependencies (GTK,
-SDL, SPICE headers) were most of the image's trivy findings (#933).
+(with OVMF and AAVMF) for the compute suite's `local-qemu` provider.
 
 ### OVS OpenFlow Testing
 
@@ -407,19 +437,20 @@ ovs-ofctl add-flow br0 priority=100,action=normal
 
 ### Multiple VM Instances
 
-The qemu-coordinator service can manage multiple VM instances. See `pkg/qemu/` for VM management APIs.
+Use the `qemu` compose service to run several VMs by hand. See `pkg/qemu/` for VM management APIs.
 
 ## Support
 
 For issues specific to:
 - **OVS/SDN**: See `test/integration/sdn/README.md`
-- **QEMU/vTPM**: See `test/integration/vtpm/README.md`
+- **QEMU**: See `pkg/qemu/README.md`
+- **vTPM**: See the vTPM section of `INTEGRATION_TESTING.md`
 - **General container**: File an issue in the main repository
 
 ## Version Information
 
 - Base Image: Debian Bookworm
-- Go: 1.25.5
+- Go: 1.27.5
 - QEMU: Debian Bookworm package
 - OVS: Latest from Debian Bookworm repository
 - swtpm: Latest from Debian Bookworm repository

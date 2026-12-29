@@ -280,7 +280,7 @@ type BMCGRPCService struct {
 	profileSvc device.DeviceProfileService
 	// restorer is wired via SetRestorer for the RestoreFactoryCert RPC.
 	restorer BMCRestorer
-	// credStore, wired via SetCredentialStore, holds the stored BMC
+	// credStore, wired via setCredentialStore, holds the stored BMC
 	// accounts enrollment and restore use over the profile's own; nil
 	// keeps the profile's account.
 	credStore bmc.CredentialStore
@@ -987,8 +987,19 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &noTransition) {
 		return status.Error(codes.FailedPrecondition, noTransition.Error())
 	}
+	// A stage refused for the caller's precondition (the enrollment's
+	// controller is not known) is not an upstream failure: retrying cannot
+	// help. The message keeps the stage, which says whether the BMC changed.
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	callerPrecondition := errors.As(err, &precondition) && precondition.BMCCallerPrecondition()
 	var transition bmc.ErrCertTrustTransition
 	if errors.As(err, &transition) {
+		if callerPrecondition {
+			return status.Error(codes.FailedPrecondition, transition.Error())
+		}
 		s.logger.Error("bmc grpc: operation failed",
 			slog.String("operation", operation),
 			slog.String("stage", transition.Stage),
@@ -1025,6 +1036,11 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var noEnrolled app.ErrBMCRestoreNoEnrolledDevice
 	if errors.As(err, &noEnrolled) {
 		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
+	}
+	// An enrollment or a stored account whose controller is not known: the
+	// message tells the operator how to settle it.
+	if callerPrecondition {
+		return status.Error(codes.FailedPrecondition, precondition.Error())
 	}
 	var deviceLoad app.ErrBMCEnrollDeviceLoad
 	// Only a load that named no device is not found; a datastore fault

@@ -16,10 +16,15 @@ package arch
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -511,16 +516,23 @@ const (
 	ciRegistryEnv     = "IT_REGISTRY"
 	ciRegistryValue   = "${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}"
 	ciImageNoRegistry = "env.IT_REGISTRY == ''"
-	ciImageRegistry   = "env.IT_REGISTRY != ''"
-	ciLegNoRegistry   = "needs.integration-image.outputs.image_tag == ''"
-	ciLegRegistry     = "needs.integration-image.outputs.image_tag != ''"
-	ciLegNotLeased    = "steps.lease.outputs.leased != 'true'"
-	ciUploadArtifact  = "actions/upload-artifact"
-	ciDownloadArtfct  = "actions/download-artifact"
-	ciKeysArtifact    = "ci-it-keys"
+	// ciImageUploadGuard is the GitHub upload's guard: no registry, or a run
+	// publish-integration-image follows (#4043).
+	ciImageMainRef     = "github.ref == 'refs/heads/main'"
+	ciImageMainEvent   = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+	ciImageUploadIf    = "if: github.server_url == 'https://github.com' && steps.save.outcome == 'success'"
+	ciImageUploadGuard = " && (" + ciImageNoRegistry + " || (" + ciImageMainRef + " && " + ciImageMainEvent + "))"
+	ciImageRegistry    = "env.IT_REGISTRY != ''"
+	ciLegNoRegistry    = "needs.integration-image.outputs.image_tag == ''"
+	ciLegRegistry      = "needs.integration-image.outputs.image_tag != ''"
+	ciLegNotLeased     = "steps.lease.outputs.leased != 'true'"
+	ciUploadArtifact   = "actions/upload-artifact"
+	ciDownloadArtfct   = "actions/download-artifact"
+	ciKeysArtifact     = "ci-it-keys"
 
 	reasonRegistryUnguarded  = "sets IT_REGISTRY to something other than the CI_IMAGE_REGISTRY secret on a self-hosted runner only"
-	reasonUploadWithRegistry = "uploads the image artifact even when the LAN registry carries the image"
+	reasonUploadWithRegistry = "uploads the image artifact beside the LAN registry on a run publish-integration-image does not follow"
+	reasonNoPublishArtifact  = "leaves publish-integration-image without the image artifact on a main push whose image went through the LAN registry"
 	reasonDownloadWithRef    = "downloads the image artifact even when the image job pushed it to the LAN registry"
 	reasonNoRegistryPush     = "has no push step to the LAN registry guarded by IT_REGISTRY, or no image_tag output from it"
 	reasonPullNotGuarded     = "pulls from the LAN registry without the lease step first and an image_tag to pull"
@@ -676,6 +688,181 @@ func TestCIWorkflowReadsNoRegistryVariable(t *testing.T) {
 	}
 }
 
+// ciRun is a run of the image job as the `if:` of its save and upload steps
+// reads it: the values of the contexts those conditions name.
+type ciRun map[string]string
+
+// newCIRun is a full-tier run whose earlier steps succeeded and which found no
+// published image; registry is empty where the runner receives none.
+func newCIRun(server, ref, event, registry string) ciRun {
+	return ciRun{
+		"github.server_url":  server,
+		"github.ref":         ref,
+		"github.event_name":  event,
+		"env.IT_REGISTRY":    registry,
+		"env.IT_PUBLISHED":   "",
+		"env.CI_FULL_TIER":   "true",
+		"steps.save.outcome": "success",
+	}
+}
+
+const (
+	ciGitHubServer = "https://github.com"
+	ciMainRef      = "refs/heads/main"
+	ciLANRegistry  = "registry.invalid:5000"
+)
+
+// published reports whether publish-integration-image follows the run.
+func (r ciRun) published() bool {
+	return r["github.server_url"] == ciGitHubServer && r["github.ref"] == ciMainRef &&
+		(r["github.event_name"] == "push" || r["github.event_name"] == "workflow_dispatch")
+}
+
+// ciRegistryRuns is every kind of run whose image went through the LAN
+// registry: each event on main and on another ref, on both servers.
+func ciRegistryRuns() []ciRun {
+	var runs []ciRun
+	for _, server := range []string{ciGitHubServer, "https://forge.invalid"} {
+		for _, ref := range []string{ciMainRef, "refs/heads/other"} {
+			for _, event := range []string{"push", "workflow_dispatch", "pull_request", "merge_group", "schedule"} {
+				runs = append(runs, newCIRun(server, ref, event, ciLANRegistry))
+			}
+		}
+	}
+	return runs
+}
+
+var errCICondition = errors.New("unsupported step condition")
+
+// runs evaluates a step's `if:` for the run. The operators, their precedence
+// and the parentheses of these conditions are Go's, so Go's parser reads them
+// once the string quotes are swapped. A context the run does not hold is an
+// error, so a new one cannot pass unread.
+func (r ciRun) runs(cond string) (bool, error) {
+	cond = strings.TrimSpace(cond)
+	if inner, ok := strings.CutPrefix(cond, "${{"); ok {
+		cond = strings.TrimSpace(strings.TrimSuffix(inner, "}}"))
+	}
+	if cond == "" {
+		return true, nil
+	}
+	expr, err := parser.ParseExpr(strings.ReplaceAll(cond, "'", `"`))
+	if err != nil {
+		return false, fmt.Errorf("%w %q: %w", errCICondition, cond, err)
+	}
+	return r.truth(expr)
+}
+
+func (r ciRun) truth(expr ast.Expr) (bool, error) {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return r.truth(e.X)
+	case *ast.BinaryExpr:
+		if e.Op == token.EQL || e.Op == token.NEQ {
+			x, errX := r.value(e.X)
+			y, errY := r.value(e.Y)
+			return (x == y) == (e.Op == token.EQL), errors.Join(errX, errY)
+		}
+		x, errX := r.truth(e.X)
+		y, errY := r.truth(e.Y)
+		err := errors.Join(errX, errY)
+		switch e.Op {
+		case token.LAND:
+			return x && y, err
+		case token.LOR:
+			return x || y, err
+		}
+	}
+	return false, fmt.Errorf("%w: operator or term %T", errCICondition, expr)
+}
+
+func (r ciRun) value(expr ast.Expr) (string, error) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			return strconv.Unquote(e.Value)
+		}
+	case *ast.SelectorExpr:
+		name := e.Sel.Name
+		x := e.X
+		for {
+			sel, ok := x.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			name, x = sel.Sel.Name+"."+name, sel.X
+		}
+		if root, ok := x.(*ast.Ident); ok {
+			if value, held := r[root.Name+"."+name]; held {
+				return value, nil
+			}
+			return "", fmt.Errorf("%w: unknown context %s.%s", errCICondition, root.Name, name)
+		}
+	}
+	return "", fmt.Errorf("%w: value %T", errCICondition, expr)
+}
+
+// isImageUpload reports an upload of the image itself. #3146: ci-it-keys is
+// the image's package keys for release.yml, a few bytes, not the image: it is
+// uploaded on main on every runner.
+func isImageUpload(step ciRawStep) bool {
+	return strings.Contains(step.Uses, ciUploadArtifact) && step.With["name"] != ciKeysArtifact
+}
+
+// uploadsBesideRegistry reports whether the step runs with the LAN registry
+// set on any run publish-integration-image does not follow.
+func uploadsBesideRegistry(t *testing.T, step ciRawStep) bool {
+	t.Helper()
+	for _, run := range ciRegistryRuns() {
+		runs, err := run.runs(step.If)
+		require.NoError(t, err, "%s", step.Name)
+		if runs && !run.published() {
+			return true
+		}
+	}
+	return false
+}
+
+// publishArtifactFindings holds #4043: publish-integration-image runs only
+// with the image job's artifact, so the step that sets that output and an
+// upload both run on every run it follows, with the LAN registry set as
+// without it. Without them the run is green and main's image is missing.
+func publishArtifactFindings(t *testing.T, wf ciWorkflow) []error {
+	t.Helper()
+	imageJob, steps := ciRawJob(t, wf, ciImageJob)
+	artifact := ciScalar(imageJob, "outputs", "artifact")
+	saveLine, uploadLine := imageJob.Line, imageJob.Line
+	saved, uploaded := true, true
+	for _, event := range []string{"push", "workflow_dispatch"} {
+		for _, registry := range []string{"", ciLANRegistry} {
+			run := newCIRun(ciGitHubServer, ciMainRef, event, registry)
+			saves, uploads := false, false
+			for _, step := range steps {
+				isSave := step.ID != "" && artifact == "${{ steps."+step.ID+".outputs.artifact }}"
+				if !isSave && !isImageUpload(step) {
+					continue
+				}
+				runs, err := run.runs(step.If)
+				require.NoError(t, err, "%s", step.Name)
+				if isSave {
+					saveLine, saves = step.Line, saves || runs
+				} else {
+					uploadLine, uploads = step.Line, uploads || runs
+				}
+			}
+			saved, uploaded = saved && saves, uploaded && uploads
+		}
+	}
+	var findings []error
+	if !saved {
+		findings = append(findings, &ImageLeaseError{File: wf.File, Line: saveLine, Job: ciImageJob, Reason: reasonNoPublishArtifact})
+	}
+	if !uploaded {
+		findings = append(findings, &ImageLeaseError{File: wf.File, Line: uploadLine, Job: ciImageJob, Reason: reasonNoPublishArtifact})
+	}
+	return findings
+}
+
 func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 	var findings []error
 	finding := func(job string, line int, reason string) {
@@ -696,9 +883,7 @@ func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 		finding(ciImageJob, imageJob.Line, reasonRegistryUnguarded)
 	}
 	for _, step := range imageSteps {
-		// #3146: ci-it-keys is the image's package keys for release.yml, a
-		// few bytes, not the image: it is uploaded on main on every runner.
-		if strings.Contains(step.Uses, ciUploadArtifact) && step.With["name"] != ciKeysArtifact && !strings.Contains(step.If, ciImageNoRegistry) {
+		if isImageUpload(step) && uploadsBesideRegistry(t, step) {
 			finding(ciImageJob, step.Line, reasonUploadWithRegistry)
 		}
 		if strings.Contains(step.Run, "docker push") && strings.Contains(step.If, ciImageRegistry) && step.ID != "" &&
@@ -817,8 +1002,26 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 	}{
 		{
 			name:   "GitHub upload without the registry guard",
-			old:    "if: env.IT_REGISTRY == '' && github.server_url == 'https://github.com'",
-			new:    "if: github.server_url == 'https://github.com'",
+			old:    ciImageUploadIf + ciImageUploadGuard,
+			new:    ciImageUploadIf,
+			reason: reasonUploadWithRegistry,
+		},
+		{
+			name:   "upload beside the registry on every ref",
+			old:    ciImageUploadIf + ciImageUploadGuard,
+			new:    ciImageUploadIf + " && (" + ciImageNoRegistry + " || " + ciImageMainEvent + ")",
+			reason: reasonUploadWithRegistry,
+		},
+		{
+			name:   "upload beside the registry on every event",
+			old:    ciImageUploadIf + ciImageUploadGuard,
+			new:    ciImageUploadIf + " && (" + ciImageNoRegistry + " || " + ciImageMainRef + ")",
+			reason: reasonUploadWithRegistry,
+		},
+		{
+			name:   "upload beside the registry in a merge group",
+			old:    ciImageUploadIf + ciImageUploadGuard,
+			new:    ciImageUploadIf + ciImageUploadGuard + " || github.event_name == 'merge_group'",
 			reason: reasonUploadWithRegistry,
 		},
 		{
@@ -916,6 +1119,71 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 			require.ErrorAs(t, findings[0], &lease)
 			require.Equal(t, tc.reason, lease.Reason)
 		})
+	}
+}
+
+func TestCIPublishJobReceivesTheImageArtifactBesideTheRegistry(t *testing.T) {
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	for _, finding := range publishArtifactFindings(t, wf) {
+		t.Error(finding)
+	}
+}
+
+// TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact reverts the
+// save and the upload to their conditions before #4043, one and both.
+func TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
+	require.NoError(t, err)
+
+	const (
+		saveIf    = "if: env.IT_PUBLISHED != '1' && env.CI_FULL_TIER == 'true'"
+		saveGuard = " && (" + ciImageNoRegistry + " || (github.server_url == 'https://github.com' && " + ciImageMainRef + " && " + ciImageMainEvent + "))"
+	)
+	save := []string{saveIf + saveGuard, "if: env.IT_PUBLISHED != '1' && " + ciImageNoRegistry + " && env.CI_FULL_TIER == 'true'"}
+	upload := []string{ciImageUploadIf + ciImageUploadGuard, "if: " + ciImageNoRegistry + " && github.server_url == 'https://github.com' && steps.save.outcome == 'success'"}
+	noDispatch := []string{upload[0], strings.Replace(upload[0], ciImageMainEvent, "github.event_name == 'push'", 1)}
+
+	for _, tc := range []struct {
+		name  string
+		edits [][]string
+	}{
+		{"save skipped with the registry", [][]string{save}},
+		{"upload skipped with the registry", [][]string{upload}},
+		{"both skipped with the registry", [][]string{save, upload}},
+		{"upload skipped on a dispatched run", [][]string{noDispatch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := string(data)
+			for _, edit := range tc.edits {
+				require.Equal(t, 1, strings.Count(mutated, edit[0]), "the workflow no longer carries %q", edit[0])
+				mutated = strings.Replace(mutated, edit[0], edit[1], 1)
+			}
+			wf, err := parseCIWorkflow(ciWorkflowFile, []byte(mutated))
+			require.NoError(t, err)
+
+			findings := publishArtifactFindings(t, wf)
+			require.Len(t, findings, len(tc.edits))
+			for _, finding := range findings {
+				var lease *ImageLeaseError
+				require.ErrorAs(t, finding, &lease)
+				require.Equal(t, reasonNoPublishArtifact, lease.Reason)
+			}
+		})
+	}
+}
+
+func TestCIRunRejectsAConditionItCannotRead(t *testing.T) {
+	run := newCIRun(ciGitHubServer, ciMainRef, "push", ciLANRegistry)
+	for _, cond := range []string{
+		"env.UNKNOWN == ''",
+		"always()",
+		"env.IT_REGISTRY",
+		"env.IT_REGISTRY == ",
+		"env.IT_REGISTRY > ''",
+		"env.IT_REGISTRY == 1",
+	} {
+		_, err := run.runs(cond)
+		require.ErrorIs(t, err, errCICondition, "%s", cond)
 	}
 }
 

@@ -7,7 +7,7 @@ Planned, not built. Today the platform's services run inside the platformd proce
 
 ## Scope
 
-Will build on go-quicbaas `unit-supervision`, `unit-process-class`, `static-units` and `system-units`. The gateway's services will be the first (`gateway-supervisor`). Design: [architecture](../kubernetes/architecture.md#2-the-unit-model).
+Will build on go-quicbaas `unit-supervision`, `unit-process-class`, `static-units` and `system-units`. The gateway's services will be the first (`gateway-supervisor`). Design: [architecture](../kubernetes/architecture.md#2-the-unit-model). Plan: [2986](../plans/2986.md).
 
 ## Acceptance
 
