@@ -20,7 +20,8 @@ platformctl conformance provider --server node1.example.com:9443 --transport grp
 The command connects as every other `platformctl` command does: with the
 context, the certificate authority, the client certificate and the token that
 you configured. It asks the node on the one transport of the context. To check
-every transport, run it once for each.
+every transport, run it once for each. It refuses the embedded transport, which
+would start a node of its own instead of asking a running one.
 
 Use an identity that may read every service. With less, the suite can still say
 that a service answers, but not that its read succeeds.
@@ -33,7 +34,8 @@ The exit code is zero only when at least one check passed and none failed.
 | --- | --- |
 | `node-answers` | the node answers on the transport |
 | `contract-number` | the node's `wire_version` is the number the suite knows |
-| `node-health` | the node is healthy and none of its components is degraded or unhealthy |
+| `node-health` | the node says that it is healthy as a whole |
+| `component-health` | none of the node's components is degraded or unhealthy |
 | `service/<name>` | the service answers a read, or says that it is not configured |
 
 There is one `service/<name>` check for each service in the platform's
@@ -48,7 +50,9 @@ protobuf files. A hosting node must have these services configured
 
 For any other service, "not configured" is a good answer. The suite reads it
 from the error's typed reason, `SERVICE_NOT_CONFIGURED`, and never from the
-text of the message.
+text of the message. The reason counts only on an error with the code
+`Unavailable`, which is status 503 over REST. With any other code the check
+fails.
 
 ## Read the report
 
@@ -65,7 +69,8 @@ check passes and the reason says so. A service that has no read without
 arguments is asked with an empty argument. Its refusal of that argument is its
 answer. Two more refusals are answers, each for its own service only:
 
-- `IDevIDService` says that the node has no IDevID.
+- `IDevIDService` says that the node has no IDevID. The node says so only when
+  it looked and found none. An IDevID that it could not read fails the check.
 - `InvitationService` says that the question names no tenant.
 
 A node that does not have the method, or over REST the route, fails the check.
@@ -74,6 +79,11 @@ Some checks need a certain transport:
 
 - The SDK does not carry every service on every transport. The reason names the
   transports to use.
+- Over REST a node does not serve the reads of `EABService`, `GatewayService`,
+  `IDevIDService`, `InvitationService` and `OverlayService`. The suite skips
+  these checks there. Any other route that is missing fails its check.
+- When the node sends the health of no component, the suite skips
+  `component-health`. Use gRPC or the Unix socket for an answer.
 - QUIC and MCP do not carry the typed reason. When an optional service is
   unavailable there, the suite cannot tell "not configured" from "broken", and
   it skips the check. Use gRPC, REST or the Unix socket for an answer.
