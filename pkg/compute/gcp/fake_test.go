@@ -46,6 +46,8 @@ type fakeGCE struct {
 	insertDisk         func(context.Context, *computepb.Disk) error
 	attachDisk         func(context.Context, string, *computepb.AttachedDisk) error
 	detachDisk         func(context.Context, string, string) error
+	getMachineType     func(context.Context, string) (*computepb.MachineType, error)
+	getImage           func(ctx context.Context, project, family, name string) (*computepb.Image, error)
 	closed             bool
 }
 
@@ -138,6 +140,20 @@ func (f *fakeGCE) DetachDisk(ctx context.Context, instanceName, deviceName strin
 		return f.detachDisk(ctx, instanceName, deviceName)
 	}
 	return nil
+}
+
+func (f *fakeGCE) GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error) {
+	if f.getMachineType != nil {
+		return f.getMachineType(ctx, name)
+	}
+	return &computepb.MachineType{}, nil
+}
+
+func (f *fakeGCE) GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error) {
+	if f.getImage != nil {
+		return f.getImage(ctx, project, family, name)
+	}
+	return &computepb.Image{}, nil
 }
 
 func (f *fakeGCE) Close() error {
