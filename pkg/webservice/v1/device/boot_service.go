@@ -49,10 +49,13 @@ type BootProfileFinder interface {
 	FindProfileForDevice(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error)
 }
 
-// BootAttestor is the quote verifier every transport shares; the in-process
-// DeviceService gRPC implementation satisfies it.
+// BootAttestor judges a boot quote with the quote verifier every transport
+// shares, against channelNonce, the nonce derived from the TLS connection the
+// delivery arrived on. That nonce is the boot challenge, so the request names
+// no challenge_id. The in-process DeviceService gRPC implementation satisfies
+// it; the method is served on no transport.
 type BootAttestor interface {
-	AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error)
+	AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error)
 }
 
 // BootCABundle is the platform CA's PEM bundle (roots and intermediates).
@@ -234,7 +237,7 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 	// records a verdict.
 	attestCtx, cancel := context.WithDeadline(ctx, conn.Deadline(s.window))
 	defer cancel()
-	verdict, err := s.attest(attestCtx, dev, in.Evidence)
+	verdict, err := s.attest(attestCtx, dev, in)
 	if err != nil {
 		if werr := conn.Within(now(), s.window); werr != nil {
 			return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: werr}
@@ -283,14 +286,15 @@ func (s *BootService) resolve(ctx context.Context, identity string) (*entities.D
 	return dev, nil
 }
 
-// attest runs the shared verifier. A negative verdict and a call the
+// attest runs the shared verifier on the delivery's evidence and the channel
+// nonce of its connection. A negative verdict and a call the
 // verifier refused to evaluate (unusable evidence, no trustworthy AK) both
 // refuse the boot; only a fault on the server's side is unavailable.
-func (s *BootService) attest(ctx context.Context, dev *entities.Device, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
-	verdict, err := s.attestor.AttestDevice(ctx, &platformv1.AttestDeviceRequest{
+func (s *BootService) attest(ctx context.Context, dev *entities.Device, in BootDeliveryInput) (*platformv1.AttestDeviceResponse, error) {
+	verdict, err := s.attestor.AttestBootDevice(ctx, &platformv1.AttestDeviceRequest{
 		DeviceId: strconv.FormatUint(dev.ID, 10),
-		Evidence: evidence,
-	})
+		Evidence: in.Evidence,
+	}, in.ChannelNonce)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound, codes.PermissionDenied:

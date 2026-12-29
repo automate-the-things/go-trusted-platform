@@ -22,3 +22,35 @@ platformd_boot_model() {
     esac
 }
 `
+
+// BootImageShell is the POSIX shell form of the ParamBootImage reading, for
+// the initrd hook that decides whether a local partition is mounted at all. It
+// takes every file that may hold the command line and answers "network" when
+// one of them carries the word, "installed" when none carries the parameter,
+// and "unknown" for any other value or a repeated parameter, which the hook
+// treats as a failed boot, as BootParams does.
+const BootImageShell = `# Print "network" for an image the boot server served, "installed" for one on
+# the node's own disk, "unknown" for a value that is neither.
+# Usage: platformd_boot_image <cmdline file>...
+platformd_boot_image() {
+    _boot_image=installed
+    for _bi_file in "$@"; do
+        [ -f "$_bi_file" ] || continue
+        _bi_line=" $(tr '\n\t' '  ' < "$_bi_file") "
+        case "$_bi_line" in
+            *" ` + ParamBootImage + `=` + BootImageNetwork + ` "*)
+                _boot_image=` + BootImageNetwork + `
+                _bi_line="${_bi_line%%" ` + ParamBootImage + `=` + BootImageNetwork + ` "*} ${_bi_line#*" ` + ParamBootImage + `=` + BootImageNetwork + `"}"
+                ;;
+        esac
+        # What is left after the one accepted word must not name it again.
+        case "$_bi_line" in
+            *" ` + ParamBootImage + `="* | *" ` + ParamBootImage + ` "*)
+                echo unknown
+                return 0
+                ;;
+        esac
+    done
+    echo "$_boot_image"
+}
+`
