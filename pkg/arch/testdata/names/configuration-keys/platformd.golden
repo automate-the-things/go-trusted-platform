@@ -631,6 +631,9 @@ dns.quicbaas.join-addresses list of string
 dns.quicbaas.log-level string
 dns.quicbaas.node-id uint
 dns.quicbaas.passkey-device string
+dns.quicbaas.pool.max-connections int
+dns.quicbaas.pool.max-idle-time duration
+dns.quicbaas.pool.min-connections int
 dns.quicbaas.raft-address string
 dns.quicbaas.raft-listen-address string
 dns.quicbaas.raft-tls-ca-file string
@@ -867,6 +870,9 @@ quicbaas.join-addresses list of string
 quicbaas.log-level string
 quicbaas.node-id uint
 quicbaas.passkey-device string
+quicbaas.pool.max-connections int
+quicbaas.pool.max-idle-time duration
+quicbaas.pool.min-connections int
 quicbaas.raft-address string
 quicbaas.raft-listen-address string
 quicbaas.raft-tls-ca-file string

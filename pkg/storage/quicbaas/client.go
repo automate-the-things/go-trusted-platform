@@ -267,7 +267,8 @@ func (c *Client) createSDKClient(svc service.QuicBaaS) (quicbaas.Client, error) 
 		if c.config.Address == "" {
 			return nil, ErrInvalidConfig{Field: "Address", Reason: "required for grpc transport"}
 		}
-		// gRPC is the default transport, no special option needed
+		// gRPC is the default transport, so no option selects it
+		opts = append(opts, c.config.grpcOptions()...)
 		return quicbaas.NewClient(c.config.Address, opts...)
 
 	case TransportREST:

@@ -1168,8 +1168,8 @@ func TestAdapter_PoolReachesTheClient(t *testing.T) {
 	}
 
 	plain := options(t, nil)
-	if got := options(t, &PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: time.Minute}); got != plain+2 {
-		t.Errorf("a full pool section adds %d options, want 2", got-plain)
+	if got := options(t, &PoolConfig{MinConnections: 1, MaxConnections: 2}); got != plain+1 {
+		t.Errorf("a pool section adds %d options, want 1", got-plain)
 	}
 
 	for name, tc := range map[string]struct {
@@ -1178,7 +1178,6 @@ func TestAdapter_PoolReachesTheClient(t *testing.T) {
 	}{
 		"no minimum":         {PoolConfig{MaxConnections: 2}, "minSize must be positive"},
 		"minimum over limit": {PoolConfig{MinConnections: 5, MaxConnections: 2}, "maxSize must be >= minSize"},
-		"negative age":       {PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: -1}, "max age must be positive"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			adapter := newPoolAdapter(t, &tc.pool)
@@ -1202,8 +1201,24 @@ func TestConfig_PoolNeedsGRPC(t *testing.T) {
 			TLS:        &TLSConfig{CACert: testCACertPath},
 			Pool:       &PoolConfig{MinConnections: 1, MaxConnections: 2},
 		}
-		if err := cfg.Validate(); !errors.Is(err, ErrPoolNeedsGRPC) {
-			t.Errorf("%s: expected ErrPoolNeedsGRPC, got %v", transport, err)
+		if err := cfg.Validate(); !errors.Is(err, errPoolNeedsGRPC) {
+			t.Errorf("%s: expected errPoolNeedsGRPC, got %v", transport, err)
+		}
+	}
+}
+
+// TestConfig_PoolIdleTimeRefused pins that an idle limit is refused: the SDK
+// pool can limit a connection's age only, which is a different limit.
+func TestConfig_PoolIdleTimeRefused(t *testing.T) {
+	for _, idle := range []time.Duration{time.Minute, -1} {
+		cfg := &Config{
+			Transport: TransportGRPC,
+			Address:   "localhost:10443",
+			TLS:       &TLSConfig{CACert: testCACertPath},
+			Pool:      &PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: idle},
+		}
+		if err := cfg.Validate(); !errors.Is(err, errPoolIdleTime) {
+			t.Errorf("max_idle_time %s: expected errPoolIdleTime, got %v", idle, err)
 		}
 	}
 }

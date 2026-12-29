@@ -288,9 +288,6 @@ func (a *Adapter) appendPoolOptions(opts *[]quicbaas.Option) {
 		return
 	}
 	*opts = append(*opts, quicbaas.WithConnectionPool(pool.MinConnections, pool.MaxConnections))
-	if pool.MaxIdleTime != 0 {
-		*opts = append(*opts, quicbaas.WithPoolMaxAge(pool.MaxIdleTime))
-	}
 }
 
 // Client returns the underlying SDK client.
