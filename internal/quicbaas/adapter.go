@@ -96,6 +96,9 @@ func (a *Adapter) Start(ctx context.Context, embeddedService service.QuicBaaS) e
 	defer a.mu.Unlock()
 
 	// Double-check after acquiring lock
+	if a.closed.Load() {
+		return ErrAdapterClosed
+	}
 	if a.started.Load() {
 		return nil
 	}
@@ -293,11 +296,12 @@ func (a *Adapter) appendPoolOptions(opts *[]quicbaas.Option) {
 // Client returns the underlying SDK client.
 // Returns nil if the adapter is not started or closed.
 func (a *Adapter) Client() quicbaas.Client {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	// Read under the lock: a Stop that closes the client holds it.
 	if !a.started.Load() || a.closed.Load() {
 		return nil
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
 	return a.client
 }
 
