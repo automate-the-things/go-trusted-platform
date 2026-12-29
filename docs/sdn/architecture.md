@@ -591,3 +591,47 @@ Every platform host has two OVS bridges, with separate jobs:
 - **`br-int`** is the integration bridge for workload ports. Nothing patches
   it to `br-fabric`: workloads reach the network only through the overlay
   (EVPN/VXLAN), never on an underlay VLAN.
+
+## The topology of every host
+
+`GetNetworkTopology` answers for every host of the cluster, whichever host is
+asked. The host that is asked reads its own switch at the call. It reads every
+other host from the record that host keeps in the system tenant's store
+(`pkg/sdn/cluster/topology_dao.go`), one record for each host, replaced whole
+at each write and read by the host's cluster node id.
+
+- **When a host writes its record.** `pkg/sdn/topology/publish.go` reads the
+  switch every 5 seconds. It writes when a bridge, a port or a tunnel has
+  changed, and every 30 seconds with the packet, byte and flow counts. New
+  counts alone are not a change. A failed read of the switch writes nothing. A
+  failed write is logged and tried again at the next check. The publisher runs
+  only when the daemon has a switch and a store, and stops with the daemon.
+- **A host that does not answer.** A member of the cluster with no record, or
+  with one older than 90 seconds, is listed as `not_answering` with what it
+  last had. A host that was never read has no read time. The age is taken from
+  the read time in the record, so the clocks of the hosts must agree; a record
+  more than 90 seconds in the future counts as `not_answering` too.
+- **Links, tenants and pages.** The links are built over all hosts first, and
+  the answer is then cut to what the caller may see and to the page. A link
+  therefore names both ends when they are on different pages. A tenant sees no
+  more of another host than of the one it asks.
+- **When the store or the list of members cannot be read**, the call fails
+  with `Unavailable`. It never gives a part of the network as the whole.
+- **A host in no cluster** is the whole network: it answers from its own
+  switch, and writes no record.
+
+### Size and rate of the records
+
+| Figure | Value | From |
+|--------|-------|------|
+| A record of 4096 ports on 16 bridges and 1024 tunnels | 1.2 MiB | `TestTopologyDAO_SizeOfALargeHostsRecord` |
+| The largest value the store takes | 8 MiB, the size of one Raft log entry | `proto.MaxEntrySize` of go-quicraft, applied by go-qrdb as `guardedEntryCeiling` |
+| Writes of a quiet cluster of 150 hosts | 5 each second | one write for each host every 30 seconds (`publishInterval`) |
+
+The platform sets no limit on the ports of a host or on the hosts of a
+cluster, so 4096 ports and 150 hosts are stated numbers, not maximums. The
+quotas on bridges and ports (`pkg/tenant/quotas.go`) are optional and count
+for each tenant, not for each host. Changes add to the rate: a host whose
+switch changes all the time writes at most once every 5 seconds. A record
+too large for the store is a failed write: it is logged, and the other hosts
+list that host as `not_answering`.
