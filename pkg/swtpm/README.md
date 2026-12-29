@@ -247,7 +247,7 @@ swtpm. `make test` runs them. The tests that need the real binaries
 
 1. Start `swtpm socket` in daemon mode
 2. Monitor process health via PID and signal checks
-3. Wait for socket file creation
+3. Wait until swtpm listens on its socket
 4. Handle graceful shutdown with SIGTERM
 5. Force kill with SIGKILL if graceful shutdown fails
 
