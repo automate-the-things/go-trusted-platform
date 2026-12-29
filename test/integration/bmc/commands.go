@@ -63,6 +63,12 @@ type BMCCommands interface {
 	RestoreBMC(ctx context.Context, profileID uint64) (*RestoreResult, error)
 }
 
+// ProvisionStatusReader is implemented by the adapters that read the state of
+// a provisioning run.
+type ProvisionStatusReader interface {
+	ProvisionStatus(ctx context.Context, profileID uint64) (*bmcsvc.ProvisioningStatus, error)
+}
+
 // =============================================================================
 // Enrollment types
 // =============================================================================
