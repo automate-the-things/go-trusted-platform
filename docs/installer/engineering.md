@@ -754,6 +754,17 @@ override the per-node `network.conf`. After mounting the overlay, and before
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
 
+With `platform_boot_image=network` on the command line
+([kernel-cmdline](../reference/kernel-cmdline.md)) the image came from the boot
+server, and the same hook mounts no local partition and reads no
+`network.conf`. It asks for a DHCP lease on each Ethernet interface that has a
+link, in the order of their MAC addresses, and tries to fetch the root over
+each lease until one brings it. When none does, the boot stops with
+`No network interface brought the root`. The host name in the lease
+(option 12, which the boot server sends to the devices in its manifest) is for
+display only: it is used when it is one DNS label and otherwise ignored with
+one line on the console.
+
 **`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open.** The NBD export server is built
 (`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));
 its listener speaks TLS inside NBD, and it does not serve plain NBD on the

@@ -664,6 +664,13 @@ platformd serve --enable-mtls --rest-bind-host 0.0.0.0 --grpc-bind-host 0.0.0.0
 platformd version
 ```
 
+`platformd version` needs no running daemon. Its last line, `Build Tags:`,
+names the build tags of the binary, sorted and separated by spaces, or `none`:
+
+```
+Build Tags:		iam mcp rest
+```
+
 #### Exit codes
 
 `platformd serve` reports startup failure through its exit status, which a

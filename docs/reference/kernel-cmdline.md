@@ -33,6 +33,7 @@ For architectural context see:
 | `platform_verity_url` | Installer, from the signed media-set manifest | `platform-initrd` | HTTP(S) URL of the dm-verity hash tree for `platform_rootfs_url` |
 | `platform_roothash` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | dm-verity SHA-256 root hash of the diskless root; Secure Boot and measured boot cover it |
 | `platform_verity_salt`, `platform_rootfs_size`, `platform_verity_size` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | Pinned dm-verity salt and the exact byte sizes fetched; nothing is read from a superblock |
+| `platform_boot_image` | Command line of an image the boot server serves | initrd unlock hook, `platform-initrd` | `network`: the image was served, so the initrd mounts no local partition and reads no `network.conf`. Absent on an installed image. Any other value, an empty one or a repeated one stops the boot |
 | `platform_nbd_server` | Bootstrap server, on a `diskless-nbd` node's installer line; the node reads it from the signed UKI `.cmdline` only (§4, NBD root parameter) | installer (`checkBootModel`, `disklessCmdlineParams`), through `nbd.ServerFromCmdline`; `platform-initrd` does not read it: its overlay attach takes the NBD server's overlay address and the export from the node's device configuration | `host:port` of the boot server's NBD listener a `diskless-nbd` node attaches its root from |
 | `platform_server` | Nothing | Nothing | Server URL for interactive QR mode; no code sets or reads it (§3) |
 | `bootstrap_strategy` | `iso create --bootstrap-strategy`, iPXE script generator | Nothing (§3) | `dane`, `noise`, `spki`, or `auto` |
@@ -363,6 +364,7 @@ rejects a command line that names any of these keys twice.
 | `platform_roothash=<sha256-hex>` | 64-hex dm-verity root hash; a mismatch fails closed before any root mount |
 | `platform_verity_salt=<hex>` | dm-verity salt, pinned so the open does not trust on-media parameters |
 | `platform_rootfs_size=<bytes>`, `platform_verity_size=<bytes>` | Exact sizes; the fetch stops at them and the RAM spent is bounded |
+| `platform_boot_image=network` | The boot server served this image. The initrd leaves the node's disk alone and gets its network by DHCP ([installer engineering](../installer/engineering.md)). Without it the image is one the installer wrote; the installer does not write this parameter |
 
 The names carry the `platform_` prefix because systemd's
 `systemd-veritysetup-generator` claims `roothash=` and would try to open a
