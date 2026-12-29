@@ -79,6 +79,18 @@ export type CertificateStatus =
   | 'EXPIRED'
   | 'PENDING';
 
+/** Protobuf enum name of a certificate status (platform.v1.CertificateStatus). */
+export type CertificateStatusProtoName = `CERTIFICATE_STATUS_${CertificateStatus}`;
+
+/** Protobuf enum name of every certificate status, as answers carry it. */
+export const CERTIFICATE_STATUS_PROTO_NAMES: Readonly<Record<CertificateStatus, CertificateStatusProtoName>> = {
+  UNSPECIFIED: 'CERTIFICATE_STATUS_UNSPECIFIED',
+  VALID: 'CERTIFICATE_STATUS_VALID',
+  REVOKED: 'CERTIFICATE_STATUS_REVOKED',
+  EXPIRED: 'CERTIFICATE_STATUS_EXPIRED',
+  PENDING: 'CERTIFICATE_STATUS_PENDING',
+};
+
 /**
  * Key algorithm
  */
@@ -360,7 +372,8 @@ export interface SignCSRRequest {
 }
 
 /**
- * Answer to signCSR (201): the same certificate reply as issueCertificate.
+ * Answer to signCSR (201). The SDK maps the certificate of the wire: `status`
+ * and `keyAlgorithm` are the short names, and `pem` is the PEM text.
  */
 export type SignCSRResponse = IssueCertificateResponse;
 
@@ -368,7 +381,7 @@ export type SignCSRResponse = IssueCertificateResponse;
  * Certificate verification request
  */
 export interface VerifyCertificateRequest {
-  /** Certificate in PEM format */
+  /** Certificate as PEM text; the SDK base64-encodes it for the wire */
   certificatePem?: string;
   /** Certificate in DER format (base64) */
   certificateDer?: string;
@@ -376,7 +389,7 @@ export interface VerifyCertificateRequest {
   verifyRevocation?: boolean;
   /** Whether to verify expiration */
   verifyExpiration?: boolean;
-  /** Additional trusted roots (PEM, base64) */
+  /** Additional trusted roots, each the base64 of a DER certificate */
   trustedRoots?: string[];
 }
 
@@ -496,8 +509,12 @@ export interface VerifyCertificateResponse {
   warnings: string[];
   /** Response timestamp */
   timestamp: string;
-  /** Whether the certificate has been revoked (checked against the CRL) */
-  revoked: boolean;
+  /**
+   * Whether the certificate has been revoked. Present only when the request
+   * asked with verifyRevocation: absent means the status was never checked,
+   * not that the certificate is good. A lookup that fails is an error answer.
+   */
+  revoked?: boolean;
 }
 
 /**

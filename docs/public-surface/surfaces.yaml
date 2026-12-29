@@ -123,6 +123,41 @@ surfaces:
     owner: pkg/attestation/manifest
     guard: format-fixtures
 
+  - name: configuration-keys
+    description: The settings of the configuration files of platformd, gatewayd and platformctl, with their types and defaults.
+    version: release
+    level: stable
+    owner: pkg/arch/testdata/names/configuration-keys
+    guard: public-names
+
+  - name: permission-names
+    description: The permission each gRPC method, QUIC operation and MCP tool asks for, which a role grants by name.
+    version: release
+    level: stable
+    owner: pkg/arch/testdata/names/permissions
+    guard: public-names
+
+  - name: error-codes
+    description: The reason and domain of every google.rpc.ErrorInfo the platform returns.
+    version: release
+    level: stable
+    owner: pkg/arch/testdata/names/error-codes
+    guard: public-names
+
+  - name: audit-record-names
+    description: The action, resource type and event type of the audit records the platform writes.
+    version: release
+    level: stable
+    owner: pkg/arch/testdata/names/audit-records
+    guard: public-names
+
+  - name: metric-names
+    description: The metrics platformd and gatewayd serve, with their types and labels; the go_* and process_* metrics of the Prometheus library are not part of it.
+    version: release
+    level: stable
+    owner: pkg/arch/testdata/names/metrics
+    guard: public-names
+
 guards:
   - id: rest-route-golden
     status: built
@@ -155,6 +190,10 @@ guards:
   - id: format-fixtures
     status: built
     test: pkg/arch.TestFormatFixtures_EveryListedFormatIsRead
+
+  - id: public-names
+    status: built
+    test: pkg/arch.TestPublicNames_EachKindMatchesItsFile
 
 # Format version constants that never leave one release: both the writer and
 # the reader ship in the same release, so a change needs no guard. Each entry
