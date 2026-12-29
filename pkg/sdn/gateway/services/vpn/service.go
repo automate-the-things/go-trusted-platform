@@ -172,8 +172,9 @@ func (s *Service) Config() Config {
 }
 
 // Start begins the expiry sweep, and follows the connection of each plane
-// another process holds (PeerConnectionWaiter). Leases already in the store (a projection
-// rebuilt from the control plane) are honoured and swept like any other.
+// another process holds (PeerConnectionWaiter). Leases already in the store
+// (a projection rebuilt from the control plane) are honoured and swept like
+// any other.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
