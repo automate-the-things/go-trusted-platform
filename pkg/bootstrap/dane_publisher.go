@@ -149,7 +149,7 @@ func (p *DANEPublisher) retireForHostname(
 	}
 	kept := false
 	remove := func(record *entities.TLSARecord) bool {
-		if !kept && sameTLSAData(record, keep) {
+		if !kept && record.SameAssociation(keep) {
 			kept = true
 			return false
 		}
@@ -174,7 +174,7 @@ func (p *DANEPublisher) withdrawRollover(
 		return err
 	}
 	remove := func(record *entities.TLSARecord) bool {
-		return sameTLSAData(record, withdrawn)
+		return record.SameAssociation(withdrawn)
 	}
 	return p.removeTLSA(ctx, hostname, port, zoneName, remove)
 }
@@ -200,7 +200,7 @@ func (p *DANEPublisher) removeTLSA(
 	// entire slice instead.
 	filtered := make([]*entities.TLSARecord, 0, len(zone.RecordSet.TLSARecords))
 	for _, record := range zone.RecordSet.TLSARecords {
-		if record.Name != name || !remove(record) {
+		if !zone.SameOwner(record.Name, name) || !remove(record) {
 			filtered = append(filtered, record)
 		}
 	}
@@ -218,14 +218,6 @@ func (p *DANEPublisher) removeTLSA(
 	)
 
 	return nil
-}
-
-// sameTLSAData reports whether two TLSA records carry the same association.
-func sameTLSAData(a, b *entities.TLSARecord) bool {
-	return a.Usage == b.Usage &&
-		a.Selector == b.Selector &&
-		a.MatchingType == b.MatchingType &&
-		a.Data == b.Data
 }
 
 // PrePublishRollover adds a new DANE-EE TLSA record for the new certificate
