@@ -237,8 +237,8 @@ compute` is refused (`ErrRoleTemplate`). The image builder still knows the
 
 `TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) guards this: it
 fails when that VM size fits in 1 GB, when `rpi4/compute.yaml` sets
-`default_memory` under `compute:`, or when a 3B+ compute template is added while the default
-does not fit.
+`defaultmemory`, the key `platformd` reads, or `default_memory`, which it ignores, under
+`compute:`, or when a 3B+ compute template is added while the default does not fit.
 
 ## Boot, and the diskless-nbd root
 
