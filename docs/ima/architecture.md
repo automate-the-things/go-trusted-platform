@@ -1,6 +1,6 @@
 # Linux IMA — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus the IMA provisioning path in `pkg/installer/` and `pkg/iso/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus the IMA provisioning path in `pkg/installer/` and `pkg/iso/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -210,7 +210,9 @@ precisely:
    can stop an attack rather than record it. `log` records and permits; `off`
    does neither. Moving a fleet to `enforce` before every binary is signed
    bricks userspace, which is why the installer adds no
-   `ima_appraise=` parameter unless you set a mode.
+   `ima_appraise=` parameter unless you set a mode. `off` only leaves the
+   parameter out: the `appraise_tcb` policy still carries appraisal rules, and
+   the kernel's own default mode applies to them.
 7. **The `.ima` keyring is the appraisal trust root.** `ima_appraise` verifies
    `security.ima` xattr signatures against keys loaded into the kernel `.ima`
    keyring. Anything that can add a key to that keyring can authorise any
@@ -269,8 +271,9 @@ Two further limits, both consequences of the ASCII format:
   the digest length is one of SHA-1/256/384/512. Recomputing the template hash
   requires implementing each template's serialisation. **PLANNED.**
 - **It has no CLI surface.** No `platformctl ima` command group exists.
-- **It has no API surface on any transport.** Not REST, not gRPC, not Unix, not
-  QUIC, not MCP, not embedded. See [api.md](api.md).
+- **It has no API surface on any network transport.** Not REST, not gRPC, not
+  Unix, not QUIC, not MCP, and no `ServiceRegistry` field. Go code calls
+  `pkg/ima` directly. See [api.md](api.md).
 - **It is not wired into attestation.** `pkg/attestation/manifest` has no IMA
   field, and the only importer of `pkg/ima` is the VPN posture report. The
   library is complete and tested; the attestation integration is **PLANNED**.
@@ -287,7 +290,8 @@ Two further limits, both consequences of the ASCII format:
   entry of `os.ima.monitor-paths`.
 - **A `monitor-paths` entry becomes one rule.** `generateIMAPolicy`
   (`pkg/installer/alpine.go`) writes, before the `dont_measure` rules,
-  `measure func=FILE_CHECK mask=MAY_READ uid=0 pcr=10 obj_type=<path>`.
+  `measure func=FILE_CHECK mask=MAY_READ uid=0 pcr=10 obj_type=<path>`. The
+  kernel reads `obj_type` as a security module label, not as a file path.
 - **The boot script runs from the OpenRC `local` service.** The entry
   `{name: "local", runlevel: "default"}` in `openRCServices`, which
   `EnableServices` reads (`pkg/installer/alpine.go`), adds it to the default

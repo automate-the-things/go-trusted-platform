@@ -1,6 +1,6 @@
 # SDN/OVS Integration Tests
 
-This directory contains comprehensive integration tests for the SDN/OVS network provisioning system. These tests verify the full network provisioning flow from device enrollment through production network access.
+This page describes the tests of the network phases a device passes through: provisioning, production and quarantine. They drive a real Open vSwitch and enroll no device. The [README](README.md) lists the other tests of this directory.
 
 ## Test Coverage
 
@@ -16,9 +16,8 @@ Tests the complete end-to-end network provisioning flow:
 - **ACL Application**: Translates ACL rules to OpenFlow entries
 
 **Key Test Cases**:
-- `TestNetworkProvisioningFlow`: Complete provisioning flow from enrollment to production
-- `TestDeviceProfileToNetworkConfig`: Device profile to network config translation
-- `TestACLRulesAsOpenFlowEntries`: ACL to OpenFlow rule conversion
+- `TestNetworkProvisioningFlow`: Moves a port from the provisioning bridge to the production bridge, then to quarantine
+- `TestDeviceProfileToNetworkConfig`: Device profile to network config translation; its subtest `ApplyACLRulesAsOpenFlowEntries` converts ACLs to OpenFlow rules
 
 ### 2. Policy Engine Integration Tests (`policy_engine_integration_test.go`)
 
@@ -33,7 +32,7 @@ Tests the policy engine with real OVS backend:
 **Key Test Cases**:
 - `TestPolicyEngineIntegration`: Full policy engine workflow
 - `TestPolicyEngineWithCertificate`: Certificate-based authentication flow
-- Tests all state transitions: Provisioning → Enrolled → Authorized
+- Tests the state transitions Provisioning → Enrolled → Authorized, and the Quarantined and Blocked states
 - Verifies flows are installed/removed correctly
 
 ### 3. Bridge and Port Management Tests (`bridge_port_management_test.go`)
@@ -69,14 +68,14 @@ Tests OpenFlow rule installation for different network phases:
 - `TestVLANFlowManipulation`: VLAN-related flow operations
 
 The policy engine's port state-transition tests run in memory and live in
-the unit suite, `pkg/sdn/policy/state_transition_test.go` (#964).
+the unit suite, `pkg/sdn/policy/state_transition_test.go`.
 
 ## Network Phases
 
 The tests verify three distinct network phases:
 
 ### Provisioning Phase
-- **VLAN**: 100 (default)
+- **VLAN**: 100 (test profile)
 - **Purpose**: Initial enrollment and device registration
 - **Network Access**: Restricted to essential services
   - DHCP (UDP 67/68)
@@ -86,7 +85,7 @@ The tests verify three distinct network phases:
   - All other traffic dropped
 
 ### Production Phase
-- **VLAN**: 200 (default)
+- **VLAN**: 200 (test profile)
 - **Purpose**: Normal operational network access
 - **Network Access**: Full network access with ACLs
   - HTTP (TCP 80)
@@ -97,72 +96,66 @@ The tests verify three distinct network phases:
   - Default allow policy
 
 ### Quarantine Phase
-- **VLAN**: 999 (default)
+- **VLAN**: 999 (test profile)
 - **Purpose**: Isolated network for policy violations
 - **Network Access**: Completely restricted
   - All traffic dropped
 
 ## Running the Tests
 
-### Prerequisites
-
-- Open vSwitch installed (`openvswitch-switch` on Debian/Ubuntu)
-- Root/sudo access for OVS operations
-- Go 1.21+ installed
-
-### Run All Tests
+### Run the Suite
 
 ```bash
-cd test/integration/sdn
-./run-tests.sh
+make integration-test-sdn
 ```
 
-### Run Specific Test Suites
+This needs Docker. It builds the devcontainer image, starts OVS, swtpm and
+platformd in it, and runs every test of this directory.
+
+### Run Specific Tests
+
+From the repository root, after `make build-devcontainer`:
 
 ```bash
-# Network provisioning tests
-./run-tests.sh provision
-
-# Policy engine tests
-./run-tests.sh policy
-
-# Bridge/port management tests
-./run-tests.sh bridge
-
-# OpenFlow rules tests
-./run-tests.sh flows
+docker run --rm --privileged \
+  --device /dev/net/tun:/dev/net/tun \
+  -e AUTO_START_OVS=true \
+  -v $(pwd):/workspace \
+  -w /workspace/test/integration/sdn \
+  trusted-platform-dev:latest \
+  go test -v -timeout 10m -tags "integration $(make -s print-build-tags)" -run TestPolicyEngine .
 ```
+
+Every test file here carries the `integration` build tag. `go test` without
+that tag runs none of them.
 
 ### Manual OVS Setup
 
+`run-tests.sh` manages an OVS on the host. It needs Open vSwitch
+(`openvswitch-switch` on Debian/Ubuntu) and sudo:
+
 ```bash
+cd test/integration/sdn
+
 # Setup OVS environment
 ./run-tests.sh setup
 
 # Check status
 ./run-tests.sh status
 
+# Clean up leftover test bridges
+./run-tests.sh cleanup
+
 # Teardown when done
 ./run-tests.sh teardown
 ```
 
-### Development Workflow
+`teardown` stops every `ovs-vswitchd` and `ovsdb-server` process on the host
+and deletes every bridge whose name starts with `br-`.
 
-```bash
-# Clean up leftover test bridges
-./run-tests.sh cleanup
-
-# Run specific test
-go test -v -run TestNetworkProvisioningFlow
-
-# Run with timeout
-go test -v -timeout 10m -run TestPolicyEngine
-
-# Run in devcontainer
-docker exec -it devcontainer bash
-cd /workspace/test/integration/sdn
-./run-tests.sh
-```
+The script also has the commands `test` (the default), `provision`, `policy`,
+`bridge` and `flows`. They call `go test` without the `integration` tag, so
+they run no test today. They still start OVS.
 
 ## Test Architecture
 
@@ -182,9 +175,8 @@ Tests use real OVS client connecting to:
 
 ### Mock Components
 
-For isolated testing, mocks are provided:
-- `MockPolicyExtractor`: Certificate policy extraction
-- `MockCertificateValidator`: Certificate validation
+`TestPolicyEngineWithCertificate` uses one mock:
+- `MockPolicyExtractor`: returns a fixed policy instead of reading it from the certificate
 
 ## Device Profile Structure
 
@@ -192,23 +184,25 @@ Tests use realistic device profiles:
 
 ```go
 DeviceProfile{
-    ProvisioningNetwork: &NetworkPhaseConfig{
-        VLAN: 100,
-        ACLs: []ACLConfig{
-            // DHCP, DNS, HTTPS enrollment only
+    Networks: map[string]*NetworkPhaseConfig{
+        DefaultEnrollmentNetwork: {
+            VLAN: 100,
+            ACLs: []ACLConfig{
+                // DHCP, DNS, HTTPS enrollment only
+            },
         },
-    },
-    ProductionNetwork: &NetworkPhaseConfig{
-        VLAN: 200,
-        DHCPPool: &DHCPPoolConfig{...},
-        ACLs: []ACLConfig{
-            // Full network access with restrictions
+        DefaultPostEnrollmentNetwork: {
+            VLAN: 200,
+            DHCPPool: &DHCPPoolConfig{...},
+            ACLs: []ACLConfig{
+                // HTTP, HTTPS, SSH, then allow the rest
+            },
         },
-    },
-    QuarantineNetwork: &NetworkPhaseConfig{
-        VLAN: 999,
-        ACLs: []ACLConfig{
-            // Drop all traffic
+        DefaultFailureNetwork: {
+            VLAN: 999,
+            ACLs: []ACLConfig{
+                // Drop all traffic
+            },
         },
     },
 }
@@ -248,9 +242,6 @@ tail -f /var/log/openvswitch/ovs-vswitchd.log
 ```bash
 # Ensure socket has correct permissions
 sudo chmod 666 /var/run/openvswitch/db.sock
-
-# Or run tests with sudo
-sudo -E ./run-tests.sh
 ```
 
 ### Leftover Test Bridges
@@ -265,36 +256,9 @@ sudo ovs-vsctl list-br | grep -E 'test|prov|prod' | xargs -I {} sudo ovs-vsctl d
 
 ### Test Timeouts
 
-```bash
-# Increase timeout
-go test -v -timeout 20m ./...
-
-# Run specific test with debug output
-go test -v -run TestNetworkProvisioningFlow
-```
-
-## CI/CD Integration
-
-### GitHub Actions Example
-
-```yaml
-- name: Setup OVS
-  run: |
-    sudo apt-get update
-    sudo apt-get install -y openvswitch-switch
-
-- name: Run SDN Integration Tests
-  run: |
-    cd test/integration/sdn
-    sudo -E ./run-tests.sh
-```
-
-### Docker-based Testing
-
-```bash
-# Run in devcontainer
-make integration-test-sdn
-```
+`make integration-test-sdn` stops after 15 minutes. To give one test more
+time, use the command of [Run Specific Tests](#run-specific-tests) with a
+higher `-timeout`.
 
 ## Contributing
 
@@ -307,15 +271,6 @@ When adding new tests:
 5. Add timeout contexts to prevent hanging tests
 6. Document complex test scenarios
 7. Ensure tests are idempotent
-
-## Performance
-
-Typical test execution times:
-- Bridge/Port Management: ~2 minutes
-- Network Provisioning: ~3 minutes
-- Policy Engine: ~4 minutes
-- OpenFlow Rules: ~3 minutes
-- Full Suite: ~15 minutes
 
 ## References
 

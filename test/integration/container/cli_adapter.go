@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -99,6 +100,16 @@ func (c *CLIAdapter) Teardown() error {
 // runCommand executes a platformctl command and returns the output.
 // It adds common flags (--output json, --socket) and handles timeouts.
 func (c *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, error) {
+	stdout, err := c.runProcess(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return stdout, nil
+}
+
+// runProcess is runCommand for a verb whose exit status is not only its own:
+// it returns the output beside the ErrCommandFailed of a status other than 0.
+func (c *CLIAdapter) runProcess(ctx context.Context, args ...string) ([]byte, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.commandTimeout)
@@ -127,7 +138,7 @@ func (c *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, er
 		if stderr.Len() > 0 {
 			output += "\nstderr: " + stderr.String()
 		}
-		return nil, ErrCommandFailed{Command: strings.Join(fullArgs, " "), Output: output, Err: err}
+		return stdout.Bytes(), ErrCommandFailed{Command: strings.Join(fullArgs, " "), Output: output, Err: err}
 	}
 
 	return stdout.Bytes(), nil
@@ -373,7 +384,57 @@ func (c *CLIAdapter) Attest(ctx context.Context, id string) (*AttestationReport,
 		return nil, ErrInvalidResponse{Operation: "Attest", Err: err}
 	}
 
-	return result.toAttestationReport(), nil
+	return result.toAttestationReport()
+}
+
+// Exec runs a command in a container via CLI. platformctl ends with the
+// command's own exit status, so a status other than 0 is a result when the
+// command's output came with it.
+func (c *CLIAdapter) Exec(ctx context.Context, id string, opts ExecOptions) (*ExecResult, error) {
+	args := []string{"container", "exec", id}
+	for name, value := range opts.Environment {
+		args = append(args, "--env", name+"="+value)
+	}
+	if opts.WorkingDir != "" {
+		args = append(args, "--workdir", opts.WorkingDir)
+	}
+	args = append(args, "--")
+	args = append(args, opts.Command...)
+
+	output, runErr := c.runProcess(ctx, args...)
+	status := 0
+	if runErr != nil {
+		var failed ErrCommandFailed
+		var exit *exec.ExitError
+		if len(output) == 0 || !errors.As(runErr, &failed) || !errors.As(failed.Err, &exit) {
+			return nil, runErr
+		}
+		status = exit.ExitCode()
+	}
+
+	var result ExecResult
+	if err := json.Unmarshal(output, &result); err != nil {
+		return nil, ErrInvalidResponse{Operation: "Exec", Err: err}
+	}
+	if result.ExitCode != status {
+		return nil, ErrInvalidResponse{Operation: "Exec",
+			Err: fmt.Errorf("platformctl ended with status %d and printed exit_code %d", status, result.ExitCode)}
+	}
+	return &result, nil
+}
+
+// Metrics reads a container's resource usage via CLI.
+func (c *CLIAdapter) Metrics(ctx context.Context, id string) (*ContainerMetrics, error) {
+	output, err := c.runCommand(ctx, "container", "metrics", id)
+	if err != nil {
+		return nil, err
+	}
+
+	var result ContainerMetrics
+	if err := json.Unmarshal(output, &result); err != nil {
+		return nil, ErrInvalidResponse{Operation: "Metrics", Err: err}
+	}
+	return &result, nil
 }
 
 // Ensure CLIAdapter implements ContainerCommands interface at compile time.

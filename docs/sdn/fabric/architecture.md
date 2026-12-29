@@ -1,6 +1,6 @@
 # Switch fabric — Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > What the fabric manager does and which ports it configures.
 
 ## The switch fabric manager

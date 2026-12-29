@@ -62,6 +62,13 @@ var (
 		Code:    "TENANT_BARRIER_UNSEAL_KEY_DECODE",
 		Message: "failed to base64-decode barrier unseal key",
 	}
+
+	// ErrTenantBarrierPassphraseDecode is returned when the barrier init
+	// passphrase is not valid base64. It does not quote the argument.
+	ErrTenantBarrierPassphraseDecode = &TenantError{
+		Code:    "TENANT_BARRIER_PASSPHRASE_DECODE",
+		Message: "failed to base64-decode barrier passphrase",
+	}
 )
 
 // ErrTenantCallerUnbound refuses a tenant tool to a caller whose identity
@@ -183,6 +190,11 @@ func (r *ToolRegistry) registerTenantTools() {
 				"annotations": map[string]interface{}{
 					"type":        "object",
 					"description": "Key-value annotations for tenant metadata",
+				},
+				"isolation_class": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{string(tenant.IsolationClassSharedNetwork), string(tenant.IsolationClassDedicatedCluster)},
+					"description": "How the tenant's records are kept apart from those of the other tenants. A class this deployment does not give is refused.",
 				},
 				"max_vms": map[string]interface{}{
 					"type":        "integer",
@@ -459,7 +471,7 @@ func (r *ToolRegistry) registerTenantTools() {
 	// platform_tenant_barrier_init - Explicitly initialize a per-tenant barrier
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_tenant_barrier_init",
-		Description: "Explicitly initialize the per-tenant cryptographic barrier for a tenant. Useful when automatic initialization during tenant creation was skipped or failed.",
+		Description: "Initialize the per-tenant cryptographic barrier for a tenant with a passphrase. The same passphrase unseals the barrier; the platform does not store it and cannot recover it. Creating a tenant initializes no barrier.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -467,16 +479,20 @@ func (r *ToolRegistry) registerTenantTools() {
 					"type":        "string",
 					"description": "Tenant ID (required)",
 				},
+				"passphrase": map[string]interface{}{
+					"type":        "string",
+					"description": "Base64-encoded passphrase bytes (required)",
+				},
 				"threshold": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir share threshold; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
+					"description": "Shamir share threshold; must be 0: the per-tenant barrier initializes with one passphrase and a Shamir request is refused",
 				},
 				"shares": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir share count; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
+					"description": "Shamir share count; must be 0: the per-tenant barrier initializes with one passphrase and a Shamir request is refused",
 				},
 			},
-			"required": []string{"tenant_id"},
+			"required": []string{"tenant_id", "passphrase"},
 		},
 	})
 
@@ -619,14 +635,20 @@ func (r *ToolRegistry) executeTenantCreate(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	class, err := isolationClassFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.CreateTenant(ctx, &platformv1.CreateTenantRequest{
-		Name:         getString(args, "name"),
-		DisplayName:  getString(args, "display_name"),
-		Labels:       getStringMap(args, "labels"),
-		Annotations:  getStringMap(args, "annotations"),
-		ComputeQuota: computeQuotaFromArgs(args),
-		NetworkQuota: networkQuotaFromArgs(args),
-		StorageQuota: storageQuotaFromArgs(args),
+		Name:           getString(args, "name"),
+		DisplayName:    getString(args, "display_name"),
+		Labels:         getStringMap(args, "labels"),
+		Annotations:    getStringMap(args, "annotations"),
+		ComputeQuota:   computeQuotaFromArgs(args),
+		NetworkQuota:   networkQuotaFromArgs(args),
+		StorageQuota:   storageQuotaFromArgs(args),
+		IsolationClass: class,
 	})
 	if err != nil {
 		return nil, err
@@ -924,18 +946,26 @@ func (r *ToolRegistry) executeTenantGetDEKStatus(ctx context.Context, args map[s
 }
 
 // executeTenantBarrierInit handles the platform_tenant_barrier_init tool
-// (InitTenantBarrier).
+// (InitTenantBarrier). The "passphrase" argument is base64-encoded; an absent
+// one goes to the service empty, which refuses it.
 func (r *ToolRegistry) executeTenantBarrierInit(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	server, err := r.tenantServer(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	passphrase, err := base64.StdEncoding.DecodeString(getString(args, "passphrase"))
+	defer clear(passphrase)
+	if err != nil {
+		return nil, ErrTenantBarrierPassphraseDecode
+	}
+
 	tenantID := getString(args, "tenant_id")
 	resp, err := server.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
-		TenantId:  tenantID,
-		Threshold: int32(getInt(args, "threshold")),
-		Shares:    int32(getInt(args, "shares")),
+		TenantId:   tenantID,
+		Passphrase: passphrase,
+		Threshold:  int32(getInt(args, "threshold")),
+		Shares:     int32(getInt(args, "shares")),
 	})
 	if err != nil {
 		return nil, err
@@ -953,6 +983,7 @@ func (r *ToolRegistry) executeTenantBarrierUnseal(ctx context.Context, args map[
 	}
 
 	key, err := base64.StdEncoding.DecodeString(getString(args, "key"))
+	defer clear(key)
 	if err != nil {
 		return nil, ErrTenantBarrierUnsealKeyDecode
 	}
@@ -1041,7 +1072,32 @@ func tenantStateName(state platformv1.TenantState) string {
 	return state.String()
 }
 
-// formatTenant renders a Tenant as a tool result.
+// isolationClassNames maps the wire isolation class to the tenant package's
+// class word, which is what the other tenant surfaces show.
+var isolationClassNames = map[platformv1.TenantIsolationClass]string{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:    string(tenant.IsolationClassSharedNetwork),
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER: string(tenant.IsolationClassDedicatedCluster),
+}
+
+// isolationClassFromArgs reads the isolation_class argument. An absent or empty
+// one asks for no class. A value that names none has no number to send, so it is
+// refused here as the server refuses a number that names none.
+func isolationClassFromArgs(args map[string]interface{}) (platformv1.TenantIsolationClass, error) {
+	value, ok := args["isolation_class"]
+	if !ok || value == nil || value == "" {
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
+	}
+	for class, name := range isolationClassNames {
+		if value == name {
+			return class, nil
+		}
+	}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+		status.Error(codes.InvalidArgument, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
+}
+
+// formatTenant renders a Tenant as a tool result. A tenant with no isolation
+// class has no isolation_class entry.
 func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	if t == nil {
 		return nil
@@ -1067,6 +1123,9 @@ func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	}
 	if annotations := t.GetAnnotations(); len(annotations) > 0 {
 		result["annotations"] = annotations
+	}
+	if class, ok := isolationClassNames[t.GetIsolationClass()]; ok {
+		result["isolation_class"] = class
 	}
 
 	return result

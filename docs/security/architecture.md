@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -76,7 +76,7 @@ Eleven embedded policies:
 | `container.rego` | `attestation.container` | Container admission |
 | `image.rego` | `attestation.image` | Image admission |
 | `quote.rego` | `attestation.quote` | TPM quote acceptance |
-| `proxy_authz.rego` | `proxy.authz` | Edge-proxy request evidence (zone, attestation, method) — not access |
+| `proxy_authz.rego` | `proxy.authz` | Edge-proxy request evidence: a client zone that is not `quarantine`, and a route — not access |
 | `vpn_posture.rego` | `vpn.posture` | Remote-access VPN client posture (Secure Boot, IMA, FDE, attestation verdict); a tenant may replace it through the posture-policy API ([`docs/vpn/engineering.md`](../vpn/engineering.md) §4) |
 | `container_image_signature.rego` | `container.builtin.image_signature` | Container image signature evidence |
 | `container_privileged.rego` | `container.builtin.privileged` | Privileged-container settings |
@@ -234,8 +234,8 @@ receives it (`CompilePosturePolicy`).
 ### What is persisted
 
 The modules of `pkg/policy/store`, in the platform store. Everything else is
-in the binary, on disk or in memory: the engine's data store is `inmem.New()`
-and its statistics are in-process atomics.
+in the binary, on disk or in memory: each evaluation has an `inmem.New()` data
+store of its own, and the engine's statistics are in-process atomics.
 
 ---
 
@@ -267,14 +267,14 @@ and its statistics are in-process atomics.
    still returns the `allow` decision. Absence of violations does not mean
    absence of a problem.
 
-6. **`EvaluateWithData` writes caller-supplied data into the shared store.**
-   Each key becomes a storage path (`/key`), added or replaced in a transaction
-   on the engine's single `inmem` store. Use `Evaluate` unless you need
-   external data and it is the same for every evaluation. No component calls
-   `EvaluateWithData`.
+6. **`EvaluateWithData` binds the caller's data to that evaluation.** Each key
+   becomes a storage path (`/key`) in an `inmem` store made for the call and
+   dropped with it. A concurrent or later evaluation never reads it, so a caller
+   passes its data on every call. Apart from `Evaluate`, which passes no data, no
+   component calls `EvaluateWithData`.
 
 7. **The engine is not an access decision point.** It decides whether evidence is
-   acceptable: a proxied request's zone, attestation and method, a VPN client's
+   acceptable: a proxied request's client zone, a VPN client's
    posture, a port's certificate zone. Access is the IAM decision.
    `scp` claim enforcement is the interceptors' job
    ([`docs/daemon/api.md`](../daemon/api.md) §5).

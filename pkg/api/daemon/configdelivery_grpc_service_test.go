@@ -15,6 +15,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,6 +27,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -32,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdkprovision "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/provision"
 )
@@ -253,6 +258,85 @@ func TestConfigDeliveryGRPC_FetchConfig_Delivered(t *testing.T) {
 	if got["hostname"] != "node1" || got["role"] != "compute" {
 		t.Fatalf("unexpected config payload: %v", got)
 	}
+}
+
+// cdLeafChecker accepts one certificate, as the recorded-IDevID checker does.
+type cdLeafChecker struct{ leaf *x509.Certificate }
+
+func (c cdLeafChecker) CheckProfileIDevID(_ context.Context, leaf *x509.Certificate, _ *entities.DeviceProfile) error {
+	if !leaf.Equal(c.leaf) {
+		return restdevice.ErrBootRefused{Serial: "SN-42", Reason: "not the recorded IDevID"}
+	}
+	return nil
+}
+
+// TestConfigDeliveryGRPC_DisklessNeedsVerifiedIDevID: a diskless configuration
+// is delivered to the certificate the connection verified, and to nothing else.
+func TestConfigDeliveryGRPC_DisklessNeedsVerifiedIDevID(t *testing.T) {
+	node := newBootNode(t)
+	other := newBootNode(t)
+	profile := &entities.DeviceProfile{ID: 42, Config: map[string]any{"diskless_nbd": map[string]any{"overlay": "key"}}}
+	resolver := &cdMockProfileResolver{
+		findConfigFunc: func(context.Context, string, string) (*entities.DeviceProfile, error) { return profile, nil },
+		getFunc:        func(context.Context, uint64) (*entities.DeviceProfile, error) { return profile, nil },
+	}
+	requireEK := false
+	backing, err := configdelivery.NewService(configdelivery.ServiceParams{
+		ProfileService: resolver,
+		RequireEKMatch: &requireEK,
+		IDevIDChecker:  cdLeafChecker{leaf: node.leaf},
+		Logger:         logging.NewLogger(slog.LevelError, nil),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error creating config delivery service: %v", err)
+	}
+	svc := newCDGRPCService(t, backing)
+
+	verified := func(leaf *x509.Certificate) context.Context {
+		return peer.NewContext(context.Background(), &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{leaf},
+			VerifiedChains:   [][]*x509.Certificate{{leaf}},
+		}}})
+	}
+	fetch := func(ctx context.Context) (*platformv1.FetchConfigResponse, error) {
+		return svc.FetchConfig(ctx, &platformv1.FetchConfigRequest{
+			EkSerial: "ek-123",
+			EabKeyId: "key-1",
+			EabHmac:  cdValidEABHMAC(),
+			Nonce:    cdIssueNonce(t, backing),
+		})
+	}
+
+	resp, err := fetch(verified(node.leaf))
+	if err != nil {
+		t.Fatalf("the recorded IDevID was refused: %v", err)
+	}
+	if !strings.Contains(string(resp.GetDelivered().GetConfigJson()), "diskless_nbd") {
+		t.Fatalf("unexpected config payload: %s", resp.GetDelivered().GetConfigJson())
+	}
+
+	for name, ctx := range map[string]context.Context{
+		"no TLS":                               context.Background(),
+		"a certificate the server only stored": node.grpcCtx(),
+		"another certificate":                  verified(other.leaf),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := fetch(ctx)
+			assertGRPCCode(t, err, codes.PermissionDenied)
+			if strings.Contains(err.Error(), "SN-42") {
+				t.Fatalf("the refusal names the device: %v", err)
+			}
+		})
+	}
+
+	t.Run("a provisioning session", func(t *testing.T) {
+		session := backing.CreateSession("ek-1", "aa:bb:cc:dd:ee:ff")
+		if err := backing.FulfillSession(context.Background(), session.ID, 42); err != nil {
+			t.Fatalf("unexpected error fulfilling session: %v", err)
+		}
+		_, err := svc.PollSession(verified(node.leaf), &platformv1.PollSessionRequest{SessionId: session.ID})
+		assertGRPCCode(t, err, codes.PermissionDenied)
+	})
 }
 
 func TestConfigDeliveryGRPC_FetchConfig_Pending(t *testing.T) {

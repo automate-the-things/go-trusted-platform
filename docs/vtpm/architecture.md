@@ -1,6 +1,6 @@
 # vTPM Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -90,6 +90,38 @@ property: the guest never takes part in creating its own identity.
 6. **Sealed data.** `SealVTPM` with PCRs binds a secret to the current values of
    the SHA-256 bank. The binding is the control; the auth value is a second one.
 
+## Guests of a confidential class
+
+**Not available today.** The platform cannot create a guest of a confidential
+class: a VM request has no field that asks for one. The rows `sev-snp`,
+`in-guest-vtpm` and `confidential-node` of [docs/SPEC.md](../SPEC.md) are planned.
+This section is their design, not a description of what runs.
+
+What runs today is the ordinary VM of this page. Its vTPM is a swtpm process on
+the host, so the host and its hypervisor are in the guest's trusted base. Such a
+guest is in the `measured-boot` tier of the
+[threat model](../confidential-node/threat-model.md#1-tiers), and its quote is no
+evidence that the guest is protected from the host.
+
+A guest of a confidential class, such as AMD SEV-SNP, keeps the host outside its
+trusted base. A TPM that the host runs is then on the wrong side of the boundary:
+the host could read its state and extend its PCRs. The design is therefore:
+
+- **The host swtpm is refused for the class.** Such a guest is to get no bundle of
+  this feature and no EK certificate that the host asked for. A digest of the
+  swtpm's key in the SNP report does not change that. A cloud provider's vTPM
+  beside the guest is treated the same way.
+- **The guest owns its measurement register.** For SEV-SNP the register is one of
+  two classes:
+
+| Register | What it is | When |
+|---|---|---|
+| `report-bound` | Not a TPM. The node agent keeps the register inside the guest, and every SNP report binds its head in the report data. A compromised host cannot forge entries; a compromised guest kernel can forge later ones, and the appraisal result is to say so. | Planned first: for a host with a released upstream kernel and for a cloud instance |
+| `svsm-vtpm` | A vTPM inside the guest, run by an SVSM at the most privileged guest level. Its quote counts only when an SNP report from that level binds its key. Its state is ephemeral: it gets a new EK at every boot, and nothing durable is sealed to it. | Planned later, by the row `in-guest-vtpm`: when a released upstream kernel can host such a guest. No patched host kernel is carried |
+
+So the first confidential guests are to have no vTPM at all. The design of the
+class is in the [SEV-SNP architecture](../sev-snp/architecture.md#6-vtpm).
+
 ## What this feature deliberately does not do
 
 - **It does not issue certificates.** The CA does; this feature injects.
@@ -154,6 +186,7 @@ manifest does not record it, so a list filtered on a profile finds no bundle.
 │           └── DB.crt
 └── templates/
     └── {template-id}/
+        ├── manifest.json
         ├── tpm/
         │   └── tpm2-00.permall
         ├── ovmf/
@@ -338,19 +371,13 @@ The generator is injected into the orchestrator via the compute `Deps`
 enabled for the instance:
 
 - **Generator present** — always route through it (`GetByProfile` →
-  `GenerateForProfile`). The VM gets a bundle of its own in every case, and a
-  CA-issued EK certificate whenever the vTPM service has a CA.
-- **Generator absent, and the VM requires an issued identity** —
-  the orchestrator fails closed with the typed
-  `compute.ErrVTPMIdentityRequired`. A VM requires a
-  CA-issued identity when Secure Boot is enabled for the instance, or the
-  profile carries an `EKCert` / `EKSerial`. The VM is **not** booted
-  with an anonymous swtpm — silently degrading a profile's attestation contract
-  is refused.
-- **Generator absent, and the profile does not require an identity** — the
-  orchestrator falls back to a local, identity-less swtpm so dev/test VMs stay
-  bootable, and logs a loud warning that the VM has no CA-issued EK identity.
-  This fallback is explicit and logged, never silent.
+  `GenerateForProfile`). This yields a profile-bound bundle in every case, and
+  a CA-issued EK certificate whenever the vTPM service was constructed with a
+  CA.
+- **Generator absent** — the orchestrator fails closed with the typed
+  `compute.ErrVTPMIdentityRequired`, whatever the profile carries, and starts no
+  process. There is no identity-less swtpm to fall back to: a VM without a vTPM
+  must ask for that, with `VMSpec.DisableTPM`.
 
 ## Export Archive Format
 
@@ -374,15 +401,22 @@ bundle-{id}.vtpm.tar.gz
         └── DB.crt
 ```
 
-The archive carries the whole bundle directory. The import extracts it to a
+The archive carries the whole bundle directory except the socket of a running
+vTPM. A running vTPM can be exported, but the files can then hold an older TPM
+state than the one in use. The import extracts it to a
 private staging directory, checks the manifest and the checksums there, and
 renames it into place, so a refused archive leaves no bundle. It refuses:
 
 - an archive over 256 MiB compressed or 256 MiB expanded, or with more than
   4096 entries;
-- an entry that is not a regular file or a directory, or appears twice;
-- a missing manifest or an invalid bundle id;
+- a file that appears twice;
+- a missing manifest, or one of a format version this build does not read;
+- a file that does not match its checksum;
+- a bundle id that is not a single path component, or starts with `.import-`;
 - a bundle id that already exists. An import keeps the id of the archive.
+
+An entry that is not a regular file or a directory, or that lies outside
+`vtpm-bundle-{id}/`, is skipped and not extracted.
 
 ### Manifest Schema
 
@@ -444,7 +478,8 @@ qemu-system-x86_64 \
   ...
 ```
 
-The compute service does this for a VM it creates.
+The compute service does this for a VM it creates. On aarch64 the device is
+`tpm-tis-device`.
 
 ## Dependencies
 

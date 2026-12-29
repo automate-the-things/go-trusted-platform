@@ -1,6 +1,6 @@
 # Platform Authentication — API
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -75,6 +75,10 @@ recovery path for a lost key; see
 | `POST` | `/api/v1/admin/claim/verify` | Exchange a proof for a claim token |
 | `POST` | `/api/v1/admin/claim/passkey/begin` | Start WebAuthn registration |
 | `POST` | `/api/v1/admin/claim/passkey/finish` | Complete it; returns a console bearer |
+
+The JSON answers below are the `payload` of the web service's response envelope
+(`code`, `error`, `success`, `payload`). Only `passkey/begin` answers without the
+envelope.
 
 ### `GET /api/v1/admin/claim/status`
 
@@ -198,8 +202,9 @@ the daemon's REST server, not on the web service.
 | `GET /api/v1/tenants/{id}/security/mfa-policy` | — | 200 with `tenant_id`, `require_multiple_factors`, `min_factor_count` |
 | `PUT /api/v1/tenants/{id}/security/mfa-policy` | `require_multiple_factors`, `min_factor_count` | 200 with the stored policy; 400 when `min_factor_count` is negative |
 
-Certificate issuance needs a platform token with scope `authfactor:enroll`, and
-the IAM policy enforcement point must also grant `enroll` on `authfactor`. The
+Certificate issuance needs a caller with scope `authfactor:enroll`: a platform
+token or, without a token, the verified client certificate. Without a valid
+credential the answer is 401. The IAM policy enforcement point must also grant `enroll` on `authfactor`. The issued
 certificate is valid for 365 days and carries the client-authentication usage.
 A caller whose only grant comes from the `user` role can enrol itself, not
 another user.
@@ -268,6 +273,20 @@ platform persists none of it:
   issuing a session when the registered user resolves to no tenant or to
   the operating tenant
   ([architecture](architecture.md#which-tenant-a-login-lands-in)).
+- **One registration per email runs at a time.** While a
+  `registration/finish` for an email is running, any other one for the same
+  email is answered 409 and writes nothing; the client may retry. The
+  conflict is on the email, not on the invitation: it covers two
+  redemptions of one invitation, two invitations for one email, two
+  self-registrations, and a self-registration beside a redemption, because
+  they all write the same email-derived user
+  (`service.ErrInvitationRedemptionInProgress`).
+- **A failed backend is a generic 500 on the registration routes.** A store,
+  IAM or SDK error at `registration/begin`, `registration/finish` or
+  `registration/status` answers 500 with
+  `webauthn: internal server error`; the cause is only in the server log.
+  `registration/status` answers `not_registered` only for a user that is
+  absent, never for a store that could not be read.
 - **Begin** (`registration/begin`, `login/begin`) returns the parsed
   WebAuthn options object: `publicKey` at the top level, plus
   `session_id` — the ceremony session the client must echo back.
@@ -365,12 +384,12 @@ This is what each transport does to every request, not a capability you call.
 |---|---|---|---|
 | Embedded | **None on the wire** — there is none. The embedder attaches the caller's identity through `ServiceRegistry.CallerContext`; platformctl's embedded host (GUI standalone mode and CLI `embedded` contexts) attaches its own process's PID/UID/GID (`peercred.ContextWithProcessCredentials`), so its calls hold what a Unix socket peer of that uid holds. No hook, no identity. | `sdk/go/transport/embedded/`, `pkg/api/daemon/embedded_host.go` | Whatever the service refuses an unidentified caller, e.g. sign-csr → `codes.PermissionDenied` (`docs/ca/api.md`) |
 | Unix | `SO_PEERCRED` — kernel-verified PID/UID/GID. No token, no certificate. | `pkg/util/peercred/peercred.go` | `ErrUnixCredentialsUnavailable`, `ErrNotUnixConnection`, `ErrPeerNotAvailable` |
-| gRPC (TCP) | mTLS client certificate → `auth.Authenticator` → `*auth.Identity` on the context | `pkg/api/daemon/mtls_interceptor.go` | `codes.Unauthenticated` |
+| gRPC (TCP) | mTLS client certificate → `auth.Authenticator` → `*auth.Identity` on the context. No method scope is checked; `PlatformDaemon/Shutdown` also needs a platform token with scope `platform:admin` | `pkg/api/daemon/mtls_interceptor.go` | `codes.Unauthenticated`; `Shutdown` without that token → `codes.PermissionDenied` |
 | gRPC (TCP) | Bearer platform token in the `authorization` metadata header; claims path projects `scp` → RBAC and `tenant_id` → RLS | `pkg/api/grpc/oidc_interceptor.go` | `codes.Unauthenticated`; scope denial → `codes.PermissionDenied` |
 | REST (web service) | JWT middleware; `/login` and `/login/refresh` are its own endpoints. `/login` authenticates nothing itself — it drives the unified login ceremony (`pkg/webservice/v1/login`) with the mTLS factor and issues the session credential from the identity that ceremony resolved | `pkg/webservice/v1/middleware`, `pkg/webservice/v1/router/authentication.go` | 401 |
-| REST (daemon) | TLS client certificate at the listener; the guarded route groups also need a bearer platform token with the route's scope | `pkg/api/daemon/rest_service.go`, `pkg/api/rest` (`ScopeGuard`) | TLS handshake refused; 401; 403 |
-| QUIC | Bearer token in the request frame's token field (`MaxTokenSize` 8 KiB), then per-opcode scope | `pkg/api/quic/auth.go` | `StatusUnauthorized` (`0x03`), `StatusPermissionDenied` (`0x07`), `StatusUnavailable` (`0x0A`) |
-| MCP | OAuth 2.1 bearer token, RFC 9728 metadata, per-tool permission map | `pkg/api/mcp/authz.go`, `oauth_metadata.go` | JSON-RPC error codes, §6 |
+| REST (daemon) | The listener always requires a client certificate: the daemon refuses to enable REST without mTLS. A guarded route group accepts a bearer platform token with the route's scope or, without a token, the verified client certificate, which holds every scope and the `admin` role. `POST /api/v1/ca/sign-csr` accepts a token only | `pkg/api/daemon/rest_service.go`, `pkg/api/rest` (`ScopeGuard`) | TLS handshake refused; 401; 403 |
+| QUIC | Bearer token in the request frame's token field (`MaxTokenSize` 8 KiB), then per-opcode scope. With mTLS on, a frame without a token is authenticated by the connection's client certificate, which holds every scope | `pkg/api/quic/auth.go` | `StatusUnauthorized` (`0x03`), `StatusPermissionDenied` (`0x07`), `StatusUnavailable` (`0x0A`) |
+| MCP | OAuth 2.1 bearer token, RFC 9728 metadata, per-tool permission map. With mTLS on, an HTTP request without a token is authenticated by its client certificate, which holds every scope | `pkg/api/mcp/authz.go`, `peer_auth.go`, `oauth_metadata.go` | JSON-RPC error codes, §6 |
 
 ### Unix is the strongest and the least expressive
 
@@ -382,10 +401,16 @@ authenticated as root, not as a tenant principal.
 ### mTLS and token authentication are independent
 
 The gRPC TCP server installs one authentication method, chosen by
-`selectGRPCTCPAuth`: the mTLS interceptors when mTLS is enabled and a CA is
-present, otherwise the platform-token validator, otherwise the local token
-validator with the IAM policy enforcement point. They are not layered: a request
-that passed one did not pass the other.
+`selectGRPCTCPAuth`: the mTLS interceptors when mTLS is enabled, otherwise the
+platform-token validator, otherwise the local token validator with the IAM policy
+enforcement point. They are not layered, except for `Shutdown`: a request that
+passed one did not pass the other. When the chosen method has no backend, the
+daemon refuses to start the transport with `ErrTransportAuthRequired`. mTLS
+enabled without a CA is such a case; it does not fall back to tokens.
+
+QUIC, daemon REST and MCP accept both credentials when mTLS is on. The listener
+requires the client certificate, and a token that is also sent is the one that
+decides.
 
 ---
 
@@ -426,10 +451,14 @@ two disagree, or if a permission is not a well-formed `resource:action` scope.
 server, returning `OAuthMetadataError` with `OAuthMetadataErrorMissingResource`
 or `OAuthMetadataErrorMissingAuthServer`. `DefaultOAuthMetadataConfig` returns
 empty values, so **an unconfigured handler serves metadata that fails its own
-`Validate`** — nothing calls `Validate` on the serving path.
+`Validate`** — nothing calls `Validate` on the serving path. The daemon passes no
+OAuth configuration and has no key for one, so today it serves an empty
+`resource` and an empty `authorization_servers` list.
 
 ### WWW-Authenticate challenge (RFC 6750)
 
+The MCP server does not send this header. It answers an authorization failure as
+a JSON-RPC error (§6). The package has a helper for it:
 `WWWAuthenticateChallenge(realm, scope, errorCode, errorDescription)` builds:
 
 ```
@@ -445,12 +474,12 @@ Bearer realm="Trusted Platform MCP", scope="vtpm:write", error="invalid_token", 
 
 ### MCP authorization errors
 
-| `AuthorizationError.Type` | Raised when |
-|---|---|
-| `AuthErrorMissingToken` | Tool requires a permission and no token was presented |
-| `AuthErrorInvalidToken` | Token validation or liveness failed |
-| `AuthErrorPermissionDenied` | `platformtoken.ScopeDeniedError`, or the PEP said no |
-| `AuthErrorToolNotClassified` | The tool has no entry in the permission catalog |
+| `AuthorizationError.Type` | JSON-RPC code | Raised when |
+|---|---|---|
+| `AuthErrorMissingToken` | `-32001` | Tool requires a permission and the request has no token and, with mTLS on, no verified client certificate |
+| `AuthErrorInvalidToken` | `-32002` | Token validation or liveness failed, or the client certificate was refused |
+| `AuthErrorPermissionDenied` | `-32003` | `platformtoken.ScopeDeniedError`, or the PEP said no or could not decide |
+| `AuthErrorToolNotClassified` | `-32603` (internal error) | The tool has no entry in the permission catalog |
 
 ### `pkg/auth` errors at a transport boundary
 

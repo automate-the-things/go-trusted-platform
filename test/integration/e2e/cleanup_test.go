@@ -16,11 +16,18 @@
 package e2e_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/swtpm"
 )
 
 // TestCleanupToleratesUnbuiltVMs covers a setup that failed before any VM
@@ -33,6 +40,44 @@ func TestCleanupToleratesUnbuiltVMs(t *testing.T) {
 	}
 
 	require.NotPanics(t, func() { Cleanup(t, infra) })
+}
+
+// TestTPMStateUnderTempDir starts the TPMs of both VMs with the real swtpm:
+// their state and sockets are under the temporary directory, outside the
+// workspace a host's AppArmor profile can refuse swtpm (#3806), they outlive
+// the subtest that starts them, and nothing is left when the run ends.
+func TestTPMStateUnderTempDir(t *testing.T) {
+	temp, err := filepath.Abs(os.TempDir())
+	require.NoError(t, err)
+
+	var tpmDir string
+	ran := t.Run("run", func(t *testing.T) {
+		infra := newTestInfrastructure(t, DefaultTestConfig())
+		tpmDir = infra.TPMDir
+		t.Cleanup(func() {
+			cleanupVM(t, infra.Logger, "server", nil, infra.ServerTPM)
+			cleanupVM(t, infra.Logger, "client", nil, infra.ClientTPM)
+		})
+
+		setup := t.Run("setup", func(t *testing.T) {
+			infra.ServerTPM, err = infra.startTPM(context.Background(), "server")
+			require.NoError(t, err)
+			infra.ClientTPM, err = infra.startTPM(context.Background(), "client")
+			require.NoError(t, err)
+		})
+		require.True(t, setup, "TPM setup failed")
+
+		assert.NotEqual(t, infra.ServerTPM.StateDir(), infra.ClientTPM.StateDir())
+		for _, tpm := range []*swtpm.SWTPM{infra.ServerTPM, infra.ClientTPM} {
+			require.NoError(t, waitForSocket(t, tpm.SocketPath(), 30*time.Second))
+			assert.True(t, tpm.IsInitialized())
+			for _, path := range []string{tpm.StateDir(), tpm.SocketPath()} {
+				assert.True(t, strings.HasPrefix(path, temp+string(os.PathSeparator)), "%s is not under %s", path, temp)
+			}
+		}
+	})
+	require.True(t, ran, "the run failed")
+	assert.NoDirExists(t, tpmDir, "the TPM state must be removed after the run")
 }
 
 // TestCleanupToleratesNilInfrastructure covers SetupTestInfrastructure

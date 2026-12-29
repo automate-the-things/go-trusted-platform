@@ -23,7 +23,7 @@ REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
 mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves export and the batch operations. Both serve rewrap.
-QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
+QUIC: key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
 MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
@@ -101,8 +101,10 @@ and the reply's `metadata` is what the KMS recorded, read back, never an echo
 of the request. `owner` cannot be set: the SDK `GenerateKeyRequest` and
 `UpdateKeyMetadataRequest` have no owner field (go-quicbaas
 `sdk/go@v0.12.0-alpha` `client/kms/client.go:100` and `:431`), so the reply
-carries the owner the KMS recorded. A key whose metadata cannot be recorded
-fails the request with the metadata error's class; the key itself exists.
+carries the owner the KMS recorded. A generate whose
+`description` or `tags` cannot be recorded fails with the metadata error's
+class and the key is deleted. If that delete fails too, as it does for a key
+generated with `deletion_protection`, the error says that the key still exists.
 
 `POST /api/v1/kms/keys` reads a flat body: `name`, `algorithm` as a name
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,

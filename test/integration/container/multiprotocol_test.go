@@ -90,6 +90,14 @@ func runContainerProtocolTests(t *testing.T, ctx context.Context, cmd ContainerC
 		runContainerInvalidArgsTests(t, ctx, cmd, prefix)
 	})
 
+	t.Run("Exec", func(t *testing.T) {
+		testContainerExec(t, ctx, cmd, prefix)
+	})
+
+	t.Run("Metrics", func(t *testing.T) {
+		testContainerMetrics(t, ctx, cmd, prefix)
+	})
+
 	if launchRefused() {
 		t.Run("LaunchRefused", func(t *testing.T) {
 			runContainerLaunchRefusedTests(t, ctx, cmd, prefix)
@@ -204,6 +212,14 @@ var surfaceProbes = map[string]func(context.Context, ContainerCommands) error{
 	},
 	opAttest: func(ctx context.Context, cmd ContainerCommands) error {
 		_, err := cmd.Attest(ctx, "nonexistent-container-id-12345")
+		return err
+	},
+	opExec: func(ctx context.Context, cmd ContainerCommands) error {
+		_, err := cmd.Exec(ctx, "nonexistent-container-id-12345", ExecOptions{Command: []string{"true"}})
+		return err
+	},
+	opMetrics: func(ctx context.Context, cmd ContainerCommands) error {
+		_, err := cmd.Metrics(ctx, "nonexistent-container-id-12345")
 		return err
 	},
 }
@@ -740,6 +756,92 @@ func runContainerAttestTests(t *testing.T, ctx context.Context, cmd ContainerCom
 	t.Run("AttestNonexistentContainerFails", func(t *testing.T) {
 		_, err := cmd.Attest(testCtx, "nonexistent-container-id-12345")
 		require.Error(t, err, "Attest should fail for nonexistent container")
+	})
+}
+
+// =============================================================================
+// Container Exec and Metrics Tests
+// =============================================================================
+
+// longRunningImage stays up with its own entrypoint: the daemon applies the
+// name and the image of a create, not its command.
+const longRunningImage = "docker.io/library/nginx:alpine"
+
+// startLongRunning creates and starts a container that stays up.
+func startLongRunning(t *testing.T, ctx context.Context, cmd ContainerCommands, name string) string {
+	t.Helper()
+
+	created, err := cmd.Create(ctx, CreateOptions{Name: name, Image: longRunningImage})
+	require.NoError(t, err, "Setup: Create should succeed")
+	t.Cleanup(func() { multiprotoCleanupContainer(t, context.WithoutCancel(ctx), cmd, created.ID) })
+
+	require.NoError(t, cmd.Start(ctx, created.ID), "Setup: Start should succeed")
+	return created.ID
+}
+
+func testContainerExec(t *testing.T, ctx context.Context, cmd ContainerCommands, prefix string) {
+	testCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	if declaredMissing(t, testCtx, cmd, opExec) {
+		return
+	}
+
+	t.Run("NonexistentContainerFails", func(t *testing.T) {
+		result, err := cmd.Exec(testCtx, "nonexistent-container-id-12345", ExecOptions{Command: []string{"true"}})
+		surface.RequireImplemented(t, err)
+		require.Error(t, err, "Exec should fail for nonexistent container")
+		assert.Nil(t, result, "a refused exec has no result")
+	})
+
+	if launchRefused() {
+		return
+	}
+	id := startLongRunning(t, testCtx, cmd, prefix+"-exec-test")
+
+	t.Run("StreamsAndStatus", func(t *testing.T) {
+		result, err := cmd.Exec(testCtx, id, ExecOptions{
+			Command: []string{"sh", "-c", "echo to-out; echo to-err >&2; exit 3"},
+		})
+		require.NoError(t, err, "a command that ends with a status other than 0 has run")
+		assert.Equal(t, &ExecResult{ExitCode: 3, Stdout: "to-out\n", Stderr: "to-err\n"}, result)
+	})
+
+	t.Run("EnvironmentAndWorkingDir", func(t *testing.T) {
+		result, err := cmd.Exec(testCtx, id, ExecOptions{
+			Command:     []string{"sh", "-c", "echo $MODE; pwd"},
+			Environment: map[string]string{"MODE": "check"},
+			WorkingDir:  "/tmp",
+		})
+		require.NoError(t, err, "Exec should succeed")
+		assert.Equal(t, &ExecResult{Stdout: "check\n/tmp\n"}, result)
+	})
+}
+
+func testContainerMetrics(t *testing.T, ctx context.Context, cmd ContainerCommands, prefix string) {
+	testCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	if declaredMissing(t, testCtx, cmd, opMetrics) {
+		return
+	}
+
+	t.Run("NonexistentContainerFails", func(t *testing.T) {
+		metrics, err := cmd.Metrics(testCtx, "nonexistent-container-id-12345")
+		surface.RequireImplemented(t, err)
+		require.Error(t, err, "Metrics should fail for nonexistent container")
+		assert.Nil(t, metrics, "a refused request has no figures")
+	})
+
+	if launchRefused() {
+		return
+	}
+	id := startLongRunning(t, testCtx, cmd, prefix+"-metrics-test")
+
+	t.Run("RunningContainer", func(t *testing.T) {
+		metrics, err := cmd.Metrics(testCtx, id)
+		require.NoError(t, err, "Metrics should succeed for a running container")
+		assert.NotZero(t, metrics.MemoryUsedMB, "a running web server uses memory")
 	})
 }
 

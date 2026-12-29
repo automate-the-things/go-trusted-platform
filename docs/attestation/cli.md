@@ -1,6 +1,6 @@
 # Attestation — CLI
 
-> **Status: NORMATIVE** · Scope: attestation verbs in `platformctl` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: attestation verbs in `platformctl` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -291,9 +291,11 @@ prints `{"id": "m-1", "deleted": true}`. It asks for no confirmation.
 
 ## 4. `platformctl container attest <container-id>`
 
-Reads one container and prints its id, name, image, image digest and state,
-together with a nonce and the PCR indices given. It requests no quote and
-verifies nothing: the output is the container's record, not evidence.
+Asks the daemon to attest one container and prints the TPM quote, its signature
+and the PCR values the daemon answers, with the container's record, a nonce and
+the PCR indices given. A refusal, an answer without a signed quote and evidence
+the daemon did not verify are errors. The output is described in
+[compute/cli.md](../compute/cli.md#container-attest).
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -318,11 +320,13 @@ but they are what you reach for when an attestation result needs explaining:
 | Verb | Why it matters here |
 |---|---|
 | `platformctl tpm eventlog` | The measured-boot event log behind a host manifest |
-| `platformctl tpm extend` | Extends a PCR, the operation workload measurement performs |
 | `platformctl tpm seal` / `unseal` | PCR-bound sealing; the same PCR policy attestation checks |
 | `platformctl tpm status` / `info` | Whether the TPM is present and provisioned at all |
 | `platformctl tpm ek` / `srk` / `iak` / `idevid` | The key hierarchy an attestation identity is rooted in |
 | `platformctl device attest-cert record` | Records the AK certificate a device's verdict is verified against ([device/cli.md](../device/cli.md)) |
+| `platformctl device attest-challenge` / `device attest` | Issues a single-use challenge, then verifies quote evidence you supply against the device ([device/cli.md](../device/cli.md)). Neither asks the device for a quote |
+
+`platformctl tpm extend` is registered but always fails: it extends no PCR.
 
 When a device's verdict fails to verify, the ordering to work through is:
 `attestation reports get` (which check failed, and was it cryptographic),
