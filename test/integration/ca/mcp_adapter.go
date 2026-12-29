@@ -633,10 +633,14 @@ func (m *MCPAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpti
 func (m *MCPAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
 	args := map[string]interface{}{}
 	if opts.Limit > 0 {
+		args["page"] = pageOf(opts)
 		args["limit"] = opts.Limit
 	}
-	if opts.Status != "" {
-		args["status"] = opts.Status
+	if opts.Status != "" && opts.Status != "all" {
+		args["status"] = parseCertificateStatus(opts.Status).String()
+	}
+	if opts.Issuer != "" {
+		args["issuer"] = opts.Issuer
 	}
 
 	result, err := m.callTool(ctx, MCPToolCAList, args)

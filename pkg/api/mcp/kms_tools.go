@@ -380,7 +380,7 @@ func (r *ToolRegistry) registerKMSCryptoTools() {
 				},
 				"hash_algorithm": map[string]interface{}{
 					"type":        "integer",
-					"description": "Hash algorithm used during signing",
+					"description": "Hash algorithm used during signing, as a platform.v1 HashAlgorithm enum value: 2 (SHA256), 3 (SHA384) or 4 (SHA512); 0 selects SHA256, and any other algorithm is refused",
 					"default":     0,
 				},
 				"key_version": map[string]interface{}{

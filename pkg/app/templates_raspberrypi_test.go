@@ -134,10 +134,46 @@ func TestRaspberryPi3BPlus_NoComputeTemplate(t *testing.T) {
 	}
 	require.NoError(t, yaml.Unmarshal(raw, &tmpl), "rpi4/compute.yaml")
 	assert.NotContains(t, tmpl.Compute, "default_memory",
+		"rpi4/compute.yaml sets a VM size under a key platformd does not read")
+	assert.Zero(t, templateVMMemory(t, raspberryPiTemplate{"rpi4", "compute"}.path()),
 		"rpi4/compute.yaml sets its own VM size: the 3B+ decision of row #2614 slice 6 is to be decided again")
 
 	_, err = os.Stat(raspberryPiTemplate{"rpi3b+", "compute"}.path())
 	assert.ErrorIs(t, err, os.ErrNotExist, "a 3B+ compute template ships though the default compute VM does not fit in its 1 GB")
+}
+
+// templateVMMemory is the VM size in MB the template at path sets, read the
+// way platformd loads it; 0 when the template leaves it at the default.
+func templateVMMemory(t *testing.T, path string) int {
+	t.Helper()
+	a := loadTemplate(t, path)
+	if a.ComputeConfig == nil {
+		return 0
+	}
+	return a.ComputeConfig.DefaultMemory
+}
+
+// TestTemplateVMMemory_SeesASizeTheTemplateSets sets a VM size in a copy of
+// rpi4/compute.yaml, under the key docs/compute/engineering.md names, and
+// wants templateVMMemory to return it: a reading that misses a set size
+// would keep TestRaspberryPi3BPlus_NoComputeTemplate green for ever.
+func TestTemplateVMMemory_SeesASizeTheTemplateSets(t *testing.T) {
+	raw, err := os.ReadFile(raspberryPiTemplate{"rpi4", "compute"}.path())
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(raw, &doc))
+	section, _ := doc["compute"].(map[string]any)
+	if section == nil {
+		section = map[string]any{}
+	}
+	section["defaultmemory"] = 768
+	doc["compute"] = section
+	raw, err = yaml.Marshal(doc)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "compute.yaml")
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+
+	assert.Equal(t, 768, templateVMMemory(t, path))
 }
 
 // The Pi 4 gateway's trunk is its one built-in port, a one-member OVS bond on
@@ -147,6 +183,7 @@ func TestRaspberryPi3BPlus_NoComputeTemplate(t *testing.T) {
 func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
 	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
 	require.NoError(t, a.SDNConfig.Validate())
+	assert.Empty(t, a.NetworkConfig.VLANs, "a Linux 802.1Q zone interface forwards around the zone matrix")
 
 	require.Len(t, a.NetworkConfig.Bonds, 1)
 	trunk := a.NetworkConfig.Bonds[0]

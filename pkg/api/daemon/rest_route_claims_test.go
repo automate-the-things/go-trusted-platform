@@ -65,7 +65,7 @@ type (
 func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []string) {
 	t.Helper()
 	s := daemonRouteServer(t)
-	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(t), guard))
+	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(daemonRESTCoreSources(t)), guard))
 	return s, testutil.WalkRoutes(t, s.Router())
 }
 
@@ -83,19 +83,19 @@ func daemonRouteServer(t *testing.T) *RESTServer {
 
 // daemonRESTRoutes sets every route group the daemon constructor, config
 // delivery and BMC mount through MountRESTRoutes, each with a fake service,
-// so the table holds every route those groups serve.
-func daemonRESTRoutes(t *testing.T) RESTRoutes {
-	t.Helper()
+// so the table holds every route those groups serve. The core groups are
+// assembled from src by the builder New calls.
+func daemonRESTRoutes(src restCoreSources) RESTRoutes {
 	return RESTRoutes{
 		ConfigDelivery: routeTableConfigDelivery{},
 		BMC:            routeTableBMC{},
-		Core:           newRESTCoreRoutes(daemonRESTCoreSources(t)),
+		Core:           newRESTCoreRoutes(src),
 	}
 }
 
-// daemonRESTCoreSources are the sources the route golden mounts: every core
-// group the constructor can mount, less IAM (the golden sets its own),
-// zones, cluster and the tenant owner-invitation server.
+// daemonRESTCoreSources are the sources of every core group the constructor
+// can mount, less IAM (goldenRESTCoreSources adds it), zones, cluster and the
+// tenant owner-invitation server.
 func daemonRESTCoreSources(t *testing.T) restCoreSources {
 	t.Helper()
 	log := logging.DefaultLogger()

@@ -1,6 +1,6 @@
 # Go SDK — API
 
-> **Status: NORMATIVE** · Scope: what `sdk/go` carries, per service and per transport · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Scope: what `sdk/go` carries, per service and per transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -25,22 +25,53 @@ when their adapter maps it:
 The server side of each transport, with ports, opcodes and authorization, is
 [../daemon/api.md](../daemon/api.md).
 
+`ProtocolUnknown` is the zero value. As `PreferredProtocol` or `OnlyProtocol` it
+means no preference.
+
+`sdk/go/options.go` holds the defaults. `NewOptions` sets the socket, the timeout
+and the message size:
+
+| Constant | Value |
+|---|---|
+| `DefaultUnixSocket` | `/run/platformd.sock` |
+| `DefaultGRPCPort` | `10443` |
+| `DefaultRESTPort` | `8443` |
+| `DefaultQUICPort` | `9444` |
+| `DefaultMCPPort` | `9445` |
+| `DefaultTimeout` | 5 seconds |
+| `DefaultMaxMessageSize` | 4 MiB |
+
+**The full list of exported names is generated.**
+`sdk/go/internal/apisurface/testdata/exported_api.golden` holds every exported
+type, function, method, constant and field of every package under `sdk/go`. This
+page covers the services and their transports, not each name. Beside the
+packages named below, `sdk/go/quotebind` checks that a TPM quote was made for the caller's own TLS
+connection,
+and `sdk/go/services/{dns,invitation,overlay,proxy,pxe,sdn,tenant,vtpm}` hold the
+typed clients of the services of those names.
+
 ## 2. Platform services by transport
 
 ✅ means the adapter maps the service; per-method coverage lives in the feature
-folder's own `api.md`. Streaming RPCs are ✅ only on gRPC / Unix.
+folder's own `api.md`. Where an adapter maps only part of a service and the part
+is small, the cell names it.
+
+Streaming RPCs work on gRPC and Unix. One of them also works on the other four
+transports: `AttestationService/StreamDeviceVerdicts`, which
+`sdk/go/transport/pollstream` serves by long-polling `PollDeviceVerdicts`. Every
+other streaming RPC answers `Unimplemented` there.
 
 | Service (`platform.v1`) | `Client` accessor | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|---|
 | `PlatformDaemon` | `Daemon()` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `TPMService` | `TPM()` | ✅ | ✅ | `Quote`, `VerifyQuote` only ([tpm/api.md §5](../tpm/api.md#5-sealing-pcrs-attestation-entropy)); the rest `MISSING — docs/13 G7` | `Quote` (refused: no TLS to bind), `VerifyQuote`, `Certify`, `GetCapabilities`, `GetPlatformAttributes`, `ExtendPCR`, `GetEK`, `GetEKCertificate`, `GetSRK`, `GetPCRs`, `GetEventLog` (no parsed entries), `GetRandom`; the rest `MISSING — docs/13 G7` | ✅ |
+| `TPMService` | `TPM()` | ✅ | ✅ | `Quote`, `VerifyQuote`, `Certify`, `GetCapabilities`, `GetPlatformAttributes`, `ExtendPCR`, `GetEventLog`, `GetRandom`, `MakeCredential`, `ActivateCredential`, `GetAK`; the rest `MISSING — docs/13 G7` | every method, with `Quote` refused (no TLS to bind) and `GetEventLog` without parsed entries, except `Info`, `CreateAK`, `DeleteAK`, `Seal`, `Unseal`, `MakeCredential`, `ActivateCredential`, `DefineNVRAM`, `WriteNVRAM`, `ReadNVRAM` and `UndefineNVRAM`: `MISSING — docs/13 G7` | ✅ |
 | `CAService` | `CA()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `DeviceService` | `Device()` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `VTPMService` | `VTPM()` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `VTPMService` | `VTPM()` | ✅ | ✅ | `QuoteVTPM`, `SealVTPM`, `UnsealVTPM`, `ExtendVTPMPCR`, `ReadVTPMPCR`; the rest `MISSING — docs/13 G7` | `QuoteVTPM`, `SealVTPM`, `UnsealVTPM`, `ExtendVTPMPCR`, `ReadVTPMPCR`; the rest `MISSING — docs/13 G7` | ✅ |
 | `SDNService` | `SDN()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `ComputeService` | `Compute()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `BMCService` | `BMC()` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `IDevIDService` | `IDevID()` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `IDevIDService` | `IDevID()` | ✅ | ✅ | ✅ | `CreateLDevID`; the rest `MISSING — docs/13 G7` | ✅ |
 | `AttestationService` | `Attestation()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `TenantService` | `Tenant()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `PXEService` | `PXE()` | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -50,7 +81,7 @@ folder's own `api.md`. Streaming RPCs are ✅ only on gRPC / Unix.
 | `GatewayService` | `Gateway()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `ProxyService` | `Proxy()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `OverlayService` | `Overlay()` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `RegistryService` | `Registry()` | `MISSING — docs/13 G7` | ✅ | `MISSING — docs/13 G7` | ✅ | ✅ |
+| `RegistryService` | `Registry()` | `List`, `Status`, `Inspect`, `Delete`; `Push`, `Pull` `MISSING — docs/13 G7` | ✅ | `MISSING — docs/13 G7` | `List`, `Status`, `Inspect`, `Delete`; `Push`, `Pull` `MISSING — docs/13 G7` | `List`, `Status`, `Inspect`, `Delete`; `Push`, `Pull` `MISSING — docs/13 G7` |
 | `ClusterService` | `Cluster()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `ConfigDeliveryService` | `ConfigDelivery()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `PlatformIAMService` | `IAM()` | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -68,11 +99,12 @@ folder's own `api.md`. Streaming RPCs are ✅ only on gRPC / Unix.
 | `FIDO2Service` | `FIDO2()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `PIVService` | `PIV()` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `LUKSService` | `LUKS()` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `DEKManagement` (package `quicbaas.kms.v1`) | `DEK()` | `MISSING — docs/13 G7` | ✅ | ✅ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 
 `ProvisioningGateway` is the one service with no `Client` accessor and no
 `sdk/go/services/*` wrapper: build `platformv1.NewProvisioningGatewayClient`
-on an adapter's `Connection()`. Every wrapper also takes an adapter directly
-(see [engineering.md §2](engineering.md#service-wrapper-constructors)).
+on an adapter's `Connection()`. Most wrappers also take an adapter directly
+([engineering.md §2](engineering.md#service-wrapper-constructors)).
 
 ## 3. go-quicbaas re-export surface
 
@@ -170,6 +202,7 @@ answered by the platform. The attestor is not installed on a node without:
 
 - `attestation.reporting.enabled`, which provides the control plane's own
   device record;
+- the device, profile and attestation services;
 - a host TPM;
 - a container runtime binary.
 
@@ -177,7 +210,8 @@ On such a node the call returns `ErrContainerAttestorNotAvailable`.
 
 Only this host can be attested; a request naming another device is refused.
 The fail-closed rules are in
-[`docs/compute/engineering.md`](../compute/engineering.md) §5, invariant 8.
+[`docs/compute/engineering.md`](../compute/engineering.md) §5, under "The fleet
+container attestor fails closed".
 
 ### 3.4 Application and search client types
 
@@ -207,9 +241,8 @@ constant bound to the upstream value.
 | `Ollama()` | `sdk/go/services/ollama` | `go-quicbaas/sdk/go/client/ollama` | none |
 | `RAG()` | `sdk/go/services/rag` | `go-quicbaas/sdk/go/client/rag` | none |
 
-#704 added the four CoreData packages and the eight from `backup` to `rag`,
-so their consumers no longer import go-quicbaas. None of their upstream
-packages exports a sentinel error. The key-value request types (`PutRequest`,
+The upstream packages of the four CoreData rows and of the eight rows from
+`Backup()` to `RAG()` export no sentinel error. The key-value request types (`PutRequest`,
 `GetRequest`, `DeleteRequest`, `ListRequest` and their responses) live in
 `kv`; `batch`'s `Put`, `Get` and `Delete` take slices of them.
 
@@ -239,7 +272,7 @@ not aliases.
 | Kind | Names in `sdk/go/services/ca` | Upstream source |
 |---|---|---|
 | Types | `ACMEClient`, `ACMEClientConfig`, `ACMEClientParams`, `ACMECertificateRequest`, `ACMEEnrollmentConfig`, `ACMEOrder`, `ACMEOrderIdentifier`, `ACMEOrderStatus` | the same names in `go-quicbaas/sdk/go` |
-| Constructor and error | `NewACMEClient`, `ACMEErrInvalidConfiguration` | the same names in `go-quicbaas/sdk/go` |
+| Constructor and error | `NewACMEClient` (a function that forwards to the upstream one), `ACMEErrInvalidConfiguration` | the same names in `go-quicbaas/sdk/go` |
 | Challenge types | `ACMEChallengeTypeHTTP01`, `ACMEChallengeTypeDNS01`, `ACMEChallengeTypeDeviceAttest01` (`device-attest-01`), `ACMEChallengeTypeEnroll01`, `ACMEChallengeTypeEndorse01` | the same names in `go-quicbaas/sdk/go` |
 | Statuses | `ACMEStatusValid`, `ACMEStatusPending`, `ACMEStatusProcessing`, `ACMEStatusReady`, `ACMEStatusInvalid`, `ACMEStatusDeactivated`, `ACMEStatusExpired`, `ACMEStatusRevoked` | the same names in `go-quicbaas/sdk/go` |
 
@@ -300,9 +333,11 @@ the other transports call. The daemon REST listener checks each route's scope
 with `restapi.ScopeGuard` ([docs/daemon/api.md](../daemon/api.md)). The
 platformd HTTPS listener in webservice mode mounts the same table through
 `appServiceRoutes` (`pkg/webservice/v1/router.go`). There each route sits
-behind the admin role gate. When the auth middleware is the IAM
-`PlatformTokenMiddleware`, the route's scope is checked as well. A daemon
-without these services mounts none of the routes.
+behind the admin role gate and then checks its own scope. The check needs an
+auth middleware that authorizes scopes (`middleware.ScopeAuthorizer`, which the
+IAM `PlatformTokenMiddleware` implements); with any other, every one of these
+routes answers `403`. A daemon without any of these services mounts none of the
+routes; with only some of them, a route of a missing one answers `503`.
 
 | Route | RPC |
 |---|---|

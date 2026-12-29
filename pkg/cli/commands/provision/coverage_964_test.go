@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -383,16 +384,14 @@ func TestSessionCommands_RunEDispatchesToVerb(t *testing.T) {
 
 // provisionServer964 serves the nonce and config endpoints, answering the
 // config request with resp (or a raw status code when code is non-zero).
-func provisionServer964(t *testing.T, resp configResponse, code int) *httptest.Server {
+func provisionServer964(t *testing.T, resp configdelivery.ConfigResponse, code int) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/provisioning/config/nonce", func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewEncoder(w).Encode(nonceResponse{Nonce: "nonce-964"}); err != nil {
-			t.Errorf("encode nonce: %v", err)
-		}
+		writeAnswer(t, w, configdelivery.NonceResponse{Nonce: "nonce-964"})
 	})
 	mux.HandleFunc("/api/v1/provisioning/config", func(w http.ResponseWriter, r *http.Request) {
-		var req configRequest
+		var req configdelivery.ConfigRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode config request: %v", err)
 		}
@@ -400,9 +399,7 @@ func provisionServer964(t *testing.T, resp configResponse, code int) *httptest.S
 			http.Error(w, "denied", code)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(resp); err != nil {
-			t.Errorf("encode config: %v", err)
-		}
+		writeAnswer(t, w, resp)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -432,7 +429,7 @@ var configFlows964 = map[string]func(*provisionFlags) error{
 func TestConfigFlows_WriteConfigOnOK(t *testing.T) {
 	for name, run := range configFlows964 {
 		t.Run(name, func(t *testing.T) {
-			srv := provisionServer964(t, configResponse{Status: statusOK, Config: "hostname: node-964\n"}, 0)
+			srv := provisionServer964(t, configdelivery.ConfigResponse{Status: statusOK, Config: "hostname: node-964\n"}, 0)
 			flags := validFlags964(t, srv.URL)
 
 			out, err := captureStdout(t, func() error { return run(flags) })
@@ -453,18 +450,23 @@ func TestConfigFlows_WriteConfigOnOK(t *testing.T) {
 func TestConfigFlows_Errors(t *testing.T) {
 	tests := []struct {
 		name    string
-		resp    configResponse
+		resp    configdelivery.ConfigResponse
 		code    int
 		mutate  func(*provisionFlags)
 		wantErr func(error) bool
 	}{
 		{
 			name: "unknown status",
-			resp: configResponse{Status: "rejected"},
+			resp: configdelivery.ConfigResponse{Status: "rejected"},
 			wantErr: func(err error) bool {
 				var e ErrUnexpectedStatus
 				return errors.As(err, &e) && strings.Contains(e.Body, "rejected")
 			},
+		},
+		{
+			name:    "no configuration in the answer",
+			resp:    configdelivery.ConfigResponse{Status: statusOK},
+			wantErr: func(err error) bool { return errors.As(err, new(ErrNoConfigDelivered)) },
 		},
 		{
 			name: "server refuses config",
@@ -486,7 +488,7 @@ func TestConfigFlows_Errors(t *testing.T) {
 		},
 		{
 			name: "output path not writable",
-			resp: configResponse{Status: statusOK, Config: "x"},
+			resp: configdelivery.ConfigResponse{Status: statusOK, Config: "x"},
 			mutate: func(f *provisionFlags) {
 				blocker := filepath.Join(filepath.Dir(filepath.Dir(f.output)), "file")
 				if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {

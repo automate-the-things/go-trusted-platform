@@ -79,6 +79,18 @@ export type CertificateStatus =
   | 'EXPIRED'
   | 'PENDING';
 
+/** Protobuf enum name of a certificate status (platform.v1.CertificateStatus). */
+export type CertificateStatusProtoName = `CERTIFICATE_STATUS_${CertificateStatus}`;
+
+/** Protobuf enum name of every certificate status, as answers carry it. */
+export const CERTIFICATE_STATUS_PROTO_NAMES: Readonly<Record<CertificateStatus, CertificateStatusProtoName>> = {
+  UNSPECIFIED: 'CERTIFICATE_STATUS_UNSPECIFIED',
+  VALID: 'CERTIFICATE_STATUS_VALID',
+  REVOKED: 'CERTIFICATE_STATUS_REVOKED',
+  EXPIRED: 'CERTIFICATE_STATUS_EXPIRED',
+  PENDING: 'CERTIFICATE_STATUS_PENDING',
+};
+
 /**
  * Key algorithm
  */
@@ -346,10 +358,39 @@ export interface RenewCertificateRequest {
 }
 
 /**
+ * Request to certify a CSR's key for code signing (POST /api/v1/ca/sign-csr).
+ *
+ * The CSR is a PEM PKCS#10 request signed by the KMS key it names; the CA
+ * never holds that key. The caller needs a platform token with the
+ * `ca:sign-csr` scope, or the server answers 403.
+ */
+export interface SignCSRRequest {
+  /** PEM PKCS#10 certificate signing request */
+  csrPem: string;
+  /** Validity period in days; the server default when omitted */
+  validDays?: number;
+}
+
+/**
+ * Answer to signCSR (201). The SDK maps the certificate of the wire: `status`
+ * and `keyAlgorithm` are the short names, and `pem` is the PEM text.
+ */
+export type SignCSRResponse = IssueCertificateResponse;
+
+/**
+ * Request of the two trust store calls, installCACertificates and
+ * uninstallCACertificates.
+ */
+export interface CATrustRequest {
+  /** Whether the intermediate certificate is included; the root alone when omitted */
+  includeIntermediates?: boolean;
+}
+
+/**
  * Certificate verification request
  */
 export interface VerifyCertificateRequest {
-  /** Certificate in PEM format */
+  /** Certificate as PEM text; the SDK base64-encodes it for the wire */
   certificatePem?: string;
   /** Certificate in DER format (base64) */
   certificateDer?: string;
@@ -357,7 +398,7 @@ export interface VerifyCertificateRequest {
   verifyRevocation?: boolean;
   /** Whether to verify expiration */
   verifyExpiration?: boolean;
-  /** Additional trusted roots (PEM, base64) */
+  /** Additional trusted roots, each the base64 of a DER certificate */
   trustedRoots?: string[];
 }
 
@@ -391,6 +432,47 @@ export interface ListCertificatesOptions {
 export interface GetCAInfoResponse {
   /** CA information */
   caInfo: CAInfo;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to initCA. A CA that is already initialised is a success whose
+ * `status.message` says so.
+ */
+export interface InitCAResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** CA information after the call */
+  caInfo: CAInfo;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to installCACertificates. When every certificate was already
+ * installed, `certificatesInstalled` is 0 and `status.message` says so.
+ */
+export interface InstallCACertificatesResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** Number of certificates written by this call */
+  certificatesInstalled: number;
+  /** Path of the root certificate on the server's host */
+  installPath: string;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to uninstallCACertificates. When there was nothing to remove,
+ * `certificatesRemoved` is 0 and `status.message` says so.
+ */
+export interface UninstallCACertificatesResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** Number of certificates removed by this call */
+  certificatesRemoved: number;
   /** Response timestamp */
   timestamp: string;
 }
@@ -477,6 +559,12 @@ export interface VerifyCertificateResponse {
   warnings: string[];
   /** Response timestamp */
   timestamp: string;
+  /**
+   * Whether the certificate has been revoked. Present only when the request
+   * asked with verifyRevocation: absent means the status was never checked,
+   * not that the certificate is good. A lookup that fails is an error answer.
+   */
+  revoked?: boolean;
 }
 
 /**
