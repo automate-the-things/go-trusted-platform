@@ -291,10 +291,11 @@ func runRestoreCore(
 	// Step 2: pin-delete — remove the stored SPKI pin.
 	// ----------------------------------------------------------------
 	newPin := ""
+	port := bmcTrustPort(endpoint)
 	switch {
 	case core.pinUpdater != nil:
 		spki := certSPKISHA256(newCert)
-		if pinErr := core.pinUpdater(ctx, host, 443, spki, certDERSHA256(newCert)); pinErr != nil {
+		if pinErr := core.pinUpdater(ctx, host, int(port), spki, certDERSHA256(newCert)); pinErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "pin-update",
 				OK:     false,
@@ -305,7 +306,7 @@ func runRestoreCore(
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "pin-update",
 				OK:     true,
-				Detail: fmt.Sprintf("TOFU SPKI pin for %s:443 moved to the restored certificate", host),
+				Detail: fmt.Sprintf("TOFU SPKI pin for %s:%d moved to the restored certificate", host, port),
 			})
 		}
 	case core.pinDeleter == nil:
@@ -315,7 +316,7 @@ func runRestoreCore(
 			Detail: "skipped (no TOFU pin store available)",
 		})
 	default:
-		if pinErr := core.pinDeleter(ctx, host, 443); pinErr != nil {
+		if pinErr := core.pinDeleter(ctx, host, int(port)); pinErr != nil {
 			// Non-fatal: the resolver will detect the new self-signed cert on
 			// next connection and update the TOFU pin automatically.
 			result.Steps = append(result.Steps, BMCEnrollStep{
@@ -327,7 +328,7 @@ func runRestoreCore(
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "pin-delete",
 				OK:     true,
-				Detail: fmt.Sprintf("TOFU SPKI pin deleted for %s:443", host),
+				Detail: fmt.Sprintf("TOFU SPKI pin deleted for %s:%d", host, port),
 			})
 		}
 	}
@@ -419,7 +420,8 @@ func runDANEUnpublishStep(
 	}
 	// The DANE record name uses the enrolled DNS name; strip trailing dot.
 	bmcHost := strings.TrimSuffix(dnsName, ".")
-	if err := core.daneUnpublish(ctx, bmcHost, 443, internalZone); err != nil {
+	port := bmcTrustPort(result.Endpoint)
+	if err := core.daneUnpublish(ctx, bmcHost, port, internalZone); err != nil {
 		// Non-fatal: DANE records failing to be removed should not block
 		// the rest of the cleanup; the operator can manually remove them.
 		result.Steps = append(result.Steps, BMCEnrollStep{
@@ -432,7 +434,7 @@ func runDANEUnpublishStep(
 	result.Steps = append(result.Steps, BMCEnrollStep{
 		Name:   "dane-unpublish",
 		OK:     true,
-		Detail: fmt.Sprintf("DANE TLSA records removed for %s:443", bmcHost),
+		Detail: fmt.Sprintf("DANE TLSA records removed for %s:%d", bmcHost, port),
 	})
 	return nil
 }

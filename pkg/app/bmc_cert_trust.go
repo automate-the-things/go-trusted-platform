@@ -25,14 +25,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
-// bmcCertTrustPort is the BMC web server port the pin and TLSA records are
-// keyed on, as the renewal hooks key them.
-const bmcCertTrustPort = 443
-
 // bmcCertTrust is the per-profile bmc.CertTrustTransition built from the
 // same steps as the BMC certificate renewal hooks (buildBMCRenewalHooks),
-// keyed by the profile's BMC host instead of the platform node's own BMC:
-// the DANE-EE pre-publish before the BMC gets the new leaf, then the TOFU
+// keyed by the profile's BMC host and HTTPS port instead of the platform
+// node's own BMC: the DANE-EE pre-publish before the BMC gets the new leaf, then the TOFU
 // pin and the enrollment record once it serves it.
 //
 // The full TLSA re-publish of the renewal path needs the issuing CA, which
@@ -70,7 +66,7 @@ func (t *bmcCertTrust) BeforeReplace(ctx context.Context, _ uint64, cfg *bmc.Con
 	if dnsName == "" {
 		return nil
 	}
-	return t.prePublish(ctx, leaf, dnsName, bmcCertTrustPort, t.zone)
+	return t.prePublish(ctx, leaf, dnsName, bmcTrustPort(bmc.HTTPSEndpoint(cfg)), t.zone)
 }
 
 // AfterReplace moves the TOFU pin and the enrollment record to the leaf the
@@ -83,7 +79,8 @@ func (t *bmcCertTrust) AfterReplace(ctx context.Context, _ uint64, cfg *bmc.Conf
 	spki := certSPKISHA256(leaf)
 	var errs []error
 	if t.pinUpdater != nil && cfg.Address != "" {
-		if err := t.pinUpdater(ctx, cfg.Address, bmcCertTrustPort, spki, certDERSHA256(leaf)); err != nil {
+		port := int(bmcTrustPort(bmc.HTTPSEndpoint(cfg)))
+		if err := t.pinUpdater(ctx, cfg.Address, port, spki, certDERSHA256(leaf)); err != nil {
 			errs = append(errs, err)
 		}
 	}

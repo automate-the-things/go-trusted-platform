@@ -655,7 +655,7 @@ func runEnrollCore(
 		// Update the TOFU pin store so future connections verify the new cert.
 		pinDetail := fmt.Sprintf("cert replaced: spki=%s", newSPKI)
 		if core.pinUpdater != nil {
-			if pinErr := core.pinUpdater(ctx, host, 443, newSPKI, certDERSHA256(leaf)); pinErr != nil {
+			if pinErr := core.pinUpdater(ctx, host, int(bmcTrustPort(endpoint)), newSPKI, certDERSHA256(leaf)); pinErr != nil {
 				// Non-fatal: the resolver will reacquire via TOFU on the next
 				// connection. Log as detail rather than failing the ceremony.
 				pinDetail = fmt.Sprintf("cert replaced but TOFU pin update failed (non-fatal): %v", pinErr)
@@ -744,7 +744,7 @@ func runEnrollCore(
 		if newLeafCert == nil {
 			newLeafCert, _ = parsePEMCert(result.NewCertPEM)
 		}
-		daneErr := core.danePublish(ctx, newLeafCert, caCert, result.DNSName, 443, internalZone)
+		daneErr := core.danePublish(ctx, newLeafCert, caCert, result.DNSName, bmcTrustPort(endpoint), internalZone)
 		if daneErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "dane-publish",

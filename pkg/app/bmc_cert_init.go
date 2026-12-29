@@ -374,7 +374,8 @@ func (app *App) InitCertManagement(ctx context.Context, scheduler SchedulerServi
 // unmatched cert during the transition window. Failure is non-fatal.
 //
 // OnCertDeployed:
-//  1. Updates the stored TOFU SPKI pin for the BMC endpoint (host:443).
+//  1. Updates the stored TOFU SPKI pin for the BMC endpoint (host and
+//     HTTPS port).
 //  2. Re-publishes the full TLSA record set (DANE-TA from the CA +
 //     DANE-EE per policy) under the device's enrolled DNS name, which is
 //     loaded fresh from Device.BMCEnrollment.DNSName at call time so the
@@ -382,8 +383,21 @@ func (app *App) InitCertManagement(ctx context.Context, scheduler SchedulerServi
 //     call.
 //
 // When the device has no enrolled DNS name, DANE calls are skipped but
-// the TOFU pin is still updated (pin is keyed by host, not by DNS name).
+// the TOFU pin is still updated (it is keyed by host and
+// port, not by DNS name).
 func (app *App) buildBMCRenewalHooks() (
+	onIssued func(context.Context, *x509.Certificate) error,
+	onDeployed func(context.Context, *x509.Certificate, *x509.Certificate) error,
+) {
+	// The pin-store closure is nil when the SDK client is unavailable.
+	return app.bmcRenewalHooks(app.bmcPinUpdater())
+}
+
+// bmcRenewalHooks is buildBMCRenewalHooks with the closure that stores the
+// TOFU pin; nil stores none.
+func (app *App) bmcRenewalHooks(
+	pinUpdater func(ctx context.Context, host string, port int, spkiPin, certFP string) error,
+) (
 	onIssued func(context.Context, *x509.Certificate) error,
 	onDeployed func(context.Context, *x509.Certificate, *x509.Certificate) error,
 ) {
@@ -402,14 +416,13 @@ func (app *App) buildBMCRenewalHooks() (
 		internalZone = app.DNSConfig.InternalServer.Zone.Name
 	}
 
-	// Resolve pin-store factory once — nil when SDK client unavailable.
-	pinUpdater := app.bmcPinUpdater()
-
 	// BMC host address for pin keying (host only, no port in BMC address field).
-	bmcHost, bmcPort := "", 0
+	// The pin and the TLSA records are kept under the HTTPS port.
+	bmcHost, bmcPort, trustPort := "", 0, uint16(bmcHTTPSPort)
 	if app.BMCConfig != nil {
 		bmcHost = app.BMCConfig.Address
 		bmcPort = bmcControllerPort(app.BMCConfig)
+		trustPort = bmcTrustPort(bmc.HTTPSEndpoint(app.BMCConfig))
 	}
 
 	// dnsNameLoader loads the enrolled DNS name fresh at each hook
@@ -430,16 +443,16 @@ func (app *App) buildBMCRenewalHooks() (
 			}
 			return nil
 		}
-		return dp.PrePublishRollover(issuedCtx, leaf, dnsName, 443, internalZone)
+		return dp.PrePublishRollover(issuedCtx, leaf, dnsName, trustPort, internalZone)
 	}
 
 	// OnCertDeployed: update TOFU pin + full TLSA re-publish after deploy.
 	onDeployed = func(deployedCtx context.Context, leaf, ca *x509.Certificate) error {
-		// Step 1: update TOFU SPKI pin (keyed by host, independent of DNS).
+		// Step 1: update TOFU SPKI pin (keyed by host and port, independent of DNS).
 		if bmcHost != "" && pinUpdater != nil {
 			spki := certSPKISHA256(leaf)
 			fp := certDERSHA256(leaf)
-			if err := pinUpdater(deployedCtx, bmcHost, 443, spki, fp); err != nil {
+			if err := pinUpdater(deployedCtx, bmcHost, int(trustPort), spki, fp); err != nil {
 				if app.Logger != nil {
 					app.Logger.Errorf("bmc-cert renewal: TOFU pin update failed: host=%s err=%v",
 						bmcHost, err)
@@ -462,7 +475,7 @@ func (app *App) buildBMCRenewalHooks() (
 			}
 			return nil
 		}
-		return dp.PublishForCertificate(deployedCtx, leaf, ca, dnsName, 443, internalZone)
+		return dp.PublishForCertificate(deployedCtx, leaf, ca, dnsName, trustPort, internalZone)
 	}
 
 	return onIssued, onDeployed

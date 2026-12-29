@@ -97,6 +97,21 @@ func bmcEndpointPort(endpoint string) int {
 	return n
 }
 
+// bmcTrustPort returns the port the TOFU pin and the TLSA records of the
+// controller at a host:port endpoint are kept under: its HTTPS port, and the
+// standard one for an endpoint without a port.
+func bmcTrustPort(endpoint string) uint16 {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return bmcHTTPSPort
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return bmcHTTPSPort
+	}
+	return uint16(n)
+}
+
 // ownsBareAddress reports whether the account of the controller on the HTTPS
 // port is stored under the address alone. Only the one on 443 is, which IPMI
 // on port 623 shares: bmcControllerPort gives 623 for Redfish on that port
