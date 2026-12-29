@@ -14,6 +14,7 @@
 package quota
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -74,5 +75,53 @@ func TestUnmarshalRecord_RefusesBrokenBytes(t *testing.T) {
 	var invalid ErrInvalidRecord
 	if !errors.As(err, &invalid) || invalid.Unwrap() == nil {
 		t.Errorf("error = %v, want ErrInvalidRecord with its cause", err)
+	}
+}
+
+func TestRecord_ReservationsRoundTrip(t *testing.T) {
+	at := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	want := &Record{TenantID: "tenant-a", Reservations: []*Reservation{{
+		ID: "r-1", TenantID: "tenant-a", Resource: ResourceVCPUs, Amount: 4,
+		CreatedAt: at, ExpiresAt: at.Add(time.Minute), Committed: true,
+		Purpose: Purpose{Kind: "vm", ID: "vm-1"},
+	}}}
+	data, err := want.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	got, err := UnmarshalRecord("tenant-a", data)
+	if err != nil {
+		t.Fatalf("UnmarshalRecord: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("record read back = %+v, want %+v", got, want)
+	}
+}
+
+func TestUnmarshalRecord_WithoutReservations(t *testing.T) {
+	stored := `{"tenant_id":"tenant-a","revision":3,"max_volumes_gb":5,"usage":{"tenant_id":"tenant-a","vms":2}}`
+	record, err := UnmarshalRecord("tenant-a", []byte(stored))
+	if err != nil {
+		t.Fatalf("UnmarshalRecord: %v", err)
+	}
+	if record.Usage.VMs != 2 || record.reserved(ResourceVMs) != 0 || len(record.Reservations) != 0 {
+		t.Errorf("record = %+v, want 2 VMs in use and nothing reserved", record)
+	}
+}
+
+func TestRetryUpdate_ContextEndsTheWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	err := RetryUpdate(ctx, "tenant-a", func() (bool, error) {
+		attempts++
+		cancel()
+		return false, nil
+	})
+	var failed ErrStoreFailed
+	if !errors.As(err, &failed) || !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want ErrStoreFailed with context.Canceled", err)
+	}
+	if attempts > 2 {
+		t.Errorf("%d attempts after the context ended", attempts)
 	}
 }

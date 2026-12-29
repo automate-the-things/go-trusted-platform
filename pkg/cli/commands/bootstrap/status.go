@@ -142,23 +142,36 @@ func runStatus(configPath string, commonFlags *cli.CommonFlags) error {
 		}
 	}
 
-	fmt.Fprintf(os.Stdout, "\nNode Status (%d nodes)\n", len(discovered))
+	return printNodeStatus(discovered, func(n *bootstrap.DiscoveredNode) string { return prober.health(ctx, n) }, commonFlags)
+}
+
+// printNodeStatus prints each node with the health that health reports for it.
+func printNodeStatus(nodes []bootstrap.DiscoveredNode, health func(*bootstrap.DiscoveredNode) string, commonFlags *cli.CommonFlags) error {
+	if isStructuredOutput(commonFlags) {
+		results := make([]nodeResult, 0, len(nodes))
+		for i := range nodes {
+			result := newNodeResult(&nodes[i])
+			result.Health = health(&nodes[i])
+			results = append(results, result)
+		}
+		return cli.NewPrinter(commonFlags.OutputFormat, commonFlags.NoColor).Print(results)
+	}
+
+	fmt.Fprintf(os.Stdout, "\nNode Status (%d nodes)\n", len(nodes))
 	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
 		"HOSTNAME", "ROLE", "MAC", "BMC", "HEALTH")
 	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
 		"--------", "----", "---", "---", "------")
 
-	for i := range discovered {
-		n := &discovered[i]
+	for i := range nodes {
+		n := &nodes[i]
 		bmcStr := "manual"
 		if n.BMCManaged {
 			bmcStr = "bmc"
 		}
 
-		health := prober.health(ctx, n)
-
 		fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, health)
+			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, health(n))
 	}
 	fmt.Fprintln(os.Stdout)
 
