@@ -17,34 +17,76 @@ package aws
 import (
 	"context"
 	"errors"
+	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/internal/quotatest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 const quotaInstanceID = "i-1"
 
+var (
+	errUnreachable = errors.New("no answer")
+	quotaProfile   = &entities.DeviceProfile{Name: "node"}
+)
+
+// refusal is EC2's answer to a request it does not accept.
+func refusal() error {
+	return &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+		Err:      errors.New("refused"),
+	}
+}
+
 // quotaCloud is an EC2 with room for one instance. Like EC2 it keeps a
-// terminated instance and its tags.
+// terminated instance and its tags, and an instance shuts down before it is
+// terminated: it is shown shuttingDown times in that state.
 type quotaCloud struct {
 	*fakeEC2
+	mu           sync.Mutex
 	instance     *ec2types.Instance
 	launches     int
-	runErr       error
+	shuttingDown int
+	runErr       error // answered instead of launching
+	lostAnswer   error // answered after launching
 	terminateErr error
+	describeErr  error
 }
 
 func newQuotaCloud() *quotaCloud {
-	c := &quotaCloud{fakeEC2: &fakeEC2{}}
+	c := &quotaCloud{fakeEC2: &fakeEC2{}, shuttingDown: 2}
+	c.instanceTypes = func(_ context.Context, in *ec2.DescribeInstanceTypesInput) (*ec2.DescribeInstanceTypesOutput, error) {
+		return &ec2.DescribeInstanceTypesOutput{InstanceTypes: []ec2types.InstanceTypeInfo{{
+			InstanceType: in.InstanceTypes[0],
+			VCpuInfo:     &ec2types.VCpuInfo{DefaultVCpus: awssdk.Int32(2)},
+			MemoryInfo:   &ec2types.MemoryInfo{SizeInMiB: awssdk.Int64(8192)},
+		}}}, nil
+	}
+	c.describeImages = func(context.Context, *ec2.DescribeImagesInput) (*ec2.DescribeImagesOutput, error) {
+		out := nitroTPMImages()
+		out.Images[0].BlockDeviceMappings = []ec2types.BlockDeviceMapping{
+			{DeviceName: awssdk.String(rootDevice), Ebs: &ec2types.EbsBlockDevice{VolumeSize: awssdk.Int32(8)}},
+			{DeviceName: awssdk.String("/dev/sdb"), Ebs: &ec2types.EbsBlockDevice{VolumeSize: awssdk.Int32(20)}},
+			{DeviceName: awssdk.String("/dev/sdc"), VirtualName: awssdk.String("ephemeral0")},
+		}
+		return out, nil
+	}
 	c.runInstances = func(_ context.Context, in *ec2.RunInstancesInput) (*ec2.RunInstancesOutput, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.launches++
 		if c.runErr != nil {
 			return nil, c.runErr
@@ -52,94 +94,284 @@ func newQuotaCloud() *quotaCloud {
 		instance := runningInstance(quotaInstanceID)
 		instance.Tags = in.TagSpecifications[0].Tags
 		c.instance = &instance
+		if c.lostAnswer != nil {
+			return nil, c.lostAnswer
+		}
 		return &ec2.RunInstancesOutput{Instances: []ec2types.Instance{instance}}, nil
 	}
-	c.describeInstances = func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
-		return &ec2.DescribeInstancesOutput{Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{*c.instance}}}}, nil
+	c.describeInstances = func(ctx context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err := errors.Join(ctx.Err(), c.describeErr); err != nil {
+			return nil, err
+		}
+		if c.instance == nil {
+			return describeOutput(), nil
+		}
+		for _, filter := range in.Filters {
+			if tagValue(c.instance.Tags, quotaTagKey) != filter.Values[0] {
+				return describeOutput(), nil
+			}
+		}
+		if c.state() == ec2types.InstanceStateNameShuttingDown {
+			if c.shuttingDown == 0 {
+				c.setState(ec2types.InstanceStateNameTerminated)
+			}
+			c.shuttingDown--
+		}
+		return describeOutput(*c.instance), nil
 	}
 	c.terminateInstances = func(context.Context, *ec2.TerminateInstancesInput) (*ec2.TerminateInstancesOutput, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if c.terminateErr != nil {
 			return nil, c.terminateErr
 		}
-		previous := c.instance.State
-		c.instance.State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameTerminated}
-		return &ec2.TerminateInstancesOutput{TerminatingInstances: []ec2types.InstanceStateChange{{
-			InstanceId: awssdk.String(quotaInstanceID), PreviousState: previous, CurrentState: c.instance.State,
-		}}}, nil
+		if c.instance == nil {
+			return nil, notFoundErr{}
+		}
+		if c.state() != ec2types.InstanceStateNameTerminated {
+			c.setState(ec2types.InstanceStateNameShuttingDown)
+		}
+		return &ec2.TerminateInstancesOutput{}, nil
 	}
 	return c
 }
 
+func (c *quotaCloud) state() ec2types.InstanceStateName { return c.instance.State.Name }
+
+func (c *quotaCloud) setState(name ec2types.InstanceStateName) {
+	c.instance.State = &ec2types.InstanceState{Name: name}
+}
+
 func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud) (*AWSOrchestrator, *quotatest.Store) {
 	t.Helper()
-	store, guard := quotatest.New(t, map[quota.ResourceType]int64{quota.ResourceVMs: 1, quota.ResourceDisk: 100})
+	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+		quota.ResourceVMs: 1, quota.ResourceVCPUs: 4, quota.ResourceMemory: 16384, quota.ResourceDisk: 100,
+	})
 	o := newTestOrchestrator(t, cloud)
-	o.aws.SkipNitroTPMAssertion = true
 	o.aws.RootVolumeSizeGiB = 30
 	o.SetQuotaGuard(guard)
 	return o, store
 }
 
+// restart is another daemon, or the same one after a restart: it knows the
+// instances and the quota only from the cloud and the store.
+func restart(t *testing.T, cloud *quotaCloud, store *quotatest.Store) *AWSOrchestrator {
+	t.Helper()
+	o := newTestOrchestrator(t, cloud)
+	o.aws.RootVolumeSizeGiB = 30
+	o.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	return o
+}
+
+func requireAll(t *testing.T, store *quotatest.Store, vms, cpus, memoryMB, diskGB int64) {
+	t.Helper()
+	store.RequireTaken(t, quota.ResourceVMs, vms)
+	store.RequireTaken(t, quota.ResourceVCPUs, cpus)
+	store.RequireTaken(t, quota.ResourceMemory, memoryMB)
+	store.RequireTaken(t, quota.ResourceDisk, diskGB)
+}
+
 func TestCreate_AtTheLimitRefused(t *testing.T) {
 	cloud := newQuotaCloud()
 	o, store := newQuotaOrchestrator(t, cloud)
-	profile := &entities.DeviceProfile{Name: "node"}
-	_, err := o.Create(context.Background(), profile)
+	_, err := o.Create(context.Background(), quotaProfile)
 	require.NoError(t, err)
-	store.RequireTaken(t, quota.ResourceVMs, 1)
-	store.RequireTaken(t, quota.ResourceDisk, 30)
+	// The instance type's size, the configured root volume and the AMI's
+	// second one.
+	requireAll(t, store, 1, 2, 8192, 50)
 
-	_, err = o.Create(context.Background(), profile)
+	_, err = o.Create(context.Background(), quotaProfile)
 	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
 	assert.Equal(t, 1, cloud.launches, "a refused instance is not launched")
 }
 
-func TestCreate_FailureGivesBack(t *testing.T) {
-	refused := errors.New("refused")
+func TestCreate_TakesTheImagesDisk(t *testing.T) {
+	o, store := newQuotaOrchestrator(t, newQuotaCloud())
+	o.aws.RootVolumeSizeGiB = 0
+	_, err := o.Create(context.Background(), quotaProfile)
+	require.NoError(t, err)
+	store.RequireTaken(t, quota.ResourceDisk, 28)
+}
 
+func TestCreate_UnknownSizeRefused(t *testing.T) {
+	for name, forget := range map[string]func(c *quotaCloud){
+		"instance type": func(c *quotaCloud) { c.instanceTypes = nil },
+		"instance type unanswered": func(c *quotaCloud) {
+			c.instanceTypes = func(context.Context, *ec2.DescribeInstanceTypesInput) (*ec2.DescribeInstanceTypesOutput, error) {
+				return nil, errUnreachable
+			}
+		},
+		"image without volumes": func(c *quotaCloud) {
+			c.describeImages = func(context.Context, *ec2.DescribeImagesInput) (*ec2.DescribeImagesOutput, error) {
+				return nitroTPMImages(), nil
+			}
+		},
+		"volume without a size": func(c *quotaCloud) {
+			c.describeImages = func(context.Context, *ec2.DescribeImagesInput) (*ec2.DescribeImagesOutput, error) {
+				out := nitroTPMImages()
+				out.Images[0].BlockDeviceMappings = []ec2types.BlockDeviceMapping{{DeviceName: awssdk.String("/dev/sdb"), Ebs: &ec2types.EbsBlockDevice{}}}
+				return out, nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := newQuotaCloud()
+			forget(cloud)
+			o, store := newQuotaOrchestrator(t, cloud)
+			o.aws.RootVolumeSizeGiB = 0
+			_, err := o.Create(context.Background(), quotaProfile)
+			require.ErrorAs(t, err, new(computequota.ErrAmountUnknown))
+			assert.Zero(t, cloud.launches)
+			requireAll(t, store, 0, 0, 0, 0)
+		})
+	}
+}
+
+func TestCreate_FailureGivesBack(t *testing.T) {
 	t.Run("the cloud refuses", func(t *testing.T) {
 		cloud := newQuotaCloud()
-		cloud.runErr = refused
+		cloud.runErr = refusal()
 		o, store := newQuotaOrchestrator(t, cloud)
-		_, err := o.Create(context.Background(), &entities.DeviceProfile{Name: "node"})
-		require.ErrorIs(t, err, refused)
-		store.RequireTaken(t, quota.ResourceVMs, 0)
+		_, err := o.Create(context.Background(), quotaProfile)
+		require.ErrorIs(t, err, cloud.runErr)
+		requireAll(t, store, 0, 0, 0, 0)
 	})
 	t.Run("the store does not take the commit", func(t *testing.T) {
 		cloud := newQuotaCloud()
 		o, store := newQuotaOrchestrator(t, cloud)
-		store.RefuseUsage = refused
-		_, err := o.Create(context.Background(), &entities.DeviceProfile{Name: "node"})
-		require.ErrorIs(t, err, refused)
-		assert.Equal(t, ec2types.InstanceStateNameTerminated, cloud.instance.State.Name)
-		store.RequireTaken(t, quota.ResourceVMs, 0)
+		store.RefuseUsage = errUnreachable
+		_, err := o.Create(context.Background(), quotaProfile)
+		require.ErrorIs(t, err, errUnreachable)
+		assert.Equal(t, ec2types.InstanceStateNameTerminated, cloud.state())
+		requireAll(t, store, 0, 0, 0, 0)
+	})
+	t.Run("the instance of a lost answer is terminated", func(t *testing.T) {
+		cloud := newQuotaCloud()
+		cloud.lostAnswer = errUnreachable
+		o, store := newQuotaOrchestrator(t, cloud)
+		ctx, cancel := context.WithCancel(context.Background())
+		run := cloud.runInstances
+		cloud.runInstances = func(ctx context.Context, in *ec2.RunInstancesInput) (*ec2.RunInstancesOutput, error) {
+			defer cancel()
+			return run(ctx, in)
+		}
+		_, err := o.Create(ctx, quotaProfile)
+		require.ErrorIs(t, err, errUnreachable)
+		assert.Equal(t, ec2types.InstanceStateNameTerminated, cloud.state())
+		requireAll(t, store, 0, 0, 0, 0)
 	})
 }
 
+// The quota stays taken while EC2 may still have the instance.
+func TestCreate_FailureKeepsWhatMayExist(t *testing.T) {
+	for name, fail := range map[string]func(c *quotaCloud, s *quotatest.Store){
+		"no answer and no instance yet": func(c *quotaCloud, _ *quotatest.Store) { c.runErr = errUnreachable },
+		"no answer and no lookup":       func(c *quotaCloud, _ *quotatest.Store) { c.lostAnswer, c.describeErr = errUnreachable, errUnreachable },
+		"the instance is not terminated": func(c *quotaCloud, s *quotatest.Store) {
+			s.RefuseUsage, c.terminateErr = errUnreachable, errUnreachable
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := newQuotaCloud()
+			o, store := newQuotaOrchestrator(t, cloud)
+			fail(cloud, store)
+			_, err := o.Create(context.Background(), quotaProfile)
+			require.ErrorIs(t, err, errUnreachable)
+			store.RequireHeld(t, quota.ResourceVMs, 1)
+			launches := cloud.launches
+
+			cloud.runErr, cloud.lostAnswer, cloud.describeErr, cloud.terminateErr, store.RefuseUsage = nil, nil, nil, nil, nil
+			_, err = o.Create(context.Background(), quotaProfile)
+			require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+			assert.Equal(t, launches, cloud.launches)
+
+			// Once EC2 is known not to have it, it is returned.
+			if cloud.instance != nil {
+				cloud.setState(ec2types.InstanceStateNameTerminated)
+			}
+			store.Expire(t)
+			_, err = o.Create(context.Background(), quotaProfile)
+			require.NoError(t, err)
+			requireAll(t, store, 1, 2, 8192, 50)
+		})
+	}
+}
+
 func TestDelete_FreesOnce(t *testing.T) {
+	ctx := context.Background()
 	cloud := newQuotaCloud()
 	o, store := newQuotaOrchestrator(t, cloud)
-	created, err := o.Create(context.Background(), &entities.DeviceProfile{Name: "node"})
+	created, err := o.Create(ctx, quotaProfile)
 	require.NoError(t, err)
+	restarted := restart(t, cloud, store)
 
-	// Another orchestrator knows the instance only from the cloud, as after a
-	// restart.
-	restarted := newTestOrchestrator(t, cloud)
-	restarted.SetQuotaGuard(o.quotaGuard)
-
-	cloud.terminateErr = errors.New("busy")
-	require.Error(t, restarted.Delete(context.Background(), created.ID))
-	store.RequireTaken(t, quota.ResourceVMs, 1)
+	cloud.terminateErr = errUnreachable
+	require.Error(t, restarted.Delete(ctx, created.ID))
+	requireAll(t, store, 1, 2, 8192, 50)
 
 	cloud.terminateErr = nil
-	require.NoError(t, restarted.Delete(context.Background(), created.ID))
-	store.RequireTaken(t, quota.ResourceVMs, 0)
-	store.RequireTaken(t, quota.ResourceDisk, 0)
+	require.NoError(t, restarted.Delete(ctx, created.ID))
+	assert.Equal(t, ec2types.InstanceStateNameTerminated, cloud.state())
+	requireAll(t, store, 0, 0, 0, 0)
 
 	// The next instance's amount is not freed by a repeated delete.
-	hold, err := o.quotaGuard.Reserve(context.Background(), "vm", "next", 0, 0, 0)
+	hold, err := o.quotaGuard.Reserve(ctx, computequota.KindVM, "next", 0, 0, 0)
 	require.NoError(t, err)
-	require.NoError(t, hold.Commit(context.Background()))
-	require.NoError(t, restarted.Delete(context.Background(), created.ID))
+	require.NoError(t, hold.Commit(ctx))
+	require.NoError(t, restarted.Delete(ctx, created.ID))
 	store.RequireTaken(t, quota.ResourceVMs, 1)
+
+	cloud.instance = nil
+	require.ErrorIs(t, restarted.Delete(ctx, created.ID), compute.ErrInstanceNotFound)
+}
+
+func TestDelete_ConcurrentFreeOnce(t *testing.T) {
+	ctx := context.Background()
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud)
+	created, err := o.Create(ctx, quotaProfile)
+	require.NoError(t, err)
+
+	deleters := []*AWSOrchestrator{o, o, restart(t, cloud, store), restart(t, cloud, store)}
+	errs := make([]error, len(deleters))
+	var wg sync.WaitGroup
+	for i, deleter := range deleters {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = deleter.Delete(ctx, created.ID)
+		}()
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+	requireAll(t, store, 0, 0, 0, 0)
+}
+
+// An instance that shuts down still counts.
+func TestDelete_ShuttingDownStaysTaken(t *testing.T) {
+	ctx := context.Background()
+	cloud := newQuotaCloud()
+	cloud.shuttingDown = 1 << 30
+	o, store := newQuotaOrchestrator(t, cloud)
+	created, err := o.Create(ctx, quotaProfile)
+	require.NoError(t, err)
+
+	o.pollTimeout = 20 * time.Millisecond
+	require.NoError(t, o.Delete(ctx, created.ID))
+	assert.Equal(t, ec2types.InstanceStateNameShuttingDown, cloud.state())
+	requireAll(t, store, 1, 2, 8192, 50)
+	store.Expire(t)
+	_, err = o.Create(ctx, quotaProfile)
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+
+	cloud.mu.Lock()
+	cloud.shuttingDown = 0
+	cloud.mu.Unlock()
+	_, err = o.Get(ctx, created.ID)
+	require.NoError(t, err)
+	_, err = o.Create(ctx, quotaProfile)
+	require.NoError(t, err)
+	requireAll(t, store, 1, 2, 8192, 50)
 }
