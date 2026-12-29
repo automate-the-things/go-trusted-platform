@@ -104,28 +104,33 @@ func rewriteStructTime(value any, desc protoreflect.MessageDescriptor) (any, boo
 	if desc.FullName() != timestampName {
 		return object, rewriteStructTimes(object, desc)
 	}
-	seconds, ok := structTimePart(object, "seconds")
+	stamp, ok := readStructTime(object)
 	if !ok {
 		return value, false
 	}
-	nanos, ok := structTimePart(object, "nanos")
-	if !ok {
-		return value, false
-	}
-	return time.Unix(seconds, nanos).UTC().Format(time.RFC3339Nano), true
+	return stamp.AsTime().Format(time.RFC3339Nano), true
 }
 
-// structTimePart reads one part of a struct timestamp; encoding/json leaves a
-// zero part out.
-func structTimePart(object map[string]any, name string) (int64, bool) {
-	value, present := object[name]
-	if !present {
-		return 0, true
+// readStructTime reads the form encoding/json gives a timestamp: "seconds" and
+// "nanos", each a whole number and left out when zero. Any other key or value,
+// and a time that no protobuf timestamp can hold, is refused, so a malformed
+// value stays in the body for protojson to report.
+func readStructTime(object map[string]any) (*timestamppb.Timestamp, bool) {
+	parts := map[string]int64{}
+	for name, value := range object {
+		number, ok := value.(json.Number)
+		if !ok || (name != "seconds" && name != "nanos") {
+			return nil, false
+		}
+		part, err := number.Int64()
+		if err != nil || part == 0 {
+			return nil, false
+		}
+		parts[name] = part
 	}
-	number, ok := value.(json.Number)
-	if !ok {
-		return 0, false
+	if nanos := parts["nanos"]; nanos < 0 || nanos >= int64(time.Second) {
+		return nil, false
 	}
-	part, err := number.Int64()
-	return part, err == nil
+	stamp := &timestamppb.Timestamp{Seconds: parts["seconds"], Nanos: int32(parts["nanos"])}
+	return stamp, stamp.IsValid()
 }

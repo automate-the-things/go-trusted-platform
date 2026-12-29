@@ -121,3 +121,42 @@ func TestDecodeProtoBody_ReadsStructTimes(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodeProtoBody_TimestampForms accepts the two forms the node sends, an
+// RFC 3339 string and the struct of encoding/json, and refuses every other.
+func TestDecodeProtoBody_TimestampForms(t *testing.T) {
+	for value, want := range map[string]*timestamppb.Timestamp{
+		`"2023-11-14T22:13:20Z"`:             {Seconds: 1700000000},
+		`{"seconds":1700000000,"nanos":5}`:   {Seconds: 1700000000, Nanos: 5},
+		`{"seconds":-1}`:                     {Seconds: -1},
+		`{"nanos":999999999}`:                {Nanos: 999999999},
+		`{}`:                                 {}, // 1970, with both parts left out
+		`{"second":1700000000}`:              nil,
+		`{"seconds":1700000000,"zone":"Z"}`:  nil,
+		`{"seconds":"1700000000"}`:           nil,
+		`{"seconds":1.5}`:                    nil,
+		`{"seconds":0}`:                      nil,
+		`{"seconds":null}`:                   nil,
+		`{"seconds":253402300800}`:           nil,
+		`{"seconds":9223372036854775807}`:    nil,
+		`{"seconds":1,"nanos":1000000000}`:   nil,
+		`{"seconds":1,"nanos":-1}`:           nil,
+		`{"seconds":1,"nanos":4294967296}`:   nil,
+		`{"seconds":99999999999999999999}`:   nil,
+		`"yesterday"`:                        nil,
+		`1700000000`:                         nil,
+		`[{"seconds":1700000000,"nanos":5}]`: nil,
+	} {
+		var got platformv1.ClusterNode
+		err := decodeProtoBody([]byte(`{"id":"a","joined_at":`+value+`,"last_heartbeat":{"seconds":7}}`), &got)
+		if want == nil {
+			if err == nil {
+				t.Errorf("%s was read as %v, want an error", value, got.GetJoinedAt().AsTime())
+			}
+			continue
+		}
+		if err != nil || !proto.Equal(got.GetJoinedAt(), want) {
+			t.Errorf("%s: got %v, err = %v, want %v", value, got.GetJoinedAt(), err, want)
+		}
+	}
+}
