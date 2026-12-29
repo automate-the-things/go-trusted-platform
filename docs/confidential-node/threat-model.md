@@ -17,7 +17,7 @@ The rule of this tier: **the host and the hypervisor are assumed compromised.** 
 Nothing else is admitted as a node.
 
 - Plain SEV and SEV-ES are **not** confidential classes. They have no memory integrity: the hypervisor can remap and replay guest pages, and attestation is at launch only, delivered to the launcher. A guest on one is in the measured-boot tier. It may be said that its memory is encrypted against a passive reader of host memory; it may not be said that it is protected from the hypervisor or the operator, that it has integrity, or that it gives runtime evidence.
-- A guest with a host vTPM (`vtpm`) is in the measured-boot tier. Its manifest carries the host's layers, because the host is in its trusted base, and it never satisfies a policy that asks for a confidential class.
+- A guest with a host vTPM (`vtpm`) is in the measured-boot tier. Its manifest names the host's own (`host-guest-linkage`), because the host is in its trusted base, and it never satisfies a policy that asks for a confidential class.
 
 ## 2. Trusted base of the confidential tier
 
