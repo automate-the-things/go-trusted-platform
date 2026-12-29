@@ -339,6 +339,20 @@ func TestUEFI_StartedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("disarmed", false)
+
+	// The number of this start is free after Disarm. The next entry must not
+	// take it.
+	vars = newFakeVariables(t)
+	u = newTestUEFI(t, vars)
+	if err := u.Arm(); err != nil {
+		t.Fatal(err)
+	}
+	vars.start()
+	check("the armed start of a second node", true)
+	if err := errors.Join(u.Disarm(), u.Arm()); err != nil {
+		t.Fatal(err)
+	}
+	check("disarmed and armed during the armed start", false)
 }
 
 func TestSelect_NoMeansIsRefused(t *testing.T) {
