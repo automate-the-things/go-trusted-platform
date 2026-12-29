@@ -207,7 +207,7 @@ func TestRedfishPaths_ServiceKeepsTheFirstCachedClient(t *testing.T) {
 		// A concurrent caller caches its client while this one is built.
 		svc.cacheMu.Lock()
 		defer svc.cacheMu.Unlock()
-		svc.cacheLocked(profileID, winner)
+		svc.cacheLocked(profileID, newCachedClient(winner, Config{Address: "198.51.100.7"}))
 		return loser, nil
 	}}
 	svc, err := NewService(ServiceParams{

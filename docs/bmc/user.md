@@ -29,8 +29,10 @@ defaults and putting them under the platform's control.
 1. **Network reachability.** IPMI is UDP `623`. Redfish and vendor CGI are HTTPS
    `443`. **You will need both**, even for a profile configured as IPMI: virtual
    media has no IPMI equivalent, so the platform quietly opens an HTTPS
-   connection to the same host on 443 for it. The HTTPS side must speak TLS 1.3;
-   the platform refuses a BMC that offers only older versions.
+   connection to the same host on 443 for it. It does not when the profile has
+   a port other than 623 or 443: use a Redfish profile for such a controller.
+   The HTTPS side must speak TLS 1.3; the platform refuses a BMC that offers
+   only older versions.
 2. **A BMC account.** Username and password. Do not put the password on a
    command line; use `--bmc-pass-file` with the file at mode `0600`, or a
    `kms://` reference in configuration.
@@ -179,6 +181,12 @@ would boot from disk and you would watch an install that never started. The
 bootstrap orchestrator clears the override explicitly when it finishes; if you
 set one by hand, clear it by hand.
 
+**A PXE boot fails on a Supermicro board whose Redfish port is not 443.** The
+board needs an IPMI command for it, and the platform does not send the account to
+port 623 of that address, because another controller can answer there. The
+platform reports the refusal instead of a boot that the firmware would ignore.
+Use an IPMI profile or virtual media for such a board.
+
 **Virtual media needs HTTPS to the BMC even on an IPMI profile.** If mounting
 fails while power control works, check that port 443 is reachable, not port 623.
 In standalone mode pass `--bmc-protocol redfish` for the media commands:
@@ -294,6 +302,63 @@ still a complete record. **If `dane-publish` fails, the certificate is already
 installed** — DNS was simply unavailable. Re-run enrollment once DNS is back;
 nothing is broken in the meantime.
 
+### One address, several controllers
+
+A controller is an address and an HTTPS port. When port forwarding puts several
+BMCs behind one address, give each its own profile and its own device. The
+account of the controller on the standard port is stored as `bmc/<address>`, any
+other as `bmc/<address>:<port>`. An IPMI profile on port 623 is the controller on
+443 and shares its account. A Redfish profile on port 623 is a controller of its
+own.
+
+An IPMI profile on a UDP port other than 623 is also a controller of its own. Its
+account is stored as `bmc/<address>:udp-<port>`, so a Redfish profile on the same
+port number has another account. The platform does not know the HTTPS port of such
+a controller and refuses its certificate operations, enrollment with a certificate
+included. Use a Redfish profile of the controller for them.
+
+Older releases stored every account as `bmc/<address>` and recorded neither the
+account's controller nor the port of an enrolled device. After an upgrade, the
+platform cannot tell which controller such a record belongs to when a profile or
+an enrollment puts a controller on another port at that address. It then refuses
+the stored account for every controller at the address, and refuses to guess the
+enrolled device, with an error that says so (REST `409`, gRPC
+`FailedPrecondition`). Nothing is sent to a BMC. The steps below record
+the controller with its account, which settles it for good. An address with one controller on the standard port needs no action.
+
+To upgrade such an address:
+
+1. Find out which account each controller accepts, for example with a standalone
+   command against each port. Enter that account in the controller's profile.
+2. Delete the ambiguous account. This also removes its history, so note it
+   first if you still need it:
+
+   ```bash
+   platformctl kms secrets delete bmc/192.0.2.10
+   ```
+
+3. Enroll each controller again and name its device:
+
+   ```bash
+   platformctl bmc enroll --profile-id 7 --device-id 20
+   platformctl bmc enroll --profile-id 8 --device-id 21
+   ```
+
+An enrollment that fails after its `credentials` step has already stored the
+account with its controller, so repeat only that enrollment. Do this while the
+profiles of all controllers at the address exist. If the profile of
+the controller on the other port was deleted before the upgrade, nothing shows
+the platform that the address was shared, so delete `bmc/<address>` yourself.
+
+Older releases also published the TLSA records of every controller under port 443.
+When you enroll a controller on another port again, the platform remembers the
+certificate it had there, and `cert restore` later removes the record of that
+certificate. A record under port 443 that belongs to no enrolled controller the
+platform knows is left in place, and the restore names it in its
+`dane-unpublish-legacy` step. Delete it if it is not of the controller on port 443.
+If it is, for example because that controller's certificate was renewed since its
+enrollment, enroll that controller again. Then run the restore again.
+
 ---
 
 ## Certificates afterwards
@@ -334,7 +399,8 @@ platformctl bmc cert restore --profile-id 42 --factory
 `--factory` is required and has no shorthand. Restore tells the BMC to generate
 a fresh self-signed certificate, deletes the platform's pin, removes the DANE
 records and clears the enrollment record. It is not reversible without
-re-enrolling, and it does **not** reinstall your backup.
+re-enrolling, and it does **not** reinstall your backup. Read its steps: one that
+is not `ok` names what is left to do.
 
 ---
 
@@ -475,10 +541,12 @@ Standalone uses your flags; daemon mode uses the device profile and the
 platform trust chain. A profile with stale credentials fails only in daemon
 mode.
 
-**A profile's address or credentials changed and the daemon still uses the old
-ones.**
-BMC clients are cached per profile for the life of the process and are not
-invalidated when a profile changes. Restart `platformd`.
+**A profile's credentials changed and the daemon still uses the old ones.**
+The next operation reads the profile and the stored account again, so no restart
+is needed. But an account stored by enrollment replaces the profile's: change or
+delete the stored one (`bmc/<address>`, or `bmc/<address>:<port>` for a port
+other than 443, or 623 with IPMI; `bmc/<address>:udp-<port>` for IPMI on a port
+other than 623).
 
 ---
 
