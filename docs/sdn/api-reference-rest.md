@@ -1,13 +1,12 @@
 # SDN REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-30
-> The `/api/v1/sdn` routes of platformd's two REST stacks.
+> **Status: REFERENCE** · Scope: the `/api/v1/sdn` routes of platformd's two REST stacks · Last verified: 2026-12-23
 
 Base URL: `https://localhost:8443/api/v1/sdn`
 
 Two REST stacks serve `/api/v1/sdn`, and which one runs depends on how
 platformd starts (the overlay has the same split, see
-[overlay/api-reference-rest.md](overlay/api-reference-rest.md)):
+[REST reference](overlay/api.md#rest-reference)):
 
 | Property | Webservice | Daemon-only REST (`serve --enable-rest`) |
 |----------|------------|------------------------------------------|
@@ -16,7 +15,7 @@ platformd starts (the overlay has the same split, see
 | Response body | the platform envelope (`{code, error, success, payload}`) with the response message as `payload` | the response message itself |
 | Unknown body fields, query parameters | ignored | `400` |
 
-## Wire Shape (#445)
+## Wire Shape
 
 Both stacks call the daemon's gRPC `SDNService` and speak its `platform.v1`
 messages. Every bridge, port, flow, VLAN and policy route reads the request
@@ -30,15 +29,16 @@ values fill the request fields of the same name (`bridge_id`, `port_id`,
 `vlan_id`, `policy_id`) and override the body's. On the daemon a dotted query
 name reaches into a message field and a label key follows the map name, so a
 list request pages and selects with `pagination.page`, `pagination.pageSize`
-and `selector.matchLabels.<key>`; the JavaScript SDK sends exactly these, and
-the old `page`, `limit` and `label_<key>` names are `400`. Every route answers `200`,
-creates included. The zone routes keep the REST zone document (see Network
-Zone API). The Go SDK's REST transport uses this table against either stack.
+and `selector.matchLabels.<key>`; the JavaScript SDK sends exactly these. The
+daemon answers `400` for a query name the request does not have. Every route
+answers `200`, except the creates marked `201` in the table and `POST /zones`.
+The zone routes use the REST zone document (see Network Zone API). The Go SDK's REST transport uses this table against either stack.
 
 A service error maps to its HTTP status: `InvalidArgument` is `400` (the
 webservice also maps `OutOfRange` to `400`), `NotFound` `404`,
-`AlreadyExists` and `FailedPrecondition` `409` (#665), `Unavailable` (or no SDN
-service) `503`, and anything else `500`. The daemon's error body is
+`AlreadyExists`, `FailedPrecondition` and `Aborted` `409`, `Unauthenticated`
+`401`, `PermissionDenied` `403`, `Unimplemented` `501`, `Unavailable` (or no SDN
+service) `503`, `DeadlineExceeded` `504`, and anything else `500`. The daemon's error body is
 `{error, code, timestamp}`.
 
 | Route | Body | Response | Stack |
@@ -46,7 +46,7 @@ service) `503`, and anything else `500`. The daemon's error body is
 | `POST /bridges` | `CreateBridgeRequest` | `CreateBridgeResponse` | both |
 | `GET /bridges` | `ListBridgesRequest` (optional) | `ListBridgesResponse` | both |
 | `GET /bridges/{id}` | — | `GetBridgeResponse` | both |
-| `DELETE /bridges/{id}` | — | `DeleteBridgeResponse` | both |
+| `DELETE /bridges/{id}` (`?force=true` for a bridge that still has ports) | — | `DeleteBridgeResponse` | both |
 | `POST /bridges/{bridge_id}/ports` | `AddPortRequest` | `AddPortResponse` | both |
 | `GET /bridges/{bridge_id}/ports` | `ListPortsRequest` (optional) | `ListPortsResponse` | both |
 | `DELETE /bridges/{bridge_id}/ports/{port_id}` | — | `DeletePortResponse` | both |
@@ -64,11 +64,12 @@ service) `503`, and anything else `500`. The daemon's error body is
 | `POST`, `GET` `/bridges/{bridge_id}/vlans` | as `/vlans` | as `/vlans` | webservice |
 | `DELETE /vlans/{vlan_id}?bridge_id=` | — | `DeleteVLANResponse` | both |
 | `POST /policies` | `ApplyPolicyRequest` | `ApplyPolicyResponse` | both (webservice answers `201`) |
+| `POST /policies/create` | `CreatePolicyRequest` | `CreatePolicyResponse` | both (`201`; `409` when the ID is taken) |
 | `GET /policies` | `ListPoliciesRequest` (optional) | `ListPoliciesResponse` | both |
 | `GET /policies/{policy_id}` | — | `GetPolicyResponse` | both |
 | `DELETE /policies/{policy_id}` | — | `DeletePolicyResponse` | both |
 
-### Scopes (daemon stack, #997)
+### Scopes (daemon stack)
 
 Every daemon route needs the `sdn` scope the gRPC catalog gives its
 `SDNService` rpc: no credential answers `401`, a credential without the scope
@@ -77,16 +78,9 @@ Every daemon route needs the `sdn` scope the gRPC catalog gives its
 | Route | Scope |
 |-------|-------|
 | every `GET` (bridges, ports, port state and stats, flows, VLANs, policies, zones) | `sdn:read` |
-| `POST /bridges`, `POST /bridges/{bridge_id}/ports`, `PUT .../ports/{port_id}/state`, `POST .../ports/{port_id}/auth`, `POST /flows`, `POST /vlans`, `POST /policies`, `POST /zones`, `PUT /zones/{name}` | `sdn:write` |
+| `POST /bridges`, `POST /bridges/{bridge_id}/ports`, `PUT .../ports/{port_id}/state`, `POST .../ports/{port_id}/auth`, `POST /flows`, `POST /vlans`, `POST /policies`, `POST /policies/create`, `POST /zones`, `PUT /zones/{name}` | `sdn:write` |
 | `DELETE /bridges/{bridge_id}/ports/{port_id}/auth` (`RevokePortAuth`) | `sdn:write` |
 | `DELETE /bridges/{id}`, `DELETE .../ports/{port_id}`, `DELETE /flows`, `DELETE /vlans/{vlan_id}`, `DELETE /policies/{policy_id}`, `DELETE /zones/{name}` | `sdn:delete` |
-
-Until #445 both stacks answered flat REST documents (a bridge as `name`,
-`type` `"ovs"` and `created_at`; a delete as `{success, message}`; the port
-state as `bridge_id`, `port_id` and `admin_state`), read flat REST bodies
-(the daemon refused the SDK's `adminState`), answered creates with `201`, and
-the daemon served `GET /topology`, `DELETE /flows/{id}` and the bridge-scoped
-flow routes, which no client called. Those routes are gone.
 
 A flow or VLAN created through `/bridges/{name}/flows` or
 `/bridges/{bridge_id}/vlans` must still carry its `config`; the path fills in
@@ -99,7 +93,8 @@ the config's bridge, never the rest of the request.
 `fail_mode` is written in the same Open vSwitch transaction that creates the
 bridge, so a `secure` bridge never runs as a standalone learning switch; an
 invalid `fail_mode` is `400` and creates nothing. A bridge is addressed by
-name or UUID.
+name or UUID. Deleting a bridge that still has ports is `409` without
+`force=true`.
 
 ## Ports
 
@@ -137,17 +132,16 @@ authentication is not enforced on the switch` (`policy.ErrPortAuthNotEnforced`,
 `FailedPrecondition`): nothing enforces port authentication on the switch, so
 nothing is recorded. The Go SDK's REST transport reads that `409` as
 `AlreadyExists` on the `POST` and as `FailedPrecondition` on the `DELETE`, and
-keeps the message. [api.md](api.md) §4 names what is
-missing. Until #304 these routes answered `200` for any certificate inside
-its validity window, and the webservice answered `500` for a
-`FailedPrecondition`; until #445 the daemon did not serve them.
+keeps the message. See
+[api.md](api.md#4-port-authentication-and-policy).
 
 ## Flows
 
 `AddFlowRequest.config` carries the `bridgeId`, `table`, `priority`, `match`
 and `actions`. A flow's ID is its cookie, so `DELETE /flows` with
 `{"bridgeId": ..., "flowId": ...}` removes exactly that flow; an ID that names
-no flow is `400`.
+no flow is `400`. A flow that a policy installed is `409`: delete the policy
+instead.
 
 The service writes every `match` field and action into the Open vSwitch flow
 (`pkg/api/daemon/sdn_flow_codec.go`). IP matches add the `dl_type` their
@@ -198,8 +192,13 @@ parameters. Get and delete take the policy ID or name; delete with
 `?match=id` removes only the policy whose ID is exactly the segment (the
 console's row delete), and any other `match` value is a `400`. A policy ID
 containing `/` is sent percent-encoded (`%2F`). Errors: `400` for a
-missing `name`; `404` for an unknown policy; `409` when a policy with the
-same name exists.
+missing `name`, an unknown `type`, or a policy and rule priority that add up
+to a value outside 0–65535; `403` for a caller of a tenant other than the
+system tenant; `404` for an unknown policy or target bridge; `409` when
+another policy has the same name or already owns a flow the rules need.
+
+`POST /policies` with a `policyId` replaces that policy. `POST
+/policies/create` never replaces one: an ID that exists is `409`.
 
 ## Error Codes
 
@@ -207,10 +206,13 @@ HTTP status codes:
 
 - 400: Bad Request (invalid parameters)
 - 401: Unauthorized
+- 403: Forbidden (missing role or scope)
 - 404: Not Found
 - 409: Conflict (e.g., bridge exists)
 - 500: Internal Server Error
+- 501: Not Implemented
 - 503: Service Unavailable (the backing service is not wired)
+- 504: Gateway Timeout
 
 ## Network Zone API
 
@@ -221,7 +223,7 @@ Two stacks serve these paths with the same object shapes: the webservice
 service exists — the surface the WebUI uses) wraps each response in the
 standard platform envelope (`{code, error, success, payload}`); the
 daemon's standalone REST server (`pkg/api/rest/sdn_handlers.go`, only
-when `EnableREST` is set) returns the body bare.
+with `serve --enable-rest`) returns the body bare.
 
 On the webservice these routes are admin-gated — a zone defines what may
 reach what, so every endpoint below requires an authenticated caller
@@ -303,7 +305,7 @@ filters results.
       "lifecycle_role": "provisioning",
       "services": ["dhcp", "tftp", "http", "dns", "acme"],
       "allow_to": [{"zone": "control-plane", "services": ["tftp", "http", "dns", "acme"]}],
-      "numbering": {"vlan": 405, "subnet4": "192.0.2.0/24", "gateway": "192.0.2.1"},
+      "numbering": {"vlan": 605, "subnet4": "10.6.5.0/24", "gateway": "10.6.5.1"},
       "created_at": "2026-10-01T00:00:00Z",
       "updated_at": "2026-10-01T00:00:00Z"
     }
@@ -333,5 +335,3 @@ Delete an owner-defined zone, or omit an optional built-in. `fabric`,
 ```json
 {"deleted": true, "restart_required": true}
 ```
-
-There is no `PUT /api/v1/sdn/networks/{network}/zone`: networks are zones.

@@ -6,7 +6,7 @@ The `daemon` package provides the complete implementation of the platformd gRPC 
 
 The platformd daemon is the core service management layer for the go-trusted-platform project. It provides:
 
-- **Service Lifecycle Management**: Start, stop, restart platform services (TPM, SDN, Compute, DNS, ACME, WebService, Attestation)
+- **Service Listing**: Lists the platform services (TPM, SDN, Compute, DNS, ACME, WebService, Attestation) and reports their state. Services are not started, stopped or restarted through the API; restart the daemon instead
 - **System Monitoring**: Real-time status, health checks, and version information
 - **Event Streaming**: Live events, logs, and metrics via gRPC streams
 - **Configuration Management**: Runtime configuration access and updates
@@ -202,9 +202,6 @@ svc.PublishMetric(&platformv1.MetricData{
 
 ### Service Management
 
-- **StartService** - Starts a managed service
-- **StopService** - Stops a managed service
-- **RestartService** - Restarts a managed service
 - **GetServiceStatus** - Returns status of a specific service
 - **ListServices** - Returns list of all managed services
 

@@ -14,15 +14,16 @@
 package platform
 
 import (
-	"context"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -33,9 +34,19 @@ func (h *PlatformHandlers) ListServices(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ctx := r.Context()
-	resp, err := h.servicesManager.ListServices(ctx, &platformv1.ListServicesRequest{})
+	filter, err := serviceListFilterFromQuery(r.URL.RawQuery)
 	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+
+	ctx := r.Context()
+	resp, err := h.servicesManager.ListServices(ctx, filter)
+	if err != nil {
+		if status.Code(err) == codes.InvalidArgument {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
 		h.respWriter.Error500(w, r, err)
 		return
 	}
@@ -69,6 +80,75 @@ func (h *PlatformHandlers) ListServices(w http.ResponseWriter, r *http.Request) 
 }
 
 // GetService handles GET /api/v1/platform/services/{service}
+// errServiceListFilter is a types or statuses query value that names no
+// daemon service type or status, or a query string that does not parse.
+type errServiceListFilter struct {
+	msg string
+}
+
+// Error implements the error interface.
+func (e errServiceListFilter) Error() string {
+	return "list services: " + e.msg
+}
+
+// serviceListFilterFromQuery reads the types and statuses query parameters,
+// each repeated or comma-separated, as the daemon's /api/v1/services route
+// reads them: service names ("tpm") and lower-case status names
+// ("running"). A query that does not parse, or a value that names no
+// service type or status, is errServiceListFilter, so a bad filter never
+// widens the list to every service (#3463).
+func serviceListFilterFromQuery(rawQuery string) (*platformv1.ListServicesRequest, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, errServiceListFilter{msg: "query: " + err.Error()}
+	}
+	req := &platformv1.ListServicesRequest{}
+	for _, name := range serviceListFilterNames(query["types"]) {
+		t := serviceTypeFromName(name)
+		if t == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+			return nil, errServiceListFilter{msg: "type " + strconv.Quote(name) + " names no daemon service type"}
+		}
+		req.Types = append(req.Types, t)
+	}
+	for _, name := range serviceListFilterNames(query["statuses"]) {
+		st := serviceStatusFromName(name)
+		if st == platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED {
+			return nil, errServiceListFilter{msg: "status " + strconv.Quote(name) + " names no service status"}
+		}
+		req.Statuses = append(req.Statuses, st)
+	}
+	return req, nil
+}
+
+// serviceListFilterNames splits a filter's query values, each repeated or
+// comma-separated, into names. An empty name is kept: it names nothing, so
+// the filter refuses it.
+func serviceListFilterNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		names = append(names, strings.Split(v, ",")...)
+	}
+	return names
+}
+
+// serviceStatusFromName maps a lower-case status name, as
+// serviceStatusToString renders it, back to its ServiceStatus; any other
+// name is SERVICE_STATUS_UNSPECIFIED.
+func serviceStatusFromName(name string) platformv1.ServiceStatus {
+	for _, st := range []platformv1.ServiceStatus{
+		platformv1.ServiceStatus_SERVICE_STATUS_STOPPED,
+		platformv1.ServiceStatus_SERVICE_STATUS_STARTING,
+		platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
+		platformv1.ServiceStatus_SERVICE_STATUS_STOPPING,
+		platformv1.ServiceStatus_SERVICE_STATUS_ERROR,
+	} {
+		if serviceStatusToString(st) == name {
+			return st
+		}
+	}
+	return platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED
+}
+
 func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	if h.servicesManager == nil {
 		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
@@ -78,12 +158,27 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	serviceName := vars["service"]
 
-	ctx := r.Context()
+	// A name the daemon does not know is a missing service, as the
+	// daemon's REST, MCP and QUIC routes answer it (404/NotFound), and the
+	// manager is not asked (#3463).
 	svcType := serviceTypeFromName(serviceName)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		h.respWriter.Error404(w, r, ErrServiceNotFound{ServiceName: serviceName})
+		return
+	}
+
+	ctx := r.Context()
 	resp, err := h.servicesManager.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
 	if err != nil {
+		// The manager refusing the service type itself (an enum value it
+		// does not serve) is the caller's error, as its InvalidArgument
+		// says on every other transport (#3429).
+		if status.Code(err) == codes.InvalidArgument {
+			h.respWriter.Error400(w, r, errUnknownServiceName{name: serviceName})
+			return
+		}
 		h.respWriter.Error404(w, r, ErrServiceNotFound{ServiceName: serviceName})
 		return
 	}
@@ -109,111 +204,15 @@ func (h *PlatformHandlers) GetService(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, svcInfo)
 }
 
-// StartService handles POST /api/v1/platform/services/{service}/start
-func (h *PlatformHandlers) StartService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	_, err := h.servicesManager.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		// Check for specific error types
-		h.writeServiceError(w, r, err, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	})
+// errUnknownServiceName is a {service} whose service type the manager
+// refuses as InvalidArgument.
+type errUnknownServiceName struct {
+	name string
 }
 
-// StopService handles POST /api/v1/platform/services/{service}/stop
-func (h *PlatformHandlers) StopService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	_, err := h.servicesManager.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		h.writeServiceError(w, r, err, ErrServiceStopFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	})
-}
-
-// RestartService handles POST /api/v1/platform/services/{service}/restart
-func (h *PlatformHandlers) RestartService(w http.ResponseWriter, r *http.Request) {
-	if h.servicesManager == nil {
-		h.respWriter.Error500(w, r, ErrServiceRegistryNotConfigured{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	serviceName := vars["service"]
-
-	ctx := r.Context()
-	svcType := serviceTypeFromName(serviceName)
-
-	// Use a reasonable timeout for restart operations
-	restartCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	_, err := h.servicesManager.RestartService(restartCtx, &platformv1.RestartServiceRequest{
-		Service:        svcType,
-		TimeoutSeconds: 30,
-	})
-	if err != nil {
-		h.writeServiceError(w, r, err, ErrServiceStartFailed{ServiceName: serviceName, Reason: err.Error()})
-		return
-	}
-
-	h.respWriter.Success200(w, r, ServiceActionResponse{
-		Service: serviceName,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	})
-}
-
-// writeServiceError answers a failed start, stop or restart. A classified
-// gRPC status (a refused process-owned service, an unknown service, one
-// already running or not running) goes through the shared protorest mapper,
-// so REST answers it with the same class as every other transport. Anything
-// unclassified is a failure of the verb itself and stays a 500.
-func (h *PlatformHandlers) writeServiceError(w http.ResponseWriter, r *http.Request, err error, failure error) {
-	switch status.Code(err) {
-	case codes.Unknown, codes.Internal:
-		h.respWriter.Error500(w, r, failure)
-	default:
-		protorest.WriteError(w, r, h.respWriter, err)
-	}
+// Error implements the error interface.
+func (e errUnknownServiceName) Error() string {
+	return "service " + e.name + " names no daemon service type"
 }
 
 // serviceStatusToString converts a protobuf ServiceStatus to string

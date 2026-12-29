@@ -125,7 +125,7 @@ var (
 		"name": str, "generateName": str, "namespace": str,
 		"labels": part(dict(nil, strNode)), "annotations": part(dict(nil, strNode)),
 		"uid": {}, "resourceVersion": {}, "generation": {}, "creationTimestamp": {},
-		"deletionTimestamp": {}, "deletionGracePeriodSeconds": {}, "ownerReferences": {},
+		"deletionTimestamp": {}, "deletionGracePeriodSeconds": num64, "ownerReferences": {},
 		"finalizers": {}, "managedFields": {}, "selfLink": {},
 	})
 	labelSelector = anyNode
@@ -139,8 +139,8 @@ var seccompLike = obj(map[string]field{
 })
 
 var securityCommon = map[string]field{
-	"runAsUser":       is(rLaunchPolicy, nil),
-	"runAsGroup":      is(rLaunchPolicy, nil),
+	"runAsUser":       is(rLaunchPolicy, num64Node),
+	"runAsGroup":      is(rLaunchPolicy, num64Node),
 	"runAsNonRoot":    is(rLaunchPolicy, nil),
 	"seccompProfile":  part(seccompLike),
 	"appArmorProfile": part(seccompLike),
@@ -160,7 +160,7 @@ func with(base map[string]field, more map[string]field) map[string]field {
 }
 
 var podSecurity = obj(with(securityCommon, map[string]field{
-	"fsGroup":                  is(rLaunchPolicy, nil),
+	"fsGroup":                  is(rLaunchPolicy, num64Node),
 	"fsGroupChangePolicy":      is(rLaunchPolicy, nil),
 	"supplementalGroups":       is(rLaunchPolicy, nil),
 	"supplementalGroupsPolicy": is(rLaunchPolicy, nil),
@@ -283,7 +283,7 @@ var volume = obj(with(volumeSources, map[string]field{
 	"secret":                is(rSecret, nil),
 	"persistentVolumeClaim": is(rVolumeClaim, nil),
 	"projected": part(obj(map[string]field{
-		"defaultMode": {},
+		"defaultMode": num,
 		"sources":     part(list(projection)),
 	})),
 	"downwardAPI": is(rFrontField, nil),
@@ -317,7 +317,7 @@ var podSpec = obj(map[string]field{
 	"topologySpreadConstraints":     is(rSpread, nil),
 	"tolerations":                   is(rTolerations, nil),
 	"priorityClassName":             is(rPriority, strNode),
-	"priority":                      is(rPriority, nil),
+	"priority":                      is(rPriority, numNode),
 	"preemptionPolicy":              is(rPriority, nil),
 	"serviceAccountName":            is(rServiceAccount, strNode),
 	"serviceAccount":                is(rServiceAccount, strNode),
@@ -331,8 +331,8 @@ var podSpec = obj(map[string]field{
 	"hostUsers":                     is(rLaunchPolicy, nil),
 	"imagePullSecrets":              when(truthy(rPullSecret), nil),
 	"enableServiceLinks":            when(unless(rServiceLinks, false), nil),
-	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), nil),
-	"activeDeadlineSeconds":         is(rFrontField, nil),
+	"terminationGracePeriodSeconds": when(unless(rFrontField, 30), num64Node),
+	"activeDeadlineSeconds":         is(rFrontField, num64Node),
 	"dnsPolicy":                     when(unless(rFrontField, "ClusterFirst", "ClusterFirstWithHostNet"), strNode),
 	"dnsConfig":                     is(rFrontField, nil),
 	"hostAliases":                   is(rFrontField, nil),
@@ -355,16 +355,16 @@ var podSpec = obj(map[string]field{
 var podTemplate = obj(map[string]field{"metadata": part(metadataNode), "spec": part(podSpec)})
 
 var deploymentSpec = obj(map[string]field{
-	"replicas": is(rReplicas, nil),
+	"replicas": is(rReplicas, numNode),
 	"selector": part(labelSelector),
 	"template": part(podTemplate),
 	"strategy": part(obj(map[string]field{
 		"type":          when(byValue(map[string]*Rule{"RollingUpdate": rRolling, "Recreate": rRecreate}, rFrontField), nil),
 		"rollingUpdate": is(rRolling, nil),
 	})),
-	"revisionHistoryLimit":    is(rRevisions, nil),
-	"progressDeadlineSeconds": when(unless(rFrontField, 600), nil),
-	"minReadySeconds":         when(unless(rFrontField, 0), nil),
+	"revisionHistoryLimit":    is(rRevisions, numNode),
+	"progressDeadlineSeconds": when(unless(rFrontField, 600), numNode),
+	"minReadySeconds":         when(unless(rFrontField, 0), numNode),
 	"paused":                  when(truthy(rFrontField), nil),
 })
 
@@ -407,7 +407,7 @@ var pvcSpec = obj(map[string]field{
 var pvcTemplate = obj(map[string]field{"metadata": part(metadataNode), "spec": part(pvcSpec), "status": {}, "apiVersion": {}, "kind": {}})
 
 var statefulSetSpec = obj(map[string]field{
-	"replicas":             is(rReplicas, nil),
+	"replicas":             is(rReplicas, numNode),
 	"selector":             part(labelSelector),
 	"template":             part(podTemplate),
 	"serviceName":          is(rHeadless, nil),
@@ -417,8 +417,8 @@ var statefulSetSpec = obj(map[string]field{
 		"type":          when(byValue(map[string]*Rule{"RollingUpdate": rRolling}, rFrontField), nil),
 		"rollingUpdate": is(rRolling, nil),
 	})),
-	"revisionHistoryLimit":                 is(rRevisions, nil),
-	"minReadySeconds":                      when(unless(rFrontField, 0), nil),
+	"revisionHistoryLimit":                 is(rRevisions, numNode),
+	"minReadySeconds":                      when(unless(rFrontField, 0), numNode),
 	"persistentVolumeClaimRetentionPolicy": is(rFrontField, nil),
 	"ordinals":                             is(rFrontField, nil),
 })
@@ -430,24 +430,24 @@ var daemonSetSpec = obj(map[string]field{
 		"type":          when(byValue(map[string]*Rule{"RollingUpdate": rRolling}, rFrontField), nil),
 		"rollingUpdate": is(rRolling, nil),
 	})),
-	"revisionHistoryLimit": is(rRevisions, nil),
-	"minReadySeconds":      when(unless(rFrontField, 0), nil),
+	"revisionHistoryLimit": is(rRevisions, numNode),
+	"minReadySeconds":      when(unless(rFrontField, 0), numNode),
 })
 
 var jobSpec = obj(map[string]field{
 	"template":                part(podTemplate),
-	"parallelism":             is(rJob, nil),
-	"completions":             is(rJob, nil),
-	"backoffLimit":            is(rJob, nil),
-	"activeDeadlineSeconds":   is(rJob, nil),
-	"ttlSecondsAfterFinished": is(rJob, nil),
+	"parallelism":             is(rJob, numNode),
+	"completions":             is(rJob, numNode),
+	"backoffLimit":            is(rJob, numNode),
+	"activeDeadlineSeconds":   is(rJob, num64Node),
+	"ttlSecondsAfterFinished": is(rJob, numNode),
 	"selector":                part(labelSelector),
 	"manualSelector":          when(truthy(rFrontField), nil),
 	"completionMode":          when(unless(rFrontField, "NonIndexed"), nil),
 	"suspend":                 when(truthy(rFrontField), nil),
 	"podFailurePolicy":        is(rFrontField, nil),
-	"backoffLimitPerIndex":    is(rFrontField, nil),
-	"maxFailedIndexes":        is(rFrontField, nil),
+	"backoffLimitPerIndex":    is(rFrontField, numNode),
+	"maxFailedIndexes":        is(rFrontField, numNode),
 	"podReplacementPolicy":    when(unless(rFrontField, "TerminatingOrFailed"), nil),
 	"successPolicy":           is(rFrontField, nil),
 	"managedBy":               is(rFrontField, nil),
@@ -459,9 +459,9 @@ var cronJobSpec = obj(map[string]field{
 	"jobTemplate":                part(obj(map[string]field{"metadata": part(metadataNode), "spec": part(jobSpec)})),
 	"concurrencyPolicy":          when(unless(rFrontField, "Allow"), nil),
 	"suspend":                    when(truthy(rFrontField), nil),
-	"successfulJobsHistoryLimit": is(rJob, nil),
-	"failedJobsHistoryLimit":     is(rJob, nil),
-	"startingDeadlineSeconds":    is(rFrontField, nil),
+	"successfulJobsHistoryLimit": is(rJob, numNode),
+	"failedJobsHistoryLimit":     is(rJob, numNode),
+	"startingDeadlineSeconds":    is(rFrontField, num64Node),
 })
 
 var serviceSpec = obj(map[string]field{
@@ -471,7 +471,7 @@ var serviceSpec = obj(map[string]field{
 	"clusterIP": when(byValue(map[string]*Rule{"None": rHeadless}, nil), strNode),
 	"ports": part(list(obj(map[string]field{
 		"name": str, "port": num, "targetPort": {}, "protocol": str, "appProtocol": str,
-		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, 2), node: numNode},
+		"nodePort": {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:ports", "", "f:nodePort"}, []string{"f:spec", "f:ports", "", "f:port"}, 2), node: numNode},
 	}))),
 	"selector":              part(dict(nil, strNode)),
 	"clusterIPs":            {},
@@ -483,7 +483,7 @@ var serviceSpec = obj(map[string]field{
 	// Kubernetes' default for every LoadBalancer, and the ports it allocates
 	// are not ones the workload asked for.
 	"allocateLoadBalancerNodePorts": boolean,
-	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, -1), node: numNode},
+	"healthCheckNodePort":           {pickIn: explicitPort(rNodePort, []string{"f:spec", "f:healthCheckNodePort"}, []string{"f:spec", "f:externalTrafficPolicy"}, -1), node: numNode},
 	"sessionAffinity":               when(unless(rFrontField, "None"), nil),
 	"sessionAffinityConfig":         is(rFrontField, nil),
 	"loadBalancerIP":                is(rFrontField, nil),
@@ -497,9 +497,9 @@ var serviceSpec = obj(map[string]field{
 
 var hpaSpec = obj(map[string]field{
 	"scaleTargetRef":                 {},
-	"minReplicas":                    {},
-	"maxReplicas":                    {},
-	"targetCPUUtilizationPercentage": {},
+	"minReplicas":                    num,
+	"maxReplicas":                    num,
+	"targetCPUUtilizationPercentage": num,
 	"metrics": part(list(obj(map[string]field{
 		"type":              when(byValue(map[string]*Rule{"Resource": nil, "ContainerResource": nil}, rFrontField), nil),
 		"resource":          {},
@@ -539,7 +539,7 @@ func init() {
 	kind("", "ConfigMap", v1, rConfigMap, data)
 	kind("", "Secret", v1, rSecret, data)
 	kind("scheduling.k8s.io", "PriorityClass", v1, rPriority,
-		map[string]field{"value": {}, "globalDefault": {}, "preemptionPolicy": {}, "description": {}})
+		map[string]field{"value": num, "globalDefault": {}, "preemptionPolicy": {}, "description": {}})
 	kind("", "Service", v1, rClusterIP, map[string]field{"spec": part(serviceSpec)})
 	kind("networking.k8s.io", "Ingress", v1, rIngress, map[string]field{"spec": part(anyNode)})
 	kind("gateway.networking.k8s.io", "HTTPRoute", gwRoutes, rIngress, map[string]field{"spec": part(anyNode)})
@@ -562,10 +562,10 @@ func init() {
 	// Pod templates outside the table: their kind is API-only, and their Pods
 	// are still walked for host access.
 	kind("apps", "ReplicaSet", v1, rFrontKind, map[string]field{"spec": part(obj(map[string]field{
-		"replicas": {}, "selector": part(labelSelector), "template": part(podTemplate), "minReadySeconds": {},
+		"replicas": num, "selector": part(labelSelector), "template": part(podTemplate), "minReadySeconds": num,
 	}))})
 	kind("", "ReplicationController", v1, rFrontKind, map[string]field{"spec": part(obj(map[string]field{
-		"replicas": {}, "selector": {}, "template": part(podTemplate), "minReadySeconds": {},
+		"replicas": num, "selector": {}, "template": part(podTemplate), "minReadySeconds": num,
 	}))})
 	kind("", "PodTemplate", v1, rFrontKind, map[string]field{"template": part(podTemplate)})
 

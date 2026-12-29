@@ -75,7 +75,7 @@ func wgPeerPub() string {
 func wgConfig() TunnelConfig {
 	return TunnelConfig{
 		Name: "wg-mia", Transport: TransportWireGuard,
-		Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "10.255.1.1/30", TunnelIPv6: "fd00:1::1/64",
+		Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "198.19.1.1/30", TunnelIPv6: "2001:db8:1::1/64",
 		WireGuard: &WireGuardConfig{KeyRef: "kms://platform/tunnel/wg-mia", PeerPublicKey: wgPeerPub(), RemotePort: 51820, ListenPort: 51820},
 	}
 }
@@ -319,7 +319,7 @@ func TestManager_EnsureTunnel_RecreatesAWireGuardDeviceThatDiffers(t *testing.T)
 		"mtu":         func(_ *testing.T, l *vnl.Wireguard, _ *wgtypes.Device, _ *mockNetlinkOps) { l.MTU = 1500 },
 		"down":        func(_ *testing.T, l *vnl.Wireguard, _ *wgtypes.Device, _ *mockNetlinkOps) { l.Flags = 0 },
 		"extra addr": func(t *testing.T, l *vnl.Wireguard, _ *wgtypes.Device, m *mockNetlinkOps) {
-			m.addrs[l.Name] = append(m.addrs[l.Name], tunnelAddr(t, "10.9.9.9/32"))
+			m.addrs[l.Name] = append(m.addrs[l.Name], tunnelAddr(t, "198.18.9.9/32"))
 		},
 		"not a WireGuard link": func(_ *testing.T, l *vnl.Wireguard, _ *wgtypes.Device, m *mockNetlinkOps) {
 			m.links[l.Name] = &vnl.Dummy{LinkAttrs: l.LinkAttrs}
@@ -402,7 +402,7 @@ func TestWireGuardPeerDiff(t *testing.T) {
 		"no endpoint":   func(p *wgtypes.Peer) { p.Endpoint = nil },
 		"keepalive":     func(p *wgtypes.Peer) { p.PersistentKeepaliveInterval = time.Minute },
 		"allowed IPs":   func(p *wgtypes.Peer) { p.AllowedIPs = p.AllowedIPs[:1] },
-		"other network": func(p *wgtypes.Peer) { p.AllowedIPs[0].IP = net.IPv4(10, 9, 9, 0) },
+		"other network": func(p *wgtypes.Peer) { p.AllowedIPs[0].IP = net.IPv4(198, 18, 9, 0) },
 	}
 	for name, mutate := range differs {
 		t.Run("sets a wanted peer whose "+name+" differs", func(t *testing.T) {

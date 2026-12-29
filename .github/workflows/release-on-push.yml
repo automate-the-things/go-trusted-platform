@@ -1,0 +1,103 @@
+# release-on-push: every green push to main publishes an -alpha pre-release
+# (handbook release-versioning.md §5, owner ruling 2123; #3462).
+#
+# When ci.yml (CI) completes with success on a push to main, the tag job
+# checks out the commit CI passed (workflow_run.head_sha) with every tag and
+# asks scripts/release-alpha-next.sh for its tag: the highest v* tag with
+# PATCH bumped and -alpha appended (the rule `make release-alpha` follows),
+# or nothing when a v* tag already names the commit (a hand tag is never
+# tagged twice) or a newer main commit is already released. It pushes that
+# tag on the commit without force, so an existing tag fails the push and is
+# never moved. A tag pushed with the job's GITHUB_TOKEN starts no
+# `push: tags` run of release.yml, so the release job calls release.yml
+# with the tag (workflow_call): the same tag-on-main check, immutability
+# checks and image tags as a hand-pushed tag, with images in the
+# organisation namespace on ghcr.io as release.yml names them.
+#
+# A documentation-only push to main publishes nothing. release.yml takes
+# ci-it-keys and the published integration image from main's CI run of the
+# commit, and that run builds neither on such a push, so a release of it
+# would fail. The tag job therefore reads the jobs of the CI run that started
+# it: a skipped Integration image job ends it with no tag, a successful one
+# goes on, and anything else fails it.
+#
+# One run at a time (concurrency release-on-push, never cancelled): two
+# green pushes in a row are tagged in turn, each from the tags the last run
+# pushed. contents: write is on the tag job only; the release job grants
+# release.yml's job exactly the permissions that job declares.
+name: Release on push
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag the alpha
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write         # the version tag
+      actions: read           # the jobs of the CI run that started this one
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: true   # the tag push below
+
+      - name: Tag the commit main's CI passed
+        id: tag
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The jobs of the CI run's latest attempt. An unreadable reply, a
+          # missing job and any conclusion but success or skipped fail here.
+          image=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?filter=latest&per_page=100" |
+            jq -r '.jobs[] | select(.name == "Integration image") | .conclusion')
+          case "$image" in
+            success) ;;
+            skipped)
+              echo "::notice title=release-on-push::CI built no integration image for $HEAD_SHA (documentation only); nothing to publish"
+              exit 0 ;;
+            *)
+              echo "::error title=release-on-push::the Integration image job of CI run $CI_RUN_ID reads '${image:-missing}', not success or skipped"
+              exit 1 ;;
+          esac
+          tag=$(scripts/release-alpha-next.sh "$HEAD_SHA")
+          if [ -z "$tag" ]; then
+            echo "::notice title=release-on-push::$HEAD_SHA needs no tag; nothing to publish"
+            exit 0
+          fi
+          # No force: a tag that already exists fails the push and is never moved.
+          git push origin "$HEAD_SHA:refs/tags/$tag"
+          echo "::notice title=release-on-push::tagged $HEAD_SHA $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Release
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: write         # the GitHub release and its assets
+      packages: write         # the image tags on ghcr.io
+      actions: read           # ci-it-keys from main's CI run of the tagged commit
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

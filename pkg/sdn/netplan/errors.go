@@ -221,3 +221,24 @@ func (e ErrPlatformHost) Error() string {
 	}
 	return fmt.Sprintf("netplan: platform-VRF host %d does not fit %s (hosts 1-%d)", e.Host, e.Range, MaxPlatformHost)
 }
+
+// ErrVRFNumber is returned when a tenant VRF number is outside
+// 1-MaxTenantVRF (Environment is zero), or an L3VNI is not a tenant L3VNI of
+// the plan's environment (L3VNI and Environment are set).
+type ErrVRFNumber struct {
+	// Number is the refused tenant VRF number.
+	Number uint32
+	// L3VNI is the refused L3VNI.
+	L3VNI uint32
+	// Environment is the plan's environment the L3VNI was checked against;
+	// zero when a tenant VRF number was refused.
+	Environment uint16
+}
+
+// Error implements error.
+func (e ErrVRFNumber) Error() string {
+	if e.Environment != 0 {
+		return fmt.Sprintf("netplan: L3VNI %d is not a tenant L3VNI of environment %d", e.L3VNI, e.Environment)
+	}
+	return fmt.Sprintf("netplan: tenant VRF number %d is outside 1-%d", e.Number, MaxTenantVRF)
+}

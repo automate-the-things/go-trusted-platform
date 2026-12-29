@@ -72,7 +72,7 @@ func testPolicyConfig() *platformv1.PolicyConfig {
 		Name: "web", Type: platformv1.PolicyType_POLICY_TYPE_QOS, Priority: 5, Enabled: true,
 		Rules: []*platformv1.PolicyRule{{
 			RuleId: "r1",
-			Match:  &platformv1.PolicyRuleMatch{SourceIp: "10.0.0.0/8", VlanId: 20},
+			Match:  &platformv1.PolicyRuleMatch{SourceIp: "198.18.0.0/15", VlanId: 20},
 			Action: platformv1.PolicyRuleAction_POLICY_RULE_ACTION_RATE_LIMIT, ActionValue: "1mbit",
 		}},
 		Targets: []*platformv1.PolicyTarget{{Type: platformv1.PolicyTargetType_POLICY_TARGET_TYPE_PORT, Id: "eth1"}},
@@ -97,7 +97,7 @@ func TestSDKRESTRoundTrip(t *testing.T) {
 		{
 			name: "CreateBridge",
 			req: &platformv1.CreateBridgeRequest{Config: &platformv1.BridgeConfig{
-				Name: "br0", Type: platformv1.BridgeType_BRIDGE_TYPE_OVS, Controllers: []string{"tcp:10.0.0.1:6653"}}},
+				Name: "br0", Type: platformv1.BridgeType_BRIDGE_TYPE_OVS, Controllers: []string{"tcp:192.0.2.1:6653"}}},
 			resp: &platformv1.CreateBridgeResponse{Status: ok, Bridge: testBridge()},
 		},
 		{
@@ -227,7 +227,7 @@ func TestSDKRESTZoneRoundTrip(t *testing.T) {
 	stamp := timestamppb.New(time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC))
 	zone := &platformv1.NetworkZone{
 		Config: cfg, CreatedAt: stamp, UpdatedAt: stamp, RestartRequired: true,
-		Numbering: &platformv1.NetworkZoneNumbering{Vlan: 112, Subnet4: "10.0.12.0/24", Gateway: "10.0.12.1"},
+		Numbering: &platformv1.NetworkZoneNumbering{Vlan: 112, Subnet4: "198.51.100.0/24", Gateway: "198.51.100.1"},
 	}
 	server := &zoneSDNServer{zone: zone}
 	client := connectSDNSDK(t, server)

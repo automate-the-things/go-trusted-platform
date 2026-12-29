@@ -58,9 +58,8 @@ func (e ErrClusterNotConfigured) GRPCStatus() *status.Status {
 // =============================================================================
 
 // ClusterStatusInfo is the protocol-agnostic snapshot of cluster state the
-// ClusterServicer reports. It mirrors the *cluster.ClusterStatus shape used
-// by the build-tagged ClusterService while keeping this file free of any
-// dependency on pkg/cluster (which is only compiled with -tags cluster).
+// ClusterServicer reports. serve's servicer (pkg/app/backends/cluster.go)
+// fills it from the ClusterStatus of the embedded go-quicbaas service.
 type ClusterStatusInfo struct {
 	State        string    `json:"state"`
 	NodeCount    int       `json:"node_count"`
@@ -74,7 +73,8 @@ type ClusterStatusInfo struct {
 }
 
 // ClusterNodeInfo is the protocol-agnostic projection of a cluster member
-// surfaced by ListNodes. Mirrors *cluster.Node minus build-tagged types.
+// surfaced by ListNodes. serve's servicer (pkg/app/backends/cluster.go) fills
+// it from the Raft membership the embedded go-quicbaas service reports.
 type ClusterNodeInfo struct {
 	ID          uint64            `json:"id"`
 	Address     string            `json:"address"`
@@ -95,11 +95,10 @@ type ClusterNodesInfo struct {
 }
 
 // ClusterServicer defines the cluster service operations the gRPC
-// ClusterService delegates to. The interface is tag-agnostic so the daemon
-// can hold a ClusterServicer without pulling in pkg/cluster when building
-// without -tags cluster. A build-tagged adapter (mcp_cluster_adapter.go) can
-// satisfy this interface, but nothing constructs it in any build: every
-// transport answers Unavailable until #336 lands.
+// ClusterService delegates to. serve and every embedded host set the servicer
+// of pkg/app/backends/cluster.go, over the embedded go-quicbaas service,
+// through appbackends.WireSDKBackends. While none is set, every transport
+// answers Unavailable.
 type ClusterServicer interface {
 	// Bootstrap initializes a new cluster with this node as the first
 	// member. Should only be called once on the first node in a new

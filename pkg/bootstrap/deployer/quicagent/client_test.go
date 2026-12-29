@@ -118,11 +118,13 @@ func TestConnectNegotiatesAESGCM(t *testing.T) {
 	}
 }
 
-// promptCtx bounds a call that must fail on its own, well before the
-// deadline.
+// promptCtx bounds a call that must fail on its own, before the deadline. The
+// deadline only tells such a call from one that waits for its context, so it
+// is far above the time the call needs: encoding a frame over the size limit
+// takes seconds under the race detector on a busy machine.
 func promptCtx(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -145,6 +147,9 @@ type failingReader struct{ err error }
 func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestRoundTripBodyFailureReturnsPromptly(t *testing.T) {
+	// Before connectedPair, so the cleanup stops the agent first: roundTrip
+	// does not wait for the agent, which may still hold its temporary file.
+	dst := filepath.Join(t.TempDir(), "dst")
 	c := connectedPair(t)
 	ctx := promptCtx(t)
 	boom := errors.New("body source failed")
@@ -152,7 +157,6 @@ func TestRoundTripBodyFailureReturnsPromptly(t *testing.T) {
 		_, err := io.Copy(w, failingReader{err: boom})
 		return err
 	}
-	dst := filepath.Join(t.TempDir(), "dst")
 	_, err := c.roundTrip(ctx, request{Op: opCopy, Path: dst, Size: 1 << 20}, body)
 	if !errors.Is(err, boom) {
 		t.Fatalf("roundTrip error = %v, want the body error", err)

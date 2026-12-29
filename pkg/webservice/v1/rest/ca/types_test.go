@@ -242,7 +242,7 @@ func TestSANsRequest_JSON(t *testing.T) {
 	t.Run("marshaling with all SAN types", func(t *testing.T) {
 		sans := SANsRequest{
 			DNS:   []string{"example.com", "www.example.com"},
-			IPs:   []string{"192.168.1.1", "10.0.0.1"},
+			IPs:   []string{"192.0.2.1", "198.51.100.1"},
 			Email: []string{"admin@example.com", "security@example.com"},
 			URIs:  []string{"https://example.com/callback", "spiffe://cluster.local/ns/default/sa/service"},
 		}
@@ -330,7 +330,7 @@ func TestCertificateIssueRequest_JSON(t *testing.T) {
 			},
 			SANs: &SANsRequest{
 				DNS: []string{"server.example.com", "api.example.com"},
-				IPs: []string{"192.168.1.100"},
+				IPs: []string{"192.0.2.100"},
 			},
 			ValidDays:    365,
 			KeyAlgorithm: "ECDSA",

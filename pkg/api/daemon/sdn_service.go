@@ -79,6 +79,10 @@ type SDNService struct {
 	// policyStoreErr is the last store write's failure, nil once a write
 	// succeeds: while set, the store on disk is behind the records.
 	policyStoreErr error
+
+	// topologySource is what GetNetworkTopology reads beside the switch;
+	// mu guards it.
+	topologySource topologySource
 }
 
 type bridgeResource struct {
@@ -2547,12 +2551,20 @@ func (s *SDNService) loadPolicyStore() error {
 	if err != nil {
 		return fmt.Errorf("read policy store %s: %w", s.policyStorePath, err)
 	}
+	// The version is read on its own first, so a store of another version
+	// whose fields have a different shape is refused by its version.
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return fmt.Errorf("decode policy store %s: %w", s.policyStorePath, err)
+	}
+	if head.Version != policyStoreVersion {
+		return &ErrPolicyStoreVersion{Path: s.policyStorePath, Found: head.Version, Want: policyStoreVersion}
+	}
 	var file storedPolicies
 	if err := json.Unmarshal(data, &file); err != nil {
 		return fmt.Errorf("decode policy store %s: %w", s.policyStorePath, err)
-	}
-	if file.Version != policyStoreVersion {
-		return fmt.Errorf("policy store %s has version %d, want %d", s.policyStorePath, file.Version, policyStoreVersion)
 	}
 	policies := make(map[string]*policyResource, len(file.Policies))
 	for i, rec := range file.Policies {

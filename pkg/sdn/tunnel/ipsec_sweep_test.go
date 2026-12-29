@@ -663,15 +663,15 @@ func foreignSAFields() map[string]func(s *vnl.XfrmState) {
 		"selector src port": func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{SrcPort: 4500} },
 		"selector dst port": func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{DstPort: 4500} },
 		"selector proto":    func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Proto: vnl.Proto(47)} },
-		"selector src v4":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Src: prefix("10.1.0.0", 16, 32)} },
-		"selector dst v4":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Dst: prefix("10.2.0.5", 32, 32)} },
-		"selector src v6":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Src: prefix("fd00:1::", 64, 128)} },
-		"selector dst v6":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Dst: prefix("fd00:2::1", 128, 128)} },
+		"selector src v4":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Src: prefix("198.18.0.0", 16, 32)} },
+		"selector dst v4":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Dst: prefix("203.0.113.5", 32, 32)} },
+		"selector src v6":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Src: prefix("2001:db8:1::", 64, 128)} },
+		"selector dst v6":   func(s *vnl.XfrmState) { s.Selector = &vnl.XfrmPolicy{Dst: prefix("2001:db8:2::1", 128, 128)} },
 		"selector src addr, zero prefix": func(s *vnl.XfrmState) {
-			s.Selector = &vnl.XfrmPolicy{Src: prefix("10.1.0.0", 0, 32)}
+			s.Selector = &vnl.XfrmPolicy{Src: prefix("198.18.0.0", 0, 32)}
 		},
 		"selector dst addr, zero prefix": func(s *vnl.XfrmState) {
-			s.Selector = &vnl.XfrmPolicy{Dst: prefix("fd00:2::1", 0, 128)}
+			s.Selector = &vnl.XfrmPolicy{Dst: prefix("2001:db8:2::1", 0, 128)}
 		},
 	}
 }

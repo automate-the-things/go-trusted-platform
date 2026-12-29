@@ -264,21 +264,6 @@ func TestPlatformRouter_ServiceEndpoints(t *testing.T) {
 			method: http.MethodGet,
 			path:   "/api/v1/platform/services/tpm",
 		},
-		{
-			name:   "start service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/start",
-		},
-		{
-			name:   "stop service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/stop",
-		},
-		{
-			name:   "restart service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/restart",
-		},
 	}
 
 	for _, tc := range tests {
@@ -291,6 +276,33 @@ func TestPlatformRouter_ServiceEndpoints(t *testing.T) {
 			// Should return 500 since no daemon service is configured
 			if rec.Code != http.StatusInternalServerError {
 				t.Errorf("expected status %d, got %d", http.StatusInternalServerError, rec.Code)
+			}
+		})
+	}
+}
+
+// TestPlatformRouter_NoServiceVerbRoutes proves the service verbs are absent
+// (row daemon, #3329): a start, stop or restart is not routed at all, where
+// it used to reach a handler that refused every service.
+func TestPlatformRouter_NoServiceVerbRoutes(t *testing.T) {
+	logger := logging.DefaultLogger()
+	respWriter := response.NewResponseWriter(logger, nil)
+
+	platformRouter := NewPlatformRouter(logger, respWriter)
+	root, apiRouter := newTestRouter()
+	platformRouter.RegisterRoutes(apiRouter)
+
+	for _, verb := range []string{"start", "stop", "restart"} {
+		t.Run(verb, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/services/tpm/"+verb, nil)
+			var match mux.RouteMatch
+			if root.Match(req, &match) && match.MatchErr == nil {
+				t.Fatalf("POST %s is routed; the service verbs must be absent", req.URL.Path)
+			}
+			rec := httptest.NewRecorder()
+			root.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("POST %s: status %d, want 404 or 405", req.URL.Path, rec.Code)
 			}
 		})
 	}

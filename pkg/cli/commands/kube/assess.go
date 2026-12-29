@@ -18,6 +18,7 @@ package kube
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -51,10 +52,12 @@ func registerAssessFlags(cmd *cobra.Command) {
 	}
 }
 
-// failOn reads --fail-on; set is false when it was not given.
+// failOn reads --fail-on; set is false when it was not given. A given
+// value, an empty one included, is parsed: an empty threshold is refused,
+// never taken for no threshold.
 func failOn(cmd *cobra.Command) (c kubemap.Class, set bool, err error) {
 	f := cmd.Flags().Lookup(failOnFlag)
-	if f == nil || f.Value.String() == "" {
+	if f == nil || !f.Changed {
 		return 0, false, nil
 	}
 	c, err = kubemap.ParseClass(f.Value.String())
@@ -77,7 +80,7 @@ func assess(cmd *cobra.Command, objs []Object) error {
 		return err
 	}
 	rep := buildReport(objs)
-	if err := printReport(printer, format, rep); err != nil {
+	if err := printReport(printer, cmd.OutOrStdout(), format, rep); err != nil {
 		return fmt.Errorf("platformctl kube assess: print the report: %w", err)
 	}
 	if !set {
@@ -203,16 +206,66 @@ func controllerOf(objs []Object, byUID map[string]int, i int, o Object) int {
 		uid, _ := ref["uid"].(string)
 		kind, _ := ref["kind"].(string)
 		j, ok := byUID[uid]
-		if uid == "" || !ok || j < 0 || j == i {
+		if uid == "" || !ok || j < 0 {
 			return -1
 		}
+		// A reference to the object itself is returned as is: it is a loop,
+		// and the chain walk leaves every object on or under a loop listed.
 		owner := objs[j]
-		if owner.Kind != kind || (owner.Namespace != "" && owner.Namespace != o.Namespace) {
+		if owner.Kind != kind || !sameScope(owner, o) {
 			return -1
 		}
 		return j
 	}
 	return -1
+}
+
+// sameScope is true when owner can be o's owner by scope: owner names a
+// namespace and o names the same one, or owner names none and is of a kind
+// known to be cluster-scoped. An omitted namespace is not proof of either: a
+// namespaced owner without one may be in any namespace, and two omitted
+// namespaces do not show the two objects share one (a cluster-scoped
+// dependent cannot have a namespaced owner).
+func sameScope(owner, o Object) bool {
+	if owner.Namespace != "" {
+		return owner.Namespace == o.Namespace
+	}
+	return clusterScopedKind(owner.APIVersion, owner.Kind)
+}
+
+// clusterScopedKind is true for a built-in kind that has no namespace. A kind
+// it does not know, a custom resource's included, is taken to be namespaced:
+// its scope is not proven.
+func clusterScopedKind(apiVersion, kind string) bool {
+	group := ""
+	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
+		group = apiVersion[:i]
+	}
+	return clusterScopedKinds[group+"/"+kind]
+}
+
+// clusterScopedKinds is every built-in kind, by group, that has no namespace.
+var clusterScopedKinds = map[string]bool{
+	"/Namespace": true, "/Node": true, "/PersistentVolume": true, "/ComponentStatus": true,
+	"rbac.authorization.k8s.io/ClusterRole": true, "rbac.authorization.k8s.io/ClusterRoleBinding": true,
+	"apiextensions.k8s.io/CustomResourceDefinition":                 true,
+	"apiregistration.k8s.io/APIService":                             true,
+	"admissionregistration.k8s.io/MutatingWebhookConfiguration":     true,
+	"admissionregistration.k8s.io/ValidatingWebhookConfiguration":   true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicy":        true,
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding": true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicy":          true,
+	"admissionregistration.k8s.io/MutatingAdmissionPolicyBinding":   true,
+	"storage.k8s.io/StorageClass":                                   true, "storage.k8s.io/CSIDriver": true, "storage.k8s.io/CSINode": true,
+	"storage.k8s.io/VolumeAttachment": true, "storage.k8s.io/VolumeAttributesClass": true,
+	"scheduling.k8s.io/PriorityClass": true, "node.k8s.io/RuntimeClass": true,
+	"networking.k8s.io/IngressClass": true, "networking.k8s.io/IPAddress": true, "networking.k8s.io/ServiceCIDR": true,
+	"certificates.k8s.io/CertificateSigningRequest": true, "certificates.k8s.io/ClusterTrustBundle": true,
+	"flowcontrol.apiserver.k8s.io/FlowSchema":                 true,
+	"flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration": true,
+	"resource.k8s.io/DeviceClass":                             true, "resource.k8s.io/ResourceSlice": true, "resource.k8s.io/DeviceTaintRule": true,
+	"storagemigration.k8s.io/StorageVersionMigration": true,
+	"internal.apiserver.k8s.io/StorageVersion":        true,
 }
 
 func metaString(fields map[string]any, key string) string {

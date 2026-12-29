@@ -44,12 +44,8 @@ type PlatformClient interface {
 
 	// Lifecycle Operations
 	Shutdown(ctx context.Context, graceful bool, timeoutSeconds uint32) error
-	Restart(ctx context.Context, timeoutSeconds uint32) error
 
 	// Service Management
-	StartService(ctx context.Context, service platformv1.ServiceType, options map[string]string) (*platformv1.ServiceInfo, error)
-	StopService(ctx context.Context, service platformv1.ServiceType, force bool, timeoutSeconds uint32) error
-	RestartService(ctx context.Context, service platformv1.ServiceType, timeoutSeconds uint32) (*platformv1.ServiceInfo, error)
 	GetServiceStatus(ctx context.Context, service platformv1.ServiceType) (*platformv1.ServiceInfo, error)
 	ListServices(ctx context.Context, types []platformv1.ServiceType, statuses []platformv1.ServiceStatus) ([]*platformv1.ServiceInfo, error)
 
@@ -229,63 +225,6 @@ func (c *Client) Shutdown(ctx context.Context, graceful bool, timeoutSeconds uin
 		return &ErrShutdownFailed{Cause: err}
 	}
 	return nil
-}
-
-// Restart initiates a restart of the platform daemon by stopping and starting all services.
-// This is implemented by stopping all services and then starting them again.
-func (c *Client) Restart(ctx context.Context, timeoutSeconds uint32) error {
-	// Get list of running services
-	services, err := c.ListServices(ctx, nil, []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING})
-	if err != nil {
-		return &ErrRestartFailed{Cause: err}
-	}
-
-	// Restart each running service
-	for _, svc := range services {
-		_, restartErr := c.RestartService(ctx, svc.Type, timeoutSeconds)
-		if restartErr != nil {
-			return &ErrRestartFailed{Cause: restartErr}
-		}
-	}
-
-	return nil
-}
-
-// StartService starts a specific service.
-func (c *Client) StartService(ctx context.Context, service platformv1.ServiceType, options map[string]string) (*platformv1.ServiceInfo, error) {
-	resp, err := c.grpc.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: service,
-		Options: options,
-	})
-	if err != nil {
-		return nil, &ErrStartServiceFailed{Service: service.String(), Cause: err}
-	}
-	return resp.Service, nil
-}
-
-// StopService stops a specific service.
-func (c *Client) StopService(ctx context.Context, service platformv1.ServiceType, force bool, timeoutSeconds uint32) error {
-	_, err := c.grpc.StopService(ctx, &platformv1.StopServiceRequest{
-		Service:        service,
-		Force:          force,
-		TimeoutSeconds: timeoutSeconds,
-	})
-	if err != nil {
-		return &ErrStopServiceFailed{Service: service.String(), Cause: err}
-	}
-	return nil
-}
-
-// RestartService restarts a specific service.
-func (c *Client) RestartService(ctx context.Context, service platformv1.ServiceType, timeoutSeconds uint32) (*platformv1.ServiceInfo, error) {
-	resp, err := c.grpc.RestartService(ctx, &platformv1.RestartServiceRequest{
-		Service:        service,
-		TimeoutSeconds: timeoutSeconds,
-	})
-	if err != nil {
-		return nil, &ErrRestartServiceFailed{Service: service.String(), Cause: err}
-	}
-	return resp.Service, nil
 }
 
 // GetServiceStatus returns the status of a specific service.

@@ -66,8 +66,9 @@ func TestNewCommand_SubcommandCount(t *testing.T) {
 	cmd := NewCommand(getFlags)
 	subcommands := cmd.Commands()
 
-	// We expect exactly 6 subcommands: user, group, role, tenant, policy, app
-	expectedCount := 6
+	// We expect exactly 8 subcommands: user, group, role, tenant, policy, app,
+	// permission, token
+	expectedCount := 8
 	if len(subcommands) != expectedCount {
 		t.Errorf("expected exactly %d subcommands, got %d", expectedCount, len(subcommands))
 		for _, subcmd := range subcommands {

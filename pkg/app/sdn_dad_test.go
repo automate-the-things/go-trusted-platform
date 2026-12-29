@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -73,13 +74,13 @@ func TestGuardBridgeAddressFreeAddress(t *testing.T) {
 		return nil
 	})
 
-	if err := app.guardBridgeAddress(context.Background(), "zone406", "10.4.6.2/24"); err != nil {
+	if err := app.guardBridgeAddress(context.Background(), "zone1806", "198.18.6.2/24"); err != nil {
 		t.Fatalf("expected a free address to be permitted, got %v", err)
 	}
-	if probed.iface != "zone406" {
+	if probed.iface != "zone1806" {
 		t.Errorf("expected the bridge to be probed, probed %q", probed.iface)
 	}
-	if !probed.ip.Equal(net.IPv4(10, 4, 6, 2)) {
+	if !probed.ip.Equal(net.IPv4(198, 18, 6, 2)) {
 		t.Errorf("expected the host address to be probed, probed %s", probed.ip)
 	}
 	if got := app.BridgeAddressConflicts(); len(got) != 0 {
@@ -93,7 +94,7 @@ func TestGuardBridgeAddressConflictIsRefused(t *testing.T) {
 		return conflictFor(iface, ip)
 	})
 
-	err := app.guardBridgeAddress(context.Background(), "zone406", "10.4.6.1/24")
+	err := app.guardBridgeAddress(context.Background(), "zone1806", "198.18.6.1/24")
 
 	var refusal ErrBridgeAddressConflict
 	if !errors.As(err, &refusal) {
@@ -102,7 +103,7 @@ func TestGuardBridgeAddressConflictIsRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), testResponderMAC.String()) {
 		t.Errorf("expected the refusal to name the responder MAC, got %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "10.4.6.1/24") {
+	if !strings.Contains(err.Error(), "198.18.6.1/24") {
 		t.Errorf("expected the refusal to name the address, got %q", err.Error())
 	}
 
@@ -111,7 +112,7 @@ func TestGuardBridgeAddressConflictIsRefused(t *testing.T) {
 		t.Fatalf("expected one recorded conflict, got %d", len(conflicts))
 	}
 	recorded := conflicts[0]
-	if recorded.Bridge != "zone406" || recorded.Address != "10.4.6.1/24" {
+	if recorded.Bridge != "zone1806" || recorded.Address != "198.18.6.1/24" {
 		t.Errorf("unexpected record %+v", recorded)
 	}
 	if recorded.LocalHardwareAddr != testLocalMAC.String() {
@@ -143,7 +144,7 @@ func TestGuardBridgeAddressProbeUnavailable(t *testing.T) {
 			app := newDADTestApp(t)
 			stubProbe(t, func(context.Context, string, net.IP) error { return probeErr })
 
-			if err := app.guardBridgeAddress(context.Background(), "zone406", "10.4.6.2/24"); err != nil {
+			if err := app.guardBridgeAddress(context.Background(), "zone1806", "198.18.6.2/24"); err != nil {
 				t.Fatalf("expected an unusable probe to permit the address, got %v", err)
 			}
 			if got := app.BridgeAddressConflicts(); len(got) != 0 {
@@ -155,7 +156,7 @@ func TestGuardBridgeAddressProbeUnavailable(t *testing.T) {
 				t.Fatalf("expected the unguarded assignment to be recorded, got %d", len(failures))
 			}
 			recorded := failures[0]
-			if recorded.Bridge != "zone406" || recorded.Address != "10.4.6.2/24" {
+			if recorded.Bridge != "zone1806" || recorded.Address != "198.18.6.2/24" {
 				t.Errorf("unexpected record %+v", recorded)
 			}
 			if !strings.Contains(recorded.Cause, probeErr.Error()) {
@@ -175,7 +176,7 @@ func TestGuardBridgeAddressFreeAddressRecordsNothing(t *testing.T) {
 	app := newDADTestApp(t)
 	stubProbe(t, func(context.Context, string, net.IP) error { return nil })
 
-	if err := app.guardBridgeAddress(context.Background(), "zone406", "10.4.6.2/24"); err != nil {
+	if err := app.guardBridgeAddress(context.Background(), "zone1806", "198.18.6.2/24"); err != nil {
 		t.Fatalf("expected a free address to be permitted, got %v", err)
 	}
 	if got := app.BridgeAddressProbeFailures(); len(got) != 0 {
@@ -191,7 +192,7 @@ func TestGuardBridgeAddressConflictRecordsNoProbeFailure(t *testing.T) {
 		return conflictFor(iface, ip)
 	})
 
-	_ = app.guardBridgeAddress(context.Background(), "zone406", "10.4.6.1/24")
+	_ = app.guardBridgeAddress(context.Background(), "zone1806", "198.18.6.1/24")
 
 	if got := app.BridgeAddressProbeFailures(); len(got) != 0 {
 		t.Fatalf("expected a conflict not to be recorded as a missing probe, got %v", got)
@@ -206,7 +207,7 @@ func TestGuardBridgeAddressUnparsableAddress(t *testing.T) {
 		return nil
 	})
 
-	if err := app.guardBridgeAddress(context.Background(), "zone406", "not-an-address"); err != nil {
+	if err := app.guardBridgeAddress(context.Background(), "zone1806", "not-an-address"); err != nil {
 		t.Fatalf("expected an unparsable address to be left to the assignment path, got %v", err)
 	}
 	if called {
@@ -218,12 +219,12 @@ func TestGuardBridgeAddressUnparsableAddress(t *testing.T) {
 // node's recorded state through the accessor.
 func TestBridgeAddressConflictsIsASnapshot(t *testing.T) {
 	app := newDADTestApp(t)
-	app.recordBridgeAddressConflict(BridgeAddressConflict{Bridge: "zone406", Address: "10.4.6.1/24"})
+	app.recordBridgeAddressConflict(BridgeAddressConflict{Bridge: "zone1806", Address: "198.18.6.1/24"})
 
 	snapshot := app.BridgeAddressConflicts()
 	snapshot[0].Bridge = "mutated"
 
-	if got := app.BridgeAddressConflicts(); got[0].Bridge != "zone406" {
+	if got := app.BridgeAddressConflicts(); got[0].Bridge != "zone1806" {
 		t.Fatalf("expected the record to be immutable through the accessor, got %q", got[0].Bridge)
 	}
 }
@@ -245,13 +246,13 @@ func TestBridgeAddressConflictsNilApp(t *testing.T) {
 func TestBridgeAddressProbeFailuresIsASnapshot(t *testing.T) {
 	app := newDADTestApp(t)
 	app.recordBridgeAddressProbeUnavailable(BridgeAddressProbeUnavailable{
-		Bridge: "zone406", Address: "10.4.6.2/24", Cause: "operation not permitted",
+		Bridge: "zone1806", Address: "198.18.6.2/24", Cause: "operation not permitted",
 	})
 
 	snapshot := app.BridgeAddressProbeFailures()
 	snapshot[0].Bridge = "mutated"
 
-	if got := app.BridgeAddressProbeFailures(); got[0].Bridge != "zone406" {
+	if got := app.BridgeAddressProbeFailures(); got[0].Bridge != "zone1806" {
 		t.Fatalf("expected the record to be immutable through the accessor, got %q", got[0].Bridge)
 	}
 }
@@ -266,7 +267,7 @@ func TestRecordBridgeAddressConflictIsConcurrencySafe(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			app.recordBridgeAddressConflict(BridgeAddressConflict{Bridge: "zone406"})
+			app.recordBridgeAddressConflict(BridgeAddressConflict{Bridge: "zone1806"})
 			app.recordBridgeAddressProbeUnavailable(BridgeAddressProbeUnavailable{Bridge: "public0"})
 		}()
 		go func() {
@@ -365,14 +366,14 @@ func stubZonePorts(t *testing.T, ports *fakeZonePorts) {
 	t.Cleanup(func() { zonePortClientFn = original })
 }
 
-// zoneAddressApp is a control-plane node of environment 4 whose OVS bond
+// zoneAddressApp is a control-plane node of environment 18 whose OVS bond
 // declares a fabric and a control-plane address.
 func zoneAddressApp(t *testing.T) *App {
 	t.Helper()
 	app := newDADTestApp(t)
 	app.SDNConfig = &sdn.Config{
 		Enabled:     true,
-		Environment: &netplan.Environment{ID: 4},
+		Environment: &netplan.Environment{ID: 18, Base: netip.MustParsePrefix("198.0.0.0/8")},
 		OVS:         &sdn.OVSConfig{Socket: "/var/run/openvswitch/db.sock", Bridge: "br-fabric"},
 	}
 	if err := app.SDNConfig.Validate(); err != nil {
@@ -385,8 +386,8 @@ func zoneAddressApp(t *testing.T) *App {
 			Bridge:     "br-fabric",
 			Interfaces: []string{"eth6", "eth7"},
 			VLANs: []installer.BondVLANConfig{
-				{Zone: "fabric", IPv4Address: "10.4.1.10/24"},
-				{Zone: "control-plane", IPv4Address: "10.4.6.10/24"},
+				{Zone: "fabric", IPv4Address: "198.18.1.10/24"},
+				{Zone: "control-plane", IPv4Address: "198.18.6.10/24"},
 			},
 		}},
 	}
@@ -406,14 +407,14 @@ func TestInitZoneAddressesAssignsEachZonePort(t *testing.T) {
 	if err := app.initZoneAddresses(context.Background()); err != nil {
 		t.Fatalf("initZoneAddresses: %v", err)
 	}
-	want := []string{"zone401 10.4.1.10/24", "zone406 10.4.6.10/24"}
+	want := []string{"zone1801 198.18.1.10/24", "zone1806 198.18.6.10/24"}
 	if strings.Join(*assigned, ",") != strings.Join(want, ",") {
 		t.Fatalf("assigned %v, want %v", *assigned, want)
 	}
-	if ports.tags["zone401"] != 401 || ports.tags["zone406"] != 406 {
+	if ports.tags["zone1801"] != 1801 || ports.tags["zone1806"] != 1806 {
 		t.Errorf("tags %v", ports.tags)
 	}
-	if ports.types["zone406"] != "internal" {
+	if ports.types["zone1806"] != "internal" {
 		t.Errorf("types %v", ports.types)
 	}
 	for _, a := range *assigned {
@@ -433,7 +434,7 @@ func TestInitZoneAddressesAssignsEachZonePort(t *testing.T) {
 func TestInitZoneAddressesUnknownZone(t *testing.T) {
 	app := zoneAddressApp(t)
 	app.NetworkConfig.Bonds[0].VLANs = append(app.NetworkConfig.Bonds[0].VLANs,
-		installer.BondVLANConfig{Zone: "trusted", IPv4Address: "10.0.0.1/24"})
+		installer.BondVLANConfig{Zone: "trusted", IPv4Address: "192.0.2.1/24"})
 	ports := newFakeZonePorts()
 	stubZonePorts(t, ports)
 	assigned := stubBridgeNetlink(t)
@@ -457,7 +458,7 @@ func TestInitZoneAddressesRefusesDuplicateZone(t *testing.T) {
 	app := zoneAddressApp(t)
 	app.NetworkConfig.Bonds = append(app.NetworkConfig.Bonds, installer.BondConfig{
 		Name: "bond1", Type: installer.BondTypeOVS, Bridge: "br-fabric",
-		VLANs: []installer.BondVLANConfig{{Zone: "fabric", IPv4Address: "10.4.1.99/24"}},
+		VLANs: []installer.BondVLANConfig{{Zone: "fabric", IPv4Address: "198.18.1.99/24"}},
 	})
 	ports := newFakeZonePorts()
 	stubZonePorts(t, ports)
@@ -550,14 +551,14 @@ func TestInitZoneAddressesRecordsAnUnguardedAssignment(t *testing.T) {
 	if err := app.initZoneAddresses(context.Background()); err != nil {
 		t.Fatalf("initZoneAddresses: %v", err)
 	}
-	if len(*assigned) != 1 || (*assigned)[0] != "zone406 10.4.6.10/24" {
+	if len(*assigned) != 1 || (*assigned)[0] != "zone1806 198.18.6.10/24" {
 		t.Fatalf("expected the address to be assigned despite the failed probe, got %v", *assigned)
 	}
 	failures := app.BridgeAddressProbeFailures()
 	if len(failures) != 1 {
 		t.Fatalf("expected the unguarded assignment to be recorded, got %d", len(failures))
 	}
-	if failures[0].Address != "10.4.6.10/24" || failures[0].Bridge != "zone406" {
+	if failures[0].Address != "198.18.6.10/24" || failures[0].Bridge != "zone1806" {
 		t.Errorf("unexpected record %+v", failures[0])
 	}
 	if !strings.Contains(failures[0].Cause, "operation not permitted") {
@@ -588,7 +589,7 @@ func TestInitZoneAddressesRefusesConflictingAddress(t *testing.T) {
 	if len(conflicts) != 1 {
 		t.Fatalf("expected the conflict to be recorded for health reporting, got %d", len(conflicts))
 	}
-	if conflicts[0].Address != "10.4.6.10/24" {
+	if conflicts[0].Address != "198.18.6.10/24" {
 		t.Errorf("expected the refused address to be recorded, got %q", conflicts[0].Address)
 	}
 }

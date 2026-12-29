@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package embedded
 
 import (
@@ -29,9 +42,9 @@ func TestBuildHandlerMap_DaemonOnly(t *testing.T) {
 		t.Fatal("expected handlers registered for Daemon service")
 	}
 
-	// Daemon should register exactly 15 unary methods.
-	if len(m) != 15 {
-		t.Errorf("expected 15 daemon handlers, got %d", len(m))
+	// Daemon should register exactly 12 unary methods.
+	if len(m) != 12 {
+		t.Errorf("expected 12 daemon handlers, got %d", len(m))
 	}
 
 	// Verify a few known methods are present.
@@ -55,7 +68,7 @@ func TestBuildHandlerMap_FullRegistry(t *testing.T) {
 	registry := fullTestRegistry()
 	m := buildHandlerMap(registry)
 
-	// All 20 services registered should yield 370 handlers (320 base +
+	// All 20 services registered should yield 383 handlers (320 base +
 	// 6 gateway load balancer VIP methods + 3 gateway perf methods +
 	// 4 IPAM pool CRUD + 4 network zone CRUD - 2 retired tenant VLAN/bridge
 	// methods, #708 + gateway.GetNAT64Status, #601 + ca.SignCSR, #691 + 6 device
@@ -68,13 +81,16 @@ func TestBuildHandlerMap_FullRegistry(t *testing.T) {
 	// PrepareMigration and FinalizeMigration, #704 + device template Get,
 	// List, Update and Delete, #949 + tenant Init/Unseal/Seal barrier,
 	// GetTenantBarrierStatus and CreateInitialAdminInvitation, #2362 + device
-	// IssueAttestationChallenge, #2136 = 370).
+	// IssueAttestationChallenge, #2136 + 4 attestation report and caller
+	// policy methods, compute AttestContainer, sdn SetPortState and 5 sdn
+	// policy methods, 4 gateway snapshot and admitted VTEP methods, #1958 +
+	// sdn GetNetworkTopology, #4116 = 383).
 	if len(m) < 300 {
 		t.Errorf("expected at least 300 handlers for full registry, got %d", len(m))
 	}
 
-	if len(m) != 370 {
-		t.Errorf("expected exactly 370 handlers for full registry, got %d", len(m))
+	if len(m) != 383 {
+		t.Errorf("expected exactly 383 handlers for full registry, got %d", len(m))
 	}
 }
 

@@ -183,7 +183,7 @@ func (m *mockOverlayService) GetOverlayStatus(ctx context.Context) (*OverlayStat
 	}
 	return &OverlayStatusResponse{
 		NodeID:         "node-1",
-		VTEPIP:         "10.0.0.1",
+		VTEPIP:         "192.0.2.1",
 		VTEPCount:      5,
 		VNICount:       10,
 		TunnelCount:    8,
@@ -202,13 +202,13 @@ func (m *mockOverlayService) ListVTEPs(ctx context.Context) ([]VTEPInfoResponse,
 	return []VTEPInfoResponse{
 		{
 			NodeID:   "node-1",
-			IP:       "10.0.0.1",
+			IP:       "192.0.2.1",
 			Healthy:  true,
 			LastSeen: time.Now(),
 		},
 		{
 			NodeID:   "node-2",
-			IP:       "10.0.0.2",
+			IP:       "192.0.2.2",
 			Healthy:  true,
 			LastSeen: time.Now(),
 		},
@@ -224,7 +224,7 @@ func (m *mockOverlayService) GetVTEP(ctx context.Context, nodeID string) (*VTEPI
 	}
 	return &VTEPInfoResponse{
 		NodeID:   nodeID,
-		IP:       "10.0.0.1",
+		IP:       "192.0.2.1",
 		Healthy:  true,
 		LastSeen: time.Now(),
 	}, nil
@@ -279,8 +279,8 @@ func (m *mockOverlayService) ListTunnels(ctx context.Context, vni uint32) ([]Tun
 	}
 	return []TunnelInfoResponse{
 		{
-			LocalVTEP:  "10.0.0.1",
-			RemoteVTEP: "10.0.0.2",
+			LocalVTEP:  "192.0.2.1",
+			RemoteVTEP: "192.0.2.2",
 			VNI:        100,
 			State:      "active",
 			BytesTx:    1024,
@@ -300,7 +300,7 @@ func (m *mockOverlayService) ListRemoteMACs(ctx context.Context, vni uint32) ([]
 		{
 			MAC:        "aa:bb:cc:dd:ee:ff",
 			VNI:        100,
-			RemoteVTEP: "10.0.0.2",
+			RemoteVTEP: "192.0.2.2",
 			LearnedAt:  time.Now(),
 		},
 	}, nil
@@ -915,7 +915,7 @@ func TestHandleListTunnels(t *testing.T) {
 		var tunnelsResp TunnelListResponse
 		decodeOverlayResponse(t, resp, &tunnelsResp)
 		assert.Equal(t, 1, tunnelsResp.Count)
-		assert.Equal(t, "10.0.0.1", tunnelsResp.Tunnels[0].LocalVTEP)
+		assert.Equal(t, "192.0.2.1", tunnelsResp.Tunnels[0].LocalVTEP)
 	})
 
 	t.Run("returns tunnels with VNI filter", func(t *testing.T) {

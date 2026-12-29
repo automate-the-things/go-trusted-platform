@@ -33,8 +33,8 @@ type Manifest struct {
 // Validate checks every field. A manifest that fails is never signed and never
 // trusted, whatever its signature.
 func (m Manifest) Validate() error {
-	if m.Version != ManifestVersion {
-		return &FieldError{Field: "version", Reason: "must be " + strconv.Itoa(ManifestVersion)}
+	if err := checkManifestVersion(m.Version); err != nil {
+		return err
 	}
 	if err := ValidateRootHash(m.RootHash); err != nil {
 		return err
@@ -43,6 +43,14 @@ func (m Manifest) Validate() error {
 		return err
 	}
 	return validateSizes(m.RootFSSize, m.VeritySize)
+}
+
+// checkManifestVersion refuses a manifest version this build does not read.
+func checkManifestVersion(version int) error {
+	if version != ManifestVersion {
+		return &FieldError{Field: "version", Reason: "is " + strconv.Itoa(version) + ", must be " + strconv.Itoa(ManifestVersion)}
+	}
+	return nil
 }
 
 // DataBlocks is the number of dm-verity data blocks the root image covers.
@@ -104,6 +112,17 @@ func ReadSigned(dir string, anchor *x509.Certificate) (*Manifest, error) {
 		return nil, &ManifestError{Path: sigPath, Err: err}
 	}
 	if err := verify(payload, sig, anchor); err != nil {
+		return nil, err
+	}
+	// The version is read on its own first, so a signed manifest of another
+	// version whose fields differ is refused by its version.
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(payload, &head); err != nil {
+		return nil, &ManifestError{Path: manifestPath, Err: err}
+	}
+	if err := checkManifestVersion(head.Version); err != nil {
 		return nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))

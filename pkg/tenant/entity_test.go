@@ -752,3 +752,48 @@ func TestTenantEntity_Validate_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestTenantEntity_ValidateRefusesAnUnknownIsolationClass(t *testing.T) {
+	tests := []struct {
+		name    string
+		class   IsolationClass
+		wantErr bool
+	}{
+		{name: "no class", class: ""},
+		{name: "shared-network", class: IsolationClassSharedNetwork},
+		{name: "dedicated-cluster", class: IsolationClassDedicatedCluster},
+		{name: "unknown word", class: IsolationClass("shared"), wantErr: true},
+		{name: "other case", class: IsolationClass("Dedicated-Cluster"), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entity := &TenantEntity{ID: "123", Name: "test", State: StateActive, IsolationClass: tt.class}
+			err := entity.Validate()
+			if !tt.wantErr {
+				if err != nil {
+					t.Errorf("Validate() unexpected error: %v", err)
+				}
+				return
+			}
+			var invalid ErrInvalidIsolationClass
+			if !errors.As(err, &invalid) {
+				t.Fatalf("Validate() error = %v (%T), want ErrInvalidIsolationClass", err, err)
+			}
+			if invalid.Value != string(tt.class) {
+				t.Errorf("ErrInvalidIsolationClass.Value = %q, want %q", invalid.Value, tt.class)
+			}
+		})
+	}
+}
+
+func TestTenantEntity_CloneCarriesIsolationClass(t *testing.T) {
+	for _, class := range []IsolationClass{"", IsolationClassSharedNetwork, IsolationClassDedicatedCluster} {
+		t.Run("class="+string(class), func(t *testing.T) {
+			entity := &TenantEntity{ID: "123", Name: "test", State: StateActive, IsolationClass: class}
+			if got := entity.Clone().IsolationClass; got != class {
+				t.Errorf("Clone().IsolationClass = %q, want %q", got, class)
+			}
+		})
+	}
+}

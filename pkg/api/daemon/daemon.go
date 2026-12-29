@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -51,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
@@ -146,8 +148,11 @@ type Daemon struct {
 	logger *logging.Logger
 	// forceStop is fired by ForceStop before it takes mu, so a graceful
 	// Stop holding mu while a PXE backend Close hangs gives way (#1694).
-	forceStop  forceStopSignal
-	grpcServer GRPCServerInterface // gRPC server for TCP
+	forceStop forceStopSignal
+	// grpcDrained is set while Stop, having drained both gRPC servers, runs
+	// the service shutdown, so stopServers does not drain them again.
+	grpcDrained atomic.Bool
+	grpcServer  GRPCServerInterface // gRPC server for TCP
 	// grpcTLSCredsAttached records, immutably at construction, whether New
 	// attached TLS transport credentials to grpcServer. Start refuses to
 	// bind the TCP listener on this flag rather than by re-reading the
@@ -174,28 +179,31 @@ type Daemon struct {
 	grpcListener net.Listener
 	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
 	// (owner ruling 369 d); it is the stats handler of grpcServer.
-	grpcBootStats      *bootConnStats
-	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
-	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
-	quicServer         QUICServerInterface
-	quicHandler        *QUICServiceHandler
-	restServer         RESTServerInterface
-	service            *Service
-	caService          *CAGRPCService
-	sdnService         *SDNService
-	kmsService         *KMSService
-	kmsPlatformGRPC    *grpccreds.KMSGRPCService
-	kmsPlatformBackend *PlatformKMSBackend
-	iamService         *IAMService
-	tenantService      *TenantService
-	vtpmService        *VTPMServiceServer
-	deviceService      *DeviceGRPCService
-	computeService     *ComputeGRPCService
-	idevidService      *IDevIDGRPCService
-	tpmService         *TPMGRPCService
-	barrierService     *BarrierGRPCService
-	attestationService *AttestationServiceServer
-	registryService    *grpccreds.RegistryGRPCService
+	grpcBootStats   *bootConnStats
+	grpcUDSServer   GRPCServerInterface // gRPC server for Unix socket
+	grpcUDSListener net.Listener        // Unix socket listener for gRPC
+	quicServer      QUICServerInterface
+	quicHandler     *QUICServiceHandler
+	restServer      RESTServerInterface
+	service         *Service
+	caService       *CAGRPCService
+	sdnService      *SDNService
+	// stopTopologyPublisher ends the writes of this host's topology record;
+	// Start sets it, mu guards it.
+	stopTopologyPublisher func()
+	kmsService            *KMSService
+	kmsPlatformGRPC       *grpccreds.KMSGRPCService
+	kmsPlatformBackend    *PlatformKMSBackend
+	iamService            *IAMService
+	tenantService         *TenantService
+	vtpmService           *VTPMServiceServer
+	deviceService         *DeviceGRPCService
+	computeService        *ComputeGRPCService
+	idevidService         *IDevIDGRPCService
+	tpmService            *TPMGRPCService
+	barrierService        *BarrierGRPCService
+	attestationService    *AttestationServiceServer
+	registryService       *grpccreds.RegistryGRPCService
 	// dbKeySigner performs control-plane Secure Boot DB digest signing for
 	// resign-mode "remote" nodes via the config delivery /provisioning/sign
 	// endpoint. nil when no server-side KMS/CA is available.
@@ -783,12 +791,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(caHolder),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(caHolder),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -1013,6 +1016,16 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// servicer is set every RPC returns Unavailable.
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
+
+	// The network topology names this host by its cluster node id, has the
+	// overlay's tunnels, and reads the other hosts from their records in the
+	// system tenant's store.
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	if storage := platformStorage(config); storage != nil {
+		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
+	}
+	sdnService.setTopologySource(topologySrc)
 
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
@@ -1574,12 +1587,13 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("REST server not enabled")
 	}
 
-	// Wire the time-synchronization, VPN control-plane and compute REST
-	// handlers onto the daemon's own REST listener. Without them
-	// /api/v1/ntp/*, /api/v1/vpn/* and /api/v1/compute/* would 404 there.
-	// Each route requires the scope its RPC requires on gRPC, checked by one
-	// guard: a platform token, else the verified client certificate. The
-	// compute routes run the same ComputeGRPCService gRPC and QUIC serve.
+	// Mount the daemon's REST route groups on its own listener: one
+	// MountRESTRoutes call, the same one the route golden makes, so the
+	// golden sees what the daemon serves. Each route requires the scope its
+	// RPC requires on gRPC, checked by one guard: a platform token, else the
+	// verified client certificate. Every group serves the same service
+	// instance gRPC, QUIC, MCP and Unix serve. A failed mount stops the
+	// daemon rather than leaving routes unserved or unguarded.
 	var restGuard *restapi.ScopeGuard
 	if daemon.concreteRestServer != nil {
 		var guardErr error
@@ -1590,153 +1604,72 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			return nil, constructErr
 		}
 		daemon.restGuard = restGuard
-		if ntpGRPCService != nil {
-			daemon.concreteRestServer.SetNTPHandlers(ntpGRPCService, restGuard)
-		}
-		daemon.concreteRestServer.SetVPNHandlers(vpnGRPCService, restGuard)
-		daemon.concreteRestServer.SetAppServiceHandlers(appServices.restServers(), restGuard)
-		if err := daemon.concreteRestServer.SetServiceControlHandlers(restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		if computeService != nil {
-			daemon.concreteRestServer.SetComputeHandlers(computeService, restGuard)
-		}
-		if config.RegistryService != nil {
-			daemon.concreteRestServer.SetRegistryHandlers(config.RegistryService, restGuard)
-		}
-	}
 
-	// The attestation and device routers mount before the device facade:
-	// the first matching route wins, so they serve every path they share
-	// with it. Each one runs behind restGuard, and a failed mount stops the
-	// daemon rather than leaving the routes unserved or unguarded.
-	if daemon.concreteRestServer != nil {
-		var reportingHandles ReportingHandles
-		if config.AttestationReporting != nil {
-			reportingHandles = *config.AttestationReporting
-		}
-		if err := daemon.concreteRestServer.SetAttestationRouterHandlers(logger, attestationService, reportingHandles, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-	// Wire device + profile REST handlers if the services are available.
-	// Without this, /api/v1/devices/* would not be served and the REST
-	// adapter for `platformctl --protocol rest device list` would 404.
-	if daemon.concreteRestServer != nil && (config.DeviceService != nil || config.DeviceProfileService != nil) {
-		// deviceService is the in-process DeviceService gRPC implementation
-		// built above; it carries the DeviceQuoteVerifier that every other
-		// transport attests through. A nil deviceService (no DeviceService
-		// configured) leaves the attest route unmounted rather than mounted
-		// and unverifying.
-		var attestSvc platformv1.DeviceServiceServer
-		if deviceService != nil {
-			attestSvc = deviceService
-		}
-		if err := daemon.concreteRestServer.SetDeviceRouterHandlers(logger, config.DeviceService, config.DeviceProfileService, config.DeviceTemplateService, attestSvc, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		if err := daemon.concreteRestServer.SetDeviceHandlers(config.DeviceService, config.DeviceProfileService, attestSvc, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// The DNS and PXE routes serve the same DNSServiceServer and
-	// PXEGRPCService instances gRPC, QUIC, MCP and Unix serve, behind
-	// restGuard. A failed mount stops the daemon.
-	if daemon.concreteRestServer != nil {
-		if err := daemon.concreteRestServer.SetDNSRouterHandlers(logger, dnsGRPCService, restGuard, config.PlatformTenantID); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		if err := daemon.concreteRestServer.SetPXERouterHandlers(logger, pxeGRPCService, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// Wire CA REST handlers if the CA service is available. Without this,
-	// /api/v1/ca/* would not be served and the REST adapter for
-	// `platformctl --protocol rest ca list` would 404. The handlers share
-	// the same CA instance as the gRPC, QUIC, MCP and Unix-socket adapters
-	// so all transports return identical results.
-	if daemon.concreteRestServer != nil {
-		daemon.concreteRestServer.SetCAHolder(caHolder, restGuard)
-		// Auth-factor certificate issuance is decided by the IAM PEP
-		// (#1987); without one it is refused.
-		if iamPEP != nil {
-			daemon.concreteRestServer.SetAuthFactorPEP(iamPEP)
-		}
-		daemon.concreteRestServer.SetCALifecycle(caService, restGuard)
-	}
-
-	// Wire the physical TPM REST handlers. Quote and verify run on the same
-	// TPM service gRPC and the Unix socket serve, so one quote verifies the
-	// same way on every transport (#482).
-	if daemon.concreteRestServer != nil {
-		daemon.concreteRestServer.SetTPMHandlers(tpmService, restGuard)
-	}
-
-	// Wire KMS REST handlers when the platform KMS backend is available.
-	// Without this, /api/v1/kms/* would not be served and the REST adapter
-	// for `platformctl --protocol rest kms ...` would 404. The facade shares
-	// the same QuicBaaS SDK clients as the gRPC and embedded transports so
-	// all transports return identical results.
-	if daemon.concreteRestServer != nil && kmsPlatformBackend != nil {
-		daemon.concreteRestServer.SetKMSHandlers(NewPlatformKMSRESTFacade(kmsPlatformBackend))
-	}
-
-	// Wire platform tenant manager into REST handlers + gRPC server when
-	// available. Without this, /api/v1/tenants/* would 404 and the gRPC
-	// TenantService methods would return FailedPrecondition. The manager
-	// instance is shared across REST, gRPC, QUIC, MCP, and Unix so every
-	// transport sees identical per-tenant state including barrier lifecycle.
-	// REST and gRPC both authorize the caller against the same system tenant.
-	// Wire the IAM REST handlers (#997). /api/v1/iam is the webservice IAM
-	// router authorized by the platform ScopeGuard: the caller's iam:read,
-	// iam:write or iam:delete scope gates each method, and the tenant rules
-	// are the ones the gRPC, QUIC and MCP IAM transports apply.
-	if daemon.concreteRestServer != nil {
+		// /api/v1/iam is the webservice IAM router authorized by the
+		// platform ScopeGuard (#997).
+		var iamREST restiam.IAMClient
+		var iamRESTPEP restiam.PEPClient
 		if iamService == nil {
 			logger.Warn("IAM REST routes not registered: the IAM service is disabled")
 		} else {
-			var iamRESTPEP restiam.PEPClient
 			if sdkPEP := iamService.PEP(); sdkPEP != nil {
 				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 			}
-			daemon.concreteRestServer.SetIAMTokenService(iamTokenService)
-			iamErr := daemon.concreteRestServer.SetIAMHandlers(logger, NewIAMRESTAdapter(iamService), iamRESTPEP, restGuard, config.PlatformTenantID)
-			if iamErr != nil {
-				constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: iamErr}
-				logger.Error(constructErr, "component", "rest_server")
-				return nil, constructErr
-			}
+			iamREST = NewIAMRESTAdapter(iamService)
+		}
+		// newRESTCoreRoutes sets a gated group only from a non-nil source;
+		// the route golden builds its groups through the same call.
+		core := newRESTCoreRoutes(restCoreSources{
+			Logger:          logger,
+			VPN:             vpnGRPCService,
+			AppServices:     appServices.restServers(),
+			Registry:        config.RegistryService,
+			Attestation:     attestationService,
+			DeviceService:   config.DeviceService,
+			DeviceProfiles:  config.DeviceProfileService,
+			DeviceTemplates: config.DeviceTemplateService,
+			DNS:             dnsGRPCService,
+			PXE:             pxeGRPCService,
+			CA:              caHolder,
+			CALifecycle:     caService,
+			TPM:             tpmService,
+			SDN:             daemon.sdnService,
+			Zones:           daemon.zoneSvc,
+			Gateway:         daemon.gatewayGRPCService,
+			VTPM:            config.VTPMService,
+			Cluster:         clusterGRPCService,
+			NTP:             ntpGRPCService,
+			Compute:         computeService,
+			Reporting:       config.AttestationReporting,
+			DeviceAttest:    deviceService,
+			AuthFactorPEP:   iamPEP,
+			KMS:             kmsPlatformBackend,
+			IAM:             iamREST,
+			IAMPEP:          iamRESTPEP,
+			IAMTokens:       iamTokenService,
+			TenantManager:   config.PlatformTenantManager,
+			TenantServer:    daemon.TenantGRPCServer(),
+			Overlay:         overlayCtrl,
+			Proxy:           daemon.proxyGRPCService,
+			Ceremony:        daemon.ceremonyService,
+			PIV:             daemon.pivService,
+			LUKS:            daemon.luksService,
+			FIDO2:           daemon.fido2Service,
+		})
+		routes := RESTRoutes{SystemTenantID: config.PlatformTenantID, Core: core}
+		if err := MountRESTRoutes(daemon.concreteRestServer, routes, restGuard); err != nil {
+			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+			logger.Error(constructErr, "component", "rest_server")
+			return nil, constructErr
 		}
 	}
 
+	// Wire the platform tenant manager into the gRPC server and the QUIC
+	// handler. Without this the gRPC TenantService methods would return
+	// FailedPrecondition. REST and gRPC both authorize the caller against
+	// the same system tenant.
 	if config.PlatformTenantManager != nil {
-		tenantServer := daemon.TenantGRPCServer()
-		if daemon.concreteRestServer != nil {
-			var tenantOpts []restapi.TenantHandlersOption
-			// The owner-invitation route runs the tenant gRPC server's RPC, so
-			// REST shares its system-tenant check and inviter identity. The
-			// tenant server exists without a gRPC listener, so REST-only
-			// daemons serve owner invitations too.
-			if tenantServer != nil {
-				tenantOpts = append(tenantOpts, restapi.WithTenantInitialAdmin(newTenantRESTInitialAdmin(tenantServer)))
-			}
-			daemon.concreteRestServer.SetTenantHandlers(config.PlatformTenantManager, restGuard, config.PlatformTenantID, tenantOpts...)
-		}
-		if tenantServer != nil {
+		if tenantServer := daemon.TenantGRPCServer(); tenantServer != nil {
 			tenantServer.SetManager(config.PlatformTenantManager)
 			tenantServer.SetSystemTenant(config.PlatformTenantID)
 			logger.Info("Platform tenant manager wired into gRPC TenantService")
@@ -1748,96 +1681,6 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				daemon.quicHandler.SetTenantGRPCServer(tenantServer)
 				logger.Info("Platform tenant manager wired into QUIC handler")
 			}
-		}
-	}
-
-	// Wire SDN service into REST server if both are available
-	if daemon.concreteRestServer != nil && daemon.sdnService != nil {
-		if err := daemon.concreteRestServer.SetSDNService(daemon.sdnService, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		logger.Info("SDN service wired into REST server")
-	}
-
-	// Wire zone service into REST server for zone CRUD endpoints.
-	if daemon.concreteRestServer != nil && daemon.zoneSvc != nil {
-		daemon.concreteRestServer.SetZoneService(daemon.zoneSvc)
-		logger.Info("Zone service wired into REST server")
-	}
-
-	// Wire overlay REST handlers when the overlay controller was built.
-	// Uses the same controller hoisted during QUIC wiring so all transports
-	// share the same in-process overlay state. The overlay and gateway routes
-	// run behind restGuard, each needing the scope the gRPC catalog gives its
-	// rpc; a failed mount stops the daemon.
-	if daemon.concreteRestServer != nil && overlayCtrl != nil {
-		if err := daemon.concreteRestServer.SetOverlayHandlers(newOverlayControllerRESTAdapter(overlayCtrl), restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// Wire gateway IPAM REST handlers. Pass the same in-memory allocator
-	// used by the gRPC service so REST and gRPC share the same state.
-	if daemon.concreteRestServer != nil && daemon.gatewayGRPCService != nil {
-		rs := daemon.concreteRestServer
-		gw := daemon.gatewayGRPCService
-		mountErr := rs.SetGatewayIPAMService(gw.IPAMAllocator(), gw, restGuard)
-		if mountErr == nil {
-			mountErr = rs.SetGatewaySnapshotService(gw)
-		}
-		if mountErr == nil {
-			mountErr = rs.SetGatewayBGPService(gw)
-		}
-		if mountErr == nil {
-			mountErr = rs.SetGatewayBackends(gw)
-		}
-		if mountErr != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: mountErr}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		logger.Info("Gateway IPAM REST service wired into REST server")
-	}
-
-	// Wire the vTPM, proxy (over the same shared ProxyGRPCService), Phase 3.5
-	// (ceremony/piv/luks/fido2) and cluster services into the REST server.
-	if daemon.concreteRestServer != nil {
-		// The vTPM, proxy, ceremony, PIV, LUKS, FIDO2 and cluster routes run
-		// behind restGuard, each needing the scope the gRPC catalog gives its
-		// rpc. A failed mount stops the daemon.
-		var mountErr error
-		if config.VTPMService != nil {
-			mountErr = daemon.concreteRestServer.SetVTPMService(config.VTPMService, restGuard)
-		}
-		if mountErr == nil && daemon.proxyGRPCService != nil {
-			mountErr = daemon.concreteRestServer.SetProxyService(daemon.proxyGRPCService, restGuard)
-		}
-		if mountErr == nil && daemon.ceremonyService != nil && daemon.ceremonyService.service != nil {
-			mountErr = daemon.concreteRestServer.SetCeremonyService(daemon.ceremonyService.service, restGuard)
-		}
-		if mountErr == nil && daemon.pivService != nil && daemon.pivService.service != nil {
-			mountErr = daemon.concreteRestServer.SetPIVService(daemon.pivService.service, restGuard)
-		}
-		if mountErr == nil && daemon.luksService != nil && daemon.luksService.service != nil {
-			mountErr = daemon.concreteRestServer.SetLUKSService(daemon.luksService.service, restGuard)
-		}
-		if mountErr == nil && daemon.fido2Service != nil && daemon.fido2Service.service != nil {
-			mountErr = daemon.concreteRestServer.SetFIDO2Service(daemon.fido2Service.service, restGuard)
-		}
-		// Cluster REST always mounts; if no coordinator is wired the
-		// handlers return 503 with a clear "not configured" body so the
-		// dashboard can render an actionable empty state rather than 404.
-		if mountErr == nil {
-			mountErr = daemon.concreteRestServer.SetClusterService(clusterGRPCService, restGuard)
-		}
-		if mountErr != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: mountErr}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
 		}
 	}
 
@@ -1859,6 +1702,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -1894,7 +1743,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				Logger:         logger,
 			})
 			if handlerErr == nil {
-				daemon.concreteRestServer.SetConfigDeliveryHandler(handler)
+				if err := MountRESTRoutes(daemon.concreteRestServer, RESTRoutes{ConfigDelivery: handler}, restGuard); err != nil {
+					constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+					logger.Error(constructErr, "component", "rest_server")
+					return nil, constructErr
+				}
 				logger.Info("Config delivery handler wired into REST server")
 			} else {
 				logger.Warn("Config delivery handler creation failed", "error", handlerErr)
@@ -1952,9 +1805,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// store is nil; callers that require profile-backed config (enrollment)
 	// will return ErrProfileNotFound. The TLS provider is injected so every
 	// profile-resolved config routes through the trust resolver.
+	// The credential store (nil without App or a secrets service) gives
+	// every profile path the account stored for the profile's BMC address.
+	var bmcCredStore bmc.CredentialStore
+	if config.App != nil {
+		bmcCredStore = config.App.BMCCredentialStore()
+	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
-		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
+		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider, bmcCredStore)
 	}
 
 	// The web certificate trust transition moves the pin, the TLSA record
@@ -1964,12 +1823,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	if config.App != nil {
 		bmcCertTrust = config.App.BMCCertTrustTransition()
 	}
-	bmcSvc, bmcErr := bmc.NewService(bmc.ServiceParams{
-		Factory:   bmc.NewIPMIClientFactory(logger.Slog()),
-		Profiles:  bmcProfileStore,
-		Logger:    logger.Slog(),
-		CertTrust: bmcCertTrust,
-	})
+	bmcSvc, bmcErr := newDaemonBMCService(bmcProfileStore, bmcCertTrust, logger.Slog())
 	if bmcErr != nil {
 		logger.Warn("BMC service creation failed", "error", bmcErr)
 	} else {
@@ -1990,6 +1844,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Info("BMC gRPC enroller wired")
 			bmcGRPCService.SetRestorer(config.App, config.DeviceProfileService)
 			logger.Info("BMC gRPC restorer wired")
+			bmcGRPCService.SetCredentialStore(bmcCredStore)
 		}
 
 		if grpcServer != nil {
@@ -2016,7 +1871,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				// Wire the BMCEnrollerServicer adapter so the REST enroll
 				// endpoint delegates to the real App enrollment ceremony.
 				if config.App != nil && config.DeviceProfileService != nil {
-					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService}
+					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService, credStore: bmcCredStore}
 					bmcHandler.SetEnroller(
 						newRESTBMCEnrollerAdapter(config.App),
 						lookup,
@@ -2030,7 +1885,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				}
 				daemon.bmcRestHandler = bmcHandler
 				if daemon.concreteRestServer != nil {
-					daemon.concreteRestServer.SetBMCHandler(bmcHandler, daemon.restGuard, config.PlatformTenantID)
+					bmcRoutes := RESTRoutes{SystemTenantID: config.PlatformTenantID, BMC: bmcHandler}
+					if err := MountRESTRoutes(daemon.concreteRestServer, bmcRoutes, daemon.restGuard); err != nil {
+						constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+						logger.Error(constructErr, "component", "rest_server")
+						return nil, constructErr
+					}
 					logger.Info("BMC management handler wired into REST server")
 				}
 			} else {
@@ -3159,6 +3019,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if d.deviceService != nil {
 		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
 	}
+	if d.sdnService != nil {
+		d.stopTopologyPublisher = d.sdnService.startTopologyPublisher(d.logger)
+	}
 	d.running.Store(true)
 
 	// Attach overlay IPsec to charon behind the floor New installed.
@@ -3204,6 +3067,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
 
 	// Close health registry
 	if d.healthRegistry != nil {
@@ -3269,14 +3135,21 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
 
+	// Both gRPC servers drain within one deadline.
+	drainCtx, cancelDrain := context.WithTimeout(ctx, d.config.ShutdownTimeout)
+	defer cancelDrain()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
 		d.logger.Info("Stopping gRPC UDS server...")
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3285,7 +3158,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "TCP", d.grpcServer)
 		d.logger.Info("gRPC TCP server stopped")
 	}
 	if d.grpcListener != nil {
@@ -3297,13 +3170,53 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	d.grpcDrained.Store(true)
+	defer d.grpcDrained.Store(false)
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
 
 	d.running.Store(false)
 	return err
+}
+
+// drainGRPCServer stops server gracefully and returns once it is drained. A
+// call that does not end, such as a stream whose client stopped reading so
+// that its Send is blocked, holds GracefulStop: when ctx ends or a ForceStop
+// fires, the transports are closed instead, which fails the blocked calls. A
+// handler that ignores its cancelled context is not waited for beyond
+// forceStopTimeoutSeconds.
+func (d *Daemon) drainGRPCServer(ctx context.Context, name string, server GRPCServerInterface) {
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		server.GracefulStop()
+	}()
+	select {
+	case <-drained:
+		return
+	case <-ctx.Done():
+	case <-d.forceStop.wait():
+	}
+	d.logger.Warn("gRPC server did not drain; closing its connections", "server", name)
+
+	// GracefulStop holds the server's lock while it waits for a handler whose
+	// connection is already gone, and Stop needs that lock, so neither may be
+	// waited for without a bound.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		server.Stop()
+		<-drained
+	}()
+	timer := time.NewTimer(forceStopTimeoutSeconds * time.Second)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		d.logger.Warn("gRPC handlers still running after their connections closed", "server", name)
+	}
 }
 
 // forceStopTimeoutSeconds is the deadline ForceStop hands each service's
@@ -3460,6 +3373,9 @@ func (d *Daemon) ForceStop() error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3485,7 +3401,7 @@ func (d *Daemon) ForceStop() error {
 	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
@@ -3786,8 +3702,8 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 // serve (and every embedded host) sets it through appbackends.WireSDKBackends
 // with a servicer over the embedded go-quicbaas service, which reads the Raft
 // cluster that service already runs (status, nodes, leader). Leave and Join
-// answer Unavailable because the pinned go-quicbaas has no leave or join seam. The
-// build-tagged *ClusterService is not what is injected here. See #334.
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -4052,11 +3968,18 @@ func (d *Daemon) autoStartServices(ctx context.Context) {
 	}
 }
 
-// stopServers stops all server components
+// stopServers stops all server components, draining the gRPC servers within
+// one shutdown timeout. It does nothing when Stop has drained them already.
 func (d *Daemon) stopServers() error {
+	if d.grpcDrained.Load() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d.config.ShutdownTimeout)
+	defer cancel()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(ctx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -4064,7 +3987,7 @@ func (d *Daemon) stopServers() error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(ctx, "TCP", d.grpcServer)
 	}
 	if d.grpcListener != nil {
 		_ = d.grpcListener.Close()
@@ -4273,7 +4196,7 @@ func (d *Daemon) MountSwitchREST(svc device.SwitchServiceProvider) error {
 	if d.concreteRestServer == nil || svc == nil {
 		return nil
 	}
-	return d.concreteRestServer.SetSwitchHandlers(svc, d.restGuard)
+	return MountRESTRoutes(d.concreteRestServer, RESTRoutes{Switch: svc}, d.restGuard)
 }
 
 // BMCService returns the BMC gRPC service, or nil when not wired.
@@ -4346,6 +4269,21 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
+}
+
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
+	}
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

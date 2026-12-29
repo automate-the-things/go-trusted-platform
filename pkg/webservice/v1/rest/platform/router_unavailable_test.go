@@ -33,13 +33,14 @@ func TestUnavailableRoutes_UnwiredWritesAreListed(t *testing.T) {
 	pr, _ := newMountedRouter(t)
 
 	names := unavailableNames(pr)
-	for _, want := range []string{"platform-config-update", "platform-shutdown"} {
+	for _, want := range []string{"platform-config-update", "platform-config-reload", "platform-shutdown"} {
 		if !names[want] {
 			t.Fatalf("UnavailableRoutes() = %v, missing %q", names, want)
 		}
 	}
 
 	pr.SetConfigUpdater(wiredConfigUpdater{})
+	pr.SetConfigReloader(&fakeReloader{})
 	pr.SetShutdowner(newFakeShutdowner())
 	if got := pr.UnavailableRoutes(); len(got) != 0 {
 		t.Fatalf("UnavailableRoutes() after wiring = %v, want empty", got)

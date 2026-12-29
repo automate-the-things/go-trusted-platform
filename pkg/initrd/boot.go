@@ -79,6 +79,22 @@ func (m *initrdManager) initializePlatform(ctx context.Context) error {
 		return &MessageError{Msg: "TPM not initialized"}
 	}
 
+	return m.initializeUnlock()
+}
+
+// initializeRecovery validates what recovery unlocks with. Unlike
+// initializePlatform it accepts a platform without a TPM: a failed TPM or a
+// replaced board is a reason to be in recovery, and neither the FIDO2 nor the
+// password unlock uses the TPM.
+func (m *initrdManager) initializeRecovery() error {
+	if m.platform.TPM == nil {
+		m.logger.Warn("TPM not available - TPM unlock, diagnostics and reseal disabled")
+	}
+	return m.initializeUnlock()
+}
+
+// initializeUnlock validates the LUKS handler and backend access
+func (m *initrdManager) initializeUnlock() error {
 	// LUKS handler should be ready
 	if m.platform.LUKS == nil {
 		return &MessageError{Msg: "LUKS handler not initialized"}

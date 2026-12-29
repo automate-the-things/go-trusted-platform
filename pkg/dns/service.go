@@ -22,6 +22,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -29,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/miekg/dns"
@@ -41,6 +44,7 @@ import (
 
 var (
 	ErrZoneAlreadyExists            = errors.New("zone already exists")
+	ErrZoneCreateUnguarded          = errors.New("dns: the zone store has no create-if-absent, so no zone can be created")
 	ErrParsingDomainName            = errors.New("failed to parse FQDN or domain name")
 	ErrInvalidIPAddress             = errors.New("invalid IP address")
 	ErrZoneNotFound                 = errors.New("zone not found")
@@ -62,6 +66,8 @@ var (
 
 	// caddyInstance holds the running Caddy/CoreDNS instance for shutdown
 	caddyInstance *caddy.Instance
+	// caddyMu guards caddyInstance
+	caddyMu sync.Mutex
 )
 
 // Params holds all dependencies required to create a DNS Service.
@@ -90,6 +96,15 @@ type Service struct {
 	params    *Params
 	zoneDAO   dao.ZoneDAO
 	dnssecSvc *DNSSECService
+
+	// zoneClaims is the guarded create of the store the zones are in; nil
+	// when that store has none, and then no zone can be created.
+	zoneClaims quicbaas.GuardedCreator
+
+	// recordMu is held from the read of a zone to its save by the calls that
+	// add or delete one record. A save writes the whole zone, so without it
+	// one of two parallel calls would undo the other's.
+	recordMu sync.Mutex
 }
 
 // NewService creates a new DNSService instance.
@@ -101,8 +116,9 @@ func NewService(params *Params) (*Service, error) {
 	}
 
 	svc := &Service{
-		params:  params,
-		zoneDAO: zoneDAO,
+		params:     params,
+		zoneDAO:    zoneDAO,
+		zoneClaims: params.Datastore.zoneClaims(),
 	}
 
 	// Initialize DNSSEC service if enabled
@@ -289,6 +305,8 @@ func (s *Service) Delete(ctx context.Context, zone *entities.Zone) error {
 		return err
 	}
 
+	// A stored zone has no claim: a claim found here belongs to a create in
+	// progress, which releases it itself.
 	if err := s.zoneDAO.Delete(ctx, zone); err != nil {
 		return &WrappedError{Msg: "failed to delete zone", Err: err}
 	}
@@ -336,11 +354,21 @@ func (s *Service) PublicDomain() string {
 	return s.params.Config.PublicServer.Zone.Name
 }
 
+// InternalZone returns the internal server's zone. ErrServerZoneUndefined
+// reports a configuration without one.
 func (s *Service) InternalZone(ctx context.Context) (*entities.Zone, error) {
+	if s.InternalDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (internal server)"}
+	}
 	return s.Zone(ctx, s.params.Config.InternalServer.Zone.Name)
 }
 
+// PublicZone returns the public server's zone. ErrServerZoneUndefined reports
+// a configuration without one.
 func (s *Service) PublicZone(ctx context.Context) (*entities.Zone, error) {
+	if s.PublicDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (public server)"}
+	}
 	return s.Zone(ctx, s.params.Config.PublicServer.Zone.Name)
 }
 
@@ -633,6 +661,8 @@ func (s *Service) RegisterWithNetworkZone(
 	return nil
 }
 
+// Run starts the DNS server and returns once it listens, or with the error
+// that stopped it from starting.
 func Run(
 	appName, appVersion string,
 	logger *logging.Logger,
@@ -651,6 +681,15 @@ func Run(
 	// Set the logger on the config before setting the global Configuration
 	// so that the CoreDNS plugin has access to it for DNSSEC signing
 	config.Logger = logger
+
+	// A configured zone name may lack its trailing dot; everything past this
+	// point compares and stores the absolute name.
+	if config.InternalServer != nil && config.InternalServer.Zone.Name != "" {
+		config.InternalServer.Zone.Name = absoluteZoneName(config.InternalServer.Zone.Name)
+	}
+	if config.PublicServer != nil && config.PublicServer.Zone.Name != "" {
+		config.PublicServer.Zone.Name = absoluteZoneName(config.PublicServer.Zone.Name)
+	}
 
 	// Set the global DNS configuration, needed by the
 	// CoreDNS plugin
@@ -724,22 +763,21 @@ func Run(
 	}
 
 	// Start the DNS server and capture the instance for later shutdown
-	go func() {
-		instance, err := caddy.Start(caddyInput)
-		if err != nil {
-			logger.Error(&WrappedError{Msg: "failed to start DNS server", Err: err})
-			return
-		}
-		caddyInstance = instance
-		// Wait for the instance to finish (blocks until Stop() is called)
-		instance.Wait()
-	}()
+	instance, err := caddy.Start(caddyInput)
+	if err != nil {
+		return &WrappedError{Msg: "failed to start DNS server", Err: err}
+	}
+	caddyMu.Lock()
+	caddyInstance = instance
+	caddyMu.Unlock()
 
 	return nil
 }
 
 // Stop gracefully shuts down the DNS server
 func Stop() error {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	if caddyInstance == nil {
 		return ErrDNSNotRunning
 	}
@@ -750,6 +788,8 @@ func Stop() error {
 
 // IsRunning returns true if the DNS server is running
 func IsRunning() bool {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	return caddyInstance != nil
 }
 
@@ -951,6 +991,9 @@ func NewTLSARecord(
 // retrieved, the record is added, and the zone is saved with DNSSEC signing.
 // This method is used by the DANE auto-generation hook during certificate
 // issuance to create TLSA records for DANE certificate pinning.
+// A record the zone already holds, by name, usage, selector, matching type and
+// data, is not added again: it takes record's TTL, and the zone is saved and
+// signed as for a new one.
 // Zones with empty tenant IDs are automatically claimed by the caller's tenant.
 func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *entities.TLSARecord) error {
 	if !strings.HasSuffix(zoneName, ".") {
@@ -958,6 +1001,9 @@ func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *en
 	}
 
 	id := util.NewID([]byte(zoneName))
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
 
 	zone, err := s.zoneDAO.Get(ctx, id)
 	if err != nil {
@@ -1163,7 +1209,153 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 		TenantID: s.params.TenantID,
 		TTL:      s.params.Config.RecordTTL(),
 	}
+	return s.CreateZoneFrom(ctx, zone)
+}
+
+// CreateZoneFrom stores zone as a new zone. A name that is already a zone,
+// whichever tenant holds it, is refused with ErrZoneAlreadyExists and the
+// stored zone is left as it was, under whatever ID it is stored. The name is
+// compared with and without its trailing dot and in any letter case, and an
+// ID the caller set is replaced by the name-derived one, so neither gets
+// round the check. The service's tenant and the zone's are checked before the
+// name is looked up. The name is claimed with a guarded create in the shared
+// store, so of parallel creates in any number of processes one succeeds;
+// the create releases its claim when it ends, and from then on the stored
+// zone refuses the name. A store that cannot be read is an error and nothing
+// is saved; one without a guarded create is ErrZoneCreateUnguarded. Save,
+// UpdateZone and the record calls still overwrite.
+func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if zone == nil {
+		return errors.New("zone is required")
+	}
+	// The tenant comes first: a caller that may not create the zone learns
+	// nothing about which names are taken.
+	if err := s.ensureZoneTenantID(zone); err != nil {
+		return err
+	}
+	if err := s.authorizeZoneAccess(zone, "create"); err != nil {
+		return err
+	}
+
+	name := absoluteZoneName(zone.Name)
+	id := util.NewID([]byte(name))
+
+	// The claim comes before the look-up: whoever holds it is the only
+	// caller, in any process sharing the store, that may save this name.
+	if s.zoneClaims == nil {
+		return ErrZoneCreateUnguarded
+	}
+	claimed, err := s.zoneClaims.PutIfAbsent(ctx, zoneClaimKey(name), []byte(strconv.FormatUint(id, 10)))
+	if err != nil {
+		return &WrappedError{Msg: "failed to claim the zone name", Err: err}
+	}
+	if !claimed {
+		return ErrZoneAlreadyExists
+	}
+	// Only this call releases the claim it took: a delete that did so could
+	// free the name under another create.
+	err = s.saveClaimedZone(ctx, zone, name, id)
+	relErr := s.releaseZoneClaim(ctx, name)
+	if relErr == nil {
+		return err
+	}
+	if err != nil {
+		return errors.Join(err, relErr)
+	}
+	// The zone is stored, so the create has not failed.
+	if s.params.Config.Logger != nil {
+		s.params.Config.Logger.Error(relErr)
+	}
+	return nil
+}
+
+// saveClaimedZone saves zone under id, the name-derived ID, unless its name
+// is stored already: the claim tells only of creates in progress.
+func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name string, id uint64) error {
+	stored, err := s.zoneNameStored(ctx, name, id)
+	if err != nil {
+		return &WrappedError{Msg: "failed to look up zone", Err: err}
+	}
+	if stored {
+		return ErrZoneAlreadyExists
+	}
+	zone.ID = id
 	return s.Save(ctx, zone)
+}
+
+// zoneClaimKey is the store key CreateZoneFrom creates, once, to claim a
+// zone name. It is one key for every letter case of the name.
+func zoneClaimKey(name string) string {
+	return "/gtp/dns/zones/" + strconv.FormatUint(util.NewID([]byte(zoneNameKey(name))), 10) + "/name-claim"
+}
+
+// zoneClaimReleaseTimeout bounds the release of a zone name's claim.
+const zoneClaimReleaseTimeout = 10 * time.Second
+
+// releaseZoneClaim frees a zone name for the next create. It runs even when
+// ctx has ended, or an abandoned request would leave the name claimed.
+func (s *Service) releaseZoneClaim(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), zoneClaimReleaseTimeout)
+	defer cancel()
+	if err := s.zoneClaims.ReleaseGuarded(ctx, zoneClaimKey(name)); err != nil {
+		return &WrappedError{Msg: "failed to release the zone name", Err: err}
+	}
+	return nil
+}
+
+// absoluteZoneName is name with its trailing dot.
+func absoluteZoneName(name string) string {
+	if !strings.HasSuffix(name, ".") {
+		name += "."
+	}
+	return name
+}
+
+// zoneNameKey is the form in which two names of one zone are equal: absolute
+// and lower case, since DNS names compare without regard to case (RFC 4343).
+func zoneNameKey(name string) string {
+	return strings.ToLower(absoluteZoneName(name))
+}
+
+// isConfirmedMiss reports whether err is the store's own answer that it holds
+// no such row. Unlike isNotFoundError it never reads the message: "shard not
+// found" is a failed read, not a free name.
+func isConfirmedMiss(err error) bool {
+	var notFound quicbaas.ErrNotFound
+	return errors.As(err, &notFound)
+}
+
+// zoneScanPageSize is the page size of the name scan in zoneNameStored.
+const zoneScanPageSize = 1000
+
+// zoneNameStored reports whether the zone table holds a zone of this name, in
+// any letter case, under id, the name-derived ID, or any other: a configured
+// zone keeps the explicit ID its configuration gives it. It reads the table,
+// not Service.Zone: Zone checks the tenant, and another tenant's zone must be
+// refused, not missed.
+func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (bool, error) {
+	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
+		return true, nil
+	} else if !isConfirmedMiss(err) {
+		return false, err
+	}
+
+	// The read above is not proof that the name is free: the store client
+	// answers a missing shard or route as a missing row. A list reports
+	// both as errors, so only a list that succeeds frees the name.
+	key := zoneNameKey(name)
+	stored := false
+	err := s.zoneDAO.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: zoneScanPageSize},
+		func(page datastore.PageResult[*entities.Zone]) error {
+			for _, zone := range page.Entities {
+				if zoneNameKey(zone.Name) == key {
+					stored = true
+					return datastore.ErrStopIteration
+				}
+			}
+			return nil
+		})
+	return stored, err
 }
 
 // DeleteZone deletes a zone by name.
@@ -1190,6 +1382,9 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 	if err != nil {
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
 
 	zone, err := s.zoneForName(ctx, name)
 	if err != nil {
@@ -1225,6 +1420,9 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 	if err != nil {
 		return err
 	}
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
 
 	zone, err := s.zoneForName(ctx, name)
 	if err != nil {

@@ -99,6 +99,14 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 		return nil, s.mapTPM2Error(err, "get EK attributes")
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error(err, "Failed to read EK certificate")
+		return nil, s.mapTPM2Error(err, "read EK certificate")
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := s.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -107,7 +115,7 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error(err, "Failed to create IDevID")
 		return nil, s.mapTPM2Error(err, "create IDevID")
@@ -141,11 +149,11 @@ func (s *IDevIDGRPCService) GetIDevIDInfo(ctx context.Context, req *platformv1.G
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -255,11 +263,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
