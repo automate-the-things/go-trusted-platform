@@ -43,21 +43,48 @@ export class InvalidEABProfileIdError extends Error {
 /** The largest uint64, the server's profile ID type, in decimal. */
 const MAX_UINT64_DECIMAL = '18446744073709551615';
 
+/** Thrown when an EAB credential ID is not a uint64 the server can read. */
+export class InvalidEABCredentialIdError extends Error {
+  /** The rejected ID. */
+  public readonly credentialId: string;
+
+  constructor(credentialId: string) {
+    super(`eab credential id ${JSON.stringify(credentialId)} is not an unsigned 64-bit integer`);
+    this.name = 'InvalidEABCredentialIdError';
+    this.credentialId = credentialId;
+  }
+}
+
 /**
- * Validates a uint64 profile ID and returns its canonical decimal digits.
- * The ID stays a digit string, never a JS number, which holds integers
- * exactly only up to 2^53 - 1; protojson reads a quoted uint64.
+ * Returns the canonical decimal digits of a uint64, or undefined when id is
+ * not one. The ID stays a digit string, never a JS number, which holds
+ * integers exactly only up to 2^53 - 1; protojson reads a quoted uint64.
  */
-function toEABProfileIdDigits(id: string): string {
+function toUint64Digits(id: string): string | undefined {
   if (typeof id !== 'string' || !/^\d+$/.test(id)) {
-    throw new InvalidEABProfileIdError(String(id));
+    return undefined;
   }
   const digits = id.replace(/^0+(?=\d)/, '');
   const fits =
     digits.length < MAX_UINT64_DECIMAL.length ||
     (digits.length === MAX_UINT64_DECIMAL.length && digits <= MAX_UINT64_DECIMAL);
-  if (!fits) {
-    throw new InvalidEABProfileIdError(id);
+  return fits ? digits : undefined;
+}
+
+/** Validates a uint64 profile ID and returns its canonical decimal digits. */
+function toEABProfileIdDigits(id: string): string {
+  const digits = toUint64Digits(id);
+  if (digits === undefined) {
+    throw new InvalidEABProfileIdError(String(id));
+  }
+  return digits;
+}
+
+/** Validates a uint64 credential ID and returns its canonical decimal digits. */
+function toEABCredentialIdDigits(id: string): string {
+  const digits = toUint64Digits(id);
+  if (digits === undefined) {
+    throw new InvalidEABCredentialIdError(String(id));
   }
   return digits;
 }
@@ -161,12 +188,12 @@ export class EABService extends BaseService {
   /**
    * Get an EAB credential by ID
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @returns Credential information (without HMAC key)
    */
-  async get(id: number): Promise<ApiResponse<GetEABCredentialResponse>> {
+  async get(id: string): Promise<ApiResponse<GetEABCredentialResponse>> {
     return fromWireStatus(
-      await this.client.get<GetEABCredentialResponse>(this.buildUrl(`/credentials/${id}`))
+      await this.client.get<GetEABCredentialResponse>(this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}`))
     );
   }
 
@@ -211,12 +238,12 @@ export class EABService extends BaseService {
   /**
    * Revoke an EAB credential
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @returns Revocation result
    */
-  async revoke(id: number): Promise<ApiResponse<RevokeEABCredentialResponse>> {
+  async revoke(id: string): Promise<ApiResponse<RevokeEABCredentialResponse>> {
     return this.client.post<RevokeEABCredentialResponse>(
-      this.buildUrl(`/credentials/${id}/revoke`),
+      this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}/revoke`),
       {}
     );
   }
@@ -236,12 +263,12 @@ export class EABService extends BaseService {
   /**
    * Delete an EAB credential
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @returns Deletion result
    */
-  async delete(id: number): Promise<ApiResponse<DeleteEABCredentialResponse>> {
+  async delete(id: string): Promise<ApiResponse<DeleteEABCredentialResponse>> {
     return this.client.delete<DeleteEABCredentialResponse>(
-      this.buildUrl(`/credentials/${id}`)
+      this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}`)
     );
   }
 
@@ -252,42 +279,42 @@ export class EABService extends BaseService {
   /**
    * Get QR code for an EAB credential
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @param size - QR code size in pixels (optional)
    * @returns Base64-encoded QR code image
    */
-  async getQRCode(id: number, size?: number): Promise<ApiResponse<GetEABQRCodeResponse>> {
+  async getQRCode(id: string, size?: number): Promise<ApiResponse<GetEABQRCodeResponse>> {
     const filters: Record<string, string | number | boolean | undefined> = {};
     if (size !== undefined) {
       filters.size = size;
     }
     return this.client.get<GetEABQRCodeResponse>(
-      this.buildUrl(`/credentials/${id}/qrcode`, { filters })
+      this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}/qrcode`, { filters })
     );
   }
 
   /**
    * Get enrollment URL for an EAB credential
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @returns Enrollment URL
    */
-  async getEnrollmentURL(id: number): Promise<ApiResponse<GetEnrollmentURLResponse>> {
+  async getEnrollmentURL(id: string): Promise<ApiResponse<GetEnrollmentURLResponse>> {
     // The route is /credentials/{id}/url (#2050).
     return this.client.get<GetEnrollmentURLResponse>(
-      this.buildUrl(`/credentials/${id}/url`)
+      this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}/url`)
     );
   }
 
   /**
    * Mark an EAB credential used
    *
-   * @param id - Credential ID
+   * @param id - Credential ID: a uint64 as a decimal string
    * @returns Operation status
    */
-  async markUsed(id: number): Promise<ApiResponse<MarkEABCredentialUsedResponse>> {
+  async markUsed(id: string): Promise<ApiResponse<MarkEABCredentialUsedResponse>> {
     return this.client.post<MarkEABCredentialUsedResponse>(
-      this.buildUrl(`/credentials/${id}/used`),
+      this.buildUrl(`/credentials/${toEABCredentialIdDigits(id)}/used`),
       {}
     );
   }
