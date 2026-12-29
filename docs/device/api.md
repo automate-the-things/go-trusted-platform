@@ -295,6 +295,7 @@ different statuses.
 | Assign profile to a device identity (explicit `ek_serial`/`mac_address`, or `device_id` of a registered device — the server derives the EK serial from its stored EK certificate) | `POST /api/v1/device/profiles/{id}/assign` | `AssignProfileToDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceProfileSubAssign` (`0x20`) — see §3.7 | `profile_assign_to_device` | ✅ |
 | Unassign profile | `POST /api/v1/device/profiles/{id}/unassign` | `UnassignProfileFromDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceProfileSubUnassign` (`0x21`) — see §3.7 | `profile_unassign_from_device` | ✅ |
 | Get profile over mTLS (device self-service) | `GET /api/v1/device/profile` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Get platform configuration over mTLS (device self-service; [Fetch Configuration with the IDevID](../provisioning/config-delivery.md#fetch-configuration-with-the-idevid)) | `GET /api/v1/device/configuration` | machine-facing REST only | machine-facing REST only | machine-facing REST only | machine-facing REST only |
 
 ### 3.1 One name per resource
 
@@ -459,10 +460,16 @@ Two consequences worth knowing before writing a client:
 **full replace**, except for the fields
 `ProfileService.Update` restores from the stored record when the incoming
 entity carries none: the read-only `pcr_baseline` (§3.6), the assignment
-state, `tls_server_name` ("Device heartbeat" above), `dice_device_id`,
+state, the device binding (`ek_serial`, `mac_address`, `ek_cert`,
+`ek_first_use`), `tls_server_name` ("Device heartbeat" above), `dice_device_id`,
 `device_class`, `golden_fw_hash`, and the tenant, BMC and workload PCR, which
 the REST request type does not carry. Only the explicit clear blanks
-`tls_server_name`. Every other field is replaced.
+`tls_server_name`. A binding field keeps the value stored when the update is
+saved, not the one the caller read before. REST `PUT` clears with an explicit
+`"ek_cert": ""` or `"ek_first_use": false`; a pb update cannot say it, so there
+the certificate is cleared by unassign. An update that names another device by
+`ek_serial` or `mac_address` drops the certificate of the former one. Every
+other field is replaced.
 `profile_update_by_id` (MCP), the daemon listener's plural
 `PUT /platform/devices/profiles/{id}` and `platformctl device profile update` are
 **partial merges**: they fetch the profile and apply only the supplied fields.
@@ -553,7 +560,7 @@ verified quote or by a signed manifest, never by a caller:
 An update replaces the stored profile, except for the fields that
 `ProfileService.Update` restores from the stored record when the incoming entity
 carries none: the PCR baseline, `assigned` / `assigned_at` (only unassign clears
-them), `tls_server_name` (unless the update carries the explicit clear),
+them), the device binding (§3.3), `tls_server_name` (unless the update carries the explicit clear),
 `dice_device_id`, `device_class`, `golden_fw_hash`, `tenant_id`, `bmc` and the
 workload PCR. This is the same way
 `device.Service.Update` restores a device's enrollment material (§3.3). A `PUT`

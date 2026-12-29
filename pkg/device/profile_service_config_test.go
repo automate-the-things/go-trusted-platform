@@ -436,8 +436,9 @@ func TestProfileService_AssignToDeviceWithEK_StoresEKCert(t *testing.T) {
 	assert.False(t, retrieved.AssignedAt.IsZero())
 }
 
-// TestProfileService_AssignToDeviceWithEK_EmptyCertPreservesExisting verifies an
-// empty ekCertPEM leaves any previously prestaged EK certificate untouched.
+// TestProfileService_AssignToDeviceWithEK_EmptyCertPreservesExisting verifies
+// that an empty ekCertPEM keeps the stored EK certificate when the assignment
+// names that certificate's own serial.
 func TestProfileService_AssignToDeviceWithEK_EmptyCertPreservesExisting(t *testing.T) {
 	ds := testProfileServiceDatastore(t)
 	ctx := context.Background()
@@ -445,21 +446,22 @@ func TestProfileService_AssignToDeviceWithEK_EmptyCertPreservesExisting(t *testi
 	service, err := NewProfileService(ds)
 	require.NoError(t, err)
 
+	ekCert := newEKCertForTest(t, 7102002)
 	profile := &entities.DeviceProfile{
 		ID:     7002,
 		Name:   "EKCertPreserveProfile",
-		EKCert: testEKCertPEM,
+		EKCert: ekCert,
 	}
 	require.NoError(t, service.Save(ctx, profile))
 
 	// Re-assign with an empty cert; the prestaged EKCert must be preserved.
-	err = service.AssignToDeviceWithEK(ctx, 7002, "EK-CERT-002", "", "")
+	err = service.AssignToDeviceWithEK(ctx, 7002, "7102002", "", "")
 	require.NoError(t, err)
 
 	retrieved, err := service.Get(ctx, 7002)
 	require.NoError(t, err)
-	assert.Equal(t, "EK-CERT-002", retrieved.EKSerial)
-	assert.Equal(t, testEKCertPEM, retrieved.EKCert)
+	assert.Equal(t, "7102002", retrieved.EKSerial)
+	assert.Equal(t, ekCert, retrieved.EKCert)
 }
 
 // TestProfileService_AssignToDevice_LeavesEKCertEmpty verifies the back-compat

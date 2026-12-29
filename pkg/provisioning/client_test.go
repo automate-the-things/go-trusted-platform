@@ -14,6 +14,7 @@
 package provisioning
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,12 +23,17 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -573,6 +579,119 @@ func TestDefaultClientConfig(t *testing.T) {
 	assert.Nil(t, config.Certificate)
 	assert.Nil(t, config.PrivateKey)
 	assert.Nil(t, config.CACertPool)
+}
+
+// TestClient_FetchConfiguration proves the client asks with its certificate
+// alone, returns the delivered document, and types every other answer.
+func TestClient_FetchConfiguration(t *testing.T) {
+	const delivered = `{"serialNumber":"CFG-1","config":{"hostname":"only-for-cfg-1"}}`
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"delivered", http.StatusOK, delivered, nil},
+		{"none bound", http.StatusNotFound, `{}`, ErrConfigurationNotBound},
+		{"refused", http.StatusForbidden, `{"error":"body-not-for-the-log"}`, ErrServerError},
+		{"not JSON", http.StatusOK, `body-not-for-the-log`, ErrInvalidResponse},
+		{"null configuration", http.StatusOK, `{"serialNumber":"CFG-1","config":null}`, ErrInvalidResponse},
+		{"oversized", http.StatusOK, delivered + strings.Repeat(" ", configfetch.MaxResponse), ErrInvalidResponse},
+		{"no configuration", http.StatusOK, `{"serialNumber":"CFG-1"}`, ErrInvalidResponse},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := generateTestCertificate(t, "cfg-device")
+			server, caPool := startTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/api/v1/device/configuration", r.URL.Path)
+				assert.Empty(t, r.URL.RawQuery)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Empty(t, body)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			var log bytes.Buffer
+			client, err := NewClient(&ClientConfig{
+				ServerURL:   server.URL,
+				Certificate: cert,
+				PrivateKey:  key,
+				CACertPool:  caPool,
+			}, logging.NewLogger(slog.LevelDebug, &log))
+			require.NoError(t, err)
+
+			got, err := client.FetchConfiguration(context.Background())
+			assert.NotContains(t, log.String(), "only-for-cfg-1")
+			assert.NotContains(t, log.String(), "body-not-for-the-log")
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				assert.NotContains(t, err.Error(), "body-not-for-the-log")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "CFG-1", got.SerialNumber)
+			assert.JSONEq(t, `{"hostname":"only-for-cfg-1"}`, string(got.Config))
+		})
+	}
+}
+
+// TestClient_FetchConfiguration_TruncatedBody proves that the status decides a
+// refusal whose body is cut, and that a cut configuration is never delivered,
+// even when what arrived decodes.
+func TestClient_FetchConfiguration_TruncatedBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{"none bound", http.StatusNotFound, ErrConfigurationNotBound},
+		{"refused", http.StatusForbidden, ErrServerError},
+		{"delivered", http.StatusOK, ErrConnectionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := generateTestCertificate(t, "cfg-device")
+			server, caPool := startTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "4096")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"serialNumber":"CFG-1","config":{"hostname":"cut"}}`))
+			}))
+			client, err := NewClient(&ClientConfig{
+				ServerURL:   server.URL,
+				Certificate: cert,
+				PrivateKey:  key,
+				CACertPool:  caPool,
+			}, logging.NewLogger(slog.LevelDebug, io.Discard))
+			require.NoError(t, err)
+
+			got, err := client.FetchConfiguration(context.Background())
+			require.ErrorIs(t, err, tc.want)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+// TestClient_FetchConfiguration_OtherOrigin proves that a server which sends
+// the client to another origin is a failed fetch, not a lost connection, and
+// that the other origin is never asked.
+func TestClient_FetchConfiguration_OtherOrigin(t *testing.T) {
+	var strayCalls atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { strayCalls.Add(1) }))
+	defer other.Close()
+	cert, key := generateTestCertificate(t, "cfg-device")
+	server, caPool := startTLSTestServer(t, http.RedirectHandler(other.URL, http.StatusFound))
+	client, err := NewClient(&ClientConfig{
+		ServerURL:   server.URL,
+		Certificate: cert,
+		PrivateKey:  key,
+		CACertPool:  caPool,
+	}, logging.NewLogger(slog.LevelDebug, io.Discard))
+	require.NoError(t, err)
+
+	_, err = client.FetchConfiguration(context.Background())
+	require.ErrorIs(t, err, ErrConfigurationFetchFailed)
+	require.NotErrorIs(t, err, ErrConnectionFailed)
+	assert.Zero(t, strayCalls.Load())
 }
 
 func TestHeartbeat_Success(t *testing.T) {

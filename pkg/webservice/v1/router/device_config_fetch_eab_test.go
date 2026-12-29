@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -29,7 +30,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -70,8 +70,8 @@ func (bootFetchEAB) Validate(_ context.Context, keyID string, hmacKey []byte) (*
 	return &eab.Credential{ID: 1, KeyID: keyID, Status: eab.StatusActive, ProfileID: bootFetchProfile}, nil
 }
 
-// TestDeviceRouter_DisklessClientPresentsItsEABCredential runs the initrd's
-// client against the real configuration handler and service with an EAB
+// TestDeviceRouter_DisklessClientPresentsItsEABCredential runs a
+// config-delivery client against the real configuration handler and service with an EAB
 // service wired: the credential the client sends is the one the service
 // decodes and validates, and a refused credential reaches the client as the
 // server's 401 with no configuration.
@@ -110,27 +110,31 @@ func TestDeviceRouter_DisklessClientPresentsItsEABCredential(t *testing.T) {
 	rootCAs := x509.NewCertPool()
 	rootCAs.AddCert(srv.Certificate())
 
-	fetch := func(keyID, hmacKey string) ([]byte, error) {
-		return (&initrd.HTTPDeviceConfigFetcher{
-			BaseURL:    srv.URL,
-			Key:        key,
-			RootCAs:    rootCAs,
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		RootCAs:      rootCAs,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{idevid.Raw}, PrivateKey: key}},
+	}}}
+	defer client.CloseIdleConnections()
+	fetch := func(keyID, hmacKey string) (int, []byte) {
+		status, config, _ := requestDeliveredConfig(t, client, srv.URL, configdelivery.ConfigRequest{
 			MACAddress: bootFetchMAC,
 			EKSerial:   bootFetchEKSerial,
 			EABKeyID:   keyID,
 			EABHMAC:    base64.RawURLEncoding.EncodeToString([]byte(hmacKey)),
-		}).FetchDeviceConfig(context.Background(), idevid)
+		})
+		return status, config
 	}
 
-	got, err := fetch(bootFetchEABKeyID, bootFetchHMACKey)
-	require.NoError(t, err)
+	status, got := fetch(bootFetchEABKeyID, bootFetchHMACKey)
+	require.Equal(t, http.StatusOK, status)
 	assert.JSONEq(t, servedDeviceConfig, string(got))
 
-	got, err = fetch(bootFetchEABKeyID, "another key of thirty-two bytes!")
-	assert.ErrorContains(t, err, "HTTP 401", "a key that is not the credential's")
+	status, got = fetch(bootFetchEABKeyID, "another key of thirty-two bytes!")
+	assert.Equal(t, http.StatusUnauthorized, status, "a key that is not the credential's")
 	assert.Nil(t, got)
 
-	got, err = fetch("eab-2", bootFetchHMACKey)
-	assert.ErrorContains(t, err, "HTTP 401", "a key id that was not issued")
+	status, got = fetch("eab-2", bootFetchHMACKey)
+	assert.Equal(t, http.StatusUnauthorized, status, "a key id that was not issued")
 	assert.Nil(t, got)
 }

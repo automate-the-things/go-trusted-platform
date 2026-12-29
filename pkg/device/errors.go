@@ -68,6 +68,20 @@ func (e ErrNoProfileForDevice) Error() string {
 	return fmt.Sprintf("device: no profile is bound to device %d (serial %q, ek_serial %q) and none matches it", e.DeviceID, e.Serial, e.EKSerial)
 }
 
+// ambiguousProfileError indicates that several profiles hold the
+// device's EK key and no enrollment recorded which one it verified. Enrolling
+// the device again records it; unassigning all but one also settles it.
+type ambiguousProfileError struct {
+	DeviceID   uint64
+	Serial     string
+	ProfileIDs []uint64
+}
+
+// Error returns the error message.
+func (e ambiguousProfileError) Error() string {
+	return fmt.Sprintf("device: profiles %v all hold the EK of device %d (serial %q) and its enrollment recorded none of them", e.ProfileIDs, e.DeviceID, e.Serial)
+}
+
 // ErrNoMatchingConfig indicates no config was found for the device.
 type ErrNoMatchingConfig struct {
 	EKSerial string

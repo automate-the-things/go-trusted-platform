@@ -124,6 +124,12 @@ the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
 and no EK again, and pins whichever EK next presents itself: saving a profile
 armed for first use, and deleting a profile, removes its first-use key.
 
+A certificate an operator records on the profile, by an edit or an assignment,
+ends its first use as the pin does: the flag is cleared. Clearing that
+certificate, by an edit, an unassignment or an assignment to another device,
+does not set the flag again; the profile then accepts no EK until a certificate
+is recorded or an admin arms it with `ek_first_use`.
+
 ### Prestaging the EK Certificate
 
 The device profile is the pre-boot record (findable by EK serial / MAC), and
@@ -226,6 +232,66 @@ failure
 `platformctl provision fetch-config` and `provision interactive` send `ek_cert`
 when they are given `--ek-cert`. Without it, a matched profile that needs the
 certificate answers 403 to them.
+
+### Fetch Configuration with the IDevID
+
+```
+GET /api/v1/device/configuration      (mTLS, IDevID client certificate)
+
+Response:
+{
+  "serialNumber": "SRV-2024-001",
+  "config": { ... }    // the bound profile's config
+}
+```
+
+An enrolled device needs no EAB credential and no nonce: it presents the IDevID
+certificate that `enroll-01` issued, and the request carries no parameter. The
+webservice serves the route; the body is bare JSON, without the envelope. Every
+answer of the route, refusals included, is sent with `Cache-Control: no-store`.
+The machine fetches it after enrollment and before it activates, and the
+network-boot initrd fetches with the same request.
+
+The device is the one whose record holds the presented certificate
+(`Service.ResolveIDevID`). A name in the certificate that another device also
+has, as serial or hostname, changes nothing.
+
+The profile is the one whose EK certificate has the public key of the EK
+certificate on the device record (`ProfileService.FindBoundProfile`). Assigning
+a profile to a device, the bootstrap seeder and the first-use pin all record
+it. An assignment that names another device and brings no certificate clears the
+certificate of the device before: from then on neither device gets the
+configuration, until the certificate of the new one is recorded. Match rules (serial, MAC, model) bind nothing here, and neither does an EK
+serial without its certificate, so these answer `404`: a device record with no
+EK certificate, a profile assigned by EK serial or MAC alone, and an
+`ek_first_use` profile whose EK is not pinned yet.
+
+When several profiles hold that key, the one the enrollment verified is served:
+an enrollment through a PXE binding records its profile on the device. When that
+profile is deleted, unassigned or given to another device, the answer is `404`,
+whichever other profile holds the key, until the device enrolls again through a
+binding. A device
+whose enrollment recorded none gets `500` until one profile is left with the
+key or the device enrolls again through the binding; the server log names the
+profiles.
+
+The provisioning client and the initrd share one fetch (`internal/configfetch`).
+It refuses a server URL that is not `https` before it sends anything, follows a
+redirect only within the scheme, host and port of that URL, and refuses a
+response above 1 MiB. Hosts are compared in their ASCII form (IDNA), the name
+the client connects to; a host that has none is refused. The status decides a
+refusal as soon as it arrives: the client waits at most one second for the
+error text, and a body that is cut off or stays open changes nothing. A configuration whose body is cut off is
+a connection failure. `provisioning.Client.FetchConfiguration` returns these as
+`ErrConfigurationFetchFailed` (another origin), `ErrInvalidResponse` (too large
+or not decodable), `ErrConnectionFailed`, `ErrConfigurationNotBound` (`404`) and
+`ErrServerError` (any other refusal).
+
+Status codes: `401` no client certificate, or one the platform CA did not issue;
+`403` no device records the certificate as its IDevID, or the device
+is `revoked` or `suspended` (the body does not say which); `404` no profile is
+bound to the device, or its profile holds no configuration; `500` server fault
+(`ConfigurationService`, `pkg/webservice/v1/device/configuration_service.go`).
 
 ### Sign Digest (remote Secure Boot resign)
 

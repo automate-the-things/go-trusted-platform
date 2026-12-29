@@ -395,6 +395,52 @@ func (e ErrBootRefused) Unwrap() error { return e.Cause }
 
 // ErrDeviceNotAdmissible reports an activation check on a device whose state
 // (revoked or suspended) keeps it off every network, so no VLAN is reported.
+// ErrConfigurationRefused answers every configuration request that does not
+// come from an enrolled device in good standing: no certificate, one that is
+// not the recorded IDevID, and a revoked or suspended device. Its message is
+// the same for all of them; Identity, Reason and Cause are for the server's
+// log.
+type ErrConfigurationRefused struct {
+	Identity string
+	Reason   string
+	Cause    error
+}
+
+func (ErrConfigurationRefused) Error() string {
+	return "device: configuration refused"
+}
+
+func (e ErrConfigurationRefused) Unwrap() error { return e.Cause }
+
+// ErrConfigurationUnbound reports an enrolled device with no profile, or with
+// a profile that holds no platform configuration.
+type ErrConfigurationUnbound struct{ Serial string }
+
+func (e ErrConfigurationUnbound) Error() string {
+	return "device: no configuration is bound to " + e.Serial
+}
+
+// ErrConfigurationUnavailable reports a control-plane fault while answering a
+// configuration request; it says nothing about the device.
+type ErrConfigurationUnavailable struct {
+	Reason string
+	Cause  error
+}
+
+func (e ErrConfigurationUnavailable) Error() string {
+	return "device: configuration unavailable: " + e.Reason
+}
+
+func (e ErrConfigurationUnavailable) Unwrap() error { return e.Cause }
+
+// ErrConfigurationNotConfigured reports a configuration request on a
+// deployment without a device service, a profile service or a CA.
+type ErrConfigurationNotConfigured struct{}
+
+func (ErrConfigurationNotConfigured) Error() string {
+	return "device configuration delivery is not configured on this deployment"
+}
+
 type ErrDeviceNotAdmissible struct {
 	Serial string
 	State  string

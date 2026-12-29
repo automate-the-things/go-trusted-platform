@@ -9,9 +9,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/json"
-	"maps"
+	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
@@ -77,39 +79,36 @@ func testIDevID(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, *x509.CertP
 type configServer struct {
 	srv  *httptest.Server
 	peer *x509.Certificate
-	// request is the config request as decoded by its JSON names, the
-	// tags of configdelivery.ConfigRequest (that package imports this one
-	// through vtpm, so the test cannot import it).
-	request  map[string]string
-	nonces   int
+	// requests is every request the server received, whatever its route.
+	requests []recordedRequest
 	response any
 }
 
-// newConfigServer serves configdelivery's nonce and config routes over TLS
-// that requires a client certificate from clientCAs, in the
-// restwire envelope the real handler writes.
+type recordedRequest struct {
+	method, target, body string
+	header               http.Header
+}
+
+// newConfigServer serves the device configuration route over TLS that
+// requires a client certificate from clientCAs, in the wire form the real
+// handler writes.
 func newConfigServer(t *testing.T, clientCAs *x509.CertPool) *configServer {
 	t.Helper()
 	cs := &configServer{}
-	mux := http.NewServeMux()
-	write := func(w http.ResponseWriter, payload any) {
-		_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload})
-	}
-	mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
-		cs.nonces++
-		write(w, map[string]string{"nonce": "nonce-1"})
-	})
-	mux.HandleFunc("POST "+deviceConfigPath, func(w http.ResponseWriter, r *http.Request) {
-		if len(r.TLS.PeerCertificates) > 0 {
-			cs.peer = r.TLS.PeerCertificates[0]
-		}
-		if err := json.NewDecoder(r.Body).Decode(&cs.request); err != nil {
+	cs.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		write(w, cs.response)
-	})
-	cs.srv = httptest.NewUnstartedServer(mux)
+		cs.requests = append(cs.requests, recordedRequest{r.Method, r.RequestURI, string(body), r.Header.Clone()})
+		if r.Method != http.MethodGet || r.URL.Path != provisioning.ConfigurationPath {
+			http.NotFound(w, r)
+			return
+		}
+		cs.peer = r.TLS.PeerCertificates[0]
+		_ = json.NewEncoder(w).Encode(cs.response)
+	}))
 	cs.srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
 	cs.srv.StartTLS()
 	t.Cleanup(cs.srv.Close)
@@ -122,40 +121,50 @@ func (cs *configServer) rootCAs() *x509.CertPool {
 	return pool
 }
 
+// TestHTTPDeviceConfigFetcher_SendsNoBindingCredential proves the fetch is
+// one GET with no query, no body and no credential header: the IDevID of the
+// mTLS session is all that names the node.
+func TestHTTPDeviceConfigFetcher_SendsNoBindingCredential(t *testing.T) {
+	idevid, key, clientCAs := testIDevID(t)
+	cs := newConfigServer(t, clientCAs)
+	cs.response = map[string]any{"serialNumber": "SN-1", "config": json.RawMessage(deliveredConfigJSON(nil))}
+
+	f := &HTTPDeviceConfigFetcher{BaseURL: cs.srv.URL, Key: key, RootCAs: cs.rootCAs()}
+	if _, err := f.FetchDeviceConfig(context.Background(), idevid); err != nil {
+		t.Fatalf("FetchDeviceConfig: %v", err)
+	}
+	if len(cs.requests) != 1 {
+		t.Fatalf("server received %d requests, want 1: %+v", len(cs.requests), cs.requests)
+	}
+	got := cs.requests[0]
+	if got.method != http.MethodGet || got.target != provisioning.ConfigurationPath || got.body != "" {
+		t.Errorf("request = %s %s with body %q, want a bare GET %s", got.method, got.target, got.body, provisioning.ConfigurationPath)
+	}
+	for name := range got.header {
+		switch name {
+		case "Accept", "Accept-Encoding", "User-Agent":
+		default:
+			t.Errorf("request carries the header %s", name)
+		}
+	}
+}
+
 // TestHTTPDeviceConfigFetcher_FetchesOverIDevIDMTLS proves the real fetcher
-// asks configdelivery for the node's configuration over mTLS with the IDevID
-// enroll-01 issued: nonce first, then the config request carrying the
-// node's identity fields, and it returns the delivered config document.
+// asks for the node's configuration over mTLS with the IDevID enroll-01
+// issued, and returns the delivered config document.
 func TestHTTPDeviceConfigFetcher_FetchesOverIDevIDMTLS(t *testing.T) {
 	idevid, key, clientCAs := testIDevID(t)
-	ekCert, _, _ := testIDevID(t)
 	cs := newConfigServer(t, clientCAs)
 	delivered := json.RawMessage(deliveredConfigJSON(nil))
-	cs.response = map[string]any{"config": delivered, "status": "ok"}
+	cs.response = map[string]any{"serialNumber": "SN-1", "config": delivered}
 
-	f := &HTTPDeviceConfigFetcher{
-		BaseURL:    cs.srv.URL,
-		Key:        key,
-		RootCAs:    cs.rootCAs(),
-		MACAddress: "52:54:00:12:34:56",
-		EKSerial:   "ek-7",
-		EKCert:     ekCert,
-		EABKeyID:   "eab-1",
-		EABHMAC:    "aG1hYw",
-	}
+	f := &HTTPDeviceConfigFetcher{BaseURL: cs.srv.URL, Key: key, RootCAs: cs.rootCAs()}
 	raw, err := f.FetchDeviceConfig(context.Background(), idevid)
 	if err != nil {
 		t.Fatalf("FetchDeviceConfig: %v", err)
 	}
 	if cs.peer == nil || !bytes.Equal(cs.peer.Raw, idevid.Raw) {
 		t.Fatalf("server did not see the IDevID as the client certificate")
-	}
-	if cs.nonces != 1 {
-		t.Errorf("nonce fetched %d times, want 1", cs.nonces)
-	}
-	want := map[string]string{"ek_serial": "ek-7", "mac_address": "52:54:00:12:34:56", "ek_cert": base64.StdEncoding.EncodeToString(ekCert.Raw), "eab_key_id": "eab-1", "eab_hmac": "aG1hYw", "nonce": "nonce-1"}
-	if !maps.Equal(cs.request, want) {
-		t.Errorf("request = %+v, want %+v", cs.request, want)
 	}
 	var got, exp any
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -181,7 +190,7 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 	cs := newConfigServer(t, clientCAs)
 	cs.response = map[string]any{"config": json.RawMessage(deliveredConfigJSON(nil)), "status": "ok"}
 	base := func() *HTTPDeviceConfigFetcher {
-		return &HTTPDeviceConfigFetcher{BaseURL: cs.srv.URL, Key: key, RootCAs: cs.rootCAs(), MACAddress: "52:54:00:12:34:56"}
+		return &HTTPDeviceConfigFetcher{BaseURL: cs.srv.URL, Key: key, RootCAs: cs.rootCAs()}
 	}
 	cases := []struct {
 		name   string
@@ -208,20 +217,43 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		})
 	}
 
-	t.Run("pending approval", func(t *testing.T) {
-		cs.response = map[string]any{"session_id": "s-1", "provision_url": "https://cp/s-1", "poll_interval_seconds": 5}
+	t.Run("no configuration", func(t *testing.T) {
+		cs.response = map[string]any{"serialNumber": "SN-1", "config": nil}
 		_, err := base().FetchDeviceConfig(context.Background(), idevid)
-		if err == nil || !strings.Contains(err.Error(), "s-1") {
-			t.Fatalf("err = %v, want the pending session named", err)
+		if err == nil || !strings.Contains(err.Error(), "no configuration") {
+			t.Fatalf("err = %v, want it to say nothing was delivered", err)
+		}
+	})
+	t.Run("redirect to another origin", func(t *testing.T) {
+		moved := httptest.NewUnstartedServer(http.RedirectHandler(cs.srv.URL, http.StatusFound))
+		moved.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
+		moved.StartTLS()
+		defer moved.Close()
+		// The target is trusted and would deliver: the origin alone refuses it.
+		pool := cs.rootCAs()
+		pool.AddCert(moved.Certificate())
+		cs.response, cs.peer = map[string]any{"config": json.RawMessage(deliveredConfigJSON(nil))}, nil
+		f := &HTTPDeviceConfigFetcher{BaseURL: moved.URL, Key: key, RootCAs: pool}
+		_, err := f.FetchDeviceConfig(context.Background(), idevid)
+		if !errors.Is(err, configfetch.ErrOrigin) {
+			t.Fatalf("err = %v, want ErrOrigin", err)
+		}
+		if cs.peer != nil {
+			t.Fatal("the IDevID was presented to another origin")
+		}
+	})
+	t.Run("oversized response", func(t *testing.T) {
+		cs.response = map[string]any{"config": strings.Repeat("x", configfetch.MaxResponse)}
+		_, err := base().FetchDeviceConfig(context.Background(), idevid)
+		if !errors.Is(err, configfetch.ErrTooLarge) {
+			t.Fatalf("err = %v, want ErrTooLarge", err)
 		}
 	})
 	t.Run("server error", func(t *testing.T) {
-		mux := http.NewServeMux()
-		mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusServiceUnavailable, Error: "nonce store down"})
-		})
-		srv := httptest.NewUnstartedServer(mux)
+			_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusServiceUnavailable, Error: "device store down"})
+		}))
 		srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
 		srv.StartTLS()
 		defer srv.Close()
@@ -229,10 +261,43 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		pool.AddCert(srv.Certificate())
 		f := &HTTPDeviceConfigFetcher{BaseURL: srv.URL, Key: key, RootCAs: pool}
 		_, err := f.FetchDeviceConfig(context.Background(), idevid)
-		if err == nil || !strings.Contains(err.Error(), "nonce store down") {
+		if err == nil || !strings.Contains(err.Error(), "device store down") {
 			t.Fatalf("err = %v, want the server's error", err)
 		}
 	})
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"truncated refusal", http.StatusNotFound, "HTTP 404: Not Found"},
+		{"truncated configuration", http.StatusOK, configfetch.ErrConnection.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "4096")
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"config":` + string(deliveredConfigJSON(nil)) + `}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":404,"err`))
+			}))
+			srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
+			srv.StartTLS()
+			defer srv.Close()
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			f := &HTTPDeviceConfigFetcher{BaseURL: srv.URL, Key: key, RootCAs: pool}
+			got, err := f.FetchDeviceConfig(context.Background(), idevid)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tc.want)
+			}
+			if got != nil {
+				t.Fatal("a truncated answer delivered a configuration")
+			}
+		})
+	}
 }
 
 // A device-configuration response carries the overlay private key in
@@ -246,14 +311,14 @@ func TestDecodeDeviceConfigResponse_ZeroesTheResponseBuffer(t *testing.T) {
 		body    string
 		wantErr bool
 	}{
-		{"delivered", http.StatusOK, `{"success":true,"payload":{"status":"ok","config":` + config + `}}`, false},
-		{"refused", http.StatusForbidden, `{"success":false,"error":"denied","payload":{"config":` + config + `}}`, true},
-		{"undecodable payload", http.StatusOK, `{"success":true,"payload":{"config":` + config + `,"status":1}}`, true},
+		{"delivered", http.StatusOK, `{"serialNumber":"SN-1","config":` + config + `}`, false},
+		{"refused", http.StatusForbidden, `{"success":false,"error":"denied","config":` + config + `}`, true},
+		{"undecodable payload", http.StatusOK, `{"config":` + config + `,"serialNumber":1}`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := []byte(tc.body)
-			payload, err := decodeDeviceConfigResponse(tc.status, raw)
+			got, err := decodeDeviceConfigResponse(tc.status, raw)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 			}
@@ -263,8 +328,8 @@ func TestDecodeDeviceConfigResponse_ZeroesTheResponseBuffer(t *testing.T) {
 			if tc.wantErr {
 				return
 			}
-			if string(payload.Config) != config {
-				t.Fatalf("config = %q, want %q", payload.Config, config)
+			if string(got) != config {
+				t.Fatalf("config = %q, want %q", got, config)
 			}
 		})
 	}

@@ -244,6 +244,82 @@ func TestProfileService_PinFirstUseEK_ReseedReopens(t *testing.T) {
 	assert.False(t, got.EKFirstUse)
 }
 
+// TestProfileService_ExplicitEKCertSpendsFirstUse proves that a certificate an
+// operator records ends the first use of an armed profile, and that no way to
+// clear the certificate opens it again. A record written with both the
+// certificate and the flag behaves the same. Arming the profile anew works.
+func TestProfileService_ExplicitEKCertSpendsFirstUse(t *testing.T) {
+	ctx := context.Background()
+	const id = 7120
+	edit := func(change func(p *entities.DeviceProfile), opts ...ProfileUpdateOption) func(*testing.T, *ProfileService) {
+		return func(t *testing.T, service *ProfileService) {
+			t.Helper()
+			profile, err := service.Get(ctx, id)
+			require.NoError(t, err)
+			change(profile)
+			require.NoError(t, service.Update(ctx, profile, opts...))
+		}
+	}
+	assign := func(certPEM string) func(*testing.T, *ProfileService) {
+		return func(t *testing.T, service *ProfileService) {
+			t.Helper()
+			require.NoError(t, service.AssignToDeviceWithEK(ctx, id, "another", "", certPEM))
+		}
+	}
+	prestage := map[string]func(*testing.T, *ProfileService){
+		"by an assignment": assign(testEKCertPEM),
+		"by an edit":       edit(func(p *entities.DeviceProfile) { p.EKCert = testEKCertPEM }),
+		"in a record that kept the flag": func(t *testing.T, service *ProfileService) {
+			t.Helper()
+			require.NoError(t, service.profileDAO.Save(ctx, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true, EKCert: testEKCertPEM}))
+		},
+	}
+	clearing := map[string]func(*testing.T, *ProfileService){
+		"an assignment to another device": assign(""),
+		"an edit of the serial":           edit(func(p *entities.DeviceProfile) { p.EKSerial = "moved" }),
+		"an edit that clears it":          edit(func(p *entities.DeviceProfile) { p.EKCert = "" }, ClearEKCert),
+		"an unassignment": func(t *testing.T, service *ProfileService) {
+			t.Helper()
+			require.NoError(t, service.UnassignFromDevice(ctx, id))
+		},
+	}
+	for prestaged, prestageCert := range prestage {
+		for cleared, clearCert := range clearing {
+			t.Run(prestaged+", cleared by "+cleared, func(t *testing.T) {
+				service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true})
+				prestageCert(t, service)
+				clearCert(t, service)
+				got, err := service.Get(ctx, id)
+				require.NoError(t, err)
+				assert.Empty(t, got.EKCert)
+				assert.False(t, got.EKFirstUse, "the first use is spent")
+				require.ErrorAs(t, service.PinFirstUseEK(ctx, id, otherEKCertPEM), new(ErrEKFirstUseSpent))
+
+				edit(func(p *entities.DeviceProfile) { p.EKFirstUse = true })(t, service)
+				require.NoError(t, service.PinFirstUseEK(ctx, id, otherEKCertPEM), "an operator armed the profile again")
+			})
+		}
+	}
+
+	t.Run("an edit disarms the profile only on request", func(t *testing.T) {
+		service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true})
+		disarm := func(p *entities.DeviceProfile) { p.EKFirstUse = false }
+		edit(disarm)(t, service)
+		got, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, got.EKFirstUse, "an omitted flag keeps the stored one")
+		edit(disarm, ClearEKFirstUse)(t, service)
+		require.ErrorAs(t, service.PinFirstUseEK(ctx, id, testEKCertPEM), new(ErrEKFirstUseSpent))
+	})
+
+	t.Run("an armed profile without a certificate stays armed", func(t *testing.T) {
+		service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true})
+		assign("")(t, service)
+		require.NoError(t, service.UnassignFromDevice(ctx, id))
+		require.NoError(t, service.PinFirstUseEK(ctx, id, testEKCertPEM))
+	})
+}
+
 // TestProfileService_PinFirstUseEK_DeleteReleases: a deleted profile leaves
 // no claim behind, so a first-use profile created again under its ID pins.
 func TestProfileService_PinFirstUseEK_DeleteReleases(t *testing.T) {

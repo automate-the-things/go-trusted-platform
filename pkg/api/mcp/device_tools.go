@@ -297,7 +297,7 @@ func (r *ToolRegistry) registerDeviceToolsV2() {
 				},
 				"ek_cert": map[string]interface{}{
 					"type":        "string",
-					"description": "New prestaged PEM-encoded TPM EK certificate (must be a valid PEM X.509 certificate)",
+					"description": "New prestaged PEM-encoded TPM EK certificate (must be a valid PEM X.509 certificate); omitted, the stored one is kept, unless ek_serial or mac_address changes to those of another device",
 				},
 				"mac_address": map[string]interface{}{
 					"type":        "string",
@@ -446,7 +446,7 @@ func (r *ToolRegistry) registerDeviceToolsV2() {
 				},
 				"ek_cert": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional prestaged PEM-encoded TPM EK certificate binding config delivery and remote UKI signing to the hardware EK (must be a valid PEM X.509 certificate; empty leaves any existing prestaged certificate untouched)",
+					"description": "Optional prestaged PEM-encoded TPM EK certificate binding config delivery and remote UKI signing to the hardware EK (must be a valid PEM X.509 certificate; empty keeps the stored certificate only when it belongs to the device the assignment names)",
 				},
 			},
 			"required": []string{"profile_id"},

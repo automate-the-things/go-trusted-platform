@@ -100,7 +100,8 @@ type DeviceProfileService interface {
 	// marking the profile assigned. The EK certificate is source-agnostic:
 	// it may come from a swtpm-backed vTPM or a physical hardware TPM. At
 	// least one of ekSerial or mac must be non-empty; an empty ekCertPEM
-	// leaves any existing prestaged certificate untouched.
+	// keeps the stored certificate only when it belongs to the device the
+	// assignment names.
 	AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error
 
 	// UnassignFromDevice clears a profile's device binding: the EK serial,

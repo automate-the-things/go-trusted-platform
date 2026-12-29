@@ -284,7 +284,7 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 	if req.Overrides != nil {
 		// An EK certificate that does not parse can never match a presented
 		// one, so it is refused before anything is stored.
-		if err := entities.ValidateEKCertPEM(req.Overrides.EKCert); err != nil {
+		if err := entities.ValidateEKCertPEM(valueOrZero(req.Overrides.EKCert)); err != nil {
 			h.responseWriter.Error400(w, r, err)
 			return
 		}

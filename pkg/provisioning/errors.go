@@ -23,6 +23,14 @@ var (
 	// ErrProfileFetchFailed is returned when the profile API request fails
 	ErrProfileFetchFailed = errors.New("provisioning: failed to fetch device profile")
 
+	// ErrConfigurationFetchFailed is returned when the device configuration
+	// request cannot be made, or would leave the configured https origin
+	ErrConfigurationFetchFailed = errors.New("provisioning: failed to fetch device configuration")
+
+	// ErrConfigurationNotBound is returned when the server holds no platform
+	// configuration for this device
+	ErrConfigurationNotBound = errors.New("provisioning: no configuration is bound to this device")
+
 	// ErrActivationFailed is returned when the activation API request fails
 	ErrActivationFailed = errors.New("provisioning: failed to activate device")
 

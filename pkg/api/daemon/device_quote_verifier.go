@@ -389,11 +389,15 @@ func (v *DeviceQuoteVerifier) captureBaseline(
 	if err := baseline.Validate(); err != nil {
 		return nil, "PCR baseline could not be captured: " + err.Error()
 	}
-	profile.PCRBaseline = baseline
-	if err := v.profiles.Update(ctx, profile); err != nil {
-		profile.PCRBaseline = nil
+	// The capture changes no binding: the service keeps the one stored when it
+	// saves, not the one read before the quote was checked.
+	edit := *profile
+	edit.PCRBaseline = baseline
+	edit.EKSerial, edit.MACAddress, edit.EKCert, edit.EKFirstUse = "", "", "", false
+	if err := v.profiles.Update(ctx, &edit); err != nil {
 		return nil, "PCR baseline could not be recorded on profile: " + err.Error()
 	}
+	profile.PCRBaseline = baseline
 	v.logger.Warn("PCR baseline captured on first use",
 		"profile_id", profile.ID,
 		"profile_name", profile.Name,

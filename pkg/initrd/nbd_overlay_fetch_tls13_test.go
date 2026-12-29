@@ -32,7 +32,7 @@ func TestHTTPDeviceConfigFetcher_RefusesATLS12Server(t *testing.T) {
 		Key:     key,
 		RootCAs: x509.NewCertPool(),
 	}
-	client, _, err := f.client(idevid)
+	client, err := f.client(idevid)
 	require.NoError(t, err)
 	tr, ok := client.Transport.(*http.Transport)
 	require.True(t, ok)

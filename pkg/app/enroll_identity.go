@@ -22,6 +22,7 @@ import (
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
@@ -212,6 +213,16 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		fmt.Println("IDevID Certificate:")
 		fmt.Println(localcertstore.ToString(enrolled.idevid))
 
+		// The platform configuration comes first: activation moves the port to
+		// the admitted network. A log line never carries the configuration.
+		if configuration, confErr := app.FetchConfiguration(ctx, enrolled.idevid); confErr != nil {
+			app.Logger.Warn("Device configuration fetch failed (non-fatal)",
+				slog.String("error", confErr.Error()))
+		} else if configuration != nil {
+			app.Logger.Info("Device configuration received",
+				slog.String("serial", configuration.SerialNumber))
+		}
+
 		// Perform post-enrollment provisioning: fetch profile and activate
 		// This uses mTLS with the IDevID certificate to authenticate
 		profile, activateResp, provErr := app.FetchProfileAndActivate(ctx, enrolled.idevid)
@@ -226,4 +237,38 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		}
 	}
 	return enrolled.idevid, nil
+}
+
+// FetchConfiguration fetches the platform configuration bound to this device
+// from the server that enrolled it, over mTLS with the IDevID enrollment
+// issued. Like FetchProfileAndActivate it answers nil when no ACME client is
+// configured, and it verifies the server against the platform anchor.
+func (app *App) FetchConfiguration(
+	ctx context.Context,
+	idevidCert *x509.Certificate,
+) (*provisioning.ConfigurationResponse, error) {
+	if idevidCert == nil {
+		return nil, provisioning.ErrMissingCertificate
+	}
+	if app.ACMEConfig == nil || app.ACMEConfig.Client == nil || app.ACMEConfig.Client.DirectoryURL == "" {
+		return nil, nil
+	}
+	serverURL, err := util.ExtractBaseURL(app.ACMEConfig.Client.DirectoryURL)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to extract server URL from ACME directory", Err: err}
+	}
+	anchor, err := app.PlatformAnchor()
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to build the platform anchor", Err: err}
+	}
+	caPool, err := anchor.CAPool(ctx)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to resolve the platform anchor for the device configuration", Err: err}
+	}
+	client, err := app.newIDevIDClient(serverURL, idevidCert, caPool)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create provisioning client", Err: err}
+	}
+	defer client.Close()
+	return client.FetchConfiguration(ctx)
 }

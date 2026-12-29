@@ -15,6 +15,7 @@ package device
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 // RestHandler defines the device REST endpoint interface
 type RestHandler interface {
 	GetProfile(w http.ResponseWriter, r *http.Request)
+	GetConfiguration(w http.ResponseWriter, r *http.Request)
 	Activate(w http.ResponseWriter, r *http.Request)
 	Heartbeat(w http.ResponseWriter, r *http.Request)
 }
@@ -137,6 +139,7 @@ type Handler struct {
 	profileService    ProfileService
 	switchService     SwitchServiceProvider
 	heartbeatRecorder HeartbeatRecorder
+	configuration     *ConfigurationService
 }
 
 // ProfileService provides device profile lookup
@@ -252,6 +255,56 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(profile)
+}
+
+// WithConfigurationService injects the service behind
+// GET /device/configuration. Without it the route answers
+// ErrConfigurationNotConfigured.
+func WithConfigurationService(service *ConfigurationService) HandlerOption {
+	return func(h *Handler) {
+		h.configuration = service
+	}
+}
+
+// GetConfiguration returns the platform configuration of the profile bound to
+// the calling device. The device identity comes from the verified client
+// certificate, which must be the IDevID recorded at enrollment. The
+// configuration carries the device's secrets, so neither the answer nor a
+// failure to write it is logged with its content. Every device asks at the same
+// URL, so no answer may be cached, a refusal or an absence included.
+func (h *Handler) GetConfiguration(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.configuration == nil {
+		h.responseWriter.Error500(w, r, ErrConfigurationNotConfigured{})
+		return
+	}
+	identity, _ := r.Context().Value(ContextKeyDeviceSerial).(string)
+	var leaf *x509.Certificate
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		leaf = r.TLS.PeerCertificates[0]
+	}
+	resp, err := h.configuration.Configuration(r.Context(), identity, leaf)
+	if err != nil {
+		var refused ErrConfigurationRefused
+		var unbound ErrConfigurationUnbound
+		switch {
+		case errors.As(err, &refused):
+			h.logger.Warn("device configuration refused",
+				"identity", refused.Identity, "reason", refused.Reason, "cause", refused.Cause)
+			h.responseWriter.Error403(w, r, err, nil)
+		case errors.As(err, &unbound):
+			h.responseWriter.Error404(w, r, err)
+		default:
+			h.logger.Error(err, "device configuration request failed", "cause", errors.Unwrap(err))
+			h.responseWriter.Error500(w, r, err)
+		}
+		return
+	}
+	h.logger.Info("device configuration served", "serial", resp.SerialNumber)
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		h.logger.Error(err, "failed to write the device configuration response")
+	}
 }
 
 // Activate admits the device: its port moves to the zones of its role. The SDN port

@@ -49,6 +49,12 @@ func (m *MockDeviceRestHandler) GetProfile(w http.ResponseWriter, r *http.Reques
 	w.Write([]byte(`{"profile":"test"}`))
 }
 
+func (m *MockDeviceRestHandler) GetConfiguration(w http.ResponseWriter, r *http.Request) {
+	m.Called(w, r)
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(`{"serialNumber":"test"}`))
+}
+
 func (m *MockDeviceRestHandler) Activate(w http.ResponseWriter, r *http.Request) {
 	m.Called(w, r)
 	w.WriteHeader(http.StatusOK)
@@ -551,6 +557,7 @@ func TestRegisterMachineFacingRoutes_IsExactlyTheDeviceFacingSet(t *testing.T) {
 
 	assert.Equal(t, map[string]bool{
 		"GET /device/profile":                         true,
+		"GET /device/configuration":                   true,
 		"POST /device/activate":                       true,
 		"POST /device/heartbeat":                      true,
 		"POST /provisioning/config":                   true,

@@ -31,11 +31,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -148,6 +150,51 @@ func (c *Client) FetchProfile(ctx context.Context) (*ProfileResponse, error) {
 		"useDHCP", profile.AdmittedNetwork.UseDHCP)
 
 	return &profile, nil
+}
+
+// FetchConfiguration retrieves the platform configuration of the profile bound
+// to this device. The server finds the device by the IDevID presented in mTLS,
+// so the request carries no identifier and no binding credential.
+//
+// ErrConfigurationNotBound reports a server that holds no configuration for
+// this device, ErrServerError any other refusal, ErrInvalidResponse a
+// configuration above 1 MiB or one that does not decode, ErrConnectionFailed a
+// server that gave no complete answer, and ErrConfigurationFetchFailed a
+// server URL or a redirect that is not on the configured https origin. The
+// configuration carries the device's secrets: neither it nor a refused
+// response's body is logged.
+func (c *Client) FetchConfiguration(ctx context.Context) (*ConfigurationResponse, error) {
+	c.logger.Info("Fetching device configuration via mTLS", "server", c.config.ServerURL)
+
+	status, body, err := configfetch.Get(ctx, c.httpClient, c.config.ServerURL)
+	switch {
+	case err == nil:
+	case errors.Is(err, configfetch.ErrOrigin), errors.Is(err, configfetch.ErrRequest):
+		return nil, &SentinelCauseError{Sentinel: ErrConfigurationFetchFailed, Cause: err}
+	case errors.Is(err, configfetch.ErrTooLarge):
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: err}
+	default:
+		return nil, &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
+	}
+	defer clear(body)
+
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrConfigurationNotBound
+	default:
+		return nil, &SentinelCauseError{Sentinel: ErrServerError, Cause: &MessageError{Msg: fmt.Sprintf("server returned status %d", status)}}
+	}
+
+	var configuration ConfigurationResponse
+	if err := json.Unmarshal(body, &configuration); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: &MessageError{Msg: "the configuration response does not decode"}}
+	}
+	if len(configuration.Config) == 0 || string(configuration.Config) == "null" {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: &MessageError{Msg: "the response holds no configuration"}}
+	}
+	c.logger.Info("Device configuration fetched", "serial", configuration.SerialNumber)
+	return &configuration, nil
 }
 
 // Activate signals the server that the device is ready for network transition.

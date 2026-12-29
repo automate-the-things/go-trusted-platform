@@ -529,6 +529,11 @@ func (r *ToolRegistry) executeDeviceProfileUpdate(ctx context.Context, args map[
 		return nil, err
 	}
 
+	// The binding fields go to the service only when supplied: it fills an
+	// omitted one from the record stored when it saves. The values read above
+	// would undo an assignment or a prestaged EK made since.
+	profile.EKSerial, profile.MACAddress, profile.EKCert, profile.EKFirstUse = "", "", "", false
+
 	// Partial update: only supplied non-zero fields replace the stored
 	// values; the pointer-typed assignment fields are tri-state.
 	if req.Name != "" {

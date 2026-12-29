@@ -291,6 +291,47 @@ func TestTemplateHandler_FindConfigForDevice(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
+// TestTemplateHandler_AssignBySerialMovesTheConfiguration drives the assign
+// route: device A loses the profile when the route names B's EK serial, and B
+// has it once its certificate is assigned.
+func TestTemplateHandler_AssignBySerialMovesTheConfiguration(t *testing.T) {
+	h, _, profiles := newServiceTemplateHandler(t)
+	ctx := context.Background()
+	require.NoError(t, profiles.Save(ctx, &entities.DeviceProfile{ID: 7300, Name: "moving", Role: entities.DeviceRoleWorker}))
+	ekA, ekB := newEKCertPEMForWebserviceTest(t), newEKCertPEMForWebserviceTest(t)
+	assign := func(ekCert string, withCert bool) {
+		t.Helper()
+		serial, err := entities.EKSerialFromCertPEM(ekCert)
+		require.NoError(t, err)
+		request := map[string]string{"ek_serial": serial}
+		if withCert {
+			request["ek_cert"] = ekCert
+		}
+		body, err := json.Marshal(request)
+		require.NoError(t, err)
+		rec := serveTemplateRoute(h.AssignProfileToDevice, http.MethodPost, "/device/profiles/{id}/assign", "/device/profiles/7300/assign", string(body))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	bound := func(ekCert string) bool {
+		t.Helper()
+		_, err := profiles.FindBoundProfile(ctx, &entities.Device{ID: 1, EKCert: ekCert})
+		if err != nil {
+			require.ErrorAs(t, err, new(devicepkg.ErrNoProfileForDevice))
+		}
+		return err == nil
+	}
+
+	assign(ekA, true)
+	assign(ekA, false)
+	assert.True(t, bound(ekA), "the same serial keeps the certificate")
+	assign(ekB, false)
+	assert.False(t, bound(ekA), "the device before has lost the profile")
+	assert.False(t, bound(ekB), "a serial alone binds nobody")
+	assign(ekB, true)
+	assert.True(t, bound(ekB))
+	assert.False(t, bound(ekA))
+}
+
 func TestCalculatePages(t *testing.T) {
 	cases := []struct{ total, pageSize, want int }{
 		{0, 10, 0},

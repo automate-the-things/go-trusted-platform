@@ -14,7 +14,10 @@
 package device
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net"
 	"strings"
@@ -286,6 +289,9 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if device.EKCert == "" {
 		device.EKCert = existing.EKCert
 	}
+	if device.ProfileID == 0 {
+		device.ProfileID = existing.ProfileID
+	}
 	if device.AttestPub == "" {
 		device.AttestPub = existing.AttestPub
 	}
@@ -432,6 +438,76 @@ func (s *Service) ResolveIdentity(ctx context.Context, identity string) (*entiti
 			Cause: &MessageError{Msg: "resolved device does not match identity"}}
 	}
 	return resolved, nil
+}
+
+// ResolveIDevID finds the device whose recorded IDevID is leaf. identity, the
+// name in the certificate, only finds the usual record without a scan: names
+// are not unique across devices, so a record under that name which holds
+// another certificate decides nothing, and every record is then compared. No
+// record of leaf is an *IdentityNotFoundError; a storage fault is never
+// reported as one.
+func (s *Service) ResolveIDevID(ctx context.Context, identity string, leaf *x509.Certificate) (*entities.Device, error) {
+	if leaf == nil || len(leaf.Raw) == 0 {
+		return nil, ErrIdentityRequired
+	}
+	if identity != "" {
+		for _, find := range []func(context.Context, string) (*entities.Device, error){
+			s.deviceDAO.FindBySerial, s.deviceDAO.FindByHostname,
+		} {
+			found, err := find(ctx, identity)
+			if err != nil && !isLookupMiss(err) {
+				return nil, &WrappedError{Msg: "device identity lookup failed", Err: err}
+			}
+			if err == nil && recordsIDevID(found, leaf) {
+				return found, nil
+			}
+		}
+	}
+	var resolved *entities.Device
+	err := s.deviceDAO.ForEachPage(ctx, resolverPageQuery(), func(page datastore.PageResult[*entities.Device]) error {
+		for _, candidate := range page.Entities {
+			if recordsIDevID(candidate, leaf) {
+				resolved = candidate
+				return datastore.ErrStopIteration
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &WrappedError{Msg: "device certificate lookup failed", Err: err}
+	}
+	if resolved == nil {
+		return nil, &IdentityNotFoundError{Identity: identity,
+			Cause: &MessageError{Msg: "no device records the presented certificate"}}
+	}
+	return resolved, nil
+}
+
+// resolverPageSize is the page of a pass over every record of one type.
+const resolverPageSize = 1000
+
+// resolverPageQuery starts a pass over every record of one type. ForEachPage
+// reads the store once for the whole pass.
+func resolverPageQuery() datastore.PageQuery {
+	return datastore.PageQuery{Page: 1, PageSize: resolverPageSize, SortOrder: datastore.SORT_ASCENDING}
+}
+
+// recordsIDevID reports whether leaf is the first certificate of the IDevID
+// chain recorded for dev.
+func recordsIDevID(dev *entities.Device, leaf *x509.Certificate) bool {
+	if dev == nil {
+		return false
+	}
+	rest := []byte(dev.IDevIDCert)
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return false
+		}
+		if block.Type == "CERTIFICATE" {
+			return bytes.Equal(block.Bytes, leaf.Raw)
+		}
+	}
 }
 
 // RecordHeartbeat stamps the device's liveness timestamp. The identity

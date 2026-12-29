@@ -205,7 +205,7 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 // the UNGATED router. Each already authenticates by a means appropriate to a
 // machine, or is reached before the machine has a credential at all:
 //
-//   - /device/{profile,activate,heartbeat} verify an mTLS client certificate
+//   - /device/{profile,configuration,activate,heartbeat} verify an mTLS client certificate
 //     through the negroni chain below, which is why they are not role-gated.
 //   - /provisioning/{config,config/nonce} authenticate by EAB, and
 //     /provisioning/sign by EAB plus the EK. A machine at boot has no client
@@ -225,6 +225,7 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 func (r *DeviceRouter) RegisterMachineFacingRoutes(router *mux.Router) {
 	if r.deviceHandler != nil {
 		r.profile(router)
+		r.configuration(router)
 		r.activate(router)
 		r.heartbeat(router)
 	}
@@ -251,6 +252,19 @@ func (r *DeviceRouter) profile(router *mux.Router) {
 	router.Handle("/device/profile", negroni.New(
 		negroni.HandlerFunc(r.mtlsMiddleware.Verify),
 		negroni.Wrap(http.HandlerFunc(r.deviceHandler.GetProfile)),
+	)).Methods("GET")
+}
+
+// GET /api/v1/device/configuration - the calling device's platform configuration (mTLS with its recorded IDevID)
+func (r *DeviceRouter) configuration(router *mux.Router) {
+	router.Handle("/device/configuration", negroni.New(
+		// Before Verify, whose refusals do not reach the handler.
+		negroni.HandlerFunc(func(w http.ResponseWriter, req *http.Request, next http.HandlerFunc) {
+			w.Header().Set("Cache-Control", "no-store")
+			next(w, req)
+		}),
+		negroni.HandlerFunc(r.mtlsMiddleware.Verify),
+		negroni.Wrap(http.HandlerFunc(r.deviceHandler.GetConfiguration)),
 	)).Methods("GET")
 }
 

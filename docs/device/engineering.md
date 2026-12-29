@@ -63,15 +63,16 @@ type DeviceService interface {
 `DeviceProfileService` adds `FindByMACAddress`, `FindBySerial`,
 `FindMatchingProfile`, `FindProfileForDevice` (EK binding first, else match
 rules, else `ErrNoProfileForDevice`), `AssignToDeviceWithEK`,
-`UnassignFromDevice`. Its `Update` also takes `...ProfileUpdateOption`; the one
-option is `ClearTLSServerName`.
+`UnassignFromDevice`. Its `Update` also takes `...ProfileUpdateOption`:
+`ClearTLSServerName`, `ClearEKCert` and `ClearEKFirstUse`.
 
 `DeviceTemplateService` adds `FindByName(ctx, tenantID, name)`, `ToProfile`,
 `ToProfileWithConfigOverrides`.
 
-**`FindConfigForDevice`, `AssignToDevice`, `PinFirstUseEK` and `DAO` are on the
-concrete `*ProfileService` only** — they are not members of the `DeviceProfileService`
-interface. `FindConfigForDevice` has its own one-method interface,
+**`FindConfigForDevice`, `FindBoundProfile`, `AssignToDevice`, `PinFirstUseEK`
+and `DAO` are on the concrete `*ProfileService` only** — they are not members of the `DeviceProfileService`
+interface, as `ResolveIDevID`, which finds a device by its recorded IDevID
+certificate, is on `*Service` only. `FindConfigForDevice` has its own one-method interface,
 `ConfigForDeviceFinder`: the REST handler and the daemon's `DeviceGRPCService`
 assert the profile service they were given against it, so gRPC, Unix and the
 embedded transport resolve configs through the same method REST does.
@@ -215,7 +216,7 @@ assertion.
    | group | fields |
    |---|---|
    | lifecycle / liveness | `State`, `StateReason`, `Hostname`, `NetworkPortID`, `SwitchName`, `SwitchPort`, `LastHeartbeatAt`, `LastHeartbeatAddr`, `LastAttestedAt`, `ActivatedAt`, `CreatedAt`, `PriorState`, `PriorZone`, `PriorPortClass`, `BMCEnrollment` |
-   | identity / enrollment | `TenantID`, `EKCert`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
+   | identity / enrollment | `TenantID`, `EKCert`, `ProfileID`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
 
    `EKCert` and `AttestPub` are what let an attested machine prove it is the
    same machine, so an update that does not name them must keep them.
@@ -233,7 +234,14 @@ assertion.
    omits** for `PCRBaseline`, `TLSServerName` (unless `ClearTLSServerName` is
    passed; passing it with a name is `ErrTLSServerNameClearConflict`),
    `DICEDeviceID`, `DeviceClass`, `GoldenFWHash`, `Assigned`/`AssignedAt`,
-   `TenantID`, `BMC` and `WorkloadPCR`. **`TemplateService.Update` replaces the
+   `TenantID`, `BMC`, `WorkloadPCR` and the device binding (`EKSerial`,
+   `MACAddress`, `EKCert`, `EKFirstUse`; `ClearEKCert` and `ClearEKFirstUse`
+   ask for the empty value). A handler that merges a request onto a record it
+   read passes the binding fields only as the request supplied them: the
+   service fills the others from the record stored at the save. One mutex per
+   `ProfileService` holds each read and its save together; the store has no
+   conditional write for a profile, so two control-plane nodes that save one
+   profile at the same moment are not ordered. **`TemplateService.Update` replaces the
    whole template** and keeps only `CreatedAt`.
 5. **IDs fit in 2^53.** `NewID()` = 21-bit seconds-since-2024 prefix `<<32` |
    32-bit process counter. Monotonic within a process; the time prefix advances
@@ -266,11 +274,23 @@ assertion.
    `AssignToDeviceWithEK` overwrites `EKSerial`, `MACAddress` and `EKCert` only
    when the corresponding argument is non-empty, then unconditionally sets
    `Assigned = true` and `AssignedAt = time.Now().UTC()`. Re-running it moves
-   the timestamp.
+   the timestamp. An assignment without a certificate clears a stored `EKCert`
+   that belongs to another device: one whose own serial is not the given EK
+   serial or, when only a MAC address is given, one on a profile that did not
+   record exactly that address before. Both addresses must be complete: a part
+   of one never counts as equal. A profile with no recorded address loses
+   the certificate even when its MAC rule fits: a rule may fit several devices.
+   `Update` applies the same rule (`certStays`) to an edit that changes the
+   serial or the address: only a value that differs from the stored one names a
+   device, so an edit of the address alone does not lean on the stored serial.
+   An edit that changes neither keeps the certificate, and one that brings
+   another certificate stores that one.
 11. **Unassignment is total.** `UnassignFromDevice` clears `EKSerial`,
    `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
    field that binds the profile to one device. `GoldenFWHash` and
    `DeviceClass` describe the firmware and the board, so they stay.
+   `EKFirstUse` stays only on a profile that held no EK certificate: storing
+   one spends the first use, and no way to clear it arms the profile again.
 12. **Lifecycle transitions are table-driven.** `DeviceState.CanTransitionTo`
     consults `allowedTransitions`; `Device.Transition` applies it and stamps
     `UpdatedAt`. `revoked` has an empty target set and is terminal.
@@ -322,11 +342,11 @@ The service errors are listed here; the attestation-certificate
 |---|---|---|
 | `ErrInvalidDeviceID` | `*MessageError` value | Device id or `device.ID` is zero; `Update` or `Delete` given a nil device |
 | `ErrNilDevice` | `*MessageError` value | `Create` or `Save` given a nil device |
-| `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity |
+| `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity, `ResolveIDevID` with no certificate |
 | `ErrDeviceSerialRequired{}` | struct | `DecodeCreateRequest` (REST) or gRPC `CreateDevice` with no serial; not from `Service.Create` |
 | `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
-| `ErrDeviceRequired{}` | struct | `FindProfileForDevice` given a nil device |
-| `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule |
+| `ErrDeviceRequired{}` | struct | `FindProfileForDevice` or `FindBoundProfile` given a nil device |
+| `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule; `FindBoundProfile`: no profile holds the device's EK key, or the one its enrollment recorded no longer does. Several holders without a recorded one are an unexported error that names their IDs |
 | `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |
 | `ErrInvalidProfileID{}` | struct | Profile id is zero, or `Update` given a nil profile |
 | `ErrTLSServerNameClearConflict{}` | struct | Profile `Update` given both a TLS server name and `ClearTLSServerName` |
@@ -351,7 +371,8 @@ The service errors are listed here; the attestation-certificate
 **`ProfileService.save` is the one call to `profileDAO.Save`**, and
 **`saveValidated` is the seam every path that can INTRODUCE invalid network
 state goes through** (it also validates the DICE fields and the device class,
-and releases the first-use claim of a profile saved armed for first use) — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
+clears `EKFirstUse` on a profile with an EK certificate, and releases the
+first-use claim of a profile saved armed for first use) — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
 `AssignToDevice` wrapper). To reach the DAO you go through `save`; to
 introduce state you go through `saveValidated` first. That is what makes the
 enforcement claim checkable rather than aspirational; do not add a second

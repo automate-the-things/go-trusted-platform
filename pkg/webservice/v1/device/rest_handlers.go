@@ -288,7 +288,7 @@ func (h *CRUDHandler) CreateProfile(w http.ResponseWriter, r *http.Request) {
 	// A prestaged EK certificate binds config delivery and remote UKI
 	// signing to the hardware EK; an unparseable value can never match
 	// a presented certificate, so reject it at the boundary.
-	if err := entities.ValidateEKCertPEM(req.EKCert); err != nil {
+	if err := entities.ValidateEKCertPEM(valueOrZero(req.EKCert)); err != nil {
 		h.responseWriter.Error400(w, r, err)
 		return
 	}
@@ -359,7 +359,7 @@ func (h *CRUDHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Same EK-certificate boundary validation as CreateProfile.
-	if err := entities.ValidateEKCertPEM(req.EKCert); err != nil {
+	if err := entities.ValidateEKCertPEM(valueOrZero(req.EKCert)); err != nil {
 		h.responseWriter.Error400(w, r, err)
 		return
 	}
@@ -372,7 +372,7 @@ func (h *CRUDHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// An explicit "" clears the stored TLS server name; an omitted one keeps it.
-	opts := device.ApplyTLSServerName(profileEntity, req.TLSServerName)
+	opts := append(device.ApplyTLSServerName(profileEntity, req.TLSServerName), ekBindingClears(&req)...)
 	if err := h.profileService.Update(r.Context(), profileEntity, opts...); err != nil {
 		h.logger.Errorf("failed to update profile: id=%d error=%v", id, err)
 		h.handleServiceError(w, r, err)

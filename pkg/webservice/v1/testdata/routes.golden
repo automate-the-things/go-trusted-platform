@@ -133,6 +133,7 @@ GET /api/v1/compute/vms/{id}
 GET /api/v1/compute/vms/{id}/metrics
 GET /api/v1/compute/vms/{id}/snapshots
 GET /api/v1/compute/vms/{id}/snapshots/{snapshotId}
+GET /api/v1/device/configuration
 GET /api/v1/device/profile
 GET /api/v1/device/profiles
 GET /api/v1/device/profiles/count

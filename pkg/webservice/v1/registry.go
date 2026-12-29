@@ -253,7 +253,10 @@ func NewDeviceRegistrationHook(deviceService DeviceRegistrar, logger *slog.Logge
 		if err != nil {
 			return err
 		}
+		// 0 when no binding hook ran or it verified no profile.
+		profileID, _ := VerifiedPXEProfileID(ctx.Context)
 		result, err := devicepkg.Register(ctx.Context, deviceService, devicepkg.Registration{
+			ProfileID:     profileID,
 			Model:         ctx.TCGData.ProductModel,
 			Serial:        serial,
 			Hostname:      issuedCommonName(ctx.Certificate),
@@ -1975,6 +1978,10 @@ func (registry *HandlerRegistry) DeviceRestHandler() device.RestHandler {
 		if devSvc := registry.params.ServiceRegistry.DeviceService(); devSvc != nil {
 			opts = append(opts, device.WithHeartbeatRecorder(devSvc))
 			heartbeatWired = true
+			if profiles := registry.params.ServiceRegistry.ProfileService(); profiles != nil && registry.params.CA != nil {
+				opts = append(opts, device.WithConfigurationService(
+					device.NewConfigurationService(devSvc, profiles, registry.params.CA)))
+			}
 		}
 	}
 	// The mTLS device routes are registered when EITHER surface has a

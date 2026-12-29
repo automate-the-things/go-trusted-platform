@@ -51,6 +51,33 @@ func TestPXEBindingHook_RefusesBeforeAnySideEffect(t *testing.T) {
 	assert.Empty(t, rec.macs)
 }
 
+// TestPXEBindingHook_RegistrationRecordsTheVerifiedProfile proves that the
+// device record keeps the ID of the profile whose EK the binding hook
+// verified, and that a finalize that verified none does not erase it.
+func TestPXEBindingHook_RegistrationRecordsTheVerifiedProfile(t *testing.T) {
+	profiles, ek := pxeIdentityBoundProfiles(t)
+	profiles["1001"].ID = 41
+	registrar := newMockDeviceRegistrar()
+	finalize := func(recorder PXEIdentityRecorder) {
+		t.Helper()
+		hooks := trustedca.NewACMEOrderFinalizeHookRegistry()
+		hooks.Register(NewPXEBindingHook(recorder, profiles, slog.Default()))
+		hooks.Register(NewDeviceRegistrationHook(registrar, slog.Default()))
+		ctx := pxeIdentityTCGContext(ek)
+		ctx.Certificate = createHookTestCert("node-41")
+		ctx.TCGData.ProductSerial = "SN-41"
+		require.NoError(t, hooks.Execute(ctx))
+	}
+
+	finalize(&fakePXEIdentityRecorder{})
+	require.Len(t, registrar.saveCalls, 1)
+	assert.Equal(t, uint64(41), registrar.saveCalls[0].ProfileID)
+
+	finalize(nil)
+	require.Len(t, registrar.updateCalls, 1)
+	assert.Equal(t, uint64(41), registrar.updateCalls[0].ProfileID)
+}
+
 // TestPXEBindingHook_OneVerifiedMACForEveryHook proves the profile MAC is
 // resolved once per finalize and handed to later hooks: the SDN hook and the
 // PXE recorder see the same verified MAC (#2590 Codex item 4).
