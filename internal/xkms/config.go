@@ -40,9 +40,6 @@ const (
 	TransportMCP Transport = "mcp"
 )
 
-// DefaultRequestTimeout is the default timeout for SDK requests.
-const DefaultRequestTimeout = 30 * time.Second
-
 // DefaultUnixSocketPath is the default Unix socket path.
 const DefaultUnixSocketPath = "/run/xkms.sock"
 
@@ -73,14 +70,15 @@ type Config struct {
 	// Only used when Transport is "embedded".
 	DataDir string `yaml:"data_dir,omitempty" json:"data_dir,omitempty"`
 
-	// RequestTimeout is the timeout for SDK requests.
-	// Defaults to 30 seconds if not specified.
+	// RequestTimeout is the timeout for SDK requests. The adapter does not
+	// apply it, so Validate refuses a configuration that sets it.
 	RequestTimeout time.Duration `yaml:"request_timeout,omitempty" json:"request_timeout,omitempty"`
 
 	// TLS configuration for secure connections.
 	TLS *TLSConfig `yaml:"tls,omitempty" json:"tls,omitempty"`
 
-	// Pool configuration for connection pooling (remote modes).
+	// Pool configuration for connection pooling. The adapter does not apply
+	// it, so Validate refuses a configuration that sets it.
 	Pool *PoolConfig `yaml:"pool,omitempty" json:"pool,omitempty"`
 }
 
@@ -115,6 +113,14 @@ type PoolConfig struct {
 
 // Validate validates the configuration.
 func (c *Config) Validate() error {
+	// Refuse settings the adapter does not apply
+	if c.RequestTimeout != 0 {
+		return ErrSettingNotSupported{Setting: "request_timeout"}
+	}
+	if c.Pool != nil {
+		return ErrSettingNotSupported{Setting: "pool"}
+	}
+
 	// Infer transport if not specified
 	if c.Transport == "" {
 		if c.Backend != "" {
@@ -124,11 +130,6 @@ func (c *Config) Validate() error {
 			// Embedded mode
 			c.Transport = TransportEmbedded
 		}
-	}
-
-	// Set default timeout
-	if c.RequestTimeout == 0 {
-		c.RequestTimeout = DefaultRequestTimeout
 	}
 
 	// Validate based on transport
@@ -168,25 +169,22 @@ func (c *Config) IsRemote() bool {
 // DefaultConfig returns a default configuration for embedded mode.
 func DefaultConfig() *Config {
 	return &Config{
-		Transport:      TransportEmbedded,
-		RequestTimeout: DefaultRequestTimeout,
+		Transport: TransportEmbedded,
 	}
 }
 
 // RemoteConfig creates a configuration for connecting to a remote XKMS service.
 func RemoteConfig(address string, transport Transport) *Config {
 	return &Config{
-		Address:        address,
-		Transport:      transport,
-		RequestTimeout: DefaultRequestTimeout,
+		Address:   address,
+		Transport: transport,
 	}
 }
 
 // UnixConfig creates a configuration for connecting via Unix socket.
 func UnixConfig(socketPath string) *Config {
 	return &Config{
-		Transport:      TransportUnix,
-		UnixSocket:     socketPath,
-		RequestTimeout: DefaultRequestTimeout,
+		Transport:  TransportUnix,
+		UnixSocket: socketPath,
 	}
 }
