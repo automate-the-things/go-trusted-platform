@@ -857,8 +857,9 @@ func (c *ipmiClient) UnmountVirtualMedia(ctx context.Context) error {
 
 // VirtualMediaStatus returns virtual media status via Redfish.
 // Falls back to a default "not mounted" status if Redfish is unavailable. A
-// controller that refuses TLS 1.3 is an error (ErrTLS13Required), not an
-// unmounted drive: its media state is unknown.
+// controller that refuses TLS 1.3 is an error (ErrTLS13Required), and so is a
+// nonstandard IPMI port, whose Redfish service is not known (ErrInvalidConfig,
+// see checkAlternatePort): the media state is unknown, not unmounted.
 func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
@@ -867,6 +868,9 @@ func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo,
 	if acqErr != nil {
 		if refused, ok := tls13Refused(acqErr); ok {
 			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
+		if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+			return nil, err
 		}
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}

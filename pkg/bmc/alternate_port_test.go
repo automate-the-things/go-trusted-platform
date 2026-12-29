@@ -87,8 +87,10 @@ func TestIPMIClient_NonstandardPortNeverUsesTheRedfishPort(t *testing.T) {
 	assertPortRefused(t, client.MountISO(ctx, "https://198.51.100.5/boot.iso"))
 	assertPortRefused(t, client.UnmountISO(ctx))
 	assertPortRefused(t, client.MountVirtualMedia(ctx, &MediaSpec{URL: "https://198.51.100.5/boot.iso"}))
-	if info, err := client.VirtualMediaStatus(ctx); err == nil && info.Mounted {
-		t.Error("VirtualMediaStatus reports media of a controller it may not ask")
+	info, err := client.VirtualMediaStatus(ctx)
+	assertPortRefused(t, err)
+	if info != nil {
+		t.Errorf("VirtualMediaStatus = %+v with a refusal, want no status", info)
 	}
 	if got := count.requests.Load(); got != 0 {
 		t.Errorf("the controller on the Redfish port got %d requests, want 0", got)
