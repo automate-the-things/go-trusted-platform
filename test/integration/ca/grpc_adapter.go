@@ -238,42 +238,11 @@ func (g *GRPCAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpt
 
 // ListCertificates lists certificates via gRPC.
 func (g *GRPCAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
-	req := &pb.ListCertificatesRequest{
-		StatusFilter: parseCertificateStatus(opts.Status),
-		IssuerFilter: opts.Issuer,
-	}
-
-	if opts.Limit > 0 || opts.Offset > 0 {
-		var pageNum uint32
-		if opts.Limit > 0 {
-			pageNum = uint32(opts.Offset / opts.Limit)
-		}
-		req.Pagination = &pb.PaginationRequest{
-			PageSize: uint32(opts.Limit),
-			Page:     pageNum,
-		}
-	}
-
-	resp, err := g.ca.ListCertificates(ctx, req)
+	resp, err := g.ca.ListCertificates(ctx, listRequest(opts))
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "gRPC", Method: "ListCertificates", Err: err}
 	}
-
-	result := &ListCertificatesResult{
-		Certificates: make([]CertificateSummary, 0, len(resp.Certificates)),
-	}
-
-	for _, cert := range resp.Certificates {
-		if cert != nil {
-			result.Certificates = append(result.Certificates, *convertCertificateSummary(cert))
-		}
-	}
-
-	if resp.Pagination != nil {
-		result.Total = int32(resp.Pagination.TotalItems)
-	}
-
-	return result, nil
+	return listResult(resp), nil
 }
 
 // =============================================================================
