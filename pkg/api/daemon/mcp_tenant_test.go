@@ -573,7 +573,7 @@ func tenantParityOps() []tenantParityOp {
 		{
 			// The tool keeps every limit not given, so its RPC is the same
 			// read-modify-write a gRPC client does.
-			tool: "tenant_update_quotas", caller: parityTenantA, subject: parityTenantA, missing: codes.NotFound,
+			tool: "tenant_update_quotas", caller: paritySystemTenant, subject: parityTenantA, systemOnly: true, missing: codes.NotFound,
 			args: withTenantID(map[string]interface{}{"max_vms": 7}),
 			keys: []string{"success", "message", "compute.max_vms", "network.max_bridges"},
 			grpc: func(ctx context.Context, s *TenantGRPCServer, subject string) (map[string]string, error) {
@@ -901,7 +901,7 @@ func TestTenantSystemOnlyMethodsRefuseOtherTenants(t *testing.T) {
 			assert.Equal(t, before, mcpSide.snapshot())
 		})
 	}
-	assert.Equal(t, 4, systemOnly, "list, get-by-name of another tenant, create and sync act across tenants")
+	assert.Equal(t, 5, systemOnly, "list, get-by-name of another tenant, create, sync and a tenant's own limits are the system tenant's")
 }
 
 func TestTenantSystemTenantActsOnEveryTenant(t *testing.T) {
@@ -925,8 +925,8 @@ func TestTenantSystemTenantActsOnEveryTenant(t *testing.T) {
 
 // TestTenantUpdateQuotasKeepsWhatTheRequestOmits: a quota update that changes
 // one limit keeps every other limit, including MaxDiskGB, which has no wire
-// field, on both transports. A tenant updates its own quotas here, as
-// `platformctl tenant quotas set` sends only the sections it was given.
+// field, on both transports. `platformctl tenant quotas set` sends only the
+// sections it was given.
 func TestTenantUpdateQuotasKeepsWhatTheRequestOmits(t *testing.T) {
 	seed := tenant.TenantQuotas{
 		Compute: tenant.ComputeQuota{MaxVMs: 10, MaxContainers: 40, MaxVCPUs: 64, MaxMemoryMB: 8192, MaxDiskGB: 500},
@@ -938,14 +938,14 @@ func TestTenantUpdateQuotasKeepsWhatTheRequestOmits(t *testing.T) {
 
 	update := map[string]func(h *tenantParityHarness, a string) error{
 		"gRPC": func(h *tenantParityHarness, a string) error {
-			_, err := h.server.UpdateQuotas(tokenCallerContext(a), &platformv1.UpdateQuotasRequest{
+			_, err := h.server.UpdateQuotas(tokenCallerContext(h.id(paritySystemTenant)), &platformv1.UpdateQuotasRequest{
 				TenantId: a,
 				Compute:  &platformv1.ComputeQuota{MaxVms: 25, MaxContainers: 40, MaxVcpus: 64, MaxMemoryMb: 8192},
 			})
 			return err
 		},
 		"MCP": func(h *tenantParityHarness, a string) error {
-			_, err := h.tools.ExecuteTool(mcpTokenCtx(a, "tenant:read", "tenant:write"), "tenant_update_quotas",
+			_, err := h.tools.ExecuteTool(mcpTokenCtx(h.id(paritySystemTenant), "tenant:read", "tenant:write"), "tenant_update_quotas",
 				map[string]interface{}{"tenant_id": a, "max_vms": 25})
 			return err
 		},

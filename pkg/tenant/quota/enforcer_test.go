@@ -1639,9 +1639,13 @@ func TestCommit_OnAnotherNodeOnce(t *testing.T) {
 	}
 	wantAmounts(t, store, 3, 0)
 	for name, end := range map[string]func(context.Context, string) error{"Commit": node.Commit, "Release": node.Release} {
-		if err := end(ctx, held.ID); !errors.Is(err, ErrReservationNotFound{ID: held.ID}) {
-			t.Errorf("%s() after Commit() error = %v, want ErrReservationNotFound", name, err)
+		if err := end(ctx, held.ID); !errors.Is(err, ErrReservationAlreadyCommitted{ID: held.ID}) {
+			t.Errorf("%s() after Commit() error = %v, want ErrReservationAlreadyCommitted", name, err)
 		}
+	}
+	// The record keeps saying what the resource takes.
+	if kept, err := node.GetReservation(held.ID); err != nil || !kept.Committed || kept.Amount != 2 {
+		t.Errorf("GetReservation() after Commit() = %+v, %v, want it marked committed", kept, err)
 	}
 	wantAmounts(t, store, 3, 0)
 }
@@ -1714,8 +1718,8 @@ func TestReserve_AbandonedIsGivenBack(t *testing.T) {
 		if n, err := node.SettleExpired(ctx, "tenant-a"); n != 0 || err != nil {
 			t.Errorf("SettleExpired() of the mark = %d, %v, want 0, nil", n, err)
 		}
-		if _, err := node.GetReservation(held.ID); !errors.Is(err, ErrReservationNotFound{ID: held.ID}) {
-			t.Errorf("GetReservation() error = %v, want the mark removed", err)
+		if kept, err := node.GetReservation(held.ID); err != nil || !kept.Committed {
+			t.Errorf("GetReservation() = %+v, %v, want it marked committed while the resource exists", kept, err)
 		}
 		wantAmounts(t, store, 1, 0)
 	})
