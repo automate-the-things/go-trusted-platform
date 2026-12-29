@@ -5,6 +5,7 @@ package luks
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	goluks "github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/drive"
 )
 
@@ -538,6 +540,30 @@ func imagePartition(t *testing.T) (*Manager, *drive.PartitionConfig, string) {
 	return m, part, path
 }
 
+// defaultKDFRefused reports whether go-luks2 refuses its default KDF, Argon2id,
+// in this process: the Go cryptographic module is in FIPS 140-3 mode and the
+// kernel indicator, from which the keyslot policy selects PBKDF2, is not set.
+func defaultKDFRefused() bool {
+	return fips140.Enabled() && !fips.IsEnabled()
+}
+
+// requireArgon2idRefused checks that err is wantMsg wrapping go-luks2's FIPS
+// refusal, and that the volume holds only its PBKDF2 passphrase keyslot.
+func requireArgon2idRefused(t *testing.T, m *Manager, part *drive.PartitionConfig, err error, wantMsg string) {
+	t.Helper()
+	var wrapped *WrappedError
+	if !errors.As(err, &wrapped) || wrapped.Msg != wantMsg || !errors.Is(err, goluks.ErrFIPSNotApproved) {
+		t.Fatalf("error = %v, want WrappedError %q wrapping %v", err, wantMsg, goluks.ErrFIPSNotApproved)
+	}
+	slots, err := m.ListKeyslots(part)
+	if err != nil {
+		t.Fatalf("ListKeyslots: %v", err)
+	}
+	if len(slots) != 1 || slots[0].ID != 0 || slots[0].KDFType != fips.KDFPBKDF2 {
+		t.Fatalf("keyslots = %+v, want only the PBKDF2 keyslot 0", slots)
+	}
+}
+
 func TestCoverage964_NewManagerResolvesByPartLabel(t *testing.T) {
 	m, err := NewManager(nil, nil, nil, nil)
 	if err != nil {
@@ -554,7 +580,15 @@ func TestCoverage964_FormatVolumeAddsSealedAndRecoveryKeyslots(t *testing.T) {
 	m, part, path := imagePartition(t)
 	pass := []byte("coverage-964-passphrase")
 
-	if err := m.FormatVolume(ctx, part, pass); err != nil {
+	err := m.FormatVolume(ctx, part, pass)
+	if defaultKDFRefused() {
+		requireArgon2idRefused(t, m, part, err, "failed to add TPM-sealed key")
+		if sealing := part.Encryption.TPMSealing; sealing.SealedData != nil || sealing.KeyAttributes != nil {
+			t.Errorf("TPM sealing config populated without a keyslot: %+v", sealing)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatalf("FormatVolume: %v", err)
 	}
 
@@ -665,7 +699,15 @@ func TestCoverage964_AddRecoveryKeyHonoursFormats(t *testing.T) {
 	for i, format := range []drive.RecoveryKeyFormat{drive.RecoveryKeyFormatHex, drive.RecoveryKeyFormatBase64} {
 		out := filepath.Join(dir, string(format)+".key")
 		part.Encryption.RecoveryKey = &drive.RecoveryKeyConfig{Generate: true, KeySlot: 3 + i, Format: format, Length: 16, OutputPath: out}
-		if err := m.AddRecoveryKey(ctx, part, pass); err != nil {
+		err := m.AddRecoveryKey(ctx, part, pass)
+		if defaultKDFRefused() {
+			requireArgon2idRefused(t, m, part, err, "failed to add recovery key")
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s recovery key file without a keyslot: stat = %v", format, err)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatalf("AddRecoveryKey(%s): %v", format, err)
 		}
 		written, err := os.ReadFile(out)
@@ -675,6 +717,9 @@ func TestCoverage964_AddRecoveryKeyHonoursFormats(t *testing.T) {
 		if len(strings.TrimSpace(string(written))) == 0 {
 			t.Errorf("%s recovery key file is empty", format)
 		}
+	}
+	if defaultKDFRefused() {
+		return
 	}
 
 	slots, err := m.ListKeyslots(part)
