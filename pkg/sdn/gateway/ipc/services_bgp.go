@@ -122,8 +122,14 @@ func (c *Client) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
 	return decodeResult[bgp.SpeakerStatus](resp.GetStatusJson(), resp.GetRefusal(), "BGP status")
 }
 
+// maxListBytes is the most JSON platformd takes in one list. The parts of a
+// stream are each within gRPC's message limit but their number is the routing
+// process's choice, and that process parses input from the network.
+const maxListBytes = 32 << 20
+
 // receiveList joins the parts of a list stream up to its end, or returns the
-// refusal it carries.
+// refusal it carries. A stream that carries more than maxListBytes ends with
+// *ErrListTooLarge.
 func receiveList[M any](stream grpc.ServerStreamingClient[M], part func(*M) ([]byte, *ipcv1.ServiceRefusal)) ([]byte, *ipcv1.ServiceRefusal, error) {
 	var body []byte
 	for {
@@ -138,8 +144,21 @@ func receiveList[M any](stream grpc.ServerStreamingClient[M], part func(*M) ([]b
 		if refusal != nil {
 			return nil, refusal, nil
 		}
+		if len(next) > maxListBytes-len(body) {
+			return nil, nil, &ErrListTooLarge{Limit: maxListBytes}
+		}
 		body = append(body, next...)
 	}
+}
+
+// listError is the failure of a list stream. A child that sends too much did
+// answer, so only the other failures make it unreachable.
+func (c *Client) listError(err error) error {
+	var tooLarge *ErrListTooLarge
+	if errors.As(err, &tooLarge) {
+		return tooLarge
+	}
+	return c.unreachable(gateway.ServiceTransit, err)
 }
 
 // BGPPeers returns the transit speaker's peers.
@@ -154,7 +173,7 @@ func (c *Client) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
 		return m.GetPeersJson(), m.GetRefusal()
 	})
 	if err != nil {
-		return nil, c.unreachable(gateway.ServiceTransit, err)
+		return nil, c.listError(err)
 	}
 	return decodeResult[[]bgp.PeerInfo](body, refusal, "BGP peers")
 }
@@ -171,7 +190,7 @@ func (c *Client) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
 		return m.GetPathsJson(), m.GetRefusal()
 	})
 	if err != nil {
-		return nil, c.unreachable(gateway.ServiceTransit, err)
+		return nil, c.listError(err)
 	}
 	return decodeResult[[]bgp.Path](body, refusal, "BGP prefixes")
 }
@@ -212,6 +231,7 @@ const (
 // enabled, is asked then, which tells "not configured" from "unreachable".
 type RoutingClient struct {
 	routing       BGP
+	routingSocket string
 	configuration BGP
 	callTimeout   time.Duration
 	configTimeout time.Duration
@@ -222,6 +242,7 @@ type RoutingClient struct {
 func NewRoutingClient(routing, supervisor *Client) *RoutingClient {
 	return &RoutingClient{
 		routing:       routing,
+		routingSocket: routing.path,
 		configuration: supervisor,
 		callTimeout:   routingCallTimeout,
 		configTimeout: configurationTimeout,
@@ -234,7 +255,14 @@ func NewRoutingClient(routing, supervisor *Client) *RoutingClient {
 func (r *RoutingClient) ask(ctx context.Context, call func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
 	defer cancel()
+	deadline, _ := callCtx.Deadline()
 	err := call(callCtx)
+	var remote *ErrRemoteService
+	if errors.As(err, &remote) && !time.Now().Before(deadline) {
+		// The child gave up on the deadline it was sent, and its refusal
+		// can arrive before callCtx's own timer has run.
+		err = &ErrServiceUnreachable{Socket: r.routingSocket, Service: gateway.ServiceTransit, Cause: err}
+	}
 	var unreachable *ErrServiceUnreachable
 	if !errors.As(err, &unreachable) {
 		return err

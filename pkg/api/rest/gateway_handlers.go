@@ -76,6 +76,14 @@ type ErrBGPForbidden struct{ Reason string }
 // Error implements the error interface.
 func (e ErrBGPForbidden) Error() string { return e.Reason }
 
+// ErrBGPListTooLarge is returned when the routing process sends a longer list
+// than platformd takes. It is answered with 429, as the webservice answers the
+// same gRPC refusal.
+type ErrBGPListTooLarge struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPListTooLarge) Error() string { return e.Reason }
+
 // ErrInvalidGatewayMode is returned when a gateway mode is invalid.
 type ErrInvalidGatewayMode struct {
 	Mode uint32
@@ -1174,6 +1182,8 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 		statusCode = http.StatusServiceUnavailable
 	case ErrBGPForbidden:
 		statusCode = http.StatusForbidden
+	case ErrBGPListTooLarge:
+		statusCode = http.StatusTooManyRequests
 	case ErrBGPPrefixReserved:
 		statusCode = http.StatusConflict
 	case ErrNAT64NotConfigured:

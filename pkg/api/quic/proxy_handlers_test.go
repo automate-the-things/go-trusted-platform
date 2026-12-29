@@ -305,6 +305,7 @@ func TestProxyHandler_ErrorStatusMapping(t *testing.T) {
 		{"already exists", status.Error(codes.AlreadyExists, "route exists"), quicwire.StatusAlreadyExists},
 		{"invalid argument", status.Error(codes.InvalidArgument, "bad route"), quicwire.StatusInvalidArgument},
 		{"failed precondition", status.Error(codes.FailedPrecondition, "pool in use"), quicwire.StatusInvalidRequest},
+		{"resource exhausted", status.Error(codes.ResourceExhausted, "list too long"), quicwire.StatusResourceExhausted},
 		{"unavailable", status.Error(codes.Unavailable, "zone service missing"), quicwire.StatusUnavailable},
 		{"internal", status.Error(codes.Internal, "boom"), quicwire.StatusInternalError},
 		{"unmapped code", status.Error(codes.DataLoss, "weird"), quicwire.StatusInternalError},

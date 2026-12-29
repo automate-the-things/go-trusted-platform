@@ -275,6 +275,8 @@ func gatewayBGPRESTError(prefix, nextHop string, err error) error {
 		return rest.ErrGatewayFeatureNotConfigured{Feature: "bgp"}
 	case codes.PermissionDenied:
 		return rest.ErrBGPForbidden{Reason: grpcstatus.Convert(err).Message()}
+	case codes.ResourceExhausted:
+		return rest.ErrBGPListTooLarge{Reason: grpcstatus.Convert(err).Message()}
 	case codes.FailedPrecondition:
 		return rest.ErrBGPPrefixReserved{Reason: grpcstatus.Convert(err).Message()}
 	case codes.InvalidArgument:

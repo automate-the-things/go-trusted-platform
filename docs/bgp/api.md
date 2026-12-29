@@ -104,6 +104,11 @@ seconds counts as unreachable.
 `platformd` uses either socket only while the owner of its directory, the
 supervisor, owns it too.
 
+`platformd` takes at most 32 MiB of peers or prefixes from the routing process
+(`maxListBytes`, `pkg/sdn/gateway/ipc/services_bgp.go`). A longer list is
+refused with gRPC ResourceExhausted, REST 429 and QUIC
+`StatusResourceExhausted`, and the stream is ended.
+
 Only the anycast controller announces and withdraws the `anycast:` prefix. An
 announcement that overlaps it, and a withdrawal of exactly that prefix, are
 refused with gRPC FailedPrecondition, REST 409 and QUIC `StatusInvalidRequest`.
