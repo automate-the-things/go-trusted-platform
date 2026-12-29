@@ -30,6 +30,10 @@ var (
 	// rather than a control-plane API).
 	ErrCapabilityNotSupported = errors.New("azure compute: capability not supported by the Azure control plane")
 
+	// errSizeNotReported is returned when Azure does not say how large a VM
+	// size or an image is.
+	errSizeNotReported = errors.New("azure compute: Azure reports no size")
+
 	// ErrWaitTimeout is returned when a VM does not reach the expected power
 	// state before the configured deadline.
 	ErrWaitTimeout = errors.New("azure compute: timed out waiting for target state")
@@ -66,6 +70,15 @@ func (e *APIError) Error() string {
 func (e *APIError) Unwrap() error {
 	return e.Err
 }
+
+// rejectedError is the error of a create Azure did not accept: it made nothing.
+type rejectedError struct{ err error }
+
+// Error implements the error interface.
+func (e *rejectedError) Error() string { return e.err.Error() }
+
+// Unwrap returns the wrapped cause.
+func (e *rejectedError) Unwrap() error { return e.err }
 
 // SentinelCauseError attaches an underlying cause to a package sentinel so
 // errors.Is matches both the sentinel and the cause.

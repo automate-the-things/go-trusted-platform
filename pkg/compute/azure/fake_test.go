@@ -43,6 +43,8 @@ type fakeARM struct {
 	deleteSnapshot func(context.Context, string) error
 	listSnapshots  func(context.Context) ([]*armcompute.Snapshot, error)
 	createDisk     func(context.Context, string, armcompute.Disk) (*armcompute.Disk, error)
+	listSKUs       func(context.Context, string) ([]*armcompute.ResourceSKU, error)
+	imageDisks     func(context.Context, *armcompute.ImageReference) (imageDisks, error)
 	closed         bool
 }
 
@@ -135,6 +137,20 @@ func (f *fakeARM) CreateDisk(ctx context.Context, name string, params armcompute
 		return f.createDisk(ctx, name, params)
 	}
 	return &armcompute.Disk{Name: to.Ptr(name), ID: to.Ptr("/disks/" + name)}, nil
+}
+
+func (f *fakeARM) ListSKUs(ctx context.Context, location string) ([]*armcompute.ResourceSKU, error) {
+	if f.listSKUs != nil {
+		return f.listSKUs(ctx, location)
+	}
+	return nil, nil
+}
+
+func (f *fakeARM) ImageDisks(ctx context.Context, _ string, image *armcompute.ImageReference) (imageDisks, error) {
+	if f.imageDisks != nil {
+		return f.imageDisks(ctx, image)
+	}
+	return imageDisks{}, nil
 }
 
 func (f *fakeARM) Close() error {
