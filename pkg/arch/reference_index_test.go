@@ -43,7 +43,8 @@ var (
 // itself. Every other file there is a publisher's copy.
 func isReferenceProjectPage(name string) bool {
 	return path.Base(name) == "README.md" || name == referenceSums ||
-		name == referenceDir+"/kernel-cmdline.md"
+		name == referenceDir+"/kernel-cmdline.md" ||
+		name == referenceDir+"/kubernetes/client-credential-plugins.md"
 }
 
 // linkTargets returns the repository-relative targets of the relative links in

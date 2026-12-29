@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Scope: the documents in this folder · Last verified: 2026-12-28
 > One entry per document: its title, revision and date, and the packages that implement it.
 
-The standards are copied verbatim and never edited; a new revision replaces its file. [SHA256SUMS](SHA256SUMS) holds the digest of each copy, and `pkg/arch/reference_index_test.go` checks this page, the digests and the citations. "Not cited by number" means that no Go file names the document; where a package uses the algorithm it specifies, the entry says so. "Not implemented; kept for reference" means that no code of the platform implements the document.
+The standards are copied verbatim and never edited; a new revision replaces its file. [SHA256SUMS](SHA256SUMS) holds the digest of each copy, and `pkg/arch/reference_index_test.go` checks this page, the digests and the citations. Two pages are the project's own descriptions and not copies: [kernel-cmdline.md](kernel-cmdline.md) and [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md). "Not cited by number" means that no Go file names the document; where a package uses the algorithm it specifies, the entry says so. "Not implemented; kept for reference" means that no code of the platform implements the document.
 
 ## ACME
 
