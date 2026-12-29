@@ -1087,7 +1087,7 @@ func TestService_ReplacedClientWaitsForOperation(t *testing.T) {
 	}
 	select {
 	case <-done:
-		t.Error("Close() returned with an operation in flight on the replaced client")
+		t.Fatal("Close() returned with an operation in flight on the replaced client")
 	default:
 	}
 
