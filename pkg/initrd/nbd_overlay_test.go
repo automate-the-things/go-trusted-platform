@@ -9,14 +9,20 @@ import (
 	"testing"
 )
 
-// withNBDOverlay makes the overlay available for one test, so the attach
-// tests run with their fake steps in every build (FIPS included);
+// withNBDOverlay makes the WireGuard overlay available for one test, so the
+// attach tests run with their fake steps in every build (FIPS included);
 // nbd_overlay_fips_test.go covers the FIPS build's own refusal.
 func withNBDOverlay(t *testing.T) {
 	t.Helper()
-	orig := nbdOverlayAvailable
-	nbdOverlayAvailable = true
-	t.Cleanup(func() { nbdOverlayAvailable = orig })
+	withNBDOverlayKind(t, NBDOverlayWireGuard)
+}
+
+// withNBDOverlayKind makes the attach available with a tunnel of kind.
+func withNBDOverlayKind(t *testing.T, kind NBDOverlayKind) {
+	t.Helper()
+	origAvailable, origKind := nbdOverlayAvailable, nbdOverlayKind
+	nbdOverlayAvailable, nbdOverlayKind = true, kind
+	t.Cleanup(func() { nbdOverlayAvailable, nbdOverlayKind = origAvailable, origKind })
 }
 
 // overlayRecorder records the order the attach steps run in and can fail
@@ -25,6 +31,9 @@ type overlayRecorder struct {
 	calls  []string
 	failAt string
 	cfg    *NBDOverlayDeviceConfig
+	// upIface is the interface the overlay step returns; nil returns the
+	// configuration's own.
+	upIface *string
 
 	gotTunnel NBDOverlayTunnelConfig
 	gotServer netip.AddrPort
@@ -57,9 +66,12 @@ func (r *overlayRecorder) Fetch(ctx context.Context) (*NBDOverlayDeviceConfig, e
 
 type overlayTunnelRecorder struct{ r *overlayRecorder }
 
-func (t overlayTunnelRecorder) Up(cfg NBDOverlayTunnelConfig) error {
+func (t overlayTunnelRecorder) Up(cfg NBDOverlayTunnelConfig) (string, error) {
 	t.r.gotTunnel = cfg
-	return t.r.step(NBDOverlayStepOverlay)
+	if t.r.upIface != nil {
+		return *t.r.upIface, t.r.step(NBDOverlayStepOverlay)
+	}
+	return cfg.Name, t.r.step(NBDOverlayStepOverlay)
 }
 
 type overlayNBDRecorder struct{ r *overlayRecorder }
@@ -249,5 +261,32 @@ func TestNBDOverlayAttach_MissingStepRefused(t *testing.T) {
 	}
 	if len(r.calls) != 0 {
 		t.Errorf("ran %v with a step missing, want nothing", r.calls)
+	}
+}
+
+// TestNBDOverlayAttach_BindsToTheReturnedInterface proves NBD is bound to the
+// interface the overlay step returned, whatever the configuration names, and
+// that a tunnel which returns none stops the attach.
+func TestNBDOverlayAttach_BindsToTheReturnedInterface(t *testing.T) {
+	withNBDOverlay(t)
+	r, steps := newOverlayRecorder("")
+	iface := "eth0"
+	r.upIface = &iface
+	if _, err := AttachNBDOverlay(context.Background(), steps); err != nil {
+		t.Fatalf("AttachNBDOverlay: %v", err)
+	}
+	if r.gotIface != iface {
+		t.Errorf("NBD attach bound to %q, want the returned %q", r.gotIface, iface)
+	}
+
+	r, steps = newOverlayRecorder("")
+	r.upIface = new(string)
+	_, err := AttachNBDOverlay(context.Background(), steps)
+	var stepErr *NBDOverlayStepError
+	if !errors.As(err, &stepErr) || stepErr.Step != NBDOverlayStepOverlay {
+		t.Fatalf("error = %v, want a %s step error", err, NBDOverlayStepOverlay)
+	}
+	if !slices.Equal(r.calls, nbdOverlayOrder[:4]) {
+		t.Errorf("ran %v, want %v", r.calls, nbdOverlayOrder[:4])
 	}
 }

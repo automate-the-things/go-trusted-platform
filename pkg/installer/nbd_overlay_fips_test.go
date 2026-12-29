@@ -31,10 +31,11 @@ func driveNBDOverlaySteps(ctx context.Context, steps initrd.NBDOverlaySteps) (st
 	if err != nil {
 		return "", &initrd.NBDOverlayStepError{Step: initrd.NBDOverlayStepConfig, Err: err}
 	}
-	if err := steps.Overlay.Up(cfg.Tunnel); err != nil {
+	iface, err := steps.Overlay.Up(cfg.Tunnel)
+	if err != nil {
 		return "", &initrd.NBDOverlayStepError{Step: initrd.NBDOverlayStepOverlay, Err: err}
 	}
-	dev, err := steps.NBD.Attach(ctx, cfg.Tunnel.Name, cfg.NBDServer, cfg.Export)
+	dev, err := steps.NBD.Attach(ctx, iface, cfg.NBDServer, cfg.Export)
 	if err != nil {
 		return "", &initrd.NBDOverlayStepError{Step: initrd.NBDOverlayStepNBD, Err: err}
 	}

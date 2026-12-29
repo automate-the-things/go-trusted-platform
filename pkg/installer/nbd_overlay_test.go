@@ -52,9 +52,9 @@ func (c overlayConfig) Fetch(context.Context) (*initrd.NBDOverlayDeviceConfig, e
 
 type overlayTunnel struct{ s *overlaySteps }
 
-func (o overlayTunnel) Up(initrd.NBDOverlayTunnelConfig) error {
+func (o overlayTunnel) Up(cfg initrd.NBDOverlayTunnelConfig) (string, error) {
 	o.s.order = append(o.s.order, "overlay")
-	return o.s.overlayErr
+	return cfg.Name, o.s.overlayErr
 }
 
 type overlayNBD struct{ s *overlaySteps }

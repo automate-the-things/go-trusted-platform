@@ -42,8 +42,12 @@ func TestWireGuardOverlayTunnel_UpFromDeviceConfig(t *testing.T) {
 	client := &recordingWireGuardClient{}
 	overlay := &WireGuardOverlayTunnel{client: client}
 	want := overlayTunnelConfig()
-	if err := overlay.Up(overlayTunnelConfig()); err != nil {
+	iface, err := overlay.Up(overlayTunnelConfig())
+	if err != nil {
 		t.Fatalf("Up: %v", err)
+	}
+	if iface != want.Name {
+		t.Errorf("Up returned interface %q, want the tunnel's %q", iface, want.Name)
 	}
 	if len(client.got) != 1 {
 		t.Fatalf("WireGuard client Up called %d times, want 1", len(client.got))
@@ -73,8 +77,23 @@ func TestWireGuardOverlayTunnel_UpFromDeviceConfig(t *testing.T) {
 func TestWireGuardOverlayTunnel_UpError(t *testing.T) {
 	boom := errors.New("netlink refused")
 	overlay := &WireGuardOverlayTunnel{client: &recordingWireGuardClient{err: boom}}
-	if err := overlay.Up(overlayTunnelConfig()); !errors.Is(err, boom) {
+	if _, err := overlay.Up(overlayTunnelConfig()); !errors.Is(err, boom) {
 		t.Fatalf("Up error = %v, want %v", err, boom)
+	}
+}
+
+// TestWireGuardOverlayTunnel_RefusesIPsec proves the WireGuard step does not
+// take the IPsec form for a WireGuard one with empty fields.
+func TestWireGuardOverlayTunnel_RefusesIPsec(t *testing.T) {
+	client := &recordingWireGuardClient{}
+	overlay := &WireGuardOverlayTunnel{client: client}
+	_, err := overlay.Up(NBDOverlayTunnelConfig{IPsec: &NBDOverlayIPsecConfig{}})
+	var kindErr *NBDOverlayKindError
+	if !errors.As(err, &kindErr) || kindErr.Kind != NBDOverlayIPsec {
+		t.Fatalf("Up error = %v, want an NBDOverlayKindError", err)
+	}
+	if len(client.got) != 0 {
+		t.Errorf("WireGuard client Up called %d times, want 0", len(client.got))
 	}
 }
 
