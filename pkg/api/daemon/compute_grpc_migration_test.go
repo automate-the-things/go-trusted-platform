@@ -21,12 +21,14 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -89,6 +91,18 @@ func (m *migrationReceiverOrchestrator) recordedCommit() bool {
 
 func newMigrationReceiverService(recv *migrationReceiverOrchestrator) *ComputeGRPCService {
 	return NewComputeGRPCService(logging.DefaultLogger(), recv)
+}
+
+func TestPrepareMigration_ReceivesTheQuotaReference(t *testing.T) {
+	recv := &migrationReceiverOrchestrator{
+		grpcMockOrchestrator: newGRPCMockOrchestrator(),
+		handle:               &compute.ReceiverHandle{ReceiverID: "recv-1", Port: 49200},
+	}
+	sent, _ := metadata.FromOutgoingContext(computequota.SendRef(context.Background(), "tenant/allocation"))
+	_, err := newMigrationReceiverService(recv).PrepareMigration(metadata.NewIncomingContext(context.Background(), sent),
+		&platformv1.PrepareMigrationRequest{VmName: "guest", Mode: "cold", Spec: &platformv1.VMMigrationSpec{MemoryMb: 2048, Cpus: 2}})
+	require.NoError(t, err)
+	assert.Equal(t, "tenant/allocation", recv.recordedSpec().Config.Metadata[computequota.RefKey])
 }
 
 func TestPrepareMigration_HappyPath(t *testing.T) {

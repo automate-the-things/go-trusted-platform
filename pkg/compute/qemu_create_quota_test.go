@@ -214,6 +214,42 @@ func TestRestart_DecidesWhatADaemonLeftBehind(t *testing.T) {
 	})
 }
 
+func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
+	ctx := context.Background()
+	source, coord, _, _ := migrateTestOrchestrator(t, false)
+	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+		quota.ResourceVMs: 1, quota.ResourceVCPUs: 2, quota.ResourceMemory: 1024, quota.ResourceDisk: 20,
+	})
+	source.SetQuotaGuard(guard)
+	hold, err := guard.Reserve(ctx, computequota.KindVM, "vm1", 2, 1024, 20)
+	require.NoError(t, err)
+	require.NoError(t, hold.Commit(ctx))
+	source.instances["vm1"].hold = hold
+
+	_, err = migrateOnFakeClock(t, source, MigrateOptions{})
+	require.NoError(t, err)
+	requireVMsTaken(t, store, 1)
+
+	destination := newOpsOrchestrator(t)
+	destination.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	commitReceivedGuest(t, destination, coord.spec)
+	requireVMsTaken(t, store, 1)
+	received, err := destination.Get(ctx, "vm1")
+	require.NoError(t, err)
+	assert.NotContains(t, received.Config.Metadata, computequota.RefKey, "the reference is not shown to a caller")
+
+	// The source has no such VM any more, and may not take that for a VM that
+	// is gone.
+	store.Expire(t)
+	_, err = guard.Reserve(ctx, computequota.KindVM, "vm2", 2, 1024, 20)
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+	requireVMsTaken(t, store, 1)
+
+	require.NoError(t, destination.Stop(ctx, "vm1"))
+	require.NoError(t, destination.Delete(ctx, "vm1"))
+	requireVMsTaken(t, store, 0)
+}
+
 func TestResizeDisk_TakesTheGrowth(t *testing.T) {
 	ctx := context.Background()
 	original := execQemuImg

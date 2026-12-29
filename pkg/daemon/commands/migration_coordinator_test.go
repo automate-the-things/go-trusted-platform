@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 // fakePeer implements migrationPeer, recording requests and returning scripted
@@ -37,12 +39,14 @@ type fakePeer struct {
 	finResp  *platformv1.FinalizeMigrationResponse
 	finErr   error
 
+	prepCtx  context.Context // of the last PrepareMigration
 	lastPrep *platformv1.PrepareMigrationRequest
 	lastFin  *platformv1.FinalizeMigrationRequest
 	closed   bool
 }
 
-func (f *fakePeer) PrepareMigration(_ context.Context, in *platformv1.PrepareMigrationRequest, _ ...grpc.CallOption) (*platformv1.PrepareMigrationResponse, error) {
+func (f *fakePeer) PrepareMigration(ctx context.Context, in *platformv1.PrepareMigrationRequest, _ ...grpc.CallOption) (*platformv1.PrepareMigrationResponse, error) {
+	f.prepCtx = ctx
 	f.lastPrep = in
 	return f.prepResp, f.prepErr
 }
@@ -107,6 +111,19 @@ func TestCoordinator_PrepareIncoming_HappyPath(t *testing.T) {
 	coord.mu.Unlock()
 	assert.Equal(t, "recv-1", got)
 	assert.True(t, peer.closed, "connection closed after prepare")
+}
+
+func TestCoordinator_PrepareIncoming_SendsTheQuotaReference(t *testing.T) {
+	peer := &fakePeer{prepResp: &platformv1.PrepareMigrationResponse{Status: okStatus(), ReceiverId: "recv-1", Port: 49200}}
+	_, err := coordinatorWith(peer, nil).PrepareIncoming(context.Background(), "dest.example:10443", compute.MigrationSpec{
+		InstanceID: "vm-1",
+		Config:     &compute.InstanceConfig{Metadata: map[string]string{computequota.RefKey: "tenant/allocation"}},
+	})
+	require.NoError(t, err)
+
+	sent, _ := metadata.FromOutgoingContext(peer.prepCtx)
+	received := metadata.NewIncomingContext(context.Background(), sent)
+	assert.Equal(t, "tenant/allocation", computequota.ReceivedRef(received))
 }
 
 func TestCoordinator_PrepareIncoming_BadDestination(t *testing.T) {
