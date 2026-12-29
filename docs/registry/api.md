@@ -197,8 +197,10 @@ This registry holds one set of artifacts for the whole deployment, which is the
 system tenant's: no transport scopes them to another tenant. go-quicbaas
 `oci-registry` takes its place (row `registry` in [SPEC.md](../SPEC.md)). There
 a repository belongs to one tenant; list, pull, push and delete answer that
-tenant only, and an image meant for every tenant is the system tenant's,
-published for reading.
+tenant only, unless its tenant publishes the repository for reading. Publishing
+is the tenant administrator's own act and is recorded in the tenant's trail; it
+lets others list and pull, and change nothing. An image meant for every tenant is
+the system tenant's, published the same way.
 
 ---
 
