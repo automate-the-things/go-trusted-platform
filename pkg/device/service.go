@@ -289,6 +289,9 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if device.EKCert == "" {
 		device.EKCert = existing.EKCert
 	}
+	if device.ProfileID == 0 {
+		device.ProfileID = existing.ProfileID
+	}
 	if device.AttestPub == "" {
 		device.AttestPub = existing.AttestPub
 	}

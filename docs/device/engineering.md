@@ -216,7 +216,7 @@ assertion.
    | group | fields |
    |---|---|
    | lifecycle / liveness | `State`, `StateReason`, `Hostname`, `NetworkPortID`, `SwitchName`, `SwitchPort`, `LastHeartbeatAt`, `LastHeartbeatAddr`, `LastAttestedAt`, `ActivatedAt`, `CreatedAt`, `PriorState`, `PriorZone`, `PriorPortClass`, `BMCEnrollment` |
-   | identity / enrollment | `TenantID`, `EKCert`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
+   | identity / enrollment | `TenantID`, `EKCert`, `ProfileID`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
 
    `EKCert` and `AttestPub` are what let an attested machine prove it is the
    same machine, so an update that does not name them must keep them.
@@ -331,6 +331,7 @@ The service errors are listed here; the attestation-certificate
 | `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
 | `ErrDeviceRequired{}` | struct | `FindProfileForDevice` or `FindBoundProfile` given a nil device |
 | `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule; `FindBoundProfile`: no profile holds the device's EK key |
+| `ErrAmbiguousProfileForDevice{DeviceID, Serial, ProfileIDs}` | struct | `FindBoundProfile`: several profiles hold the device's EK key and none of them is the one its enrollment recorded |
 | `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |
 | `ErrInvalidProfileID{}` | struct | Profile id is zero, or `Update` given a nil profile |
 | `ErrTLSServerNameClearConflict{}` | struct | Profile `Update` given both a TLS server name and `ClearTLSServerName` |

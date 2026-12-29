@@ -261,6 +261,12 @@ serial without its certificate, so these answer `404`: a device record with no
 EK certificate, a profile assigned by EK serial or MAC alone, and an
 `ek_first_use` profile whose EK is not pinned yet.
 
+When several profiles hold that key, the one the enrollment verified is served:
+an enrollment through a PXE binding records its profile on the device. A device
+whose enrollment recorded none gets `500` until one profile is left with the
+key or the device enrolls again through the binding; the server log names the
+profiles.
+
 Both clients (`provisioning.GetConfiguration`) refuse a server URL that is not
 `https` before they send anything, follow a redirect only within the scheme,
 host and port of that URL (`ErrConfigurationOrigin`), and refuse a response

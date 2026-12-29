@@ -253,7 +253,10 @@ func NewDeviceRegistrationHook(deviceService DeviceRegistrar, logger *slog.Logge
 		if err != nil {
 			return err
 		}
+		// 0 when no binding hook ran or it verified no profile.
+		profileID, _ := VerifiedPXEProfileID(ctx.Context)
 		result, err := devicepkg.Register(ctx.Context, deviceService, devicepkg.Registration{
+			ProfileID:     profileID,
 			Model:         ctx.TCGData.ProductModel,
 			Serial:        serial,
 			Hostname:      issuedCommonName(ctx.Certificate),

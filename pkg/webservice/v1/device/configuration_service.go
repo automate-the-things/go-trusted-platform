@@ -91,6 +91,8 @@ func (s *ConfigurationService) Configuration(ctx context.Context, identity strin
 		if errors.As(err, &unbound) {
 			return nil, ErrConfigurationUnbound{Serial: dev.Serial}
 		}
+		// Several profiles with the device's EK are the platform's to settle:
+		// a 404 would tell the device that none is bound to it.
 		return nil, ErrConfigurationUnavailable{Reason: "profile lookup failed", Cause: err}
 	}
 	if profile.Config == nil {

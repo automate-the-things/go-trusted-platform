@@ -485,8 +485,12 @@ func (s *ProfileService) FindProfileForDevice(ctx context.Context, dev *entities
 // AssignToDeviceWithEK, the bootstrap seeder and PinFirstUseEK all record that
 // certificate. Match rules bind nothing, and neither does an EK serial alone,
 // which is unique only within one EK issuer, so the caller may release the
-// profile's configuration to dev. The profile assigned last wins when several
-// hold the key. ErrNoProfileForDevice means none does.
+// profile's configuration to dev.
+//
+// The profile the enrollment verified (Device.ProfileID) is read by its ID and
+// answers while it still holds the key. Without one that does, a single profile
+// with the key is the bound one, and several are ErrAmbiguousProfileForDevice:
+// the EK does not tell them apart. ErrNoProfileForDevice means none holds it.
 func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
 	if dev == nil {
 		return nil, ErrDeviceRequired{}
@@ -503,18 +507,31 @@ func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Dev
 		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
 	}
 
-	var bound *entities.DeviceProfile
+	holdsKey := func(profile *entities.DeviceProfile) bool {
+		if profile == nil || profile.EKCert == "" {
+			return false
+		}
+		cert, certErr := entities.ParseEKCertPEM(profile.EKCert)
+		return certErr == nil && ek.Equal(cert.PublicKey)
+	}
+
+	if dev.ProfileID != 0 {
+		profile, getErr := s.Get(ctx, dev.ProfileID)
+		if getErr != nil && !IsProfileNotFound(getErr) {
+			return nil, getErr
+		}
+		if getErr == nil && holdsKey(profile) {
+			return profile, nil
+		}
+	}
+
+	// The EK-serial index answers one profile and misses those that hold a
+	// certificate without a serial, so finding every holder takes a pass.
+	var holders []*entities.DeviceProfile
 	err = s.profileDAO.ForEachPage(ctx, resolverPageQuery(), func(page datastore.PageResult[*entities.DeviceProfile]) error {
 		for _, profile := range page.Entities {
-			if profile == nil || profile.EKCert == "" {
-				continue
-			}
-			cert, certErr := entities.ParseEKCertPEM(profile.EKCert)
-			if certErr != nil || !ek.Equal(cert.PublicKey) {
-				continue
-			}
-			if bound == nil || profile.AssignedAt.After(bound.AssignedAt) {
-				bound = profile
+			if holdsKey(profile) {
+				holders = append(holders, profile)
 			}
 		}
 		return nil
@@ -522,10 +539,17 @@ func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Dev
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to look up the profile bound to the device", Err: err}
 	}
-	if bound == nil {
+	switch len(holders) {
+	case 0:
 		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
+	case 1:
+		return holders[0], nil
 	}
-	return bound, nil
+	ambiguous := ErrAmbiguousProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial}
+	for _, profile := range holders {
+		ambiguous.ProfileIDs = append(ambiguous.ProfileIDs, profile.ID)
+	}
+	return nil, ambiguous
 }
 
 // isNotFoundByIndex reports whether a DAO lookup error means "no such

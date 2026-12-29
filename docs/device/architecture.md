@@ -144,7 +144,11 @@ match rules fit the device's serial and model, else `ErrNoProfileForDevice`.
 Its answer may be another device's profile, since a match rule fits many
 devices, so it never releases a configuration. `GET /api/v1/device/configuration`
 uses `ProfileService.FindBoundProfile`, which takes only a profile whose EK
-certificate has the public key of the one on the device record.
+certificate has the public key of the one on the device record. An enrollment
+whose EK the platform verified against a profile (the PXE binding check)
+records that profile on the device (`Device.ProfileID`), and it is the one
+served. Without such a record a single profile with the key is served, and
+several are refused with `ErrAmbiguousProfileForDevice`.
 
 **The boot fetch is unauthenticated by design, and its listener is its trust
 boundary.** Its caller is a machine still booting, with no credential
