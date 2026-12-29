@@ -11,6 +11,10 @@ design. The platform builds no part of the network ([SPEC](../SPEC.md),
 Boundaries); the line under the platform's SPEC table names the letstrust.net
 row that carries each network row.
 
+A confidential machine or a confidential unit serves one tenant, on a node that
+hosts the network too (the project owner's decision, company ruling 2389). The
+platform's part is its SPEC row `confidential-node`.
+
 ## Where each subject is
 
 | Subject | letstrust.net page |
