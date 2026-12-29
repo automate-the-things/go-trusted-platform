@@ -14,6 +14,8 @@
 package netlink
 
 import (
+	"os"
+
 	vnl "github.com/vishvananda/netlink"
 )
 
@@ -62,6 +64,21 @@ func (m *Manager) CreateTAP(config *TAPConfig) error {
 		return ErrCreateFailed(config.Name, err)
 	}
 
+	// The library leaves the queue it opened with the caller. Only one process
+	// at a time can hold it, so QEMU cannot open the TAP before it is closed.
+	// A TAP that does not persist ends with that descriptor and keeps it.
+	created := false
+	defer func() {
+		if created && !config.Persist {
+			if m.held == nil {
+				m.held = make(map[string][]*os.File)
+			}
+			m.held[config.Name] = tapAttrs.Fds
+			return
+		}
+		closeTAPFiles(tapAttrs.Fds)
+	}()
+
 	// Set MTU if specified
 	if config.MTU > 0 {
 		link, err := getOps().LinkByName(config.Name)
@@ -78,11 +95,31 @@ func (m *Manager) CreateTAP(config *TAPConfig) error {
 		}
 	}
 
+	created = true
 	return nil
 }
 
+// closeTAPFile closes one queue of a TAP device. Tests replace it.
+var closeTAPFile = (*os.File).Close
+
+// closeTAPFiles closes the queues of a TAP device. The descriptors are gone
+// even when Close reports an error, so there is nothing to do about one.
+func closeTAPFiles(files []*os.File) {
+	for _, f := range files {
+		_ = closeTAPFile(f)
+	}
+}
+
+// closeHeld closes the queues kept open for a TAP device that does not
+// persist. The caller holds m.mu.
+func (m *Manager) closeHeld(name string) {
+	closeTAPFiles(m.held[name])
+	delete(m.held, name)
+}
+
 // CreateTAPSimple creates a TAP device with simple parameters
-// This is a convenience wrapper around CreateTAP
+// This is a convenience wrapper around CreateTAP. The device does not persist:
+// it exists until it is deleted or this Manager is no longer in use.
 func (m *Manager) CreateTAPSimple(name string, owner, group uint32) error {
 	config := &TAPConfig{
 		Name:       name,
