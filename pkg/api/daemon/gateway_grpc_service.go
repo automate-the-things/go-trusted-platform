@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -69,6 +70,9 @@ type GatewayService struct {
 	// systemTenantID is the tenant whose administrators may use the BGP
 	// verbs; empty admits no tenant-bound caller.
 	systemTenantID string
+	// certificateUsers resolves the holder of a client certificate to its
+	// stored user for the BGP verbs; nil refuses every such caller.
+	certificateUsers quicbaassdk.IAMClient
 	// snapshots is the control plane's telemetry store, and localSnapshot
 	// the gateway this node runs itself; either can be absent (#594).
 	snapshots     gwstate.Store

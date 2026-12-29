@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"os"
 	"slices"
 	"strconv"
@@ -9,6 +11,7 @@ import (
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -52,11 +55,6 @@ func callerTenant(ctx context.Context) (string, bool) {
 	return "", false
 }
 
-// tokenCallerTenant returns the tenant of a platform-token caller (gRPC,
-// QUIC, MCP or web session). Unlike callerTenant it ignores an mTLS
-// identity: callers authenticated by the transport alone (an operator
-// client certificate, the Unix-socket operator, the embedded host) carry
-// no token and report false.
 // tokenCaller classifies a caller for a rule that binds platform-token
 // callers only (the BMC account toggles' system-tenant rule). isToken is
 // true for a caller that presented a platform bearer token on any
@@ -102,6 +100,52 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 		return session.TenantID(), true, true
 	}
 	return "", false, false
+}
+
+// restCertificateKey is the request context key of the client certificate that
+// authenticated a daemon REST request without a bearer token.
+type restCertificateKey struct{}
+
+// certificateCaller returns the subject of a caller authenticated by its
+// client certificate alone, whichever transport carried it, and whether that
+// subject is the certificate's email. mtlsPeerAuthenticator grants every such
+// caller the same scope and role, so a rule about the holder's own roles
+// resolves the subject instead (lookupCertificateUser).
+func certificateCaller(ctx context.Context) (subject string, fromEmail, ok bool) {
+	if identity := IdentityFromContext(ctx); identity != nil {
+		if _, isToken, _ := tokenCaller(ctx); isToken {
+			return "", false, false
+		}
+		return identity.ID, certificateSubjectIsEmail(identity), true
+	}
+	if cert, isREST := ctx.Value(restCertificateKey{}).(*x509.Certificate); isREST {
+		return certificateGrant(cert, callerSubject(ctx))
+	}
+	if authCtx, isQUIC := quic.AuthorizedContextFromContext(ctx); isQUIC && authCtx != nil {
+		if token, _ := quic.TokenFromContext(ctx); token == "" {
+			return certificateGrant(leafCertificate(quic.ConnectionTLS(ctx)), authCtx.Subject)
+		}
+	}
+	if authCtx, isMCP := mcp.AuthorizedContextFromContext(ctx); isMCP && authCtx != nil && mcp.TokenFromContext(ctx) == "" {
+		state, _, _ := channelbind.ConnectionTLS(ctx)
+		return certificateGrant(leafCertificate(state), authCtx.Subject)
+	}
+	return "", false, false
+}
+
+// certificateGrant says whether subject, which authenticated cert, is the
+// email in it.
+func certificateGrant(cert *x509.Certificate, subject string) (string, bool, bool) {
+	fromEmail := cert != nil && len(cert.EmailAddresses) > 0 && cert.EmailAddresses[0] == subject
+	return subject, fromEmail, true
+}
+
+// leafCertificate is the verified client certificate of a connection, or nil.
+func leafCertificate(state *tls.ConnectionState) *x509.Certificate {
+	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return state.VerifiedChains[0][0]
 }
 
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is
