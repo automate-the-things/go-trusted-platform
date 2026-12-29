@@ -91,6 +91,25 @@ func TestRaiseOnlyRaises(t *testing.T) {
 	require.Equal(t, map[string]int{"m": 89}, raised(map[string]count{"m": {5, 10}}, map[string]int{"m": 95}, 90))
 }
 
+// TestRaiseWritesTheFirstFloors asserts that -raise starts a floors file that
+// the check then accepts, and that it replaces no file it cannot read.
+func TestRaiseWritesTheFirstFloors(t *testing.T) {
+	args := inputs(t, profile, "")
+	require.NoError(t, os.Remove(args[3]))
+	require.ErrorIs(t, run(args, &strings.Builder{}), os.ErrNotExist)
+	require.NoError(t, run(append(args, "-raise"), &strings.Builder{}))
+	got, err := os.ReadFile(args[3])
+	require.NoError(t, err)
+	require.Equal(t, floorsHeader+"m/low\t50\nm/none\t0\n", string(got))
+	require.NoError(t, run(args, &strings.Builder{}))
+
+	args = inputs(t, profile, "m/low\n")
+	require.ErrorContains(t, run(append(args, "-raise"), &strings.Builder{}), "floors.tsv:1:")
+	got, err = os.ReadFile(args[3])
+	require.NoError(t, err)
+	require.Equal(t, "m/low\n", string(got))
+}
+
 func TestRunRefusesBadInput(t *testing.T) {
 	good := "m/low\t50\nm/none\t0\n"
 	for name, tc := range map[string]struct {
