@@ -22,8 +22,8 @@ export type EABCredentialStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'USED';
  * EAB credential
  */
 export interface EABCredential {
-  /** Unique identifier */
-  id: number;
+  /** Unique identifier: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
   /** Key identifier for ACME binding */
   keyId: string;
   /** HMAC key for signing */
@@ -46,8 +46,8 @@ export interface EABCredential {
  * EAB credential summary (without sensitive HMAC key)
  */
 export interface EABCredentialSummary {
-  /** Unique identifier */
-  id: number;
+  /** Unique identifier: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
   /** Key identifier for ACME binding */
   keyId: string;
   /** Associated profile ID: a uint64 as a decimal string (protojson's encoding) */
@@ -87,8 +87,8 @@ export interface CreateEABCredentialRequest {
  * Get EAB credential request
  */
 export interface GetEABCredentialRequest {
-  /** Credential ID */
-  id: number;
+  /** Credential ID: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
 }
 
 /**
@@ -123,8 +123,8 @@ export interface ListEABCredentialsRequest {
  * Revoke EAB credential request
  */
 export interface RevokeEABCredentialRequest {
-  /** Credential ID */
-  id: number;
+  /** Credential ID: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
 }
 
 /**
@@ -141,16 +141,16 @@ export interface ValidateEABCredentialRequest {
  * Delete EAB credential request
  */
 export interface DeleteEABCredentialRequest {
-  /** Credential ID */
-  id: number;
+  /** Credential ID: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
 }
 
 /**
  * Get EAB QR code request
  */
 export interface GetEABQRCodeRequest {
-  /** Credential ID */
-  id: number;
+  /** Credential ID: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
   /** QR code size in pixels (optional) */
   size?: number;
 }
@@ -159,8 +159,8 @@ export interface GetEABQRCodeRequest {
  * Get enrollment URL request
  */
 export interface GetEnrollmentURLRequest {
-  /** Credential ID */
-  id: number;
+  /** Credential ID: a uint64 as a decimal string (protojson's encoding) */
+  id: string;
 }
 
 /**

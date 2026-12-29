@@ -668,6 +668,7 @@ func bootstrapEnvFlags(config *DeployConfig) string {
 		{"BOOTSTRAP_APK_MIRROR", config.BootstrapAPKMirror},
 		{"BOOTSTRAP_TFTP_DIR", config.netboot.tftpDir},
 		{"BOOTSTRAP_ARM64_IPXE", config.netboot.arm64IPXE},
+		{"BOOTSTRAP_X86_64_IPXE", config.netboot.x86IPXE},
 		{"BOOTSTRAP_PROXY_DHCP", boolEnvValue(config.BootstrapProxyDHCP)},
 	}
 	var b strings.Builder
