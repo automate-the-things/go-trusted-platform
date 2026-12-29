@@ -325,6 +325,19 @@ type Reservation struct {
 
 	// Committed indicates if the reservation has been committed.
 	Committed bool `json:"committed" yaml:"committed"`
+
+	// Purpose is the resource the amount is reserved for. It is empty when
+	// the caller of Reserve named none.
+	Purpose Purpose `json:"purpose,omitzero" yaml:"purpose,omitempty"`
+}
+
+// Purpose names the resource a reservation is for.
+type Purpose struct {
+	// Kind is the kind of the resource, for example "vm".
+	Kind string `json:"kind" yaml:"kind"`
+
+	// ID is the identifier the resource has or will have.
+	ID string `json:"id" yaml:"id"`
 }
 
 // IsExpired returns true if the reservation has expired.
