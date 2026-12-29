@@ -483,9 +483,16 @@ func (s *Service) ResolveIDevID(ctx context.Context, identity string, leaf *x509
 	return resolved, nil
 }
 
-// resolverPageQuery starts a pass over every record of one type.
+// resolverPageSize holds every record of one type a deployment has. The DAOs
+// read the whole collection for each page and cut the page out of it, so a pass
+// in small pages would read every record once per page.
+const resolverPageSize = 1 << 16
+
+// resolverPageQuery starts a pass over every record of one type. The pass reads
+// the store once up to resolverPageSize records, and once more for each further
+// page.
 func resolverPageQuery() datastore.PageQuery {
-	return datastore.PageQuery{Page: 1, PageSize: 200, SortOrder: datastore.SORT_ASCENDING}
+	return datastore.PageQuery{Page: 1, PageSize: resolverPageSize, SortOrder: datastore.SORT_ASCENDING}
 }
 
 // recordsIDevID reports whether leaf is the first certificate of the IDevID
