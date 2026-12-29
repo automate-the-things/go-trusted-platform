@@ -59,9 +59,11 @@ func TestCopyFromGrowingSourceSendsAnnouncedSize(t *testing.T) {
 // A source that ends before its announced size fails with ErrSourceChanged
 // and leaves no destination behind.
 func TestCopyFromShrunkSourceFails(t *testing.T) {
+	// Before connectedPair, so the cleanup stops the agent before it removes
+	// the directory that holds the agent's temporary file.
+	dst := filepath.Join(t.TempDir(), "staged.img")
 	c := connectedPair(t)
 	payload := make([]byte, 64<<10)
-	dst := filepath.Join(t.TempDir(), "staged.img")
 	err := c.copyFrom(testCtx(t), bytes.NewReader(payload[:len(payload)/2]), int64(len(payload)), "shrunk.img", dst)
 	var changed ErrSourceChanged
 	if !errors.As(err, &changed) {

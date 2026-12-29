@@ -461,6 +461,27 @@ func testListCertificates(t *testing.T, ctx context.Context, cmd CACommands) {
 
 		assert.LessOrEqual(t, len(result.Certificates), 5, "Should respect limit")
 	})
+
+	// The certificates issued above fill more than one page of three.
+	t.Run("PagesGiveEachCertificateOnce", func(t *testing.T) {
+		const size = 3
+		type key struct{ issuer, serial string }
+		seen := map[key]bool{}
+		total := int32(size + 1)
+		for offset := int32(0); offset < total; offset += size {
+			page, err := cmd.ListCertificates(testCtx, ListCertificatesOptions{Status: "all", Limit: size, Offset: offset})
+			require.NoError(t, err)
+			total = page.Total
+			require.Len(t, page.Certificates, int(min(size, total-offset)), "page at offset %d", offset)
+			for _, cert := range page.Certificates {
+				k := key{cert.Issuer, cert.Serial}
+				assert.False(t, seen[k], "certificate %s is on two pages", cert.Serial)
+				seen[k] = true
+			}
+		}
+		assert.Greater(t, total, int32(size), "the list should fill more than one page")
+		assert.Len(t, seen, int(total))
+	})
 }
 
 // =============================================================================

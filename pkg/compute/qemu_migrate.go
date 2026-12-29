@@ -17,6 +17,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -204,14 +205,29 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 			return nil, &SentinelCauseError{Sentinel: ErrLiveMigrationDiskLayout, Cause: &MessageError{Msg: "the guest disk is not " + shared}}
 		}
 	}
+	// The destination is told the interfaces once, so they do not change while
+	// the guest moves, and one its guest still holds is waited for first.
+	if cfg != nil {
+		if i := slices.IndexFunc(cfg.Interfaces, func(n InstanceInterface) bool { return n.State == InterfaceDetaching }); i >= 0 {
+			id := cfg.Interfaces[i].ID
+			inst.mu.Unlock()
+			return nil, &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: "network interface " + id + " is being detached"}}
+		}
+	}
 	spec := MigrationSpec{
 		InstanceID: instanceID,
 		VMName:     inst.instance.Name,
 		Mode:       mode,
 		Arch:       o.config.Arch.OrDefault(),
-		Config:     inst.instance.Config,
+		Config:     cloneInstance(inst.instance).Config,
 	}
+	inst.migrations++
 	inst.mu.Unlock()
+	defer func() {
+		inst.mu.Lock()
+		inst.migrations--
+		inst.mu.Unlock()
+	}()
 
 	// A vTPM guest moves only to a host appraised at an equal or higher class.
 	// The receiver does not restore swtpm state, so even then the guest would

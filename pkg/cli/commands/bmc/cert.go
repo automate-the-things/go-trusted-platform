@@ -266,7 +266,7 @@ func runCertReplace(flags *certFlags, getFlags func() *cli.CommonFlags) error {
 		Message:   message,
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -327,7 +327,7 @@ func runStandaloneCertReplace(cmd *cobra.Command, standalone *standaloneBMCFlags
 			Message:   "certificate replaced and BMC web server restarted",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -387,8 +387,8 @@ var newStandaloneCertManager = func(cfg *bmc.Config, logger *slog.Logger) (stand
 
 // printCertInfo prints certificate info in the appropriate format.
 func printCertInfo(flags *cli.CommonFlags, info *bmcsvc.CertificateInfo) error {
-	if flags != nil && flags.OutputFormat == cli.OutputFormatJSON {
-		return encodeJSON(os.Stdout, info)
+	if wantsStructured(flags) {
+		return printStructured(flags, info)
 	}
 
 	fmt.Fprintf(os.Stdout, "Subject:        %s\n", info.Subject)

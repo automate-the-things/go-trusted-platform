@@ -978,6 +978,11 @@ command platformctl container create
   flag --tpm-access bool default="false"
   flag --workdir -w string default=""
 
+command platformctl container exec
+  flag --env -e stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --workdir -w string default=""
+
 command platformctl container get aliases=describe,inspect
   flag --help -h bool default="false"
 
@@ -994,6 +999,9 @@ command platformctl container logs
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+
+command platformctl container metrics
+  flag --help -h bool default="false"
 
 command platformctl container remove aliases=delete,rm
   flag --force -f bool default="false"
@@ -1650,6 +1658,20 @@ command platformctl iam group update
   flag --name -n string default=""
   flag --tenant -t string default="" required
 
+command platformctl iam permission
+  flag --help -h bool default="false"
+
+command platformctl iam permission check
+  flag --action string default=""
+  flag --attributes string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --request-context string default=""
+  flag --resource string default=""
+  flag --roles string default=""
+  flag --subject string default=""
+  flag --tenant string default=""
+
 command platformctl iam policy
   flag --help -h bool default="false"
 
@@ -1754,6 +1776,13 @@ command platformctl iam tenant update
   flag --max-users int32 default="0"
   flag --mfa-required bool default="false"
   flag --name string default=""
+
+command platformctl iam token
+  flag --help -h bool default="false"
+
+command platformctl iam token verify
+  flag --help -h bool default="false"
+  flag --token-file string default=""
 
 command platformctl iam user
   flag --help -h bool default="false"

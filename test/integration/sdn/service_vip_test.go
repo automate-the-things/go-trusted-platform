@@ -136,8 +136,8 @@ func (h *svipHarness) sync(t *testing.T, services ...servicevip.Bound) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, h.programmer.Sync(ctx, services))
-	// Cached datapath flows outlive the change until a revalidator pass.
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	// Cached datapath flows outlive the change until they are purged.
+	settleDatapath(t)
 }
 
 // owned returns the number of flows with the cookie of the package, how often
@@ -387,7 +387,7 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 	// The name is written after the flows.
 	w.send(t, svipFirst, svipSecond)
 	w.expect(t, "set web ["+svipAddress+"]")
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	require.Len(t, sampleSVIP(t, "svip-c", svipAddress), 2, "both endpoints receive")
 
 	// The name stays as it is, so only the bridge shows the change.
@@ -401,7 +401,7 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 		require.True(t, time.Now().Before(deadline), "%d flows name the removed endpoint, groups %v", naming, groups)
 		time.Sleep(50 * time.Millisecond)
 	}
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	require.Equal(t, map[string]int{svipSecond: svipSample}, sampleSVIP(t, "svip-c", svipAddress))
 
 	// The address is released after the flows are gone.
@@ -411,7 +411,7 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 	flows, _, groups := h.owned(t, svipAddress)
 	require.Zero(t, flows)
 	require.Empty(t, groups)
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	_, err = askSVIP("svip-c", svipAddress, 500*time.Millisecond)
 	require.Error(t, err, "the address still answers")
 }
