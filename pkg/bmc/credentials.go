@@ -35,6 +35,12 @@ const CredentialPrefix = "bmc/"
 type Credentials struct {
 	Username string
 	Password Secret
+
+	// Controller is the controller that owns the account, as HTTPSEndpoint
+	// writes it. It is set by whoever stores the account for a controller it
+	// knows. Empty means the owner was never recorded: an account name can
+	// be an address that more than one controller uses.
+	Controller string
 }
 
 // CredentialVersion represents a point-in-time snapshot of credentials.
@@ -100,8 +106,9 @@ func (c *Credentials) Clone() *Credentials {
 	}
 	pwBytes := append([]byte(nil), c.Password.Bytes()...)
 	return &Credentials{
-		Username: c.Username,
-		Password: NewSecret(pwBytes),
+		Username:   c.Username,
+		Password:   NewSecret(pwBytes),
+		Controller: c.Controller,
 	}
 }
 
@@ -165,8 +172,9 @@ func NameFromCredentialPath(path string) string {
 // a plaintext string here only for the marshaled byte slice's brief
 // lifetime; the marshaled bytes are zeroed after the store write.
 type credentialRecord struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	Controller string `json:"controller,omitempty"`
 }
 
 // MarshalCredentials serializes creds into a byte slice suitable for
@@ -178,7 +186,7 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 	}
 	var out []byte
 	err := creds.Password.Open(func(pw []byte) error {
-		rec := credentialRecord{Username: creds.Username, Password: string(pw)}
+		rec := credentialRecord{Username: creds.Username, Password: string(pw), Controller: creds.Controller}
 		// #nosec G117 -- the secret in the marshaled struct is the point.
 		// This is the serialization format written into the secret store,
 		// not a log line or an API response; the store is what protects it.
@@ -209,8 +217,9 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	}
 	pwBytes := []byte(rec.Password)
 	creds := &Credentials{
-		Username: rec.Username,
-		Password: NewSecret(pwBytes),
+		Username:   rec.Username,
+		Password:   NewSecret(pwBytes),
+		Controller: rec.Controller,
 	}
 	// Scrub the intermediate string backing via the []byte view.
 	// Go strings are immutable so we can only zero the copy we owned

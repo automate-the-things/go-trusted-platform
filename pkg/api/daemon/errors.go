@@ -1476,9 +1476,9 @@ func (ErrPXENoDatastore) Error() string {
 }
 
 // ErrTenantBarrierShamirUnsupported is returned when InitTenantBarrier asks
-// for Shamir sharing. The per-tenant barrier initializes with its
-// deterministic credential only, and the init returns no shares, so
-// honouring the request would leave a barrier nobody could unseal.
+// for Shamir sharing. The per-tenant barrier initializes with one passphrase
+// only, and the init returns no shares, so honouring the request would leave
+// a barrier nobody could unseal.
 type ErrTenantBarrierShamirUnsupported struct {
 	Threshold int32
 	Shares    int32
@@ -1486,8 +1486,17 @@ type ErrTenantBarrierShamirUnsupported struct {
 
 func (e ErrTenantBarrierShamirUnsupported) Error() string {
 	return fmt.Sprintf("tenant barrier init with Shamir threshold %d of %d shares is not supported: "+
-		"the per-tenant barrier initializes with its deterministic credential and returns no shares; send threshold and shares 0",
+		"the per-tenant barrier initializes with one passphrase and returns no shares; send threshold and shares 0",
 		e.Threshold, e.Shares)
+}
+
+// ErrTenantBarrierSecretDecode is returned when a barrier init or unseal
+// payload does not decode. It carries no cause: a decoder quotes the value it
+// refuses, and that value is the passphrase.
+type ErrTenantBarrierSecretDecode struct{}
+
+func (ErrTenantBarrierSecretDecode) Error() string {
+	return "the tenant barrier request is malformed"
 }
 
 // ErrIAMInvalidCredentials is returned when credentials are invalid

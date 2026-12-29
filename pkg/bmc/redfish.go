@@ -712,7 +712,8 @@ func (c *redfishClient) SetBootDevice(ctx context.Context, device BootDevice, pe
 	// with no registered backend is a registry defect and fails the call.
 	// Soft-fail (ErrBootOverrideUnsupported — the OEM command cannot route
 	// this device) routes to the standard Redfish PATCH path; any other
-	// error propagates immediately.
+	// error propagates immediately, and so does an ErrBootOverrideUnsupported
+	// with a cause: the device needs the OEM command and it was refused.
 	//
 	// BootDeviceNone is the one device that always continues to the
 	// PATCH, whatever the vendor call returned. Measured on X10 ATEN
@@ -738,7 +739,7 @@ func (c *redfishClient) SetBootDevice(ctx context.Context, device BootDevice, pe
 				"device", string(device),
 				"persistent", persistent)
 			return nil
-		case errors.As(err, &unsupported):
+		case errors.As(err, &unsupported) && unsupported.Cause == nil:
 			c.logger.Debug("bmc: vendor boot strategy unsupported, falling through to Redfish PATCH",
 				"backend", quirk.BootOverrideStrategy,
 				"reason", unsupported.Reason)
