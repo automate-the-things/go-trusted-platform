@@ -47,7 +47,10 @@ func newFakeNode() *fakeNode {
 	return &fakeNode{
 		errs:    map[string]error{},
 		version: &platformv1.GetVersionResponse{Version: "v9.9.9", WireVersion: WireVersion},
-		health:  &platformv1.GetHealthResponse{Status: platformv1.HealthStatus_HEALTH_STATUS_HEALTHY},
+		health: &platformv1.GetHealthResponse{
+			Status:     platformv1.HealthStatus_HEALTH_STATUS_HEALTHY,
+			Components: []*platformv1.ComponentHealth{{Name: "memory", Status: platformv1.HealthStatus_HEALTH_STATUS_HEALTHY}},
+		},
 	}
 }
 
@@ -162,17 +165,21 @@ func TestPlatformChecks_NodeHealth(t *testing.T) {
 		healthy  = platformv1.HealthStatus_HEALTH_STATUS_HEALTHY
 		degraded = platformv1.HealthStatus_HEALTH_STATUS_DEGRADED
 	)
-	tests := map[string]*platformv1.GetHealthResponse{
-		"node degraded": {Status: degraded},
-		"component degraded": {Status: healthy, Components: []*platformv1.ComponentHealth{
-			{Name: "disk", Status: degraded, Message: "full"},
-		}},
+	disk := []*platformv1.ComponentHealth{{Name: "disk", Status: degraded, Message: "full"}}
+	tests := map[string]struct {
+		check  string
+		health *platformv1.GetHealthResponse
+	}{
+		"node degraded":               {CheckNodeHealth, &platformv1.GetHealthResponse{Status: degraded}},
+		"node and component degraded": {CheckNodeHealth, &platformv1.GetHealthResponse{Status: degraded, Components: disk}},
+		"component degraded":          {CheckComponents, &platformv1.GetHealthResponse{Status: healthy, Components: disk}},
 	}
-	for name, health := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			node := newFakeNode()
+			health := tt.health
 			node.health = health
-			got := find(t, node.run(t, "grpc"), CheckNodeHealth)
+			got := find(t, node.run(t, "grpc"), tt.check)
 			if got.Status != StatusFailed || !strings.Contains(got.Reason, "DEGRADED") {
 				t.Errorf("result = %+v", got)
 			}
@@ -188,9 +195,23 @@ func TestPlatformChecks_UnknownComponentIsNamed(t *testing.T) {
 	node.health.Components = []*platformv1.ComponentHealth{
 		{Name: "disk", Status: platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED, Message: "no result"},
 	}
-	got := find(t, node.run(t, "grpc"), CheckNodeHealth)
+	got := find(t, node.run(t, "grpc"), CheckComponents)
 	if got.Status != StatusPassed || got.Reason != "disk is UNSPECIFIED no result" {
 		t.Errorf("result = %+v", got)
+	}
+}
+
+// A healthy summary says nothing about components the node did not send.
+func TestPlatformChecks_NoComponentIsNotAPass(t *testing.T) {
+	node := newFakeNode()
+	node.health.Components = nil
+	report := node.run(t, "mcp")
+	if got := find(t, report, CheckNodeHealth); got.Status != StatusPassed {
+		t.Errorf("node health = %+v, want passed", got)
+	}
+	got := find(t, report, CheckComponents)
+	if got.Status != StatusSkipped || got.Reason != "the node sent the health of no component over mcp" {
+		t.Errorf("component health = %+v, want skipped with a reason", got)
 	}
 }
 

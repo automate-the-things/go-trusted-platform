@@ -336,6 +336,7 @@ sdk/go/conformance/provider.Check type struct
 sdk/go/conformance/provider.Check.Description field string
 sdk/go/conformance/provider.Check.Name field string
 sdk/go/conformance/provider.Check.Run field CheckFunc
+sdk/go/conformance/provider.CheckComponents const = "component-health"
 sdk/go/conformance/provider.CheckContractNumber const = "contract-number"
 sdk/go/conformance/provider.CheckFunc type func(ctx context.Context, node *Node) (string, error)
 sdk/go/conformance/provider.CheckNodeAnswers const = "node-answers"

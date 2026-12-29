@@ -39,6 +39,7 @@ const (
 	CheckNodeAnswers    = "node-answers"
 	CheckContractNumber = "contract-number"
 	CheckNodeHealth     = "node-health"
+	CheckComponents     = "component-health"
 )
 
 // serviceCheckPrefix begins the name of each check of one service.
@@ -75,8 +76,9 @@ var HostingServices = []string{
 }
 
 // PlatformChecks returns the platform's own checks: the node answers, its
-// contract number is WireVersion, its health is good, and each service of the
-// contract answers or says that it is not configured.
+// contract number is WireVersion, its health and that of its components is
+// good, and each service of the contract answers or says that it is not
+// configured.
 func PlatformChecks() []Check {
 	checks := []Check{
 		{
@@ -91,8 +93,13 @@ func PlatformChecks() []Check {
 		},
 		{
 			Name:        CheckNodeHealth,
-			Description: "the node is healthy and no component of it is degraded or unhealthy",
+			Description: "the node says that it is healthy",
 			Run:         checkNodeHealth,
+		},
+		{
+			Name:        CheckComponents,
+			Description: "no component that the node names is degraded or unhealthy",
+			Run:         checkComponents,
 		},
 	}
 	for _, service := range contractServices() {
@@ -135,17 +142,43 @@ func checkContractNumber(ctx context.Context, node *Node) (string, error) {
 	return "", nil
 }
 
+// checkNodeHealth judges the node's summary of its health by itself. A failure
+// also names the components that are not healthy, where the node sent any.
 func checkNodeHealth(ctx context.Context, node *Node) (string, error) {
 	health, err := node.Client.Daemon().GetHealth(ctx, &platformv1.GetHealthRequest{Detailed: true})
 	if err != nil {
 		return "", err
 	}
-	const good = platformv1.HealthStatus_HEALTH_STATUS_HEALTHY
-	failed := health.GetStatus() != good
-	var named []string
+	if health.GetStatus() != platformv1.HealthStatus_HEALTH_STATUS_HEALTHY {
+		named, _ := notHealthy(health)
+		return "", &UnhealthyError{Status: healthName(health.GetStatus()), Components: named}
+	}
+	return "", nil
+}
+
+// checkComponents judges the components that the node names. An answer without
+// one says nothing about them, so the check is skipped.
+func checkComponents(ctx context.Context, node *Node) (string, error) {
+	health, err := node.Client.Daemon().GetHealth(ctx, &platformv1.GetHealthRequest{Detailed: true})
+	if err != nil {
+		return "", err
+	}
+	if len(health.GetComponents()) == 0 {
+		return "", Skip(fmt.Sprintf("the node sent the health of no component over %s", node.Transport))
+	}
+	named, failed := notHealthy(health)
+	if failed {
+		return "", &UnhealthyError{Status: healthName(health.GetStatus()), Components: named}
+	}
+	return strings.Join(named, "; "), nil
+}
+
+// notHealthy describes each component that is not healthy. failed reports
+// whether one of them is degraded or unhealthy.
+func notHealthy(health *platformv1.GetHealthResponse) (named []string, failed bool) {
 	for _, component := range health.GetComponents() {
 		switch component.GetStatus() {
-		case good:
+		case platformv1.HealthStatus_HEALTH_STATUS_HEALTHY:
 			continue
 		case platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED:
 			// The node counts a component without a result as neither good nor
@@ -156,10 +189,7 @@ func checkNodeHealth(ctx context.Context, node *Node) (string, error) {
 		named = append(named, strings.TrimSpace(fmt.Sprintf("%s is %s %s",
 			component.GetName(), healthName(component.GetStatus()), component.GetMessage())))
 	}
-	if failed {
-		return "", &UnhealthyError{Status: healthName(health.GetStatus()), Components: named}
-	}
-	return strings.Join(named, "; "), nil
+	return named, failed
 }
 
 // healthName returns the short name of a health status, such as "DEGRADED".
