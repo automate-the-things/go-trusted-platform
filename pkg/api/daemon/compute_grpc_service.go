@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
@@ -396,6 +397,8 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrVMLogsUnavailable),
 		errors.Is(err, compute.ErrUnsupportedOperation):
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case isQuotaRefusal(err):
+		return status.Error(errclass.Code(err), err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -935,7 +938,7 @@ func (s *ComputeGRPCService) CreateContainer(ctx context.Context, req *platformv
 	}
 	if err != nil {
 		s.logger.Error(err, "Failed to create container")
-		return nil, status.Error(codes.Internal, "failed to create container: "+err.Error())
+		return nil, status.Error(errclass.Code(err), "failed to create container: "+err.Error())
 	}
 	if creation.AttestErr != nil {
 		s.logger.Error(creation.AttestErr, "Container created but attestation failed", "container_id", creation.Instance.ID)
