@@ -45,7 +45,10 @@ Where each column is defined:
   scope in the table. A caller of another tenant, a token with the scope and no
   `admin` role, and a call with no identity are refused with PermissionDenied
   (REST 403) before the routing process is called (`authorizeBGP`,
-  `pkg/api/daemon/gateway_bgp_grpc.go`). Root on the node's own Unix socket is
+  `pkg/api/daemon/gateway_bgp_grpc.go`). A client certificate proves the
+  tenant, not a role: its holder has the roles of the one active IAM user of
+  the system tenant with its email address or, without one, its common name,
+  and is refused when there is no such user. Root on the node's own Unix socket is
   the operator.
 - **REST authorization:** the webservice's `/gateway/bgp/**` routes are gated to
   `admin` ([auth architecture](../auth/architecture.md)). They also need a

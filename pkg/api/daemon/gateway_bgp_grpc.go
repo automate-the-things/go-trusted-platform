@@ -23,6 +23,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
@@ -123,20 +125,43 @@ func WithGatewaySystemTenant(tenantID string) GatewayServiceOption {
 	}
 }
 
+// WithGatewayCertificateUsers sets the IAM client that resolves the stored
+// user, and so the roles, of a caller that presents a client certificate.
+// Without it no certificate caller may use the BGP verbs.
+func WithGatewayCertificateUsers(iam quicbaassdk.IAMClient) GatewayServiceOption {
+	return func(s *GatewayService) {
+		s.certificateUsers = iam
+	}
+}
+
 // authorizeBGP refuses every caller but the platform's operator, whichever
 // listener it came in on: the routes belong to the whole deployment, not to a
-// tenant. A token caller needs the admin role in the system tenant, and a
-// client certificate must be the system tenant's. A caller with neither is
-// admitted on its Unix peer credentials alone (admitUnboundCaller).
+// tenant. A token caller and the holder of a client certificate both need the
+// admin role in the system tenant. A certificate carries no roles, so its
+// holder has those of its stored IAM user, and a holder that maps to no single
+// active user is refused. A caller with neither is admitted on its Unix peer
+// credentials alone (admitUnboundCaller).
 func (s *GatewayService) authorizeBGP(ctx context.Context, method string) error {
 	if err := authorizeSystemCaller(ctx, s.systemTenantID, method); err != nil {
 		return err
 	}
-	_, isToken, tenantKnown := tokenCaller(ctx)
-	if !isToken {
+	var roles []string
+	if subject, fromEmail, isCertificate := certificateCaller(ctx); isCertificate {
+		user, ok := lookupCertificateUser(ctx, s.certificateUsers, s.systemTenantID, certificateUserMatcher(subject, fromEmail))
+		if !ok {
+			return status.Error(codes.PermissionDenied, ErrCertificateUserNotResolved{}.Error())
+		}
+		roles = user.Roles
+	} else if _, isToken, tenantKnown := tokenCaller(ctx); isToken {
+		// A token whose tenant was not verified has no roles here, also when
+		// it came in over the Unix socket.
+		if tenantKnown {
+			roles = tokenCallerRoles(ctx)
+		}
+	} else if _, bound := callerTenant(ctx); !bound {
 		return nil
 	}
-	if !tenantKnown || !slices.Contains(tokenCallerRoles(ctx), common.ROLE_ADMIN) {
+	if !slices.Contains(roles, common.ROLE_ADMIN) {
 		return status.Errorf(codes.PermissionDenied, "%s needs the %s role in the system tenant", method, common.ROLE_ADMIN)
 	}
 	return nil

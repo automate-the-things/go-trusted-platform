@@ -1,0 +1,239 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
+)
+
+// bgpServiceVerbs calls every BGP verb of svc with the context a listener
+// handed over.
+func bgpServiceVerbs(ctx context.Context, svc *GatewayService) map[string]codes.Code {
+	out := map[string]codes.Code{}
+	record := func(verb string, err error) { out[verb] = status.Code(err) }
+	_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+	record("status", err)
+	_, err = svc.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
+	record("peers", err)
+	_, err = svc.ListAnnouncedPrefixes(ctx, &platformv1.ListAnnouncedPrefixesRequest{})
+	record("prefixes", err)
+	_, err = svc.AnnouncePrefix(ctx, &platformv1.AnnouncePrefixRequest{Prefix: routedPrefix})
+	record("announce", err)
+	_, err = svc.WithdrawPrefix(ctx, &platformv1.WithdrawPrefixRequest{Prefix: routedPrefix})
+	record("withdraw", err)
+	return out
+}
+
+// allBGPVerbs is what bgpServiceVerbs returns when every verb answers code.
+func allBGPVerbs(code codes.Code) map[string]codes.Code {
+	return map[string]codes.Code{"status": code, "peers": code, "prefixes": code, "announce": code, "withdraw": code}
+}
+
+// restBGPVerbs calls every BGP route of svc over REST with the client
+// certificate of state.
+func restBGPVerbs(t *testing.T, svc *GatewayService, peers mtlsPeerAuthenticator, state *tls.ConnectionState) map[string]codes.Code {
+	t.Helper()
+	server := newTestRESTServerForPhase35(t)
+	require.NoError(t, server.SetGatewayIPAMService(nil, nil, rest.NewScopeGuard(nil, peers, nil)))
+	require.NoError(t, server.SetGatewayBGPService(svc))
+	out := map[string]codes.Code{}
+	for i, verb := range []string{"status", "peers", "prefixes", "announce", "withdraw"} {
+		body, err := json.Marshal(bgpRESTRoutes[i].body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(bgpRESTRoutes[i].method, bgpRESTRoutes[i].path, bytes.NewReader(body))
+		req.TLS = state
+		rec := httptest.NewRecorder()
+		server.router.ServeHTTP(rec, req)
+		switch {
+		case rec.Code < http.StatusMultipleChoices:
+			out[verb] = codes.OK
+		case rec.Code == http.StatusForbidden:
+			out[verb] = codes.PermissionDenied
+		default:
+			t.Errorf("%s: HTTP %d: %s", verb, rec.Code, rec.Body)
+		}
+	}
+	return out
+}
+
+// A client certificate of the system tenant proves the tenant, not the role:
+// its holder needs the admin role on the stored user, on every transport.
+func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	state := &tls.ConnectionState{
+		HandshakeComplete: true,
+		VerifiedChains:    [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
+	}
+	peers := newTestMTLSPeerAuthenticator(t, bundle.CAPool)
+	grant, err := peers.AuthenticatePeer(context.Background(), state.VerifiedChains[0])
+	require.NoError(t, err)
+
+	overGRPC := func(t *testing.T, svc *GatewayService) map[string]codes.Code {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{AuthInfo: credentials.TLSInfo{State: *state}})
+		var out map[string]codes.Code
+		_, err := MTLSUnaryInterceptor(&MTLSInterceptorConfig{Authenticator: peers.authenticator})(ctx, nil,
+			&grpc.UnaryServerInfo{FullMethod: platformv1.GatewayService_GetBGPStatus_FullMethodName},
+			func(ctx context.Context, _ any) (any, error) {
+				out = bgpServiceVerbs(ctx, svc)
+				return nil, nil
+			})
+		require.NoError(t, err)
+		return out
+	}
+	overQUIC := func(t *testing.T, svc *GatewayService) map[string]codes.Code {
+		config := failClosedConfig()
+		config.EnableMTLS = true
+		mw, _, err := selectQUICAuth(config, nil, nil, bundle.CAPool, logging.DefaultLogger())
+		require.NoError(t, err)
+		ctx, refused := mw.GuardRequest(quic.WithConnectionTLS(context.Background(), state),
+			bgpStatusRequest(""))
+		require.Nil(t, refused)
+		return bgpServiceVerbs(ctx, svc)
+	}
+	overMCP := func(_ *testing.T, svc *GatewayService) map[string]codes.Code {
+		ctx := channelbind.WithConnectionTLS(context.Background(), channelbind.TransportMCP, state)
+		return bgpServiceVerbs(mcp.ContextWithAuthorizedContext(ctx, grant), svc)
+	}
+	overREST := func(t *testing.T, svc *GatewayService) map[string]codes.Code {
+		return restBGPVerbs(t, svc, peers, state)
+	}
+
+	holder := func(roles ...string) quicbaassdk.IAMClient {
+		return &storedUsersIAM{users: []*sdkiam.User{{
+			ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject, Roles: roles,
+		}}}
+	}
+	for name, tc := range map[string]struct {
+		users quicbaassdk.IAMClient
+		want  codes.Code
+	}{
+		"an administrator":        {holder(common.ROLE_ADMIN), codes.OK},
+		"a user":                  {holder("user"), codes.PermissionDenied},
+		"no roles":                {holder(), codes.PermissionDenied},
+		"no stored user":          {&storedUsersIAM{}, codes.PermissionDenied},
+		"roles cannot be read":    {&storedUsersIAM{getErr: assert.AnError}, codes.PermissionDenied},
+		"no IAM client is wired":  {nil, codes.PermissionDenied},
+		"the user is not enabled": {disabledHolder(grant), codes.PermissionDenied},
+	} {
+		for transport, call := range map[string]func(*testing.T, *GatewayService) map[string]codes.Code{
+			"gRPC": overGRPC, "QUIC": overQUIC, "MCP": overMCP, "REST": overREST,
+		} {
+			t.Run(name+" over "+transport, func(t *testing.T) {
+				routing := &fakeRouting{}
+				svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID), WithGatewayCertificateUsers(tc.users))
+				assert.Equal(t, allBGPVerbs(tc.want), call(t, svc))
+				if tc.want == codes.OK {
+					assert.Equal(t, int32(5), routing.calls.Load())
+				} else {
+					assert.Zero(t, routing.calls.Load(), "a refused caller reached the routing process")
+				}
+			})
+		}
+	}
+}
+
+// disabledHolder stores the holder of grant as a disabled administrator.
+func disabledHolder(grant *platformtoken.AuthorizedContext) quicbaassdk.IAMClient {
+	return &storedUsersIAM{users: []*sdkiam.User{{
+		ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject,
+		Roles: []string{common.ROLE_ADMIN}, Lifecycle: "disabled",
+	}}}
+}
+
+// The holder of a certificate with an email address is the stored user of that
+// address; another user's username that reads the same does not count.
+func TestCertificateCaller_TellsAnEmailFromACommonName(t *testing.T) {
+	const subject = "ops@example.com"
+	callerOver := func(cert *x509.Certificate) (string, bool) {
+		ctx := quic.WithConnectionTLS(context.Background(), &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}})
+		got, fromEmail, ok := certificateCaller(quic.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{Subject: subject}))
+		require.True(t, ok)
+		return got, fromEmail
+	}
+	got, fromEmail := callerOver(&x509.Certificate{EmailAddresses: []string{subject}})
+	assert.Equal(t, subject, got)
+	assert.True(t, fromEmail)
+	got, fromEmail = callerOver(&x509.Certificate{})
+	assert.Equal(t, subject, got)
+	assert.False(t, fromEmail)
+
+	_, _, ok := certificateCaller(asQUICToken(&platformtoken.AuthorizedContext{Subject: subject}))
+	assert.False(t, ok, "a token caller is not a certificate caller")
+	_, _, ok = certificateCaller(bgpOperatorContext())
+	assert.False(t, ok, "the Unix-socket operator is not a certificate caller")
+}
+
+// bgpStatusRequest is the BGP status verb as a QUIC client frames it.
+func bgpStatusRequest(token string) *quicwire.Request {
+	return &quicwire.Request{Opcode: quicwire.OpGatewayCategory, Payload: []byte{quicwire.OpGatewayBGPStatus}, Token: token}
+}
+
+// asQUICToken is the context of a QUIC request whose bearer token has grant.
+func asQUICToken(grant *platformtoken.AuthorizedContext) context.Context {
+	return quic.ContextWithToken(quic.ContextWithAuthorizedContext(context.Background(), grant), "jwt")
+}
+
+// The operator on the Unix socket has no token and is served on the socket's
+// own admission. A token whose tenant was not verified is refused on either
+// listener: the socket it came in over is not what it was issued for.
+func TestGatewayBGP_ATokenWithoutAKnownTenantIsRefused(t *testing.T) {
+	unknown := quic.ContextWithToken(context.Background(), "jwt")
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		want codes.Code
+	}{
+		"the operator on the Unix socket":     {bgpOperatorContext(), codes.OK},
+		"an unknown tenant":                   {unknown, codes.PermissionDenied},
+		"an unknown tenant, over Unix socket": {peercred.ContextWithUnixCredentials(unknown, peercred.UnixCredentials{UID: 0}), codes.PermissionDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routing := &fakeRouting{}
+			svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(iamRESTSystemTenant))
+			assert.Equal(t, allBGPVerbs(tc.want), bgpServiceVerbs(tc.ctx, svc))
+			if tc.want != codes.OK {
+				assert.Zero(t, routing.calls.Load(), "a refused caller reached the routing process")
+			}
+		})
+	}
+}

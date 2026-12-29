@@ -606,6 +606,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	gatewayService := NewGatewayService(append(gatewayOpts,
 		WithIPAMAllocator(defaultIPAM),
 		WithGatewaySystemTenant(config.PlatformTenantID),
+		WithGatewayCertificateUsers(iamService.Client()),
 	)...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)

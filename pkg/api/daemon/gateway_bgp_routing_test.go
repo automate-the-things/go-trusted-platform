@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
@@ -419,13 +420,17 @@ func TestGatewayBGP_OnlyASystemTenantAdminIsAdmitted(t *testing.T) {
 // The service decides itself, whatever carried the call.
 func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
 	speaker := &fakeRouting{}
+	users := &storedUsersIAM{users: []*sdkiam.User{
+		{ID: "1", TenantID: iamRESTSystemTenant, Username: "root-admin", Roles: []string{common.ROLE_ADMIN}},
+		{ID: "2", TenantID: iamRESTTenantA, Username: "root-admin", Roles: []string{common.ROLE_ADMIN}},
+	}}
 	statusFor := func(ctx context.Context, tenant string) codes.Code {
-		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant))
+		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant), WithGatewayCertificateUsers(users))
 		_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
 		return status.Code(err)
 	}
 	cert := func(tenant string) context.Context {
-		return context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: tenant})
+		return context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "root-admin", TenantID: tenant})
 	}
 	peer := func(uid uint32) context.Context {
 		return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: uid})
@@ -439,7 +444,7 @@ func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
 	assert.Equal(t, codes.OK, statusFor(peer(0), iamRESTSystemTenant))
 }
 
-// The anycast prefix is refused as a conflict, not as a missing speaker.
+// A list longer than platformd takes is a resource limit, not a failure.
 func TestGatewayBGP_AnOversizedListIsAResourceLimit(t *testing.T) {
 	tooLarge := &ipc.ErrListTooLarge{Limit: 1 << 20}
 	svc := NewGatewayService(WithBGP(&fakeRouting{err: tooLarge}), WithGatewaySystemTenant(iamRESTSystemTenant))
@@ -460,6 +465,7 @@ func TestGatewayBGP_AnOversizedListIsAResourceLimit(t *testing.T) {
 	}
 }
 
+// The anycast prefix is refused as a conflict, not as a missing speaker.
 func TestGatewayBGP_TheAnycastPrefixIsReserved(t *testing.T) {
 	routing := &fakeRouting{err: &gateway.ErrBGPPrefixReserved{Prefix: routedPrefix, Anycast: routedPrefix}}
 	svc := newRoutedGatewayService(t, nil, routing)

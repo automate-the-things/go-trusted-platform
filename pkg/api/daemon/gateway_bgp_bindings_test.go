@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/netip"
@@ -28,8 +29,11 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	ipamBackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
@@ -640,9 +644,15 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 	}
 	speaker.paths[bgp.AFamilyIPv4Unicast] = paths
 	// The test client certificate's organizational unit is its tenant.
-	svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant("Test Platform Client"))
-	logger := logging.DefaultLogger()
 	bundle := testutil.GenerateTestTLSBundle(t)
+	holder, err := newTestMTLSPeerAuthenticator(t, bundle.CAPool).AuthenticatePeer(context.Background(),
+		[]*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert})
+	require.NoError(t, err)
+	svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant("Test Platform Client"),
+		WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{{
+			ID: "7", TenantID: holder.TenantID, Username: holder.Subject, Email: holder.Subject, Roles: []string{common.ROLE_ADMIN},
+		}}}))
+	logger := logging.DefaultLogger()
 	handler := newTestQUICServiceHandler(logger, mtlsQUICAuth(t, bundle), WithQUICGatewayHandler(
 		quic.NewGatewayHandler(logger, newFullGatewayQUICAdapter(ipamBackends.NewMemoryBackend(), nil, nil, nil, svc, nil))))
 	conn := newPhase35QUICClient(t, handler, bundle).Connection()
