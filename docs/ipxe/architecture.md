@@ -96,7 +96,7 @@ and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
 | **Gateway PXE section** | `pkg/sdn/gateway/pxe_service.go` — `buildPXE`, `PXEServiceConfig`: one interface, one boot entry, firmware from `firmware-dir` only | this repo — [`docs/gateway/`](../gateway/) |
 | **DHCP wire protocol** | `github.com/insomniacslk/dhcp` | **not this repo** |
 | **TFTP wire protocol** | `github.com/pin/tftp/v3` | **not this repo** |
-| **iPXE firmware binaries** | `boot.ipxe.org` by default; the platform's own arm64 build is `build/docker/ipxe-builder` | **not this repo** (upstream), this repo (arm64) |
+| **iPXE firmware binaries** | `boot.ipxe.org` by default; the platform's own arm64 and x86-64 builds are `build/docker/ipxe-builder` | **not this repo** (upstream), this repo (arm64, x86-64) |
 | **IPAM pools** | the platform IPAM (`ipam.Allocator`) | this repo, separate feature |
 | **What the booted installer then does** | [`docs/installer/`](../installer/) | this repo, separate feature |
 
@@ -144,6 +144,15 @@ and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
       │        PUT /installs/<hostname>/install.log
       v
 ```
+
+**An x86-64 client with Secure Boot on.** Its firmware starts only what its db
+verifies, and upstream's `ipxe.efi` is unsigned. `platformctl diskimage
+netboot` therefore signs the platform's own x86-64 build with the db key, the
+key that signs the kernels, and names it `x86_64_ipxe` in the netboot media
+index. The deployer stages it and the bootstrap container serves it as
+`ipxe.efi` through `ServerConfig.FirmwareOverrides`; the download is then not
+made. A build without the file leaves the download in place, which only a
+node with Secure Boot off can start.
 
 **An AArch64 client — the Raspberry Pi from U-Boot onward.** The flow is the
 same with two differences. The firmware is the platform's U-Boot (on the Pi,

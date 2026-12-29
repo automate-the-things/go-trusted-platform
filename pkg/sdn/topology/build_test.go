@@ -69,6 +69,26 @@ func TestBuild_JoinsTunnelEnds(t *testing.T) {
 	}}, topo.Links)
 }
 
+// The overlay's tunnel of two hosts is one link with both ends, whichever
+// host is asked.
+func TestBuild_TwoHostsOneOverlayLink(t *testing.T) {
+	overlayHost := func(id string, local, remote netip.Addr) Host {
+		host := tunnelHost(id, local, remote, 100012, StateUp)
+		host.Tunnels[0].Kind = LinkOverlay
+		return host
+	}
+	one, two := overlayHost("1", addrOne, addrTwo), overlayHost("2", addrTwo, addrOne)
+	ends := [2]End{
+		{HostID: "1", Bridge: "br-int", Port: "vx-1", Address: addrOne},
+		{HostID: "2", Bridge: "br-int", Port: "vx-2", Address: addrTwo},
+	}
+	want := []Link{{Kind: LinkOverlay, Segment: 100012, State: StateUp, Ends: ends}}
+	assert.Equal(t, want, Build([]Host{one, two}).Links)
+
+	want[0].Ends = [2]End{ends[1], ends[0]}
+	assert.Equal(t, want, Build([]Host{two, one}).Links)
+}
+
 // The pair of addresses alone does not make a link: the segment does too.
 func TestBuild_TunnelsOfTwoSegmentsAreNotJoined(t *testing.T) {
 	topo := Build([]Host{

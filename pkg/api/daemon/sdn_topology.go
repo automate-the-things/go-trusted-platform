@@ -15,26 +15,174 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/netip"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// topologySource is what the topology needs beside the switch. Both
-// functions are asked at each call, because the cluster and the overlay
-// start after the SDN service is made. A nil function has nothing to say.
+// errNoClusterMembers is a cluster that gives no answer to who is in it.
+var errNoClusterMembers = errors.New("the cluster did not list its members")
+
+// topologySource is what the topology needs beside the switch. The functions
+// are asked at each call, because the cluster and the overlay start after the
+// SDN service is made. A nil field has nothing to say.
 type topologySource struct {
 	// host names the host the switch belongs to.
 	host func() topology.Identity
 	// tunnels are this host's ends of the overlay's tunnels.
 	tunnels func() []topology.Tunnel
+	// clustered reports whether this host is in a cluster. One that is not
+	// is the whole network, and keeps no record.
+	clustered func() bool
+	// members are the hosts of the cluster.
+	members func(ctx context.Context) ([]topology.Identity, error)
+	// records are the hosts' records in the cluster's store.
+	records topologyRecords
+	// peers decides what the user of a client certificate may do. Without it
+	// no certificate gets the whole network.
+	peers *iamTokenAuthorizer
+	// now is the clock; nil is time.Now.
+	now func() time.Time
+}
+
+// topologyRecords keeps one record for each host; cluster.TopologyDAO is it.
+type topologyRecords interface {
+	topology.RecordStore
+	ListByHost(ctx context.Context, hostIDs []string) ([]topology.Host, error)
+}
+
+// newTopologySource is the source of the daemon's topology, without the
+// records. The configuration says whether this host is in a cluster: a
+// standalone datastore has a node id too, so the id only names the host.
+func newTopologySource(config *Config, backend *clusterGRPCBackend, overlay OverlayControllerInterface) topologySource {
+	name, clustered := "", false
+	if config.App != nil {
+		name = config.App.Hostname
+		clustered = config.App.QuicBaaSConfig != nil && config.App.QuicBaaSConfig.IsClustered()
+	}
+	return topologySource{
+		host: func() topology.Identity {
+			self := clusterTopologyHost(backend, name)
+			if _, ok := clusterNodeID(backend); clustered && !ok {
+				// The records are kept by node id. Without one the store
+				// refuses the record, and the next check tries again.
+				self.ID = ""
+			}
+			return self
+		},
+		tunnels:   func() []topology.Tunnel { return overlayTopologyTunnels(overlay) },
+		clustered: func() bool { return clustered },
+		members: func(ctx context.Context) ([]topology.Identity, error) {
+			return clusterTopologyMembers(ctx, backend)
+		},
+	}
+}
+
+func (src topologySource) time() time.Time {
+	if src.now == nil {
+		return time.Now()
+	}
+	return src.now()
+}
+
+func (src topologySource) inCluster() bool {
+	return src.clustered != nil && src.clustered()
+}
+
+// collect reads this host's part of the network from its switch.
+func (src topologySource) collect(ctx context.Context, client ovs.ClientInterface) (topology.Host, error) {
+	self := topology.Identity{ID: getHostname(), Name: getHostname()}
+	if src.host != nil {
+		self = src.host()
+	}
+	var overlay []topology.Tunnel
+	if src.tunnels != nil {
+		overlay = src.tunnels()
+	}
+	return topology.Collect(ctx, client, self, overlay, src.time())
+}
+
+// everyHost returns self and the other hosts of its cluster, each with what
+// its record has. It fails when it cannot say who the members are or what
+// they have: a part of the network is never given as the whole.
+func (src topologySource) everyHost(ctx context.Context, self topology.Host) ([]topology.Host, error) {
+	if !src.inCluster() {
+		return []topology.Host{self}, nil
+	}
+	if src.members == nil || src.records == nil {
+		return nil, status.Error(codes.Unavailable, "the topology records of the cluster are not configured on this host")
+	}
+	members, err := src.members(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "failed to read the members of the cluster: %v", err)
+	}
+	// A cluster lists the host that asks among its members, so a list
+	// without it is not the whole cluster.
+	listed := false
+	var others []string
+	for _, m := range members {
+		if m.ID == self.ID {
+			listed = true
+			continue
+		}
+		others = append(others, m.ID)
+	}
+	if !listed {
+		return nil, status.Errorf(codes.Unavailable, "the members of the cluster do not include this host %q", self.ID)
+	}
+	records, err := src.records.ListByHost(ctx, others)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "failed to read the topology records of the cluster: %v", err)
+	}
+	return topology.Members(self, members, records, src.time()), nil
+}
+
+// errWholeTopologyDenied refuses a caller of the system tenant whose sdn:read
+// grant is not verified. It does not say why.
+var errWholeTopologyDenied = status.Error(codes.PermissionDenied, "the topology of every tenant needs sdn:read in the system tenant")
+
+// authorizeWhole admits a caller of the system tenant, systemTenantID, to the
+// topology of every tenant. The gRPC interceptor has checked the scope of a
+// token. It checks no permission of a client certificate, so the certificate's
+// stored user is decided here as on QUIC, by CheckPeerPermission. A user or a
+// grant that cannot be read is a refusal.
+func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID string) error {
+	if grant, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		return nil
+	}
+	identity := IdentityFromContext(ctx)
+	if identity == nil || identity.ID == "" || src.peers == nil {
+		return errWholeTopologyDenied
+	}
+	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID,
+		certificateUserMatcher(identity.ID, certificateSubjectIsEmail(identity)))
+	if !ok {
+		return errWholeTopologyDenied
+	}
+	allowed, err := src.peers.CheckPeerPermission(ctx,
+		&platformtoken.AuthorizedContext{Subject: user.ID, TenantID: systemTenantID}, "sdn", "read")
+	if err != nil {
+		slog.Warn("sdn:read of a certificate's user was not decided", "user_id", user.ID, "error", err)
+		return errWholeTopologyDenied
+	}
+	if !allowed {
+		return errWholeTopologyDenied
+	}
+	return nil
 }
 
 // setTopologySource sets what GetNetworkTopology reads beside the switch.
@@ -44,6 +192,35 @@ func (s *SDNService) setTopologySource(src topologySource) {
 	s.topologySource = src
 }
 
+// startTopologyPublisher keeps this host's record in the cluster's store
+// until the returned function is called, which waits for the last write to
+// end. Without a switch or a store there is nothing to publish.
+func (s *SDNService) startTopologyPublisher(logger *logging.Logger) (stop func()) {
+	s.mu.RLock()
+	client, src := s.ovsClient, s.topologySource
+	s.mu.RUnlock()
+	if client == nil || src.records == nil {
+		return func() {}
+	}
+	read := func(ctx context.Context) (topology.Host, bool, error) {
+		if !src.inCluster() {
+			return topology.Host{}, false, nil
+		}
+		host, err := src.collect(ctx, client)
+		return host, true, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		topology.NewPublisher(read, src.records, logger).Run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // topologyHostOrder is the orders GetNetworkTopology pages its hosts by.
 var topologyHostOrder = pageOrder[topology.Host]{
 	"":     func(a, b topology.Host) bool { return a.ID < b.ID },
@@ -51,9 +228,11 @@ var topologyHostOrder = pageOrder[topology.Host]{
 	"name": func(a, b topology.Host) bool { return a.Name < b.Name },
 }
 
-// GetNetworkTopology answers with this host's bridges, their ports with what
-// is behind them, and the links between them. A tenant's caller gets its own
-// part; the system tenant and the host's own operator get the whole.
+// GetNetworkTopology answers with the bridges of every host of the cluster,
+// their ports with what is behind them, and the links between them. This host
+// is read from its switch, the others from their records. A tenant's caller
+// gets its own part; the host's own operator and a caller of the system tenant
+// with sdn:read get the whole.
 func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
 	caller, bound := callerTenant(ctx)
 	if !bound {
@@ -68,21 +247,24 @@ func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.Get
 	if client == nil {
 		return nil, errOVSUnavailable
 	}
+	if bound && tenant.IsSystemTenant(s.systemTenantID, caller) {
+		if err := src.authorizeWhole(ctx, caller); err != nil {
+			return nil, err
+		}
+	}
 
-	self := topology.Identity{ID: getHostname(), Name: getHostname()}
-	if src.host != nil {
-		self = src.host()
-	}
-	var overlay []topology.Tunnel
-	if src.tunnels != nil {
-		overlay = src.tunnels()
-	}
-	host, err := topology.Collect(ctx, client, self, overlay, time.Now())
+	self, err := src.collect(ctx, client)
 	if err != nil {
 		return nil, ovsCallError("failed to read the network topology", err)
 	}
+	every, err := src.everyHost(ctx, self)
+	if err != nil {
+		return nil, err
+	}
 
-	topo := topology.Build([]topology.Host{host})
+	// The links are joined over every host before the filter and the page,
+	// so a link names both of its ends whichever page its hosts are on.
+	topo := topology.Build(every)
 	if bound {
 		topo = topology.Filter(topo, s.systemTenantID, caller)
 	}
@@ -104,12 +286,41 @@ func clusterTopologyHost(backend *clusterGRPCBackend, name string) topology.Iden
 		name = getHostname()
 	}
 	self := topology.Identity{ID: name, Name: name}
-	if svc, err := backend.servicer(); err == nil {
-		if id := svc.NodeID(); id != 0 {
-			self.ID = formatClusterNodeID(id)
-		}
+	if id, ok := clusterNodeID(backend); ok {
+		self.ID = formatClusterNodeID(id)
 	}
 	return self
+}
+
+// clusterNodeID is this host's node id, false while it is in no cluster.
+func clusterNodeID(backend *clusterGRPCBackend) (uint64, bool) {
+	svc, err := backend.servicer()
+	if err != nil {
+		return 0, false
+	}
+	id := svc.NodeID()
+	return id, id != 0
+}
+
+// clusterTopologyMembers are the members of the cluster by their node ids. The
+// cluster knows no names, so a member is named by its record alone.
+func clusterTopologyMembers(ctx context.Context, backend *clusterGRPCBackend) ([]topology.Identity, error) {
+	svc, err := backend.servicer()
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := svc.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if nodes == nil || len(nodes.Nodes) == 0 {
+		return nil, errNoClusterMembers
+	}
+	members := make([]topology.Identity, 0, len(nodes.Nodes))
+	for _, n := range nodes.Nodes {
+		members = append(members, topology.Identity{ID: formatClusterNodeID(n.ID)})
+	}
+	return members, nil
 }
 
 // overlayTopologyTunnels are this host's ends of the overlay's tunnels; ctrl
@@ -142,12 +353,18 @@ func overlayTunnelState(s vxlan.TunnelStatus) topology.State {
 	}
 }
 
+var topologyHostStates = map[topology.HostState]platformv1.TopologyHostState{
+	topology.HostAnswering:    platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_ANSWERING,
+	topology.HostNotAnswering: platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_NOT_ANSWERING,
+}
+
 func topologyHostsToPb(hosts []topology.Host) []*platformv1.TopologyHost {
 	out := make([]*platformv1.TopologyHost, 0, len(hosts))
 	for _, h := range hosts {
-		host := &platformv1.TopologyHost{Id: h.ID, Name: h.Name, ReadAt: timestamppb.New(h.ReadAt)}
-		if h.State == topology.HostAnswering {
-			host.State = platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_ANSWERING
+		host := &platformv1.TopologyHost{Id: h.ID, Name: h.Name, State: topologyHostStates[h.State]}
+		// A member with no record was never read.
+		if !h.ReadAt.IsZero() {
+			host.ReadAt = timestamppb.New(h.ReadAt)
 		}
 		for _, b := range h.Bridges {
 			host.Bridges = append(host.Bridges, topologyBridgeToPb(b))

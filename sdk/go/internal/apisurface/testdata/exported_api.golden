@@ -5767,6 +5767,7 @@ sdk/go/services/tenant.ComputeQuota.MaxVMs field int64
 sdk/go/services/tenant.CreateParams type struct
 sdk/go/services/tenant.CreateParams.ComputeQuota field *ComputeQuota
 sdk/go/services/tenant.CreateParams.DisplayName field string
+sdk/go/services/tenant.CreateParams.IsolationClass field IsolationClass
 sdk/go/services/tenant.CreateParams.Name field string
 sdk/go/services/tenant.CreateParams.NetworkQuota field *NetworkQuota
 sdk/go/services/tenant.CreateParams.StorageQuota field *StorageQuota

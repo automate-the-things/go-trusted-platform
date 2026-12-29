@@ -825,6 +825,9 @@ message NetworkTopology {
 enum TopologyHostState {
   TOPOLOGY_HOST_STATE_UNSPECIFIED = 0;
   TOPOLOGY_HOST_STATE_ANSWERING = 1;
+  // The host is a member of the cluster whose record is absent or more than
+  // 90 seconds old. It has what its last record had.
+  TOPOLOGY_HOST_STATE_NOT_ANSWERING = 2;
 }
 
 // TopologyHost is one host's part of the network.

@@ -73,6 +73,16 @@ func (e ErrInvalidIsolationClass) Error() string {
 		e.Value, IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
 }
 
+// ErrIsolationClassUnavailable is returned when a creation names an isolation
+// class that this deployment does not give.
+type ErrIsolationClassUnavailable struct {
+	Class IsolationClass
+}
+
+func (e ErrIsolationClassUnavailable) Error() string {
+	return fmt.Sprintf("tenant isolation class not available in this deployment: %s", e.Class)
+}
+
 // ErrInvalidTransition is returned when a state transition is not allowed.
 type ErrInvalidTransition struct {
 	From State

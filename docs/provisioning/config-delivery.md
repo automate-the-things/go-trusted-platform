@@ -229,10 +229,9 @@ EAB validation failure; `403` no matching profile, EAB binding or EK binding
 failure
 (`writeFetchConfigError`, `pkg/provisioning/configdelivery/handler.go`).
 
-`platformctl provision fetch-config` and `provision interactive` send no
-`ek_cert` (the CLI request struct has no such field and there is no
-`--ek-cert` flag), so against the default `RequireEKMatch` a matched profile
-answers 403 to them.
+`platformctl provision fetch-config` and `provision interactive` send `ek_cert`
+when they are given `--ek-cert`. Without it, a matched profile that needs the
+certificate answers 403 to them.
 
 ### Fetch Configuration with the IDevID
 
@@ -411,9 +410,8 @@ decimal strings per the repo-wide convention.
 
 The pre-identity flows used on the booting device itself remain
 `platformctl provision fetch-config` (EAB + nonce over raw HTTPS) and
-`platformctl provision interactive`, which prints the session URL and waits. It
-polls a path the platform does not serve, so it does not see the fulfilment. Its
-flags and limits are in [cli.md](cli.md#2-platformctl-provision).
+`platformctl provision interactive`, which shows the session URL as a QR code
+and as text and polls until the session is fulfilled. Their flags are in [cli.md](cli.md#2-platformctl-provision).
 
 ## Boot-Time Flow
 

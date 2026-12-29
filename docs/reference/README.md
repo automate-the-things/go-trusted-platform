@@ -24,6 +24,12 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [csi/spec.md](csi/spec.md) | Container Storage Interface (CSI) | v1.14.0, 17 November 2026 | planned, row `kubernetes-csi`; see [csi/README.md](csi/README.md) |
 
+## Kubernetes
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md) | Kubernetes client credential plugins: the fields the platform uses, a description and not a copy | `client.authentication.k8s.io/v1`, Kubernetes 1.36 | `pkg/cli/commands/kube/execcredential.go` (request and answer); the command is planned, row `kubernetes-credential-plugin` |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.
@@ -61,6 +67,14 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 | [nist/NIST.SP.800-88r1.pdf](nist/NIST.SP.800-88r1.pdf) | Guidelines for Media Sanitization | SP 800-88, Revision 1 | `pkg/securewipe/` |
 | [nist/nistspecialpublication800-147.pdf](nist/nistspecialpublication800-147.pdf) | BIOS Protection Guidelines | SP 800-147 | not implemented; kept for reference |
 | [nist/nist.sp.800-147b.pdf](nist/nist.sp.800-147b.pdf) | BIOS Protection Guidelines for Servers | SP 800-147B | not implemented; kept for reference |
+
+## Confidential computing
+
+AMD's licence does not allow a copy in this folder, so the entry names the document and its revision and links to the publisher.
+
+| Document | Title | Revision | Implemented in |
+|---|---|---|---|
+| [AMD publication 56860](https://www.amd.com/content/dam/amd/en/documents/developer/56860.pdf) | SEV Secure Nested Paging Firmware ABI Specification | pinned at revision 1.58, May 2025 | `pkg/diskimage/measure/snp.go` and `snp_vmsa.go` (predict the launch digest of `SNP_LAUNCH_UPDATE`) |
 
 ## Other documents
 

@@ -233,8 +233,9 @@ func gatewayRouteCases() []gatewayRouteCase {
 func newGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent := mux.NewRouter()
-	NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).
-		RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
+	r := NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	admitOperators(r)
+	r.RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
 	return parent
 }
 

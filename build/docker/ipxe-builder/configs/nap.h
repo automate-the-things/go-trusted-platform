@@ -1,5 +1,5 @@
 /*
- * iPXE config/local/nap.h for the platform's arm64 EFI build.
+ * iPXE config/local/nap.h for the platform's EFI builds.
  *
  * NAP_EFI halts the CPU (WFI on ARM) whenever iPXE waits — at its banner
  * prompt, in DHCP, in every download — and relies on the firmware's timer
@@ -9,6 +9,9 @@
  * line" with the vCPU idle (measured on QEMU virt, U-Boot 2026.07, iPXE
  * 2.0.0, 2026-09-22). NAP_NULL spins instead; every wait then keeps
  * calling boot services, which is what dispatches U-Boot's timers.
+ *
+ * The x86-64 build takes it too: vendor UEFI would wake the CPU, but one
+ * configuration serves both, and a spinning wait works there as well.
  */
 #undef NAP_EFI
 #define NAP_NULL

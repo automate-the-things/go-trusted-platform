@@ -125,6 +125,15 @@
    is removed with `KillKeyslot` and the enrollment fails with
    `LUKSTokenWriteError`. A keyslot no unlock strategy can find is worse than a
    failed enrollment.
+9. **One FIDO2 derivation at a time.** An authenticator answers one touch at a
+   time, so the FIDO2 handler (`luks_fido2_handler.go`) runs one HMAC-SECRET
+   derivation at a time, for enrollment and unlock together. The turn is given
+   back when the SDK's `UnlockWithKey` returns, not when its caller gives up: a
+   cancelled request leaves the authenticator waiting for its touch, and the
+   next derivation starts only after that call has ended. A caller whose context
+   ends while it waits for its turn gets the context's error and has asked for
+   no touch. No order is guaranteed among waiting callers. The turn belongs to one
+   handler, so it does not order derivations of another process.
 
 ---
 
@@ -320,7 +329,7 @@ the first column belong to its package `pkg/luks2`.
 | go-luks2 symbol | Property | What the platform does |
 |---|---|---|
 | `Format`, `AddKey`, `ImportToken`, `ImportTokenJSON`, `KillKeyslot`, `ChangeKey` | They own the header format | The platform never reads or writes raw header bytes |
-| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` keeps the keyslot and warns that a manual unlock is needed. `pkg/storage/luks/token.go` returns the error |
+| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` also removes the new keyslot, and the enrollment fails with `FIDO2TokenWriteError`. `pkg/storage/luks/token.go` returns the error |
 | `ErrKeyslotsAreaFull` | `AddKey` is bounded by the keyslots area | Every caller returns the error |
 | `AddRecoveryKey` | Returns the slot it wrote and keys it with the raw key bytes | Used by `pkg/storage/luks/manager.go`; the backend keys its recovery slot through `AddKey` (§2.7) |
 | `Unlock` | Hands the volume key over through the session keyring and fails closed | §10 |

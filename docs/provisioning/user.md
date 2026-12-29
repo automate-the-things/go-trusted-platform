@@ -91,7 +91,8 @@ the ISO was built, or from the ISO itself. It does not use the EAB credential. A
 client that does calls the config delivery API, described with its requests and
 answers in [config-delivery.md](config-delivery.md#api-endpoints-rest). The
 commands `platformctl provision fetch-config` and `provision interactive` are
-such clients; read [their limits](cli.md#2-platformctl-provision) first.
+such clients ([cli.md](cli.md#2-platformctl-provision)). Give them the device's
+EK certificate with `--ek-cert`: a server with its default settings requires it.
 
 ### 4. The machine installs
 
@@ -145,6 +146,11 @@ does not refuse a machine that matches no profile. It opens a **session**
 instead, and an operator decides. The same happens on a server with no device
 profile service, but there a fulfilled session has no configuration to deliver.
 
+On the machine, `platformctl provision interactive` shows the session's URL as a
+QR code, with the URL below it, and waits. The last part of the URL is the
+session ID. The code holds the URL and no credential; a terminal too narrow for
+the code shows the URL alone. The operator then runs, elsewhere:
+
 ```bash
 platformctl provision session list
 platformctl provision session get <session-id>
@@ -153,7 +159,8 @@ platformctl provision session fulfill <session-id> --profile-id 42
 
 `--profile-id` is a decimal number, not a name. Compare the session's EK serial
 and MAC address with the machine in front of you before you fulfil it: on such a
-server this step is the authorization.
+server this step is the authorization. The waiting command writes the profile's
+configuration to its `--output` file within 5 seconds.
 
 A session expires after 30 minutes and does not survive a restart of the server.
 The machine then has to ask again.

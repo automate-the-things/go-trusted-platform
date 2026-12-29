@@ -182,6 +182,7 @@ at install. It also takes:
 | `--x86-binaries-dir` | string | next to this binary | x86_64 `platformd`, `platformctl`, `platformctl-static`, `platform-initrd`, `gatewayd` |
 | `--arm64-binaries-dir` | string | `aarch64/` next to this binary | the arm64 set |
 | `--ipxe` | string | `build/docker/ipxe-builder/output/bin-arm64-efi/snponly.efi` | the arm64 iPXE to sign (`make ipxe-build`; checked against its `SHA256SUMS`) |
+| `--x86-ipxe` | string | `build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi` | the x86-64 iPXE to sign when an x86_64 set is built (`make ipxe-build` on an x86-64 host; checked against its `SHA256SUMS`). An absent default is left out with a logged warning; any other absent path is an error |
 | `--model` | string | `rpi4` | board the TFTP tree's `config.txt` is written for |
 | `--sets` | strings | all | sets to build; an unknown name is `ErrUnknownMediaSet` |
 | `--diskless` | bool | `false` | also build the diskless root: `rootfs.squashfs` and `rootfs.verity` in the set, and `cdrom/diskless/manifest.json` (+ `.sig`) signed by the DB key; needs Secure Boot and a platform version. With no `--sets`, sets that have no diskless image (x86_64) are left out of the defaults with a logged notice; naming one in `--sets` fails with `UnsupportedDisklessSetError` |
@@ -252,7 +253,8 @@ boot`), whether p1 is a FAT32 ESP, whether p2 is LUKS2, whether
 boot), whether the `EFI/TRUSTED_PLATFORM/PROVISIONED` sentinel exists, the
 UKI path with its COFF machine (`0xaa64` for aarch64) and whether it carries
 an Authenticode signature, the Raspberry Pi `config.txt`, and every file on
-the ESP.
+the ESP. `--output json` and `--output yaml` print the same facts as one
+document.
 
 ```sh
 platformctl diskimage inspect bin/trusted-platform-rpi.img

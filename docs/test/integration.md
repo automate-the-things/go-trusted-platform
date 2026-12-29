@@ -717,9 +717,16 @@ fails instead of swapping the host.
 
 `scripts/in-toolchain-image.sh` takes the limit from `IN_IMAGE_MEMORY`
 (default `8g`) and passes `--memory` and `--memory-swap`; the `/tmp` tmpfs is
-charged to it. It also sets `GOMAXPROCS` in the container from
-`IN_IMAGE_GOMAXPROCS` (default 16), which bounds how many packages compile, link
-and test at once, and `GOMEMLIMIT` from `IN_IMAGE_GOMEMLIMIT` when that is set.
+charged to it. It sets `GOMEMLIMIT` in the container from `IN_IMAGE_GOMEMLIMIT`
+when that is set.
+
+The script also limits the CPUs of a stage, so one job cannot take every core of
+a runner host. It passes `--cpus` with the job's own CPU quota, or the host's
+CPU count when the job has none (`IN_IMAGE_CPUS` overrides both), and never more
+than `IN_IMAGE_CPUS_MAX` (default 8). `GOMAXPROCS`, which bounds how many
+packages compile, link and test at once, is the same number;
+`IN_IMAGE_GOMAXPROCS` can lower it, not raise it.
+
 The integration service in `build/docker/devcontainer/compose.yaml` takes
 `mem_limit` and `memswap_limit` from the Makefile's `IT_MEMORY` (default `16g`),
 which `make integration-test` exports, and the `docker run` in

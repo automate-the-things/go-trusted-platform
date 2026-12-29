@@ -240,6 +240,11 @@ export interface CreateTenantRequest {
   name: string;
   /** Display name */
   displayName?: string;
+  /**
+   * Isolation class the tenant asks for; omitted asks for none. A class the
+   * deployment does not give is refused, and no tenant is created.
+   */
+  isolationClass?: TenantIsolationClass;
   /** Labels */
   labels?: Record<string, string>;
   /** Annotations */

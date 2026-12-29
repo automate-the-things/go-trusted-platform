@@ -214,7 +214,23 @@ func toProtoMigrationSpec(spec compute.MigrationSpec) *platformv1.VMMigrationSpe
 		NetworkMode: cfg.NetworkMode,
 		MacAddress:  cfg.MACAddress,
 		Arch:        string(spec.Arch),
+		Interfaces:  toProtoMigrationInterfaces(cfg.Interfaces),
 	}
+}
+
+func toProtoMigrationInterfaces(list []compute.InstanceInterface) []*platformv1.VMMigrationInterface {
+	var out []*platformv1.VMMigrationInterface
+	for _, nic := range list {
+		out = append(out, &platformv1.VMMigrationInterface{
+			Id:          nic.ID,
+			Network:     nic.Network,
+			MacAddress:  nic.MACAddress,
+			IpAddresses: nic.IPAddresses,
+			RootPort:    nic.RootPort,
+			Management:  nic.Management,
+		})
+	}
+	return out
 }
 
 // dialMigrationPeer is the production migrationPeer dialer. It opens an mTLS gRPC
