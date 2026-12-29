@@ -606,7 +606,12 @@ with `ErrOperationNotClassified` → `StatusPermissionDenied`.
 `AuthenticateRequest` prefers the claims path when the validator implements
 `ClaimsTokenValidator` — `AuthorizeToken(ctx, token, "", "", "", "")` — and
 stashes the resulting `AuthorizedContext`. `AuthorizeRequest` then enforces
-`authCtx.RequireScope(scopeForOperation(resource, action))`. **QUIC carries no
+`authCtx.RequireScope(scopeForOperation(resource, action))`. A token without
+scope claims goes to the `AuthorizationChecker` instead. When that is a
+`PrincipalAuthorizationChecker`, as the daemon's `iamTokenAuthorizer` is,
+`GuardRequest` binds the principal the check was decided for to the handler's
+context; the token is not read again, and an admission that names no principal
+is refused. **QUIC carries no
 DPoP frame**, so proof / htm / htu are always empty: every QUIC token is a
 bearer token.
 

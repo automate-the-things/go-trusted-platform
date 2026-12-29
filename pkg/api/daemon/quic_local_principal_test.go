@@ -73,6 +73,46 @@ func TestGatewayBGP_LocalQUICTokensCarryTheirPrincipal(t *testing.T) {
 	}
 }
 
+// changingJWTVerifier answers with the next claims on every call and repeats
+// the last.
+type changingJWTVerifier struct {
+	calls  int
+	claims []jwt.TokenClaims
+}
+
+func (v *changingJWTVerifier) VerifyTokenClaims(string) (*jwt.TokenClaims, error) {
+	claims := v.claims[min(v.calls, len(v.claims)-1)]
+	v.calls++
+	return &claims, nil
+}
+
+// The handler acts for the principal the IAM check admitted, not for one read
+// from the token afterwards.
+func TestLocalQUICAuth_BindsThePrincipalTheIAMCheckDecidedOn(t *testing.T) {
+	named := func(user, role string) jwt.TokenClaims {
+		return jwt.TokenClaims{UserIDStr: user, TenantID: iamRESTSystemTenant, Roles: []string{role}}
+	}
+	verifier := &changingJWTVerifier{claims: []jwt.TokenClaims{
+		named("42", "user"), named("42", "user"), named("43", common.ROLE_ADMIN),
+	}}
+	config := failClosedConfig()
+	config.App = remoteQuicBaaSApp()
+	config.PlatformJWTVerifier = verifier
+	var last *sdkiam.CheckRequest
+	mw, _, err := selectQUICAuth(config, nil, pepAllowing("42", "sdn", "read", &last), nil, logging.DefaultLogger())
+	require.NoError(t, err)
+
+	ctx, refused := mw.GuardRequest(context.Background(), bgpStatusRequest("jwt"))
+	require.Nil(t, refused)
+	bound, ok := quic.AuthorizedContextFromContext(ctx)
+	require.True(t, ok, "no principal was bound")
+	require.NotNil(t, last, "the IAM check was skipped")
+	assert.Equal(t, last.Subject.ID, bound.Subject)
+	assert.Equal(t, last.Subject.Roles, bound.Roles)
+	assert.Equal(t, last.Subject.TenantID, bound.TenantID)
+	assert.Equal(t, 2, verifier.calls, "one call authenticates the token and one resolves its principal")
+}
+
 // The principal a local QUIC token names is bound for every service, not only
 // for BGP. A caller of a tenant still reads the bridges, and an administrator
 // of the system tenant still sets a host port; a caller of a tenant does not
