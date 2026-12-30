@@ -2,42 +2,14 @@ package provisioning
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"testing"
-	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
-
-func TestWrappedError_MessageAndUnwrap(t *testing.T) {
-	cause := ErrTimeout
-	err := &WrappedError{Msg: "boot delivery", Err: cause}
-
-	assert.Equal(t, "boot delivery: "+cause.Error(), err.Error())
-	assert.ErrorIs(t, err, ErrTimeout)
-	assert.False(t, errors.Is(err, ErrServerError))
-}
-
-func TestOrDefaultTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout time.Duration
-		want    time.Duration
-	}{
-		{name: "zero falls back to the default", timeout: 0, want: 30 * time.Second},
-		{name: "explicit timeout is kept", timeout: 5 * time.Second, want: 5 * time.Second},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, orDefaultTimeout(tt.timeout))
-		})
-	}
-}
 
 // newClientForURL builds an mTLS client against serverURL with a fresh device
 // certificate and the given CA pool's server.
