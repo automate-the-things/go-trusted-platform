@@ -599,9 +599,9 @@ runs once a night and on `workflow_dispatch`.
 `make integration-test-diskimage-only` runs the image suite against images
 already in `bin/`, and builds the guest firmware if its output is missing or
 old; `make integration-test-diskimage-eventlog` adds the live
-event log checks against the signed manifest and needs
-`DISKIMAGE_MANIFEST_KEY`; `make integration-test-netboot` boots the aarch64
-network-boot path.
+event log checks against the signed manifest, two starts of one image that must
+give one PCR 11 among them, and needs `DISKIMAGE_MANIFEST_KEY`;
+`make integration-test-netboot` boots the aarch64 network-boot path.
 
 ## 8. Observability
 

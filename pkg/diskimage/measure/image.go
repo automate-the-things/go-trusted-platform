@@ -8,10 +8,11 @@ import (
 
 // ManifestPCRs are the PCRs an image determines and its manifest carries:
 // the U-Boot version (0), the UKI and its kernel (4), the Secure Boot state
-// (7) and the initrd (9). PCRs 1, 2, 5 and 11 join them only once the
-// event-log replay shows that a boot of the image always gives the
-// predicted value (docs/factory-image/architecture.md §8).
-var ManifestPCRs = []int{0, 4, 7, 9}
+// (7), the initrd (9) and the UKI's sections as systemd-stub measures them
+// (11). PCRs 1, 2 and 5 join them only once the event-log replay shows that
+// a boot of the image always gives the predicted value
+// (docs/factory-image/architecture.md §8).
+var ManifestPCRs = []int{0, 4, 7, 9, 11}
 
 // Image is what the build writes to the card that the boot chain measures.
 type Image struct {
@@ -79,6 +80,9 @@ func Predict(img Image, banks ...crypto.Hash) ([]Bank, error) {
 			return nil, err
 		}
 		if pcrs[9], err = PredictPCR9(h, loadOptions, initrd); err != nil {
+			return nil, err
+		}
+		if pcrs[11], err = PredictPCR11(h, img.UKI); err != nil {
 			return nil, err
 		}
 		out = append(out, Bank{Hash: h, PCRs: pcrs})

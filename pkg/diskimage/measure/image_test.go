@@ -6,6 +6,7 @@ import (
 	_ "crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -63,7 +64,8 @@ func TestPredict(t *testing.T) {
 		pcr4, _ := PredictPCR4(h, img.UKI, kernel)
 		pcr7, _ := PredictPCR7(h, img.SecureBoot, img.Authority)
 		pcr9, _ := PredictPCR9(h, options, initrd)
-		want := map[int][]byte{0: pcr0, 4: pcr4, 7: pcr7, 9: pcr9}
+		pcr11, _ := PredictPCR11(h, img.UKI)
+		want := map[int][]byte{0: pcr0, 4: pcr4, 7: pcr7, 9: pcr9, 11: pcr11}
 		if len(bank.PCRs) != len(ManifestPCRs) {
 			t.Fatalf("%v: PCRs %v, want %v", h, bank.PCRs, ManifestPCRs)
 		}
@@ -80,6 +82,61 @@ func TestPredict(t *testing.T) {
 	}
 	if len(defaulted) != 1 || defaulted[0].Hash != crypto.SHA256 || !bytes.Equal(defaulted[0].PCRs[4], banks[0].PCRs[4]) {
 		t.Fatalf("no bank given: %+v, want sha256", defaulted)
+	}
+}
+
+// Register 11 is what systemd-stub extends from the UKI: for each section, in
+// the stub's order and not the file's, the name with its NUL and then the
+// contents. The expected value is computed here from the fixture's bytes, so
+// it does not depend on PredictPCR11.
+func TestPredict_StatesRegister11(t *testing.T) {
+	const cmdline = "root=/dev/mapper/root ro"
+	img, kernel := testImage()
+	events := [][]byte{
+		[]byte(".linux\x00"), kernel,
+		[]byte(".cmdline\x00"), []byte(cmdline),
+		[]byte(".initrd\x00"), bytes.Repeat([]byte{0x11}, 0x200),
+	}
+	banks, err := Predict(img, crypto.SHA256, crypto.SHA384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bank := range banks {
+		want := make([]byte, bank.Hash.Size())
+		for _, event := range events {
+			d := bank.Hash.New()
+			d.Write(event)
+			w := bank.Hash.New()
+			w.Write(want)
+			w.Write(d.Sum(nil))
+			want = w.Sum(nil)
+		}
+		if got := bank.PCRs[11]; !bytes.Equal(got, want) {
+			t.Errorf("%v register 11 is %x, want %x", bank.Hash, got, want)
+		}
+	}
+
+	other := img
+	other.UKI, _ = testUKI(cmdline + " quiet")
+	changed, err := Predict(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(changed[0].PCRs[11], banks[0].PCRs[11]) {
+		t.Error("another command line gives the same register 11")
+	}
+
+	// The stub chooses among .dtbauto sections at boot, so the image does not
+	// determine register 11 and gets no manifest.
+	img.UKI = ukiFixture(".cmdline", ".initrd", ".dtbauto", ".linux")
+	entry := sectionEntry(img.UKI, 3)
+	linuxAt := binary.LittleEndian.Uint32(entry[20:])
+	binary.LittleEndian.PutUint32(entry[8:], uint32(len(kernel)))
+	binary.LittleEndian.PutUint32(entry[16:], uint32(len(kernel)))
+	img.UKI = append(img.UKI[:linuxAt:linuxAt], kernel...)
+	var malformed *MalformedImageError
+	if got, err := Predict(img); !errors.As(err, &malformed) || !strings.Contains(err.Error(), ".dtbauto") || got != nil {
+		t.Fatalf("a UKI with a .dtbauto section: banks %+v, err %v, want a MalformedImageError that names it", got, err)
 	}
 }
 
