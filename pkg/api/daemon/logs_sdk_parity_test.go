@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,16 +39,36 @@ import (
 
 // keptVMLog is a VM's log that serves the stream and the pages from one list
 // of entries. A position is the index of an entry; those before gone are no
-// longer kept.
+// longer kept. A server calls it in its own goroutine, so mu guards what a
+// test reads or changes while the server runs.
 type keptVMLog struct {
 	*grpcMockOrchestrator
 	entries []compute.LogEntry
-	gone    int
-	got     compute.VMLogRequest
+
+	mu   sync.Mutex
+	gone int
+	got  compute.VMLogRequest
+}
+
+// request returns the last request for a page.
+func (o *keptVMLog) request() compute.VMLogRequest {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.got
+}
+
+// drop forgets the entries before position.
+func (o *keptVMLog) drop(position int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.gone = position
 }
 
 func (o *keptVMLog) StreamVMLogs(_ context.Context, _ string, _ compute.VMLogOptions, sink compute.VMLogSink) error {
-	for _, entry := range o.entries[o.gone:] {
+	o.mu.Lock()
+	gone := o.gone
+	o.mu.Unlock()
+	for _, entry := range o.entries[gone:] {
 		if err := sink(entry); err != nil {
 			return err
 		}
@@ -56,6 +77,8 @@ func (o *keptVMLog) StreamVMLogs(_ context.Context, _ string, _ compute.VMLogOpt
 }
 
 func (o *keptVMLog) ReadVMLogs(_ context.Context, _ string, req compute.VMLogRequest) (*compute.VMLogPage, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.got = req
 	from := o.gone
 	if req.Cursor != "" {
@@ -163,7 +186,7 @@ func TestVMLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 
 			_, err := client.ReadVMLogs(t.Context(), &sdkcompute.ReadVMLogsParams{ID: "vm-1", Since: since, Until: until, Lines: 7, Cursor: "3"})
 			require.NoError(t, err)
-			assert.Equal(t, compute.VMLogRequest{Since: since, Until: until, Lines: 7, Cursor: "3"}, orch.got)
+			assert.Equal(t, compute.VMLogRequest{Since: since, Until: until, Lines: 7, Cursor: "3"}, orch.request())
 		})
 	}
 }
@@ -176,7 +199,7 @@ func TestVMLogsSDKParity_PositionGone(t *testing.T) {
 			page, err := client.ReadVMLogs(t.Context(), &sdkcompute.ReadVMLogsParams{ID: "vm-1", Lines: 10})
 			require.NoError(t, err)
 
-			orch.gone = 1000
+			orch.drop(1000)
 			_, err = client.ReadVMLogs(t.Context(), &sdkcompute.ReadVMLogsParams{ID: "vm-1", Cursor: page.NextCursor})
 			var gone *sdkcompute.ErrLogPositionGone
 			require.ErrorAs(t, err, &gone)
