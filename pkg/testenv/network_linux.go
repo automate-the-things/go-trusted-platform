@@ -396,18 +396,21 @@ func (n *LinuxIsolatedNetwork) setupNAT() error {
 		}
 	}
 
-	// Add MSS clamping to prevent MTU issues with NAT (non-fatal if fails)
-	exec.Command(iptablesCmd, "-t", "mangle", "-A", "FORWARD",
-		"-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
-		"-i", bridge, "-j", "TCPMSS", "--clamp-mss-to-pmtu").Run()
-	exec.Command(iptablesCmd, "-t", "mangle", "-A", "FORWARD",
-		"-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
-		"-o", bridge, "-j", "TCPMSS", "--clamp-mss-to-pmtu").Run()
+	// Add MSS clamping to prevent MTU issues with NAT (non-fatal if fails).
+	// A rule that is already there is not added again: Cleanup deletes one.
+	for _, direction := range []string{"-i", "-o"} {
+		mssRule := []string{"FORWARD",
+			"-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
+			direction, bridge, "-j", "TCPMSS", "--clamp-mss-to-pmtu"}
+		if exec.Command(iptablesCmd, append([]string{"-t", "mangle", "-C"}, mssRule...)...).Run() != nil {
+			exec.Command(iptablesCmd, append([]string{"-t", "mangle", "-A"}, mssRule...)...).Run()
+		}
+	}
 
 	// Also try nftables if available (some systems use nft even when iptables-legacy is present)
 	if _, err := exec.LookPath("nft"); err == nil {
 		fmt.Printf("[Network] Adding nftables rules as fallback...\n")
-		n.setupNFTablesNAT(subnet, bridge)
+		addNFTRules("Network", subnet, bridge)
 	}
 
 	// Verify the rules were added
@@ -424,49 +427,6 @@ func (n *LinuxIsolatedNetwork) setupNAT() error {
 
 	fmt.Printf("[Network] NAT rules setup complete\n")
 	return nil
-}
-
-// setupNFTablesNAT adds nftables rules as a fallback for systems where iptables-legacy
-// doesn't work properly (e.g., systems with nftables as the primary firewall)
-func (n *LinuxIsolatedNetwork) setupNFTablesNAT(subnet, bridge string) {
-	// Create the nat table and chains if they don't exist
-	nftCmds := [][]string{
-		{"add", "table", "ip", "nat"},
-		{"add", "chain", "ip", "nat", "postrouting", "{", "type", "nat", "hook", "postrouting", "priority", "100", ";", "}"},
-		{"add", "table", "ip", "filter"},
-		{"add", "chain", "ip", "filter", "forward", "{", "type", "filter", "hook", "forward", "priority", "0", ";", "}"},
-	}
-
-	for _, args := range nftCmds {
-		cmd := exec.Command("nft", args...)
-		cmd.Run() // Ignore errors - tables/chains may already exist
-	}
-
-	// Add MASQUERADE rule
-	masqRule := fmt.Sprintf("add rule ip nat postrouting ip saddr %s oifname != %q masquerade", subnet, bridge)
-	cmd := exec.Command("nft", masqRule)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		fmt.Printf("[Network] nft masquerade rule (may already exist): %v: %s\n", err, string(output))
-	}
-
-	// Add forward rules
-	fwdRules := []string{
-		fmt.Sprintf("add rule ip filter forward iifname %q accept", bridge),
-		fmt.Sprintf("add rule ip filter forward oifname %q ct state related,established accept", bridge),
-	}
-
-	for _, rule := range fwdRules {
-		cmd := exec.Command("nft", rule)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			fmt.Printf("[Network] nft forward rule (may already exist): %v: %s\n", err, string(output))
-		}
-	}
-
-	// Show nftables rules for verification
-	fmt.Printf("[Network] nftables nat rules:\n")
-	if output, err := exec.Command("nft", "list", "table", "ip", "nat").CombinedOutput(); err == nil {
-		fmt.Printf("%s\n", string(output))
-	}
 }
 
 // Cleanup removes all network resources
@@ -497,6 +457,9 @@ func (n *LinuxIsolatedNetwork) Cleanup() error {
 	exec.Command(iptablesCmd, "-t", "mangle", "-D", "FORWARD",
 		"-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
 		"-o", bridge, "-j", "TCPMSS", "--clamp-mss-to-pmtu").Run()
+
+	// Remove the nftables rules setupNAT added
+	removeNFTRules(bridge)
 
 	// Delete server TAP device
 	if n.serverTap != nil {
@@ -645,6 +608,9 @@ func CleanupStaleResources(cfg *NetworkConfig) {
 	exec.Command(iptablesCmd, "-t", "mangle", "-D", "FORWARD",
 		"-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
 		"-o", bridge, "-j", "TCPMSS", "--clamp-mss-to-pmtu").Run()
+
+	// Remove nftables rules
+	removeNFTRules(bridge)
 
 	// Clean up OVS resources if OVS is available
 	// This must be done BEFORE deleting TAP devices via netlink, as OVS manages them

@@ -35,10 +35,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -444,10 +444,7 @@ func decodeJSONResult(data []byte, result interface{}) error {
 		return decodeStatusResponse(data, resp)
 	}
 	if msg, ok := result.(proto.Message); ok {
-		opts := protojson.UnmarshalOptions{
-			DiscardUnknown: true,
-		}
-		return opts.Unmarshal(data, msg)
+		return decodeProtoBody(data, msg)
 	}
 	return json.Unmarshal(data, result)
 }
@@ -871,10 +868,13 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 // protoreflect surfaces it — e.g. "pagination.page"). Zero-valued
 // fields are omitted from the URL so "absent" and "no filter" coincide.
 // encode, when set, replaces the default rendering of a single value.
+// check, which goes with encode, refuses a value the server cannot read:
+// its error is returned as InvalidArgument before any request.
 type queryParam struct {
 	name   string
 	field  string
 	encode fieldEncoder
+	check  func(protoreflect.Value) error
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -886,6 +886,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.check != nil {
+		if err := q.check(v); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil
@@ -1348,6 +1353,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
 
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
+
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
 	"/platform.v1.KeyManagementService/GetKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodGet, "{name}", "key_id"),
@@ -1557,12 +1574,9 @@ var templatedRouteTable = map[string]templatedRoute{
 	// flat GET route the page travelled in a body the server never reads,
 	// so every page was the first 50 tenants.
 	"/platform.v1.PlatformIAMService/ListTenants": {
-		path:   "/api/v1/iam/tenants",
-		method: http.MethodGet,
-		queryParams: []queryParam{
-			{name: "limit", field: "pagination.page_size"},
-			{name: "offset", field: "pagination", encode: paginationOffset},
-		},
+		path:        "/api/v1/iam/tenants",
+		method:      http.MethodGet,
+		queryParams: iamPageParams,
 	},
 }
 
@@ -1797,6 +1811,8 @@ var grpcMethodToRESTMap = map[string]struct {
 	// SDN Service
 	// The bridge- and port-scoped methods and ListVLANs are templated in
 	// sdn.go.
+	"/platform.v1.SDNService/GetNetworkTopology": {"/api/v1/sdn/topology", http.MethodGet},
+
 	"/platform.v1.SDNService/CreateBridge": {"/api/v1/sdn/bridges", http.MethodPost},
 	"/platform.v1.SDNService/ListBridges":  {"/api/v1/sdn/bridges", http.MethodGet},
 	"/platform.v1.SDNService/AddFlow":      {"/api/v1/sdn/flows", http.MethodPost},
@@ -1941,10 +1957,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
@@ -2080,11 +2095,18 @@ func translateErrorToGRPC(err error) error {
 
 	switch e := err.(type) {
 	case ErrHTTPStatus:
+		if isMissingRoute(e) {
+			return status.Error(codes.Unimplemented, missingRouteMessage(e.StatusCode))
+		}
 		code, ok := httpStatusToGRPCMap[e.StatusCode]
 		if !ok {
 			code = codes.Unknown
 		}
-		return status.Error(code, restErrorMessage(e.Body))
+		st := status.New(code, restErrorMessage(e.Body))
+		if e.StatusCode != http.StatusServiceUnavailable {
+			return st.Err()
+		}
+		return withErrorReason(st, e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -2115,6 +2137,33 @@ func restErrorMessage(body string) string {
 		return body
 	}
 	return payload.Error
+}
+
+// errorInfoDomain is the domain of the reasons platformd sends.
+const errorInfoDomain = "go-trusted-platform"
+
+// withErrorReason returns the error of st with the reason and the service that
+// a REST error body names, as the google.rpc.ErrorInfo the same answer carries
+// over gRPC. So a caller tells a service that is not configured from one that
+// is down on both, without reading the message. It is for the 503 alone, the
+// one status with which platformd reports an absent service.
+func withErrorReason(st *status.Status, body string) error {
+	var payload struct {
+		Reason  string `json:"reason"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{Reason: payload.Reason, Domain: errorInfoDomain}
+	if payload.Service != "" {
+		info.Metadata = map[string]string{"service": payload.Service}
+	}
+	detailed, err := st.WithDetails(info)
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }
 
 // Ensure Adapter implements the transport interfaces.

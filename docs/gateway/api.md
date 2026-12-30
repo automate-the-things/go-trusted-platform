@@ -62,8 +62,12 @@ a refused VTEP's routes that failed (`refused_replays`). The admitted-VTEP read/
 by the same service layer and are exposed on REST, gRPC, QUIC, MCP, Unix and
 the SDK/CLI; they return `NotFound` for an address that is not currently
 admitted, and `Unavailable` (REST 503) on a gateway with no overlay section.
-The Go SDK reaches them on every transport: REST uses the two `GET` routes
-above (daemon REST stack only), QUIC translates to and from the
+Both REST servers serve the two `GET` routes. The web router
+(`pkg/webservice/v1/rest/gateway/vteps.go`) answers the protobuf JSON of the
+RPC in its envelope, with `deviceId` and `profileId` as decimal strings, and
+refuses a `{vtep}` that is not an IP address with 400; the daemon answers the
+bare record. The Go SDK reaches them on every transport: REST uses the daemon's
+two `GET` routes, QUIC translates to and from the
 `Gateway*AdmittedVTEP*` wire structs (whose field names differ from the pb
 messages, with `verdict_at` as Unix seconds), and REST and MCP wrap the bare
 single-VTEP record into `GetGatewayAdmittedVTEPResponse.vtep`.
@@ -142,6 +146,15 @@ category opcode `0x3F`**.
 The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
+
+On the web service both surfaces are for an administrator of the system tenant
+whose token holds the scope of the RPC (§10):
+
+| Route | Scope |
+|---|---|
+| List pools, Get pool, List allocations | `sdn:read` |
+| Create pool, Update pool, Allocate IP, Release IP | `sdn:write` |
+| Delete pool | `sdn:delete` |
 
 QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
 the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
@@ -403,9 +416,9 @@ consumed by gateways:
 
 | Method | Path | Purpose | Authorization |
 |---|---|---|---|
-| GET | `/api/v1/gateway/state` | List reported gateway state | operator surface (see below) |
-| GET | `/api/v1/gateway/state/{id}` | One gateway's state | operator surface (see below) |
-| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | operator surface (see below) |
+| GET | `/api/v1/gateway/state` | List reported gateway state | `admin` of the system tenant with `sdn:read` |
+| GET | `/api/v1/gateway/state/{id}` | One gateway's state | `admin` of the system tenant with `sdn:read` |
+| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | `admin` of the system tenant with `sdn:delete` |
 | POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry | body `gateway_id` **must equal** the client certificate CN |
 | GET | `/api/v1/gateway/desired-config/{id}` | Gateway fetches its desired configuration | `{id}` **must equal** the client certificate CN |
 | PUT | `/api/v1/gateway/vpn-leases/{id}` | Gateway records a management VPN lease it admitted or renewed ([docs/vpn/api.md](../vpn/api.md) §6) | `{id}` **must equal** the client certificate CN |
@@ -466,8 +479,10 @@ listener. Rationale and the field choice:
 [`docs/gateway/engineering.md`](engineering.md) §5.
 
 The three `state` routes are the WebUI's fleet-wide read and admin surface, so
-they are not bound to a gateway certificate; choosing the operator authorization
-they carry is tracked separately.
+they are not bound to a gateway certificate. They take the operator checks of
+§10: `sdn:read` for the reads, as `GetGatewaySnapshot` and
+`ListGatewaySnapshots` require, and `sdn:delete` to forget a gateway's state,
+which has no RPC.
 
 ---
 
@@ -535,11 +550,27 @@ identities.
 
 ### REST is split by principal, and only the operator half is role-gated (#165)
 
-**Operator half — requires an authenticated `admin`:** the `GatewayService`
-surface (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`,
-`/gateway/ipam/**`) and the fleet-wide control-plane state surface
+**Operator half — requires an authenticated `admin` of the system tenant with
+the scope of the route's RPC:** the `GatewayService` surface
+(`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`,
+`/sdn/gateway/ipam/**`, `/sdn/gateway/overlay/vteps`,
+`/sdn/gateway/overlay/vteps/{vtep}`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
+
+| Route | Scope |
+|---|---|
+| `GET /gateway/status`, `GET /gateway/bgp/{status,peers,prefixes}` | `sdn:read` |
+| `POST /gateway/mode`, `POST /gateway/bgp/prefixes`, `DELETE /gateway/bgp/prefixes` | `sdn:write` |
+| `/gateway/ipam/**`, `/sdn/gateway/ipam/**` | per verb, see §4 |
+| `GET /sdn/gateway/overlay/vteps`, `GET /sdn/gateway/overlay/vteps/{vtep}` | `sdn:read` |
+| `GET /gateway/state`, `GET /gateway/state/{id}` | `sdn:read` |
+| `DELETE /gateway/state/{id}` | `sdn:delete` |
+
+The checks run in the order of §5: the role, the system tenant, the scope. Each
+refusal is 403 with no call to the service. A web service built without a scope
+authorizer refuses every one of these routes with 403, and
+`/api/v1/capabilities` lists them as not configured, naming `platform-token`.
 
 **gatewayd-facing half — NOT role-gated, because it is already
 authenticated:** `POST /gateway/telemetry`, `GET
@@ -559,7 +590,7 @@ and it is enforced by `ControlPlane.RegisterRoutes` versus
 disjointness in that package's tests.
 
 The `/gateway/state` routes carry the same RBAC role guard as the rest of the
-API (#159, #165).
+API (#159, #165), then the tenant and scope checks above.
 
 This changes the REST position only. The gRPC, Unix, MCP and embedded
 positions described above are unchanged. See
@@ -649,6 +680,14 @@ backend as disabled, separately for each one, with the reason
 stay enabled. The listing asks each backend again on every request, so it
 follows a datapath child that starts after `platformd`; while the child is
 unreachable its routes stay enabled.
+
+The gateway and the BGP speaker are listed the same way. On a node with no
+gateway, `GET /api/v1/gateway/status` and `POST /api/v1/gateway/mode` are
+disabled with the reason `not-configured: gateway`. On a node with no BGP
+speaker, the five `/api/v1/gateway/bgp` routes are disabled with the reason
+`not-configured: gateway-bgp`. A gateway or speaker that is configured but
+stopped, or that does not answer, leaves its routes enabled. The pool,
+allocation and `/api/v1/gateway/state` routes need neither and stay enabled.
 
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is

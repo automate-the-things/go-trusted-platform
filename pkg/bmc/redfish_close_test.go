@@ -91,7 +91,7 @@ func TestService_DuplicateRedfishClientPasswordDestroyed(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	got := make([]Client, 2)
+	got := make([]*cachedClient, 2)
 	errs := make([]error, 2)
 	for i := range 2 {
 		wg.Add(1)
@@ -119,7 +119,7 @@ func TestService_DuplicateRedfishClientPasswordDestroyed(t *testing.T) {
 	for _, c := range factory.clients {
 		if c.transport.password.IsAlive() {
 			live++
-			if Client(c) != got[0] {
+			if Client(c) != got[0].Client {
 				t.Fatal("the client with a live password is not the stored one")
 			}
 		}
@@ -128,6 +128,10 @@ func TestService_DuplicateRedfishClientPasswordDestroyed(t *testing.T) {
 		t.Fatalf("%d clients hold a live password, want 1", live)
 	}
 
+	// Service.Close waits for the operations clientFor started.
+	for _, c := range got {
+		c.release()
+	}
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Service.Close: %v", err)
 	}

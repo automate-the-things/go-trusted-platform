@@ -18,7 +18,12 @@ import type {
   VerifyCertificateRequest,
   SignCSRRequest,
   SignCSRResponse,
+  CAInfo,
+  CATrustRequest,
   GetCAInfoResponse,
+  InitCAResponse,
+  InstallCACertificatesResponse,
+  UninstallCACertificatesResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
   ListCertificatesResponse,
@@ -92,6 +97,45 @@ function fromWireCertificate(wire: WireCertificate): Certificate {
   return certificate;
 }
 
+/** A platform.v1.CertificateSummary as protojson writes it. */
+type WireCertificateSummary = Omit<CertificateSummary, 'status' | 'keyAlgorithm'> & {
+  status: string;
+  keyAlgorithm: string;
+};
+
+/** A platform.v1.CAInfo as protojson writes it: a root the CA lacks is null. */
+type WireCAInfo = Omit<CAInfo, 'rootCert' | 'intermediates'> & {
+  rootCert?: WireCertificateSummary | null;
+  intermediates?: WireCertificateSummary[];
+};
+
+/** A platform.v1.InitCAResponse as protojson writes it. */
+type WireInitCAResponse = Omit<InitCAResponse, 'caInfo'> & { caInfo: WireCAInfo };
+
+/** Maps a wire certificate summary to the SDK record. */
+function fromWireCertificateSummary(wire: WireCertificateSummary): CertificateSummary {
+  return {
+    ...wire,
+    status: decodeEnum(CERTIFICATE_STATUS_PROTO_NAMES, wire.status, 'UNSPECIFIED'),
+    keyAlgorithm: decodeEnum(KEY_ALGORITHM_PROTO_NAMES, wire.keyAlgorithm, 'UNSPECIFIED'),
+  };
+}
+
+/** Maps the wire CA information to the SDK record. */
+function fromWireCAInfo(wire: WireCAInfo): CAInfo {
+  const { rootCert, intermediates, ...rest } = wire;
+  const info: CAInfo = { ...rest, intermediates: (intermediates ?? []).map(fromWireCertificateSummary) };
+  if (rootCert) {
+    info.rootCert = fromWireCertificateSummary(rootCert);
+  }
+  return info;
+}
+
+/** The body of the two trust store calls: only what the caller set. */
+function toTrustBody(request: CATrustRequest): { includeIntermediates?: boolean } {
+  return request.includeIntermediates === undefined ? {} : { includeIntermediates: request.includeIntermediates };
+}
+
 /**
  * Certificate Authority Service class
  *
@@ -132,6 +176,57 @@ export class CAService extends BaseService {
    */
   async getInfo(): Promise<ApiResponse<GetCAInfoResponse>> {
     return this.client.get<GetCAInfoResponse>(this.buildUrl('/info'));
+  }
+
+  /**
+   * Initialize the CA of the server (POST /v1/ca/init).
+   *
+   * Needs a platform token with the `ca:create` scope; without it the server
+   * answers 403, which is returned as it is. A CA that is already initialized
+   * is left alone, and `status.message` says so. The request is never retried:
+   * after a lost answer, read the state with getInfo.
+   *
+   * @returns The CA information after the call
+   */
+  async initCA(): Promise<ApiResponse<InitCAResponse>> {
+    // When the answer is lost after the CA was created, a replayed POST would
+    // answer "already initialised" and hide what this call did.
+    const response = await this.client.post<WireInitCAResponse>(
+      this.buildUrl('/init'),
+      {},
+      { retry: { enabled: false } }
+    );
+    return mapData(response, (data) => ({ ...data, caInfo: fromWireCAInfo(data.caInfo) }));
+  }
+
+  /**
+   * Install the CA's certificates in the trust store directory of the server's
+   * host (POST /v1/ca/trust/install).
+   *
+   * Needs a platform token with the `trust:write` scope; without it the server
+   * answers 403, which is returned as it is. Certificates that are already
+   * installed are left alone, and `status.message` says so.
+   *
+   * @param request - Whether to install the intermediate certificate too
+   * @returns The number of certificates written and the path of the root
+   */
+  async installCACertificates(request: CATrustRequest = {}): Promise<ApiResponse<InstallCACertificatesResponse>> {
+    return this.client.post<InstallCACertificatesResponse>(this.buildUrl('/trust/install'), toTrustBody(request));
+  }
+
+  /**
+   * Remove the CA's certificates from the trust store directory of the
+   * server's host (POST /v1/ca/trust/uninstall).
+   *
+   * Needs a platform token with the `trust:write` scope; without it the server
+   * answers 403, which is returned as it is. When nothing is installed the
+   * call succeeds, and `status.message` says so.
+   *
+   * @param request - Whether to remove the intermediate certificate too
+   * @returns The number of certificates removed
+   */
+  async uninstallCACertificates(request: CATrustRequest = {}): Promise<ApiResponse<UninstallCACertificatesResponse>> {
+    return this.client.post<UninstallCACertificatesResponse>(this.buildUrl('/trust/uninstall'), toTrustBody(request));
   }
 
   /**

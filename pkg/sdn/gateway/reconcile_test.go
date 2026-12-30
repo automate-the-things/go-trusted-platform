@@ -16,6 +16,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"testing"
 	"time"
@@ -97,6 +98,43 @@ func TestApply_BringsServicesToTheDesiredState(t *testing.T) {
 
 	// The snapshot carries the state.
 	assert.Equal(t, "rev-1", gw.Snapshot().DesiredConfig.Version)
+}
+
+// TestApply_VIPsOfBothFamilies: a service with both IP versions is two VIPs of
+// the document. The next revision writes the IPv6 addresses another way, which
+// is the same configuration, so nothing on the bridge is touched.
+func TestApply_VIPsOfBothFamilies(t *testing.T) {
+	cfg := reconcileGatewayConfig()
+	gw := startGateway(t, cfg)
+	defer gw.Stop(context.Background())
+	doc := func(version, vip, backend string) *gwstate.DesiredConfig {
+		return &gwstate.DesiredConfig{
+			GatewayID: "reconcile-gw",
+			Version:   version,
+			LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
+				{Address: "198.51.100.10", Port: 443, Protocol: "tcp", Algorithm: "hash",
+					Backends: []gwstate.DesiredBackend{{Address: "198.51.100.105", Port: 8443}}},
+				{Address: vip, Port: 443, Protocol: "tcp", Algorithm: "hash",
+					Backends: []gwstate.DesiredBackend{{Address: backend, Port: 8443}}},
+			}},
+		}
+	}
+	want := map[string]int{"198.51.100.10:443": 1, "[2001:db8::10]:443": 1}
+
+	require.NoError(t, gw.Apply(context.Background(), doc("rev-1", "2001:db8::10", "2001:db8:1::5")))
+	assert.Equal(t, want, vipAddrs(gw))
+
+	controller := cfg.Runtime.Controller.(*fakeFlowController)
+	bridge := cfg.Runtime.OVS.(*fakeOVSClient)
+	groups := cfg.Runtime.Groups.(*fakeGroupClient)
+	installs, deletes, programmed := len(controller.installs), len(bridge.strictDeletes), maps.Clone(groups.groups)
+
+	require.NoError(t, gw.Apply(context.Background(), doc("rev-2", "2001:0DB8:0:0::0010", "2001:db8:1:0:0:0:0:5")))
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version, "the second document is applied, not skipped")
+	assert.Equal(t, want, vipAddrs(gw))
+	assert.Len(t, controller.installs, installs, "no flow is installed again")
+	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
+	assert.True(t, maps.Equal(programmed, groups.groups), "no group is programmed again")
 }
 
 func TestApply_SameVersionIsANoOp(t *testing.T) {

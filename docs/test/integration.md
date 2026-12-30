@@ -268,6 +268,11 @@ protocols (CLI, REST, gRPC, QUIC, MCP and Unix socket):
 
 `acme`, `authenticode`, `cli` and `iso` drive the CLI only.
 
+`conformance` runs the provider suite ([docs/public-surface/provider-suite.md](../public-surface/provider-suite.md))
+on the shared `platformd`, which is its reference node: with the SDK over gRPC,
+and as `platformctl conformance provider` over REST, gRPC, QUIC, MCP and the
+Unix socket. It needs every service of `provider.HostingServices` configured.
+
 ## Directory Structure
 
 ```
@@ -376,11 +381,11 @@ in `make test`. So do the untagged tests of the `tenant` suite's CLI adapter
 command runner) and `grub_detector.go` carry no build tag, and their tests run
 in `make test`. `make integration-test-iso` runs the integration-tagged
 `multiprotocol_test.go` against `platformd`. Its `iso customize` takes
-`platform-initrd` and `gatewayd` from beside `/tmp/platformctl`, so the
+`platform-initrd` and `gatewayd` from beside `$TMPDIR/platformctl`, so the
 runner's `prepare_iso_customize` builds `platform-initrd`, `gatewayd` and
-`platformctl-static` into `/tmp`. `/tmp/platformctl` is a CGO build, and
+`platformctl-static` into `$TMPDIR`. `$TMPDIR/platformctl` is a CGO build, and
 customize refuses a dynamically linked installer (`DynamicBinaryError`), so
-`/tmp/platformctl-static` is the same CLI built with `CGO_ENABLED=0`. The runner
+`$TMPDIR/platformctl-static` is the same CLI built with `CGO_ENABLED=0`. The runner
 exports its path as `PLATFORMCTL_STATIC_PATH`, and the suite passes it to
 customize as `--platformctl-static-binary`. The suite fails, rather than fall
 back to the CGO build, when `PLATFORMCTL_STATIC_PATH` is unset or names no file.
@@ -425,7 +430,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` |
+| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |
@@ -717,13 +722,32 @@ fails instead of swapping the host.
 
 `scripts/in-toolchain-image.sh` takes the limit from `IN_IMAGE_MEMORY`
 (default `8g`) and passes `--memory` and `--memory-swap`; the `/tmp` tmpfs is
-charged to it. It also sets `GOMAXPROCS` in the container from
-`IN_IMAGE_GOMAXPROCS` (default 16), which bounds how many packages compile, link
-and test at once, and `GOMEMLIMIT` from `IN_IMAGE_GOMEMLIMIT` when that is set.
+charged to it. It sets `GOMEMLIMIT` in the container from `IN_IMAGE_GOMEMLIMIT`
+when that is set.
+
+The script also limits the CPUs of a stage, so one job cannot take every core of
+a runner host. It passes `--cpus` with the job's own CPU quota, or the host's
+CPU count when the job has none (`IN_IMAGE_CPUS` overrides both), and never more
+than `IN_IMAGE_CPUS_MAX` (default 8). `GOMAXPROCS`, which bounds how many
+packages compile, link and test at once, is the same number;
+`IN_IMAGE_GOMAXPROCS` can lower it, not raise it.
+
 The integration service in `build/docker/devcontainer/compose.yaml` takes
 `mem_limit` and `memswap_limit` from the Makefile's `IT_MEMORY` (default `16g`),
 which `make integration-test` exports, and the `docker run` in
 `run-integration-suite` carries the same limit.
+
+Files in a tmpfs count as the container's memory. Both ways to start the
+integration container therefore give `/tmp` a size of 4 GB and set `TMPDIR` and
+`GOTMPDIR` to `/var/tmp`, an anonymous volume on the host's disk that
+`docker run --rm` and `docker compose run --rm` remove with the container.
+`t.TempDir()`, the `go` command's work directory and the programs the runner
+builds (`platformd`, `platformctl`, `gatewayd`, `platformctl-static` and
+`platform-initrd`) go there. The daemon's state, its logs and its socket stay
+below `/tmp`. A test that writes more than 4 GB below `/tmp` fails with "no
+space left on device": write large files below `t.TempDir()`.
+The ISO suites remove a subtest's own folder and images when the subtest ends,
+whether it passes or fails; `ISO_TEST_SKIP_CLEANUP=1` keeps them.
 
 Those containers also run under the host's `ci.slice` cgroup parent, so the host
 bounds them together. The Makefile's `CI_CGROUP_PARENT` (default `ci.slice`) is

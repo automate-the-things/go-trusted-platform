@@ -550,11 +550,11 @@ command platformctl bmc user create
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
-  flag --slot uint32 default="0"
+  flag --slot uint8 default="0"
   flag --username string default=""
 
 command platformctl bmc user delete
@@ -591,7 +591,7 @@ command platformctl bmc user update-access
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
@@ -951,6 +951,12 @@ command platformctl config reload
 command platformctl config set
   flag --help -h bool default="false"
   flag --persist -p bool default="false"
+
+command platformctl conformance
+  flag --help -h bool default="false"
+
+command platformctl conformance provider
+  flag --help -h bool default="false"
 
 command platformctl container
   flag --help -h bool default="false"
@@ -3560,6 +3566,7 @@ command platformctl tenant barrier
 
 command platformctl tenant barrier init
   flag --help -h bool default="false"
+  flag --passphrase-file string default=""
   flag --shares int32 default="0"
   flag --threshold int32 default="0"
 
@@ -3572,7 +3579,9 @@ command platformctl tenant barrier status
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
   flag --key-base64 string default=""
+  flag --key-file string default=""
   flag --key-hex string default=""
+  flag --passphrase-file string default=""
 
 command platformctl tenant create
   flag --display-name string default=""

@@ -66,6 +66,8 @@ type mockTenantManager struct {
 	barrierStatusErr  error
 	barrierStates     map[string]*tenant.TenantBarrierState
 	lastUnsealKey     []byte
+	// lastInitPassphrase is a copy: the handler wipes the slice it passes.
+	lastInitPassphrase []byte
 }
 
 func newMockTenantManager() *mockTenantManager {
@@ -318,7 +320,8 @@ func (m *mockTenantManager) GetTenantDEKStatus(ctx context.Context, tenantID str
 }
 
 // Per-tenant barrier mock methods
-func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
+	m.lastInitPassphrase = bytes.Clone(passphrase)
 	if m.initBarrierErr != nil {
 		return m.initBarrierErr
 	}

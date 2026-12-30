@@ -405,6 +405,7 @@ func (c *CLIAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmcs
 		FirmwareVersion: resp.BMCVersion,
 		BIOSVersion:     resp.BIOSVersion,
 		PowerState:      powerState,
+		Health:          resp.Health,
 	}, nil
 }
 

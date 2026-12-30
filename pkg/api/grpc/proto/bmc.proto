@@ -213,6 +213,9 @@ message BMCGetSystemInfoResponse {
   string firmware_version = 4;
   string bios_version = 5;
   BMCPowerState power_state = 6;
+  // Health of the machine: "ok", "warning", "critical", or "unknown" when the
+  // controller reports none.
+  string health = 7;
 }
 
 // Provisioning messages

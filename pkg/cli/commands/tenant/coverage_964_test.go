@@ -115,7 +115,7 @@ func TestRunBarrierUnseal_KeyArguments(t *testing.T) {
 			f := flags(cli.OutputFormatJSON)
 			require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
 
-			err := runBarrierUnseal(f, "acme", tc.keyHex, tc.keyB64)
+			err := runBarrierUnseal(secretCmd(""), f, "acme", &barrierSecretFlags{keyHex: tc.keyHex, keyBase64: tc.keyB64})
 			var want ErrInvalidArguments
 			require.ErrorAs(t, err, &want)
 			assert.Contains(t, err.Error(), "invalid arguments: ")
@@ -134,9 +134,9 @@ func TestRunBarrierUnseal_Base64Key(t *testing.T) {
 
 	want := []byte{0x00, 0x11, 0x22, 0x33}
 	key := base64.StdEncoding.EncodeToString(want)
-	require.NoError(t, runBarrierUnseal(f, "b64", "", key))
-	require.NoError(t, runBarrierUnseal(f, "b64", "0x00112233", ""))
-	assert.ErrorAs(t, runBarrierUnseal(f, "ghost", "", key), new(ErrTenantNotFound))
+	require.NoError(t, runBarrierUnseal(secretCmd(""), f, "b64", &barrierSecretFlags{keyBase64: key}))
+	require.NoError(t, runBarrierUnseal(secretCmd(""), f, "b64", &barrierSecretFlags{keyHex: "0x00112233"}))
+	assert.ErrorAs(t, runBarrierUnseal(secretCmd(""), f, "ghost", &barrierSecretFlags{keyBase64: key}), new(ErrTenantNotFound))
 
 	reqs := srv.unsealRequests()
 	require.Len(t, reqs, 2, "one unseal RPC per accepted key, none for an unknown tenant")

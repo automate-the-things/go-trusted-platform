@@ -389,7 +389,8 @@ func (h *handler) GetSensors(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success200(w, r, sensors)
 }
 
-// GetSystemInfo returns system identification information from the BMC.
+// GetSystemInfo returns system identification information from the BMC and
+// the health of the machine.
 // GET /api/v1/bmc/{profileID}/system-info
 func (h *handler) GetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	h.logger.Debug("bmc: get system info request received")
