@@ -372,6 +372,50 @@ func TestCompute_CreatesOnlyThroughAReservation(t *testing.T) {
 	}
 }
 
+// quotaMethods returns the exported functions and methods of the compute
+// packages that take or return a type of the quota guard. A caller of the
+// public API could set or clear an orchestrator's guard through one.
+func quotaMethods(files map[string]*ast.File) []string {
+	var found []string
+	for file, parsed := range files {
+		if !strings.HasPrefix(file, computeRoot+"/") || strings.Contains(file, "/internal/") {
+			continue
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() {
+				continue
+			}
+			ast.Inspect(fn.Type, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && lastName(sel.X) == "computequota" {
+					found = append(found, file+" "+fn.Name.Name)
+					return false
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(found)
+	return slices.Compact(found)
+}
+
+func TestCompute_GuardIsNotPublicAPI(t *testing.T) {
+	for _, method := range quotaMethods(parseModuleSources(t, token.NewFileSet(), moduleRoot(t))) {
+		t.Errorf("%s: only computequota.Install sets an orchestrator's guard", method)
+	}
+
+	parsed, err := parser.ParseFile(token.NewFileSet(), "a.go", `package aws
+func (o *Orch) SetQuotaGuard(guard *computequota.Guard) {}
+func (o *Orch) bindQuota(guard *computequota.Guard) {}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := quotaMethods(map[string]*ast.File{"pkg/compute/aws/a.go": parsed})
+	if want := []string{"pkg/compute/aws/a.go SetQuotaGuard"}; !slices.Equal(got, want) {
+		t.Errorf("methods = %q, want %q", got, want)
+	}
+}
+
 // TestComputeReservationRule shows what the rule refuses and what it lets pass.
 func TestComputeReservationRule(t *testing.T) {
 	const iface = `package compute
