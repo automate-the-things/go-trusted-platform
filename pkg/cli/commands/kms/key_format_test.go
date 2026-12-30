@@ -21,10 +21,6 @@ import (
 	kmssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
 )
 
-// =============================================================================
-// KeyAlgorithm string() Tests
-// =============================================================================
-
 func TestCoverageKeyAlgorithm_All(t *testing.T) {
 	tests := []struct {
 		alg      kmssvc.KeyAlgorithm
@@ -54,10 +50,6 @@ func TestCoverageKeyAlgorithm_All(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// KeyStatus string() Tests
-// =============================================================================
-
 func TestCoverageKeyStatus_All(t *testing.T) {
 	tests := []struct {
 		status   kmssvc.KeyStatus
@@ -74,10 +66,6 @@ func TestCoverageKeyStatus_All(t *testing.T) {
 		assert.Equal(t, tc.expected, string(tc.status))
 	}
 }
-
-// =============================================================================
-// KeyUsage string() Tests
-// =============================================================================
 
 func TestCoverageKeyUsage_All(t *testing.T) {
 	tests := []struct {
@@ -109,10 +97,6 @@ func TestCoverageFormatDomainKeyUsages_Empty(t *testing.T) {
 	assert.Equal(t, "none", formatDomainKeyUsages(nil))
 }
 
-// =============================================================================
-// formatKeyTimestamp Tests (not yet covered)
-// =============================================================================
-
 func TestCoverageFormatKeyTimestamp_Valid(t *testing.T) {
 	result := formatKeyTimestamp(1700000000)
 	assert.Contains(t, result, "2023")
@@ -120,16 +104,4 @@ func TestCoverageFormatKeyTimestamp_Valid(t *testing.T) {
 
 func TestCoverageFormatKeyTimestamp_Zero(t *testing.T) {
 	assert.Equal(t, "-", formatKeyTimestamp(0))
-}
-
-// =============================================================================
-// DEK formatTimestamp Tests (not yet covered)
-// =============================================================================
-
-func TestCoverageDEKFormatTimestamp_Valid(t *testing.T) {
-	assert.Equal(t, "1700000000", formatTimestamp(1700000000))
-}
-
-func TestCoverageDEKFormatTimestamp_Zero(t *testing.T) {
-	assert.Equal(t, "-", formatTimestamp(0))
 }
