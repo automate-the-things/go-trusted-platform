@@ -40,10 +40,11 @@ var (
 // records is a quota store that outlives the guards over it.
 type records struct {
 	quota.QuotaStore
-	mu   sync.Mutex
-	down error
-	lost error             // answers a change that was written
-	kept map[string][]byte // encoded, so that no caller shares memory with it
+	mu     sync.Mutex
+	down   error
+	lost   error             // answers a change that was written
+	onRead func()            // called once, after the next GetRecord
+	kept   map[string][]byte // encoded, so that no caller shares memory with it
 }
 
 func newRecords(t *testing.T) *records {
@@ -76,8 +77,14 @@ func (s *records) setDown(err error) {
 
 func (s *records) GetRecord(_ context.Context, tenantID string) (*quota.Record, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.read(tenantID)
+	record, err := s.read(tenantID)
+	after := s.onRead
+	s.onRead = nil
+	s.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return record, err
 }
 
 func (s *records) read(tenantID string) (*quota.Record, error) {

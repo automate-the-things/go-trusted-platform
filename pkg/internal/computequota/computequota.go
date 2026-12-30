@@ -340,6 +340,11 @@ func (h *Hold) Commit(ctx context.Context) error {
 			if len(held) < h.reserved {
 				return errNoAllocation{} // another node returned it
 			}
+			for _, r := range held {
+				if _, discarding := markOf(r.Purpose.Kind, markDiscarding); discarding {
+					return errDiscarded{}
+				}
+			}
 			commit(record, held)
 			return nil
 		})
@@ -523,6 +528,8 @@ const (
 	keep verdict = iota
 	release
 	inUse
+	// discard: what an unfinished create left is removed first.
+	discard
 )
 
 // reconcile decides the tenant's reservations that no running operation
@@ -555,7 +562,11 @@ func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
 		purpose   quota.Purpose
 		committed bool
 	}
-	answers := map[question]verdict{}
+	type answer struct {
+		verdict verdict
+		purpose quota.Purpose // the reservation has when the answer is written
+	}
+	answers := map[question]answer{}
 	verdicts := map[string]verdict{}
 	asked := map[string]quota.Reservation{}
 	for _, held := range record.Reservations {
@@ -566,13 +577,18 @@ func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
 			continue
 		}
 		about := question{purpose: held.Purpose, committed: held.Committed}
-		answer, known := answers[about]
+		found, known := answers[about]
 		if !known {
-			answer = g.decide(ctx, scope, tenantID, held)
-			answers[about] = answer
+			found = answer{verdict: g.decide(ctx, scope, tenantID, held), purpose: held.Purpose}
+			if found.verdict == discard {
+				found.verdict, found.purpose.Kind = g.discard(ctx, scope, tenantID, held)
+			}
+			answers[about] = found
 		}
-		if answer != keep {
-			verdicts[held.ID], asked[held.ID] = answer, *held
+		if found.verdict != keep {
+			was := *held
+			was.Purpose = found.purpose
+			verdicts[held.ID], asked[held.ID] = found.verdict, was
 		}
 	}
 	if len(verdicts) == 0 {
@@ -629,11 +645,7 @@ func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.
 		return keep
 	}
 	if !held.Committed && path == "" && g.resources.Discard != nil {
-		if err := g.resources.Discard(ctx, id, ref); err != nil {
-			g.logger.Error(err, "quota allocation stays: what its create left could not be removed", "id", id)
-			return keep
-		}
-		return release
+		return discard
 	}
 	found, err := g.resources.Exists(ctx, id, ref)
 	switch {
@@ -656,6 +668,30 @@ func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.
 		return inUse
 	}
 	return release
+}
+
+// discard removes what the unfinished create of a reservation left. The create
+// may have committed since the reservation was read, so its allocation is
+// claimed first: either the commit is in the record and the resource stays, or
+// the claim is and the create cannot commit any more. It returns the kind the
+// reservation has with the claim. After a failure the next pass claims again.
+func (g *Guard) discard(ctx context.Context, scope, tenantID string, held *quota.Reservation) (verdict, string) {
+	allocation, place, _, _, _ := location(held.Purpose.ID)
+	id := strings.TrimPrefix(place, scope+"/")
+	hold := &Hold{guard: g, id: allocation, tenantID: tenantID, resource: id}
+	kind, err := hold.claimAbandoned(ctx)
+	if errors.As(err, new(errNotAbandoned)) || errors.As(err, new(errNoAllocation)) {
+		return keep, held.Purpose.Kind
+	}
+	if err != nil {
+		g.logger.Error(err, "quota allocation stays: its unfinished create could not be claimed", "id", id)
+		return keep, held.Purpose.Kind
+	}
+	if err := g.resources.Discard(ctx, id, hold.Ref()); err != nil {
+		g.logger.Error(err, "quota allocation stays: what its create left could not be removed", "id", id)
+		return keep, kind
+	}
+	return release, kind
 }
 
 // errUnchanged ends an update that has nothing to write.

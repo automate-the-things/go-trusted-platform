@@ -40,6 +40,9 @@ const (
 	// markReceiving is followed by the token of the one receiver that may take
 	// the allocation over.
 	markReceiving = "/receiving/"
+	// markDiscarding is followed by the token of the pass that removes what an
+	// unfinished create left. The create can no longer commit.
+	markDiscarding = "/discarding/"
 )
 
 const (
@@ -85,11 +88,29 @@ type errNoAllocation struct{}
 
 func (errNoAllocation) Error() string { return "the quota record has no such allocation" }
 
+// errDiscarded refuses the commit of a create that was taken for abandoned.
+type errDiscarded struct{}
+
+func (errDiscarded) Error() string {
+	return "the create did not finish in time and what it made is being removed"
+}
+
+// GRPCStatus gives the refusal its class on every transport.
+func (e errDiscarded) GRPCStatus() *status.Status {
+	return status.New(codes.Aborted, e.Error())
+}
+
+// errNotAbandoned tells that a create has committed or still has time to.
+type errNotAbandoned struct{}
+
+func (errNotAbandoned) Error() string { return "the create is not abandoned" }
+
 // storeError classes an error of the record store, so that a store that does
 // not answer refuses the operation as unavailable. Refusals stay as they are.
 func storeError(operation string, err error) error {
 	if err == nil || errors.As(err, new(errNoAllocation)) || errors.As(err, new(ErrDeleteRunning)) ||
 		errors.As(err, new(ErrNotTransferable)) || errors.As(err, new(quota.ErrStoreFailed)) ||
+		errors.As(err, new(errDiscarded)) || errors.As(err, new(errNotAbandoned)) ||
 		errors.As(err, new(quota.ErrRecordConflict)) {
 		return err
 	}
@@ -122,6 +143,26 @@ func (h *Hold) mark(ctx context.Context, operation string, apply func(record *qu
 		}
 		return apply(record, held)
 	}))
+}
+
+// claimAbandoned claims the allocation of a create that did not commit in time,
+// so that it no longer can, and returns the kind the reservations then have. A
+// claim whose pass did not finish is taken over.
+func (h *Hold) claimAbandoned(ctx context.Context) (kind string, err error) {
+	token := uuid.NewString()
+	err = h.mark(ctx, "claim abandoned create", func(_ *quota.Record, held []*quota.Reservation) error {
+		for _, r := range held {
+			if r.Committed || !r.IsExpired() {
+				return errNotAbandoned{}
+			}
+		}
+		for _, r := range held {
+			kind = kindOf(r.Purpose.Kind) + markDiscarding + token
+			r.Purpose.Kind = kind
+		}
+		return nil
+	})
+	return kind, err
 }
 
 // lease makes this the one delete that may remove the hold's resource. end
