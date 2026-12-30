@@ -238,7 +238,7 @@ func (h *QUICServiceHandler) handleSecretsStore(ctx context.Context, payload []b
 	})
 	if err != nil {
 		h.logger.Error(err, "failed to store secret", "secret_id", storeReq.SecretID)
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SecretsStore", Cause: err})
+		return h.errorResponse(errclass.QUICStatus(err), ErrQUICOperationFailed{Op: "SecretsStore", Cause: err})
 	}
 
 	return h.encodeKMSExtendedResponse(&SecretsStoreResponse{

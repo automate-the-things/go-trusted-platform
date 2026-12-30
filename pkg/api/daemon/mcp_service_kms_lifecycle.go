@@ -308,6 +308,21 @@ func (p *MCPServiceProvider) KMSBackendStatus(ctx context.Context) (interface{},
 	return resp, nil
 }
 
+// systemTenant names the platform's system tenant, or nothing when none is
+// configured.
+func (p *MCPServiceProvider) systemTenant() string {
+	if p.iam == nil {
+		return ""
+	}
+	return p.iam.systemTenantID
+}
+
+// secretCall binds a tool call that gives one secret ID to the caller's
+// tenant.
+func (p *MCPServiceProvider) secretCall(ctx context.Context, secretID string) (context.Context, error) {
+	return tenantNameCall(ctx, p.systemTenant(), secretID)
+}
+
 // SecretStore stores a secret via the quicbaas secrets service.
 func (p *MCPServiceProvider) SecretStore(ctx context.Context, req *mcp.SecretStoreRequest) (interface{}, error) {
 	if p.secretsService == nil {
@@ -320,6 +335,10 @@ func (p *MCPServiceProvider) SecretStore(ctx context.Context, req *mcp.SecretSto
 		return nil, ErrKMSInvalidParameter{Parameter: "data", Reason: "secret data is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, req.SecretID)
+	if err != nil {
+		return nil, ErrSecretsOperationFailed{Operation: "StoreSecret", Cause: err}
+	}
 	resp, err := p.secretsService.StoreSecret(ctx, &baasservice.StoreSecretRequest{
 		SecretID: req.SecretID,
 		Name:     req.SecretID,

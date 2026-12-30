@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 const (
@@ -97,6 +98,22 @@ func secretServiceData(secretID string, data map[string]interface{}) ([]byte, er
 		return nil, ErrSecretRawData{SecretID: secretID, Type: fmt.Sprintf("%T", value)}
 	}
 	return []byte(text), nil
+}
+
+// tenantSecretsClient is the secrets client the adapter holds. It binds each
+// call to the caller's tenant with tenantCall before the SDK client sees it.
+type tenantSecretsClient struct {
+	quicbaas.SecretsClient
+	systemTenant string
+}
+
+// Store stores a secret under the caller's tenant.
+func (c *tenantSecretsClient) Store(ctx context.Context, req *quicbaas.StoreSecretRequest) (*quicbaas.StoreSecretResponse, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.Path)
+	if err != nil {
+		return nil, err
+	}
+	return c.SecretsClient.Store(ctx, req)
 }
 
 // listSecretPaths returns the sorted secret paths under prefix so offset

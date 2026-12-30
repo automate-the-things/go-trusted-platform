@@ -87,6 +87,19 @@ func tenantCall(ctx context.Context, systemTenant string) (context.Context, tena
 	return bindTenant(ctx, tenantID), tenantScope{}, nil
 }
 
+// tenantNameCall binds a call that gives one name, and refuses a name outside
+// the caller's scope.
+func tenantNameCall(ctx context.Context, systemTenant, name string) (context.Context, error) {
+	bound, scope, err := tenantCall(ctx, systemTenant)
+	if err != nil {
+		return nil, err
+	}
+	if err := scope.check(name); err != nil {
+		return nil, err
+	}
+	return bound, nil
+}
+
 // bindTenant sets the tenant where the embedded service reads it and where the
 // SDK's remote transports read it.
 func bindTenant(ctx context.Context, tenantID string) context.Context {
