@@ -23,7 +23,7 @@ import (
 )
 
 // =============================================================================
-// SDN Coverage Tests - Tests to improve coverage of SDN-related MCP methods
+// Tests of the SDN-related MCP methods
 // =============================================================================
 
 // createTestSDNServiceWithBridge creates an SDNService with a pre-configured bridge
@@ -78,7 +78,7 @@ func createTestSDNServiceWithVLAN(bridgeName string, vlanID uint32, vlanName str
 }
 
 // =============================================================================
-// SDNListVLANs Coverage Tests
+// SDNListVLANs Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNListVLANs_BridgeNotFound(t *testing.T) {
@@ -158,7 +158,7 @@ func TestMCPServiceProvider_SDNListVLANs_WithVLANs(t *testing.T) {
 }
 
 // =============================================================================
-// SDNGetPortStats Coverage Tests
+// SDNGetPortStats Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNGetPortStats_PortNotFound(t *testing.T) {
@@ -210,7 +210,7 @@ func TestMCPServiceProvider_SDNGetPortStats_EmptyPortName(t *testing.T) {
 }
 
 // =============================================================================
-// SDNGetFlowStats Coverage Tests
+// SDNGetFlowStats Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNGetFlowStats_BridgeNotFound(t *testing.T) {
@@ -246,7 +246,7 @@ func TestMCPServiceProvider_SDNGetFlowStats_EmptyBridgeName(t *testing.T) {
 }
 
 // =============================================================================
-// SDNFlushFlows Coverage Tests
+// SDNFlushFlows Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNFlushFlows_BridgeNotFound(t *testing.T) {
@@ -282,7 +282,7 @@ func TestMCPServiceProvider_SDNFlushFlows_EmptyBridgeName(t *testing.T) {
 }
 
 // =============================================================================
-// SDNCreateVLAN Coverage Tests
+// SDNCreateVLAN Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNCreateVLAN_BridgeNotFound(t *testing.T) {
@@ -394,7 +394,7 @@ func TestMCPServiceProvider_SDNCreateVLAN_ValidBoundaryValues(t *testing.T) {
 }
 
 // =============================================================================
-// SDNDeleteVLAN Coverage Tests
+// SDNDeleteVLAN Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNDeleteVLAN_BridgeNotFound(t *testing.T) {
@@ -644,5 +644,56 @@ func TestMCPServiceProvider_SDN_CreateAndDeleteVLAN(t *testing.T) {
 	}
 	if len(vlans) != 0 {
 		t.Errorf("expected 0 VLANs after deletion, got %d", len(vlans))
+	}
+}
+
+// =============================================================================
+// SDNListVLANs Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNListVLANs_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNListVLANs(ctx, "br0")
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
+	}
+}
+
+// =============================================================================
+// SDNGetPortStats Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNGetPortStats_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNGetPortStats(ctx, "br0", "port1")
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
+	}
+}
+
+// =============================================================================
+// SDNGetFlowStats Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNGetFlowStats_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNGetFlowStats(ctx, "br0", "0x1")
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
 	}
 }

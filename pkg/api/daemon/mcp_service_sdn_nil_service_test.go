@@ -20,7 +20,7 @@ import (
 )
 
 // =============================================================================
-// SDNListBridges Tests - Extended Table-Driven Coverage
+// SDNListBridges Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNListBridges_NilServiceTableDriven(t *testing.T) {
@@ -62,7 +62,7 @@ func TestMCPServiceProvider_SDNListBridges_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// SDNListFlows Tests - Extended Table-Driven Coverage
+// SDNListFlows Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNListFlows_NilServiceTableDriven(t *testing.T) {
@@ -116,7 +116,7 @@ func TestMCPServiceProvider_SDNListFlows_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// SDNGetPortState Tests - Extended Table-Driven Coverage
+// SDNGetPortState Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNGetPortState_NilServiceTableDriven(t *testing.T) {
@@ -180,7 +180,7 @@ func TestMCPServiceProvider_SDNGetPortState_NilServiceTableDriven(t *testing.T) 
 }
 
 // =============================================================================
-// SDNAddFlow Tests - Extended Table-Driven Coverage
+// SDNAddFlow Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNAddFlow_NilServiceTableDriven(t *testing.T) {
@@ -247,7 +247,7 @@ func TestMCPServiceProvider_SDNAddFlow_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// SDNCreateBridge Tests - Extended Table-Driven Coverage
+// SDNCreateBridge Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNCreateBridge_NilServiceTableDriven(t *testing.T) {
@@ -298,7 +298,7 @@ func TestMCPServiceProvider_SDNCreateBridge_NilServiceTableDriven(t *testing.T) 
 }
 
 // =============================================================================
-// SDNDeleteBridge Tests - Extended Table-Driven Coverage
+// SDNDeleteBridge Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNDeleteBridge_NilServiceTableDriven(t *testing.T) {
@@ -349,7 +349,7 @@ func TestMCPServiceProvider_SDNDeleteBridge_NilServiceTableDriven(t *testing.T) 
 }
 
 // =============================================================================
-// SDNAddPort Tests - Extended Table-Driven Coverage
+// SDNAddPort Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNAddPort_NilServiceTableDriven(t *testing.T) {
@@ -422,7 +422,7 @@ func TestMCPServiceProvider_SDNAddPort_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// SDNDeletePort Tests - Extended Table-Driven Coverage
+// SDNDeletePort Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNDeletePort_NilServiceTableDriven(t *testing.T) {
@@ -483,7 +483,7 @@ func TestMCPServiceProvider_SDNDeletePort_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// SDNDeleteFlow Tests - Extended Table-Driven Coverage
+// SDNDeleteFlow Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDNDeleteFlow_NilServiceTableDriven(t *testing.T) {
@@ -550,7 +550,7 @@ func TestMCPServiceProvider_SDNDeleteFlow_NilServiceTableDriven(t *testing.T) {
 }
 
 // =============================================================================
-// Error Message Tests - Comprehensive Coverage
+// Error Message Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDN_NilService_ErrorMessages(t *testing.T) {
@@ -669,7 +669,7 @@ func TestMCPServiceProvider_SDN_NilService_ErrorMessages(t *testing.T) {
 }
 
 // =============================================================================
-// Context Cancellation Tests - Comprehensive Coverage
+// Context Cancellation Tests
 // =============================================================================
 
 func TestMCPServiceProvider_SDN_NilService_WithCancelledContext(t *testing.T) {
@@ -760,5 +760,56 @@ func TestMCPServiceProvider_SDN_NilService_WithCancelledContext(t *testing.T) {
 				t.Errorf("expected ErrServiceNotAvailable, got %T: %v", err, err)
 			}
 		})
+	}
+}
+
+// =============================================================================
+// SDNListBridges Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNListBridges_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNListBridges(ctx)
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
+	}
+}
+
+// =============================================================================
+// SDNListFlows Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNListFlows_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNListFlows(ctx, "br0")
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
+	}
+}
+
+// =============================================================================
+// SDNGetPortState Tests
+// =============================================================================
+
+func TestMCPServiceProvider_SDNGetPortState_NilServiceReturnsError(t *testing.T) {
+	ctx := context.Background()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+
+	_, err := provider.SDNGetPortState(ctx, "br0", "port1")
+	if err == nil {
+		t.Error("expected error for nil SDN service")
+	}
+	if _, ok := err.(ErrServiceNotAvailable); !ok {
+		t.Errorf("expected ErrServiceNotAvailable, got %T", err)
 	}
 }
