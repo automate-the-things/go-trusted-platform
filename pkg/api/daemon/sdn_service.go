@@ -99,6 +99,7 @@ type tapDevices interface {
 	GetTAP(name string) (*netlink.TAPInfo, error)
 	SetTAPUp(name string) error
 	DeleteTAP(name string) error
+	DeleteTAPByIndex(name string, index int) error
 }
 
 type portResource struct {
@@ -3120,7 +3121,7 @@ func (s *SDNService) deletePortTAP(ctx context.Context, client ovs.ClientInterfa
 	if strconv.Itoa(tap.Index) != ifindex {
 		return nil
 	}
-	if err := s.netlinkManager.DeleteTAP(port.Name); err != nil && !isLinkNotFound(err) {
+	if err := s.netlinkManager.DeleteTAPByIndex(port.Name, tap.Index); err != nil && !isLinkNotFound(err) {
 		return err
 	}
 	return nil

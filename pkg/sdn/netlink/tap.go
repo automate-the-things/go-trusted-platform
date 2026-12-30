@@ -14,6 +14,7 @@
 package netlink
 
 import (
+	"errors"
 	"os"
 
 	vnl "github.com/vishvananda/netlink"
@@ -136,6 +137,37 @@ func (m *Manager) CreateTAPSimple(name string, owner, group uint32) error {
 func (m *Manager) DeleteTAP(name string) error {
 	return m.DeleteLink(name)
 }
+
+// DeleteTAPByIndex deletes the TAP device that GetTAP reported with this
+// interface index. The kernel is asked by index, so a later device of the same
+// name stays: the answer is then a not-found error.
+func (m *Manager) DeleteTAPByIndex(name string, index int) error {
+	if len(name) == 0 {
+		return ErrInvalidName(name)
+	}
+	if index <= 0 {
+		return ErrDeleteFailed(name, errNoLinkIndex)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := getOps().LinkDel(&vnl.Device{LinkAttrs: vnl.LinkAttrs{Index: index, Name: name}}); err != nil {
+		if isNotFoundError(err) {
+			return ErrNotFound(name)
+		}
+		if isPermissionError(err) {
+			return ErrPermission("delete TAP", err)
+		}
+		return ErrDeleteFailed(name, err)
+	}
+	m.closeHeld(name)
+
+	return nil
+}
+
+// errNoLinkIndex refuses a delete by index that names no device.
+var errNoLinkIndex = errors.New("interface index is required")
 
 // GetTAP retrieves information about a TAP device
 func (m *Manager) GetTAP(name string) (*TAPInfo, error) {

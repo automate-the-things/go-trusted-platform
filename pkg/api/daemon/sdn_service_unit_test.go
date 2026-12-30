@@ -740,6 +740,21 @@ func (f fakeTAPs) DeleteTAP(name string) error {
 	delete(f, name)
 	return nil
 }
+func (f fakeTAPs) DeleteTAPByIndex(name string, index int) error {
+	if at, ok := f[name]; !ok || at != index {
+		return netlink.ErrNotFound(name)
+	}
+	return f.DeleteTAP(name)
+}
+
+// swappedTAPs replaces the device right after it was looked at.
+type swappedTAPs struct{ fakeTAPs }
+
+func (s swappedTAPs) GetTAP(name string) (*netlink.TAPInfo, error) {
+	tap, err := s.fakeTAPs.GetTAP(name)
+	s.fakeTAPs[name]++
+	return tap, err
+}
 
 // deletePort deletes the port on br0 as a process-internal caller.
 func deletePort(svc *SDNService, port string) error {
@@ -931,6 +946,15 @@ func TestSDNServiceUnit_DeletePort_TAPAfterRestart(t *testing.T) {
 			assert.Equal(t, tc.stays, stays)
 		})
 	}
+
+	t.Run("device replaced after the check", func(t *testing.T) {
+		svc, mockClient := deletePortFixture(tapPort())
+		mockClient.OnGetPort(func(context.Context, string) (*ovs.Port, error) { return nil, ovs.ErrPortNotFound })
+		taps := fakeTAPs{"tap0": 7}
+		svc.netlinkManager = swappedTAPs{taps}
+		require.NoError(t, deletePort(svc, "tap0"))
+		assert.Equal(t, fakeTAPs{"tap0": 8}, taps)
+	})
 
 	t.Run("device not deleted", func(t *testing.T) {
 		port := tapPort()
