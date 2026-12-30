@@ -14,6 +14,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -124,8 +125,9 @@ func TestDeviceTransports_BoundIdentityIsNotReplaced(t *testing.T) {
 	assert.Equal(t, before, after)
 }
 
-// rebindingDevices records a newer network port right after a read, as an
-// activation between a handler's read and its update does.
+// rebindingDevices records a newer network port and lifecycle state right after
+// a read, as an activation and a suspension between a handler's read and its
+// update do.
 type rebindingDevices struct {
 	*device.Service
 	port string
@@ -138,6 +140,7 @@ func (r *rebindingDevices) Get(ctx context.Context, id uint64) (*entities.Device
 	}
 	newer := *read
 	newer.NetworkPortID = r.port
+	newer.State, newer.StateReason = entities.DeviceStateSuspended, "operator"
 	r.port = ""
 	return read, r.Save(ctx, &newer)
 }
@@ -148,7 +151,10 @@ func (r *rebindingDevices) Get(ctx context.Context, id uint64) (*entities.Device
 func TestDeviceMCPTools_NetworkPort(t *testing.T) {
 	ctx := context.Background()
 	devices := &rebindingDevices{Service: newRealDeviceService(t)}
-	require.NoError(t, devices.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1"}))
+	require.NoError(t, devices.Save(ctx, &entities.Device{
+		ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1",
+		State: entities.DeviceStateActivated, StateReason: "activated",
+	}))
 	tools := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{DeviceService: devices}), logging.DefaultLogger())
 	before, err := devices.Get(ctx, 1)
 	require.NoError(t, err)
@@ -181,6 +187,41 @@ func TestDeviceMCPTools_NetworkPort(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "newer", after.Model)
 	assert.Equal(t, "tap-2", after.NetworkPortID)
+	assert.Equal(t, entities.DeviceStateSuspended, after.State)
+	assert.Equal(t, "operator", after.StateReason)
+}
+
+// createFailure is a device service whose create fails with err.
+type createFailure struct {
+	*device.Service
+	err error
+}
+
+func (c createFailure) Create(context.Context, *entities.Device) error { return c.err }
+
+// TestDeviceMCPTools_RegisterFailureKeepsItsCause: a failure that is not about
+// the device's values reaches the MCP client as it came, whatever its text.
+func TestDeviceMCPTools_RegisterFailureKeepsItsCause(t *testing.T) {
+	unavailable := &device.WrappedError{Msg: "failed to save device", Err: status.Error(codes.Unavailable, "no leader")}
+	storageErr := errors.New("shard 3 not found")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		cause error
+		code  codes.Code
+	}{
+		{"a wrapped gRPC status", unavailable, unavailable.Err, codes.Unavailable},
+		{"a storage error that says not found", &device.WrappedError{Msg: "failed to save device", Err: storageErr}, storageErr, codes.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{
+				DeviceService: createFailure{Service: newRealDeviceService(t), err: tc.err},
+			}), logging.DefaultLogger())
+			_, err := tools.ExecuteTool(context.Background(), "device_register", map[string]interface{}{"serial": "SN-1"})
+			assert.ErrorIs(t, err, tc.cause)
+			assert.Equal(t, tc.code, status.Code(err))
+		})
+	}
 }
 
 // TestDeviceGRPCService_Conversions_EmptyAttestCert proves an absent

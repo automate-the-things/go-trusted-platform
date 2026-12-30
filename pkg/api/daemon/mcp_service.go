@@ -36,6 +36,7 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -817,7 +818,9 @@ func (p *MCPServiceProvider) DeviceFindBySerial(ctx context.Context, serial stri
 
 // registerMCPDevice stores the device described by a device_register request
 // and returns it with its server-assigned id. Both MCP service providers
-// register through it so the argument-to-field mapping lives in one place.
+// register through it so the argument-to-field mapping lives in one place. A
+// refusal of the device's own values is an invalid argument; any other failure
+// is returned as it came, with the status or the storage error it wraps.
 func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.DeviceRegisterRequest) (*deviceentities.Device, error) {
 	if req == nil || req.Serial == "" {
 		return nil, ErrMissingRequiredField{Field: "serial"}
@@ -834,7 +837,10 @@ func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.D
 		NetworkPortID: req.NetworkPortID,
 	}
 	if err := svc.Create(ctx, dev); err != nil {
-		return nil, deviceStatusError(err)
+		if deviceclass.Code(err) == codes.InvalidArgument {
+			return nil, deviceStatusError(err)
+		}
+		return nil, err
 	}
 	return dev, nil
 }
@@ -924,18 +930,15 @@ func (p *MCPServiceProvider) DeviceUpdate(ctx context.Context, deviceID string, 
 	if err != nil {
 		return err
 	}
-	dev, err := p.deviceService.Get(ctx, id)
-	if err != nil {
+	// The read answers for an unknown device. Its values are not written back:
+	// Update gets the caller's fields only and merges them, under its lock, into
+	// the record as it is then.
+	if _, err := p.deviceService.Get(ctx, id); err != nil {
 		return deviceStatusError(err)
 	}
-	if model, ok := updates["model"].(string); ok {
-		dev.Model = model
-	}
-	if serial, ok := updates["serial"].(string); ok {
-		dev.Serial = serial
-	}
-	// The caller's value, also when absent, and not the one read above: Update
-	// keeps the port the record holds when it writes, and refuses another one.
+	dev := &deviceentities.Device{ID: id}
+	dev.Model, _ = updates["model"].(string)
+	dev.Serial, _ = updates["serial"].(string)
 	dev.NetworkPortID, _ = updates["network_port_id"].(string)
 	return deviceStatusError(p.deviceService.Update(ctx, dev))
 }

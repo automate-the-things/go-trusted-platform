@@ -2257,8 +2257,9 @@ func TestApplyDevicePatch(t *testing.T) {
 	})
 }
 
-// rebindingDevices records a newer network port right after the handler's
-// read, as an activation between that read and the update does.
+// rebindingDevices records a newer network port and lifecycle state right after
+// the handler's read, as an activation and a suspension between that read and
+// the update do.
 type rebindingDevices struct {
 	*device.Service
 	port string
@@ -2271,20 +2272,24 @@ func (r *rebindingDevices) Get(ctx context.Context, id uint64) (*entities.Device
 	}
 	newer := *read
 	newer.NetworkPortID = r.port
+	newer.State, newer.StateReason = entities.DeviceStateSuspended, "operator"
 	r.port = ""
 	return read, r.Save(ctx, &newer)
 }
 
 // TestHandleUpdateDevice_NetworkPortRecordedMeanwhile: a PUT without a network
-// port passes when the port changes between the handler's read and its update;
-// the newer port stays and the reply shows it.
+// port passes when the port and the lifecycle state change between the handler's
+// read and its update; the newer values stay and the reply shows the port.
 func TestHandleUpdateDevice_NetworkPortRecordedMeanwhile(t *testing.T) {
 	ctx := context.Background()
 	storage := quicbaas.NewMockStorage()
 	require.NoError(t, storage.Start(ctx))
 	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
 	require.NoError(t, err)
-	require.NoError(t, service.Save(ctx, &entities.Device{ID: 7, Serial: "SN-7", Model: "old", NetworkPortID: "tap-1"}))
+	require.NoError(t, service.Save(ctx, &entities.Device{
+		ID: 7, Serial: "SN-7", Model: "old", NetworkPortID: "tap-1",
+		State: entities.DeviceStateActivated, StateReason: "activated",
+	}))
 	devices := &rebindingDevices{Service: service, port: "tap-2"}
 	_, router := setupDeviceTestHandlerWithInterfaces(devices, newMockProfileService())
 
@@ -2297,6 +2302,32 @@ func TestHandleUpdateDevice_NetworkPortRecordedMeanwhile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new", stored.Model)
 	assert.Equal(t, "tap-2", stored.NetworkPortID)
+	assert.Equal(t, entities.DeviceStateSuspended, stored.State)
+	assert.Equal(t, "operator", stored.StateReason)
+}
+
+// TestHandleActivateDevice_BoundIdentity: activating a registered device whose
+// identity and network port are recorded passes and keeps all of them.
+func TestHandleActivateDevice_BoundIdentity(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.Device{
+		ID: 7, Serial: "SN-7", EKCert: "ek", AttestCert: "ac", AttestPub: "ap", SigningPub: "sp", IDevIDCert: "idevid",
+		State: entities.DeviceStateRegistered, NetworkPortID: "tap-1",
+	}))
+	_, router := setupDeviceTestHandlerWithInterfaces(service, newMockProfileService())
+
+	rec := typedStatusCall(router, http.MethodPost, typedStatusDevicesPath+"/7/activate", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body)
+	stored, err := service.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, entities.DeviceStateActivated, stored.State)
+	assert.Equal(t, "tap-1", stored.NetworkPortID)
+	assert.Equal(t, []string{"ek", "ac", "ap", "sp", "idevid"},
+		[]string{stored.EKCert, stored.AttestCert, stored.AttestPub, stored.SigningPub, stored.IDevIDCert})
 }
 
 // TestHandleRegisterDevice_BoundIdentity: a create onto a device with a network
