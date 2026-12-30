@@ -939,6 +939,14 @@ returns an error and the view has no operation to offer.
 | `TenantService.SealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/seal` | - | - | - | missing |
 | `TenantService.GetTenantBarrierStatus` | `GET /api/v1/tenants/{id}/barrier` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
 
+The body of `InitTenantBarrier` carries the operator's passphrase in
+`passphrase`, base64 of its bytes; a request without one, or with a `threshold`
+or `shares` that is not 0, is answered `400`. `UnsealTenantBarrier` takes the
+same bytes in `key`, base64 too. In `sdk/javascript`,
+`initBarrier(id, { passphrase })` takes the passphrase as typed and encodes it;
+`unsealBarrier(id, { key })` takes base64. The SDK's request logger redacts both
+bodies.
+
 ### TPMService (`tpm.proto`)
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
