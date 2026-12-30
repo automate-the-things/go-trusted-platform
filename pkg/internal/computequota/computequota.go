@@ -19,6 +19,9 @@
 // in the record, marked committed, for as long as the resource exists. The
 // record therefore says after a restart and on any node what a delete returns,
 // and an allocation that is no longer in it cannot be returned a second time.
+//
+// A create commits all its reservations in one write as its last step. One that
+// is not committed belongs to a create that has not finished.
 package computequota
 
 import (
@@ -109,14 +112,33 @@ func IsRefusal(err error) bool {
 }
 
 // Lookup reports whether the resource with the ID exists and belongs to the
-// allocation ref names. An error means that this cannot be told now.
+// allocation ref names. It also reports true while a create the provider has
+// accepted may still make it. An error means that this cannot be told now.
 type Lookup func(ctx context.Context, id, ref string) (bool, error)
 
-// Guarded is an orchestrator that reserves its creates through a guard.
-// SetQuotaGuard is called once, before the orchestrator serves requests.
-type Guarded interface {
-	SetQuotaGuard(guard *Guard)
+// Resources tells a guard where an orchestrator's resources live and how to
+// look at them.
+type Resources struct {
+	// Scope names the one inventory Exists looks in, the same on every node
+	// that uses it. An error refuses the create.
+	Scope func(ctx context.Context) (string, error)
+	// Local is set when only this node can look at the resources.
+	Local bool
+	// Exists answers for a resource.
+	Exists Lookup
+	// Discard removes what an unfinished create of this node left. It is nil
+	// where Exists alone tells what a create has made.
+	Discard func(ctx context.Context, id, ref string) error
+	// DiskGB is the virtual size of a disk image, for disks that can grow.
+	DiskGB func(ctx context.Context, path string) (int, error)
 }
+
+// localScope begins the scope of resources only their own node can look at.
+const localScope = "local:"
+
+// foreignGrace is how long after its expiry an unfinished create or delete of
+// another node is left to that node.
+const foreignGrace = time.Hour
 
 // Quotas are the tenants' quota records and the enforcer over them.
 type Quotas struct {
@@ -132,18 +154,19 @@ type Guard struct {
 	tenantOf func(ctx context.Context) (string, error)
 	logger   *logging.Logger
 
-	// scope names where the resources live, and lookup answers for them.
-	scope  string
-	lookup Lookup
+	resources Resources
+	mu        sync.Mutex
+	scope     string // empty until it was resolved
 
-	// live are the references of the allocations this process is making or
-	// taking over; they are not looked up.
+	// live are the references of the allocations this process is making, and
+	// the IDs of the growth reservations it has not settled; they are not
+	// looked up.
 	live sync.Map
 	// gone are the references whose resource is gone but whose amounts the
 	// store has not taken back yet.
 	gone sync.Map
-	// moved are the purposes of the references that were adopted and whose
-	// allocation the store does not name this scope for yet.
+	// moved are the references of the transfers that did not happen, with the
+	// homeward the store has not taken yet.
 	moved sync.Map
 	// seen are the tenants whose allocations were reconciled since the start.
 	seen sync.Map
@@ -155,12 +178,43 @@ func New(quotas Quotas, tenantOf func(ctx context.Context) (string, error), logg
 	return &Guard{quotas: quotas, tenantOf: tenantOf, logger: logger}
 }
 
-// Bind tells the guard where the orchestrator's resources live and how to look
-// one up. An allocation is only looked up through a guard with its scope.
-func (g *Guard) Bind(scope string, lookup Lookup) {
-	if g != nil {
-		g.scope, g.lookup = scope, lookup
+// Bind tells the guard about the orchestrator's resources. An allocation is
+// only looked up through a guard with its scope.
+func (g *Guard) Bind(resources Resources) {
+	if g == nil {
+		return
 	}
+	g.resources = resources
+	if resources.Local {
+		if _, err := g.place(context.Background()); err != nil {
+			g.logger.Error(err, "the scope of the quota allocations is not known yet")
+		}
+	}
+}
+
+// place is the guard's scope. It is resolved once.
+func (g *Guard) place(ctx context.Context) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.scope != "" || g.resources.Scope == nil {
+		return g.scope, nil
+	}
+	scope, err := g.resources.Scope(ctx)
+	if err != nil {
+		return "", err
+	}
+	if g.resources.Local {
+		scope = localScope + scope
+	}
+	g.scope = scope
+	return scope, nil
+}
+
+// known is the guard's scope, or empty when it was not resolved yet.
+func (g *Guard) known() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.scope
 }
 
 // Hold is the allocation of one machine or container. A nil hold takes nothing.
@@ -168,10 +222,16 @@ type Hold struct {
 	guard    *Guard
 	id       string // the allocation's ID
 	tenantID string
+	resource string // the resource's ID in the guard's scope
 	purpose  quota.Purpose
 
-	mu           sync.Mutex
-	reservations []string
+	// claim is the receiver's token of an allocation that is taken over, and
+	// source the place it comes from.
+	claim, source string
+
+	mu       sync.Mutex
+	reserved int       // reservations that are not committed yet
+	expires  time.Time // of the first one that expires
 }
 
 // Reserve takes one unit of the kind's count and the given vCPUs, memory (MB)
@@ -185,6 +245,10 @@ func (g *Guard) Reserve(ctx context.Context, kind, id string, cpus, memoryMB, di
 	if err != nil {
 		return nil, err
 	}
+	scope, err := g.place(ctx)
+	if err != nil {
+		return nil, ErrAmountUnknown{What: "place of the resource", Err: err}
+	}
 	g.retryPending(ctx)
 	// What an earlier process left behind is settled at the tenant's first
 	// create, not only at its limit.
@@ -194,8 +258,8 @@ func (g *Guard) Reserve(ctx context.Context, kind, id string, cpus, memoryMB, di
 
 	allocation := uuid.NewString()
 	hold := &Hold{
-		guard: g, id: allocation, tenantID: tenantID,
-		purpose: quota.Purpose{Kind: kind, ID: allocation + "@" + g.scope + "/" + id},
+		guard: g, id: allocation, tenantID: tenantID, resource: id,
+		purpose: quota.Purpose{Kind: kind, ID: allocation + "@" + scope + "/" + id},
 	}
 	g.live.Store(hold.Ref(), struct{}{})
 	count := quota.ResourceVMs
@@ -234,61 +298,54 @@ func (h *Hold) take(ctx context.Context, resource quota.ResourceType, amount int
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.reservations = append(h.reservations, reservation.ID)
+	h.reserved++
+	if h.expires.IsZero() || reservation.ExpiresAt.Before(h.expires) {
+		h.expires = reservation.ExpiresAt
+	}
 	return nil
 }
 
-// Commit makes the reserved amounts use. After an error the caller removes what
-// it created and calls GiveBack, or Abandon when it could not remove it.
+// Sending bounds the requests of a create to its provider: they end while the
+// reservations still stand, so what was accepted is visible to a lookup before
+// another node may decide the allocation.
+func (h *Hold) Sending(ctx context.Context) (context.Context, context.CancelFunc) {
+	if h == nil {
+		return context.WithCancel(ctx)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.expires.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, h.expires.Add(-leaseMargin))
+}
+
+// Commit makes the reserved amounts use, all of them in one write. After an
+// error the caller removes what it created and calls GiveBack, or Abandon when
+// it could not remove it.
 func (h *Hold) Commit(ctx context.Context) error {
 	if h == nil {
 		return nil
 	}
-	ctx, cancel := settleContext(ctx)
-	defer cancel()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for len(h.reservations) > 0 {
-		// Another node may already have counted the amount as use.
-		err := h.guard.quotas.Enforcer.Commit(ctx, h.reservations[0])
-		if err != nil && !errors.As(err, new(quota.ErrReservationAlreadyCommitted)) {
+	if h.reserved > 0 {
+		err := h.mark(ctx, "commit allocation", func(record *quota.Record, held []*quota.Reservation) error {
+			if len(held) < h.reserved {
+				return errNoAllocation{} // another node returned it
+			}
+			commit(record, held)
+			return nil
+		})
+		if err != nil {
 			return err
 		}
-		h.reservations = h.reservations[1:]
+		h.reserved = 0
 	}
 	// From here on the lookup answers for the resource, also when something
 	// else than this process removes it.
 	h.guard.live.Delete(h.Ref())
 	return nil
-}
-
-// Grow reserves more disk (GB) for an existing resource from the quota of the
-// tenant that owns it. The caller ends it with settle: grown true makes the
-// amount use, false returns it.
-func (h *Hold) Grow(ctx context.Context, diskGB int) (settle func(grown bool) error, err error) {
-	if h == nil || diskGB <= 0 {
-		return func(bool) error { return nil }, nil
-	}
-	enforcer := h.guard.quotas.Enforcer
-	reservation, err := enforcer.ReserveFor(ctx, h.tenantID, quota.ResourceDisk, int64(diskGB), h.purpose)
-	if errors.As(err, new(quota.ErrQuotaExceeded)) && h.guard.reconcile(ctx, h.tenantID) {
-		reservation, err = enforcer.ReserveFor(ctx, h.tenantID, quota.ResourceDisk, int64(diskGB), h.purpose)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return func(grown bool) error {
-		ctx, cancel := settleContext(ctx)
-		defer cancel()
-		if !grown {
-			return enforcer.Release(ctx, reservation.ID)
-		}
-		err := enforcer.Commit(ctx, reservation.ID)
-		if errors.As(err, new(quota.ErrReservationAlreadyCommitted)) || errors.As(err, new(quota.ErrReservationNotFound)) {
-			return nil // settled by another node, or returned with the resource
-		}
-		return err
-	}, nil
 }
 
 // GiveBack returns everything the allocation takes, reserved or in use. The
@@ -342,24 +399,37 @@ func (h *Hold) Undo(ctx context.Context, remove func(ctx context.Context) (gone 
 }
 
 func (h *Hold) undone(ctx context.Context, remove func(ctx context.Context) (gone bool, err error)) bool {
-	if h.guard.lookup == nil {
-		return false
-	}
-	_, place, _ := strings.Cut(h.purpose.ID, "@")
-	id := strings.TrimPrefix(place, h.guard.scope+"/")
-	found, err := h.guard.lookup(ctx, id, h.Ref())
-	if err != nil || !found {
+	log := h.guard.logger
+	found := func() bool {
+		found, err := h.guard.resources.Exists(ctx, h.resource, h.Ref())
 		if err != nil {
-			h.guard.logger.Error(err, "the resource of a failed create could not be looked up", "id", id)
+			log.Error(err, "the resource of a failed create could not be looked up", "id", h.resource)
 		}
+		return found && err == nil
+	}
+	if h.guard.resources.Exists == nil || !found() {
 		return false
 	}
-	gone, err := remove(ctx)
+	// A delete by the tenant may free the name for another create, so only the
+	// holder of the lease removes, and only what is still this allocation's.
+	leased, end, err := h.lease(ctx)
 	if err != nil {
-		h.guard.logger.Error(err, "the resource of a failed create could not be removed", "id", id)
+		log.Error(err, "the resource of a failed create could not be claimed for its removal", "id", h.resource)
 		return false
 	}
-	return gone
+	if !found() {
+		end()
+		return false
+	}
+	gone, err := remove(leased)
+	if err != nil {
+		log.Error(err, "the resource of a failed create could not be removed", "id", h.resource)
+	}
+	if err != nil || !gone {
+		end()
+		return false
+	}
+	return true
 }
 
 // Ref is the reference to the allocation, as text to keep with the resource,
@@ -383,62 +453,18 @@ func (g *Guard) HoldOf(kind, id, ref string) (*Hold, error) {
 		return nil, err
 	}
 	return &Hold{
-		guard: g, id: allocation, tenantID: tenantID,
-		purpose: quota.Purpose{Kind: kind, ID: allocation + "@" + g.scope + "/" + id},
+		guard: g, id: allocation, tenantID: tenantID, resource: id,
+		purpose: quota.Purpose{Kind: kind, ID: allocation + "@" + g.known() + "/" + id},
 	}, nil
 }
 
-// Adopt takes over the hold of a resource that moved here from another scope.
-// From then on this guard's lookup answers for the allocation. A store that
-// does not answer is asked again on the next Reserve or GiveBack.
-func (h *Hold) Adopt(ctx context.Context) {
-	if h == nil {
-		return
-	}
-	h.guard.live.Store(h.Ref(), struct{}{})
-	h.guard.moved.Store(h.Ref(), h.purpose)
-	h.guard.retryPending(ctx)
-}
-
-// Delete runs remove for the resource and then returns what it takes. stored
-// reads the reference kept with the resource, before the resource is gone.
-// remove reports whether the resource is known to be gone: a removal that is
-// only under way keeps the amounts until a lookup finds it gone. notFound tells
-// the error of a resource that does not exist: when a concurrent delete was
-// faster than this one, both return the one allocation and both succeed.
-func (g *Guard) Delete(ctx context.Context, kind, id string, stored func() (string, error), notFound func(error) bool, remove func() (gone bool, err error)) error {
-	if g == nil {
-		_, err := remove()
-		return err
-	}
-	ref, err := stored()
-	if err != nil && !notFound(err) {
-		return err
-	}
-	hold, refErr := g.HoldOf(kind, id, ref)
-	if refErr != nil {
-		g.logger.Error(refErr, "quota amount not given back", "id", id)
-	}
-	gone, err := remove()
-	if err != nil {
-		if hold == nil || !notFound(err) {
-			return err
-		}
-		gone = true
-	}
-	hold.End(ctx, gone)
-	return nil
-}
-
-// retryPending writes what the store has not taken yet: the new scope of the
-// adopted allocations, and the return of those whose resource is gone.
+// retryPending writes what the store has not taken yet: the way back of the
+// allocations whose transfer did not happen, and the return of those whose resource is gone.
 func (g *Guard) retryPending(ctx context.Context) {
 	ctx, cancel := settleContext(ctx)
 	defer cancel()
-	g.settleAll(ctx, &g.moved, func(record *quota.Record, held []*quota.Reservation, purpose any) {
-		for _, r := range held {
-			r.Purpose = purpose.(quota.Purpose)
-		}
+	g.settleAll(ctx, &g.moved, func(record *quota.Record, held []*quota.Reservation, back any) {
+		back.(homeward).apply(g.known(), held)
 	})
 	g.settleAll(ctx, &g.gone, func(record *quota.Record, held []*quota.Reservation, _ any) {
 		giveBack(record, held)
@@ -466,13 +492,27 @@ func (g *Guard) settleAll(ctx context.Context, pending *sync.Map, settle func(re
 	})
 }
 
-// reconcile decides the tenant's allocations in this guard's scope that no
-// running operation here accounts for: the ones whose resource does not exist
-// are returned, a reservation whose resource exists becomes use. The resource of
-// one that has not expired may still be made by another node, so it stays, as
-// does one whose lookup fails. It reports whether it changed anything.
+// verdict is what reconcile found for a reservation.
+type verdict int
+
+const (
+	keep verdict = iota
+	release
+	inUse
+)
+
+// reconcile decides the tenant's reservations that no running operation
+// accounts for: those whose resource does not exist are returned, those of a
+// resource that exists become use. The resource of one that has not expired may
+// still be made or removed by another node, so it stays, as does one whose
+// lookup fails. It reports whether it changed anything.
 func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
-	if g.lookup == nil {
+	if g.resources.Exists == nil {
+		return false
+	}
+	scope, err := g.place(ctx)
+	if err != nil {
+		g.logger.Error(err, "quota allocations not reconciled", "tenant_id", tenantID)
 		return false
 	}
 	ctx, cancel := settleContext(ctx)
@@ -485,41 +525,52 @@ func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
 		g.logger.Error(err, "quota allocations not reconciled", "tenant_id", tenantID)
 		return false
 	}
-	exists := map[quota.Purpose]bool{}
+
+	// The reservations of one resource share their answer.
+	type question struct {
+		purpose   quota.Purpose
+		committed bool
+	}
+	answers := map[question]verdict{}
+	verdicts := map[string]verdict{}
+	asked := map[string]quota.Reservation{}
 	for _, held := range record.Reservations {
-		if _, known := exists[held.Purpose]; known || !decidable(held) {
+		if !held.IsExpired() {
 			continue
 		}
-		allocation, place, ok := strings.Cut(held.Purpose.ID, "@")
-		id, here := strings.CutPrefix(place, g.scope+"/")
-		if !ok || !here {
+		if _, live := g.live.Load(held.ID); live {
 			continue
 		}
-		ref := allocation + refTenant + tenantID
-		if _, live := g.live.Load(ref); live {
-			continue
+		about := question{purpose: held.Purpose, committed: held.Committed}
+		answer, known := answers[about]
+		if !known {
+			answer = g.decide(ctx, scope, tenantID, held)
+			answers[about] = answer
 		}
-		found, err := g.lookup(ctx, id, ref)
-		if err != nil {
-			g.logger.Error(err, "quota allocation stays: its resource could not be looked up", "id", id)
-			continue
+		if answer != keep {
+			verdicts[held.ID], asked[held.ID] = answer, *held
 		}
-		exists[held.Purpose] = found
+	}
+	if len(verdicts) == 0 {
+		return false
 	}
 
 	changed := false
 	err = g.change(ctx, tenantID, func(record *quota.Record) bool {
 		changed = false
 		for _, held := range slices.Clone(record.Reservations) {
-			found, decided := exists[held.Purpose]
-			switch {
-			case !decided || !decidable(held) || (found && held.Committed):
+			was := asked[held.ID]
+			// One that changed since is another operation's.
+			if held.Purpose != was.Purpose || held.Committed != was.Committed || !held.ExpiresAt.Equal(was.ExpiresAt) {
 				continue
-			case found:
-				use(record, held.Resource, held.Amount)
-				held.Committed = true
-			default:
+			}
+			switch verdicts[held.ID] {
+			case release:
 				giveBack(record, []*quota.Reservation{held})
+			case inUse:
+				commit(record, []*quota.Reservation{held})
+			default:
+				continue
 			}
 			changed = true
 		}
@@ -532,10 +583,56 @@ func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
 	return changed
 }
 
-// decidable reports whether no create can still be running for the reservation,
-// and a lookup that is behind the create has caught up. A committed reservation
-// keeps the expiry it was made with.
-func decidable(held *quota.Reservation) bool { return held.IsExpired() }
+// decide finds out what an expired reservation still stands for.
+func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.Reservation) verdict {
+	allocation, place, path, sizeGB, ok := location(held.Purpose.ID)
+	if !ok {
+		return keep
+	}
+	id, here := strings.CutPrefix(place, scope+"/")
+	if !here {
+		// Only its own node can look, and it may never come back. What it
+		// recorded tells enough of a delete and of an unfinished create.
+		_, deleting := markOf(held.Purpose.Kind, markDeleting)
+		if strings.HasPrefix(place, localScope) && time.Since(held.ExpiresAt) > foreignGrace &&
+			(deleting || (!held.Committed && path == "")) {
+			return release
+		}
+		return keep
+	}
+	ref := allocation + refTenant + tenantID
+	if _, live := g.live.Load(ref); live {
+		return keep
+	}
+	if !held.Committed && path == "" && g.resources.Discard != nil {
+		if err := g.resources.Discard(ctx, id, ref); err != nil {
+			g.logger.Error(err, "quota allocation stays: what its create left could not be removed", "id", id)
+			return keep
+		}
+		return release
+	}
+	found, err := g.resources.Exists(ctx, id, ref)
+	switch {
+	case err != nil:
+		g.logger.Error(err, "quota allocation stays: its resource could not be looked up", "id", id)
+		return keep
+	case !found:
+		return release
+	case held.Committed:
+		return keep
+	case path == "":
+		return inUse
+	}
+	size, err := g.diskGB(ctx, path)
+	if err != nil {
+		g.logger.Error(err, "quota reservation stays: its disk could not be looked at", "id", id)
+		return keep
+	}
+	if size >= sizeGB {
+		return inUse
+	}
+	return release
+}
 
 // errUnchanged ends an update that has nothing to write.
 type errUnchanged struct{}
@@ -556,15 +653,14 @@ func (g *Guard) change(ctx context.Context, tenantID string, apply func(*quota.R
 	return err
 }
 
-// allocationOf are the record's reservations of the allocation.
-func allocationOf(record *quota.Record, allocation string) []*quota.Reservation {
-	var held []*quota.Reservation
-	for _, r := range record.Reservations {
-		if strings.HasPrefix(r.Purpose.ID, allocation+"@") {
-			held = append(held, r)
+// commit makes the reservations use. One that is use already stays so.
+func commit(record *quota.Record, held []*quota.Reservation) {
+	for _, r := range held {
+		if !r.Committed {
+			use(record, r.Resource, r.Amount)
+			r.Committed = true
 		}
 	}
-	return held
 }
 
 // giveBack takes the reservations out of the record, and what is in use of them
