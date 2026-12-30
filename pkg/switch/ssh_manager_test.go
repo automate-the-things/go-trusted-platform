@@ -703,3 +703,23 @@ func TestValidateSSHManagerConfig_MissingAuth(t *testing.T) {
 		t.Fatalf("expected field 'ssh_key', got %q", invalidCfg.Field)
 	}
 }
+
+func TestExtractColumn(t *testing.T) {
+	tests := []struct {
+		name       string
+		line       string
+		start, end int
+		want       string
+	}{
+		{name: "trims a column inside the line", line: "Eth1/1  connected", start: 0, end: 8, want: "Eth1/1"},
+		{name: "clamps an end past the line", line: "Eth1/1  connected", start: 8, end: 99, want: "connected"},
+		{name: "start past the line is empty", line: "Eth1/1", start: 10, end: 20, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractColumn(tt.line, tt.start, tt.end); got != tt.want {
+				t.Fatalf("extractColumn() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
