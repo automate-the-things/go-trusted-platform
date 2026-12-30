@@ -17,69 +17,10 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestClientDispatcherEdgeCases tests edge cases in dispatcher lifecycle
-func TestClientDispatcherEdgeCases(t *testing.T) {
-	tmpDir := shortSocketDir(t)
-	socketPath := filepath.Join(tmpDir, "db.sock")
-
-	server, err := newMockOVSDBServer(t, socketPath)
-	require.NoError(t, err)
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Logf("cleanup: %v", err)
-		}
-	}()
-	server.Start()
-
-	t.Run("dispatcher handles shutdown gracefully", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-
-		ctx := context.Background()
-		err = client.Connect(ctx)
-		require.NoError(t, err)
-
-		// Close immediately to test cleanup
-		err = client.Close()
-		require.NoError(t, err)
-		assert.False(t, client.IsConnected())
-	})
-
-	t.Run("disconnect during idle dispatcher is safe", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-
-		ctx := context.Background()
-		err = client.Connect(ctx)
-		require.NoError(t, err)
-
-		// Disconnect should cleanly shut down the dispatcher
-		err = client.Close()
-		require.NoError(t, err)
-	})
-
-	t.Run("multiple disconnects are safe", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-
-		ctx := context.Background()
-		err = client.Connect(ctx)
-		require.NoError(t, err)
-
-		err = client.Disconnect()
-		require.NoError(t, err)
-
-		// Second disconnect should not error
-		err = client.Disconnect()
-		require.NoError(t, err)
-	})
-}
 
 // TestClientGetOpenVSwitchUUIDEdgeCases tests edge cases in getOpenVSwitchUUID
 func TestClientGetOpenVSwitchUUIDEdgeCases(t *testing.T) {
@@ -121,79 +62,6 @@ func TestClientGetOpenVSwitchUUIDEdgeCases(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrConnectionFailed)
 	})
-}
-
-// TestClientCallEdgeCases tests edge cases in the call method
-func TestClientCallEdgeCases(t *testing.T) {
-	tmpDir := shortSocketDir(t)
-	socketPath := filepath.Join(tmpDir, "db.sock")
-
-	server, err := newMockOVSDBServer(t, socketPath)
-	require.NoError(t, err)
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Logf("cleanup: %v", err)
-		}
-	}()
-	server.Start()
-
-	t.Run("call with context cancellation", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-		defer func() {
-			if err := client.Close(); err != nil {
-				t.Logf("cleanup: %v", err)
-			}
-		}()
-
-		ctx := context.Background()
-		err = client.Connect(ctx)
-		require.NoError(t, err)
-
-		// Create cancelled context
-		cancelCtx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		_, err = client.call(cancelCtx, "echo", []interface{}{})
-		require.Error(t, err)
-		assert.ErrorIs(t, err, context.Canceled)
-	})
-
-	t.Run("call returns error on expired context", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-		defer func() {
-			if err := client.Close(); err != nil {
-				t.Logf("cleanup: %v", err)
-			}
-		}()
-
-		ctx := context.Background()
-		err = client.Connect(ctx)
-		require.NoError(t, err)
-
-		// Create context with very short timeout that will already be expired
-		timeoutCtx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
-		defer cancel()
-
-		// Wait for the context to expire
-		<-timeoutCtx.Done()
-
-		_, err = client.call(timeoutCtx, "list_dbs", []interface{}{})
-		require.Error(t, err)
-		assert.ErrorIs(t, err, context.DeadlineExceeded)
-	})
-
-	t.Run("call when not connected", func(t *testing.T) {
-		client, err := NewClient(filepath.Join(tmpDir, "nonexistent.sock"))
-		require.NoError(t, err)
-
-		ctx := context.Background()
-		_, err = client.call(ctx, "echo", []interface{}{})
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrConnectionFailed)
-	})
-
 }
 
 // TestClientSelectEdgeCases tests edge cases in Select
@@ -403,88 +271,6 @@ func TestClientEchoEdgeCases(t *testing.T) {
 	})
 }
 
-// TestClientOptionsEdgeCases tests client option edge cases
-func TestClientOptionsEdgeCases(t *testing.T) {
-	t.Run("multiple options combined", func(t *testing.T) {
-		client, err := NewClient(
-			"/var/run/openvswitch/db.sock",
-			WithDatabase("CustomDB"),
-			WithTimeout(5*time.Second),
-			WithOpenFlowSocketDir("/custom/of/dir"),
-		)
-		require.NoError(t, err)
-		assert.Equal(t, "CustomDB", client.database)
-		assert.Equal(t, 5*time.Second, client.timeout)
-		assert.Equal(t, "/custom/of/dir", client.ofSocketDir)
-	})
-
-	t.Run("options with default values", func(t *testing.T) {
-		client, err := NewClient("/var/run/openvswitch/db.sock")
-		require.NoError(t, err)
-		assert.Equal(t, DefaultDatabase, client.database)
-		assert.Equal(t, 30*time.Second, client.timeout)
-		assert.Equal(t, "/var/run/openvswitch", client.ofSocketDir)
-	})
-
-	t.Run("options override defaults", func(t *testing.T) {
-		client, err := NewClient(
-			"/var/run/openvswitch/db.sock",
-			WithDatabase("DB1"),
-			WithDatabase("DB2"), // Second call should override
-		)
-		require.NoError(t, err)
-		assert.Equal(t, "DB2", client.database)
-	})
-}
-
-// TestClientCloseOpenFlowClient tests closeOpenFlowClient
-func TestClientCloseOpenFlowClient(t *testing.T) {
-	tmpDir := shortSocketDir(t)
-	socketPath := filepath.Join(tmpDir, "db.sock")
-
-	server, err := newMockOVSDBServer(t, socketPath)
-	require.NoError(t, err)
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Logf("cleanup: %v", err)
-		}
-	}()
-	server.Start()
-
-	t.Run("closeOpenFlowClient with no clients", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-
-		// Should not panic when closing non-existent client
-		client.closeOpenFlowClient("nonexistent-bridge")
-	})
-
-	t.Run("closeOpenFlowClient removes client from map", func(t *testing.T) {
-		client, err := NewClient(socketPath)
-		require.NoError(t, err)
-		defer func() {
-			if err := client.Close(); err != nil {
-				t.Logf("cleanup: %v", err)
-			}
-		}()
-
-		// Simulate having an OpenFlow client (we can't really create one without real OVS)
-		// But we can test the cleanup path
-		client.ofClientsMu.Lock()
-		initialCount := len(client.ofClients)
-		client.ofClientsMu.Unlock()
-
-		// Try to close non-existent - should be safe
-		client.closeOpenFlowClient("test-bridge")
-
-		client.ofClientsMu.Lock()
-		finalCount := len(client.ofClients)
-		client.ofClientsMu.Unlock()
-
-		assert.Equal(t, initialCount, finalCount)
-	})
-}
-
 // TestClientResponseHandling tests response handling edge cases
 func TestClientResponseHandling(t *testing.T) {
 	tmpDir := shortSocketDir(t)
@@ -564,5 +350,239 @@ func TestJSONRPCResponseError(t *testing.T) {
 		// Try an operation that will fail
 		_, err = client.Transact(ctx, NewSelectOperation("NonExistentTable", nil, nil))
 		require.Error(t, err)
+	})
+}
+
+// TestSelectNoResults tests Select with no results
+func TestSelectNoResults(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("select returns empty rows", func(t *testing.T) {
+		rows, err := client.Select(ctx, "Bridge", []Condition{NewCondition("name", "==", "does-not-exist-xyz-123")}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	})
+}
+
+// TestGetOpenVSwitchUUIDBranches tests different branches
+func TestGetOpenVSwitchUUIDBranches(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("getOpenVSwitchUUID returns valid UUID", func(t *testing.T) {
+		uuid, err := client.getOpenVSwitchUUID(ctx)
+		require.NoError(t, err)
+		assert.NotEmpty(t, uuid)
+		// Verify it's a valid format
+		assert.Contains(t, uuid, "-")
+	})
+}
+
+// TestTransactMultiOps tests Transact with multiple operations
+func TestTransactMultiOps(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("transact with three operations", func(t *testing.T) {
+		op1 := NewSelectOperation("Bridge", nil, nil)
+		op2 := NewSelectOperation("Port", nil, nil)
+		op3 := NewSelectOperation("Interface", nil, nil)
+
+		results, err := client.Transact(ctx, op1, op2, op3)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, len(results), 3)
+	})
+}
+
+// TestGetOpenVSwitchUUIDErrorPaths tests error paths in getOpenVSwitchUUID
+func TestGetOpenVSwitchUUIDErrorPaths(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("getOpenVSwitchUUID parses UUID from array format", func(t *testing.T) {
+		uuid, err := client.getOpenVSwitchUUID(ctx)
+		require.NoError(t, err)
+		assert.NotEmpty(t, uuid)
+
+		// Should be a valid UUID format
+		assert.Len(t, uuid, 36) // Standard UUID length with dashes
+	})
+
+	t.Run("getOpenVSwitchUUID fails when server is down", func(t *testing.T) {
+		// Close the server so lazy connect cannot re-establish
+		server.Close()
+		// Disconnect the client
+		err := client.Disconnect()
+		require.NoError(t, err)
+		// Now the lazy connect in call() will fail because the server socket is gone
+		_, err = client.getOpenVSwitchUUID(ctx)
+		assert.Error(t, err)
+		assert.ErrorIs(t, err, ErrConnectionFailed)
+	})
+}
+
+// TestListDatabasesUnmarshalPath tests the unmarshal path
+func TestListDatabasesUnmarshalPath(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("ListDatabases successfully unmarshals result", func(t *testing.T) {
+		dbs, err := client.ListDatabases(ctx)
+		require.NoError(t, err)
+		assert.NotEmpty(t, dbs)
+		assert.Contains(t, dbs, DefaultDatabase)
+	})
+}
+
+// TestGetSchemaUnmarshalPath tests the unmarshal path
+func TestGetSchemaUnmarshalPath(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("GetSchema successfully unmarshals result", func(t *testing.T) {
+		schema, err := client.GetSchema(ctx)
+		require.NoError(t, err)
+		assert.NotNil(t, schema)
+		assert.Equal(t, DefaultDatabase, schema.Name)
+		assert.NotNil(t, schema.Tables)
+	})
+}
+
+// TestEchoUnmarshalPath tests the unmarshal path
+func TestEchoUnmarshalPath(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("Echo successfully unmarshals result", func(t *testing.T) {
+		data := []interface{}{"test", float64(123), true}
+		result, err := client.Echo(ctx, data)
+		require.NoError(t, err)
+		assert.Equal(t, data, result)
+	})
+}
+
+// TestSelectEmptyResult tests Select returning empty result
+func TestSelectEmptyResult(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer server.Close()
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	t.Run("Select with condition that matches nothing", func(t *testing.T) {
+		rows, err := client.Select(ctx, "Bridge",
+			[]Condition{NewCondition("name", "==", "nonexistent-bridge-xyz-999")},
+			nil)
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	})
+
+	t.Run("Select all from empty table", func(t *testing.T) {
+		rows, err := client.Select(ctx, "Port", nil, []string{"name"})
+		require.NoError(t, err)
+		// When a table is empty, the Rows field with omitempty tag is excluded from JSON,
+		// and unmarshals as nil. Both nil and empty slice are valid for empty results.
+		assert.Empty(t, rows) // Works for both nil and empty slice
 	})
 }

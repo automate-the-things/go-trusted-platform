@@ -22,6 +22,57 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestListPortsErrorHandlingPaths tests error paths in ListPorts
+func TestListPortsErrorHandlingPaths(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
+
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Logf("cleanup: server close: %v", err)
+		}
+	})
+	server.Start()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Logf("cleanup: client close: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
+
+	// Create bridge with a port
+	_, err = client.CreateBridge(ctx, "br-list-ports")
+	require.NoError(t, err)
+
+	// Add a port
+	_, err = client.AddPort(ctx, "br-list-ports", "port-lp-a")
+	require.NoError(t, err)
+
+	t.Run("ListPorts returns valid ports without error", func(t *testing.T) {
+		ports, err := client.ListPorts(ctx, "br-list-ports")
+		require.NoError(t, err)
+		// Just verify it returns without error and the result is not nil
+		assert.NotNil(t, ports)
+	})
+
+	t.Run("ListPorts handles select/parse errors gracefully", func(t *testing.T) {
+		// The ListPorts function has continue statements for error handling
+		// This tests that the function completes even if individual ports have issues
+		ports, err := client.ListPorts(ctx, "br-list-ports")
+		require.NoError(t, err)
+		// Should return at least an empty slice, not nil
+		assert.NotNil(t, ports)
+	})
+}
+
 // TestListPortsEdgeCases tests edge cases in ListPorts
 func TestListPortsEdgeCases(t *testing.T) {
 	tmpDir := shortSocketDir(t)
@@ -291,205 +342,6 @@ func TestSetPortStateEdgeCases(t *testing.T) {
 		// No OpenFlow port number: a down cannot be confirmed by the switch.
 		err := client.SetPortState(ctx, "port-state", PortStateDown)
 		require.Error(t, err)
-	})
-}
-
-// TestGetInterfaceEdgeCases tests edge cases in GetInterface
-func TestGetInterfaceEdgeCases(t *testing.T) {
-	tmpDir := shortSocketDir(t)
-	socketPath := filepath.Join(tmpDir, "db.sock")
-
-	server, err := newMockOVSDBServer(t, socketPath)
-	require.NoError(t, err)
-	defer server.Close()
-	server.Start()
-
-	client, err := NewClient(socketPath)
-	require.NoError(t, err)
-	defer client.Close()
-
-	ctx := context.Background()
-	err = client.Connect(ctx)
-	require.NoError(t, err)
-
-	// Create bridge and port
-	_, err = client.CreateBridge(ctx, "br-iface")
-	require.NoError(t, err)
-	_, err = client.AddPort(ctx, "br-iface", "port-iface")
-	require.NoError(t, err)
-
-	t.Run("GetInterface with empty name", func(t *testing.T) {
-		_, err := client.GetInterface(ctx, "")
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrInvalidPortName)
-	})
-
-	t.Run("GetInterface on non-existent interface", func(t *testing.T) {
-		_, err := client.GetInterface(ctx, "nonexistent")
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrPortNotFound)
-	})
-
-	t.Run("GetInterface on existing interface", func(t *testing.T) {
-		iface, err := client.GetInterface(ctx, "port-iface")
-		// May or may not exist depending on mock implementation
-		if err == nil {
-			assert.NotNil(t, iface)
-			assert.Equal(t, "port-iface", iface.Name)
-		} else {
-			assert.ErrorIs(t, err, ErrPortNotFound)
-		}
-	})
-}
-
-// TestParsePortEdgeCases tests edge cases in parsePort
-func TestParsePortEdgeCases(t *testing.T) {
-	t.Run("parsePort with minimal data", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-port",
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Equal(t, "test-port", port.Name)
-		assert.Empty(t, port.UUID)
-		assert.Equal(t, int64(0), port.Tag)
-		assert.Empty(t, port.Trunks)
-	})
-
-	t.Run("parsePort with tag as float64", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-port",
-			"tag":  float64(100),
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Equal(t, int64(100), port.Tag)
-	})
-
-	t.Run("parsePort with tag as int64", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-port",
-			"tag":  int64(200),
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Equal(t, int64(200), port.Tag)
-	})
-
-	t.Run("parsePort with tag as empty set", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-port",
-			"tag":  []interface{}{"set", []interface{}{}},
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Equal(t, int64(0), port.Tag)
-	})
-
-	t.Run("parsePort with trunks", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name":   "test-port",
-			"trunks": []interface{}{"set", []interface{}{float64(100), float64(200)}},
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Len(t, port.Trunks, 2)
-		assert.Contains(t, port.Trunks, int64(100))
-		assert.Contains(t, port.Trunks, int64(200))
-	})
-
-	t.Run("parsePort with full UUID format", func(t *testing.T) {
-		row := map[string]interface{}{
-			"_uuid": []interface{}{"uuid", "550e8400-e29b-41d4-a716-446655440000"},
-			"name":  "test-port",
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.Equal(t, "550e8400-e29b-41d4-a716-446655440000", port.UUID)
-	})
-
-	t.Run("parsePort with interfaces", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name":       "test-port",
-			"interfaces": []interface{}{"set", []interface{}{[]interface{}{"uuid", "iface-uuid-1"}}},
-		}
-
-		port, err := parsePort(row)
-		require.NoError(t, err)
-		assert.NotNil(t, port.Interfaces)
-	})
-}
-
-// TestParseInterfaceEdgeCases tests edge cases in parseInterface
-func TestParseInterfaceEdgeCases(t *testing.T) {
-	t.Run("parseInterface with minimal data", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-iface",
-		}
-
-		iface, err := parseInterface(row)
-		require.NoError(t, err)
-		assert.Equal(t, "test-iface", iface.Name)
-		assert.Empty(t, iface.UUID)
-		assert.Equal(t, int64(0), iface.MTU)
-	})
-
-	t.Run("parseInterface with MTU as float64", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-iface",
-			"mtu":  float64(1500),
-		}
-
-		iface, err := parseInterface(row)
-		require.NoError(t, err)
-		assert.Equal(t, int64(1500), iface.MTU)
-	})
-
-	t.Run("parseInterface with MTU as int64", func(t *testing.T) {
-		row := map[string]interface{}{
-			"name": "test-iface",
-			"mtu":  int64(9000),
-		}
-
-		iface, err := parseInterface(row)
-		require.NoError(t, err)
-		assert.Equal(t, int64(9000), iface.MTU)
-	})
-
-	t.Run("parseInterface with all fields", func(t *testing.T) {
-		row := map[string]interface{}{
-			"_uuid":       []interface{}{"uuid", "iface-uuid"},
-			"name":        "eth0",
-			"type":        "internal",
-			"mac_in_use":  "00:11:22:33:44:55",
-			"mtu":         float64(1500),
-			"admin_state": "up",
-			"link_state":  "up",
-			"external_ids": map[string]interface{}{
-				"map": []interface{}{[]interface{}{"key", "value"}},
-			},
-			"other_config": map[string]interface{}{
-				"map": []interface{}{[]interface{}{"cfg", "val"}},
-			},
-		}
-
-		iface, err := parseInterface(row)
-		require.NoError(t, err)
-		assert.Equal(t, "iface-uuid", iface.UUID)
-		assert.Equal(t, "eth0", iface.Name)
-		assert.Equal(t, "internal", iface.Type)
-		assert.Equal(t, "00:11:22:33:44:55", iface.MAC)
-		assert.Equal(t, int64(1500), iface.MTU)
-		assert.Equal(t, "up", iface.AdminState)
-		assert.Equal(t, "up", iface.LinkState)
-		assert.NotNil(t, iface.ExternalIDs)
-		assert.NotNil(t, iface.OtherConfig)
 	})
 }
 

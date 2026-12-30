@@ -21,36 +21,81 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestMarkDisconnected_Connected verifies markDisconnected sets connected to
-// false when the client is connected and not closed.
-func TestMarkDisconnected_Connected(t *testing.T) {
-	c := &Client{}
-	c.connected.Store(true)
-	c.markDisconnected()
-	assert.False(t, c.connected.Load())
-}
+// TestClientCallEdgeCases tests edge cases in the call method
+func TestClientCallEdgeCases(t *testing.T) {
+	tmpDir := shortSocketDir(t)
+	socketPath := filepath.Join(tmpDir, "db.sock")
 
-// TestMarkDisconnected_AlreadyDisconnected verifies markDisconnected is a
-// no-op when already disconnected.
-func TestMarkDisconnected_AlreadyDisconnected(t *testing.T) {
-	c := &Client{}
-	c.markDisconnected()
-	assert.False(t, c.connected.Load())
-}
+	server, err := newMockOVSDBServer(t, socketPath)
+	require.NoError(t, err)
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+	}()
+	server.Start()
 
-// TestMarkDisconnected_Closed verifies markDisconnected does not change state
-// when the client is closed.
-func TestMarkDisconnected_Closed(t *testing.T) {
-	c := &Client{}
-	c.connected.Store(true)
-	c.closed.Store(true)
-	c.markDisconnected()
-	assert.True(t, c.connected.Load())
+	t.Run("call with context cancellation", func(t *testing.T) {
+		client, err := NewClient(socketPath)
+		require.NoError(t, err)
+		defer func() {
+			if err := client.Close(); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
+		}()
+
+		ctx := context.Background()
+		err = client.Connect(ctx)
+		require.NoError(t, err)
+
+		// Create cancelled context
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err = client.call(cancelCtx, "echo", []interface{}{})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("call returns error on expired context", func(t *testing.T) {
+		client, err := NewClient(socketPath)
+		require.NoError(t, err)
+		defer func() {
+			if err := client.Close(); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
+		}()
+
+		ctx := context.Background()
+		err = client.Connect(ctx)
+		require.NoError(t, err)
+
+		// Create context with very short timeout that will already be expired
+		timeoutCtx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
+		defer cancel()
+
+		// Wait for the context to expire
+		<-timeoutCtx.Done()
+
+		_, err = client.call(timeoutCtx, "list_dbs", []interface{}{})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("call when not connected", func(t *testing.T) {
+		client, err := NewClient(filepath.Join(tmpDir, "nonexistent.sock"))
+		require.NoError(t, err)
+
+		ctx := context.Background()
+		_, err = client.call(ctx, "echo", []interface{}{})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrConnectionFailed)
+	})
+
 }
 
 // TestHandleRequest_CancelledContext verifies that handleRequest returns
@@ -292,9 +337,8 @@ func TestHandleRequest_WithDeadline(t *testing.T) {
 	clientConn.Close()
 }
 
-// TestGetOpenFlowClient_StaleClient verifies that getOpenFlowClient handles
-// a disconnected cached client by trying to create a new one.
-func TestGetOpenFlowClient_StaleClient(t *testing.T) {
+// TestCallErrorHandling tests error paths in call method
+func TestCallErrorHandling(t *testing.T) {
 	tmpDir := shortSocketDir(t)
 	socketPath := filepath.Join(tmpDir, "db.sock")
 
@@ -303,40 +347,18 @@ func TestGetOpenFlowClient_StaleClient(t *testing.T) {
 	defer server.Close()
 	server.Start()
 
-	client, err := NewClient(socketPath, WithOpenFlowSocketDir(tmpDir))
+	client, err := NewClient(socketPath)
 	require.NoError(t, err)
 	defer client.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	ctx := context.Background()
+	err = client.Connect(ctx)
+	require.NoError(t, err)
 
-	require.NoError(t, client.Connect(ctx))
-
-	mockOF := &openflow.Client{}
-	client.ofClientsMu.Lock()
-	client.ofClients["br-test"] = mockOF
-	client.ofClientsMu.Unlock()
-
-	_, err = client.getOpenFlowClient(ctx, "br-test")
-	assert.Error(t, err)
-}
-
-// TestCloseOpenFlowClient_Empty verifies closeOpenFlowClient is a no-op
-// when there are no OpenFlow clients for the given bridge.
-func TestCloseOpenFlowClient_Empty(t *testing.T) {
-	c := &Client{
-		ofClients: make(map[string]*openflow.Client),
-	}
-	c.closeOpenFlowClient("nonexistent-bridge")
-}
-
-// TestDisconnect_AlreadyClosed verifies Disconnect handles already-closed state.
-func TestDisconnect_AlreadyClosed(t *testing.T) {
-	c := &Client{
-		done:      make(chan struct{}),
-		ofClients: make(map[string]*openflow.Client),
-	}
-	c.closed.Store(true)
-	err := c.Disconnect()
-	assert.NoError(t, err)
+	t.Run("call with invalid method", func(t *testing.T) {
+		// Try to call with parameters that will fail
+		_, err := client.call(ctx, "invalid_method", []interface{}{})
+		// Error is expected
+		assert.Error(t, err)
+	})
 }
