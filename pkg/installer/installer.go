@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/seedtrust"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 	"golang.org/x/sys/unix"
@@ -262,6 +263,11 @@ func (i *installer) Install(ctx context.Context) (err error) {
 		return err
 	}
 	i.bootModel = bootModel
+	// A seed trust key that cannot be read ends the install here too, before
+	// the TPM is cleared and the disk is partitioned.
+	if _, err := i.seedTrustParam(); err != nil {
+		return err
+	}
 	if bootModel == disklessroot.BootModelNBD {
 		if err := i.attachNBDExport(ctx); err != nil {
 			return err
@@ -1134,87 +1140,10 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 		return err
 	}
 
-	// Build kernel command line
-	cmdlineParts := i.ukiRootCmdlineParams(diskInfo, disklessParams)
-
-	hwQuirk := i.resolveHardwareQuirk()
-
-	cmdlineParts = append(cmdlineParts, "ro")
-	// Append vendor-specific console/earlycon parameters from the quirk
-	// table.  These cover SOL UART wiring, early console binding, and VGA
-	// mirroring for the resolved hardware platform.
-	cmdlineParts = append(cmdlineParts, hwQuirk.KernelCmdline...)
-
-	// Add security parameters based on configuration
-	if i.config.OS != nil {
-		// Add kernel lockdown mode if enabled
-		if i.config.OS.Lockdown {
-			// Determine lockdown mode: integrity or confidentiality
-			// - integrity: allows loading of signed modules, firmware
-			// - confidentiality: prevents loading of any modules, firmware, kexec (strongest)
-			lockdownMode := i.config.OS.LockdownMode
-			if lockdownMode == "" {
-				lockdownMode = "confidentiality" // Default to strongest mode
-			}
-			// Validate mode
-			if lockdownMode != "integrity" && lockdownMode != "confidentiality" {
-				i.logger.Warn("[UKI] Invalid lockdown mode, using confidentiality", "mode", lockdownMode)
-				lockdownMode = "confidentiality"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("lockdown=%s", lockdownMode))
-			i.logger.Info("[UKI] Kernel lockdown enabled", "mode", lockdownMode)
-		}
-
-		// Add FIPS mode if enabled
-		if i.config.OS.FIPS {
-			cmdlineParts = append(cmdlineParts, "fips=1")
-			i.logger.Info("[UKI] FIPS mode enabled")
-		}
-
-		// Add IMA (Integrity Measurement Architecture) parameters if enabled
-		if i.config.OS.IMA != nil && i.config.OS.IMA.Enabled {
-			// Enable IMA
-			cmdlineParts = append(cmdlineParts, "ima=on")
-
-			// Set IMA policy (tcb is the standard Trusted Computing Base policy)
-			imaPolicy := i.config.OS.IMA.Policy
-			if imaPolicy == "" {
-				imaPolicy = "tcb"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_policy=%s", imaPolicy))
-
-			// Set IMA hash algorithm
-			imaHash := i.config.OS.IMA.HashAlgorithm
-			if imaHash == "" {
-				imaHash = "sha256"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_hash=%s", imaHash))
-
-			// Enable IMA audit if configured
-			if i.config.OS.IMA.AuditEnabled {
-				cmdlineParts = append(cmdlineParts, "ima_audit=1")
-			}
-
-			// Set IMA appraisal mode if not "off"
-			if i.config.OS.IMA.AppraiseMode != "" && i.config.OS.IMA.AppraiseMode != "off" {
-				cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_appraise=%s", i.config.OS.IMA.AppraiseMode))
-			}
-
-			// Enable EVM if configured
-			if i.config.OS.IMA.EVM {
-				cmdlineParts = append(cmdlineParts, "evm=fix")
-			}
-
-			i.logger.Info("[UKI] IMA enabled", "policy", imaPolicy, "hash", imaHash)
-		}
+	cmdline, err := i.ukiCmdline(diskInfo, disklessParams, liveCmdline)
+	if err != nil {
+		return err
 	}
-
-	cmdlineParts = append(cmdlineParts, hostUKICmdlineParams(liveCmdline, i.config.Debug)...)
-	if i.config.Debug {
-		i.logger.Info("[UKI] Debug mode: baked platform_debug params into UKI cmdline")
-	}
-
-	cmdline := strings.Join(cmdlineParts, " ")
 	i.logger.Debug("[UKI] Kernel command line", "cmdline", cmdline)
 
 	// Create output directory for UKI at the UEFI spec removable media boot path.
@@ -1325,6 +1254,120 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 
 	i.logger.Info("[UKI] UKI built and synced successfully", "path", ukiPath, "size", ukiInfo.Size(), "cmdline", cmdline)
 	return nil
+}
+
+// ukiCmdline is the kernel command line signed into the UKI. Of the live
+// command line only the debug sink is taken (hostUKICmdlineParams); what
+// disklessParams holds was checked against the media set's signed manifest.
+func (i *installer) ukiCmdline(diskInfo *DiskInfo, disklessParams []string, liveCmdline string) (string, error) {
+	// Build kernel command line
+	cmdlineParts := i.ukiRootCmdlineParams(diskInfo, disklessParams)
+
+	hwQuirk := i.resolveHardwareQuirk()
+
+	cmdlineParts = append(cmdlineParts, "ro")
+	// Append vendor-specific console/earlycon parameters from the quirk
+	// table.  These cover SOL UART wiring, early console binding, and VGA
+	// mirroring for the resolved hardware platform.
+	cmdlineParts = append(cmdlineParts, hwQuirk.KernelCmdline...)
+
+	// Add security parameters based on configuration
+	if i.config.OS != nil {
+		// Add kernel lockdown mode if enabled
+		if i.config.OS.Lockdown {
+			// Determine lockdown mode: integrity or confidentiality
+			// - integrity: allows loading of signed modules, firmware
+			// - confidentiality: prevents loading of any modules, firmware, kexec (strongest)
+			lockdownMode := i.config.OS.LockdownMode
+			if lockdownMode == "" {
+				lockdownMode = "confidentiality" // Default to strongest mode
+			}
+			// Validate mode
+			if lockdownMode != "integrity" && lockdownMode != "confidentiality" {
+				i.logger.Warn("[UKI] Invalid lockdown mode, using confidentiality", "mode", lockdownMode)
+				lockdownMode = "confidentiality"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("lockdown=%s", lockdownMode))
+			i.logger.Info("[UKI] Kernel lockdown enabled", "mode", lockdownMode)
+		}
+
+		// Add FIPS mode if enabled
+		if i.config.OS.FIPS {
+			cmdlineParts = append(cmdlineParts, "fips=1")
+			i.logger.Info("[UKI] FIPS mode enabled")
+		}
+
+		// Add IMA (Integrity Measurement Architecture) parameters if enabled
+		if i.config.OS.IMA != nil && i.config.OS.IMA.Enabled {
+			// Enable IMA
+			cmdlineParts = append(cmdlineParts, "ima=on")
+
+			// Set IMA policy (tcb is the standard Trusted Computing Base policy)
+			imaPolicy := i.config.OS.IMA.Policy
+			if imaPolicy == "" {
+				imaPolicy = "tcb"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_policy=%s", imaPolicy))
+
+			// Set IMA hash algorithm
+			imaHash := i.config.OS.IMA.HashAlgorithm
+			if imaHash == "" {
+				imaHash = "sha256"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_hash=%s", imaHash))
+
+			// Enable IMA audit if configured
+			if i.config.OS.IMA.AuditEnabled {
+				cmdlineParts = append(cmdlineParts, "ima_audit=1")
+			}
+
+			// Set IMA appraisal mode if not "off"
+			if i.config.OS.IMA.AppraiseMode != "" && i.config.OS.IMA.AppraiseMode != "off" {
+				cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_appraise=%s", i.config.OS.IMA.AppraiseMode))
+			}
+
+			// Enable EVM if configured
+			if i.config.OS.IMA.EVM {
+				cmdlineParts = append(cmdlineParts, "evm=fix")
+			}
+
+			i.logger.Info("[UKI] IMA enabled", "policy", imaPolicy, "hash", imaHash)
+		}
+	}
+
+	cmdlineParts = append(cmdlineParts, hostUKICmdlineParams(liveCmdline, i.config.Debug)...)
+	if i.config.Debug {
+		i.logger.Info("[UKI] Debug mode: baked platform_debug params into UKI cmdline")
+	}
+
+	seedTrust, err := i.seedTrustParam()
+	if err != nil {
+		return "", err
+	}
+	if seedTrust != "" {
+		cmdlineParts = append(cmdlineParts, seedTrust)
+	}
+	return strings.Join(cmdlineParts, " "), nil
+}
+
+// seedTrustParam is the kernel parameter that pins the keys of
+// Config.SeedTrustKey by their SHA-384 digests, or "" when no key is named.
+// The error of a key file that cannot be used names the file.
+func (i *installer) seedTrustParam() (string, error) {
+	if i.config.SeedTrustKey == "" {
+		return "", nil
+	}
+	spkis, err := seedtrust.ReadKeyFile(i.config.SeedTrustKey)
+	if err != nil {
+		return "", ErrUKIBuild("seed trust key", err)
+	}
+	pin := make(seedtrust.Pin, len(spkis))
+	for n, spki := range spkis {
+		if pin[n], err = seedtrust.DigestOfSPKI(crypto.SHA384, spki); err != nil {
+			return "", ErrUKIBuild("seed trust key "+i.config.SeedTrustKey, err)
+		}
+	}
+	return pin.Arg(), nil
 }
 
 // hostUKICmdlineParams are the live-boot parameters a debug install carries
