@@ -1810,7 +1810,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// every profile path the account stored for the profile's BMC address.
 	var bmcCredStore bmc.CredentialStore
 	if config.App != nil {
-		bmcCredStore = config.App.BMCCredentialStore()
+		// One settler for every path, so that a refused password is known to
+		// all of them.
+		bmcCredStore, err = settlingCredentialStore(config.App.BMCCredentialStore(), service.PublishEvent, logger.Slog())
+		if err != nil {
+			return nil, err
+		}
 	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
