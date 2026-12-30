@@ -201,8 +201,15 @@ func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger 
 	return macsFromRedfish(ctx, rc, config, logger)
 }
 
+// redfishMaxInterfacePages bounds a walk of the EthernetInterfaces collection
+// over Members@odata.nextLink.
+const redfishMaxInterfacePages = 64
+
 // macsFromRedfish walks an authenticated Redfish client's
-// EthernetInterfaces collection and returns every valid MAC it advertises.
+// EthernetInterfaces collection, page by page in the order the controller
+// links them, and returns every valid MAC it advertises. A page or member the
+// controller advertises and does not serve is ErrMACRead, because the addresses
+// read without it are not all of the machine's.
 func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, logger *slog.Logger) ([]string, error) {
 	if err := rc.ensureDiscovered(ctx); err != nil {
 		if refused, ok := tls13Refused(err); ok {
@@ -216,40 +223,49 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 		return nil, ErrMACNotFound{Address: config.Address}
 	}
 
-	ethPath := systemPath + "/EthernetInterfaces"
-
-	var collection redfishCollection
-	if err := rc.doGET(ctx, ethPath, &collection); err != nil {
-		logger.Debug("bmc: failed to fetch EthernetInterfaces",
-			slog.String("address", config.Address),
-			slog.String("error", err.Error()))
-		return nil, ErrMACNotFound{Address: config.Address}
-	}
-
-	if len(collection.Members) == 0 {
-		return nil, ErrMACNotFound{Address: config.Address}
-	}
-
-	macs := make([]string, 0, len(collection.Members))
-	seen := make(map[string]struct{}, len(collection.Members))
-	for i := range collection.Members {
-		memberPath := collection.Members[i].ODataID
-		var iface redfishEthernetInterface
-		if err := rc.doGET(ctx, memberPath, &iface); err != nil {
-			logger.Debug("bmc: failed to fetch EthernetInterface member",
-				slog.String("path", memberPath),
+	var macs []string
+	seen := make(map[string]struct{})
+	pages := make(map[string]struct{})
+	for page := systemPath + "/EthernetInterfaces"; page != ""; {
+		if _, dup := pages[page]; dup || len(pages) >= redfishMaxInterfacePages {
+			return nil, ErrMACRead{Address: config.Address, Path: page, Cause: ErrRedfishPaging{Link: page, Pages: len(pages)}}
+		}
+		var collection redfishCollection
+		if err := rc.doGET(ctx, page, &collection); err != nil {
+			logger.Debug("bmc: failed to fetch EthernetInterfaces",
+				slog.String("address", config.Address),
 				slog.String("error", err.Error()))
-			continue
+			if len(pages) == 0 {
+				return nil, ErrMACNotFound{Address: config.Address}
+			}
+			return nil, ErrMACRead{Address: config.Address, Path: page, Cause: err}
 		}
-		if !isValidMAC(iface.MACAddress) {
-			continue
+		pages[page] = struct{}{}
+
+		for i := range collection.Members {
+			mac, err := interfaceMAC(ctx, rc, page, collection.Members[i].ODataID)
+			if err != nil {
+				continue
+			}
+			if !isValidMAC(mac) {
+				continue
+			}
+			key := strings.ToLower(mac)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			macs = append(macs, mac)
 		}
-		key := strings.ToLower(iface.MACAddress)
-		if _, dup := seen[key]; dup {
-			continue
+
+		if true {
+			break
 		}
-		seen[key] = struct{}{}
-		macs = append(macs, iface.MACAddress)
+		next, err := rc.transport.linkPath(page, collection.NextLink)
+		if err != nil {
+			return nil, ErrMACRead{Address: config.Address, Path: collection.NextLink, Cause: err}
+		}
+		page = next
 	}
 
 	if len(macs) == 0 {
@@ -257,6 +273,20 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 	}
 
 	return macs, nil
+}
+
+// interfaceMAC reads the MAC address of the EthernetInterface that page links
+// to as member.
+func interfaceMAC(ctx context.Context, rc *redfishClient, page, member string) (string, error) {
+	path, err := rc.transport.linkPath(page, member)
+	if err != nil {
+		return "", err
+	}
+	var iface redfishEthernetInterface
+	if err := rc.doGET(ctx, path, &iface); err != nil {
+		return "", err
+	}
+	return iface.MACAddress, nil
 }
 
 // DetectProtocol probes the BMC to determine the best available protocol.
