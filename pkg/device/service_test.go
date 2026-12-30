@@ -16,6 +16,8 @@ package device
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1064,6 +1066,110 @@ func TestService_Create_RestoresABoundDevice(t *testing.T) {
 
 	err = service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", EKCert: "ek-other"})
 	assert.Equal(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: "ek_cert"}, err)
+}
+
+// fillDevice sets every stored field of a device to a value made from seed.
+// A field of a type it does not know fails the test, so a field added to the
+// entity later cannot be left out.
+func fillDevice(t *testing.T, seed int) *entities.Device {
+	t.Helper()
+	dev := &entities.Device{}
+	fillStruct(t, reflect.ValueOf(dev).Elem(), seed)
+	return dev
+}
+
+func fillStruct(t *testing.T, v reflect.Value, seed int) {
+	t.Helper()
+	for i := range v.NumField() {
+		field, info := v.Field(i), v.Type().Field(i)
+		if info.Tag.Get("json") == "-" {
+			continue
+		}
+		switch {
+		case field.Type() == reflect.TypeFor[time.Time]():
+			field.Set(reflect.ValueOf(time.Date(2020+seed, 1, 1, 0, i, 0, 0, time.UTC)))
+		case field.Type() == reflect.TypeFor[[]byte]():
+			field.SetBytes([]byte{byte(seed), byte(i + 1)})
+		case field.Kind() == reflect.String:
+			field.SetString(fmt.Sprintf("%s-%d", info.Name, seed))
+		case field.CanUint():
+			field.SetUint(uint64(seed*1000 + i + 1))
+		case field.CanInt():
+			field.SetInt(int64(seed*1000 + i + 1))
+		case field.Kind() == reflect.Bool:
+			field.SetBool(true)
+		case field.Kind() == reflect.Pointer && field.Type().Elem().Kind() == reflect.Struct:
+			field.Set(reflect.New(field.Type().Elem()))
+			fillStruct(t, field.Elem(), seed)
+		default:
+			t.Fatalf("no test value for field %s of type %s", info.Name, field.Type())
+		}
+	}
+}
+
+// changedFields names the fields in which two devices differ.
+func changedFields(a, b *entities.Device) []string {
+	changed := []string{}
+	av, bv := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
+	for i := range av.NumField() {
+		if !reflect.DeepEqual(av.Field(i).Interface(), bv.Field(i).Interface()) {
+			changed = append(changed, av.Type().Field(i).Name)
+		}
+	}
+	return changed
+}
+
+// TestService_Create_RepeatedOntoASuspendedDevice: a create repeated for a
+// suspended, enrolled device writes the fields the request sets and keeps the
+// rest of the record. The caller's entity shows the stored result.
+func TestService_Create_RepeatedOntoASuspendedDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	stored := fillDevice(t, 1)
+	stored.State, stored.PriorState = entities.DeviceStateSuspended, entities.DeviceStateActivated
+	require.NoError(t, service.Save(ctx, stored))
+	before, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+
+	request := &entities.Device{
+		ID: stored.ID, Serial: stored.Serial, Model: "model-new",
+		State: entities.DeviceStateActivated, TenantID: "tenant-other",
+	}
+	require.NoError(t, service.Create(ctx, request))
+
+	after, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Model", "UpdatedAt"}, changedFields(before, after))
+	assert.Equal(t, "model-new", after.Model)
+	assert.True(t, after.UpdatedAt.After(before.UpdatedAt))
+	assert.Equal(t, entities.DeviceStateSuspended, request.State)
+	assert.Equal(t, before.TenantID, request.TenantID)
+	assert.Empty(t, changedFields(after, request), "the caller sees the stored record")
+}
+
+// TestService_Create_OntoABoundDeviceWritesOnlyRequestFields sets every field
+// of the request's entity: only those a create request owns reach the record.
+func TestService_Create_OntoABoundDeviceWritesOnlyRequestFields(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	stored := fillDevice(t, 1)
+	require.NoError(t, service.Save(ctx, stored))
+	before, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+
+	request := fillDevice(t, 2)
+	request.ID, request.Serial, request.NetworkPortID = stored.ID, stored.Serial, ""
+	request.EKCert, request.AttestCert, request.AttestPub = stored.EKCert, stored.AttestCert, stored.AttestPub
+	request.SigningPub, request.IDevIDCert = stored.SigningPub, stored.IDevIDCert
+	require.NoError(t, service.Create(ctx, request))
+
+	after, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]string{"EventLog", "HashAlgoId", "Model", "SwitchName", "SwitchPort", "UpdatedAt"},
+		changedFields(before, after))
 }
 
 // TestService_BoundDeviceGainsAMissingIdentity: a value the record does not

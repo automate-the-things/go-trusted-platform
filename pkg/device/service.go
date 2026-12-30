@@ -98,9 +98,10 @@ func NewService(ds *Datastore) (*Service, error) {
 //
 // The network port binding is the exception: a create that names one is
 // ErrNetworkPortNotAssignable, since no activation has confirmed it. A create
-// onto a record that has one restores the same device and keeps the binding; one
-// that would replace the device's serial or EK certificate is
-// ErrBoundDeviceIdentity and leaves the record unchanged.
+// onto a record that has one writes the fields a create request carries and
+// keeps the rest of the record, its lifecycle state and tenant included; device
+// then shows the stored result. One that would replace the device's serial or
+// EK certificate is ErrBoundDeviceIdentity and leaves the record unchanged.
 func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if device == nil {
 		return ErrNilDevice
@@ -148,6 +149,7 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 			return err
 		}
 	}
+	saved := device
 	if bound != nil {
 		// An omitted EK certificate is kept: were it erased, a later create
 		// could name another one for the same port.
@@ -157,12 +159,46 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 		if err := refuseBoundIdentityChange(bound, device); err != nil {
 			return err
 		}
-		device.NetworkPortID = bound.NetworkPortID
+		saved = createOnto(bound, device)
 	}
-	if err := s.deviceDAO.Save(ctx, device); err != nil {
+	if err := s.deviceDAO.Save(ctx, saved); err != nil {
 		return &WrappedError{Msg: "failed to save device", Err: err}
 	}
+	// The listeners answer with the caller's entity.
+	*device = *saved
 	return nil
+}
+
+// createOnto returns stored with the fields a create request may set and
+// request does set. Every other field is the platform's own and keeps its
+// stored value, whatever the request's entity holds: the tenant, the hostname,
+// the IDevID certificate, the network port, the lifecycle state with its
+// reason, prior values and timestamps, the attestation and heartbeat records
+// and the BMC enrollment. UpdatedAt is the time of this write.
+func createOnto(stored, request *entities.Device) *entities.Device {
+	merged := *stored
+	setIfGiven(&merged.Serial, request.Serial)
+	setIfGiven(&merged.Model, request.Model)
+	setIfGiven(&merged.EKCert, request.EKCert)
+	setIfGiven(&merged.AttestPub, request.AttestPub)
+	setIfGiven(&merged.AttestCert, request.AttestCert)
+	setIfGiven(&merged.SigningPub, request.SigningPub)
+	setIfGiven(&merged.HashAlgoId, request.HashAlgoId)
+	setIfGiven(&merged.SwitchName, request.SwitchName)
+	setIfGiven(&merged.SwitchPort, request.SwitchPort)
+	if len(request.EventLog) > 0 {
+		merged.EventLog = request.EventLog
+	}
+	merged.UpdatedAt = time.Now().UTC()
+	return &merged
+}
+
+// setIfGiven writes value to field unless value is the zero value.
+func setIfGiven[T comparable](field *T, value T) {
+	var zero T
+	if value != zero {
+		*field = value
+	}
 }
 
 // refuseBoundIdentityChange fails with ErrBoundDeviceIdentity when writing
