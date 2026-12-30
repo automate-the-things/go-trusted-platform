@@ -180,8 +180,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
 - **idevid-chain** — the certificate chain of a device's identity with the server's verdict, on every transport; the console shows it — [#4361](../../issues/4361), [docs/plans/4361.md](docs/plans/4361.md) — open
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
-- **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**
-- **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259) — blocked: **shared-files**, **kubernetes-csi**
+- **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — [plan](docs/plans/4258.md) — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**; the kernel option and the refusal of shared folders wait on nothing
+- **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259), [plan](docs/plans/4259.md) — blocked: **shared-files**, **kubernetes-csi**, **kubernetes-cluster**, go-quicbaas `file-mount`
 - **sdk-secure-storage** — the go-quicbaas secure storage service through `sdk/go` and `platformctl secure-storage` — [#3018](../../issues/3018) — open
 - **plugin-listener-rate-limit** — the stack's pre-authentication rate limit on a plugin unit's granted port, in the go-quicbaas host's listener — [#3017](../../issues/3017) — open
 - **sdk-replication** — go-objstore replication and go-blockstore's replicated provider through `sdk/go` — [#3020](../../issues/3020) — open
