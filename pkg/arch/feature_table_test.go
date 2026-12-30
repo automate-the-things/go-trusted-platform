@@ -51,7 +51,7 @@ func featurePatternCovers(pattern, dir string) bool {
 }
 
 // featureTableFindings is the handbook testing-guidelines.md section 4
-// check (ruling 1171): one finding per feature with no
+// check: one finding per feature with no
 // `integration-test-<key>:` target in the makefile, and one per integration
 // test directory no feature's pattern covers.
 func featureTableFindings(table map[string][]string, makefile string, testDirs []string) []string {
@@ -130,7 +130,7 @@ func TestFeatureTableFindingsTestDirInNoFeature(t *testing.T) {
 }
 
 // TestIntegrationFeatureTableMatchesTargetsAndTests: handbook
-// testing-guidelines.md section 4, ruling 1171. Every integration test
+// testing-guidelines.md section 4. Every integration test
 // directory belongs to a feature of the one table, and every feature of the
 // table has its make integration-test-<feature> target.
 func TestIntegrationFeatureTableMatchesTargetsAndTests(t *testing.T) {
