@@ -127,6 +127,12 @@ func withoutPort(attachments []compute.NetworkAttachment, portName string) []com
 	return kept
 }
 
+// The labels that name the device profile of an instance's container.
+const (
+	profileNameLabel = "trusted-platform.profile-name"
+	profileIDLabel   = "trusted-platform.profile-id"
+)
+
 // ComputeOrchestrator is the production container orchestrator. It presents
 // the platform-wide compute.Orchestrator interface (device-profile based
 // lifecycle plus OVS networking and 802.1X port authentication) on top of
@@ -149,6 +155,7 @@ type ComputeOrchestrator struct {
 	instanceToPort sync.Map // map[string]string
 	instanceCount  atomic.Int64
 	closed         atomic.Bool
+	quotaSlot      computequota.Slot
 }
 
 // Compile-time proof that ComputeOrchestrator satisfies compute.Orchestrator.
@@ -244,6 +251,9 @@ func NewComputeOrchestrator(
 		}
 	}
 
+	computequota.Register(o, &o.quotaSlot, o.engine.bindQuota)
+	o.restoreInstances()
+
 	if o.ovsClient == nil && config.OVSSocketPath != "" {
 		ovsClient, err := ovs.NewClient(config.OVSSocketPath)
 		if err != nil {
@@ -330,6 +340,7 @@ func (o *ComputeOrchestrator) buildEngine() error {
 	if err != nil {
 		return &compute.WrappedError{Msg: "failed to create container orchestrator engine", Err: err}
 	}
+	engine.inventory = o.podmanConfig.ToManagerConfig().Runtime.RunRoot
 	o.engine = engine
 
 	return nil
@@ -338,12 +349,6 @@ func (o *ComputeOrchestrator) buildEngine() error {
 // Engine returns the underlying rich container orchestrator engine.
 func (o *ComputeOrchestrator) Engine() *Orchestrator {
 	return o.engine
-}
-
-// SetQuotaGuard makes every create reserve through guard. Set it once, before
-// the orchestrator handles requests.
-func (o *ComputeOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
-	o.engine.SetQuotaGuard(guard)
 }
 
 // generateInstanceSuffix generates a unique container-name suffix so
@@ -383,9 +388,9 @@ func (o *ComputeOrchestrator) buildContainerSpec(profile *entities.DeviceProfile
 		Image: o.imageFromProfile(profile),
 		Env:   make(map[string]string),
 		Labels: map[string]string{
-			"trusted-platform.profile-name": profile.Name,
-			"trusted-platform.profile-id":   strconv.FormatUint(profile.ID, 10),
-			"trusted-platform.device-role":  profile.Role.String(),
+			profileNameLabel:               profile.Name,
+			profileIDLabel:                 strconv.FormatUint(profile.ID, 10),
+			"trusted-platform.device-role": profile.Role.String(),
 		},
 		TPMAccess: o.podmanConfig.EnableTPMAccess,
 	}
@@ -519,6 +524,52 @@ func (o *ComputeOrchestrator) Create(ctx context.Context, profile *entities.Devi
 		created.ID, spec.Name, profile.Name)
 
 	return managed.snapshot(), nil
+}
+
+// restoreInstances makes the containers of an earlier process instances again,
+// so that their tenants can still stop and delete them.
+func (o *ComputeOrchestrator) restoreInstances() {
+	if o.engine.podman == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	containers, err := o.engine.List(ctx, ListOptions{All: true})
+	if err != nil {
+		o.logger.Warnf("Containers of an earlier run are not known: %v", err)
+		return
+	}
+	for _, found := range containers {
+		name, ours := found.Labels[profileNameLabel]
+		if !ours {
+			continue
+		}
+		profileID, _ := strconv.ParseUint(found.Labels[profileIDLabel], 10, 64)
+		instance := &compute.Instance{
+			ID:      found.ID,
+			Name:    name,
+			Type:    compute.ComputeTypeContainer,
+			Profile: &entities.DeviceProfile{ID: profileID, Name: name},
+			Config: &compute.InstanceConfig{
+				WorkDir:     o.podmanConfig.StorageRoot,
+				NetworkMode: o.podmanConfig.DefaultNetworkMode,
+			},
+			NetworkAttachments: []compute.NetworkAttachment{},
+			CreatedAt:          found.CreatedAt,
+			UpdatedAt:          time.Now(),
+			Metadata: map[string]string{
+				"container_id":   found.ID,
+				"container_name": found.Name,
+				"image":          found.Image,
+			},
+		}
+		applyEngineContainer(instance, found)
+		managed := &managedInstance{instance: instance}
+		managed.primaryPortName.Store("")
+		managed.primaryBridgeName.Store("")
+		o.instances.Store(instance.ID, managed)
+		o.instanceCount.Add(1)
+	}
 }
 
 // loadManaged retrieves a managed instance by ID, validating the request.

@@ -219,6 +219,12 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		Arch:       o.config.Arch.OrDefault(),
 		Config:     cloneInstance(inst.instance).Config,
 	}
+	for path := range inst.growths {
+		if err := inst.settleGrowth(ctx, path); err != nil {
+			inst.mu.Unlock()
+			return nil, err
+		}
+	}
 	// The VM's quota allocation moves with it: the destination releases it
 	// when it deletes the VM.
 	if ref := inst.hold.Ref(); ref != "" && spec.Config != nil {
@@ -244,6 +250,19 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		}
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
 	}
+
+	// The destination takes the allocation over only while the quota store has
+	// it as moving. It is this VM's again when the VM stays here.
+	stay, err := inst.hold.StartMove(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	moved := false
+	defer func() {
+		if !moved {
+			stay()
+		}
+	}()
 
 	// Ask the destination daemon to launch a receiver and hand back the target.
 	endpoint, err := coordinator.PrepareIncoming(ctx, destination, spec)
@@ -311,6 +330,8 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 	if err := coordinator.Finalize(ctx, destination, spec, nil); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationFailed, Cause: &WrappedError{Msg: "destination finalize failed", Err: err}}
 	}
+
+	moved = true
 
 	// Retire the local copy: the source QEMU is quit (releasing its resources)
 	// and the bookkeeping dropped. The guest already moved, so this never goes

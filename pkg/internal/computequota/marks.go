@@ -133,6 +133,9 @@ func (h *Hold) lease(ctx context.Context) (leased context.Context, end func(), e
 	before := map[string]quota.Reservation{}
 	err = h.mark(ctx, "mark delete", func(_ *quota.Record, held []*quota.Reservation) error {
 		clear(before)
+		if held = h.guard.own(held); len(held) == 0 {
+			return errNoAllocation{}
+		}
 		for _, r := range held {
 			if _, deleting := markOf(r.Purpose.Kind, markDeleting); deleting && !r.IsExpired() {
 				return ErrDeleteRunning{ID: h.resource}
@@ -198,6 +201,9 @@ func (g *Guard) Delete(ctx context.Context, kind, id string, stored func() (stri
 	ref, err := stored()
 	if err != nil {
 		return err // also when it does not exist: a later create may use the name
+	}
+	if _, err := g.place(ctx); err != nil && ref != "" {
+		return err
 	}
 	hold, refErr := g.HoldOf(kind, id, ref)
 	if refErr != nil {
@@ -283,6 +289,9 @@ func (h *Hold) StartMove(ctx context.Context, vmID string) (end func(), err erro
 		return func() {}, nil
 	}
 	err = h.mark(ctx, "mark move", func(_ *quota.Record, held []*quota.Reservation) error {
+		if held = h.guard.own(held); len(held) == 0 {
+			return errNoAllocation{}
+		}
 		for _, r := range held {
 			if _, deleting := markOf(r.Purpose.Kind, markDeleting); deleting || !r.Committed {
 				return ErrNotTransferable{Reason: "it is being changed or deleted"}
@@ -337,7 +346,7 @@ func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, d
 			return ErrNotTransferable{Reason: "it is smaller than the VM"}
 		}
 		for _, r := range held {
-			_, hold.source, _ = strings.Cut(r.Purpose.ID, "@")
+			_, hold.source, _, _, _ = location(r.Purpose.ID)
 			r.Purpose.Kind = KindVM + markReceiving + token
 		}
 		return nil
@@ -417,8 +426,8 @@ func (w homeward) apply(scope string, held []*quota.Reservation) {
 	for _, r := range held {
 		token, claimed := markOf(r.Purpose.Kind, markReceiving)
 		_, moving := markOf(r.Purpose.Kind, markMoving)
-		_, place, _ := strings.Cut(r.Purpose.ID, "@")
-		back := r.Purpose.ID == w.purposeID && (moving || claimed)
+		allocation, place, _, _, _ := location(r.Purpose.ID)
+		back := allocation+"@"+place == w.purposeID && (moving || claimed)
 		if w.claim != "" {
 			// An Adopt whose answer was lost may have moved it here.
 			back = (claimed && token == w.claim) || strings.HasPrefix(place, scope+"/")

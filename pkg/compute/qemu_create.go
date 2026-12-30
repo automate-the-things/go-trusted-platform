@@ -101,26 +101,43 @@ func (o *QEMUOrchestrator) instanceConfig(instanceID string, spec VMSpec) *Insta
 	return cfg
 }
 
-// SetQuotaGuard makes every create reserve through guard. Set it once, before
-// the orchestrator handles requests.
-func (o *QEMUOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
-	hostname, err := os.Hostname()
-	if err != nil {
-		o.logger.Warnf("quota allocations are kept without the host's name: %v", err)
-	}
-	guard.Bind("qemu:"+hostname+":"+filepath.Clean(o.config.WorkDir), o.vmDirExists)
+// bindQuota makes every create reserve through guard.
+func (o *QEMUOrchestrator) bindQuota(guard *computequota.Guard) {
+	guard.Bind(computequota.Resources{
+		Scope: func(context.Context) (string, error) {
+			hostname, err := os.Hostname()
+			if err != nil {
+				return "", &WrappedError{Msg: "read the host's name", Err: err}
+			}
+			return "qemu:" + hostname + ":" + filepath.Clean(o.config.WorkDir), nil
+		},
+		Local:   true,
+		Exists:  o.vmDirExists,
+		Discard: o.discardVMDir,
+		DiskGB:  imageSizeGB,
+	})
 	o.quotaGuard = guard
 }
 
-// vmDirExists reports whether the VM with the work directory dir exists: a
-// create makes the directory first and a delete removes it last, so the disk in
-// it counts as long as it is there, also after a restart that forgot the VM.
+// vmDirExists reports whether the created VM with the work directory dir
+// exists: a delete removes the directory last, so the disk in it counts as long
+// as it is there, also after a restart that forgot the VM.
 func (o *QEMUOrchestrator) vmDirExists(_ context.Context, dir, _ string) (bool, error) {
 	_, err := os.Lstat(filepath.Join(o.config.WorkDir, filepath.Base(dir)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// discardVMDir removes the work directory a create of an earlier process did
+// not finish. No VM runs from it: a VM is only started once it was created. It
+// takes no lock, because a create that holds it reconciles its tenant.
+func (o *QEMUOrchestrator) discardVMDir(_ context.Context, dir, _ string) error {
+	if dir == "." || dir == ".." || dir != filepath.Base(dir) || !filepath.IsLocal(dir) {
+		return &MessageError{Msg: "not a VM's work directory: " + strconv.Quote(dir)}
+	}
+	return os.RemoveAll(filepath.Join(o.config.WorkDir, dir))
 }
 
 // endHold settles the hold of a VM after its work directory was removed, or was
