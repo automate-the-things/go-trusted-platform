@@ -171,9 +171,22 @@ orchestrator *is* wired: `409` `ErrProvisionInProgress`, `400`
 
 `DiscoverMACs` takes a profile and answers every host MAC address the
 controller reports, the primary first; REST carries them as `{"macs": [...]}`.
-A controller whose addresses cannot be read out of band gives `Unimplemented`
-(REST `501`), and one that reports no address gives `NotFound` (REST `404`), on
-every transport. `platformctl bmc mac` calls it through the daemon, or in
+Over Redfish it reads every page of the EthernetInterfaces collection, at most
+64, and follows a page link only on the same controller. The answers are the
+same on every transport:
+
+- A controller with no way to report addresses, such as one without the
+  collection, gives `Unimplemented` (REST `501`).
+- A read that fails, of the controller, of a page or of one interface, gives
+  `Unavailable` (REST `502`) with the cause. A part of the addresses is never
+  answered as all of them.
+- A controller that was read and reports no address gives `NotFound` (REST
+  `404`).
+- Profile `0` gives `InvalidArgument` (REST `400`), and a caller outside the
+  system tenant gives `PermissionDenied` (REST `403`).
+
+`platformctl bmc mac` refuses a `--profile-id` that is not a whole number from
+1 before it sends a request. It calls the verb through the daemon, or in
 process with `--bmc-host`; `platformctl bootstrap discover` calls
 `bmc.DiscoverMACs` in process.
 
@@ -272,12 +285,13 @@ Status bytes and their REST equivalents are the platform-wide table in
 | 200 | `OK` | success; `201` for `Provision` and `CreateUser` |
 | 400 | `InvalidArgument` | `ErrMissingAction`, `ErrInvalidAction`, `ErrMissingBootDevice`, `ErrInvalidBootDevice`, `ErrMissingISOURL`, `ErrInvalidISOURL`, `ErrMissingCertPEM`, `ErrMissingKeyPEM`, `ErrMissingUsername`, `ErrMissingPassword`, `ErrMissingPrivilege`, `ErrInvalidPrivilege`, `ErrInvalidUserSlot`, `ErrInvalidRequestBody`, `bmc.ErrInvalidConfig`, `bmc.ErrInvalidCertificatePEM`, `baremetal.ErrInvalidProvisionRequest`; `baremetal.ErrProfileNoBMC` (`FailedPrecondition` on gRPC) |
 | 403 | `PermissionDenied` | the caller lacks the scope or does not belong to the system tenant (§8) |
-| 404 | `NotFound` | `bmc.ErrProfileNotFound` (profile absent, **or has no BMC block, or no `ProfileStore` is wired** — all three are indistinguishable), an unknown BMC device, `baremetal.ErrProvisionNotFound` |
+| 404 | `NotFound` | `bmc.ErrProfileNotFound` (profile absent, **or has no BMC block, or no `ProfileStore` is wired** — all three are indistinguishable), an unknown BMC device, `bmc.ErrMACNotFound`, `baremetal.ErrProvisionNotFound` |
 | 409 | `AlreadyExists` | `baremetal.ErrProvisionInProgress`, `bmc.ErrSlotOccupied` |
 | 409 | `FailedPrecondition` | `bmc.ErrConnectionAccount`, `ErrEnrollDeviceHostMismatch`, `ErrBMCEnrollNoDevice`, `ErrBMCRestoreNoEnrolledDevice`, `ErrCertTrustTransitionUnavailable` |
 | 413 | — | a power body over 64 KiB |
 | 500 | `Internal` | `ErrServiceError{Operation, Cause}` wrapping any other `pkg/bmc` failure — `ErrPowerOperation`, `ErrBootDevice`, `ErrVirtualMedia`, `ErrSensorRead`, `ErrInventory`, and `ErrConnectionFailed`, which gRPC answers `Unavailable` |
-| 502 | `Unavailable` | `ErrCertTrustTransition` |
+| 501 | `Unimplemented` | `bmc.ErrMACDiscoveryUnsupported` |
+| 502 | `Unavailable` | `ErrCertTrustTransition`, `bmc.ErrMACRead` |
 | 503 | `Unavailable` | service not configured: no BMC service, enroller, restorer or baremetal orchestrator (`ErrBMCEnrollerNotAvailable`, `ErrBMCRestorerNotAvailable`, `ErrBaremetalServiceNotAvailable` on REST) |
 | 504 | `DeadlineExceeded` | `ErrRedfishPending` |
 
@@ -299,7 +313,7 @@ name.
 **A BMC that is powered off, unreachable, or refusing the credential is a REST
 `500`** with the cause in the message string. REST clients cannot tell "the
 platform broke" from "the BMC is not answering" by status code; read the
-`error` string.
+`error` string. `DiscoverMACs` is the exception: it answers `502`.
 
 ---
 
