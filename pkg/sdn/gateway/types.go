@@ -1674,6 +1674,8 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 // against it: a section here with no process is one the supervisor cannot
 // start (#631 review).
 //
+// rib precedes tunnels and transit, whose routes it writes.
+//
 // Tunnels precede fhrp because a group may name a tunnel interface, so it
 // must exist before the speaker opens its socket and outlive it on the
 // reverse stop.
@@ -1689,9 +1691,12 @@ func (c *GatewayConfig) EnabledServices() []string {
 	add(c.LoadBalancer != nil && c.LoadBalancer.Enabled, ServiceLoadBalancer)
 	add(c.NAT64 != nil && c.NAT64.Enabled, ServiceNAT64)
 	add(c.HostFW != nil && c.HostFW.Enabled, ServiceHostFW)
-	add(len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0, ServiceTunnels)
+	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
+	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
+	add(tunnels || transit, ServiceRIB)
+	add(tunnels, ServiceTunnels)
 	add(c.FHRP != nil && c.FHRP.Enabled, ServiceFHRP)
-	add(c.BGP != nil || (c.Transit != nil && c.Transit.Enabled), ServiceTransit)
+	add(transit, ServiceTransit)
 	add(c.Overlay != nil && c.Overlay.Enabled, ServiceOverlay)
 	add(c.Edge != nil && c.Edge.Enabled, ServiceEdge)
 	add(c.DHCP != nil && c.DHCP.Enabled, ServiceDHCP)

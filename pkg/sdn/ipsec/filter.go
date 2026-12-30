@@ -94,12 +94,18 @@ type nftConn interface {
 // IKE is accepted per source address only while it stays within the rate,
 // and evicted peers are dropped outright, IKE included. It implements
 // Dropper.
+//
+// In the port form (config.SinglePort) the same holds for the server's TCP
+// port alone: a packet to or from it passes only when an SA decrypted it or
+// is about to encrypt it. The rest of the interface passes unchanged. IKE
+// keeps its rate, and of an evicted peer the port, IKE and ESP are dropped.
 type Filter struct {
 	iface string
 	local netip.Addr
 	rate  uint32
 	burst uint32
 	slaac bool
+	port  portForm
 
 	mu      sync.Mutex
 	conn    nftConn
@@ -130,6 +136,7 @@ func newFilter(cfg *config.Config, conn nftConn) (*Filter, error) {
 		rate:    cfg.EffectiveIKERate(),
 		burst:   cfg.EffectiveIKEBurst(),
 		slaac:   cfg.UnderlaySLAAC,
+		port:    newPortForm(cfg, local),
 		conn:    conn,
 		evicted: make(map[netip.Addr]struct{}),
 	}, nil
@@ -168,6 +175,10 @@ func (f *Filter) Apply(ctx context.Context) error {
 		return &OpError{Op: "nftables apply", Err: err}
 	}
 
+	input, forward, output := f.inputRules(evicted, meter), f.forwardRules(evicted), f.outputRules(evicted)
+	if f.port.enabled() {
+		input, forward, output = f.portInputRules(evicted, meter), f.portForwardRules(evicted), f.portOutputRules(evicted)
+	}
 	accept := nftables.ChainPolicyAccept
 	prio := nftables.ChainPriorityRef(filterPriority)
 	chains := []struct {
@@ -175,9 +186,9 @@ func (f *Filter) Apply(ctx context.Context) error {
 		hook  *nftables.ChainHook
 		rules [][]expr.Any
 	}{
-		{chainInput, nftables.ChainHookInput, f.inputRules(evicted, meter)},
-		{chainForward, nftables.ChainHookForward, f.forwardRules(evicted)},
-		{chainOutput, nftables.ChainHookOutput, f.outputRules(evicted)},
+		{chainInput, nftables.ChainHookInput, input},
+		{chainForward, nftables.ChainHookForward, forward},
+		{chainOutput, nftables.ChainHookOutput, output},
 	}
 	for _, c := range chains {
 		chain := f.conn.AddChain(&nftables.Chain{
@@ -347,6 +358,117 @@ func (f *Filter) outputRules(evicted *nftables.Set) [][]expr.Any {
 		}, verdict(expr.VerdictAccept)),
 		verdict(expr.VerdictDrop),
 	)
+}
+
+// portInputRules is the fabric_in chain of the port form. IKE is charon's
+// alone, so what the meter does not accept is dropped, from whatever port
+// it comes. The chain's policy passes what no rule drops.
+func (f *Filter) portInputRules(evicted, meter *nftables.Set) [][]expr.Any {
+	rules := [][]expr.Any{join(f.ifname(expr.MetaKeyIIFNAME, expr.CmpOpNeq), verdict(expr.VerdictAccept))}
+	rules = append(rules, f.evictedRules(evicted, srcOffset, f.portInbound())...)
+	for _, port := range []uint16{ikePort, ikeNATTPort} {
+		rules = append(rules,
+			join(f.family(), ikePorts(port), f.addr(srcOffset), f.withinRate(meter), verdict(expr.VerdictAccept)),
+			join(l4port(unix.IPPROTO_UDP, dstOffset, port), verdict(expr.VerdictDrop)))
+	}
+	return append(rules, join(f.portInbound(), notDecrypted(), verdict(expr.VerdictDrop)))
+}
+
+// portForwardRules is the fabric_fwd chain of the port form. A packet for
+// the port that came in by the fabric must have been decrypted, and one that
+// leaves by it must be on its way into an SA, so routing the port on under
+// its own number opens no cleartext path. The chain sees a packet after
+// destination NAT: a mapping to another port number is not matched.
+func (f *Filter) portForwardRules(evicted *nftables.Set) [][]expr.Any {
+	in, out := f.ifname(expr.MetaKeyIIFNAME, expr.CmpOpEq), f.ifname(expr.MetaKeyOIFNAME, expr.CmpOpEq)
+	drop := verdict(expr.VerdictDrop)
+	return [][]expr.Any{
+		join(in, f.portInbound(), f.family(), f.addr(srcOffset), lookup(evicted), drop),
+		join(out, f.portOutbound(), f.family(), f.addr(dstOffset), lookup(evicted), drop),
+		join(in, f.portInbound(), notDecrypted(), drop),
+		join(out, f.portOutbound(), notEncrypted(), drop),
+	}
+}
+
+// portOutputRules is the fabric_out chain of the port form.
+func (f *Filter) portOutputRules(evicted *nftables.Set) [][]expr.Any {
+	rules := [][]expr.Any{join(f.ifname(expr.MetaKeyOIFNAME, expr.CmpOpNeq), verdict(expr.VerdictAccept))}
+	rules = append(rules, f.evictedRules(evicted, dstOffset, f.portOutbound())...)
+	return append(rules, join(f.portOutbound(), notEncrypted(), verdict(expr.VerdictDrop)))
+}
+
+// evictedRules drops what the port form carries of an evicted peer, whose
+// address is in field: ESP, IKE, and the packets port matches.
+func (f *Filter) evictedRules(evicted *nftables.Set, field addrField, port []expr.Any) [][]expr.Any {
+	matches := [][]expr.Any{
+		l4proto(unix.IPPROTO_ESP),
+		l4port(unix.IPPROTO_UDP, dstOffset, ikePort),
+		l4port(unix.IPPROTO_UDP, dstOffset, ikeNATTPort),
+		port,
+	}
+	rules := make([][]expr.Any, 0, len(matches))
+	for _, match := range matches {
+		rules = append(rules, join(match, f.family(), f.addr(field), lookup(evicted), verdict(expr.VerdictDrop)))
+	}
+	return rules
+}
+
+// portInbound matches what arrives of the port: on the server the packets
+// to it, on a client the packets from it.
+func (f *Filter) portInbound() []expr.Any {
+	if f.port.serving {
+		return f.portAt(dstOffset)
+	}
+	return f.portAt(srcOffset)
+}
+
+// portOutbound matches what leaves of the port, the other way round.
+func (f *Filter) portOutbound() []expr.Any {
+	if f.port.serving {
+		return f.portAt(srcOffset)
+	}
+	return f.portAt(dstOffset)
+}
+
+// portAt matches TCP with the port in field. A client matches the server's
+// address there too, since the same port of another host is not the
+// server's. The server matches the port at every address, IPv4 and IPv6: a
+// listener bound to all of them must not answer in cleartext on another one.
+func (f *Filter) portAt(field addrField) []expr.Any {
+	match := l4port(unix.IPPROTO_TCP, field, f.port.port)
+	if f.port.serving {
+		return match
+	}
+	return join(match, f.family(), f.addr(field),
+		[]expr.Any{&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: f.port.server.AsSlice()}})
+}
+
+// l4port matches proto with port as its source or destination port.
+func l4port(proto byte, field addrField, port uint16) []expr.Any {
+	offset := uint32(0)
+	if field == dstOffset {
+		offset = 2
+	}
+	return join(l4proto(proto), []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: offset, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.BigEndian.AppendUint16(nil, port)},
+	})
+}
+
+// notDecrypted matches a packet that came out of no SA.
+func notDecrypted() []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: metaKeySecpath, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{1}},
+	}
+}
+
+// notEncrypted matches a packet that is routed into no SA.
+func notEncrypted() []expr.Any {
+	return []expr.Any{
+		&expr.Rt{Register: 1, Key: rtKeyXFRM},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{1}},
+	}
 }
 
 func join(parts ...[]expr.Any) []expr.Any {

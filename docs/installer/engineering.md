@@ -858,6 +858,19 @@ control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
 the enroll-01 step refuses (`no enrollment client is configured`) and the
 attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
 
+`ACMEIdentityClient` (`nbd_overlay_acme.go`) is the enrollment client for a
+node in its initrd. It needs the node's TPM, which must hold its EK
+certificate, the control plane's `https` address, the CA bundle and the node's
+own address; it uses no datastore and writes no file. While the TPM holds an
+IDevID certificate that is valid and is for its IDevID key, the client returns
+that one and sends nothing. Otherwise it makes an ACME account key in memory,
+orders with `enroll-01`, answers the challenge on the node's address at port
+8080, and gives the IAK and IDevID certificates to the TPM, in place of ones
+that have ended. The CA bundle is its only source of trust: an address that is
+not `https`, or a bundle with no certificate in it, is refused before any
+connection, and a server the bundle does not verify is refused in the TLS
+handshake. A failure is an `IdentityEnrollError`, which names the step.
+
 ### The installer target `nbd`
 
 `checkBootModel` (`pkg/installer/diskless.go`) is `Install`'s step 0. It
