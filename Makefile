@@ -2043,6 +2043,11 @@ integration-test-iso-vm: build-devcontainer
 integration-test-pxe: build-devcontainer
 	$(call run-integration-suite,pxe)
 
+## integration-test-writerclass: Run the writerclass suite (test/integration/writerclass) in devcontainer
+.PHONY: integration-test-writerclass
+integration-test-writerclass: build-devcontainer
+	$(call run-integration-suite,writerclass)
+
 ## integration-test-registry: Run the registry suite (test/integration/registry) in devcontainer
 .PHONY: integration-test-registry
 integration-test-registry: build-devcontainer
