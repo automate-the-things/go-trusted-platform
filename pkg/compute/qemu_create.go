@@ -115,6 +115,8 @@ func (o *QEMUOrchestrator) bindQuota(guard *computequota.Guard) {
 		Exists:  o.vmDirExists,
 		Discard: o.discardVMDir,
 		DiskGB:  imageSizeGB,
+
+		DiskAtRest: o.diskAtRest,
 	})
 	o.quotaGuard = guard
 }

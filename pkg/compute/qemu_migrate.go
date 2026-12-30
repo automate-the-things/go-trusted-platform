@@ -220,7 +220,7 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		Config:     cloneInstance(inst.instance).Config,
 	}
 	for path := range inst.growths {
-		if err := inst.settleGrowth(ctx, path); err != nil {
+		if err := o.settleGrowth(ctx, inst, path); err != nil {
 			inst.mu.Unlock()
 			return nil, err
 		}

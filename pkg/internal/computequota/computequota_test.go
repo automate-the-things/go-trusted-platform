@@ -153,6 +153,7 @@ type provider struct {
 	vms     map[string]Observed
 	disks   map[string]int
 	diskErr error
+	moving  bool     // a disk may still change
 	removed []string // the generations
 	looked  func()   // called once, after the next look of a delete
 	during  func()   // called once, while the next removal runs
@@ -247,7 +248,10 @@ func cloudGuard(t *testing.T, s *records, p *provider) *Guard {
 // nodeGuard is the guard of a node whose resources only it can look at.
 func nodeGuard(t *testing.T, s *records, p *provider, node string) *Guard {
 	t.Helper()
-	return s.guard(t, Resources{Scope: scopeNamed(node), Local: true, Exists: p.exists, DiskGB: p.diskGB})
+	return s.guard(t, Resources{
+		Scope: scopeNamed(node), Local: true, Exists: p.exists, DiskGB: p.diskGB,
+		DiskAtRest: func(context.Context, string, string) bool { return !p.moving },
+	})
 }
 
 func asTenant() context.Context { return WithCaller(context.Background(), testTenant) }
@@ -469,7 +473,7 @@ func TestGrowth_UnknownIsDecidedByTheDisk(t *testing.T) {
 		store.requireUse(t, 1, 15, 0)
 	})
 	t.Run("not grown", func(t *testing.T) {
-		store, _, _, growth := grow(t)
+		store, disk, g, growth := grow(t)
 		outcome, err := growth.Settle(asTenant(), Unknown)
 		require.NoError(t, err)
 		assert.Equal(t, Unknown, outcome, "it may still grow")
@@ -478,7 +482,13 @@ func TestGrowth_UnknownIsDecidedByTheDisk(t *testing.T) {
 		store.expire(t, time.Second)
 		outcome, err = growth.Settle(asTenant(), Unknown)
 		require.NoError(t, err)
-		assert.Equal(t, NotGrown, outcome)
+		assert.Equal(t, Unknown, outcome, "time does not end a resize")
+		disk.moving = true
+		assert.False(t, g.reconcile(asTenant(), testTenant))
+		store.requireUse(t, 1, 10, 5)
+
+		disk.moving = false
+		assert.True(t, g.reconcile(asTenant(), testTenant))
 		store.requireUse(t, 1, 10, 0)
 	})
 	t.Run("disk not readable", func(t *testing.T) {

@@ -85,8 +85,9 @@ func (h *Hold) Grow(ctx context.Context, path string, sizeGB, diskGB int) (*Grow
 
 // Settle makes the growth use or returns it. For an unknown outcome it looks at
 // the disk: one that has the new size has grown, and one that has not may still
-// grow until the reservation expires. It returns what is known then; an
-// Unknown growth stays taken, and Settle is called again for it.
+// grow, however much time has passed. It returns what is known then; an Unknown
+// growth stays taken, and Settle is called again for it, with NotGrown once
+// nothing can change the disk any more.
 func (w *Growth) Settle(ctx context.Context, outcome Outcome) (Outcome, error) {
 	if w == nil {
 		return outcome, nil
@@ -116,8 +117,6 @@ func (w *Growth) Settle(ctx context.Context, outcome Outcome) (Outcome, error) {
 			return Unknown, err
 		case size >= w.sizeGB:
 			outcome = Grown
-		case record.Reservations[at].IsExpired():
-			outcome = NotGrown
 		default:
 			return Unknown, nil
 		}

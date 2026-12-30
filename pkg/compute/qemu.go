@@ -101,6 +101,8 @@ type QEMUOrchestrator struct {
 	// quotaGuard reserves each VM from its tenant's quota: see bindQuota.
 	quotaGuard *computequota.Guard
 	quotaSlot  computequota.Slot
+	// growing has the VM of each disk path whose last growth is not settled.
+	growing sync.Map
 
 	// netMonitorFor returns a running VM's monitor for interface management.
 	// Overridable seam for tests; defaults to defaultNetMonitorFor.
@@ -1042,6 +1044,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	delete(o.instanceToPort, instanceID)
 	delete(o.instances, instanceID)
 	o.mu.Unlock()
+	for path := range qemuInst.growths {
+		o.growing.Delete(path)
+	}
 
 	// The VM is gone: its tenant gets the amounts back.
 	if removeErr != nil {
