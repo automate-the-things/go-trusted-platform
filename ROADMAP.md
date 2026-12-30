@@ -15,13 +15,13 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **ca** — the stack's CA and ACME, re-exported through the go-quicbaas SDK — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, cluster start with one founder: the first control-plane node founds alone and the others join, also while the cluster runs; go-qrdb's RaftOperator adds, promotes and replaces members; whether the platform's own bootstrap, join and leave calls end is the project owner's decision — [#4105](../../issues/4105), [docs/plans/4105.md](docs/plans/4105.md) — blocked: slice `read-only-cluster-service` waits on that decision; the rest waits on go-quicbaas `cluster` (go-quicbaas#4325)
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
+- **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, every credential verb answers the caller's own tenant, the system tenant included, and expiry is done in each tenant — [#4420](../../issues/4420), [docs/plans/4420.md](docs/plans/4420.md) — open: slice `system-side-own-tenant` waits on nothing
 - **gateway** — `gatewayd`, a separate binary with independently enabled service sections — [docs/gateway/](docs/gateway/) — done
 - **health** — per-subsystem health that no hung probe blocks — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **iam** — the stack's IAM, OIDC and RBAC, re-exported — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ima** — Linux IMA provisioned on installed nodes — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ipxe** — the first executable of an unprovisioned machine, chosen at network boot for legacy-BIOS and UEFI PXE ROMs — [docs/ipxe/](docs/ipxe/) — done
-- **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
+- **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, every key and secret call carries the caller's tenant — [#4427](../../issues/4427), [docs/plans/4427.md](docs/plans/4427.md) — open: slice `secret-calls-carry-the-tenant` waits on nothing
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **proxy** — an attestation-aware reverse proxy — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **secrets** — secret URIs resolved in configuration — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -180,8 +180,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
 - **idevid-chain** — the certificate chain of a device's identity with the server's verdict, on every transport; the console shows it — [#4361](../../issues/4361), [docs/plans/4361.md](docs/plans/4361.md) — open
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
-- **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**
-- **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259) — blocked: **shared-files**, **kubernetes-csi**
+- **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — [plan](docs/plans/4258.md) — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**; the kernel option and the refusal of shared folders wait on nothing
+- **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259), [plan](docs/plans/4259.md) — blocked: **shared-files**, **kubernetes-csi**, **kubernetes-cluster**, go-quicbaas `file-mount`
 - **sdk-secure-storage** — the go-quicbaas secure storage service through `sdk/go` and `platformctl secure-storage` — [#3018](../../issues/3018) — open
 - **plugin-listener-rate-limit** — the stack's pre-authentication rate limit on a plugin unit's granted port, in the go-quicbaas host's listener — [#3017](../../issues/3017) — open
 - **sdk-replication** — go-objstore replication and go-blockstore's replicated provider through `sdk/go` — [#3020](../../issues/3020) — open
