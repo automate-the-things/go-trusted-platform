@@ -54,10 +54,10 @@ func fingerprintBindingHook(t *testing.T, f *webhookIdentityFixture) (func(*x509
 	return finalize, grpcSvc
 }
 
-// Owner ruling 1234, first half: the fingerprint recorded at enrolment is
-// advisory and replaceable until the install-complete webhook presents it. A
-// re-enrolment while installing replaces it, so the earlier IDevID is refused
-// and the later one completes the install.
+// The fingerprint recorded at enrolment is advisory and replaceable until the
+// install-complete webhook presents it. A re-enrolment while installing
+// replaces it, so the earlier IDevID is refused and the later one completes
+// the install.
 func TestPXEIdentityHook_ReEnrolmentBeforeCompletionReplacesTheFingerprint(t *testing.T) {
 	ctx := context.Background()
 	f := newWebhookIdentityFixture(t)
@@ -81,10 +81,9 @@ func TestPXEIdentityHook_ReEnrolmentBeforeCompletionReplacesTheFingerprint(t *te
 	assert.Equal(t, pxe.StateInstallComplete, f.state(t))
 }
 
-// Owner ruling 1234, second half: once the install-complete webhook has
-// presented the fingerprint it is binding. A later enrolment is not failed,
-// but it does not change the recorded fingerprint, and its IDevID is refused
-// by the webhook.
+// Once the install-complete webhook has presented the fingerprint it is
+// binding. A later enrolment is not failed, but it does not change the
+// recorded fingerprint, and its IDevID is refused by the webhook.
 func TestPXEIdentityHook_EnrolmentAfterCompletionKeepsTheBindingFingerprint(t *testing.T) {
 	ctx := context.Background()
 	f := newWebhookIdentityFixture(t)
