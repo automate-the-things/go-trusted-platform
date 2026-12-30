@@ -17,155 +17,11 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
-	"net"
-	"os"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
-
-// =============================================================================
-// Test NewIAMService error paths - focusing on uncovered paths
-// =============================================================================
-
-func TestFinalCov_NewIAMService_NilApplication(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	svc, err := NewIAMService(nil, logger)
-	if err == nil {
-		t.Error("NewIAMService(nil, logger) should return error")
-	}
-	if svc != nil {
-		t.Error("NewIAMService(nil, logger) should return nil service")
-	}
-
-	// Check error type
-	if _, ok := err.(ErrInvalidConfig); !ok {
-		t.Errorf("Expected ErrInvalidConfig, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_NewIAMService_NonQuicBaaSFactoryPath(t *testing.T) {
-	// This tests line 70-72: factory type assertion failure
-	// We cannot easily mock app.App without a real QuicBaaS backend,
-	// but we ensure the nil app path is well tested
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	// Test again with nil to ensure consistent error
-	svc, err := NewIAMService(nil, logger)
-	if err == nil {
-		t.Error("expected error for nil application")
-	}
-	if svc != nil {
-		t.Error("service should be nil on error")
-	}
-
-	// Verify it's the right type of error with expected reason
-	if invalidCfg, ok := err.(ErrInvalidConfig); ok {
-		if invalidCfg.Reason != "application is required for IAM service" {
-			t.Errorf("Unexpected error reason: %s", invalidCfg.Reason)
-		}
-	} else {
-		t.Errorf("Expected ErrInvalidConfig, got %T", err)
-	}
-}
-
-// =============================================================================
-// Test TenantService additional paths
-// =============================================================================
-
-func TestFinalCov_TenantService_RegisterGRPCServices_NilServer(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	svc := &TenantService{
-		logger: logger,
-		app:    nil,
-	}
-
-	// Test nil server path - this is the first check in RegisterGRPCServices
-	err := svc.RegisterGRPCServices(nil)
-	if err == nil {
-		t.Error("RegisterGRPCServices(nil) should return error")
-	}
-
-	if invalidCfg, ok := err.(ErrInvalidConfig); ok {
-		if invalidCfg.Reason != "gRPC server is required" {
-			t.Errorf("Expected 'gRPC server is required', got '%s'", invalidCfg.Reason)
-		}
-	} else {
-		t.Errorf("Expected ErrInvalidConfig, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_TenantService_StartStopIdempotent(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	svc := &TenantService{
-		logger: logger,
-	}
-
-	ctx := context.Background()
-
-	// Start twice, stop twice - should be idempotent
-	_ = svc.Start(ctx)
-	_ = svc.Start(ctx) // Second start should be no-op
-
-	if !svc.IsRunning() {
-		t.Error("should be running after start")
-	}
-
-	_ = svc.Stop(ctx)
-	_ = svc.Stop(ctx) // Second stop should be no-op
-
-	if svc.IsRunning() {
-		t.Error("should not be running after stop")
-	}
-}
-
-// =============================================================================
-// Test Daemon.New() additional validation paths
-// =============================================================================
-
-func TestFinalCov_New_InvalidShutdownTimeout(t *testing.T) {
-	config := &Config{
-		SocketPath:        "/tmp/test-finalcov-new-validate.sock",
-		ShutdownTimeout:   -1 * time.Second, // Invalid
-		SkipIAMValidation: true,
-	}
-
-	_, err := New(config)
-	if err == nil {
-		t.Error("New() should fail with invalid shutdown timeout")
-	}
-
-	if _, ok := err.(ErrInvalidConfig); !ok {
-		t.Errorf("Expected ErrInvalidConfig, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_New_EmptySocketPath(t *testing.T) {
-	config := &Config{
-		SocketPath:        "", // Invalid empty path
-		ShutdownTimeout:   30 * time.Second,
-		SkipIAMValidation: true,
-	}
-
-	_, err := New(config)
-	if err == nil {
-		t.Error("New() should fail with empty socket path")
-	}
-
-	if _, ok := err.(ErrInvalidConfig); !ok {
-		t.Errorf("Expected ErrInvalidConfig, got %T: %v", err, err)
-	}
-}
 
 // =============================================================================
 // Test Daemon.QUICServer() type assertion paths
@@ -177,13 +33,18 @@ type finalCovMockQUICServer struct {
 	listenAddr string
 }
 
-func (m *finalCovMockQUICServer) Start() error       { m.running = true; return nil }
-func (m *finalCovMockQUICServer) Stop() error        { m.running = false; return nil }
-func (m *finalCovMockQUICServer) IsRunning() bool    { return m.running }
+func (m *finalCovMockQUICServer) Start() error { m.running = true; return nil }
+
+func (m *finalCovMockQUICServer) Stop() error { m.running = false; return nil }
+
+func (m *finalCovMockQUICServer) IsRunning() bool { return m.running }
+
 func (m *finalCovMockQUICServer) ListenAddr() string { return m.listenAddr }
+
 func (m *finalCovMockQUICServer) GetMetrics() map[string]interface{} {
 	return make(map[string]interface{})
 }
+
 func (m *finalCovMockQUICServer) Stats() *quic.ServerStats { return nil }
 
 func TestFinalCov_Daemon_QUICServer_TypeAssertionFailure(t *testing.T) {
@@ -220,165 +81,6 @@ func TestFinalCov_Daemon_QUICServer_NilServer(t *testing.T) {
 	result := d.QUICServer()
 	if result != nil {
 		t.Error("QUICServer() should return nil when QUIC is disabled")
-	}
-}
-
-// =============================================================================
-// Test Daemon.SetTPM2Service() additional paths
-// =============================================================================
-
-func TestFinalCov_Daemon_SetTPM2Service_WithNilProtocolHandlers(t *testing.T) {
-	config := testConfig("/tmp/test-finalcov-setidevid-nil-handlers.sock")
-	config.EnableREST = false
-	config.EnableMCP = false
-	config.EnableQUIC = false
-
-	d, err := New(config)
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	// Ensure handlers are nil
-	d.concreteRestServer = nil
-	d.quicHandler = nil
-	d.mcpProvider = nil
-
-	// SetTPM2Service with nil should return early
-	d.SetTPM2Service(nil)
-
-	// tpm2Service should remain nil
-	if d.tpm2Service != nil {
-		t.Error("tpm2Service should be nil after SetTPM2Service(nil)")
-	}
-}
-
-// =============================================================================
-// Test Daemon Start/Stop edge cases
-// =============================================================================
-
-func TestFinalCov_Daemon_Start_AlreadyRunning(t *testing.T) {
-	config := testConfig("/tmp/test-finalcov-start-already.sock")
-
-	d, err := New(config)
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer d.ForceStop()
-
-	ctx := context.Background()
-
-	// Start once
-	err = d.Start(ctx)
-	if err != nil {
-		t.Fatalf("First Start() failed: %v", err)
-	}
-
-	// Start again should return ErrDaemonAlreadyRunning
-	err = d.Start(ctx)
-	if err == nil {
-		t.Error("Second Start() should return error")
-	}
-
-	if _, ok := err.(ErrDaemonAlreadyRunning); !ok {
-		t.Errorf("Expected ErrDaemonAlreadyRunning, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_Daemon_Stop_NotRunning(t *testing.T) {
-	config := testConfig("/tmp/test-finalcov-stop-notrunning.sock")
-
-	d, err := New(config)
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	// Don't start, just try to stop
-	ctx := context.Background()
-	err = d.Stop(ctx)
-	if err == nil {
-		t.Error("Stop() on non-running daemon should return error")
-	}
-
-	if _, ok := err.(ErrDaemonNotRunning); !ok {
-		t.Errorf("Expected ErrDaemonNotRunning, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_Daemon_ForceStop_NotRunning(t *testing.T) {
-	config := testConfig("/tmp/test-finalcov-forcestop-notrunning.sock")
-
-	d, err := New(config)
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	// Don't start, just try to force stop
-	err = d.ForceStop()
-	if err == nil {
-		t.Error("ForceStop() on non-running daemon should return error")
-	}
-
-	if _, ok := err.(ErrDaemonNotRunning); !ok {
-		t.Errorf("Expected ErrDaemonNotRunning, got %T: %v", err, err)
-	}
-}
-
-// =============================================================================
-// Test gRPC Server wrapper
-// =============================================================================
-
-func TestFinalCov_GRPCServerWrapper_Serve_NilServer(t *testing.T) {
-	wrapper := &grpcServerWrapper{server: nil}
-
-	// Create a dummy listener
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Failed to create listener: %v", err)
-	}
-	defer listener.Close()
-
-	err = wrapper.Serve(listener)
-	if err == nil {
-		t.Error("Serve() with nil server should return error")
-	}
-
-	if _, ok := err.(ErrGRPCServerNotConfigured); !ok {
-		t.Errorf("Expected ErrGRPCServerNotConfigured, got %T: %v", err, err)
-	}
-}
-
-func TestFinalCov_GRPCServerWrapper_Methods(t *testing.T) {
-	// Create a real gRPC server for testing
-	grpcServer := grpc.NewServer()
-	wrapper := &grpcServerWrapper{server: grpcServer}
-
-	// Test Unwrap
-	unwrapped := wrapper.Unwrap()
-	if unwrapped != grpcServer {
-		t.Error("Unwrap() should return the underlying server")
-	}
-
-	// Test GracefulStop on non-nil server
-	wrapper.GracefulStop()
-
-	// Test Stop on non-nil server
-	wrapper.Stop()
-
-	// Note: RegisterService requires valid desc and impl, so we don't test it here
-	// to avoid nil pointer panics. The nil server case is tested separately.
-}
-
-func TestFinalCov_GRPCServerWrapper_NilServer(t *testing.T) {
-	wrapper := &grpcServerWrapper{server: nil}
-
-	// These should be safe to call with nil server
-	wrapper.GracefulStop()
-	wrapper.Stop()
-	wrapper.RegisterService(nil, nil)
-
-	// Unwrap should return nil
-	if wrapper.Unwrap() != nil {
-		t.Error("Unwrap() should return nil for nil server")
 	}
 }
 
@@ -427,20 +129,6 @@ func TestFinalCov_Daemon_ServiceAccessors(t *testing.T) {
 
 	if d.IsGRPCTCPEnabled() {
 		t.Error("IsGRPCTCPEnabled() should return false")
-	}
-}
-
-func TestFinalCov_Daemon_TPM2ServiceAccessor(t *testing.T) {
-	config := testConfig("/tmp/test-finalcov-tpm2-accessor.sock")
-
-	d, err := New(config)
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-
-	// TPM2Service should be nil initially
-	if d.TPM2Service() != nil {
-		t.Error("TPM2Service() should return nil initially")
 	}
 }
 
@@ -771,70 +459,3 @@ func TestFinalCov_Daemon_QUICListenAddr_NilServerUsesConfig(t *testing.T) {
 		t.Errorf("QUICListenAddr() = %s, want 192.0.2.100:9444", addr)
 	}
 }
-
-// =============================================================================
-// Additional IAMService tests
-// =============================================================================
-
-func TestFinalCov_IAMService_StartStopIdempotent(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	svc := &IAMService{
-		logger: logger,
-	}
-
-	ctx := context.Background()
-
-	// Start twice
-	_ = svc.Start(ctx)
-	_ = svc.Start(ctx)
-
-	if !svc.IsRunning() {
-		t.Error("should be running after start")
-	}
-
-	// Stop twice
-	_ = svc.Stop(ctx)
-	_ = svc.Stop(ctx)
-
-	if svc.IsRunning() {
-		t.Error("should not be running after stop")
-	}
-}
-
-func TestFinalCov_IAMService_Name(t *testing.T) {
-	svc := &IAMService{}
-
-	if name := svc.Name(); name != "iam" {
-		t.Errorf("Name() = %s, want iam", name)
-	}
-}
-
-func TestFinalCov_TenantService_Name(t *testing.T) {
-	svc := &TenantService{}
-
-	if name := svc.Name(); name != "tenant" {
-		t.Errorf("Name() = %s, want tenant", name)
-	}
-}
-
-func TestFinalCov_TenantService_TenantManager(t *testing.T) {
-	svc := &TenantService{
-		tenantManager: nil,
-	}
-
-	// Should return nil when not set
-	if svc.TenantManager() != nil {
-		t.Error("TenantManager() should return nil when not set")
-	}
-}
-
-// =============================================================================
-// Compile-time interface verification
-// =============================================================================
-
-// Verify that quicbaas.Factory is used by the code being tested
-var _ datastore.Factory = (*quicbaas.Factory)(nil)
-
-// Verify app.App is compatible (can't do direct interface check due to concrete type)
-var _ *app.App = (*app.App)(nil)

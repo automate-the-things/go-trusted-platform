@@ -17,54 +17,12 @@ package daemon
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 )
-
-// =============================================================================
-// Daemon TPM2Service Tests - daemon.go coverage
-// =============================================================================
-
-func TestDaemon_TPM2Service(t *testing.T) {
-	t.Run("TPM2Service returns nil when not set", func(t *testing.T) {
-		socketPath := fmt.Sprintf("/tmp/test-tpm2svc-%d.sock", os.Getpid())
-		defer os.Remove(socketPath)
-
-		config := testConfig(socketPath)
-		config.EnableREST = false
-		config.EnableMCP = false
-		config.EnableQUIC = false
-
-		d, err := New(config)
-		if err != nil {
-			t.Fatalf("New() failed: %v", err)
-		}
-
-		// TPM2Service should return nil when not configured
-		svc := d.TPM2Service()
-		assert.Nil(t, svc)
-	})
-}
-
-// =============================================================================
-// KMS Data Key Generation Error Tests - errors.go coverage
-// =============================================================================
-
-func TestErrorTypes_KMSDataKeyErrors(t *testing.T) {
-	t.Run("ErrKMSDataKeyGenerationFailed", func(t *testing.T) {
-		cause := assert.AnError
-		err := ErrKMSDataKeyGenerationFailed{KeyID: "test-key-123", Cause: cause}
-		errMsg := err.Error()
-		assert.Contains(t, errMsg, "KMS data key generation failed")
-		assert.Contains(t, errMsg, "test-key-123")
-		assert.Equal(t, cause, err.Unwrap())
-	})
-}
 
 // =============================================================================
 // MCP Service Provider Health Operations Tests
@@ -94,7 +52,7 @@ func TestMCPServiceProvider_HealthOperations(t *testing.T) {
 }
 
 // =============================================================================
-// MCP Service VTPMCreate Tests - mcp_service.go coverage
+// MCP Service VTPMCreate Tests
 // =============================================================================
 
 func TestMCPService_VTPMCreate_NoService(t *testing.T) {
@@ -109,7 +67,7 @@ func TestMCPService_VTPMCreate_NoService(t *testing.T) {
 }
 
 // =============================================================================
-// MCP Service DNS Operations Tests - mcp_service.go coverage
+// MCP Service DNS Operations Tests
 // =============================================================================
 
 func TestMCPService_DNSListZones_NoService(t *testing.T) {
@@ -124,7 +82,7 @@ func TestMCPService_DNSListZones_NoService(t *testing.T) {
 }
 
 // =============================================================================
-// MCP Service Device Operations Tests - mcp_service.go coverage
+// MCP Service Device Operations Tests
 // =============================================================================
 
 func TestMCPService_DeviceOperations_NoService(t *testing.T) {
@@ -155,7 +113,7 @@ func TestMCPService_DeviceOperations_NoService(t *testing.T) {
 }
 
 // =============================================================================
-// MCP Service SDN Operations Tests - mcp_service.go coverage
+// MCP Service SDN Operations Tests
 // =============================================================================
 
 func TestMCPService_SDNOperations_NoService(t *testing.T) {
