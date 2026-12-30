@@ -214,7 +214,7 @@ func (t *redfishTransport) linkPath(from, link string) (string, error) {
 	if err != nil {
 		return "", ErrRedfishLink{Link: link, Cause: err}
 	}
-	if link == "" {
+	if link == "" || !sameOrigin(page, target) {
 		return "", ErrRedfishLink{Link: link}
 	}
 	return target.RequestURI(), nil

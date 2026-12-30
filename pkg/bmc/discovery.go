@@ -245,7 +245,7 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 		for i := range collection.Members {
 			mac, err := interfaceMAC(ctx, rc, page, collection.Members[i].ODataID)
 			if err != nil {
-				continue
+				return nil, ErrMACRead{Address: config.Address, Path: collection.Members[i].ODataID, Cause: err}
 			}
 			if !isValidMAC(mac) {
 				continue
@@ -258,7 +258,7 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 			macs = append(macs, mac)
 		}
 
-		if true {
+		if collection.NextLink == "" {
 			break
 		}
 		next, err := rc.transport.linkPath(page, collection.NextLink)
