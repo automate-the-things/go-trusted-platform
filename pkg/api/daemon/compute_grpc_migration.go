@@ -82,7 +82,8 @@ func (s *ComputeGRPCService) PrepareMigration(ctx context.Context, req *platform
 		spec.Config.Metadata = map[string]string{computequota.RefKey: ref}
 	}
 
-	handle, err := receiver.ReceiveIncoming(ctx, spec)
+	// The allocation the VM brings must be one the authenticated peer may move.
+	handle, err := receiver.ReceiveIncoming(withComputeCaller(ctx), spec)
 	if err != nil {
 		s.logger.Error(err, "Failed to prepare migration receiver", "vm_name", spec.VMName)
 		return nil, prepareMigrationErrToStatus(err)

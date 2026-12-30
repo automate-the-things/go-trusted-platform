@@ -22,6 +22,10 @@ var (
 	// type or an image is.
 	errSizeNotReported = errors.New("gcp compute: GCE reports no size")
 
+	// errIDNotReported is returned when GCE names no numeric ID of an instance
+	// that is to be deleted. Its name alone could be another instance's by then.
+	errIDNotReported = errors.New("gcp compute: GCE reports no instance ID")
+
 	// ErrShieldedVMUnsupported is returned when the launch configuration would
 	// not yield a vTPM-backed Shielded VM (e.g. the source image or machine
 	// type cannot enable the vTPM).

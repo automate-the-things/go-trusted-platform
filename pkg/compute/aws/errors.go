@@ -40,6 +40,9 @@ var (
 	// errSizeNotReported is returned when EC2 does not say how large an
 	// instance type or an image is.
 	errSizeNotReported = errors.New("aws compute: EC2 reports no size")
+
+	// errAccountUnknown is the cause when STS names no account.
+	errAccountUnknown = errors.New("aws compute: the account of the credentials is not known")
 )
 
 // ConfigError is a typed error describing an invalid AWS provider

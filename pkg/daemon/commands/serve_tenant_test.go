@@ -136,13 +136,19 @@ func TestPlatformTenantID_NilAppNamesNone(t *testing.T) {
 type guardedOrchestrator struct {
 	compute.Orchestrator
 	guard *computequota.Guard
+	slot  computequota.Slot
 }
 
-func (o *guardedOrchestrator) SetQuotaGuard(guard *computequota.Guard) { o.guard = guard }
+// newGuardedOrchestrator registers its guard as every orchestrator does.
+func newGuardedOrchestrator() *guardedOrchestrator {
+	o := &guardedOrchestrator{}
+	computequota.Register(o, &o.slot, func(guard *computequota.Guard) { o.guard = guard })
+	return o
+}
 
 func TestGuardCompute_WithoutAManagerDefaultsHold(t *testing.T) {
 	ctx := computequota.WithOperator(context.Background())
-	orch := &guardedOrchestrator{}
+	orch := newGuardedOrchestrator()
 	require.NoError(t, guardCompute(logging.NewLogger(0, nil), &daemon.Config{ComputeOrchestrator: orch}, memoryTestQuotas(t)))
 
 	allowed := tenant.DefaultConfig().DefaultComputeQuota.MaxVMs
@@ -162,7 +168,7 @@ func TestGuardCompute_SharesTheManagersCount(t *testing.T) {
 	quotas := memoryTestQuotas(t)
 	mgr, err := newIAMOnlyTenantManager(knownTenantClient{}, stubRoleClient{}, quotas)
 	require.NoError(t, err)
-	orch := &guardedOrchestrator{}
+	orch := newGuardedOrchestrator()
 	require.NoError(t, guardCompute(logging.NewLogger(0, nil), &daemon.Config{
 		ComputeOrchestrator: orch, PlatformTenantManager: mgr, PlatformTenantID: "system-tenant",
 	}, quotas))
@@ -192,7 +198,7 @@ func TestGuardCompute_SharesTheManagersCount(t *testing.T) {
 }
 
 func TestGuardCompute_RefusesACallerThatIsNobody(t *testing.T) {
-	orch := &guardedOrchestrator{}
+	orch := newGuardedOrchestrator()
 	require.NoError(t, guardCompute(logging.NewLogger(0, nil), &daemon.Config{ComputeOrchestrator: orch}, memoryTestQuotas(t)))
 	_, err := orch.guard.Reserve(context.Background(), computequota.KindVM, "vm", 0, 0, 0)
 	require.ErrorAs(t, err, new(computequota.ErrNoTenant))
@@ -201,6 +207,6 @@ func TestGuardCompute_RefusesACallerThatIsNobody(t *testing.T) {
 func TestGuardCompute_RefusesAnUnguardedOrchestrator(t *testing.T) {
 	logger := logging.NewLogger(0, nil)
 	require.NoError(t, guardCompute(logger, &daemon.Config{}, memoryTestQuotas(t)))
-	err := guardCompute(logger, &daemon.Config{ComputeOrchestrator: struct{ compute.Orchestrator }{}}, memoryTestQuotas(t))
+	err := guardCompute(logger, &daemon.Config{ComputeOrchestrator: &struct{ compute.Orchestrator }{}}, memoryTestQuotas(t))
 	require.ErrorAs(t, err, new(errComputeWithoutQuota))
 }

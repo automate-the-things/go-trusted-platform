@@ -265,8 +265,7 @@ type trackedReceiver struct {
 	// spec is the migration the receiver was prepared for; a committed
 	// receiver is adopted as an instance from it.
 	spec MigrationSpec
-	// hold is what the VM takes of its tenant's quota: the allocation it
-	// brought, or one of this host's caller.
+	// hold is the quota allocation the VM brought.
 	hold *computequota.Hold
 	// endLifetime stops the receiver's lifetime watch once it is finalized
 	// or reaped.
@@ -705,8 +704,8 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	}, nil
 }
 
-// receiveHold takes what the arriving VM needs: the allocation it brings, when
-// that covers the receiver's machine, else from the caller's tenant.
+// receiveHold takes over the allocation the arriving VM brings, which must cover
+// the receiver's machine. A VM that brings none is refused.
 func (o *QEMUOrchestrator) receiveHold(ctx context.Context, spec MigrationSpec) (*computequota.Hold, error) {
 	if o.quotaGuard == nil {
 		return nil, nil

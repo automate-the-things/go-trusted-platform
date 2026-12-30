@@ -128,6 +128,9 @@ func (h *Hold) mark(ctx context.Context, operation string, apply func(record *qu
 // gives the lease up, for a resource that is not gone. The returned context
 // ends while the lease still stands.
 func (h *Hold) lease(ctx context.Context) (leased context.Context, end func(), err error) {
+	if h == nil {
+		return nil, nil, errNoAllocation{}
+	}
 	token := uuid.NewString()
 	until := time.Now().Add(leaseTime)
 	before := map[string]quota.Reservation{}
@@ -184,68 +187,140 @@ func (h *Hold) StartDelete(ctx context.Context) (keep func(), err error) {
 	return end, err
 }
 
-// Delete runs remove for the resource and then returns what it takes. stored
-// reads the reference kept with the resource. remove reports whether the
-// resource is known to be gone: a removal that is only under way keeps the
-// amounts until a lookup finds it gone. notFound tells the error of a resource
-// that does not exist.
+// Observed is what a delete saw of a resource.
+type Observed struct {
+	// Ref is the quota reference kept with the resource, or empty.
+	Ref string
+	// Generation is an ID the provider gives no other resource, also not one
+	// that has the same name later.
+	Generation string
+}
+
+// Delete runs remove for the resource and then returns what it takes. observe
+// looks the resource up; its error, also that there is none, ends the delete.
+// remove acts on the observed generation only and reports whether the resource
+// is known to be gone: a removal that is only under way keeps the amounts until
+// a lookup finds it gone. notFound tells the error of a resource that does not
+// exist.
 //
-// Providers remove by a name that another create can use again once it is free.
-// So one delete at a time holds the allocation, reads the reference again and
-// only then removes; a concurrent delete waits for it and removes nothing.
-func (g *Guard) Delete(ctx context.Context, kind, id string, stored func() (string, error), notFound func(error) bool, remove func(ctx context.Context) (gone bool, err error)) error {
-	if g == nil {
-		_, err := remove(ctx)
-		return err
-	}
-	ref, err := stored()
+// A provider may remove by a name that another create can use again once it is
+// free. So one delete at a time holds the allocation, or the name when there is
+// no allocation, looks again and only then removes. A delete that finds
+// another generation then removes nothing: what it was for is gone.
+func (g *Guard) Delete(ctx context.Context, kind, id string, observe func(ctx context.Context) (Observed, error), notFound func(error) bool, remove func(ctx context.Context, generation string) (gone bool, err error)) error {
+	seen, err := observe(ctx)
 	if err != nil {
-		return err // also when it does not exist: a later create may use the name
-	}
-	if _, err := g.place(ctx); err != nil && ref != "" {
 		return err
 	}
-	hold, refErr := g.HoldOf(kind, id, ref)
-	if refErr != nil {
-		g.logger.Error(refErr, "quota amount not given back", "id", id)
-	}
-	if hold == nil {
-		_, err := remove(ctx)
+	if g == nil {
+		_, err := remove(ctx, seen.Generation)
 		return err
+	}
+	if _, err := g.place(ctx); err != nil {
+		return err
+	}
+	hold, err := g.HoldOf(kind, id, seen.Ref)
+	if err != nil {
+		g.logger.Error(err, "quota amount not given back", "id", id)
 	}
 
 	leased, end, err := hold.lease(ctx)
 	if errors.As(err, new(ErrDeleteRunning)) {
 		return hold.awaitDelete(ctx)
 	}
-	unaccounted := errors.As(err, new(errNoAllocation))
-	switch {
-	case unaccounted:
-		leased, end = ctx, func() {}
-	case err != nil:
+	if errors.As(err, new(errNoAllocation)) {
+		leased, end, err = g.leaseName(ctx, kind, id)
+	}
+	if err != nil {
 		return err
 	}
 
-	now, err := stored()
+	now, err := observe(leased)
 	switch {
 	case err != nil && !notFound(err):
 		end()
 		return err
-	case err != nil || now != ref:
-		// The resource this delete is for is gone; the name may be another's.
+	case err != nil || now != seen:
+		end()
 		hold.GiveBack(ctx)
 		return nil
 	}
-	gone, err := remove(leased)
+	gone, err := remove(leased, seen.Generation)
 	if err != nil && !notFound(err) {
 		end()
 		return err
 	}
-	if gone = gone || err != nil; !gone {
+	if gone = gone || err != nil; !gone || hold == nil {
 		end()
 	}
 	hold.End(ctx, gone)
 	return nil
+}
+
+// leaseName makes this the one delete that may remove the resource with the ID,
+// for a resource no allocation accounts for. The lease is a reservation of
+// nothing in the platform's record, where every node sees it. It waits for a
+// delete that has the lease.
+func (g *Guard) leaseName(ctx context.Context, kind, id string) (leased context.Context, end func(), err error) {
+	platform, err := g.tenantOf(WithOperator(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	place := g.known() + "/" + id
+	lease := &quota.Reservation{
+		ID: uuid.NewString(), TenantID: platform, Resource: quota.ResourceVMs,
+		Purpose: quota.Purpose{Kind: kind + markDeleting + uuid.NewString(), ID: uuid.NewString() + "@" + place},
+	}
+	take := func(record *quota.Record) error {
+		var ended []*quota.Reservation
+		for _, r := range record.Reservations {
+			_, deleting := markOf(r.Purpose.Kind, markDeleting)
+			if _, at, _, _, _ := location(r.Purpose.ID); !deleting || at != place {
+				continue
+			}
+			if !r.IsExpired() {
+				return ErrDeleteRunning{ID: id}
+			}
+			if r.Amount == 0 {
+				ended = append(ended, r)
+			}
+		}
+		giveBack(record, ended)
+		lease.CreatedAt = time.Now()
+		lease.ExpiresAt = lease.CreatedAt.Add(leaseTime)
+		record.Reservations = append(record.Reservations, lease)
+		return nil
+	}
+	tick := time.NewTicker(deletePoll)
+	defer tick.Stop()
+	for {
+		err := storeError("mark delete", g.quotas.Records.UpdateRecord(ctx, platform, take))
+		if err == nil {
+			break
+		}
+		if !errors.As(err, new(ErrDeleteRunning)) {
+			return nil, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, err
+		case <-tick.C:
+		}
+	}
+	leased, cancel := context.WithDeadline(ctx, lease.ExpiresAt.Add(-leaseMargin))
+	return leased, func() {
+		cancel()
+		settle, done := settleContext(ctx)
+		defer done()
+		err := g.change(settle, platform, func(record *quota.Record) bool {
+			before := len(record.Reservations)
+			record.Reservations = slices.DeleteFunc(record.Reservations, func(r *quota.Reservation) bool { return r.ID == lease.ID })
+			return len(record.Reservations) != before
+		})
+		if err != nil {
+			g.logger.Error(err, "a delete of the resource is possible again when its lease has ended", "id", id)
+		}
+	}, nil
 }
 
 // awaitDelete waits until the delete that holds the allocation has returned it.
@@ -314,16 +389,16 @@ func (h *Hold) StartMove(ctx context.Context, vmID string) (end func(), err erro
 	}, nil
 }
 
-// Receive takes what an arriving VM needs before anything is made for it. With
-// a reference it takes over the allocation the VM's own node marked as moving,
-// which must cover the amounts and can be taken by one receiver only. Without
-// one it reserves from the caller's tenant. The hold ends with Adopt or Refuse.
+// Receive takes what an arriving VM needs before anything is made for it: the
+// allocation ref names, which the VM's own node marked as moving, which must
+// cover the amounts and can be taken by one receiver only. A VM without one is
+// refused. The hold ends with Adopt or Refuse.
 func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, diskGB int) (*Hold, error) {
 	if g == nil {
 		return nil, nil
 	}
 	if ref == "" {
-		return g.Reserve(ctx, KindVM, "incoming-"+uuid.NewString(), cpus, memoryMB, diskGB)
+		return nil, ErrNotTransferable{Reason: "the VM brings none"}
 	}
 	hold, err := g.HoldOf(KindVM, vmID, ref)
 	if err != nil {
@@ -362,10 +437,13 @@ func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, d
 }
 
 // mayReceive reports whether the caller may bring the tenant's VM here: it is
-// not authenticated for another tenant than that one or the platform's.
+// authenticated for that tenant or the platform's, or is the local operator.
 func (g *Guard) mayReceive(ctx context.Context, tenantID string) bool {
 	who, _ := ctx.Value(callerKey{}).(caller)
-	if who.operator || who.tenantID == "" || who.tenantID == tenantID {
+	if who.tenantID == "" && !who.operator {
+		return false
+	}
+	if who.operator || who.tenantID == tenantID {
 		return true
 	}
 	platform, err := g.tenantOf(WithOperator(ctx))
@@ -402,14 +480,10 @@ func (h *Hold) Adopt(ctx context.Context, id string) error {
 	return h.Commit(ctx)
 }
 
-// Refuse ends a received hold whose VM was not kept here: an allocation that
-// was taken over goes back to the VM's own node, a reserved one is returned.
+// Refuse ends a received hold whose VM was not kept here: the allocation goes
+// back to the VM's own node.
 func (h *Hold) Refuse(ctx context.Context) {
 	if h == nil {
-		return
-	}
-	if h.claim == "" {
-		h.GiveBack(ctx)
 		return
 	}
 	h.guard.moved.Store(h.Ref(), homeward{purposeID: h.id + "@" + h.source, claim: h.claim})

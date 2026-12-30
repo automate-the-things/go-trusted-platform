@@ -20,6 +20,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
@@ -28,22 +29,55 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 )
 
+// bindQuota makes every create reserve through guard.
+func (o *GCPOrchestrator) bindQuota(guard *computequota.Guard) {
+	guard.Bind(computequota.Resources{Scope: o.scopeOfQuota, Exists: o.holdsQuota})
+	o.quotaGuard = guard
+}
+
 // scopeOfQuota names the zone the instances live in.
-func (o *GCPOrchestrator) scopeOfQuota() string {
-	return "gcp:" + o.gcp.ProjectID + "/" + o.gcp.Zone
+func (o *GCPOrchestrator) scopeOfQuota(context.Context) (string, error) {
+	return "gcp:" + o.gcp.ProjectID + "/" + o.gcp.Zone, nil
 }
 
 // holdsQuota reports whether the instance exists and carries the quota
-// reference.
+// reference. An instance that does not exist while an operation on its name is
+// not done may still appear, so it is reported as well. The operations are read
+// first: one that ends after that has made the instance the second read shows.
 func (o *GCPOrchestrator) holdsQuota(ctx context.Context, name, ref string) (bool, error) {
+	pending, err := o.client.HasPendingOperation(ctx, name)
+	if err != nil {
+		return false, &APIError{Op: "ListOperations", Err: err}
+	}
 	inst, err := o.describeInstance(ctx, name)
 	if errors.Is(err, compute.ErrInstanceNotFound) {
-		return false, nil
+		return pending, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	return quotaRef(inst) == ref, nil
+}
+
+// generationOf is the numeric ID GCE gives an instance, or empty. A later
+// instance of the same name has another one.
+func generationOf(inst *computepb.Instance) string {
+	if inst.GetId() == 0 {
+		return ""
+	}
+	return strconv.FormatUint(inst.GetId(), 10)
+}
+
+// removeGeneration deletes the instance with the numeric ID, which GCE takes in
+// place of a name. It never deletes a later instance of the same name.
+func (o *GCPOrchestrator) removeGeneration(ctx context.Context, generation string) (gone bool, err error) {
+	if generation == "" {
+		return false, errIDNotReported
+	}
+	if err := o.client.DeleteInstance(ctx, generation); err != nil {
+		return false, &APIError{Op: "DeleteInstance", Err: err}
+	}
+	return true, nil
 }
 
 // quotaRef is the quota reference in the instance's description, or empty.
@@ -101,7 +135,10 @@ func (o *GCPOrchestrator) sourceImage() (project, family, image string) {
 // the instance when there is one.
 func (o *GCPOrchestrator) undoInsert(ctx context.Context, hold *computequota.Hold, name string) {
 	hold.Undo(ctx, func(ctx context.Context) (bool, error) {
-		err := o.client.DeleteInstance(ctx, name)
-		return err == nil, err
+		inst, err := o.describeInstance(ctx, name)
+		if err != nil || quotaRef(inst) != hold.Ref() {
+			return false, err
+		}
+		return o.removeGeneration(ctx, generationOf(inst))
 	})
 }

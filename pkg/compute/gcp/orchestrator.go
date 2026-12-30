@@ -107,13 +107,7 @@ type GCPOrchestrator struct {
 
 	// quotaGuard reserves every create from its tenant's quota.
 	quotaGuard *computequota.Guard
-}
-
-// SetQuotaGuard makes every create reserve through guard. Set it once, before
-// the orchestrator handles requests.
-func (o *GCPOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
-	guard.Bind(o.scopeOfQuota(), o.holdsQuota)
-	o.quotaGuard = guard
+	quotaSlot  computequota.Slot
 }
 
 // New constructs a GCPOrchestrator with live GCE clients built from the
@@ -148,7 +142,7 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	return &GCPOrchestrator{
+	o := &GCPOrchestrator{
 		config:       cfg,
 		gcp:          cfg.GCP,
 		logger:       logger,
@@ -157,6 +151,8 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 		pollInterval: defaultPollInterval,
 		pollTimeout:  defaultPollTimeout,
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
+	return o
 }
 
 // validateGCPConfig enforces the minimum fields required to launch a Shielded
@@ -220,7 +216,9 @@ func (o *GCPOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		inst.Disks[0].InitializeParams.DiskSizeGb = ptr(diskGB)
 	}
 
-	gceInst, err := o.client.InsertInstance(ctx, inst)
+	sending, cancel := hold.Sending(ctx)
+	defer cancel()
+	gceInst, err := o.client.InsertInstance(sending, inst)
 	if err != nil {
 		if errors.As(err, new(*rejectedError)) {
 			hold.GiveBack(ctx)
@@ -230,8 +228,9 @@ func (o *GCPOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		return nil, &APIError{Op: "InsertInstance", Err: err}
 	}
 	if err := hold.Commit(ctx); err != nil {
-		cleanup := context.WithoutCancel(ctx)
-		delErr := o.client.DeleteInstance(cleanup, name)
+		cleanup, cancel := hold.Sending(context.WithoutCancel(ctx))
+		defer cancel()
+		_, delErr := o.removeGeneration(cleanup, generationOf(gceInst))
 		if delErr != nil {
 			o.logger.Error(delErr, "failed to delete the instance of a failed create", "id", name)
 		}
@@ -273,20 +272,15 @@ func (o *GCPOrchestrator) Delete(ctx context.Context, instanceID string) error {
 		return compute.ErrInvalidInstanceID
 	}
 	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
-		func() (string, error) {
+		func(ctx context.Context) (computequota.Observed, error) {
 			inst, err := o.describeInstance(ctx, instanceID)
 			if err != nil {
-				return "", err
+				return computequota.Observed{}, err
 			}
-			return quotaRef(inst), nil
+			return computequota.Observed{Ref: quotaRef(inst), Generation: generationOf(inst)}, nil
 		},
 		func(err error) bool { return errors.Is(err, compute.ErrInstanceNotFound) || isNotFound(err) },
-		func() (bool, error) {
-			if err := o.client.DeleteInstance(ctx, instanceID); err != nil {
-				return false, &APIError{Op: "DeleteInstance", Err: err}
-			}
-			return true, nil
-		})
+		o.removeGeneration)
 	if err != nil {
 		return err
 	}

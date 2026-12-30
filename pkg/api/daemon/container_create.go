@@ -62,10 +62,17 @@ func containerLimits(limits *platformv1.ResourceLimits) (computequota.ContainerL
 }
 
 // containerToolLimits are the limits in the config argument of the MCP
-// container_create tool.
-func containerToolLimits(config map[string]interface{}) computequota.ContainerLimits {
+// container_create tool. It refuses the limits containerLimits refuses.
+func containerToolLimits(config map[string]interface{}) (computequota.ContainerLimits, error) {
 	resources, _ := config["resources"].(map[string]interface{})
 	limits := computequota.ContainerLimits{}
+	for _, limit := range []string{"max_disk_gb", "max_instances"} {
+		switch value := resources[limit]; value {
+		case nil, 0, int64(0), float64(0):
+		default:
+			return limits, errContainerLimitUnsupported{limit: limit}
+		}
+	}
 	limits.CPUs, _ = resources["cpu_limit"].(string)
 	limits.Memory, _ = resources["memory_limit"].(string)
 	switch pids := resources["pids_limit"].(type) {
@@ -76,7 +83,7 @@ func containerToolLimits(config map[string]interface{}) computequota.ContainerLi
 	case float64:
 		limits.Pids = int64(pids)
 	}
-	return limits
+	return limits, nil
 }
 
 // createContainer is the create path the gRPC CreateContainer RPC and the MCP

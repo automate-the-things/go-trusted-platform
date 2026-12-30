@@ -128,6 +128,7 @@ type fakeCoordinator struct {
 	finalizeErr error // streamErr passed to the last Finalize call
 	prepareErr  error
 	endpoint    *IncomingEndpoint
+	prepareHook func() // runs in PrepareIncoming when set
 }
 
 func (c *fakeCoordinator) PrepareIncoming(ctx context.Context, destination string, spec MigrationSpec) (*IncomingEndpoint, error) {
@@ -136,6 +137,9 @@ func (c *fakeCoordinator) PrepareIncoming(ctx context.Context, destination strin
 	}
 	c.prepared = true
 	c.spec = spec
+	if c.prepareHook != nil {
+		c.prepareHook()
+	}
 	if c.endpoint != nil {
 		return c.endpoint, nil
 	}

@@ -151,7 +151,7 @@ func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud) (*AWSOrchestrator, *q
 	})
 	o := newTestOrchestrator(t, cloud)
 	o.aws.RootVolumeSizeGiB = 30
-	o.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(o, guard))
 	return o, store
 }
 
@@ -161,7 +161,7 @@ func restart(t *testing.T, cloud *quotaCloud, store *quotatest.Store) *AWSOrches
 	t.Helper()
 	o := newTestOrchestrator(t, cloud)
 	o.aws.RootVolumeSizeGiB = 30
-	o.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	require.True(t, computequota.Install(o, store.Guard(t, quotatest.Caller)))
 	return o
 }
 

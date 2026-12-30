@@ -17,6 +17,8 @@ package gcp
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	gce "cloud.google.com/go/compute/apiv1"
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
@@ -36,7 +38,11 @@ type gceAPI interface {
 	InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error)
 	StartInstance(ctx context.Context, name string) error
 	StopInstance(ctx context.Context, name string) error
-	DeleteInstance(ctx context.Context, name string) error
+	// DeleteInstance deletes the instance with the numeric ID, or the name.
+	DeleteInstance(ctx context.Context, id string) error
+	// HasPendingOperation reports whether an operation on the instance with the
+	// name is not done.
+	HasPendingOperation(ctx context.Context, name string) (bool, error)
 	GetInstance(ctx context.Context, name string) (*computepb.Instance, error)
 	ListInstances(ctx context.Context, filter string) ([]*computepb.Instance, error)
 	ShieldedIdentity(ctx context.Context, name string) (*computepb.ShieldedInstanceIdentity, error)
@@ -70,6 +76,8 @@ type gceClients struct {
 	snapshots *gce.SnapshotsClient
 	machines  *gce.MachineTypesClient
 	images    *gce.ImagesClient
+
+	operations *gce.ZoneOperationsClient
 }
 
 // newGCEClients builds the composite client from the provider configuration,
@@ -111,6 +119,15 @@ func newGCEClients(ctx context.Context, project, zone, credentialsFile string) (
 		_ = machines.Close()
 		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
 	}
+	operations, err := gce.NewZoneOperationsRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		_ = machines.Close()
+		_ = images.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
 	return &gceClients{
 		project:   project,
 		zone:      zone,
@@ -119,6 +136,8 @@ func newGCEClients(ctx context.Context, project, zone, credentialsFile string) (
 		snapshots: snapshots,
 		machines:  machines,
 		images:    images,
+
+		operations: operations,
 	}, nil
 }
 
@@ -168,16 +187,37 @@ func (c *gceClients) StopInstance(ctx context.Context, name string) error {
 }
 
 // DeleteInstance implements gceAPI.
-func (c *gceClients) DeleteInstance(ctx context.Context, name string) error {
+func (c *gceClients) DeleteInstance(ctx context.Context, id string) error {
 	op, err := c.instances.Delete(ctx, &computepb.DeleteInstanceRequest{
 		Project:  c.project,
 		Zone:     c.zone,
-		Instance: name,
+		Instance: id,
 	})
 	if err != nil {
 		return err
 	}
 	return op.Wait(ctx)
+}
+
+// HasPendingOperation implements gceAPI.
+func (c *gceClients) HasPendingOperation(ctx context.Context, name string) (bool, error) {
+	it := c.operations.List(ctx, &computepb.ListZoneOperationsRequest{
+		Project: c.project,
+		Zone:    c.zone,
+		Filter:  ptr(`status != "DONE"`),
+	})
+	for {
+		op, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if op.GetStatus() != computepb.Operation_DONE && strings.HasSuffix(op.GetTargetLink(), "/instances/"+name) {
+			return true, nil
+		}
+	}
 }
 
 // GetInstance implements gceAPI.
@@ -329,7 +369,7 @@ func (c *gceClients) GetImage(ctx context.Context, project, family, name string)
 // Close releases the underlying REST clients.
 func (c *gceClients) Close() error {
 	var firstErr error
-	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close, c.machines.Close, c.images.Close} {
+	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close, c.machines.Close, c.images.Close, c.operations.Close} {
 		if err := closer(); err != nil && firstErr == nil {
 			firstErr = err
 		}

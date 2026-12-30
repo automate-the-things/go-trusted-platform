@@ -43,7 +43,7 @@ var computeBackends = []string{
 // noTenantCreates are the functions that make a machine no tenant's quota
 // counts, with the reason. A key is "file function".
 var noTenantCreates = map[string]string{
-	"pkg/compute/vm_receive.go defaultNewIncomingReceiver": "a migrated machine stays counted where it was created",
+	"pkg/compute/vm_receive.go defaultNewIncomingReceiver": "ReceiveIncoming takes the migrated machine's allocation before it calls it",
 	"pkg/diskimage/boot.go Boot":                           "boots a factory image on the build host",
 	"pkg/cli/commands/iso/host_seams.go newQEMUVM":         "boots an installer image on the operator's host",
 }
@@ -108,7 +108,7 @@ func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
 		var exprs []ast.Expr
 		switch s := stmt.(type) {
 		case *ast.AssignStmt:
-			if !returnsError(lastName(s.Lhs[len(s.Lhs)-1]), fn.Body.List[i+1:]) {
+			if !p.returnsError(lastName(s.Lhs[len(s.Lhs)-1]), fn.Body.List[i+1:]) {
 				continue
 			}
 			exprs = s.Rhs
@@ -125,33 +125,67 @@ func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
 }
 
 // returnsError reports whether the first of stmts leaves the function with the
-// error in the variable errName: "return hold, err", or "if err != nil" around
-// such a return.
-func returnsError(errName string, stmts []ast.Stmt) bool {
+// error in the variable errName, without making anything on the way: "return
+// hold, err", or "if err != nil" around such returns.
+func (p *computePackage) returnsError(errName string, stmts []ast.Stmt) bool {
 	if errName == "" || errName == "_" || len(stmts) == 0 {
 		return false
 	}
-	first := stmts[0]
-	if branch, ok := first.(*ast.IfStmt); ok {
+	var failure, last ast.Stmt = stmts[0], stmts[0]
+	if branch, ok := failure.(*ast.IfStmt); ok {
 		cond, ok := branch.Cond.(*ast.BinaryExpr)
 		if !ok || branch.Init != nil || cond.Op != token.NEQ || lastName(cond.X) != errName || lastName(cond.Y) != "nil" || len(branch.Body.List) == 0 {
 			return false
 		}
-		first = branch.Body.List[len(branch.Body.List)-1]
+		failure, last = branch.Body, branch.Body.List[len(branch.Body.List)-1]
 	}
-	ret, ok := first.(*ast.ReturnStmt)
-	if !ok {
+	if _, ok := last.(*ast.ReturnStmt); !ok || p.creates(failure, map[*ast.FuncDecl]bool{}) {
 		return false
 	}
-	return slices.ContainsFunc(ret.Results, func(result ast.Expr) bool {
-		found := false
-		ast.Inspect(result, func(n ast.Node) bool {
-			id, ok := n.(*ast.Ident)
-			found = found || ok && id.Name == errName
-			return !found
-		})
-		return found
+	every := true
+	ast.Inspect(failure, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false // its returns are not the function's
+		case *ast.ReturnStmt:
+			every = every && slices.ContainsFunc(n.Results, func(result ast.Expr) bool { return names(result, errName) })
+		}
+		return true
 	})
+	return every
+}
+
+// names reports whether expr uses the variable.
+func names(expr ast.Expr, variable string) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && id.Name == variable
+		return !found
+	})
+	return found
+}
+
+// creates reports whether node, or a function of the package it calls, makes a
+// machine or a container.
+func (p *computePackage) creates(node ast.Node, seen map[*ast.FuncDecl]bool) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && createsUnit(sel) {
+			found = true
+		}
+		if call, ok := n.(*ast.CallExpr); ok && !found {
+			found = slices.ContainsFunc(p.funcs[lastName(call.Fun)], func(callee *ast.FuncDecl) bool {
+				if seen[callee] || callee.Body == nil {
+					return false
+				}
+				seen[callee] = true
+				return p.creates(callee.Body, seen)
+			})
+		}
+		return !found
+	})
+	return found
 }
 
 func (p *computePackage) reserves(call *ast.CallExpr) bool {
@@ -392,6 +426,49 @@ func (o *orch) launch() error {
 func (o *orch) take() (*computequota.Hold, error) {
 	hold, err := o.quotaGuard.Reserve()
 	if err != nil { return nil, nil }
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
+		{"created in the error branch", "pkg/compute/aws/a.go", `package aws
+func (o *orch) launch() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		o.client.RunInstances()
+		return err
+	}
+	return nil
+}`, 1},
+		{"created in the error's return", "pkg/compute/aws/a.go", `package aws
+func (o *orch) launch() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil { return errors.Join(err, o.client.RunInstances()) }
+	return nil
+}`, 1},
+		{"created by a helper in the error branch", "pkg/compute/aws/a.go", `package aws
+func (o *orch) spawn() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}
+func (o *orch) launch() error {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		o.spawn()
+		return err
+	}
+	return o.client.RunInstances()
+}`, 1},
+		{"one failure path without the error", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		if o.lenient { return nil, nil }
+		return nil, err
+	}
 	return hold, nil
 }
 func (o *orch) launch() error {

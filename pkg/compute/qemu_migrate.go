@@ -227,11 +227,15 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 	}
 	// The VM's quota allocation moves with it: the destination releases it
 	// when it deletes the VM.
-	if ref := inst.hold.Ref(); ref != "" && spec.Config != nil {
-		if spec.Config.Metadata == nil {
-			spec.Config.Metadata = map[string]string{}
+	if spec.Config != nil {
+		// Metadata is the client's, which must not name an allocation.
+		delete(spec.Config.Metadata, computequota.RefKey)
+		if ref := inst.hold.Ref(); ref != "" {
+			if spec.Config.Metadata == nil {
+				spec.Config.Metadata = map[string]string{}
+			}
+			spec.Config.Metadata[computequota.RefKey] = ref
 		}
-		spec.Config.Metadata[computequota.RefKey] = ref
 	}
 	inst.migrations++
 	inst.mu.Unlock()
