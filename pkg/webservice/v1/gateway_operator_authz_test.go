@@ -76,6 +76,8 @@ var gatewayOperatorRouteTable = []gatewayOperatorRoute{
 	{"POST /api/v1/sdn/gateway/ipam/allocations", "AllocateIP", "sdn:write"},
 	{"GET /api/v1/sdn/gateway/ipam/allocations", "ListAllocations", "sdn:read"},
 	{"DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}", "ReleaseIP", "sdn:write"},
+	{"GET /api/v1/sdn/gateway/overlay/vteps", "ListGatewayAdmittedVTEPs", "sdn:read"},
+	{"GET /api/v1/sdn/gateway/overlay/vteps/{vtep}", "GetGatewayAdmittedVTEP", "sdn:read"},
 }
 
 // gatewayCertificateRoutes are the routes gatewayd calls with its client
@@ -169,6 +171,14 @@ func (s *recordingGatewayServer) ListAllocations(context.Context, *platformv1.Li
 	return nil, s.record("ListAllocations")
 }
 
+func (s *recordingGatewayServer) ListGatewayAdmittedVTEPs(context.Context, *platformv1.ListGatewayAdmittedVTEPsRequest) (*platformv1.ListGatewayAdmittedVTEPsResponse, error) {
+	return nil, s.record("ListGatewayAdmittedVTEPs")
+}
+
+func (s *recordingGatewayServer) GetGatewayAdmittedVTEP(context.Context, *platformv1.GetGatewayAdmittedVTEPRequest) (*platformv1.GetGatewayAdmittedVTEPResponse, error) {
+	return nil, s.record("GetGatewayAdmittedVTEP")
+}
+
 // recordingGatewayStore records the snapshot reads and removals.
 type recordingGatewayStore struct {
 	restgateway.GatewayStateStore
@@ -222,9 +232,11 @@ func scopedAdminRegistry(tenant string, scopes ...string) *testHandlerRegistry {
 }
 
 // serveGatewayOperatorRoute sends route's method to its path with an empty
-// JSON object as the body.
+// JSON object as the body. The {vtep} of a path is an address, for the route
+// refuses any other value before it calls the backend.
 func serveGatewayOperatorRoute(router *mux.Router, route string) int {
 	method, template := splitRoute(route)
+	template = strings.Replace(template, "{vtep}", "198.18.0.9", 1)
 	req := httptest.NewRequest(method, testutil.ConcreteFor(template), strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	return serve(router, req)
@@ -240,7 +252,8 @@ func TestGatewayOperatorRoutes_ScopeIsTheRPCs(t *testing.T) {
 	var registered, listed []string
 	for _, route := range testutil.WalkRoutes(t, router) {
 		_, path := splitRoute(route)
-		if !strings.HasPrefix(path, "/api/v1/gateway/") && !strings.HasPrefix(path, "/api/v1/sdn/gateway/ipam/") {
+		if !strings.HasPrefix(path, "/api/v1/gateway/") && !strings.HasPrefix(path, "/api/v1/sdn/gateway/ipam/") &&
+			!strings.HasPrefix(path, "/api/v1/sdn/gateway/overlay/") {
 			continue
 		}
 		if !slices.Contains(gatewayCertificateRoutes, route) {

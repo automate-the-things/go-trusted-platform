@@ -128,8 +128,8 @@ export class InterceptorManager<T> {
   }
 }
 
-/** Paths whose request body is an unseal key, or carries one. */
-const UNSEAL_PATH = /\/unseal\/?(?:[?#]|$)/;
+/** Paths whose request body is an unseal key, or carries one: a barrier's init takes the passphrase that unseals it. */
+const UNSEAL_SECRET_PATH = /\/(?:unseal|barrier\/init)\/?(?:[?#]|$)/;
 
 /** Headers whose value is a credential, in any letter case. */
 const CREDENTIAL_HEADER = /^(?:proxy-)?authorization$|^cookie$|^x-auth-token$|api[-_]?key/i;
@@ -156,9 +156,9 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
 /**
  * Creates a logging request interceptor.
  *
- * The body of an unseal request is logged as '[REDACTED]': it holds the key
- * that opens the barrier. So are the values of the headers that carry a
- * credential.
+ * The body of an unseal request and of a barrier init is logged as
+ * '[REDACTED]': it holds the key that opens the barrier. So are the values
+ * of the headers that carry a credential.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
@@ -166,7 +166,7 @@ export function createLoggingRequestInterceptor(
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
       headers: redactHeaders(context.headers),
-      body: context.body !== undefined && UNSEAL_PATH.test(context.url) ? '[REDACTED]' : context.body,
+      body: context.body !== undefined && UNSEAL_SECRET_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
     return config;
