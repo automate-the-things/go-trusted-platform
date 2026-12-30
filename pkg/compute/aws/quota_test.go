@@ -299,6 +299,63 @@ func TestCreate_FailureKeepsWhatMayExist(t *testing.T) {
 	}
 }
 
+// A daemon that uses another account, endpoint or region does not see the
+// instance, and does not take that for an instance that is gone.
+func TestReconcile_AnotherAccountsInstancesStayTaken(t *testing.T) {
+	for name, move := range map[string]func(o *AWSOrchestrator){
+		"account": func(o *AWSOrchestrator) {
+			o.account = func(context.Context) (string, error) { return "210987654321", nil }
+		},
+		"endpoint": func(o *AWSOrchestrator) { o.aws.Endpoint = "https://ec2.example.test" },
+		"region":   func(o *AWSOrchestrator) { o.aws.Region = "eu-test-1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, store := newQuotaOrchestrator(t, newQuotaCloud())
+			_, err := o.Create(context.Background(), quotaProfile)
+			require.NoError(t, err)
+			store.Expire(t)
+
+			elsewhere := newQuotaCloud()
+			other := restart(t, elsewhere, store)
+			move(other)
+			_, err = other.Create(context.Background(), quotaProfile)
+			require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+			assert.Zero(t, elsewhere.launches)
+			store.RequireTaken(t, quota.ResourceVMs, 1)
+		})
+	}
+	t.Run("not known", func(t *testing.T) {
+		cloud := newQuotaCloud()
+		o, _ := newQuotaOrchestrator(t, cloud)
+		o.account = func(context.Context) (string, error) { return "", errUnreachable }
+		_, err := o.Create(context.Background(), quotaProfile)
+		require.ErrorIs(t, err, errUnreachable)
+		assert.Zero(t, cloud.launches)
+	})
+}
+
+// Every volume of the AMI is as large as reserved and ends with the instance,
+// and the request ends before another node may decide the quota.
+func TestCreate_VolumesAreTheReservedOnes(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud)
+	launch, bounded := cloud.runInstances, false
+	sizes := map[string]int32{}
+	cloud.runInstances = func(ctx context.Context, in *ec2.RunInstancesInput) (*ec2.RunInstancesOutput, error) {
+		_, bounded = ctx.Deadline()
+		for _, mapping := range in.BlockDeviceMappings {
+			sizes[awssdk.ToString(mapping.DeviceName)] = awssdk.ToInt32(mapping.Ebs.VolumeSize)
+			assert.True(t, awssdk.ToBool(mapping.Ebs.DeleteOnTermination), awssdk.ToString(mapping.DeviceName))
+		}
+		return launch(ctx, in)
+	}
+	_, err := o.Create(context.Background(), quotaProfile)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int32{rootDevice: 30, "/dev/sdb": 20}, sizes)
+	store.RequireTaken(t, quota.ResourceDisk, 50)
+	assert.True(t, bounded)
+}
+
 func TestDelete_FreesOnce(t *testing.T) {
 	ctx := context.Background()
 	cloud := newQuotaCloud()
