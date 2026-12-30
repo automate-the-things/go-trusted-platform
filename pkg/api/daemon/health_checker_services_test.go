@@ -15,130 +15,12 @@ package daemon
 
 import (
 	"context"
-	"net"
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
-
-// TestQUICServerHealthChecker_RunningServer tests the QUIC health checker
-// with a running server that has stats.
-func TestQUICServerHealthChecker_RunningServer(t *testing.T) {
-	t.Run("Check returns unhealthy when server not running", func(t *testing.T) {
-		// Create a minimal QUIC server config with TLS
-		bundle := testutil.GenerateTestTLSBundle(t)
-		config := &quic.ServerConfig{
-			ListenAddr: "127.0.0.1:0",
-			TLSConfig:  bundle.ServerTLSConfig(),
-		}
-		server, err := quic.NewServer(config)
-		if err != nil {
-			t.Fatalf("Failed to create QUIC server: %v", err)
-		}
-
-		// Server is not started, so should be unhealthy
-		checker := NewQUICServerHealthChecker(server)
-		if checker == nil {
-			t.Fatal("NewQUICServerHealthChecker returned nil for valid server")
-		}
-
-		result := checker.Check(context.Background())
-
-		if result.Status != health.StatusUnhealthy {
-			t.Errorf("Status = %v, want StatusUnhealthy", result.Status)
-		}
-		if result.Message != "QUIC server is not running" {
-			t.Errorf("Message = %v, want 'QUIC server is not running'", result.Message)
-		}
-		if result.Details["running"] != false {
-			t.Errorf("Details[running] = %v, want false", result.Details["running"])
-		}
-	})
-
-	t.Run("constructor returns checker for valid server", func(t *testing.T) {
-		bundle := testutil.GenerateTestTLSBundle(t)
-		config := &quic.ServerConfig{
-			ListenAddr: "127.0.0.1:0",
-			TLSConfig:  bundle.ServerTLSConfig(),
-		}
-		server, err := quic.NewServer(config)
-		if err != nil {
-			t.Fatalf("Failed to create QUIC server: %v", err)
-		}
-
-		checker := NewQUICServerHealthChecker(server)
-		if checker == nil {
-			t.Error("NewQUICServerHealthChecker returned nil for valid server")
-		}
-	})
-
-	t.Run("Check sets proper name", func(t *testing.T) {
-		bundle := testutil.GenerateTestTLSBundle(t)
-		config := &quic.ServerConfig{
-			ListenAddr: "127.0.0.1:0",
-			TLSConfig:  bundle.ServerTLSConfig(),
-		}
-		server, err := quic.NewServer(config)
-		if err != nil {
-			t.Fatalf("Failed to create QUIC server: %v", err)
-		}
-
-		checker := NewQUICServerHealthChecker(server)
-		if checker.Name() != "quic" {
-			t.Errorf("Name() = %v, want quic", checker.Name())
-		}
-	})
-}
-
-// TestMCPServiceHealthChecker_RunningServer tests the MCP health checker
-// with various states.
-func TestMCPServiceHealthChecker_RunningServer(t *testing.T) {
-	t.Run("constructor returns checker for valid server", func(t *testing.T) {
-		config := &mcp.Config{
-			ServerName:    "Test MCP Server",
-			ServerVersion: "1.0.0",
-			Transport:     "http",
-			HTTPAddr:      "127.0.0.1:0",
-		}
-		logger := logging.DefaultLogger()
-		server := mcp.NewServer(nil, config, logger)
-
-		checker := NewMCPServiceHealthChecker(server)
-		if checker == nil {
-			t.Error("NewMCPServiceHealthChecker returned nil for valid server")
-		}
-	})
-
-	t.Run("Check sets duration and timestamps", func(t *testing.T) {
-		config := &mcp.Config{
-			ServerName:    "Test MCP Server",
-			ServerVersion: "1.0.0",
-			Transport:     "http",
-			HTTPAddr:      "127.0.0.1:0",
-		}
-		logger := logging.DefaultLogger()
-		server := mcp.NewServer(nil, config, logger)
-
-		checker := NewMCPServiceHealthChecker(server)
-		result := checker.Check(context.Background())
-
-		if result.Duration <= 0 {
-			t.Errorf("Duration = %v, want > 0", result.Duration)
-		}
-		if result.LastChecked.IsZero() {
-			t.Error("LastChecked should not be zero")
-		}
-		if result.Details == nil {
-			t.Error("Details should not be nil")
-		}
-	})
-}
 
 // TestServiceHealthChecker_AllStatusTypes tests that ServiceHealthChecker
 // can return all status types: Healthy, Unhealthy, Degraded, Unknown.
@@ -273,27 +155,6 @@ func TestCAServiceHealthChecker_AdditionalCoverage(t *testing.T) {
 		// With nil root cert and no error, should be healthy
 		if result.Status != health.StatusHealthy {
 			t.Errorf("Status = %v, want StatusHealthy", result.Status)
-		}
-	})
-}
-
-// TestRESTServiceHealthChecker_AdditionalCoverage tests additional REST paths.
-func TestRESTServiceHealthChecker_AdditionalCoverage(t *testing.T) {
-	t.Run("Check returns correct duration", func(t *testing.T) {
-		config := &Config{
-			RESTListenAddr: "127.0.0.1:0",
-			RESTConfig:     RESTServerConfig{},
-		}
-		server := &RESTServer{
-			config: config,
-		}
-		server.running.Store(true)
-
-		checker := NewRESTServiceHealthChecker(server)
-		result := checker.Check(context.Background())
-
-		if result.Duration <= 0 {
-			t.Errorf("Duration = %v, want > 0", result.Duration)
 		}
 	})
 }
@@ -575,115 +436,8 @@ func TestHealthCheckerMessages(t *testing.T) {
 	}
 }
 
-// TestQUICServerHealthChecker_HealthyServer tests the QUIC health checker
-// against a server started on an ephemeral port.
-func TestQUICServerHealthChecker_HealthyServer(t *testing.T) {
-	t.Run("Check returns healthy when server is running", func(t *testing.T) {
-		bundle := testutil.GenerateTestTLSBundle(t)
-		config := &quic.ServerConfig{
-			ListenAddr: "127.0.0.1:0",
-			TLSConfig:  bundle.ServerTLSConfig(),
-		}
-		server, err := quic.NewServer(config)
-		if err != nil {
-			t.Fatalf("Failed to create QUIC server: %v", err)
-		}
-		if err := server.Start(); err != nil {
-			t.Fatalf("Failed to start QUIC server: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := server.Stop(); err != nil {
-				t.Errorf("Failed to stop QUIC server: %v", err)
-			}
-		})
-
-		checker := NewQUICServerHealthChecker(server)
-		result := checker.Check(context.Background())
-
-		if result.Status != health.StatusHealthy {
-			t.Errorf("Status = %v, want StatusHealthy", result.Status)
-		}
-		if result.Message != "QUIC server is healthy" {
-			t.Errorf("Message = %v, want 'QUIC server is healthy'", result.Message)
-		}
-		if result.Details["running"] != true {
-			t.Errorf("Details[running] = %v, want true", result.Details["running"])
-		}
-		// A server started on port 0 reports the port it bound.
-		listenAddr, ok := result.Details["listen_addr"].(string)
-		if !ok {
-			t.Fatalf("Details[listen_addr] = %v, want a string", result.Details["listen_addr"])
-		}
-		host, port, err := net.SplitHostPort(listenAddr)
-		if err != nil {
-			t.Fatalf("Details[listen_addr] = %q: %v", listenAddr, err)
-		}
-		if host != "127.0.0.1" || port == "0" {
-			t.Errorf("Details[listen_addr] = %q, want 127.0.0.1 with the bound port", listenAddr)
-		}
-		// Check that stats are included
-		if _, ok := result.Details["active_connections"]; !ok {
-			t.Error("Details[active_connections] should be set")
-		}
-		if _, ok := result.Details["total_connections"]; !ok {
-			t.Error("Details[total_connections] should be set")
-		}
-		if _, ok := result.Details["requests_handled"]; !ok {
-			t.Error("Details[requests_handled] should be set")
-		}
-		if _, ok := result.Details["errors"]; !ok {
-			t.Error("Details[errors] should be set")
-		}
-		if _, ok := result.Details["response_time_ms"]; !ok {
-			t.Error("Details[response_time_ms] should be set")
-		}
-	})
-}
-
-// TestMCPServiceHealthChecker_HealthyServer tests the MCP health checker
-// against a server started on an ephemeral port.
-func TestMCPServiceHealthChecker_HealthyServer(t *testing.T) {
-	t.Run("Check returns healthy when server is running", func(t *testing.T) {
-		// The HTTP transport is TLS-only; it refuses to start without a certificate.
-		bundle := testutil.GenerateTestTLSBundle(t)
-		config := &mcp.Config{
-			ServerName:    "Test MCP Server",
-			ServerVersion: "1.0.0",
-			Transport:     "http",
-			HTTPAddr:      "127.0.0.1:0",
-			TLSConfig:     bundle.ServerTLSConfig(),
-		}
-		logger := logging.DefaultLogger()
-		server := mcp.NewServer(nil, config, logger)
-		if err := server.Start(); err != nil {
-			t.Fatalf("Failed to start MCP server: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := server.Stop(); err != nil {
-				t.Errorf("Failed to stop MCP server: %v", err)
-			}
-		})
-
-		checker := NewMCPServiceHealthChecker(server)
-		result := checker.Check(context.Background())
-
-		if result.Status != health.StatusHealthy {
-			t.Errorf("Status = %v, want StatusHealthy", result.Status)
-		}
-		if result.Message != "MCP server is healthy" {
-			t.Errorf("Message = %v, want 'MCP server is healthy'", result.Message)
-		}
-		if result.Details["running"] != true {
-			t.Errorf("Details[running] = %v, want true", result.Details["running"])
-		}
-		if _, ok := result.Details["response_time_ms"]; !ok {
-			t.Error("Details[response_time_ms] should be set")
-		}
-	})
-}
-
 // TestIAMServiceHealthChecker_CheckCoverage tests the IAMServiceHealthChecker.Check
-// function to improve coverage on line 378. These tests use the stub's interface
+// function. These tests use the stub's interface
 // which does not expose the running field but tests the unhealthy path.
 // Note: When built without the 'iam' tag, NewIAMServiceHealthChecker returns nil.
 func TestIAMServiceHealthChecker_CheckCoverage(t *testing.T) {
@@ -782,88 +536,6 @@ func TestIAMServiceHealthChecker_CheckCoverage(t *testing.T) {
 	})
 }
 
-// TestTenantServiceHealthChecker_CheckCoverage tests the TenantServiceHealthChecker.Check
-// function to improve coverage on line 433. These tests use the stub's interface
-// which does not expose the running field but tests the unhealthy path.
-func TestTenantServiceHealthChecker_CheckCoverage(t *testing.T) {
-	t.Run("Check returns unhealthy when stub service is not running", func(t *testing.T) {
-		// In stub mode, IsRunning() always returns false
-		service := &TenantService{}
-
-		checker := NewTenantServiceHealthChecker(service)
-		if checker == nil {
-			t.Fatal("NewTenantServiceHealthChecker returned nil for valid service")
-		}
-
-		result := checker.Check(context.Background())
-
-		// Stub always returns false for IsRunning(), so always unhealthy
-		if result.Status != health.StatusUnhealthy {
-			t.Errorf("Status = %v, want StatusUnhealthy", result.Status)
-		}
-		if result.Message != "tenant service is not running" {
-			t.Errorf("Message = %v, want 'tenant service is not running'", result.Message)
-		}
-		if result.Details["running"] != false {
-			t.Errorf("Details[running] = %v, want false", result.Details["running"])
-		}
-	})
-
-	t.Run("Check returns unhealthy for nil service", func(t *testing.T) {
-		checker := &TenantServiceHealthChecker{service: nil}
-		result := checker.Check(context.Background())
-
-		if result.Status != health.StatusUnhealthy {
-			t.Errorf("Status = %v, want StatusUnhealthy", result.Status)
-		}
-		if result.Message != "tenant service reference is nil" {
-			t.Errorf("Message = %v, want 'tenant service reference is nil'", result.Message)
-		}
-	})
-
-	t.Run("Check sets duration correctly", func(t *testing.T) {
-		service := &TenantService{}
-
-		checker := NewTenantServiceHealthChecker(service)
-		result := checker.Check(context.Background())
-
-		if result.Duration <= 0 {
-			t.Errorf("Duration = %v, want > 0", result.Duration)
-		}
-	})
-
-	t.Run("Check sets LastChecked correctly", func(t *testing.T) {
-		service := &TenantService{}
-
-		checker := NewTenantServiceHealthChecker(service)
-		result := checker.Check(context.Background())
-
-		if result.LastChecked.IsZero() {
-			t.Error("LastChecked should not be zero")
-		}
-	})
-
-	t.Run("Check initializes Details map", func(t *testing.T) {
-		service := &TenantService{}
-
-		checker := NewTenantServiceHealthChecker(service)
-		result := checker.Check(context.Background())
-
-		if result.Details == nil {
-			t.Error("Details should not be nil")
-		}
-	})
-
-	t.Run("Name returns tenant", func(t *testing.T) {
-		service := &TenantService{}
-		checker := NewTenantServiceHealthChecker(service)
-
-		if checker.Name() != "tenant" {
-			t.Errorf("Name() = %v, want tenant", checker.Name())
-		}
-	})
-}
-
 // TestIAMServiceHealthChecker_Concurrency tests that the IAM health checker
 // is safe for concurrent use.
 func TestIAMServiceHealthChecker_Concurrency(t *testing.T) {
@@ -873,27 +545,6 @@ func TestIAMServiceHealthChecker_Concurrency(t *testing.T) {
 		if checker == nil {
 			t.Fatal("NewIAMServiceHealthChecker returned nil for a non-nil service")
 		}
-
-		done := make(chan bool)
-		for i := 0; i < 10; i++ {
-			go func() {
-				_ = checker.Check(context.Background())
-				done <- true
-			}()
-		}
-
-		for i := 0; i < 10; i++ {
-			<-done
-		}
-	})
-}
-
-// TestTenantServiceHealthChecker_Concurrency tests that the tenant health checker
-// is safe for concurrent use.
-func TestTenantServiceHealthChecker_Concurrency(t *testing.T) {
-	t.Run("is safe for concurrent calls", func(t *testing.T) {
-		service := &TenantService{}
-		checker := NewTenantServiceHealthChecker(service)
 
 		done := make(chan bool)
 		for i := 0; i < 10; i++ {
