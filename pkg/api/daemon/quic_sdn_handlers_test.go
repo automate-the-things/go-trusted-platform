@@ -1033,7 +1033,7 @@ func TestHandleSDNDeletePort_Success(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	deleteReq := &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "eth0"}
 
@@ -1075,7 +1075,7 @@ func TestHandleSDNDeletePort_Status(t *testing.T) {
 
 			payload, err := quicwire.EncodePayload(&platformv1.DeletePortRequest{BridgeId: "br0", PortId: tc.port})
 			require.NoError(t, err)
-			resp := handler.handleSDNDeletePort(context.Background(), &quicwire.Request{Opcode: quicwire.OpSDNDeletePort, Payload: payload})
+			resp := handler.handleSDNDeletePort(operatorContext(), &quicwire.Request{Opcode: quicwire.OpSDNDeletePort, Payload: payload})
 			assert.Equal(t, tc.want, resp.Status)
 		})
 	}
@@ -1281,7 +1281,7 @@ func TestHandleSDNSetPortState_Success(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "up"}
 
@@ -1309,7 +1309,7 @@ func TestHandleSDNSetPortState_IngressPolicing(t *testing.T) {
 			WithQUICSDNService(newSetPortStateTestService(mockClient)))
 		payload, err := quicwire.EncodePayload(setReq)
 		require.NoError(t, err)
-		resp := handler.handleSDNSetPortState(context.Background(),
+		resp := handler.handleSDNSetPortState(operatorContext(),
 			&quicwire.Request{Opcode: quicwire.OpSDNSetPortState, Payload: payload})
 		return mockClient, resp
 	}
@@ -1364,7 +1364,7 @@ func TestHandleSDNSetPortState_AnyStateWithoutPolicyEngine(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "any_state_value"}
 

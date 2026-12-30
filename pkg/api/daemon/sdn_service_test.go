@@ -325,7 +325,7 @@ func TestSDNService_DeletePort_NoOVSIsUnavailable(t *testing.T) {
 	}
 
 	// The zone-only daemon registers a service that knows no bridge.
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	req := &platformv1.DeletePortRequest{
 		BridgeId: "br0",

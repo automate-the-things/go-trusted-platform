@@ -25,7 +25,8 @@ import (
 // admitUnboundCaller.
 //
 // The sources mirror the REST session: a validated platform token (gRPC,
-// QUIC or MCP) carries its tenant_id claim, an mTLS client certificate carries
+// QUIC or MCP) carries its tenant_id claim, or on MCP's older token path the
+// tenant the decision point admitted it in, an mTLS client certificate carries
 // the tenant the certificate authenticator extracted from it, and a REST
 // caller that reaches these servers with its request context carries the
 // verified platform token or IAM session the webservice middleware stored,
@@ -39,6 +40,9 @@ func callerTenant(ctx context.Context) (string, bool) {
 	}
 	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.TenantID, true
+	}
+	if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+		return tenantID, true
 	}
 	if identity := IdentityFromContext(ctx); identity != nil {
 		return identity.TenantID, true

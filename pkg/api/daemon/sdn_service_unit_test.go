@@ -16,14 +16,19 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netlink"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -639,7 +644,7 @@ func TestSDNServiceUnit_DeletePort_Success(t *testing.T) {
 		portType: platformv1.PortType_PORT_TYPE_INTERNAL,
 	}
 
-	ctx := context.Background()
+	ctx := operatorContext()
 	req := &platformv1.DeletePortRequest{
 		BridgeId: "br0",
 		PortId:   "port0",
@@ -666,7 +671,7 @@ func TestSDNServiceUnit_DeletePort_OVSError(t *testing.T) {
 	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
 	svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "br0"}
 
-	ctx := context.Background()
+	ctx := operatorContext()
 	req := &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"}
 
 	resp, err := svc.DeletePort(ctx, req)
@@ -706,7 +711,7 @@ func TestSDNServiceUnit_DeletePort_KnownOnlyToOVS(t *testing.T) {
 				deleted = append(deleted, bridge+"/"+port)
 				return nil
 			})
-			_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "uuid-br0", PortId: id})
+			_, err := svc.DeletePort(operatorContext(), &platformv1.DeletePortRequest{BridgeId: "uuid-br0", PortId: id})
 			require.NoError(t, err)
 			assert.Equal(t, []string{"br0/uuid-port0"}, deleted)
 		})
@@ -738,7 +743,7 @@ func (f fakeTAPs) DeleteTAP(name string) error {
 
 // deletePort deletes the port on br0 as a process-internal caller.
 func deletePort(svc *SDNService, port string) error {
-	_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: port})
+	_, err := svc.DeletePort(operatorContext(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: port})
 	return err
 }
 
@@ -799,6 +804,90 @@ func TestSDNServiceUnit_DeletePort_TenantCallerRefused(t *testing.T) {
 	_, err = svc.DeletePort(tenantCallerCtx("system"), req)
 	require.NoError(t, err)
 	assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+}
+
+// sdnTokenManager is a bool-only MCP token manager whose claims name the
+// tenant in the token.
+type sdnTokenManager struct{}
+
+func (sdnTokenManager) ValidateToken(context.Context, string) (bool, error) { return true, nil }
+
+func (sdnTokenManager) GetTokenClaims(_ context.Context, token string) (map[string]interface{}, error) {
+	return map[string]interface{}{"sub": "op", "tenant_id": token, "roles": []string{"operator"}}, nil
+}
+
+// sdnAllowPEP is a decision point that allows every check.
+type sdnAllowPEP struct {
+	allowingAuthFactorPEP
+	sdkiam.PEPClient
+}
+
+func (p sdnAllowPEP) Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return p.allowingAuthFactorPEP.Check(ctx, req)
+}
+
+// boolTokenValidator validates every token and names no principal.
+type boolTokenValidator struct{}
+
+func (boolTokenValidator) ValidateToken(context.Context, string) (bool, error) { return true, nil }
+
+// TestSDNServiceUnit_DeletePort_LegacyTokenCaller pins the caller rule over
+// the token paths without scope claims: the tenant a token names is carried
+// through authorization, so only the system tenant and the local operator
+// reach the switch. An unmarked caller, and a token naming no tenant, do not.
+func TestSDNServiceUnit_DeletePort_LegacyTokenCaller(t *testing.T) {
+	overQUIC := func(validator quic.TokenValidator, ctx context.Context, token string) context.Context {
+		auth := quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator), quic.WithQUICAuthorizationChecker(vpnAllowAllChecker{}))
+		ctx, refused := auth.AuthenticateRequest(ctx, &quicwire.Request{Token: token})
+		require.Nil(t, refused)
+		require.Nil(t, auth.AuthorizeRequest(ctx, "sdn", "delete"))
+		return ctx
+	}
+	overMCP := func(token string) context.Context {
+		checker := mcp.NewAuthorizationChecker(nil, sdnTokenManager{}, mcp.WithPEPClient(sdnAllowPEP{}))
+		ctx, err := checker.AuthorizeTool(context.Background(), "sdn_delete_port", token)
+		require.Nil(t, err)
+		return ctx
+	}
+	tenants := vpnLegacyJWTValidator{"acme": "acme", "system": "system", "none": ""}
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		mcp  bool
+		want codes.Code
+	}{
+		"QUIC tenant":                      {ctx: overQUIC(tenants, context.Background(), "acme"), want: codes.PermissionDenied},
+		"QUIC system tenant":               {ctx: overQUIC(tenants, context.Background(), "system")},
+		"QUIC token naming no tenant":      {ctx: overQUIC(tenants, context.Background(), "none"), want: codes.PermissionDenied},
+		"QUIC token of unknown principal":  {ctx: overQUIC(boolTokenValidator{}, context.Background(), "t"), want: codes.PermissionDenied},
+		"local peer with an unknown token": {ctx: overQUIC(boolTokenValidator{}, operatorContext(), "t"), want: codes.PermissionDenied},
+		"MCP tenant":                       {ctx: overMCP("acme"), mcp: true, want: codes.PermissionDenied},
+		"MCP system tenant":                {ctx: overMCP("system"), mcp: true},
+		"local operator":                   {ctx: operatorContext()},
+		"unmarked caller":                  {ctx: context.Background(), want: codes.PermissionDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, mockClient := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
+			svc.systemTenantID = "system"
+
+			var err error
+			if tc.mcp {
+				err = NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: svc, Logger: slog.Default()}).SDNDeletePort(tc.ctx, "br0", "port0")
+			} else {
+				_, err = svc.DeletePort(tc.ctx, &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
+			}
+			if tc.want == codes.OK {
+				require.NoError(t, err)
+				assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want.String())
+			for _, call := range []string{"ListBridges", "ListPorts", "DeletePortByUUID"} {
+				assert.Zero(t, mockClient.GetCallCount(call), call)
+			}
+		})
+	}
 }
 
 // TestSDNServiceUnit_DeletePort_BridgeOwnPortRefused pins that a bridge's own
@@ -900,14 +989,14 @@ func TestSDNServiceUnit_DeletePort_LookupFailureIsNotAbsence(t *testing.T) {
 	t.Run("bridge", func(t *testing.T) {
 		svc, mockClient := deletePortFixture()
 		mockClient.OnListBridges(func(context.Context) ([]*ovs.Bridge, error) { return nil, boom })
-		_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br9", PortId: "port0"})
+		_, err := svc.DeletePort(operatorContext(), &platformv1.DeletePortRequest{BridgeId: "br9", PortId: "port0"})
 		assert.Equal(t, codes.Internal, status.Code(err))
 	})
 	t.Run("ports", func(t *testing.T) {
 		svc, mockClient := deletePortFixture()
 		svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "br0"}
 		mockClient.OnListPorts(func(context.Context, string) ([]*ovs.Port, error) { return nil, boom })
-		_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
+		_, err := svc.DeletePort(operatorContext(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
 		assert.Equal(t, codes.Internal, status.Code(err))
 		assert.Contains(t, svc.ports, "port0")
 	})
@@ -990,7 +1079,7 @@ func TestSDNServiceUnit_SetPortState_AppliesIngressPolicing(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	resp, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	resp, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "up",
 		IngressRate: 10_000_000, IngressBurst: 1_000_000,
 	})
@@ -1006,7 +1095,7 @@ func TestSDNServiceUnit_SetPortState_ZeroRateLeavesPolicing(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	_, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "down",
 	})
 	require.NoError(t, err)
@@ -1060,7 +1149,7 @@ func TestSDNServiceUnit_SetPortState_IngressPolicingErrors(t *testing.T) {
 			})
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: "up", IngressRate: 1000,
 			})
 			assert.Equal(t, tt.wantCode, status.Code(err))
@@ -1077,7 +1166,7 @@ func TestSDNServiceUnit_SetPortState_BondNotUpdatedRefused(t *testing.T) {
 	})
 	svc := newSetPortStateTestService(mockClient)
 
-	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	_, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "down",
 	})
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
@@ -1088,7 +1177,7 @@ func TestSDNServiceUnit_SetPortState_AppliesEgressShaping(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	resp, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	resp, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "up",
 		EgressRate: 20_000_000, EgressBurst: 2_000_000,
 	})
@@ -1132,7 +1221,7 @@ func TestSDNServiceUnit_SetPortState_EgressShapingErrors(t *testing.T) {
 			})
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: "up", EgressRate: 1000,
 			})
 			assert.Equal(t, tt.wantCode, status.Code(err))
@@ -1238,7 +1327,7 @@ func TestSDNServiceUnit_SetPortState_StepsAndFailures(t *testing.T) {
 			})
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(operatorContext(), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: tt.state,
 				IngressRate: tt.rates.IngressRate, IngressBurst: tt.rates.IngressBurst,
 				EgressRate: tt.rates.EgressRate, EgressBurst: tt.rates.EgressBurst,
@@ -2275,7 +2364,7 @@ func TestSDNServiceUnit_DeletePort_ByUUID(t *testing.T) {
 		bridgeID: "uuid-br0",
 	}
 
-	ctx := context.Background()
+	ctx := operatorContext()
 	req := &platformv1.DeletePortRequest{
 		BridgeId: "uuid-br0",
 		PortId:   "uuid-port0", // Using UUID

@@ -195,12 +195,17 @@ func WithSDNPolicyStore(path string) SDNServiceOption {
 }
 
 // requireSystemTenantCaller refuses an authenticated caller outside the
-// system tenant. A caller with no bound identity (the in-process CLI and
-// the local socket) is admitted, as before.
+// system tenant. A caller with no bound identity is admitted only with the
+// Unix peer credentials of the local operator (the in-process CLI and the
+// local socket carry them, see admitUnboundCaller).
 func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+	if _, isToken, known := tokenCaller(ctx); isToken && !known {
+		return status.Error(codes.PermissionDenied,
+			"host ports are managed by the system tenant only")
+	}
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		return admitUnboundCaller(ctx)
 	}
 	if tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil
