@@ -50,7 +50,7 @@ this one, and a drop there stands.
 
 | Bits | Constant (`pkg/sdn/policy/zoneflows/mark.go`) | Meaning |
 |------|-----------------------------------------------|---------|
-| 0–11 | `MarkZoneMask` | VLAN ID of the zone the packet entered from; 0 is a packet of the gateway itself |
+| 0–11 | `MarkZoneMask` | VLAN ID of the zone the packet entered from; 0 is a packet no flow marked, the gateway's own among them |
 | 16 | `MarkReply` | Reserved; no flow writes it |
 | 17 | `MarkNoZone` | Reserved; no flow writes it |
 
