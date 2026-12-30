@@ -419,6 +419,10 @@ func (h *Hold) undone(ctx context.Context, remove func(ctx context.Context) (gon
 	// A delete by the tenant may free the name for another create, so only the
 	// holder of the lease removes, and only what is still this allocation's.
 	leased, end, err := h.lease(ctx)
+	byName := errors.As(err, new(errNoAllocation))
+	if byName { // another node returned it
+		leased, end, err = h.guard.leaseName(ctx, h.purpose.Kind, h.resource)
+	}
 	if err != nil {
 		log.Error(err, "the resource of a failed create could not be claimed for its removal", "id", h.resource)
 		return false
@@ -431,11 +435,11 @@ func (h *Hold) undone(ctx context.Context, remove func(ctx context.Context) (gon
 	if err != nil {
 		log.Error(err, "the resource of a failed create could not be removed", "id", h.resource)
 	}
-	if err != nil || !gone {
+	gone = gone && err == nil
+	if !gone || byName {
 		end()
-		return false
 	}
-	return true
+	return gone
 }
 
 // Ref is the reference to the allocation, as text to keep with the resource,
