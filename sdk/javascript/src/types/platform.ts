@@ -342,3 +342,23 @@ export interface ReloadConfigResponse {
   /** Snapshot id taken before the reload */
   pre_reload_snapshot: string;
 }
+
+/**
+ * Daemon status (`GET /v1/platform/status`), fields as on the wire.
+ */
+export interface DaemonStatusResponse {
+  /** Overall daemon status, e.g. "running" */
+  status: string;
+  /** Daemon version */
+  version: string;
+  /** Build time */
+  build_time?: string;
+  /** Git commit */
+  git_commit?: string;
+  /** Go version */
+  go_version?: string;
+  /** System information */
+  system?: Record<string, unknown>;
+  /** Unix timestamp */
+  timestamp?: number;
+}

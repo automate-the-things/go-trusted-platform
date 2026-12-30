@@ -27,6 +27,7 @@ import type {
   GetMetricsRequest,
   GetMetricsResponse,
   ReloadConfigResponse,
+  DaemonStatusResponse,
 } from '../types/platform.js';
 
 /**
@@ -194,6 +195,15 @@ export class PlatformService extends BaseService {
   // =========================================================================
   // Lifecycle Operations
   // =========================================================================
+
+  /**
+   * Get the daemon status
+   *
+   * @returns Daemon status
+   */
+  async getStatus(): Promise<ApiResponse<DaemonStatusResponse>> {
+    return this.client.get<DaemonStatusResponse>(this.buildUrl('/status'));
+  }
 
   /**
    * List the daemon services and their state.

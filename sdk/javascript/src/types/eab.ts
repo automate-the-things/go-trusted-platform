@@ -287,7 +287,7 @@ export interface GetEABQRCodeResponse {
  * Get enrollment URL response
  */
 export interface GetEnrollmentURLResponse {
-  /** Enrollment URL */
+  /** Enrollment URL with the credential embedded as query parameters */
   url: string;
   /** Server timestamp */
   timestamp?: string;

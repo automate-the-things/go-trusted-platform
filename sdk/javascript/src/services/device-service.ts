@@ -33,7 +33,6 @@ import type {
   CountDevicesResponse,
   CreateProfileResponse,
   GetProfileResponse,
-  UpdateProfileResponse,
   DeleteProfileResponse,
   ListProfilesResponse,
   CountProfilesResponse,
@@ -409,8 +408,9 @@ export class DeviceService extends BaseService {
    * @param request - Profile update request
    * @returns Updated profile
    */
-  async updateProfile(request: UpdateProfileRequest): Promise<ApiResponse<UpdateProfileResponse>> {
-    return this.client.put<UpdateProfileResponse>(
+  async updateProfile(request: UpdateProfileRequest): Promise<ApiResponse<DeviceProfile>> {
+    // The server answers with the flat profile, not a { status, profile } envelope.
+    return this.client.put<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profile.id}`),
       toWireProfile(request.profile)
     );
@@ -591,7 +591,8 @@ export class DeviceService extends BaseService {
    *
    * @param request - Device identifier request; at least one of ekSerial or
    *   macAddress must be set, or the server answers 400.
-   * @returns Matching profile, or null if none matches
+   * @returns Matching profile; when no profile matches, the server answers
+   *   404 and the call fails with that status (it does not resolve to null)
    */
   async findConfigForDevice(
     request: FindConfigForDeviceRequest

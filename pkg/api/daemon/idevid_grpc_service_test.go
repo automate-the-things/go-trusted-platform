@@ -244,6 +244,7 @@ func createIDevIDTestServiceWithTPM(t *testing.T) (*IDevIDGRPCService, *idevIDTe
 	logger := logging.DefaultLogger()
 	svc := NewIDevIDGRPCService(logger)
 	tpm := newIDevIDTestTPM()
+	tpm.ekCertResult = &x509.Certificate{}
 	svc.SetTPM2Service(tpm)
 	return svc, tpm
 }

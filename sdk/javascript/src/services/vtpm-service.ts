@@ -274,11 +274,12 @@ export class VTPMService extends BaseService {
     if (request?.options?.deviceProfileId !== undefined) {
       filters.device_profile_id = request.options.deviceProfileId;
     }
+    // The REST handler pages by limit and offset, and ignores page.
+    if (request?.options?.offset !== undefined) {
+      filters.offset = request.options.offset;
+    }
     return this.client.get<ListBundlesResponse>(this.buildUrl('/bundles', {
       limit: request?.options?.limit,
-      page: request?.options?.offset !== undefined
-        ? Math.floor(request.options.offset / (request.options.limit ?? 10)) + 1
-        : undefined,
       filters,
     }));
   }

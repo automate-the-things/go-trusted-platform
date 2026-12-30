@@ -816,6 +816,40 @@ export interface GetPortStatsResponse {
   stats: PortStats;
 }
 
+// =============================================================================
+// Port State (#1745)
+// =============================================================================
+
+/**
+ * Set port state request (PUT /bridges/{name}/ports/{port}/state)
+ */
+export interface SetPortStateRequest {
+  /** Bridge ID */
+  bridgeId: string;
+  /** Port ID */
+  portId: string;
+  /** Administrative state, e.g. "up" or "down" */
+  adminState?: string;
+  /** Ingress rate limit (uint64: a decimal string in protojson) */
+  ingressRate?: string;
+  /** Egress rate limit */
+  egressRate?: string;
+  /** Ingress burst */
+  ingressBurst?: string;
+  /** Egress burst */
+  egressBurst?: string;
+}
+
+/**
+ * Set port state response
+ */
+export interface SetPortStateResponse {
+  /** Status */
+  status?: SDNStatus;
+  /** Port after the change */
+  port?: Port;
+}
+
 /**
  * Get flow stats response
  */

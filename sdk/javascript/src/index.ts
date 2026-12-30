@@ -918,7 +918,27 @@ export type {
   UnsealTenantBarrierRequest,
   UnsealTenantBarrierResponse,
   SealTenantBarrierResponse,
+  Tenant,
+  TenantState,
+  TenantStatus,
+  TenantDEKStatus,
+  ComputeQuota,
+  NetworkQuota,
+  StorageQuota,
+  CheckQuotaRequest,
+  CheckQuotaResponse,
+  RotateTenantDEKRequest,
+  RotateTenantDEKResponse,
+  GetTenantDEKStatusResponse,
+  GetTenantByNameResponse,
+  UpdateTenantRequest,
+  UpdateTenantResponse,
+  UpdateQuotasRequest,
+  SyncTenantsResponse,
 } from './types/tenant.js';
+
+// Platform daemon status (#1752)
+export type { DaemonStatusResponse } from './types/platform.js';
 
 // SDN types
 export type {
@@ -986,6 +1006,8 @@ export type {
   AuthenticatePortResponse,
   RevokePortAuthResponse,
   GetPortStatsResponse,
+  SetPortStateRequest,
+  SetPortStateResponse,
   GetFlowStatsResponse,
   NetworkZonePath,
   NetworkZonePrivilegedAccess,

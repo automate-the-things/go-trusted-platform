@@ -39,6 +39,8 @@ import type {
   GetPortStatsResponse,
   GetFlowStatsResponse,
   SDNLabelSelector,
+  SetPortStateRequest,
+  SetPortStateResponse,
 } from '../types/sdn.js';
 import type {
   CreateNetworkZoneRequest,
@@ -217,8 +219,23 @@ export class SDNService extends BaseService {
    * @returns Port information
    */
   async getPort(bridgeId: string, portId: string): Promise<ApiResponse<GetPortResponse>> {
+    // The server routes GetPort at .../ports/{port}/state (#1745).
     return this.client.get<GetPortResponse>(
-      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}`)
+      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}/state`)
+    );
+  }
+
+  /**
+   * Set port state (admin state and rate limits)
+   *
+   * @param request - Port state request; the path names the bridge and port
+   * @returns The port after the change
+   */
+  async setPortState(request: SetPortStateRequest): Promise<ApiResponse<SetPortStateResponse>> {
+    const { bridgeId, portId, ...state } = request;
+    return this.client.put<SetPortStateResponse>(
+      this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/ports/${this.encodePathSegment(portId)}/state`),
+      state
     );
   }
 
