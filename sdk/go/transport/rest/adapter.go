@@ -1852,6 +1852,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.IDevIDService/CreateIDevIDCSR":          {"/api/v1/idevid/csr", http.MethodPost},
 	"/platform.v1.IDevIDService/InstallIDevIDCertificate": {"/api/v1/idevid/certificate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIDevIDCertificate":     {"/api/v1/idevid/certificate", http.MethodGet},
+	"/platform.v1.IDevIDService/GetIDevIDChain":           {"/api/v1/idevid/chain", http.MethodGet},
 	"/platform.v1.IDevIDService/DeleteIDevIDCertificate":  {"/api/v1/idevid/certificate", http.MethodDelete},
 	"/platform.v1.IDevIDService/GenerateIAK":              {"/api/v1/idevid/iak/generate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIAKInfo":               {"/api/v1/idevid/iak", http.MethodGet},

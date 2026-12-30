@@ -978,6 +978,7 @@ type ServiceProvider interface {
 	IDevIDCSR(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	IDevIDInstallCert(ctx context.Context, certificatePEM string) (interface{}, error)
 	IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error)
+	IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error)
 	IDevIDDeleteCert(ctx context.Context) error
 	IDevIDExists(ctx context.Context) (bool, error)
 

@@ -295,6 +295,11 @@ export interface InstallIAKCertificateRequest {
 export interface GetIDevIDCertificateRequest {}
 
 /**
+ * Get IDevID certificate chain request
+ */
+export interface GetIDevIDChainRequest {}
+
+/**
  * Get IAK certificate request
  */
 export interface GetIAKCertificateRequest {}
@@ -476,6 +481,40 @@ export interface InstallIAKCertificateResponse {
 export interface GetIDevIDCertificateResponse {
   /** Certificate */
   certificate: DeviceIdentityCertificate;
+}
+
+/**
+ * The server's verdict on an IDevID certificate chain, by its protobuf name.
+ * Only IDEVID_CHAIN_STATUS_VALID is a valid chain.
+ */
+export type IDevIDChainStatus =
+  | 'IDEVID_CHAIN_STATUS_UNSPECIFIED'
+  | 'IDEVID_CHAIN_STATUS_VALID'
+  | 'IDEVID_CHAIN_STATUS_INVALID'
+  | 'IDEVID_CHAIN_STATUS_INCOMPLETE';
+
+/**
+ * Verdict on an IDevID certificate chain
+ */
+export interface IDevIDChainVerdict {
+  /** Verdict */
+  status: IDevIDChainStatus;
+  /** Position of the failing or missing certificate; 1 is the device certificate */
+  position?: number;
+  /** Subject of the failing or missing certificate */
+  certificate?: string;
+  /** Why the chain is not valid */
+  reason?: string;
+}
+
+/**
+ * Get IDevID certificate chain response
+ */
+export interface GetIDevIDChainResponse {
+  /** Device certificate, then its known issuers up to the root */
+  certificates: DeviceIdentityCertificate[];
+  /** Verdict of the server */
+  verdict: IDevIDChainVerdict;
 }
 
 /**

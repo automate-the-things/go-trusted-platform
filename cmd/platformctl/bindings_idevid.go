@@ -213,6 +213,22 @@ func (b *IDevIDBinding) GetIDevIDCertificate() (map[string]interface{}, error) {
 	return protoToMap(resp)
 }
 
+// GetIDevIDChain retrieves the IDevID certificate, its issuers and the
+// server's verdict on them.
+func (b *IDevIDBinding) GetIDevIDChain() (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IDevID().GetIDevIDChain(b.conn.ctx, &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
 // GetDeviceAttributes retrieves TCG device attributes from TPM and platform.
 func (b *IDevIDBinding) GetDeviceAttributes() (map[string]interface{}, error) {
 	cl, err := b.getClient()

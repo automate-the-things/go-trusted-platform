@@ -938,6 +938,9 @@ func registerIDevIDHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.IDevIDService_GetIDevIDCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetIDevIDCertificate(ctx, req.(*platformv1.GetIDevIDCertificateRequest))
 	}
+	m[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetIDevIDChain(ctx, req.(*platformv1.GetIDevIDChainRequest))
+	}
 	m[platformv1.IDevIDService_GetIAKCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetIAKCertificate(ctx, req.(*platformv1.GetIAKCertificateRequest))
 	}

@@ -265,6 +265,21 @@ func (r *ToolRegistry) registerIDevIDTools() {
 	})
 
 	r.addTool(mcpwire.ToolDefinition{
+		Name:        "idevid_get_chain",
+		Description: "Get the IDevID certificate and its issuers up to the root, with the server's verdict: valid, invalid with the first certificate that fails, or incomplete with the certificate that is missing",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"include_pem": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Include PEM-encoded certificates in response",
+					"default":     true,
+				},
+			},
+		},
+	})
+
+	r.addTool(mcpwire.ToolDefinition{
 		Name:        "idevid_delete_cert",
 		Description: "Delete the IDevID certificate",
 		InputSchema: map[string]interface{}{
@@ -533,6 +548,20 @@ func (r *ToolRegistry) executeIDevIDGetCert(ctx context.Context, args map[string
 	}
 
 	result, err := r.service.IDevIDGetCert(ctx, includePEM)
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(result)
+}
+
+// executeIDevIDGetChain retrieves the IDevID certificate chain and its verdict.
+func (r *ToolRegistry) executeIDevIDGetChain(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	includePEM := true
+	if _, ok := args["include_pem"]; ok {
+		includePEM = getBool(args, "include_pem")
+	}
+
+	result, err := r.service.IDevIDGetChain(ctx, includePEM)
 	if err != nil {
 		return nil, err
 	}
