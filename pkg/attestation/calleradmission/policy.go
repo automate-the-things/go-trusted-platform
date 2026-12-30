@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package calleradmission decides which authenticated machine peers may ask
-// this node for a TPM quote (#226, owner-ruled 2026-09-03 and 2026-09-04).
+// this node for a TPM quote (#226).
 //
 // # Two claims, kept separate
 //
@@ -118,9 +118,9 @@ func PeerFromTLS(cs *tls.ConnectionState, remoteAddr string) (*Peer, bool) {
 
 // Names returns the identities a certificate carries for matching: its DNS
 // SANs, lower-cased, trimmed, de-duplicated and sorted. The Common Name is
-// used ONLY when the certificate carries no DNS SAN at all (owner ruling
-// 2026-09-05): a modern certificate's identity is its SANs, and a CN that
-// disagrees with them must not become a second way to match.
+// used ONLY when the certificate carries no DNS SAN at all: a modern
+// certificate's identity is its SANs, and a CN that disagrees with them must
+// not become a second way to match.
 func Names(cert *x509.Certificate) []string {
 	if cert == nil {
 		return nil
