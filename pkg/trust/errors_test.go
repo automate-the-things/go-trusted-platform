@@ -123,3 +123,31 @@ func TestErrNilLogger_Is(t *testing.T) {
 		t.Error("ErrNilLogger must satisfy errors.Is against itself")
 	}
 }
+
+// TestSentinelErrors_MatchPointerForm proves each sentinel error matches its
+// own type through errors.Is even when raised as a pointer, and never a
+// different sentinel.
+func TestSentinelErrors_MatchPointerForm(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		target error
+		other  error
+	}{
+		{"nil config", &ErrNilConfig{}, ErrNilConfig{}, ErrNilLogger{}},
+		{"nil logger", &ErrNilLogger{}, ErrNilLogger{}, ErrNilConfig{}},
+		{"nil anchor source", &ErrNilAnchorSource{}, ErrNilAnchorSource{}, ErrAnchorEmpty{}},
+		{"anchor empty", &ErrAnchorEmpty{}, ErrAnchorEmpty{}, ErrAnchorFileUnset{}},
+		{"anchor file unset", &ErrAnchorFileUnset{}, ErrAnchorFileUnset{}, ErrNilAnchorSource{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !errors.Is(tt.err, tt.target) {
+				t.Fatalf("errors.Is(%T, %T) = false, want true", tt.err, tt.target)
+			}
+			if errors.Is(tt.err, tt.other) {
+				t.Fatalf("errors.Is(%T, %T) = true, want false", tt.err, tt.other)
+			}
+		})
+	}
+}
