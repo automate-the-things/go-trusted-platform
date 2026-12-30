@@ -965,7 +965,7 @@ func TestService_Create_RefusesANetworkPort(t *testing.T) {
 	ctx := context.Background()
 
 	err = service.Create(ctx, &entities.Device{Serial: "SN-PORT", NetworkPortID: "tap-9"})
-	assert.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
+	require.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
 	assert.Contains(t, err.Error(), `network_port_id "tap-9"`)
 
 	count, err := service.Count(ctx)
