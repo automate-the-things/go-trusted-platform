@@ -191,20 +191,27 @@ export function createLoggingResponseInterceptor(
 }
 
 /**
+ * Returns headers, in any form fetch accepts, as a record with name set to
+ * value. An earlier value of name is dropped, whatever the case of its key:
+ * fetch would join the two into one header.
+ */
+function withHeader(headers: HeadersInit | undefined, name: string, value: string): Record<string, string> {
+  // A Headers object joins repeated pairs, as fetch does; a record keeps its keys as written.
+  const record: Headers | Record<string, string> = Array.isArray(headers) ? new Headers(headers) : headers ?? {};
+  const entries: Array<[string, string]> = record instanceof Headers ? Array.from(record) : Object.entries(record);
+  const rest = entries.filter(([key]) => key.toLowerCase() !== name.toLowerCase());
+
+  return { ...Object.fromEntries(rest), [name]: value };
+}
+
+/**
  * Creates an authorization header interceptor
  */
 export function createAuthInterceptor(getToken: () => string | Promise<string>): RequestInterceptor {
   return async (config, _context) => {
     const token = await getToken();
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
 
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        Authorization: `Bearer ${token}`,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'Authorization', `Bearer ${token}`) };
   };
 }
 
@@ -216,15 +223,7 @@ export function createRequestIdInterceptor(generateId: () => string = () => cryp
     const requestId = generateId();
     context.metadata['requestId'] = requestId;
 
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
-
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        'X-Request-ID': requestId,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'X-Request-ID', requestId) };
   };
 }
 
@@ -238,12 +237,13 @@ export function createRetryAfterInterceptor(): ResponseInterceptor {
     if (context.rawResponse !== undefined) {
       const retryAfter = context.rawResponse.headers.get('Retry-After');
       if (retryAfter !== null) {
+        const seconds = parseInt(retryAfter, 10);
         if (response.error !== undefined) {
           response.error.details = {
             ...response.error.details,
             context: {
               ...response.error.details?.context,
-              retryAfterSeconds: parseInt(retryAfter, 10) || retryAfter,
+              retryAfterSeconds: Number.isNaN(seconds) ? retryAfter : seconds,
             },
           };
         }

@@ -1,0 +1,89 @@
+/**
+ * The built-in header and Retry-After interceptors over a real ApiClient, with
+ * every form of headers an earlier interceptor may leave behind.
+ */
+
+import { describe, it, expect, vi } from 'vitest';
+import { ApiClient } from '../api-client.js';
+import {
+  createAuthInterceptor,
+  createRequestIdInterceptor,
+  createRetryAfterInterceptor,
+  type RequestInterceptor,
+} from '../interceptors.js';
+
+/** Sends one GET through the interceptors and returns the headers fetch got. */
+async function sentHeaders(...interceptors: RequestInterceptor[]): Promise<Headers> {
+  const fetch = vi.fn((_url: string, _init?: RequestInit) =>
+    Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  );
+  const client = new ApiClient({ baseUrl: 'https://api.example.com', fetch: fetch as unknown as typeof globalThis.fetch });
+  interceptors.forEach((interceptor) => client.addRequestInterceptor(interceptor));
+
+  await client.get('/v1/ca/info');
+
+  expect(fetch).toHaveBeenCalledTimes(1);
+  return new Headers(fetch.mock.calls[0]?.[1]?.headers);
+}
+
+const forms: Array<[string, (pairs: Array<[string, string]>) => HeadersInit]> = [
+  ['an array of pairs', (pairs) => pairs],
+  ['a Headers object', (pairs) => new Headers(pairs)],
+  ['a record', (pairs) => Object.fromEntries(pairs)],
+];
+
+describe.each(forms)('header interceptors after %s', (_name, form) => {
+  const leave = (pairs: Array<[string, string]>): RequestInterceptor => (config) => ({ ...config, headers: form(pairs) });
+
+  it('keeps the headers and adds the token', async () => {
+    const headers = await sentHeaders(leave([['X-Tenant', 't1']]), createAuthInterceptor(() => 'abc'));
+
+    expect(Object.fromEntries(headers)).toEqual({ 'x-tenant': 't1', authorization: 'Bearer abc' });
+  });
+
+  it.each(['Authorization', 'authorization', 'AUTHORIZATION'])('replaces an earlier %s header', async (key) => {
+    const headers = await sentHeaders(leave([[key, 'Bearer old']]), createAuthInterceptor(() => 'abc'));
+
+    expect(headers.get('Authorization')).toBe('Bearer abc');
+  });
+
+  it.each(['X-Request-ID', 'x-request-id'])('replaces an earlier %s header', async (key) => {
+    const headers = await sentHeaders(leave([[key, 'old']]), createRequestIdInterceptor(() => 'id-1'));
+
+    expect(headers.get('X-Request-ID')).toBe('id-1');
+  });
+
+  it('keeps the headers and adds the request ID', async () => {
+    const headers = await sentHeaders(leave([['X-Tenant', 't1']]), createRequestIdInterceptor(() => 'id-1'));
+
+    expect(Object.fromEntries(headers)).toEqual({ 'x-tenant': 't1', 'x-request-id': 'id-1' });
+  });
+});
+
+describe('createRetryAfterInterceptor', () => {
+  it.each([
+    ['0', 0],
+    ['30', 30],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', 'Wed, 21 Oct 2026 07:28:00 GMT'],
+  ])('reports Retry-After %s', async (header, expected) => {
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: 429, success: false, error: 'slow down' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': header },
+        })
+      )
+    );
+    const client = new ApiClient({
+      baseUrl: 'https://api.example.com',
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      retry: { maxRetries: 0 },
+    });
+    client.addResponseInterceptor(createRetryAfterInterceptor());
+
+    const response = await client.get('/v1/ca/info');
+
+    expect(response.success).toBe(false);
+    expect(response.error?.details?.context?.['retryAfterSeconds']).toBe(expected);
+  });
+});
