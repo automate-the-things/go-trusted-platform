@@ -133,12 +133,17 @@ func TestServiceRedfishUser_SetUserEnabledReleasesConnections(t *testing.T) {
 	mux.HandleFunc("/redfish/v1/AccountService/Accounts/", bmc.handleAccount)
 	srv := httptest.NewUnstartedServer(mux)
 	var opened, closed atomic.Int64
+	ended := make(chan struct{}, 1)
 	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		switch state {
 		case http.StateNew:
 			opened.Add(1)
 		case http.StateClosed:
 			closed.Add(1)
+			select {
+			case ended <- struct{}{}:
+			default:
+			}
 		}
 	}
 	srv.StartTLS()
@@ -156,9 +161,13 @@ func TestServiceRedfishUser_SetUserEnabledReleasesConnections(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for closed.Load() != opened.Load() && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	deadline := time.After(5 * time.Second)
+	for late := false; closed.Load() != opened.Load() && !late; {
+		select {
+		case <-ended:
+		case <-deadline:
+			late = true
+		}
 	}
 	if o, c := opened.Load(), closed.Load(); o == 0 || c != o {
 		t.Fatalf("server connections opened = %d, closed = %d; want every connection closed", o, c)

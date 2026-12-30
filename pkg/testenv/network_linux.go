@@ -282,7 +282,7 @@ func iptablesUsableWith(run func() ([]byte, error), attempts int, pause time.Dur
 			return false
 		}
 		if i < attempts-1 {
-			time.Sleep(pause)
+			<-time.NewTimer(pause).C
 		}
 	}
 	return true
