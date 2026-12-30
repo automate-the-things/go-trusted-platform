@@ -66,6 +66,21 @@ func (p *logPodman) CreateContainer(context.Context, *container.PodmanContainerC
 	return p.state(), nil
 }
 
+// known refuses every container but the one the backend has.
+func (p *logPodman) known(id string) error {
+	if id != logContainerID {
+		return fmt.Errorf("no container %q", id)
+	}
+	return nil
+}
+
+func (p *logPodman) FinishCreate(_ context.Context, id string) error { return p.known(id) }
+
+func (p *logPodman) StartContainer(_ context.Context, id string) error { return p.known(id) }
+
+// RemoveContainer is what Create calls when it takes a container back.
+func (p *logPodman) RemoveContainer(_ context.Context, id string, _ bool) error { return p.known(id) }
+
 func (p *logPodman) InspectContainer(context.Context, string) (*container.PodmanContainer, error) {
 	return p.state(), nil
 }
