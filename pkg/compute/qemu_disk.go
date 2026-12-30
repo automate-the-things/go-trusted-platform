@@ -26,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
@@ -307,6 +306,16 @@ func (o *QEMUOrchestrator) reserveDisk(ctx context.Context, inst *qemuInstance, 
 	if err := o.settleGrowth(ctx, inst, path); err != nil {
 		return nil, err
 	}
+	none := func(computequota.Outcome) error { return nil }
+	// Afterwards the image tells whether it has grown only when it was smaller
+	// before: one that already has the size takes nothing.
+	before, err := imageSizeGB(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(before) >= sizeGB {
+		return none, nil
+	}
 	charged, known := inst.chargedGB[path]
 	if cfg := inst.instance.Config; !known && cfg != nil && path == cfg.DiskPath {
 		if charged, err = diskSizeGB(cfg.DiskSize); err != nil {
@@ -320,7 +329,7 @@ func (o *QEMUOrchestrator) reserveDisk(ctx context.Context, inst *qemuInstance, 
 		return nil, err
 	}
 	if growth == nil {
-		return func(computequota.Outcome) error { return nil }, nil
+		return none, nil
 	}
 	return func(outcome computequota.Outcome) error {
 		if inst.growths == nil {
@@ -438,8 +447,8 @@ func (o *QEMUOrchestrator) imageOutcome(ctx context.Context, inst *qemuInstance,
 	return computequota.NotGrown
 }
 
-// imageSizeGB is the virtual size of the image at path in gigabytes, rounded
-// up. An image that does not exist has none.
+// imageSizeGB is the virtual size of the image at path in whole gigabytes, so
+// one that lacks a byte of a size does not have it. An image that does not exist has none.
 func imageSizeGB(ctx context.Context, path string) (int, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -459,7 +468,7 @@ func imageSizeGB(ctx context.Context, path string) (int, error) {
 	if info.VirtualSize == nil {
 		return 0, &MessageError{Msg: "qemu-img names no size for disk image " + path}
 	}
-	return diskSizeGB(strconv.FormatInt(*info.VirtualSize, 10))
+	return int(*info.VirtualSize / bytesPerGiB), nil
 }
 
 // ResizeDisk changes a disk's virtual size. On a running VM the resize is

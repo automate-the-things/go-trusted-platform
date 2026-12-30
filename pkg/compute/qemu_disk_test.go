@@ -43,6 +43,7 @@ type fakeDiskMon struct {
 	devAddErr error
 	devDelErr error
 	resizeErr error
+	resized   func() // called by a resize when it is set
 }
 
 func (f *fakeDiskMon) BlockdevAddQcow2(ctx context.Context, nodeName, filename string) error {
@@ -69,6 +70,9 @@ func (f *fakeDiskMon) BlockResize(ctx context.Context, nodeName, device string, 
 	f.resizeNode = append(f.resizeNode, nodeName)
 	f.resizeDevice = append(f.resizeDevice, device)
 	f.resizeSize = append(f.resizeSize, sizeBytes)
+	if f.resized != nil {
+		f.resized()
+	}
 	return f.resizeErr
 }
 
