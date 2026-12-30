@@ -62,6 +62,7 @@ func TestSDKMCP_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesNotFound(t, "MCP", connectBMCMCP)
 	testSDKBMCRefusesUnsupportedMACs(t, "MCP", connectBMCMCP)
 	testSDKBMCTogglesRefuseOtherTenant(t, "MCP", connectBMCMCPTenant)
+	testSDKBMCDiscoverMACsTenant(t, "MCP", connectBMCMCPTenant)
 }
 
 // TestSDKMCP_BMCTogglePendingIsDeadlineExceeded pins that a Redfish toggle

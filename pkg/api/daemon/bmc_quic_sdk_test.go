@@ -60,4 +60,5 @@ func TestSDKQUIC_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesNotFound(t, "QUIC", connectBMCQUIC)
 	testSDKBMCRefusesUnsupportedMACs(t, "QUIC", connectBMCQUIC)
 	testSDKBMCTogglesRefuseOtherTenant(t, "QUIC", connectBMCQUICTenant)
+	testSDKBMCDiscoverMACsTenant(t, "QUIC", connectBMCQUICTenant)
 }

@@ -104,6 +104,7 @@ type bmcCalls struct {
 	lastEnabledSlot  uint8
 	lastEnabled      bool
 	enabledCalls     int
+	macsCalls        int
 	lastPrivilege    bmc.Privilege
 	lastPrivSlot     uint8
 	lastPrivChannel  uint8
@@ -203,7 +204,7 @@ func (f *fakeBMCService) GetSystemInfo(ctx context.Context, profileID uint64) (*
 }
 
 func (f *fakeBMCService) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
-	f.record(profileID, nil)
+	f.record(profileID, func(c *bmcCalls) { c.macsCalls++ })
 	return f.macs, f.macsErr
 }
 

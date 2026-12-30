@@ -617,6 +617,9 @@ func (s *BMCGRPCService) GetSystemInfo(ctx context.Context, req *platformv1.BMCG
 // DiscoverMACs returns the MAC addresses the BMC reports for its machine, the
 // primary first.
 func (s *BMCGRPCService) DiscoverMACs(ctx context.Context, req *platformv1.BMCDiscoverMACsRequest) (*platformv1.BMCDiscoverMACsResponse, error) {
+	if err := s.authorizeSystemTenant(ctx, "discover_macs"); err != nil {
+		return nil, err
+	}
 	if s.service == nil {
 		return nil, bmcNotConfigured(ErrBMCServiceNotConfigured{})
 	}

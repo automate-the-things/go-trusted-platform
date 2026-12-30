@@ -210,6 +210,29 @@ func testSDKBMCTogglesRefuseOtherTenant(t *testing.T, transport string, connect 
 	}
 }
 
+// testSDKBMCDiscoverMACsTenant checks a token transport answers DiscoverMACs to
+// a bmc:read token of the system tenant only, and refuses a token of another
+// tenant with PermissionDenied before the BMC service is reached.
+func testSDKBMCDiscoverMACsTenant(t *testing.T, transport string, connect func(*testing.T, platformv1.BMCServiceServer, string, ...string) grpc.ClientConnInterface) {
+	const method = platformv1.BMCService_DiscoverMACs_FullMethodName
+	for _, tc := range []struct {
+		tenant string
+		want   codes.Code
+		calls  int
+	}{
+		{"tenant-b", codes.PermissionDenied, 0},
+		{bmcSDKSystemTenant, codes.OK, 1},
+	} {
+		t.Run("DiscoverMACs of "+tc.tenant, func(t *testing.T) {
+			f := newBMCSDKFixture(goodEnrollResult(), goodRestoreResult())
+			conn := connect(t, f.server, tc.tenant, "bmc:read")
+			err := conn.Invoke(context.Background(), method, bmcSDKRequests()[method], &platformv1.BMCDiscoverMACsResponse{})
+			require.Equal(t, tc.want, status.Code(err), "%s: %v", transport, err)
+			require.Equal(t, tc.calls, f.bmc.calls().macsCalls, "%s: calls of the BMC service", transport)
+		})
+	}
+}
+
 // bmcRefusalCase is one method of a permission class, the scopes of a caller
 // who lacks that class, and how to make the BMC service miss the profile.
 type bmcRefusalCase struct {
