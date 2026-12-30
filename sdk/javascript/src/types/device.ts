@@ -204,6 +204,11 @@ export interface ProfileMatchRules {
 export interface DeviceProfile {
   /** Profile ID */
   id: string;
+  /**
+   * Tenant the profile belongs to. Read-only: the profile write routes ignore
+   * it. Omitted when the profile was stored without a tenant.
+   */
+  tenant_id?: string;
   /** Profile name */
   name: string;
   /** Device model */
