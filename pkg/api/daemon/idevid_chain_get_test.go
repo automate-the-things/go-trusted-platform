@@ -1,5 +1,4 @@
 // Copyright (c) 2025 Automate The Things, LLC
-// Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-trusted-platform.
 //

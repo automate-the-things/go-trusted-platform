@@ -188,6 +188,7 @@ GET /api/v1/iam/users/{id}
 GET /api/v1/idevid
 GET /api/v1/idevid/attributes
 GET /api/v1/idevid/certificate
+GET /api/v1/idevid/chain
 GET /api/v1/idevid/exists
 GET /api/v1/idevid/expiring
 GET /api/v1/idevid/iak
