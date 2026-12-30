@@ -217,11 +217,12 @@ other gateway processes produce. A producer hands its routes over with
   it as stale. `EndOfSync` removes the ones the producer has not sent again.
 - When `rib` stops, its routes stay in the kernel.
 
-Not implemented: no process sends its routes to `rib` yet. The `tunnels` service
-in `datapath` still writes the kernel routes of the uplinks and tunnels itself
-(`UplinkManager` in `pkg/sdn/tunnel`), and the BGP speaker in `pkg/sdn/bgp`
-writes no kernel route. `WatchInstalled`, the stream of installed routes, is in
-the contract and answers `Unimplemented`.
+The `tunnels` service in `datapath` sends the routes and rules of the uplinks and
+tunnels to `rib` (`UplinkManager` in `pkg/sdn/tunnel`).
+
+Not implemented: the BGP speaker in `pkg/sdn/bgp` sends `rib` no route.
+`WatchInstalled`, the stream of installed routes, is in the contract and answers
+`Unimplemented`.
 
 ### Retention across `rib` failure
 
@@ -253,9 +254,14 @@ stale when the deadline passes.
 - A route or rule that the kernel does not delete, and a record that is not
   written later on, are tried again every 10 seconds.
 
-Not implemented: `rib` is not told that the connection of a producer ended or
-that its stop is planned. Until a producer sends its routes to `rib`, only a
-start of `rib` begins a deadline.
+The end of the connection a producer last registered on makes the producer lost.
+Where one `gatewayd` runs every service, `tunnels` tells `rib` of its planned
+stop. A `tunnels` in its own process withdraws its routes and rules before it
+closes its connection.
+
+Not implemented: `RouteService` has no method that announces a planned stop.
+When the `rib` process stops before `datapath`, the routes and rules of `tunnels`
+stay in the kernel until the next start of `rib`.
 
 ## (e) BGP graceful restart per RFC 4724
 
