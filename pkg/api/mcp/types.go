@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // AuthErrorType categorizes authorization errors.
@@ -843,7 +844,7 @@ type ServiceProvider interface {
 	CAIssue(ctx context.Context, req *CAIssueRequest) (interface{}, error)
 	CASignCSR(ctx context.Context, req *CASignCSRRequest) (interface{}, error)
 	CAGet(ctx context.Context, serial string, includePEM, includeDER bool) (interface{}, error)
-	CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error)
+	CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error)
 	CARevoke(ctx context.Context, serial string, reason int, deleteKeys bool) (interface{}, error)
 	CARenew(ctx context.Context, serial string, extendDays int, preserveAttrs bool) (interface{}, error)
 	CAVerify(ctx context.Context, certificatePEM string, certificateDER []byte, checkRevoked bool) (interface{}, error)
@@ -897,7 +898,7 @@ type ServiceProvider interface {
 	KMSCreateKey(ctx context.Context, req *KMSCreateKeyRequest) (interface{}, error)
 	KMSDeleteKey(ctx context.Context, keyID string) error
 	KMSGetKey(ctx context.Context, keyID string, version uint64) (interface{}, error)
-	KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error)
+	KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error)
 	KMSRotateKey(ctx context.Context, keyID string) (interface{}, error)
 	KMSExportPublicKey(ctx context.Context, req *KMSExportPublicKeyRequest) (interface{}, error)
 

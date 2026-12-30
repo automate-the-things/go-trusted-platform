@@ -451,7 +451,7 @@ The full list of method and path pairs is generated from the built router:
 | Devices | `/api/v1/platform/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
 | DNS | `/api/v1/dns` | `dns.DNSService` | `admin` |
 | EAB | `/api/v1/eab` | `platformv1.EABServiceServer` | `admin` |
-| Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` for the operator half; `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
+| Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` of the system tenant with the `sdn` scope of the RPC for the operator half, `/api/v1/sdn/gateway/ipam` included ([`docs/gateway/api.md`](../gateway/api.md) §4, §10); `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
 | IAM | `/api/v1/iam` | `restiam.IAMClient` | `admin` (+ tenant guards) |
 | IDevID | `/api/v1/idevid` | `platformv1.IDevIDServiceServer` | `admin` |
 | Invitations | `/api/v1/invitations` | `platformv1.InvitationServiceServer` | `admin`; `/invitations/{accept,token/{token}}` stay open — the invitation token is the credential |
@@ -502,7 +502,7 @@ them:
 | `/api/v1/piv` | `SetPIVService` |
 | `/api/v1/services` | `registerRoutes` |
 | `/api/v1/version` | `registerRoutes` |
-| `/api/v1/sdn/gateway/overlay`, `/api/v1/sdn/gateway/perf/flows` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64}`, `perf/conntrack` and `perf/datapath`) |
+| `/api/v1/sdn/gateway/overlay` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64,perf}`, admin of the system tenant only) |
 | `/api/v1/kms/{batch-encrypt,batch-decrypt}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a

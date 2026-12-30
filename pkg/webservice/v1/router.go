@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -805,17 +806,30 @@ func (v1Router *Router) eabRoutes() {
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
+// gatewayRoutes mounts the gateway's operator routes under /gateway and
+// /sdn/gateway/ipam and the routes gatewayd calls with its certificate.
+//
+// The gateway, its telemetry and its address pools belong to the deployment,
+// not to one tenant. Every operator route needs the admin role, then the
+// system tenant, then the sdn scope of its RPC, as on gRPC. A guard that
+// cannot be built mounts none of the operator routes. Without the platform
+// token middleware no scope authorizer is set and every operator route
+// answers 403, so the capabilities listing reports them unavailable.
 func (v1Router *Router) gatewayRoutes() {
+	mountOperator := v1Router.gatewayOperatorMount()
+
 	server := v1Router.restHandlerRegistry.GatewayServiceServer()
 	if server != nil {
-		r := restgateway.NewGatewayRouter(
-			v1Router.logger,
-			server,
-			v1Router.responseWriter)
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
-		r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		operatorRoutes := recordNewRoutes(v1Router.gated(common.ROLE_ADMIN), func() {
+			mountOperator(restgateway.NewGatewayRouter(
+				v1Router.logger,
+				server,
+				v1Router.responseWriter))
+		})
+		v1Router.recordGatewayBackendChecks(server, operatorRoutes)
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's
 		// Networking → IPAM contract (docs/sdn/ipam). Registered here,
@@ -823,15 +837,10 @@ func (v1Router *Router) gatewayRoutes() {
 		// never shadow it (gated() is a path-matcher-less subrouter of
 		// v1Router.router, so registration order on the parent is
 		// preserved and mux still matches in that order).
-		//
-		// Pool create, update and delete are operator controls over the
-		// address plan, so the surface carries the same admin gate as the
-		// rest of the gateway routes.
-		ipamRouter := restgateway.NewIPAMRouter(
+		mountOperator(restgateway.NewIPAMRouter(
 			v1Router.logger,
 			server,
-			v1Router.responseWriter)
-		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+			v1Router.responseWriter))
 
 		v1Router.gatewayStatusRoutes(server)
 	} else {
@@ -854,14 +863,79 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.SetVPNLeaseSink(v1Router.restHandlerRegistry.GatewayVPNLeases())
 		// The control plane is split by PRINCIPAL, not by verb. The
 		// operator half (the fleet-wide /gateway/state surface) takes the
-		// admin gate; the gatewayd-facing half authenticates itself with a
-		// verified mTLS client certificate and binds the request's
+		// operator checks; the gatewayd-facing half authenticates itself
+		// with a verified mTLS client certificate and binds the request's
 		// gateway_id to that certificate, so it must stay off the role
 		// gate or every gateway in the fleet stops reporting. See the two
 		// methods' own documentation.
 		cp.RegisterGatewayFacingRoutes(v1Router.router)
-		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		mountOperator(cp)
 	}
+}
+
+// gatewayOperatorMountable is a gateway router whose operator routes check the
+// system tenant and their scope.
+type gatewayOperatorMountable interface {
+	SetSystemTenantGuard(func(http.Handler) http.Handler)
+	SetScopeAuthorizer(middleware.ScopeAuthorizer)
+	RegisterRoutes(*mux.Router)
+}
+
+// gatewayOperatorMount returns the function that mounts a gateway router's
+// operator routes behind the admin gate with the system tenant guard and the
+// scope authorizer.
+func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) {
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Gateway operator routes not registered: the RBAC guard could not be built")
+		return func(gatewayOperatorMountable) {}
+	}
+	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	return func(r gatewayOperatorMountable) {
+		r.SetSystemTenantGuard(systemTenant)
+		if hasScopes {
+			r.SetScopeAuthorizer(scoped)
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		if !hasScopes && v1Router.serviceRegistry != nil {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", slices.Collect(maps.Keys(routes))...)
+		}
+	}
+}
+
+// recordGatewayBackendChecks makes the capabilities listing report the
+// status and mode routes of routes as not configured on a node with no
+// gateway, and the BGP routes on a node with no BGP speaker. The status RPC
+// of each backend is asked for every listing, and only a
+// SERVICE_NOT_CONFIGURED answer disables its routes: a gateway or speaker
+// that is stopped or does not answer leaves them enabled. The other routes
+// need neither backend and get no check.
+func (v1Router *Router) recordGatewayBackendChecks(server platformv1.GatewayServiceServer, routes map[*mux.Route]struct{}) {
+	if v1Router.serviceRegistry == nil {
+		return
+	}
+	var gateway, bgp []*mux.Route
+	for route := range routes {
+		template, err := route.GetPathTemplate()
+		if err != nil {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(template, "/gateway/status"), strings.HasSuffix(template, "/gateway/mode"):
+			gateway = append(gateway, route)
+		case strings.Contains(template, "/gateway/bgp/"):
+			bgp = append(bgp, route)
+		}
+	}
+	v1Router.serviceRegistry.recordBackendCheck(gatewayService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetGatewayStatus(ctx, &platformv1.GetGatewayStatusRequest{})))
+	}, gateway...)
+	v1Router.serviceRegistry.recordBackendCheck(gatewayBGPService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})))
+	}, bgp...)
 }
 
 // gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
@@ -979,6 +1053,8 @@ const (
 	gatewayLBService    = "gateway-load-balancer"
 	gatewayNAT64Service = "gateway-nat64"
 	gatewayPerfService  = "gateway-perf"
+	gatewayService      = "gateway"
+	gatewayBGPService   = "gateway-bgp"
 )
 
 // errOf drops the response of an RPC whose error alone is wanted.
@@ -1318,6 +1394,13 @@ func (v1Router *Router) tenantRoutes() {
 	// barrier. Every route is an administrative operation on tenancy state,
 	// so the whole subtree keeps the admin gate as well.
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	if v1Router.serviceRegistry == nil {
+		return
+	}
+	for _, f := range r.Features() {
+		v1Router.serviceRegistry.recordBackendCheck(f.Name,
+			func(context.Context) bool { return !f.Configured() }, f.Routes...)
+	}
 }
 
 func (v1Router *Router) tpmRoutes() {

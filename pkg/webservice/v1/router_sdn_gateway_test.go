@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -142,9 +143,11 @@ func TestSDNGatewayStatusRoutes_NotShadowedBySDNStub(t *testing.T) {
 		{http.MethodGet, "/sdn/gateway/nat64/status"},
 		{http.MethodGet, "/sdn/gateway/perf/datapath"},
 		{http.MethodGet, "/sdn/gateway/perf/conntrack"},
+		{http.MethodPost, "/sdn/gateway/perf/flows"},
 	} {
+		// Only the flow measurement reads a body.
 		rec := httptest.NewRecorder()
-		mr.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+		mr.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader("{}")))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("%s %s: status = %d, want 501 from the gateway handler (body=%s)",
 				rt.method, rt.path, rec.Code, rec.Body.String())

@@ -554,11 +554,15 @@ Every shipped platform file sets these path lengths: the root allows one CA
 below it, and the intermediate, with `max-path-length-zero: true` (go-xkms
 writes a zero limit only with that flag), allows none. The issuing CA is
 `selected-ca`; the old key `platform-ca` was never read, and a file that
-still carries it is refused by name. platformd's `--intermediate` flag
+still carries it is refused by name. Key case is ignored, so a file that
+spells the `certificate-authority` section in more than one letter case is
+refused too: only one of the spellings would be read. platformd's `--intermediate` flag
 overrides `selected-ca` only when it is above 0 (its default 0 uses the
 file). The CA is built from identity 0, the root, and identity 1, its
 intermediate, so an index above 1, or one outside the configured identities,
-is refused at startup before the datastores open.
+is refused at startup before the datastores open. A `certificate-authority`
+section with no identities has no usable index and is refused the same way;
+only a file without the section starts without this check.
 
 ### Production TPM Configuration
 

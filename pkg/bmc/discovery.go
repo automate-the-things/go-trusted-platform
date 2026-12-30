@@ -126,6 +126,9 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 			slog.String("address", config.Address),
 			slog.String("error", oemErr.Error()))
 
+		if err := checkAlternatePort(config, redfishProbePort); err != nil {
+			return nil, err
+		}
 		redfishConfig := *config
 		redfishConfig.Protocol = ProtocolRedfish
 		// IPMI uses UDP/623 but Redfish needs HTTPS. Override to the

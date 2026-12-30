@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-The row is planned ([SPEC](../SPEC.md)). What exists today is the policy input
+The row is in progress ([SPEC](../SPEC.md)). What exists today is the policy input
 contract below; launch, appraisal and the runtime register are not built.
 
 ## Scope
@@ -18,7 +18,9 @@ A confidential-VM hardware class beside SEV-SNP (`sev-snp`, also planned), to be
 | Extend the TDX runtime register | go-quicbaas `measurement-register` |
 | Launch the guest, label the node, evaluate the evidence policy | this repository |
 
-This repository never verifies a TD quote itself.
+This repository never verifies a TD quote itself: a test
+(`pkg/arch/layerguard_test.go`) refuses a direct import of the TD quote
+verification packages.
 
 ## The confidential-VM decision
 

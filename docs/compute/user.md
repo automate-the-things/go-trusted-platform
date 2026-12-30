@@ -114,7 +114,8 @@ unchanged.
 
 For a container, `POST /api/v1/compute/containers/<id>/attest` returns a quote
 from the **host's** TPM, because containers have no virtual TPM.
-`platformctl container attest <id>` shows the container's identity record.
+`platformctl container attest <id>` prints that quote, its signature and the PCR
+values.
 
 ---
 

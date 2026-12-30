@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	dane "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/dane"
 
@@ -132,6 +133,58 @@ func (p *DANEPublisher) RemoveForHostname(
 	return p.removeTLSA(ctx, hostname, port, zoneName, removeAll)
 }
 
+// RemoveMatching removes the TLSA records for hostname:port that match selects
+// and returns the ones it leaves in place. The zone is saved and signed again
+// only when a record was removed.
+func (p *DANEPublisher) RemoveMatching(
+	ctx context.Context,
+	hostname string,
+	port uint16,
+	zoneName string,
+	match func(*entities.TLSARecord) bool,
+) ([]*entities.TLSARecord, error) {
+
+	zone, err := p.dnsService.Zone(ctx, zoneName)
+	if err != nil {
+		return nil, ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	}
+	name := tlsaRecordName(hostname, port)
+	var kept []*entities.TLSARecord
+	found := false
+	for _, record := range zone.RecordSet.TLSARecords {
+		switch {
+		case !zone.SameOwner(record.Name, name):
+		case match(record):
+			found = true
+		default:
+			kept = append(kept, record)
+		}
+	}
+	if !found {
+		return kept, nil
+	}
+	if err := p.removeTLSA(ctx, hostname, port, zoneName, match); err != nil {
+		return nil, err
+	}
+	return kept, nil
+}
+
+// TLSAMatchesSPKI reports whether record is a DANE-EE record for the
+// certificate whose SubjectPublicKeyInfo has the hex-encoded SHA-256 spki. A
+// record of another selector or matching type cannot be compared with it and
+// does not match.
+func TLSAMatchesSPKI(record *entities.TLSARecord, spki string) bool {
+	return spki != "" && record.Usage == dane.UsageDANEEE &&
+		record.Selector == dane.SelectorSPKI && record.MatchingType == dane.MatchingSHA256 &&
+		strings.EqualFold(record.Data, spki)
+}
+
+// TLSAIsTrustAnchor reports whether record is a DANE-TA record, which names an
+// issuing CA instead of one certificate.
+func TLSAIsTrustAnchor(record *entities.TLSARecord) bool {
+	return record.Usage == dane.UsageDANETA
+}
+
 // retireForHostname removes every TLSA record for hostname:port except one
 // DANE-EE record for current, the certificate now being served. It ends an
 // RFC 7671 §8.1 rollover: the old records go, the pre-published one stays.
@@ -149,7 +202,7 @@ func (p *DANEPublisher) retireForHostname(
 	}
 	kept := false
 	remove := func(record *entities.TLSARecord) bool {
-		if !kept && sameTLSAData(record, keep) {
+		if !kept && record.SameAssociation(keep) {
 			kept = true
 			return false
 		}
@@ -174,7 +227,7 @@ func (p *DANEPublisher) withdrawRollover(
 		return err
 	}
 	remove := func(record *entities.TLSARecord) bool {
-		return sameTLSAData(record, withdrawn)
+		return record.SameAssociation(withdrawn)
 	}
 	return p.removeTLSA(ctx, hostname, port, zoneName, remove)
 }
@@ -200,7 +253,7 @@ func (p *DANEPublisher) removeTLSA(
 	// entire slice instead.
 	filtered := make([]*entities.TLSARecord, 0, len(zone.RecordSet.TLSARecords))
 	for _, record := range zone.RecordSet.TLSARecords {
-		if record.Name != name || !remove(record) {
+		if !zone.SameOwner(record.Name, name) || !remove(record) {
 			filtered = append(filtered, record)
 		}
 	}
@@ -218,14 +271,6 @@ func (p *DANEPublisher) removeTLSA(
 	)
 
 	return nil
-}
-
-// sameTLSAData reports whether two TLSA records carry the same association.
-func sameTLSAData(a, b *entities.TLSARecord) bool {
-	return a.Usage == b.Usage &&
-		a.Selector == b.Selector &&
-		a.MatchingType == b.MatchingType &&
-		a.Data == b.Data
 }
 
 // PrePublishRollover adds a new DANE-EE TLSA record for the new certificate

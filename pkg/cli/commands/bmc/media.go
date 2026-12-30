@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -167,8 +166,8 @@ func runMountISO(flags *bmcFlags, isoURL string, getFlags func() *cli.CommonFlag
 	resp.Action = "mount"
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\nISO URL: %s\n",
@@ -199,8 +198,8 @@ func runUnmountISO(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	resp.Action = "unmount"
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\n",
@@ -229,8 +228,8 @@ func runMediaStatus(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	resp := mediaStatusResponse{ProfileID: flags.profileID, Mounted: info.Mounted, ISOURL: info.ImageURL}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nMounted: %t\n", resp.ProfileID, resp.Mounted)

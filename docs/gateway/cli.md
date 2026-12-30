@@ -48,7 +48,7 @@ Flags of every `gatewayd` command. None is required:
 | `--log-level` | | string | `info` | Log level |
 
 `gatewayd service run <process>` takes one argument, a process name:
-`datapath`, `hostfw`, `wireguard`, `routing`, `proxy`, `edge`, `dhcp`, `pxe`,
+`datapath`, `hostfw`, `rib`, `wireguard`, `routing`, `proxy`, `edge`, `dhcp`, `pxe`,
 `inspection` or `vpn`. The supervisor passes these flags, and also the `--config`, `--data-dir`,
 `--log-format` and `--debug` flags it was started with:
 

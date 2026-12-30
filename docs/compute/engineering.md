@@ -271,16 +271,46 @@ different concepts, one key name.
 12. **A hot-plugged interface has no link until it is given one.**
    `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
    the device with the link down; `SetLink` raises it. If QEMU refuses the
-   device, the back end is removed again. The orchestrator does not call these
-   operations: a VM is created with one interface.
+   device, the back end is removed again.
+   - **A secondary interface has no open port before its verdict.** The
+     orchestrator sets `HoldDown` on every interface but the management one,
+     in `qemu.NetworkInterface` and in the `qemu.OVSConfig` of its port. The
+     order is: create the TAP device, leave it down, put it on the bridge,
+     start QEMU or hot-plug the device. `VM.Start` raises the TAP of the
+     management interface and of no held one; a migration receiver raises
+     none. A restart opens new ports by the same steps. Only the step that has
+     the verdict raises the TAP; until it exists, a secondary interface
+     carries no frame. After a start the orchestrator takes each held TAP down
+     once more and fails the start if it cannot, then takes the links down.
+   - **The first interface is the management interface.** A VM with network
+     mode `none` has no interface, so `AttachInterface` refuses it with
+     `InterfaceModeError`, which names the mode and matches `ErrInvalidState`
+     (`FAILED_PRECONDITION`).
+   - **`qemu.Config.RaiseLink` is the one place that raises a link** for
+     `VM.Start`. Tests replace it, so none of them changes a link of the host
+     they run on.
    - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
      device back and removes the back end only when QEMU reports the device
      gone. If the caller's context ends first it returns
      `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
      repeated.
+   - **A port that could not be removed is not forgotten.** The orchestrator
+     drops its record of a port only when the bridge port and the TAP device
+     are both gone. `DetachInterface` returns the error and keeps the
+     interface as detaching, and the abort of a migration receiver returns it
+     and keeps the receiver. The next call does what is left; what an earlier
+     call removed is no error. If the VM has exited in between, a detach or the
+     next start removes the port.
    - **A monitor connection has one event reader.** The log stream and every
      removal share it. It runs until the connection closes, because the QMP
      library stops answering commands when an event finds no reader.
+13. **An instance's lock comes before the orchestrator's.** Code that holds
+   `qemuInstance.mu` can take `QEMUOrchestrator.mu`, as `DetachNetwork` does.
+   No code takes an instance's lock while it holds the orchestrator's. `List`
+   and `Close` copy the instances under the orchestrator's lock, release it and
+   then lock one instance after the other. `Delete` takes the orchestrator's
+   lock only to remove the entries of the instance. So a slow guest or a slow
+   port holds up its own instance and no other one.
 
 ## 6. Streaming operations are transport-limited
 
@@ -1545,6 +1575,16 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first; empty = the one interface of network_mode and mac_address
+}
+
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
@@ -1610,6 +1650,11 @@ machine or the reverse, so a destination of another architecture refuses the
 spec before it issues credentials or starts a receiver. An empty `arch` is
 `x86_64`, the guest a configuration without an arch builds.
 
+The guest keeps the address of its management interface. The destination takes
+it from the first entry of `spec.interfaces`, and from `spec.mac_address` when
+the source sends no list. If both are there and differ, it refuses the spec
+before it issues credentials.
+
 If a step fails before the stream starts, the source calls
 `FinalizeMigration{commit=false}`. If the stream fails, the source first rolls
 back (cancels the migration and resumes a cold-paused guest) and then makes the
@@ -1669,6 +1714,7 @@ needs one ([Configuration](#4-configuration)).
 | Condition | gRPC status |
 |-----------|-------------|
 | Missing spec or receiver id | `INVALID_ARGUMENT` |
+| An interface list this host would not have made, or `mac_address` differs from it (`ErrInvalidInterface`) | `INVALID_ARGUMENT` |
 | Unknown receiver on finalize | `NOT_FOUND` |
 | TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Live migration without shared storage | `FAILED_PRECONDITION` |

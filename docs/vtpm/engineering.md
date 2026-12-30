@@ -226,7 +226,7 @@ permissions and symlink refusal are in
 | Defaults | `SocketPath` is `{StateDir}/swtpm.sock`, `PCRBanks` is `sha256`, `LogLevel` is 20; a nil logger means the default logger |
 | `Initialize(ctx)` | Runs `swtpm_setup` in a private directory (mode 0700) beside the state directory. A failure's error carries what `swtpm_setup` and `swtpm` logged, from a log file in the system temporary directory that is removed afterwards. `IsInitialized()` looks for `tpm2-00.permall` |
 | `Start(ctx)` | Runs swtpm in the foreground, in its own process group. The process outlives the start context: end it with `Stop` |
-| `WaitForSocket(timeout)` | Waits until the socket file exists while the process is alive, then sets it to mode 0600. It does not connect, because swtpm serves one client |
+| `WaitForSocket(timeout)` | Sets the socket file to mode 0600 and waits until swtpm listens on it, while the process is alive. It reads the listening state from the kernel and does not connect, because swtpm serves one client |
 | `SendStartup()` | Sends `TPM2_Startup`; a TPM that is already initialized is not an error. It needs a command socket |
 | `Stop()` | Sends SIGTERM, then kills the process after 5 seconds |
 | `StopExisting(stateDir)` | Stops a leftover swtpm that uses the state directory, matched by command line (`pkill -f`) |

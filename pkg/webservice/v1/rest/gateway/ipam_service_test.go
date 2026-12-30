@@ -43,8 +43,18 @@ func newIPAMServiceRouter() *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	svc := daemon.NewGatewayService(daemon.WithIPAMAllocator(backends.NewMemoryBackend()))
 	mr := mux.NewRouter()
-	gateway.NewIPAMRouter(logger, svc, response.NewResponseWriter(logger, nil)).RegisterRoutes(mr)
+	r := gateway.NewIPAMRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	r.SetScopeAuthorizer(admitScopes{})
+	r.RegisterRoutes(mr)
 	return mr
+}
+
+// admitScopes is a scope authorizer that admits every caller.
+type admitScopes struct{}
+
+func (admitScopes) RequireScope(string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return next }
 }
 
 // TestIPAMRoutes_PoolIDRoundTrip creates a pool whose ID holds a slash in the

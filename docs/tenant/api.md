@@ -157,6 +157,8 @@ then refuses both with `ErrInvalidRequest` *"DEK isolation is not enabled"*,
 which gRPC returns as `InvalidArgument` (`toGRPCError`,
 `pkg/api/daemon/tenant_grpc_server.go`) and QUIC and MCP pass through. The ✅ marks
 mean the route exists, not that it succeeds on platformd.
+`GET /api/v1/capabilities` lists both routes as disabled there, with the reason
+`not-configured: tenant-key`.
 
 ---
 
@@ -182,13 +184,24 @@ barrier tools use `platform_tenant_barrier_*`. A client that enumerates
 **On platformd all four calls fail.** The daemon configures no tenant barrier
 client, so init and unseal are refused with `InvalidArgument` (*"tenant barrier
 client is not configured"*), and seal and status fail with
-`ErrBarrierNotSupported` (§8). Handle the capability being absent; do not assume
-a barrier.
+`ErrBarrierNotSupported` (§8). `GET /api/v1/capabilities` lists the four routes as
+disabled there, with the reason `not-configured: tenant-barrier`. Handle the
+capability being absent; do not assume a barrier.
 
-`InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`): the barrier is
-initialized with the deterministic init credential and returns no shares.
-`UnsealTenantBarrier` refuses an empty key.
+**The operator supplies the passphrase.** `InitTenantBarrier` takes
+`passphrase` (bytes; base64 in a REST body and in the MCP argument), and
+`UnsealTenantBarrier` takes the same passphrase as `key`. The platform derives,
+stores and logs none: whoever loses the passphrase cannot unseal the barrier.
+Creating a tenant starts no barrier.
+
+| Request | Refusal |
+|---|---|
+| init with an empty `passphrase` | `InvalidArgument`, `ErrBarrierPassphraseRequired`, before the barrier client is called |
+| init with a non-zero `threshold` or `shares` | `InvalidArgument`, `ErrTenantBarrierShamirUnsupported`: the barrier starts with one passphrase and returns no shares. The daemon REST server ignores both fields |
+| unseal with an empty `key` | `InvalidArgument` |
+| a body, payload or argument that cannot be decoded | invalid request, with a fixed text that repeats nothing of the input |
+
+The server wipes the request buffers it owns once the call returns.
 
 ---
 
@@ -210,8 +223,8 @@ route tree** under `/api/v1/iam`:
 Those are **IAM's tenant scoping**, not platform tenancy: they scope users,
 groups, roles, policies and applications to a tenant. Creating a tenant at
 `POST /api/v1/iam/tenants` is not the same operation as
-`POST /api/v1/tenants`, which creates the platform tenant with its quotas, DEK
-and per-tenant barrier.
+`POST /api/v1/tenants`, which creates the platform tenant with its quotas and
+DEK.
 
 See [`docs/iam/`](../iam/).
 
@@ -409,7 +422,7 @@ status differs for four causes.
 |---|---|---|---|---|
 | `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
-| `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidRequest`, `ErrBarrierPassphraseRequired` | `InvalidArgument` | `0x09` | 400 | 400 |
 | `ErrInvalidIsolationClass` | `InvalidArgument` | `0x09` | 400 | 400 |
 | `ErrIsolationClassUnavailable` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
@@ -560,7 +573,7 @@ error.
 |---|---|---|
 | `tenant_rotate_dek` | `tenant_id`, `background` | `{success, tenant_id, old_version, new_version, timestamp, message}` |
 | `tenant_get_dek_status` | `tenant_id` | `{tenant_id, path, version, algorithm, status, is_default, usage_count, bytes_used, max_usage_count, max_bytes_used, warning_percent, usage_percent, needs_rotation, created_at, rotated_at}`, plus `reencrypt_progress` while a re-encryption is reported |
-| `platform_tenant_barrier_init` | `tenant_id`, `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
+| `platform_tenant_barrier_init` | `tenant_id`, `passphrase` (base64), `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
 | `platform_tenant_barrier_unseal` | `tenant_id`, `key` (base64) | status + `{tenant_id}` |
 | `platform_tenant_barrier_seal` | `tenant_id` | status + `{tenant_id}` |
 | `platform_tenant_barrier_status` | `tenant_id` | `{tenant_id, sealed, initialized, strategy, hardware_backed}` |
