@@ -340,6 +340,26 @@ func (km *XKMSManager) GenerateDatabaseKey(ctx context.Context) error {
 	return km.generateKey(ctx, KeyTypeDB, "Database Key")
 }
 
+// GenerateInstallerKey generates the key that signs the installer and its
+// certificate. GenerateAll does not make it: only a build that signs an
+// installer holds this key, and a machine that generates its own keys does not.
+func (km *XKMSManager) GenerateInstallerKey(ctx context.Context) error {
+	if km.config.ExportKeys {
+		if err := ensurePrivateDir(km.config.KeysDir); err != nil {
+			return &SentinelCauseError{Sentinel: ErrKeyGenFailed, Cause: &WrappedError{Msg: "failed to create keys directory", Err: err}}
+		}
+	}
+	if err := km.generateKey(ctx, KeyTypeInstallDB, "Installer Database Key"); err != nil {
+		return &WrappedError{Msg: "failed to generate Installer Database Key", Err: err}
+	}
+	if _, err := os.Lstat(km.config.KeysDir); err == nil {
+		if err := narrowPrivateTree(km.config.KeysDir); err != nil {
+			return &SentinelCauseError{Sentinel: ErrKeyGenFailed, Cause: &WrappedError{Msg: "failed to protect keys directory", Err: err}}
+		}
+	}
+	return nil
+}
+
 // generateKey generates a key using the go-xkms service.
 // All key operations are performed via go-xkms service functions.
 func (km *XKMSManager) generateKey(ctx context.Context, keyType KeyType, description string) error {

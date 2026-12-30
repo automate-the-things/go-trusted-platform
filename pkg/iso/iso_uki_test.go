@@ -288,7 +288,8 @@ func fakeEFIImageTools(t *testing.T) {
 }
 
 // stageUKIMedia lays down the media a media-signing build boots from: the
-// GRUB configuration, a kernel, an initramfs, the DB pair, the Alpine EFI
+// GRUB configuration, a kernel, an initramfs, the two signing pairs of the
+// build host, the Alpine EFI
 // loader the build replaces, and a prefetched systemd-efistub package the
 // build must never take its stub from.
 func stageUKIMedia(t *testing.T) (isoDir string, kernel, initrd []byte) {
@@ -303,9 +304,8 @@ func stageUKIMedia(t *testing.T) (isoDir string, kernel, initrd []byte) {
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "initramfs-lts"), initrd, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "efi", "boot", "bootx64.efi"), []byte("alpine grub"), 0o644))
 	writeStubAPK(t, isoDir, markedStub(apkStubMarker))
-	keysDir := filepath.Join(isoDir, SecureBootKeysISODirName)
-	require.NoError(t, os.MkdirAll(keysDir, 0o755))
-	authenticodetest.WriteKeyPair(t, keysDir)
+	writeInstallerPair(t, signingKeysDir(isoDir))
+	authenticodetest.WriteKeyPair(t, signingKeysDir(isoDir))
 	return isoDir, kernel, initrd
 }
 
@@ -317,7 +317,7 @@ func ukiSection(t *testing.T, image []byte, name string) []byte {
 }
 
 // TestUpdateEFIBootloader_MediaSigningBootsSignedUKI is #356: under media
-// signing the file UEFI firmware boots from the ISO is one DB-signed UKI
+// signing the file UEFI firmware boots from the ISO is one signed UKI
 // holding the kernel, the initrd and the command line, so the firmware's
 // signature check covers all three. GRUB is not built on this path.
 func TestUpdateEFIBootloader_MediaSigningBootsSignedUKI(t *testing.T) {
@@ -335,11 +335,14 @@ func TestUpdateEFIBootloader_MediaSigningBootsSignedUKI(t *testing.T) {
 	assert.Equal(t, "modules=loop,squashfs,sd-mod,usb-storage console=ttyS0,115200 alpine_start=autoinstall",
 		string(ukiSection(t, image, ".cmdline")), "the UKI carries the GRUB entry's command line")
 
-	keysDir := filepath.Join(isoDir, SecureBootKeysISODirName)
+	keysDir := signingKeysDir(isoDir)
 	signer, err := authenticode.NewFileSigner(context.Background(),
-		filepath.Join(keysDir, "DB.key"), filepath.Join(keysDir, "DB.crt"), logging.DefaultLogger())
+		filepath.Join(keysDir, "INSTALL-DB.key"), filepath.Join(keysDir, "INSTALL-DB.crt"), logging.DefaultLogger())
 	require.NoError(t, err)
-	require.NoError(t, signer.VerifyFile(bootx64), "the boot file verifies against the staged DB key")
+	require.NoError(t, signer.VerifyFile(bootx64), "the boot file verifies against the installer's key")
+	signedBy, err := signer.ExtractCertificateFile(bootx64)
+	require.NoError(t, err)
+	assert.True(t, signedBy.Equal(readCert(t, filepath.Join(keysDir, "INSTALL-DB.crt"))))
 
 	efiImg := filepath.Join(isoDir, "boot", "grub", "efi.img")
 	placed, err := os.ReadFile(efiImg + ".content")
@@ -373,9 +376,9 @@ func TestUpdateEFIBootloader_MediaSigningFailsClosed(t *testing.T) {
 		assert.True(t, errors.Is(err, os.ErrNotExist), "got %v", err)
 	})
 
-	t.Run("no DB pair staged", func(t *testing.T) {
+	t.Run("no signing keys on the build host", func(t *testing.T) {
 		isoDir, _, _ := stageUKIMedia(t)
-		require.NoError(t, os.RemoveAll(filepath.Join(isoDir, SecureBootKeysISODirName)))
+		require.NoError(t, os.RemoveAll(signingKeysDir(isoDir)))
 		c := newUKICustomizer(t, isoDir)
 
 		err := c.UpdateEFIBootloader(context.Background())

@@ -381,7 +381,7 @@ func (s *Server) deviceBootInfo(mac string) (*ipxe.DeviceBootInfo, error) {
 		Role:            entry.Role,
 		Hostname:        entry.Hostname,
 		Architecture:    set.Architecture,
-		KernelURL:       set.url(base, set.Kernel),
+		KernelURL:       set.url(base, set.kernelFor(entry.BootModel)),
 		InitrdURL:       set.url(base, set.Initrd),
 		ExtraKernelArgs: []string{args},
 	}

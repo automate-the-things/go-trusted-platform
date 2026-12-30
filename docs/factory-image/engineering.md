@@ -425,8 +425,7 @@ served by the bootstrap container instead of written to a card.
 
 - `media/<set>/cdrom/` — the set's install media (`diskimage.StageMedia` for
   its target, moved into place); `payload.list` over every file of it;
-  `vmlinuz-<flavour>` (db-signed with the build's DB key — the KMS-held key
-  for `kms://` references — when Secure Boot is on), `initramfs-<flavour>`,
+  `vmlinuz-<flavour>` and `initramfs-<flavour>`,
   `modloop-<flavour>`: from the pinned Alpine netboot tarball for a target
   on a packaged kernel (the Pi set, Alpine's `rpi` flavour); for a target on
   a platform-built kernel (the virt set) that kernel, with the initramfs and
@@ -441,6 +440,17 @@ served by the bootstrap container instead of written to a card.
   is set. `platformctl diskimage netboot` passes no sets when `--sets` is
   absent and asks `SetsToBuild` before resolving per-set binaries, so a
   default `--diskless` build never needs the x86_64 binaries.
+- With Secure Boot on, a set with a diskimage target has two signed kernels:
+  `vmlinuz-<flavour>` with the DB key, which a diskless node boots, and
+  `vmlinuz-<flavour>-installer` with the installer's key
+  (`secure-boot.install-db`), which every other node boots;
+  `media-set.yaml` names it as `installer_kernel`. The one kernel of `X86_64Set`
+  is signed with the installer's key. A build without that key is an
+  `iso.InstallerKeyMissingError`.
+- `Build` works in a directory beside `Config.OutputDir` and puts the result in
+  its place when it is complete, so a build that fails leaves the published one
+  as it was. When the new build cannot be moved there and the old one cannot be
+  moved back, the old one is kept and `PreviousBuildKeptError` names its path.
 - Every set's `initramfs-<flavour>` is rewritten as the installer's
   (`iso.InstallMedia.InstallerInitramfs` → `Customizer.InstallerInitramfs`):
   the autoinstall overlay generated from the set's own media configuration,

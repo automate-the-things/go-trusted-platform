@@ -75,6 +75,9 @@ func testDataDir(t *testing.T, sets ...MediaSet) string {
 		for _, f := range []string{set.Kernel, set.Initrd, set.Modloop} {
 			write(filepath.Join(dir, f), f)
 		}
+		if set.InstallerKernel != "" {
+			write(filepath.Join(dir, set.InstallerKernel), set.InstallerKernel)
+		}
 		files := map[string]string{InstallerEntryPoint: "cdrom/platformd-bin/platformctl"}
 		if set.Diskless {
 			write(filepath.Join(dir, disklessroot.RootFSFile), "squashfs")
@@ -203,6 +206,49 @@ func TestHandleDeviceBootScript_Arm64NodeWithoutASetBootsTheDefault(t *testing.T
 	code, body := deviceScript(t, server, "/boot/device/52:54:00:12:34:56.ipxe")
 	require.Equal(t, http.StatusOK, code)
 	assert.Contains(t, body, "/data/media/aarch64-virt/vmlinuz-virt ")
+}
+
+// A set with two kernels: a node that installs to its disk boots the
+// installer's, a diskless one the kernel signed with the DB key.
+func TestDeviceBootInfo_KernelFollowsTheBootModel(t *testing.T) {
+	pi, virt := piSet(), virtSet()
+	pi.Diskless = true
+	pi.InstallerKernel, virt.InstallerKernel = "vmlinuz-rpi-installer", "vmlinuz-virt-installer"
+	server, err := newTestContainer(t, testManifest+`  - mac: "dc:a6:32:00:53:02"
+    role: "worker"
+    hostname: "pi-02"
+    architecture: "arm64"
+    media_set: "aarch64-rpi"
+    boot_model: "diskless"
+`, pi, virt)
+	require.NoError(t, err)
+
+	const media = "http://198.51.100.1:8080/data/media/"
+	for mac, want := range map[string]string{
+		"aa:bb:cc:dd:ee:01": media + "x86_64/vmlinuz-lts",
+		"dc:a6:32:00:53:01": media + "aarch64-rpi/vmlinuz-rpi-installer",
+		"dc:a6:32:00:53:02": media + "aarch64-rpi/vmlinuz-rpi",
+		"52:54:00:12:34:56": media + "aarch64-virt/vmlinuz-virt-installer",
+	} {
+		info, err := server.deviceBootInfo(mac)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.KernelURL, mac)
+	}
+	unknown := server.defaults["arm64"]
+	assert.Equal(t, media+"aarch64-virt/vmlinuz-virt-installer", unknown.bootEntry(server.config).Kernel, "a machine the manifest does not know installs")
+	assert.Equal(t, "vmlinuz-rpi", pi.kernelFor(disklessroot.BootModelNBD))
+}
+
+func TestLoadMediaSets_InstallerKernelIsMissing(t *testing.T) {
+	set := piSet()
+	set.InstallerKernel = "vmlinuz-rpi-installer"
+	dataDir := testDataDir(t, set)
+	require.NoError(t, os.Remove(filepath.Join(dataDir, "media", set.Name, set.InstallerKernel)))
+
+	_, err := LoadMediaSets(filepath.Join(dataDir, "media"), "/data/media")
+	var setErr ErrMediaSet
+	require.ErrorAs(t, err, &setErr)
+	assert.Contains(t, setErr.Error(), "installer kernel vmlinuz-rpi-installer is missing")
 }
 
 func TestHandleDeviceBootScript_UnknownDeviceChainsBootIPXE(t *testing.T) {

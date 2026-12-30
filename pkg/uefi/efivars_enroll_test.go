@@ -285,6 +285,50 @@ func TestEnrollKeysToDir_OrderAndBytes(t *testing.T) {
 	}
 }
 
+// TestEnrollKeys_DBHoldsBothCertificates enrolls the certificate for images
+// that run and the one of the installer: db holds both, in one write, and KEK
+// and PK hold one each. A nil further certificate stops before anything is
+// written.
+func TestEnrollKeys_DBHoldsBothCertificates(t *testing.T) {
+	pk := testSelfSignedCert(t, "PK")
+	kek := testSelfSignedCert(t, "KEK")
+	run := testSelfSignedCert(t, "DB")
+	install := testSelfSignedCert(t, "INSTALL-DB")
+	ts := NewEFITime(fixedTestTime)
+	setupMode := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dir, efivarFileName("SetupMode", EFIGlobalVariable)),
+			[]byte{0x06, 0x00, 0x00, 0x00, 0x01}, 0o600))
+		return dir
+	}
+
+	dir := setupMode(t)
+	require.NoError(t, EnrollKeysToEfivarsDir(context.Background(), dir, pk, kek, run, ts, install))
+
+	want := encodeEfivarsAuthPayload(SecureBootAttributes, ts, append(
+		NewSignatureListFromCert(run.Raw, secureBootKeyOwnerGUID).Bytes(),
+		NewSignatureListFromCert(install.Raw, secureBootKeyOwnerGUID).Bytes()...))
+	got, err := os.ReadFile(filepath.Join(dir, efivarFileName("db", EFIImageSecurityDatabase)))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	for name, cert := range map[string]*x509.Certificate{"KEK": kek, "PK": pk} {
+		got, err := os.ReadFile(filepath.Join(dir, efivarFileName(name, EFIGlobalVariable)))
+		require.NoError(t, err)
+		assert.Equal(t, encodeEfivarsAuthPayload(SecureBootAttributes, ts,
+			NewSignatureListFromCert(cert.Raw, secureBootKeyOwnerGUID).Bytes()), got, name)
+	}
+
+	refused := setupMode(t)
+	err = EnrollKeysToEfivarsDir(context.Background(), refused, pk, kek, run, ts, nil, install)
+	require.ErrorIs(t, err, errNilEnrollCert)
+	for name, guid := range map[string]GUID{"db": EFIImageSecurityDatabase, "KEK": EFIGlobalVariable, "PK": EFIGlobalVariable} {
+		assert.NoFileExists(t, filepath.Join(refused, efivarFileName(name, guid)))
+	}
+}
+
 // TestEnrollKeysToDir_StopsBeforePK is the brick-safety test: a failure on an
 // earlier key (here KEK is nil) must abort BEFORE PK is written, so the firmware
 // never leaves Setup Mode and keeps booting unsigned.

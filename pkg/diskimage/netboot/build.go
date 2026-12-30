@@ -16,6 +16,7 @@ package netboot
 import (
 	"context"
 	"debug/pe"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -26,6 +27,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/artifacts"
@@ -47,6 +49,9 @@ const (
 	ARM64IPXEFile = "firmware/snponly-aarch64.efi"
 	// X86_64IPXEFile is the db-signed x86-64 iPXE, served as ipxe.efi.
 	X86_64IPXEFile = "firmware/ipxe.efi"
+	// InstallerKernelSuffix ends the name of the kernel copy that is signed
+	// with the installer's key (container.MediaSet.InstallerKernel).
+	InstallerKernelSuffix = "-installer"
 )
 
 // Set is one media set a netboot build produces.
@@ -143,7 +148,8 @@ type Config struct {
 	X86IPXEFile string
 	// CacheDir caches the pinned Alpine netboot tarballs.
 	CacheDir string
-	// OutputDir receives the build; it is replaced.
+	// OutputDir receives the build; it is replaced when the build is
+	// complete. The build is staged beside it, on the same file system.
 	OutputDir string
 	// Sets are the sets to build (default DefaultSets).
 	Sets []Set
@@ -161,6 +167,8 @@ type Config struct {
 	// Raspberry Pi bootloader EEPROM fetches over HTTP, from the Pi set's
 	// boot partition; nil builds none.
 	HTTPBoot *HTTPBoot
+	// rename moves a build directory; nil is os.Rename. Tests replace it.
+	rename func(from, to string) error
 }
 
 // Result is a finished netboot media build.
@@ -182,14 +190,91 @@ type Result struct {
 // the index and the checksums. The result is loaded back through the
 // container's own loaders before Build returns, so a build the container
 // would refuse is a build error.
+//
+// The build is made beside OutputDir and takes its place when it is complete:
+// a build that is refused or fails leaves the published one as it was. When the
+// file system lets neither the new build nor the old one be put there, the error
+// is a PreviousBuildKeptError.
 func Build(ctx context.Context, cfg *Config) (*Result, error) {
 	c, err := cfg.resolve()
 	if err != nil {
 		return nil, err
 	}
-	if err := os.RemoveAll(c.OutputDir); err != nil {
+	published := filepath.Clean(c.OutputDir)
+	if _, err := os.Lstat(published); err != nil && !os.IsNotExist(err) {
 		return nil, &BuildError{Step: "clearing " + c.OutputDir, Err: err}
 	}
+	parent := filepath.Dir(published)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return nil, &BuildError{Step: "creating " + parent, Err: err}
+	}
+	staging, err := os.MkdirTemp(parent, "."+filepath.Base(published)+".build-*")
+	if err != nil {
+		return nil, &BuildError{Step: "creating the staging directory", Err: err}
+	}
+	defer func() {
+		if err := os.RemoveAll(staging); err != nil {
+			c.logger().Warnf("[NETBOOT] cannot remove the staging directory %s: %v", staging, err)
+		}
+	}()
+
+	c.OutputDir = filepath.Join(staging, "new")
+	result, err := c.build(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.publish(c.OutputDir, published); err != nil {
+		return nil, &BuildError{Step: "publishing " + published, Err: err}
+	}
+	result.Dir = published
+	return result, nil
+}
+
+// publish puts the build at dir in place of the one at published, and puts that
+// one back when the new one cannot follow. The old build waits in a directory of
+// its own, which is removed only when a build is at published again: when neither
+// can be put there, the old one stays where it is and the
+// PreviousBuildKeptError names that path.
+func (cfg *Config) publish(dir, published string) error {
+	kept, err := os.MkdirTemp(filepath.Dir(published), "."+filepath.Base(published)+".previous-*")
+	if err != nil {
+		return err
+	}
+	previous := filepath.Join(kept, filepath.Base(published))
+	err = cfg.renameDir(published, previous)
+	replaces := err == nil
+	if replaces || os.IsNotExist(err) {
+		err = cfg.renameDir(dir, published)
+	}
+	if err != nil && replaces {
+		if backErr := cfg.renameDir(previous, published); backErr != nil {
+			return &PreviousBuildKeptError{Path: previous, Err: errors.Join(err, backErr)}
+		}
+	}
+	if rmErr := os.RemoveAll(kept); rmErr != nil {
+		cfg.logger().Warnf("[NETBOOT] cannot remove the directory of the previous build %s: %v", kept, rmErr)
+	}
+	return err
+}
+
+// renameDir is os.Rename unless a test replaced it.
+func (cfg *Config) renameDir(from, to string) error {
+	if cfg.rename != nil {
+		return cfg.rename(from, to)
+	}
+	return os.Rename(from, to)
+}
+
+// logger is the build's logger, or the default one.
+func (cfg *Config) logger() *logging.Logger {
+	if cfg.Build != nil && cfg.Build.Logger != nil {
+		return cfg.Build.Logger
+	}
+	return logging.DefaultLogger()
+}
+
+// build makes the build in OutputDir, which does not exist yet.
+func (c *Config) build(ctx context.Context) (*Result, error) {
 	work := filepath.Join(c.OutputDir, ".work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return nil, &BuildError{Step: "creating the work directory", Err: err}
@@ -364,8 +449,9 @@ type stagedSet struct {
 }
 
 // buildSet stages one set: its install media (moved into place as cdrom/),
-// the flavour's kernel — db-signed when Secure Boot is on — the installer
-// initramfs made from the flavour's, its modloop, the payload list and the
+// the flavour's kernel — with Secure Boot on, signed with the installer's key
+// for a machine that installs to its disk and with the DB key for a diskless
+// one — the installer initramfs made from the flavour's, its modloop, the payload list and the
 // descriptor.
 func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet, error) {
 	fail := func(step string, err error) error { return &BuildError{Set: set.Name, Step: step, Err: err} }
@@ -380,6 +466,10 @@ func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet
 	}
 	if c.Diskless && media.image == nil {
 		return nil, fail("validating the diskless root", &UnsupportedDisklessSetError{Set: set.Name})
+	}
+	signers, err := media.kernelSigners()
+	if err != nil {
+		return nil, fail("choosing the keys that sign the kernel", err)
 	}
 
 	setDir := filepath.Join(c.OutputDir, container.NetbootMediaSetsDir, set.Name)
@@ -408,7 +498,14 @@ func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet
 	if err := media.installerInitramfs(ctx, filepath.Join(unpacked, files.Initrd)); err != nil {
 		return nil, fail("making the installer initramfs", err)
 	}
-	if err := placeKernel(filepath.Join(unpacked, files.Kernel), filepath.Join(setDir, files.Kernel), media.secureBoot); err != nil {
+	installerKernel := ""
+	if signers.installer != nil {
+		installerKernel = files.Kernel + InstallerKernelSuffix
+		if err := placeKernel(filepath.Join(unpacked, files.Kernel), filepath.Join(setDir, installerKernel), signers.installer); err != nil {
+			return nil, fail("placing the installer's kernel", err)
+		}
+	}
+	if err := placeKernel(filepath.Join(unpacked, files.Kernel), filepath.Join(setDir, files.Kernel), signers.kernel); err != nil {
 		return nil, fail("placing the kernel", err)
 	}
 	for _, name := range []string{files.Initrd, files.Modloop} {
@@ -429,14 +526,15 @@ func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet
 		return nil, fail("writing the payload list", err)
 	}
 	descriptor := container.MediaSet{
-		Name:         set.Name,
-		Architecture: set.Architecture,
-		Kernel:       files.Kernel,
-		Initrd:       files.Initrd,
-		Modloop:      files.Modloop,
-		KernelArgs:   set.KernelArgs,
-		Default:      set.Default,
-		Diskless:     diskless,
+		Name:            set.Name,
+		Architecture:    set.Architecture,
+		Kernel:          files.Kernel,
+		InstallerKernel: installerKernel,
+		Initrd:          files.Initrd,
+		Modloop:         files.Modloop,
+		KernelArgs:      set.KernelArgs,
+		Default:         set.Default,
+		Diskless:        diskless,
 	}
 	if err := writeDescriptor(setDir, descriptor); err != nil {
 		return nil, fail("writing the descriptor", err)
@@ -522,13 +620,47 @@ func (c *Config) bootFiles(ctx context.Context, set Set, media *setMedia, isoBui
 	return files, nil
 }
 
-// placeKernel installs the kernel at dst: db-signed when the build has Secure
-// Boot material (U-Boot verifies what it loads), as released otherwise.
-func placeKernel(src, dst string, material *iso.SecureBootMaterial) error {
-	if material == nil {
+// kernelSigners sign a set's kernel files. Without Secure Boot both are nil and
+// the set has one kernel, as released.
+type kernelSigners struct {
+	// kernel signs the set's kernel.
+	kernel authenticode.Authenticode
+	// installer signs the installer's own copy; nil when the set needs none.
+	installer authenticode.Authenticode
+}
+
+// kernelSigners picks the keys by which machines start the set's kernel. A
+// machine that installs to its disk trusts the installer's key. A diskless one
+// (diskless, diskless-nbd) is given the DB certificate alone, so a set that can
+// serve it has a DB-signed kernel too. A set with no diskimage target serves no
+// diskless node: its one kernel is the installer's. A build without the
+// installer's key is refused.
+func (m *setMedia) kernelSigners() (kernelSigners, error) {
+	if m.secureBoot == nil {
+		return kernelSigners{}, nil
+	}
+	install, err := m.secureBoot.SignerFor(iso.SecureBootUseInstall)
+	if err != nil {
+		return kernelSigners{}, err
+	}
+	if m.image == nil {
+		return kernelSigners{kernel: install}, nil
+	}
+	run, err := m.secureBoot.SignerFor(iso.SecureBootUseRun)
+	if err != nil {
+		return kernelSigners{}, err
+	}
+	return kernelSigners{kernel: run, installer: install}, nil
+}
+
+// placeKernel installs the kernel at dst: signed by signer when the build has
+// Secure Boot material (U-Boot and the firmware verify what they load), as
+// released otherwise.
+func placeKernel(src, dst string, signer authenticode.Authenticode) error {
+	if signer == nil {
 		return os.Rename(src, dst)
 	}
-	return uki.SignKernel(src, dst, material.DB)
+	return uki.SignKernel(src, dst, signer)
 }
 
 // piBootFiles stages what a Raspberry Pi fetches before the installer: the

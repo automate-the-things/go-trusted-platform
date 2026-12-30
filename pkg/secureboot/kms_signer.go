@@ -161,6 +161,16 @@ func splitCertPin(certURI string) (ref, pin string, err error) {
 	return ref, pin, nil
 }
 
+// CheckCertPin requires that cert is the certificate certURI pins with
+// #sha256=. A certURI without a pin accepts any certificate.
+func CheckCertPin(cert *x509.Certificate, certURI string) error {
+	ref, pin, err := splitCertPin(certURI)
+	if err != nil {
+		return err
+	}
+	return checkCertPin(cert, ref, pin)
+}
+
 // checkCertPin requires that cert's DER has the SHA-256 fingerprint pin. An
 // empty pin pins nothing.
 func checkCertPin(cert *x509.Certificate, ref, pin string) error {

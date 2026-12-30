@@ -42,13 +42,13 @@ func x86BuildConfig(t *testing.T) *Config {
 
 // TestBuild_X86_64IPXEIsSigned: x86-64 firmware with Secure Boot on starts
 // only what the db certificate verifies, so the build signs the iPXE with the
-// key it signs the kernels with, and names it in the index.
+// key of the images that run, and names it in the index.
 func TestBuild_X86_64IPXEIsSigned(t *testing.T) {
 	pe := authenticodetest.MinimalPE(authenticodetest.MachineAMD64)
 
 	t.Run("signed by the DB key", func(t *testing.T) {
 		cfg := x86BuildConfig(t)
-		db := kmsSecureBootConfig(t, cfg)
+		db, install := kmsSecureBootConfig(t, cfg)
 		cfg.X86IPXEFile = writeIPXE(t, pe)
 		res, err := Build(context.Background(), cfg)
 		require.NoError(t, err)
@@ -62,6 +62,8 @@ func TestBuild_X86_64IPXEIsSigned(t *testing.T) {
 		signer, err := verifier.ExtractCertificateFile(signed)
 		require.NoError(t, err)
 		assert.True(t, signer.Equal(db), "the iPXE is signed by the DB key")
+		// The same set's kernel installs the machine, so the other key signs it.
+		assertSignedBy(t, filepath.Join(res.Dir, container.NetbootMediaSetsDir, container.MediaSetX86_64, "vmlinuz-lts"), install, db)
 		verifySums(t, res.Dir)
 		sums, err := os.ReadFile(filepath.Join(res.Dir, container.NetbootMediaSums))
 		require.NoError(t, err)

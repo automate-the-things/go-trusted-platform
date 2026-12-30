@@ -59,3 +59,13 @@ type ErrNotPEMCertificate struct {
 func (e ErrNotPEMCertificate) Error() string {
 	return "secure-boot: no PEM CERTIFICATE block found in " + e.Path
 }
+
+// ErrUnknownBootModel indicates a --boot-model that names no boot model of a
+// node.
+type ErrUnknownBootModel struct {
+	BootModel string
+}
+
+func (e ErrUnknownBootModel) Error() string {
+	return fmt.Sprintf("secure-boot: unknown boot model %q (want sd, diskless or diskless-nbd; leave --boot-model out for a machine with a disk)", e.BootModel)
+}

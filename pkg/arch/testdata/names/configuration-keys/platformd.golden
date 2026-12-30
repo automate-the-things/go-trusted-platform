@@ -1017,6 +1017,23 @@ secure-boot.db.signature-algorithm string
 secure-boot.db.store string
 secure-boot.enabled bool
 secure-boot.enforce bool
+secure-boot.install-db.aes.keysize int
+secure-boot.install-db.aes.nonce-size int
+secure-boot.install-db.algorithm string
+secure-boot.install-db.cert-uri string
+secure-boot.install-db.cn string
+secure-boot.install-db.debug bool
+secure-boot.install-db.ecc.curve string
+secure-boot.install-db.exportable bool
+secure-boot.install-db.hash string
+secure-boot.install-db.key-uri string
+secure-boot.install-db.password secret string
+secure-boot.install-db.password-cache.enabled bool
+secure-boot.install-db.password-cache.ttl int
+secure-boot.install-db.platform-policy bool
+secure-boot.install-db.rsa.keysize int
+secure-boot.install-db.signature-algorithm string
+secure-boot.install-db.store string
 secure-boot.kek.aes.keysize int
 secure-boot.kek.aes.nonce-size int
 secure-boot.kek.algorithm string

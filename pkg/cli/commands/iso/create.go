@@ -652,6 +652,8 @@ func buildFinalISO(ctx context.Context, logger *logging.Logger, config *pkgiso.I
 		VolumeID:  config.OutputLabel,
 		KeysDir:   config.KeysDir,
 		Debug:     config.Debug,
+		// The copy of KeysDir leaves out the installer's key it names.
+		PlatformConfigFile: config.PlatformConfigFile,
 	}
 
 	if err := isoBuild(ctx, logger, isoConfig); err != nil {

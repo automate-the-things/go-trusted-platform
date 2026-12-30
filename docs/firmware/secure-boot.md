@@ -26,7 +26,21 @@ Each Secure Boot key (PK, KEK, DB) is a reference with the following structure:
 pk:  { cn: "Trusted Platform Secure Boot PK",  store: tpm2,     key-uri: kms://platform/secureboot/pk,  cert-uri: kms://platform/secureboot/pk-cert }
 kek: { cn: "Trusted Platform Secure Boot KEK", store: tpm2,     key-uri: kms://platform/secureboot/kek, cert-uri: kms://platform/secureboot/kek-cert }
 db:  { cn: "Trusted Platform Secure Boot DB",  store: software, key-uri: kms://platform/secureboot/db,  cert-uri: kms://platform/secureboot/db-cert }
+install-db: { cn: "Trusted Platform Secure Boot Installer DB", store: software, key-uri: kms://platform/secureboot/install-db, cert-uri: kms://platform/secureboot/install-db-cert }
 ```
+
+Two keys sign images, and what is signed picks the key:
+
+| Key | Signs | Enrolled on |
+|-----|-------|-------------|
+| `db` | Images that run: a node's own image, the image a diskless node is served, iPXE | Every machine |
+| `install-db` | The installer: the boot image and boot loader of its medium, and the kernel a machine with a disk installs from over the network | A machine with a disk |
+
+A diskless node never boots an installer, so it does not trust one. The two
+keys must differ. A netboot media set that can serve a diskless node holds the
+kernel twice, one signed with each key, and the boot server picks the file by
+the node's boot model. A build that needs the installer's key and has none stops.
+An `install-db` key in a KMS needs its `cert-uri`.
 
 Each key reference contains:
 
@@ -130,9 +144,10 @@ secure-boot:
 ### Field Descriptions
 
 - **`enabled`** (bool, optional) - Enables Secure Boot support. If false, UKI signing and enforcement are skipped. Default: false.
-- **`enforce`** (bool, optional) - Attempt to transition firmware into enforced Secure Boot mode. Default: false. SAFETY: enforcement only proceeds if the signed UKI verifies against the db certificate AND the firmware is in Setup Mode. Failures are logged as warnings and never abort the install.
+- **`enforce`** (bool, optional) - Attempt to transition firmware into enforced Secure Boot mode. Default: false. SAFETY: enforcement only proceeds if the signed UKI verifies against the db certificate AND the firmware is in Setup Mode. Failures of the enforcement step are logged and never abort the install. An unusable `install-db` certificate stops the install before it starts (see [Overview](#overview)).
 - **`resign-mode`** (string, optional) - `remote` (default) or `local`. Controls whether DB signing uses remote KMS (digest only) or local key material.
 - **`pk`, `kek`, `db`** - Key reference blocks. When `enabled`, `db.key-uri` is required; when `enforce` is set, `pk.key-uri` and `kek.key-uri` are required as well. Every URI must be `kms://` or `file://` (`SecureBootConfig.Validate`, `pkg/installer/types.go`). An unknown `resign-mode` is an error.
+- **`install-db`** - Key reference block of the installer's key, in the same form as `db`. It must not name the same key or certificate as `db`. A node uses only its certificate: a `file://` `cert-uri`, otherwise `INSTALL-DB.crt` in the Secure Boot keys directory.
 - The installer uses only the PK and KEK **certificates**: a `file://` `cert-uri`, otherwise `PK.crt` / `KEK.crt` in the Secure Boot keys directory. A `kms://` `cert-uri` for PK or KEK is not resolved there, so without those files enforcement is skipped. The PK/KEK `key-uri` is validated but not read. An ISO build does resolve `kms://` certificates and stages them on the media (see [Install-Media Key Staging](#install-media-key-staging-iso-builds)).
 
 ## Kernel Module Signing
@@ -298,6 +313,11 @@ ISO builds stage the Secure Boot material in ONE canonical location:
   directory, including the DB key pair. Anyone who holds the media holds that
   key. The build removes its own private copies after the ISO is packed.
 
+The certificate of the installer's key is staged as `INSTALL-DB.crt` when the
+build has it, also when `install-db` names a pair outside the keys directory.
+Its private key stays on the build host and is never staged. `iso create` makes the pair with the other
+keys when none is configured and none is there.
+
 The build stops if the DB pair is missing or unusable, if a `file://` URI points
 outside `/media/cdrom/secure-boot-keys`, or if `enforce` is set and the PK or KEK
 material is missing. Media served over the network cannot use a staged DB key; it
@@ -334,7 +354,17 @@ When `secure-boot.enforce: true`, the installer attempts to enroll the Secure Bo
 
 This applies to UEFI firmware (`boot.firmware: uefi`, the default). With
 `boot.firmware: uboot` the keys are built into the U-Boot binary, so the
-installer enrolls nothing.
+installer enrolls nothing. That binary holds both certificates when the keys
+directory has both; a build for a diskless board (`UBOOT_DISKLESS=1`) leaves
+the installer's certificate out.
+
+`db` takes the certificate of the installer beside the DB certificate. A
+diskless install leaves it out. If a machine with a disk has none, the
+installer logs a warning and enrolls the DB certificate alone; that machine
+then refuses the signed installer medium. If `install-db.cert-uri` is set and
+its certificate is missing or unreadable, or `INSTALL-DB.crt` is there and is not
+a certificate, the installer stops before it clears the TPM or writes to the
+disk or the firmware.
 
 ### Safe-by-Default Behavior
 
@@ -408,12 +438,16 @@ platformctl secure-boot enroll
 # Commit: write db -> KEK -> PK (PK LAST; enrollment requires Setup Mode)
 platformctl secure-boot enroll --commit
 
+# A diskless machine: the installer's certificate is left out
+platformctl secure-boot enroll --boot-model diskless --commit
+
 # Enforcement gate: no-op if already enforced, otherwise enroll + confirm PK present
 platformctl secure-boot enforce --commit
 ```
 
 Key material defaults to `/etc/trusted-platform/secure-boot/{PK,KEK,DB}.crt`
-(`--keys-dir`, or per-role `--pk-cert/--kek-cert/--db-cert`); the signed UKI
+(`--keys-dir`, or per-role `--pk-cert/--kek-cert/--db-cert`), plus
+`INSTALL-DB.crt` from `--keys-dir` for a machine with a disk; the signed UKI
 defaults to `/boot/efi/EFI/BOOT/BOOTX64.EFI` on every architecture (`--uki`). All safety gates from
 the installer apply identically: Setup Mode required, verify-before-enforce,
 PK written last, typed errors on every failure.

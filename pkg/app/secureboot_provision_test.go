@@ -230,6 +230,51 @@ func TestProvisionSecureBootKeys_GeneratesAll(t *testing.T) {
 	}
 }
 
+// TestProvisionSecureBootKeys_InstallKey provisions a platform that names a
+// key for the installer: it gets a pair of its own, made for signing images,
+// and a second run leaves the pair alone.
+func TestProvisionSecureBootKeys_InstallKey(t *testing.T) {
+	ctx := context.Background()
+	app := secureBootTestApp()
+	app.SecureBootConfig.InstallDB = installer.SecureBootKeyRef{
+		KeyURI:  "kms://platform/secureboot/install-db",
+		CertURI: "kms://platform/secureboot/install-db-cert",
+	}
+	store := newFakeSecretStore()
+	certificate := func(path string) *x509.Certificate {
+		t.Helper()
+		data, ok := store.get(path)
+		require.True(t, ok, "missing secret at %s", path)
+		block, _ := pem.Decode(data)
+		require.NotNil(t, block)
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		return cert
+	}
+
+	require.NoError(t, app.provisionSecureBootKeys(ctx, store))
+
+	install := certificate("platform/secureboot/install-db-cert")
+	assert.Equal(t, "Trusted Platform Secure Boot Installer DB", install.Subject.CommonName)
+	assert.Contains(t, install.ExtKeyUsage, x509.ExtKeyUsageCodeSigning)
+
+	keyPEM, ok := store.get("platform/secureboot/install-db")
+	require.True(t, ok)
+	block, _ := pem.Decode(keyPEM)
+	require.NotNil(t, block)
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	require.NoError(t, err)
+	rsaKey, ok := key.(*rsa.PrivateKey)
+	require.True(t, ok, "expected RSA key by default, got %T", key)
+	assert.True(t, rsaKey.PublicKey.Equal(install.PublicKey))
+	assert.False(t, rsaKey.PublicKey.Equal(certificate("platform/secureboot/db-cert").PublicKey),
+		"the installer and the images that run are signed with one key")
+
+	require.NoError(t, app.provisionSecureBootKeys(ctx, store))
+	assert.Equal(t, 1, store.writeCount("platform/secureboot/install-db"))
+	assert.Equal(t, 1, store.writeCount("platform/secureboot/install-db-cert"))
+}
+
 // TestProvisionSecureBootKeys_Idempotent verifies a second boot leaves existing
 // Secure Boot material byte-for-byte untouched.
 func TestProvisionSecureBootKeys_Idempotent(t *testing.T) {
@@ -335,6 +380,74 @@ func TestProvisionSecureBootKeys_Errors(t *testing.T) {
 
 		var provisionErr *ErrSecureBootProvision
 		require.True(t, errors.As(err, &provisionErr))
+	})
+}
+
+// TestProvisionSecureBootKeys_OneKeyForBothUses refuses a platform whose
+// installer and running images would share a key, before anything is written.
+func TestProvisionSecureBootKeys_OneKeyForBothUses(t *testing.T) {
+	ctx := context.Background()
+	const db, dbCert = "platform/secureboot/db", "platform/secureboot/db-cert"
+	refused := func(t *testing.T, store *fakeSecretStore, keyURI, certURI string) error {
+		t.Helper()
+		app := secureBootTestApp()
+		app.SecureBootConfig.InstallDB = installer.SecureBootKeyRef{KeyURI: keyURI, CertURI: certURI}
+		before := len(store.data)
+		err := app.provisionSecureBootKeys(ctx, store)
+		require.Error(t, err)
+		assert.Empty(t, store.writes, "nothing is written after a refusal")
+		assert.Len(t, store.data, before)
+		return err
+	}
+
+	t.Run("one key reference", func(t *testing.T) {
+		var config *installer.ErrSecureBootConfig
+		require.ErrorAs(t, refused(t, newFakeSecretStore(), "kms://"+db, "kms://platform/secureboot/install-db-cert"), &config)
+		assert.Equal(t, "install-db.key-uri", config.Field)
+	})
+	t.Run("a KMS key without a certificate", func(t *testing.T) {
+		var config *installer.ErrSecureBootConfig
+		require.ErrorAs(t, refused(t, newFakeSecretStore(), "kms://platform/secureboot/install-db", ""), &config)
+		assert.Equal(t, "install-db.cert-uri", config.Field)
+	})
+	t.Run("a certificate that is a file", func(t *testing.T) {
+		var provision *ErrSecureBootProvision
+		require.ErrorAs(t, refused(t, newFakeSecretStore(), "kms://platform/secureboot/install-db", "file:///tmp/install-db.crt"), &provision)
+		assert.Equal(t, secureBootRoleInstallDB, provision.Role)
+	})
+	t.Run("the certificate path of db", func(t *testing.T) {
+		var oneKey *ErrSecureBootOneKey
+		require.ErrorAs(t, refused(t, newFakeSecretStore(), "kms://"+dbCert, "kms://platform/secureboot/install-db-cert"), &oneKey)
+		assert.Equal(t, dbCert, oneKey.Path)
+	})
+
+	// The KMS holds both pairs already, under two names.
+	stored := func(t *testing.T) *fakeSecretStore {
+		t.Helper()
+		store := newFakeSecretStore()
+		require.NoError(t, secureBootTestApp().provisionSecureBootKeys(ctx, store))
+		store.data["other/key"], store.data["other/cert"] = store.data[db], store.data[dbCert]
+		store.writes = map[string]int{}
+		return store
+	}
+	t.Run("one stored key under two names", func(t *testing.T) {
+		store := stored(t)
+		delete(store.data, "platform/secureboot/pk")
+		var oneKey *ErrSecureBootOneKey
+		require.ErrorAs(t, refused(t, store, "kms://other/key", "kms://other/cert"), &oneKey)
+		assert.Equal(t, "other/key", oneKey.Path)
+	})
+	t.Run("a stored certificate that cannot be read", func(t *testing.T) {
+		for _, certificate := range [][]byte{nil, []byte("not a certificate")} {
+			store := stored(t)
+			delete(store.data, "other/cert")
+			if certificate != nil {
+				store.data["other/cert"] = certificate
+			}
+			var unreadable *ErrSecureBootStoredCertificate
+			require.ErrorAs(t, refused(t, store, "kms://other/key", "kms://other/cert"), &unreadable)
+			assert.Equal(t, "other/cert", unreadable.Path)
+		}
 	})
 }
 

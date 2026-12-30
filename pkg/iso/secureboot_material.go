@@ -14,10 +14,12 @@
 package iso
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,8 +50,9 @@ type KMSClientsFunc func() (*KMSClients, error)
 
 // SecureBootMaterial is what a build preseeds and signs with.
 type SecureBootMaterial struct {
-	// CertDir holds PK.crt, KEK.crt and DB.crt (PEM): the certificates the
-	// U-Boot preseed and the media's enrollment set are built from.
+	// CertDir holds PK.crt, KEK.crt and DB.crt (PEM), and INSTALL-DB.crt when
+	// the build has the installer's certificate: the certificates the U-Boot
+	// preseed and the media's enrollment set are built from.
 	CertDir string
 	// DB signs build artifacts (kernels, iPXE) with the Secure Boot DB key:
 	// the KMS-held key for a kms:// reference, the file pair otherwise.
@@ -59,6 +62,10 @@ type SecureBootMaterial struct {
 	// installer verifies against the DB certificate on its media.
 	DBKey  crypto.Signer
 	DBCert *x509.Certificate
+	// installer signs the images that install a machine. It is nil, and
+	// installerErr says why, on a build host without the installer's key.
+	installer    authenticode.Authenticode
+	installerErr error
 }
 
 // ResolveSecureBootMaterial resolves the build's Secure Boot certificates and
@@ -74,7 +81,10 @@ func ResolveSecureBootMaterial(ctx context.Context, build *ISOBuildConfig, clien
 	if err != nil {
 		return nil, err
 	}
-	r := &materialResolver{build: build, sb: sb, clientsFunc: clients}
+	if err := validateInstallerReferences(sb); err != nil {
+		return nil, err
+	}
+	r := &materialResolver{keysDir: build.KeysDir, sb: sb, clientsFunc: clients}
 
 	certDir := filepath.Join(build.WorkDir, SecureBootCertDirName)
 	if err := os.RemoveAll(certDir); err != nil {
@@ -97,18 +107,112 @@ func ResolveSecureBootMaterial(ctx context.Context, build *ISOBuildConfig, clien
 		}
 	}
 
-	material, err := r.dbSigner(ctx, logger)
+	run, err := r.dbPair(ctx)
 	if err != nil {
 		return nil, err
 	}
-	material.CertDir = certDir
+	db, err := run.authenticode(ctx, "DB signer", logger)
+	if err != nil {
+		return nil, err
+	}
+	material := &SecureBootMaterial{CertDir: certDir, DB: db, DBKey: run.key, DBCert: run.cert}
+	if err := r.addInstaller(ctx, material, logger); err != nil {
+		return nil, err
+	}
 	return material, nil
+}
+
+// validateInstallerReferences holds secure-boot.install-db to the rules of the
+// platform config before anything is resolved, so no KMS is asked for a
+// certificate the config does not name. The build turned Secure Boot on, so the
+// section is checked whatever its own enabled says. A build whose config names
+// no DB key takes it from the keys directory.
+func validateInstallerReferences(sb *installer.SecureBootConfig) error {
+	refs := installer.SecureBootConfig{Enabled: true, DB: trimmedRef(sb.DB), InstallDB: trimmedRef(sb.InstallDB)}
+	if refs.InstallDB.KeyURI == "" && refs.InstallDB.CertURI == "" {
+		return nil
+	}
+	if refs.DB.KeyURI == "" {
+		refs.DB.KeyURI = "file://" + SecureBootKeysMediaDir + "/DB.key"
+	}
+	if err := refs.Validate(); err != nil {
+		return &SecureBootMaterialError{Step: "the platform config", Err: err}
+	}
+	return nil
+}
+
+// trimmedRef returns the key reference without the space around its URIs, which
+// the resolver ignores.
+func trimmedRef(ref installer.SecureBootKeyRef) installer.SecureBootKeyRef {
+	return installer.SecureBootKeyRef{KeyURI: strings.TrimSpace(ref.KeyURI), CertURI: strings.TrimSpace(ref.CertURI)}
+}
+
+// addInstaller adds the installer's certificate and signer to the material. A
+// build host without the installer's key keeps the refusal for SignerFor: only
+// a build that signs an installer needs the key.
+func (r *materialResolver) addInstaller(ctx context.Context, material *SecureBootMaterial, logger *logging.Logger) error {
+	cert, err := r.installerCertificate(ctx)
+	if err != nil {
+		return err
+	}
+	if cert != nil {
+		if err := refuseOneKey(material.DBCert, cert); err != nil {
+			return err
+		}
+		out := filepath.Join(material.CertDir, installer.SecureBootInstallCertFile)
+		if err := os.WriteFile(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644); err != nil {
+			return &SecureBootMaterialError{Step: "writing " + out, Err: err}
+		}
+	}
+	pair, err := r.installerPair(ctx)
+	var missing *InstallerKeyMissingError
+	if errors.As(err, &missing) {
+		material.installerErr = missing
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := refuseOneKey(material.DBCert, pair.cert); err != nil {
+		return err
+	}
+	material.installer, err = pair.authenticode(ctx, "installer signer", logger)
+	return err
+}
+
+// SecureBootUse is what an image is for. It decides which key signs it.
+type SecureBootUse string
+
+const (
+	// SecureBootUseRun is an image a machine runs: its own boot image, the
+	// image a diskless machine boots, iPXE and U-Boot.
+	SecureBootUseRun SecureBootUse = "run"
+	// SecureBootUseInstall is an image that installs a machine: the boot
+	// image of the installer's medium.
+	SecureBootUseInstall SecureBootUse = "install"
+)
+
+// SignerFor returns the signer of the images of a use. A build that has no key
+// for the installer is refused with an InstallerKeyMissingError; the key of the
+// images that run is never used in its place.
+func (m *SecureBootMaterial) SignerFor(use SecureBootUse) (authenticode.Authenticode, error) {
+	switch use {
+	case SecureBootUseRun:
+		return m.DB, nil
+	case SecureBootUseInstall:
+		if m.installerErr != nil {
+			return nil, m.installerErr
+		}
+		return m.installer, nil
+	default:
+		return nil, &UnknownSecureBootUseError{Use: use}
+	}
 }
 
 // materialResolver resolves one build's references, opening the platform
 // clients at most once.
 type materialResolver struct {
-	build       *ISOBuildConfig
+	keysDir     string
 	sb          *installer.SecureBootConfig
 	clientsFunc KMSClientsFunc
 	clients     *KMSClients
@@ -153,46 +257,143 @@ func (r *materialResolver) certificate(ctx context.Context, role string, ref ins
 	if file, ok := secureBootMediaFileName(ref.CertURI); ok {
 		name = file
 	}
-	cert, err := authenticode.LoadCertificate(filepath.Join(r.build.KeysDir, name))
+	cert, err := authenticode.LoadCertificate(filepath.Join(r.keysDir, name))
 	if err != nil {
 		return nil, &SecureBootMaterialError{Step: role + " certificate", Err: err}
 	}
 	return cert, nil
 }
 
-// dbSigner builds the DB signer, with its key and certificate: the KMS-held key for a kms:// key-uri, the
-// keys directory's pair (the media files a file:// reference names, else
-// DB.key / DB.crt) otherwise.
-func (r *materialResolver) dbSigner(ctx context.Context, logger *logging.Logger) (*SecureBootMaterial, error) {
+// signingPair is one Secure Boot key with its certificate.
+type signingPair struct {
+	key  crypto.Signer
+	cert *x509.Certificate
+}
+
+// authenticode returns the signer of PE images the pair makes.
+func (p *signingPair) authenticode(ctx context.Context, step string, logger *logging.Logger) (authenticode.Authenticode, error) {
+	signer, err := authenticode.NewCryptoSigner(ctx, p.key, p.cert, logger)
+	if err != nil {
+		return nil, &SecureBootMaterialError{Step: step, Err: err}
+	}
+	return signer, nil
+}
+
+// pair loads a signing pair: the KMS-held key for a kms:// key-uri, the files
+// at keyPath and certPath otherwise.
+func (r *materialResolver) pair(ctx context.Context, step string, ref installer.SecureBootKeyRef, keyPath, certPath string) (*signingPair, error) {
 	var (
-		signer crypto.Signer
-		cert   *x509.Certificate
-		err    error
+		p   signingPair
+		err error
 	)
-	if isKMSRef(r.sb.DB.KeyURI) {
+	if isKMSRef(ref.KeyURI) {
 		clients, kmsErr := r.kms()
 		if kmsErr != nil {
 			return nil, kmsErr
 		}
-		signer, cert, err = secureboot.NewKMSSigner(ctx, clients.KMS, clients.CA, r.sb.DB.KeyURI, r.sb.DB.CertURI)
+		p.key, p.cert, err = secureboot.NewKMSSigner(ctx, clients.KMS, clients.CA, ref.KeyURI, ref.CertURI)
 	} else {
-		keyName, certName := "DB.key", "DB.crt"
-		if file, ok := secureBootMediaFileName(r.sb.DB.KeyURI); ok {
-			keyName = file
-		}
-		if file, ok := secureBootMediaFileName(r.sb.DB.CertURI); ok {
-			certName = file
-		}
-		signer, cert, err = authenticode.LoadSigningPair(filepath.Join(r.build.KeysDir, keyName), filepath.Join(r.build.KeysDir, certName))
+		p.key, p.cert, err = authenticode.LoadSigningPair(keyPath, certPath)
 	}
 	if err != nil {
-		return nil, &SecureBootMaterialError{Step: "DB signer", Err: err}
+		return nil, &SecureBootMaterialError{Step: step, Err: err}
 	}
-	db, err := authenticode.NewCryptoSigner(ctx, signer, cert, logger)
+	return &p, nil
+}
+
+// dbPair loads the key of the images that run: the KMS-held key for a kms://
+// key-uri, the keys directory's pair (the media files a file:// reference
+// names, else DB.key / DB.crt) otherwise.
+func (r *materialResolver) dbPair(ctx context.Context) (*signingPair, error) {
+	keyName, certName := "DB.key", "DB.crt"
+	if file, ok := secureBootMediaFileName(r.sb.DB.KeyURI); ok {
+		keyName = file
+	}
+	if file, ok := secureBootMediaFileName(r.sb.DB.CertURI); ok {
+		certName = file
+	}
+	return r.pair(ctx, "DB signer", r.sb.DB, filepath.Join(r.keysDir, keyName), filepath.Join(r.keysDir, certName))
+}
+
+// installerFile returns the build host's path of a file reference of the
+// installer's pair: a media reference is that file of the keys directory, any
+// other file:// path is itself, and no reference is def.
+func (r *materialResolver) installerFile(uri, def string) (string, error) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return def, nil
+	}
+	if name, ok := secureBootMediaFileName(uri); ok {
+		return filepath.Join(r.keysDir, name), nil
+	}
+	if path := uri[min(len("file://"), len(uri)):]; hasFoldPrefix(uri, "file://") && filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	return "", &SecureBootMaterialError{Step: "installer signer", Err: &MessageError{Msg: "not a kms:// or file:// reference: " + uri}}
+}
+
+// installerPaths returns the build host's paths of the installer's key and
+// certificate files. A certificate the reference does not name lies beside
+// the key.
+func (r *materialResolver) installerPaths() (keyPath, certPath string, err error) {
+	keyPath = filepath.Join(r.keysDir, installer.SecureBootInstallKeyFile)
+	if !isKMSRef(r.sb.InstallDB.KeyURI) {
+		if keyPath, err = r.installerFile(r.sb.InstallDB.KeyURI, keyPath); err != nil {
+			return "", "", err
+		}
+	}
+	certPath, err = r.installerFile(r.sb.InstallDB.CertURI, filepath.Join(filepath.Dir(keyPath), installer.SecureBootInstallCertFile))
+	return keyPath, certPath, err
+}
+
+// installerPair loads the key that signs the installer, by secure-boot.install-db
+// or by the names it has in the keys directory. A build host that does not have
+// the key gets an InstallerKeyMissingError.
+func (r *materialResolver) installerPair(ctx context.Context) (*signingPair, error) {
+	const step = "installer signer"
+	if isKMSRef(r.sb.InstallDB.KeyURI) {
+		return r.pair(ctx, step, r.sb.InstallDB, "", "")
+	}
+	keyPath, certPath, err := r.installerPaths()
 	if err != nil {
-		return nil, &SecureBootMaterialError{Step: "DB signer", Err: err}
+		return nil, err
 	}
-	return &SecureBootMaterial{DB: db, DBKey: signer, DBCert: cert}, nil
+	for _, path := range []string{keyPath, certPath} {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil, &InstallerKeyMissingError{Path: path}
+		}
+	}
+	return r.pair(ctx, step, r.sb.InstallDB, keyPath, certPath)
+}
+
+// installerCertificate loads the certificate of the installer, and nil when
+// this build has none.
+func (r *materialResolver) installerCertificate(ctx context.Context) (*x509.Certificate, error) {
+	ref := r.sb.InstallDB
+	if isKMSRef(ref.CertURI) || (ref.CertURI == "" && isKMSRef(ref.KeyURI)) {
+		return r.certificate(ctx, "INSTALL-DB", ref)
+	}
+	_, certPath, err := r.installerPaths()
+	if err != nil {
+		return nil, err
+	}
+	cert, err := authenticode.LoadCertificate(certPath)
+	if errors.Is(err, os.ErrNotExist) && ref == (installer.SecureBootKeyRef{}) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &SecureBootMaterialError{Step: "INSTALL-DB certificate", Err: err}
+	}
+	return cert, nil
+}
+
+// refuseOneKey refuses an installer certificate that holds the key of the
+// images that run.
+func refuseOneKey(run, install *x509.Certificate) error {
+	if bytes.Equal(run.RawSubjectPublicKeyInfo, install.RawSubjectPublicKeyInfo) {
+		return &OneKeyForBothUsesError{}
+	}
+	return nil
 }
 
 // platformSecureBoot decodes the platform config's secure-boot section into the
@@ -293,6 +494,7 @@ func StageInstallMedia(ctx context.Context, build *ISOBuildConfig, dirName strin
 		return nil, &StageMediaError{Step: "validating the media configuration", Err: err}
 	}
 	customizer := NewCustomizer(platformCfg, logger)
+	customizer.kmsClients = clients
 	if err := customizer.StageMedia(ctx); err != nil {
 		return nil, &StageMediaError{Step: "staging the install media", Err: err}
 	}

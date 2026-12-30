@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/diskimagetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot/secureboottest"
 )
@@ -190,6 +191,182 @@ func TestResolveSecureBootMaterial_Failures(t *testing.T) {
 		_, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, WorkDir: work, KeysDir: keys}, nil, nil)
 		require.ErrorAs(t, err, &materialErr)
 	})
+}
+
+// writeInstallerPair writes a fresh installer key pair into dir under the names
+// a keys directory gives it, and returns its certificate.
+func writeInstallerPair(t *testing.T, dir string) *x509.Certificate {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	keyPath, certPath := authenticodetest.WriteKeyPair(t, t.TempDir())
+	installed := filepath.Join(dir, installer.SecureBootInstallCertFile)
+	require.NoError(t, os.Rename(keyPath, filepath.Join(dir, installer.SecureBootInstallKeyFile)))
+	require.NoError(t, os.Rename(certPath, installed))
+	return readCert(t, installed)
+}
+
+// writeRunKeys writes PK, KEK and a DB pair into dir and returns the DB
+// certificate.
+func writeRunKeys(t *testing.T, dir string) *x509.Certificate {
+	t.Helper()
+	_, certPath := authenticodetest.WriteKeyPair(t, dir)
+	writeCert(t, filepath.Join(dir, "PK.crt"), "PK")
+	writeCert(t, filepath.Join(dir, "KEK.crt"), "KEK")
+	return readCert(t, certPath)
+}
+
+// signedBy returns the certificate in the signature signer makes on an image.
+func signedBy(t *testing.T, signer authenticode.Authenticode) *x509.Certificate {
+	t.Helper()
+	var signed bytes.Buffer
+	require.NoError(t, signer.Sign(bytes.NewReader(authenticodetest.MinimalPE(authenticodetest.MachineARM64)), &signed))
+	verifier := authenticode.NewVerifier(context.Background(), nil)
+	require.NoError(t, verifier.Verify(bytes.NewReader(signed.Bytes())))
+	cert, err := verifier.ExtractCertificate(bytes.NewReader(signed.Bytes()))
+	require.NoError(t, err)
+	return cert
+}
+
+func TestSecureBootMaterial_SignerByWhatIsSigned(t *testing.T) {
+	assertSigners := func(t *testing.T, m *SecureBootMaterial, run, install *x509.Certificate) {
+		t.Helper()
+		runSigner, err := m.SignerFor(SecureBootUseRun)
+		require.NoError(t, err)
+		assert.True(t, signedBy(t, runSigner).Equal(run), "an image that runs is signed with the DB key")
+		installSigner, err := m.SignerFor(SecureBootUseInstall)
+		require.NoError(t, err)
+		assert.True(t, signedBy(t, installSigner).Equal(install), "the installer is signed with its own key")
+		assert.True(t, readCert(t, filepath.Join(m.CertDir, "DB.crt")).Equal(run))
+		assert.True(t, readCert(t, filepath.Join(m.CertDir, installer.SecureBootInstallCertFile)).Equal(install))
+
+		var unknown *UnknownSecureBootUseError
+		_, err = m.SignerFor("other")
+		require.ErrorAs(t, err, &unknown)
+	}
+
+	t.Run("the keys directory", func(t *testing.T) {
+		keys := t.TempDir()
+		run, install := writeRunKeys(t, keys), writeInstallerPair(t, keys)
+		m, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir()}, nil, nil)
+		require.NoError(t, err)
+		assertSigners(t, m, run, install)
+	})
+
+	t.Run("files the platform config names", func(t *testing.T) {
+		keys, elsewhere := t.TempDir(), t.TempDir()
+		run, install := writeRunKeys(t, keys), writeInstallerPair(t, elsewhere)
+		config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: true\n  install-db: {key-uri: \"file://"+
+			filepath.Join(elsewhere, installer.SecureBootInstallKeyFile)+"\"}\n")
+		m, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config}, nil, nil)
+		require.NoError(t, err)
+		assertSigners(t, m, run, install)
+	})
+
+	t.Run("the KMS", func(t *testing.T) {
+		keys := t.TempDir()
+		run := writeRunKeys(t, keys)
+		installKey, install := writeCert(t, "", "installer")
+		config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: true\n  install-db: {key-uri: \"kms://platform/installer\", cert-uri: \"kms://platform/installer-cert\"}\n")
+		clients := func() (*KMSClients, error) {
+			return &KMSClients{KMS: &secureboottest.KMS{Key: installKey},
+				CA: &secureboottest.CA{Certs: map[string]*x509.Certificate{"platform/installer-cert": install}}}, nil
+		}
+		m, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config}, clients, nil)
+		require.NoError(t, err)
+		assertSigners(t, m, run, install)
+	})
+
+	t.Run("one key for both uses is refused", func(t *testing.T) {
+		keys := t.TempDir()
+		writeRunKeys(t, keys)
+		for from, to := range map[string]string{"DB.key": installer.SecureBootInstallKeyFile, "DB.crt": installer.SecureBootInstallCertFile} {
+			data, err := os.ReadFile(filepath.Join(keys, from))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(keys, to), data, 0o600))
+		}
+		var oneKey *OneKeyForBothUsesError
+		_, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir()}, nil, nil)
+		require.ErrorAs(t, err, &oneKey)
+		assert.NotEmpty(t, err.Error())
+	})
+}
+
+func TestSecureBootMaterial_NoInstallKeyRefused(t *testing.T) {
+	var missing *InstallerKeyMissingError
+
+	t.Run("a build without the key still signs what runs", func(t *testing.T) {
+		keys := t.TempDir()
+		run := writeRunKeys(t, keys)
+		m, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir()}, nil, nil)
+		require.NoError(t, err)
+		signs(t, m, run)
+		signer, err := m.SignerFor(SecureBootUseInstall)
+		require.ErrorAs(t, err, &missing)
+		assert.Nil(t, signer, "the DB signer does not stand in for the installer's")
+		assert.Equal(t, filepath.Join(keys, installer.SecureBootInstallKeyFile), missing.Path)
+		assert.Contains(t, err.Error(), "secure-boot.install-db")
+		assert.NoFileExists(t, filepath.Join(m.CertDir, installer.SecureBootInstallCertFile))
+	})
+
+	t.Run("the certificate without the key", func(t *testing.T) {
+		keys := t.TempDir()
+		writeRunKeys(t, keys)
+		install := writeInstallerPair(t, keys)
+		require.NoError(t, os.Remove(filepath.Join(keys, installer.SecureBootInstallKeyFile)))
+		m, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir()}, nil, nil)
+		require.NoError(t, err)
+		_, err = m.SignerFor(SecureBootUseInstall)
+		require.ErrorAs(t, err, &missing)
+		assert.True(t, readCert(t, filepath.Join(m.CertDir, installer.SecureBootInstallCertFile)).Equal(install),
+			"a machine is still given the certificate")
+	})
+
+	t.Run("references no build host resolves", func(t *testing.T) {
+		keys := t.TempDir()
+		writeRunKeys(t, keys)
+		var materialErr *SecureBootMaterialError
+		for _, uri := range []string{"kms://platform/installer", "vault://installer", "file://relative.key"} {
+			config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: true\n  install-db: {key-uri: \""+uri+"\"}\n")
+			_, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config}, nil, nil)
+			require.ErrorAs(t, err, &materialErr, uri)
+		}
+	})
+}
+
+func TestResolveSecureBootMaterial_InstallerReferencesCheckedFirst(t *testing.T) {
+	installKey, install := writeCert(t, "", "installer")
+	for name, tc := range map[string]struct{ section, field string }{
+		"a KMS key without its certificate": {
+			"install-db: {key-uri: \"kms://platform/installer\"}", "cert-uri"},
+		"a KMS key with a blank certificate": {
+			"install-db: {key-uri: \"kms://platform/installer\", cert-uri: \"  \"}", "cert-uri"},
+		"the key db names": {
+			"db: {key-uri: \"kms://platform/installer\", cert-uri: \"kms://platform/db-cert\"}\n" +
+				"  install-db: {key-uri: \" kms://platform/installer\", cert-uri: \"kms://platform/installer\"}", "install-db"},
+	} {
+		// A build with --secure-boot signs also when the section is off.
+		for _, enabled := range []string{"true", "false"} {
+			t.Run(name+", enabled: "+enabled, func(t *testing.T) {
+				keys := t.TempDir()
+				writeRunKeys(t, keys)
+				config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: "+enabled+"\n  "+tc.section+"\n")
+				// This KMS answers for the key's own ID.
+				asked := 0
+				clients := func() (*KMSClients, error) {
+					asked++
+					return &KMSClients{KMS: &secureboottest.KMS{Key: installKey},
+						CA: &secureboottest.CA{Certs: map[string]*x509.Certificate{"platform/installer": install, "platform/db-cert": install}}}, nil
+				}
+				_, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config}, clients, nil)
+				var materialErr *SecureBootMaterialError
+				require.ErrorAs(t, err, &materialErr)
+				var configErr *installer.ErrSecureBootConfig
+				require.ErrorAs(t, err, &configErr)
+				assert.Contains(t, configErr.Field, tc.field)
+				assert.Zero(t, asked, "no KMS is asked for a reference the config must not hold")
+			})
+		}
+	}
 }
 
 func stageBuild(t *testing.T, machine elf.Machine) *ISOBuildConfig {

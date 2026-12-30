@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/runner"
@@ -58,6 +59,25 @@ const (
 // Certificate file names the builder reads from the keys directory: the
 // same names pkg/iso stages on the install media.
 var certificateFiles = []string{"PK.crt", "KEK.crt", "DB.crt"}
+
+// installerCertificateFile is the certificate of the key that signs the
+// installer. It follows certificateFiles in the cache key when it is built in.
+const installerCertificateFile = "INSTALL-DB.crt"
+
+// dbCertificates names the certificates the built-in db holds. A board with a
+// disk is installed from a signed medium, so it takes the certificate of the
+// installer when the keys directory has one; a diskless board never does.
+func dbCertificates(keysDir string, diskless bool) []string {
+	names := []string{"DB.crt"}
+	if diskless {
+		return names
+	}
+	// Only absence leaves it out: a file that cannot be read stops the build.
+	if _, err := os.Lstat(filepath.Join(keysDir, installerCertificateFile)); errors.Is(err, os.ErrNotExist) {
+		return names
+	}
+	return append(names, installerCertificateFile)
+}
 
 // configInputs are the builder inputs, relative to the builder directory,
 // in the order the cache key hashes them.
@@ -111,8 +131,12 @@ type Options struct {
 	BuilderDir string
 	// OutputDir receives the artifacts (default <BuilderDir>/output).
 	OutputDir string
-	// KeysDir holds PK.crt, KEK.crt and DB.crt.
+	// KeysDir holds PK.crt, KEK.crt and DB.crt, and INSTALL-DB.crt when the
+	// installer is signed.
 	KeysDir string
+	// Diskless builds the firmware of a board that never installs from a
+	// medium: its db leaves the certificate of the installer out.
+	Diskless bool
 	// CacheVolume is the named docker volume that caches the upstream
 	// tarball between builds; empty means DefaultCacheVolume, the volume
 	// `make build` in the builder directory uses.
@@ -168,13 +192,18 @@ func (o *Options) withDefaults() Options {
 // CacheKey derives the key that identifies a build by its inputs: the
 // release version, the owner GUID, the two source pins (the release tarball
 // and the GitHub tag-archive fallback, which decide which archive the
-// firmware is built from), the Kconfig fragments, the overlay source and the
-// three certificates. It is byte-for-byte the value `make cache-key` prints
+// firmware is built from), the Kconfig fragments, the overlay source, the
+// three certificates and the one of the installer when keysDir has it. It is byte-for-byte the value `make cache-key` prints
 // in the builder directory: "uboot:<version>", "owner:<GUID>",
 // "source:<release sha256>", "fallback:<fallback sha256>", then the hex
 // sha256 of each input in configInputs order followed by certificateFiles
 // order, one per line, hashed with sha256. Empty arguments mean the defaults.
 func CacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSHA256 string) (string, error) {
+	return cacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSHA256, dbCertificates(keysDir, false))
+}
+
+// cacheKey is CacheKey for a build whose db holds dbCerts.
+func cacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSHA256 string, dbCerts []string) (string, error) {
 	if version == "" {
 		version = DefaultVersion
 	}
@@ -198,6 +227,9 @@ func CacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSH
 	for _, name := range certificateFiles {
 		inputs = append(inputs, filepath.Join(keysDir, name))
 	}
+	if slices.Contains(dbCerts, installerCertificateFile) {
+		inputs = append(inputs, filepath.Join(keysDir, installerCertificateFile))
+	}
 	for _, path := range inputs {
 		sum, err := fileSHA256(path)
 		if err != nil {
@@ -216,7 +248,8 @@ func CacheKey(builderDir, keysDir, version, ownerGUID, tarballSHA256, fallbackSH
 // script is never masked by a stale image.
 func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 	o := opts.withDefaults()
-	key, err := CacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID, o.TarballSHA256, o.FallbackTarballSHA256)
+	dbCerts := dbCertificates(o.KeysDir, o.Diskless)
+	key, err := cacheKey(o.BuilderDir, o.KeysDir, o.Version, o.OwnerGUID, o.TarballSHA256, o.FallbackTarballSHA256, dbCerts)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +277,7 @@ func Build(ctx context.Context, opts Options) (map[Board]Artifacts, error) {
 			"-e", "UBOOT_FALLBACK_SHA256=" + o.FallbackTarballSHA256,
 			"-e", "UBOOT_OWNER_GUID=" + o.OwnerGUID,
 			"-e", "UBOOT_CACHE_KEY=" + key,
+			"-e", "UBOOT_DB_CERTS=" + strings.Join(dbCerts, " "),
 		},
 		In: []runner.Copy{
 			{Host: absPath(o.KeysDir), Container: "/keys"},

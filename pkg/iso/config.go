@@ -600,6 +600,11 @@ type ISOConfig struct {
 	// KeysDir is the secure boot keys directory (optional)
 	KeysDir string
 
+	// PlatformConfigFile is the platform config the ISO tree was customized
+	// with (optional). Its secure-boot.install-db reference names the
+	// installer's private key, which is left out of the copy of KeysDir.
+	PlatformConfigFile string
+
 	// VolumeID is the volume ID for the ISO (max 32 chars)
 	VolumeID string
 

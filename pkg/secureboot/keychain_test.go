@@ -190,6 +190,26 @@ func TestXKMSManagerGenerateAllWithFileBackend(t *testing.T) {
 	assert.True(t, km.KeysExist())
 }
 
+// The key of the installer is one of its own: the usual set leaves it out,
+// and it lands beside the others under its own name.
+func TestXKMSManagerGenerateInstallerKey(t *testing.T) {
+	dir := t.TempDir()
+	km, err := NewXKMSManager(&XKMSConfig{KeysDir: dir, Backend: BackendFile, ExportKeys: true}, nil)
+	require.NoError(t, err)
+	defer km.Close()
+
+	require.NoError(t, km.GenerateAll(context.Background()))
+	require.NoFileExists(t, filepath.Join(dir, "INSTALL-DB.crt"))
+
+	require.NoError(t, km.GenerateInstallerKey(context.Background()))
+	require.FileExists(t, filepath.Join(dir, "INSTALL-DB.key"))
+	installer, err := os.ReadFile(filepath.Join(dir, "INSTALL-DB.crt"))
+	require.NoError(t, err)
+	run, err := os.ReadFile(filepath.Join(dir, "DB.crt"))
+	require.NoError(t, err)
+	require.NotEqual(t, run, installer)
+}
+
 func TestXKMSManagerIdempotent(t *testing.T) {
 	tmpDir := t.TempDir()
 

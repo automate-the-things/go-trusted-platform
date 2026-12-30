@@ -26,6 +26,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"gopkg.in/yaml.v2"
 )
@@ -180,7 +181,12 @@ func (b *Builder) copySecureBootKeys(config *ISOConfig) error {
 	if b.stagedKeyFiles == nil {
 		b.stagedKeyFiles = make(map[string]os.FileInfo)
 	}
-	if err := copyDirRecording(config.KeysDir, absDest, b.stagedKeyFiles); err != nil {
+	sb, err := platformSecureBoot(config.PlatformConfigFile)
+	if err != nil {
+		return err
+	}
+	keys := &materialResolver{keysDir: config.KeysDir, sb: sb}
+	if err := copyDirRecording(config.KeysDir, absDest, keys, b.stagedKeyFiles); err != nil {
 		return &WrappedError{Msg: "failed to copy keys", Err: err}
 	}
 
@@ -693,14 +699,15 @@ func copyFile(src, dst string) error {
 // artifact (IsSecureBootPublicArtifact) is written 0600 and its read buffer
 // is wiped (#62); public certificates and signature lists stay 0644.
 func copyDir(src, dst string) error {
-	return copyDirRecording(src, dst, nil)
+	return copyDirRecording(src, dst, &materialResolver{keysDir: src, sb: &installer.SecureBootConfig{}}, nil)
 }
 
-// copyDirRecording is copyDir that, when staged is not nil, records each
+// copyDirRecording is copyDir that leaves out the installer's private key as
+// keys knows it (isInstallerPrivateKey), and that, when staged is not nil, records each
 // file it writes as staged[dst path] = its os.Lstat right after the write.
 // The recorded paths are dst joined with the entry names, so an absolute
 // dst gives absolute keys.
-func copyDirRecording(src, dst string, staged map[string]os.FileInfo) error {
+func copyDirRecording(src, dst string, keys *materialResolver, staged map[string]os.FileInfo) error {
 	if err := os.MkdirAll(dst, 0755); err != nil {
 		return err
 	}
@@ -715,9 +722,17 @@ func copyDirRecording(src, dst string, staged map[string]os.FileInfo) error {
 		dstPath := filepath.Join(dst, entry.Name())
 
 		if entry.IsDir() {
-			if err := copyDirRecording(srcPath, dstPath, staged); err != nil {
+			if err := copyDirRecording(srcPath, dstPath, keys, staged); err != nil {
 				return err
 			}
+			continue
+		}
+		// The installer's private key signs the medium and stays off it.
+		private, err := keys.isInstallerPrivateKey(srcPath)
+		if err != nil {
+			return err
+		}
+		if private {
 			continue
 		}
 		if err := stageSecureBootFile(srcPath, dstPath); err != nil {

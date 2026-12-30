@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -191,6 +192,72 @@ func TestRunEnroll_Commit(t *testing.T) {
 	assert.True(t, status.KEK.Present)
 	assert.True(t, status.DB.Present)
 	assert.Equal(t, 1, status.DB.Certificates)
+}
+
+// TestEnroll_DisklessLeavesTheInstallersCertificateOut asserts db holds the
+// certificate of the installer on every machine with a disk and on no
+// diskless one, through enroll and through enforce.
+func TestEnroll_DisklessLeavesTheInstallersCertificateOut(t *testing.T) {
+	for _, tc := range []struct {
+		bootModel string
+		want      int
+	}{
+		{"", 2},
+		{"sd", 2},
+		{"diskless", 1},
+		{"diskless-nbd", 1},
+	} {
+		t.Run("boot model "+tc.bootModel, func(t *testing.T) {
+			env := newTestEnv(t)
+			writeCertPEM(t, env.opts.keysDir, "INSTALL-DB.crt", newTestCert(t, "Test Installer DB"))
+			env.opts.commit = true
+			env.opts.bootModel = tc.bootModel
+			result, err := runEnroll(context.Background(), env.opts, &fakeVerifier{cert: env.dbCert})
+			require.NoError(t, err)
+			assert.False(t, result.InstallDBMissing)
+			assert.Equal(t, tc.want == 2, result.InstallDBSubject != "")
+
+			status, err := uefi.ReadSecureBootStatusFromDir(env.opts.efivarsDir)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, status.DB.Certificates)
+			assert.True(t, status.PK.Present)
+		})
+	}
+
+	t.Run("the flag reaches enforce", func(t *testing.T) {
+		env := newTestEnv(t)
+		writeCertPEM(t, env.opts.keysDir, "INSTALL-DB.crt", newTestCert(t, "Test Installer DB"))
+		cmd := &cobra.Command{}
+		addEnrollFlags(cmd, env.opts)
+		require.NoError(t, cmd.ParseFlags([]string{"--boot-model", "diskless"}))
+		assert.Equal(t, "diskless", env.opts.bootModel)
+	})
+
+	t.Run("an unknown boot model writes nothing", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.opts.commit = true
+		env.opts.bootModel = "disk-less"
+		_, err := runEnroll(context.Background(), env.opts, &fakeVerifier{cert: env.dbCert})
+		assert.ErrorIs(t, err, ErrUnknownBootModel{BootModel: "disk-less"})
+		status, err := uefi.ReadSecureBootStatusFromDir(env.opts.efivarsDir)
+		require.NoError(t, err)
+		assert.False(t, status.DB.Present)
+	})
+
+	t.Run("a keys directory without it is reported", func(t *testing.T) {
+		env := newTestEnv(t)
+		result, err := runEnroll(context.Background(), env.opts, &fakeVerifier{cert: env.dbCert})
+		require.NoError(t, err)
+		assert.True(t, result.InstallDBMissing)
+	})
+
+	t.Run("a broken one is refused", func(t *testing.T) {
+		env := newTestEnv(t)
+		require.NoError(t, os.WriteFile(filepath.Join(env.opts.keysDir, "INSTALL-DB.crt"), []byte("not pem"), 0o600))
+		_, err := runEnroll(context.Background(), env.opts, &fakeVerifier{cert: env.dbCert})
+		var loadErr ErrCertificateLoad
+		require.ErrorAs(t, err, &loadErr)
+	})
 }
 
 // TestRunEnroll_NotSetupMode asserts enrollment is refused outside Setup

@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso/isotest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot/secureboottest"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // pinFakeNetboot writes an aarch64 netboot tarball carrying flavour's kernel
@@ -156,13 +158,30 @@ func TestBuild_Set(t *testing.T) {
 
 // kmsSecureBootConfig turns cfg into a Secure Boot build whose keys are held
 // by a test KMS, and returns the DB certificate.
-func kmsSecureBootConfig(t *testing.T, cfg *Config) *x509.Certificate {
+func kmsSecureBootConfig(t *testing.T, cfg *Config) (db, install *x509.Certificate) {
 	t.Helper()
 	dbKey, db := secureboottest.KeyPair(t, "DB")
+	installKey, install := secureboottest.KeyPair(t, "INSTALL-DB")
 	_, pk := secureboottest.KeyPair(t, "PK")
 	_, kek := secureboottest.KeyPair(t, "KEK")
 	config := filepath.Join(t.TempDir(), "platform.yaml")
-	require.NoError(t, os.WriteFile(config, []byte(`os:
+	require.NoError(t, os.WriteFile(config, []byte(kmsPlatformConfig+installerReference), 0o644))
+	cfg.Build.ISO.PlatformConfigFile = config
+	cfg.Build.ISO.SecureBoot = true
+	cfg.Build.ISO.GenerateKeys = false
+	cfg.Build.KMSClients = func() (*iso.KMSClients, error) {
+		return &iso.KMSClients{
+			KMS: keyedKMS{"sb/db": {Key: dbKey}, "sb/install-db": {Key: installKey}},
+			CA:  &secureboottest.CA{Certs: map[string]*x509.Certificate{"sb/pk": pk, "sb/kek": kek, "sb/db": db, "sb/install-db-cert": install}},
+		}, nil
+	}
+	return db, install
+}
+
+// kmsPlatformConfig names Secure Boot keys the KMS holds, and no installer
+// key; installerReference adds that one.
+const (
+	kmsPlatformConfig = `os:
   hostname: node
 seal-pcrs: [0, 7, 9]
 secure-boot:
@@ -171,14 +190,47 @@ secure-boot:
   pk: {key-uri: "kms://sb/pk"}
   kek: {key-uri: "kms://sb/kek"}
   db: {key-uri: "kms://sb/db"}
-`), 0o644))
-	cfg.Build.ISO.PlatformConfigFile = config
-	cfg.Build.ISO.SecureBoot = true
-	cfg.Build.ISO.GenerateKeys = false
-	cfg.Build.KMSClients = func() (*iso.KMSClients, error) {
-		return &iso.KMSClients{KMS: &secureboottest.KMS{Key: dbKey}, CA: &secureboottest.CA{Certs: map[string]*x509.Certificate{"sb/pk": pk, "sb/kek": kek, "sb/db": db}}}, nil
+`
+	installerReference = `  install-db: {key-uri: "kms://sb/install-db", cert-uri: "kms://sb/install-db-cert"}
+`
+)
+
+// keyedKMS signs with the key a request names.
+type keyedKMS map[string]*secureboottest.KMS
+
+// Sign implements secureboot.KMSSignClient.
+func (k keyedKMS) Sign(ctx context.Context, in *platformv1.SignRequest, opts ...grpc.CallOption) (*platformv1.SignResponse, error) {
+	key, ok := k[in.GetKeyId()]
+	if !ok {
+		return nil, secureboottest.ErrNoCertificate
 	}
-	return db
+	return key.Sign(ctx, in, opts...)
+}
+
+// assertSignedBy checks that the kernel verifies, and that cert's key signed it.
+func assertSignedBy(t *testing.T, kernel string, cert, other *x509.Certificate) {
+	t.Helper()
+	verifier := authenticode.NewVerifier(context.Background(), nil)
+	require.NoError(t, verifier.VerifyFile(kernel))
+	signer, err := verifier.ExtractCertificateFile(kernel)
+	require.NoError(t, err)
+	assert.True(t, signer.Equal(cert), "%s is signed by %s", kernel, signer.Subject.CommonName)
+	assert.False(t, signer.Equal(other), "%s is not signed by the other key", kernel)
+}
+
+// tree is every file under dir with its content.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		files[p] = string(data)
+		return err
+	}))
+	return files
 }
 
 // TestBuild_DisklessSet builds the virt set with the diskless root: the
@@ -186,7 +238,7 @@ secure-boot:
 // install media, where the payload list carries it to the installer.
 func TestBuild_DisklessSet(t *testing.T) {
 	cfg := buildConfig(t, "")
-	db := kmsSecureBootConfig(t, cfg)
+	db, _ := kmsSecureBootConfig(t, cfg)
 	cfg.Diskless, cfg.SourceDateEpoch, cfg.Version = true, 1700000000, "1.0.0-test"
 
 	res, err := Build(context.Background(), cfg)
@@ -271,26 +323,8 @@ func TestBuild_DisklessNeedsSecureBootAndAVersion(t *testing.T) {
 }
 
 func TestBuild_SignsTheKernelWithTheKMSKey(t *testing.T) {
-	dbKey, db := secureboottest.KeyPair(t, "DB")
-	_, pk := secureboottest.KeyPair(t, "PK")
-	_, kek := secureboottest.KeyPair(t, "KEK")
-	config := filepath.Join(t.TempDir(), "platform.yaml")
-	require.NoError(t, os.WriteFile(config, []byte(`os:
-  hostname: node
-seal-pcrs: [0, 7, 9]
-secure-boot:
-  enabled: true
-  resign-mode: remote
-  pk: {key-uri: "kms://sb/pk"}
-  kek: {key-uri: "kms://sb/kek"}
-  db: {key-uri: "kms://sb/db"}
-`), 0o644))
-	cfg := buildConfig(t, config)
-	cfg.Build.ISO.SecureBoot = true
-	cfg.Build.ISO.GenerateKeys = false
-	cfg.Build.KMSClients = func() (*iso.KMSClients, error) {
-		return &iso.KMSClients{KMS: &secureboottest.KMS{Key: dbKey}, CA: &secureboottest.CA{Certs: map[string]*x509.Certificate{"sb/pk": pk, "sb/kek": kek, "sb/db": db}}}, nil
-	}
+	cfg := buildConfig(t, "")
+	db, install := kmsSecureBootConfig(t, cfg)
 
 	res, err := Build(context.Background(), cfg)
 	require.NoError(t, err)
@@ -301,6 +335,115 @@ secure-boot:
 	signer, err := verifier.ExtractCertificateFile(kernel)
 	require.NoError(t, err)
 	assert.True(t, signer.Equal(db), "the kernel is signed by the KMS DB key")
+
+	assertSignedBy(t, kernel, db, install)
+	assertSignedBy(t, kernel+InstallerKernelSuffix, install, db)
+	sets, err := container.LoadMediaSets(filepath.Join(res.Dir, container.NetbootMediaSetsDir), "/data/media")
+	require.NoError(t, err)
+	require.Len(t, sets, 1)
+	assert.Equal(t, "vmlinuz-virt", sets[0].Kernel)
+	assert.Equal(t, "vmlinuz-virt"+InstallerKernelSuffix, sets[0].InstallerKernel, "the set names the installer's kernel")
+	verifySums(t, res.Dir)
+}
+
+// The x86_64 set has no diskless image: its one kernel only installs.
+func TestBuild_X86KernelIsSignedWithTheInstallersKey(t *testing.T) {
+	cfg := buildConfig(t, "")
+	db, install := kmsSecureBootConfig(t, cfg)
+	cfg.X86BinariesDir = diskimagetest.Binaries(t, elf.EM_X86_64)
+	cfg.Sets = []Set{X86_64Set}
+	pinFakeRelease(t, cfg.CacheDir, "x86_64", "lts")
+
+	res, err := Build(context.Background(), cfg)
+	require.NoError(t, err)
+
+	kernel := filepath.Join(res.Dir, container.NetbootMediaSetsDir, container.MediaSetX86_64, "vmlinuz-lts")
+	assertSignedBy(t, kernel, install, db)
+	assert.NoFileExists(t, kernel+InstallerKernelSuffix)
+}
+
+func TestBuild_NoInstallerKeyLeavesThePublishedBuild(t *testing.T) {
+	cfg := buildConfig(t, "")
+	kmsSecureBootConfig(t, cfg)
+	res, err := Build(context.Background(), cfg)
+	require.NoError(t, err)
+	published := tree(t, res.Dir)
+	require.NotEmpty(t, published)
+
+	require.NoError(t, os.WriteFile(cfg.Build.ISO.PlatformConfigFile, []byte(kmsPlatformConfig), 0o644))
+	_, err = Build(context.Background(), cfg)
+	var missing *iso.InstallerKeyMissingError
+	require.ErrorAs(t, err, &missing)
+	assert.Equal(t, published, tree(t, res.Dir), "a refused build leaves the published set as it was")
+	entries, err := os.ReadDir(filepath.Dir(res.Dir))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "the staging directory is removed")
+}
+
+func TestPublish_PutsThePublishedBuildBack(t *testing.T) {
+	root := t.TempDir()
+	published := filepath.Join(root, "netboot-media")
+	require.NoError(t, os.MkdirAll(published, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(published, "kept"), nil, 0o644))
+
+	err := (&Config{}).publish(filepath.Join(root, "absent"), published)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.FileExists(t, filepath.Join(published, "kept"))
+}
+
+// The published build survives every rename that fails, and nothing but a build
+// that could not be put back is left beside it.
+func TestBuild_ARenameThatFailsKeepsThePublishedBuild(t *testing.T) {
+	cfg := buildConfig(t, "")
+	kmsSecureBootConfig(t, cfg)
+	res, err := Build(context.Background(), cfg)
+	require.NoError(t, err)
+	parent := filepath.Dir(res.Dir)
+	require.NoError(t, os.WriteFile(filepath.Join(res.Dir, "first-build"), nil, 0o644))
+	first := tree(t, res.Dir)
+	alone := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(parent)
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "nothing is left beside the build")
+		assert.Equal(t, filepath.Base(res.Dir), entries[0].Name())
+	}
+	errRename := errors.New("rename refused")
+	// refuse fails the first n renames that put a build at the published path.
+	refuse := func(n int) func(from, to string) error {
+		return func(from, to string) error {
+			if to == res.Dir && n > 0 {
+				n--
+				return errRename
+			}
+			return os.Rename(from, to)
+		}
+	}
+
+	cfg.rename = refuse(1)
+	_, err = Build(context.Background(), cfg)
+	require.ErrorIs(t, err, errRename)
+	var kept *PreviousBuildKeptError
+	assert.False(t, errors.As(err, &kept), "the old build is back")
+	assert.Equal(t, first, tree(t, res.Dir))
+	alone(t)
+
+	cfg.rename = refuse(2)
+	_, err = Build(context.Background(), cfg)
+	require.ErrorIs(t, err, errRename)
+	require.ErrorAs(t, err, &kept)
+	assert.Contains(t, err.Error(), kept.Path)
+	assert.NoDirExists(t, res.Dir)
+	require.NoError(t, os.Rename(kept.Path, res.Dir))
+	assert.Equal(t, first, tree(t, res.Dir), "the only copy of the old build is complete at the path the error names")
+	require.NoError(t, os.Remove(filepath.Dir(kept.Path)))
+	alone(t)
+
+	cfg.rename = nil
+	_, err = Build(context.Background(), cfg)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(res.Dir, "first-build"), "the new build is published")
+	alone(t)
 }
 
 func TestBuild_RefusesToServeASigningKey(t *testing.T) {
@@ -634,7 +777,6 @@ func TestPlaceKernel(t *testing.T) {
 	keyPath, certPath := authenticodetest.WriteKeyPair(t, t.TempDir())
 	db, err := authenticode.NewFileSigner(context.Background(), keyPath, certPath, nil)
 	require.NoError(t, err)
-	material := &iso.SecureBootMaterial{DB: db}
 	released := func(t *testing.T) string {
 		src := filepath.Join(t.TempDir(), "vmlinuz-rpi")
 		require.NoError(t, os.WriteFile(src, kernel, 0o644))
@@ -650,14 +792,14 @@ func TestPlaceKernel(t *testing.T) {
 	})
 	t.Run("with Secure Boot the kernel is db-signed", func(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "vmlinuz-rpi")
-		require.NoError(t, placeKernel(released(t), dst, material))
+		require.NoError(t, placeKernel(released(t), dst, db))
 		require.NoError(t, authenticode.NewVerifier(context.Background(), nil).VerifyFile(dst))
 	})
 	t.Run("a missing kernel", func(t *testing.T) {
 		src := filepath.Join(t.TempDir(), "absent")
 		dst := filepath.Join(t.TempDir(), "vmlinuz-rpi")
 		assert.Error(t, placeKernel(src, dst, nil))
-		assert.Error(t, placeKernel(src, dst, material))
+		assert.Error(t, placeKernel(src, dst, db))
 		assert.NoFileExists(t, dst)
 	})
 }

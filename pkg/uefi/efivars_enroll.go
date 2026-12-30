@@ -242,8 +242,12 @@ func SecureBootEnabled() (bool, error) {
 // It refuses to write unless efivarfs is mounted (ErrEfivarsUnavailable) and the
 // firmware is in Setup Mode (ErrNotSetupMode); these guards make a stray call a
 // no-op rather than a partial enrollment.
-func EnrollKeysToEfivars(ctx context.Context, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime) error {
-	return EnrollKeysToEfivarsDir(ctx, EfivarsPath, pkCert, kekCert, dbCert, ts)
+//
+// moreDB are further certificates for the signature database, such as the one
+// of the installer on a machine that installs from a medium. They go into the
+// same write as dbCert: a second write of db would replace the first.
+func EnrollKeysToEfivars(ctx context.Context, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime, moreDB ...*x509.Certificate) error {
+	return EnrollKeysToEfivarsDir(ctx, EfivarsPath, pkCert, kekCert, dbCert, ts, moreDB...)
 }
 
 // EnrollKeysToEfivarsDir enrolls the Secure Boot certificates into an
@@ -252,7 +256,7 @@ func EnrollKeysToEfivars(ctx context.Context, pkCert, kekCert, dbCert *x509.Cert
 // must report Setup Mode (ErrNotSetupMode). It exists so the guarded write
 // path can be exercised against a fixture directory and so callers with a
 // non-standard efivarfs mount can enroll safely.
-func EnrollKeysToEfivarsDir(ctx context.Context, dir string, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime) error {
+func EnrollKeysToEfivarsDir(ctx context.Context, dir string, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime, moreDB ...*x509.Certificate) error {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return ErrEfivarsUnavailable
@@ -264,14 +268,14 @@ func EnrollKeysToEfivarsDir(ctx context.Context, dir string, pkCert, kekCert, db
 	if !setup {
 		return ErrNotSetupMode
 	}
-	return enrollKeysToDir(ctx, dir, pkCert, kekCert, dbCert, ts, logging.DefaultLogger())
+	return enrollKeysToDir(ctx, dir, pkCert, kekCert, dbCert, ts, logging.DefaultLogger(), moreDB...)
 }
 
 // enrollKeysToDir writes the db, KEK and PK authenticated variables into baseDir
 // in the safe order. It is factored out of EnrollKeysToEfivars so the
 // byte-exact write + ordering can be exercised against a temporary directory
 // without touching the real /sys/firmware/efi.
-func enrollKeysToDir(ctx context.Context, baseDir string, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime, logger *logging.Logger) error {
+func enrollKeysToDir(ctx context.Context, baseDir string, pkCert, kekCert, dbCert *x509.Certificate, ts EFITime, logger *logging.Logger, moreDB ...*x509.Certificate) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -279,10 +283,10 @@ func enrollKeysToDir(ctx context.Context, baseDir string, pkCert, kekCert, dbCer
 	}
 
 	// db FIRST — defines which signing certificates the firmware will accept.
-	if err := writeKeyVarToDir(baseDir, "db", EFIImageSecurityDatabase, dbCert, ts); err != nil {
+	if err := writeKeyVarToDir(baseDir, "db", EFIImageSecurityDatabase, dbCert, ts, moreDB...); err != nil {
 		return err
 	}
-	logger.Debug("[SECUREBOOT] enrolled db certificate via efivars")
+	logger.Debug("[SECUREBOOT] enrolled db certificates via efivars", "certificates", 1+len(moreDB))
 
 	// KEK next.
 	if err := writeKeyVarToDir(baseDir, "KEK", EFIGlobalVariable, kekCert, ts); err != nil {
@@ -299,14 +303,19 @@ func enrollKeysToDir(ctx context.Context, baseDir string, pkCert, kekCert, dbCer
 	return nil
 }
 
-// writeKeyVarToDir serialises one Secure Boot certificate as an
-// EFI_SIGNATURE_LIST wrapped in a time-based authenticated variable and writes
-// it to baseDir/<name>-<vendor-guid>.
-func writeKeyVarToDir(baseDir, name string, vendorGUID GUID, cert *x509.Certificate, ts EFITime) error {
-	if cert == nil {
-		return &ErrEnrollWrite{Var: name, Cause: errNilEnrollCert}
+// writeKeyVarToDir serialises Secure Boot certificates, each as an
+// EFI_SIGNATURE_LIST of its own, wraps the lists in one time-based
+// authenticated variable and writes it to baseDir/<name>-<vendor-guid>. A nil
+// certificate is refused before anything is written.
+func writeKeyVarToDir(baseDir, name string, vendorGUID GUID, cert *x509.Certificate, ts EFITime, more ...*x509.Certificate) error {
+	lists := make([]*SignatureList, 0, 1+len(more))
+	for _, c := range append([]*x509.Certificate{cert}, more...) {
+		if c == nil {
+			return &ErrEnrollWrite{Var: name, Cause: errNilEnrollCert}
+		}
+		lists = append(lists, NewSignatureListFromCert(c.Raw, secureBootKeyOwnerGUID))
 	}
-	esl := NewSignatureListFromCert(cert.Raw, secureBootKeyOwnerGUID).Bytes()
+	esl := ConcatSignatureLists(lists...)
 	payload := encodeEfivarsAuthPayload(SecureBootAttributes, ts, esl)
 	path := filepath.Join(baseDir, efivarFileName(name, vendorGUID))
 	return writeAuthenticatedVarFile(path, payload)

@@ -177,7 +177,7 @@ at install. It also takes:
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `<work-dir>/netboot-media` | output directory; replaced |
+| `--output` | string | `<work-dir>/netboot-media` | output directory; replaced when the build is complete, so its parent directory needs room for both builds. If the new build cannot be moved there and the old one cannot be moved back, the old one stays on the disk and the error names its path |
 | `--cache-dir` | string | `<output>.cache/alpine` | pinned Alpine netboot releases |
 | `--x86-binaries-dir` | string | next to this binary | x86_64 `platformd`, `platformctl`, `platformctl-static`, `platform-initrd`, `gatewayd` |
 | `--arm64-binaries-dir` | string | `aarch64/` next to this binary | the arm64 set |
@@ -212,8 +212,10 @@ OTP - **irreversible**; the runbook is
 **Secure Boot keys must be in the KMS.** A set is served over HTTP, so it
 never carries a private key: with `--secure-boot` the platform config's
 `secure-boot.db` must be a `kms://` reference (`resign-mode: remote`), reached
-through the platform context (`--context`); a file DB key is refused. With
-Secure Boot off, no key is generated and only public certificates are staged.
+through the platform context (`--context`); a file DB key is refused.
+`secure-boot.install-db` must name the installer's key and its certificate: it
+signs the kernel that installs a machine with a disk, and a build without it is
+an `InstallerKeyMissingError`. With Secure Boot off, no key is generated and only public certificates are staged.
 
 ```sh
 make netboot-media                                   # builds every input, then:

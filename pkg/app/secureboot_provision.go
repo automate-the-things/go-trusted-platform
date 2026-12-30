@@ -14,6 +14,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -44,6 +45,9 @@ import (
 //	  pk:  { cn: "...", store: tpm2,     key-uri: kms://platform/secureboot/pk,  cert-uri: kms://platform/secureboot/pk-cert }
 //	  kek: { cn: "...", store: tpm2,     key-uri: kms://platform/secureboot/kek, cert-uri: kms://platform/secureboot/kek-cert }
 //	  db:  { cn: "...", store: software, key-uri: kms://platform/secureboot/db,  cert-uri: kms://platform/secureboot/db-cert }
+//	  install-db: { cn: "...", store: software, key-uri: kms://platform/secureboot/install-db, cert-uri: kms://platform/secureboot/install-db-cert }
+//
+// db signs the images that run, install-db signs the installer.
 //
 // Those URIs carry no ?ensure=true because the material is a keypair plus an
 // X.509 certificate, not a random secret — the generate-on-first-use path in
@@ -81,14 +85,24 @@ const (
 	secureBootRolePK  secureBootRole = "pk"
 	secureBootRoleKEK secureBootRole = "kek"
 	secureBootRoleDB  secureBootRole = "db"
+	// secureBootRoleInstallDB is the key of the installer. Its certificate
+	// goes into the signature database too, beside the one of the db role.
+	secureBootRoleInstallDB secureBootRole = "install-db"
 )
+
+// signsImages reports whether the key of the role signs images. The PK and
+// the KEK only sign updates of the variables of the firmware.
+func (r secureBootRole) signsImages() bool {
+	return r == secureBootRoleDB || r == secureBootRoleInstallDB
+}
 
 // secureBootDefaultCN maps a role to the Subject CN used when the config omits
 // one, so provisioning never mints a certificate with an empty Subject.
 var secureBootDefaultCN = map[secureBootRole]string{
-	secureBootRolePK:  "Trusted Platform Secure Boot PK",
-	secureBootRoleKEK: "Trusted Platform Secure Boot KEK",
-	secureBootRoleDB:  "Trusted Platform Secure Boot DB",
+	secureBootRolePK:        "Trusted Platform Secure Boot PK",
+	secureBootRoleKEK:       "Trusted Platform Secure Boot KEK",
+	secureBootRoleDB:        "Trusted Platform Secure Boot DB",
+	secureBootRoleInstallDB: "Trusted Platform Secure Boot Installer DB",
 }
 
 // secretStore is the minimal SecretsService surface the Secure Boot
@@ -145,18 +159,49 @@ func (e *ErrSecureBootExistenceCheck) Error() string {
 // Unwrap returns the underlying cause.
 func (e *ErrSecureBootExistenceCheck) Unwrap() error { return e.Cause }
 
+// ErrSecureBootOneKey is returned when secure-boot.db and
+// secure-boot.install-db hold one key. Path is where the installer's lies.
+type ErrSecureBootOneKey struct {
+	Path string
+}
+
+// Error implements the error interface.
+func (e *ErrSecureBootOneKey) Error() string {
+	return "secure-boot.db and secure-boot.install-db hold the same key at " + e.Path +
+		": the installer and the images that run are signed with two different keys"
+}
+
+// ErrSecureBootStoredCertificate is returned when the certificate of a key pair
+// the KMS already holds cannot be read, so two pairs cannot be compared.
+type ErrSecureBootStoredCertificate struct {
+	Path  string
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *ErrSecureBootStoredCertificate) Error() string {
+	return "the certificate at " + e.Path + " cannot be read: " + e.Cause.Error()
+}
+
+// Unwrap returns the underlying cause.
+func (e *ErrSecureBootStoredCertificate) Unwrap() error { return e.Cause }
+
 // secureBootEntry pairs a Secure Boot slot with its configured key reference.
 type secureBootEntry struct {
 	role secureBootRole
 	ref  *installer.SecureBootKeyRef
 }
 
-// secureBootEntries returns the PK, KEK and DB entries in provisioning order.
+// secureBootEntries returns the PK, KEK, DB and installer entries in
+// provisioning order. A platform that builds no installer names no install-db
+// key, and that entry is then skipped like every other one without a kms://
+// key-uri.
 func secureBootEntries(cfg *installer.SecureBootConfig) []secureBootEntry {
 	return []secureBootEntry{
 		{secureBootRolePK, &cfg.PK},
 		{secureBootRoleKEK, &cfg.KEK},
 		{secureBootRoleDB, &cfg.DB},
+		{secureBootRoleInstallDB, &cfg.InstallDB},
 	}
 }
 
@@ -197,7 +242,22 @@ func (app *App) ProvisionSecureBootKeys(ctx context.Context) error {
 // provisionSecureBootKeys walks the configured Secure Boot slots against an
 // explicit secret store. Split from ProvisionSecureBootKeys so the generation
 // and idempotence behavior is exercisable without a live QuicBaaS.
+//
+// Every reference is checked before the first write, so a refused config leaves
+// the KMS as it was.
 func (app *App) provisionSecureBootKeys(ctx context.Context, store secretStore) error {
+	// Validate fills defaults in; provisioning leaves the config as it is.
+	cfg := *app.SecureBootConfig
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+
+	type kmsPair struct {
+		secureBootEntry
+		keyPath, certPath string
+	}
+	var pairs []kmsPair
+	byRole := map[secureBootRole]kmsPair{}
 	for _, entry := range secureBootEntries(app.SecureBootConfig) {
 		keyPath, ok := secureBootKMSPath(entry.ref.KeyURI)
 		if !ok {
@@ -213,11 +273,76 @@ func (app *App) provisionSecureBootKeys(ctx context.Context, store secretStore) 
 				Cause: &MessageError{Msg: "key-uri is kms:// but cert-uri is not; both must be KMS-managed"},
 			}
 		}
-		if err := app.provisionSecureBootEntry(ctx, store, entry.role, entry.ref, keyPath, certPath); err != nil {
+		pair := kmsPair{entry, keyPath, certPath}
+		pairs = append(pairs, pair)
+		byRole[entry.role] = pair
+	}
+
+	run, hasRun := byRole[secureBootRoleDB]
+	install, hasInstall := byRole[secureBootRoleInstallDB]
+	if hasRun && hasInstall {
+		// Two URIs that differ in text only can still name one secret.
+		for _, path := range []string{install.keyPath, install.certPath} {
+			if path == run.keyPath || path == run.certPath {
+				return &ErrSecureBootProvision{Role: secureBootRoleInstallDB, Stage: "compare with db", Cause: &ErrSecureBootOneKey{Path: path}}
+			}
+		}
+		if err := refuseOneSecureBootKey(ctx, store, run.keyPath, run.certPath, install.keyPath, install.certPath); err != nil {
+			return &ErrSecureBootProvision{Role: secureBootRoleInstallDB, Stage: "compare with db", Cause: err}
+		}
+	}
+
+	for _, pair := range pairs {
+		if err := app.provisionSecureBootEntry(ctx, store, pair.role, pair.ref, pair.keyPath, pair.certPath); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// refuseOneSecureBootKey compares the public keys of the db and the install-db
+// pair when the KMS holds both already. A pair that is not there yet gets a new
+// key, which differs from every other one.
+func refuseOneSecureBootKey(ctx context.Context, store secretStore, runKey, runCert, installKey, installCert string) error {
+	for _, path := range []string{runKey, installKey} {
+		exists, err := secureBootSecretExists(ctx, store, path)
+		if err != nil || !exists {
+			return err
+		}
+	}
+	run, err := storedSecureBootCertificate(ctx, store, runCert)
+	if err != nil {
+		return err
+	}
+	install, err := storedSecureBootCertificate(ctx, store, installCert)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(run.RawSubjectPublicKeyInfo, install.RawSubjectPublicKeyInfo) {
+		return &ErrSecureBootOneKey{Path: installKey}
+	}
+	return nil
+}
+
+// storedSecureBootCertificate reads the certificate at path in the KMS, PEM or
+// DER.
+func storedSecureBootCertificate(ctx context.Context, store secretStore, path string) (*x509.Certificate, error) {
+	resp, err := store.GetSecret(ctx, &baasservice.GetSecretRequest{SecretID: path})
+	if err != nil {
+		return nil, &ErrSecureBootStoredCertificate{Path: path, Cause: err}
+	}
+	if resp == nil {
+		return nil, &ErrSecureBootStoredCertificate{Path: path, Cause: &MessageError{Msg: "the KMS returned no certificate"}}
+	}
+	der := resp.Data
+	if block, _ := pem.Decode(der); block != nil {
+		der = block.Bytes
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, &ErrSecureBootStoredCertificate{Path: path, Cause: err}
+	}
+	return cert, nil
 }
 
 // secureBootSecretStore returns the KMS-backed secret store, or nil when the
@@ -470,7 +595,7 @@ func selfSignSecureBootCertificate(role secureBootRole, cn string, key crypto.Pr
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	if role == secureBootRoleDB {
+	if role.signsImages() {
 		// The DB key is the one that actually signs PE/COFF images.
 		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
 	}

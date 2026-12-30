@@ -1,6 +1,7 @@
 package uboot
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,8 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 )
 
 // repoBuilderDir is the real builder directory in this checkout.
@@ -425,6 +429,124 @@ func TestBuildRunsTheBuilderAndVerifies(t *testing.T) {
 	}
 	if len(rec.calls) != 8 {
 		t.Errorf("rotated keys did not rebuild: %v", rec.calls)
+	}
+}
+
+// A board with a disk is installed from a medium, so its list holds the
+// certificate of the installer too. A board that never installs is built
+// without it, and the two firmwares do not share a cache entry.
+func TestBuild_InstallersCertificateByUse(t *testing.T) {
+	builder := repoBuilderDir(t)
+	keys := fakeKeys(t)
+	bare, err := CacheKey(builder, keys, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(keys, "INSTALL-DB.crt", "cert of the installer"); err != nil {
+		t.Fatal(err)
+	}
+	both, err := CacheKey(builder, keys, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if both == bare {
+		t.Fatal("CacheKey did not change with the certificate of the installer")
+	}
+	for _, tc := range []struct {
+		name     string
+		diskless bool
+		key      string
+		makeVar  string
+		certs    string
+	}{
+		{"a board with a disk", false, both, "UBOOT_DISKLESS=", "DB.crt INSTALL-DB.crt"},
+		{"a diskless board", true, bare, "UBOOT_DISKLESS=1", "DB.crt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			rec := &recordingRunner{t: t, out: out, key: tc.key}
+			if _, err := Build(context.Background(), Options{Runner: rec.run, BuilderDir: builder, OutputDir: out, KeysDir: keys, Diskless: tc.diskless}); err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if create := rec.calls[1]; !slices.Contains(create, "UBOOT_DB_CERTS="+tc.certs) {
+				t.Errorf("create argv %q lacks the certificates %q", create, tc.certs)
+			}
+			printed, err := exec.Command("make", "-s", "-C", builder, "cache-key", "KEYS_DIR="+keys, tc.makeVar).CombinedOutput()
+			if err != nil {
+				t.Fatalf("make cache-key: %v\n%s", err, printed)
+			}
+			if got := strings.TrimSpace(string(printed)); got != tc.key {
+				t.Errorf("make cache-key = %s, Go = %s", got, tc.key)
+			}
+			plan, err := exec.Command("make", "-n", "-C", builder, "build", "KEYS_DIR="+keys, tc.makeVar).CombinedOutput()
+			if err != nil {
+				t.Fatalf("make -n build: %v\n%s", err, plan)
+			}
+			if want := `-e UBOOT_DB_CERTS="` + tc.certs + `"`; !strings.Contains(string(plan), want) {
+				t.Errorf("make build lacks %s", want)
+			}
+		})
+	}
+}
+
+// The list writer puts every certificate in one variable, a list each, byte
+// for byte as the enrollment of a running machine writes them.
+func TestSignatureListWriter_ManyCertificates(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("python3 is required for this test")
+	}
+	dir := t.TempDir()
+	owner, err := uefi.ParseGUID(DefaultOwnerGUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The writer copies a file that is not PEM as it stands.
+	run, installer := []byte{0x30, 1, 2, 3}, []byte{0x30, 4, 5, 6, 7, 8}
+	runPath, installerPath, out := filepath.Join(dir, "run.der"), filepath.Join(dir, "installer.der"), filepath.Join(dir, "db.esl")
+	for path, der := range map[string][]byte{runPath: run, installerPath: installer} {
+		if err := os.WriteFile(path, der, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer := filepath.Join(repoBuilderDir(t), "mkesl.py")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []byte
+	}{
+		{"one", []string{"--cert", runPath}, uefi.NewSignatureListFromCert(run, owner).Bytes()},
+		{"both", []string{"--cert", runPath, "--cert", installerPath},
+			uefi.ConcatSignatureLists(uefi.NewSignatureListFromCert(run, owner), uefi.NewSignatureListFromCert(installer, owner))},
+	} {
+		args := append([]string{writer, "--owner", DefaultOwnerGUID, "--out", out}, tc.args...)
+		if msg, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, msg)
+		}
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, tc.want) {
+			t.Errorf("%s: list %x, want %x", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The script stops when a certificate it was told to build in is absent.
+func TestBuildScript_MissingInstallersCertificate(t *testing.T) {
+	keys := fakeKeys(t)
+	cmd := exec.Command("bash", filepath.Join(repoBuilderDir(t), "build-uboot.sh"))
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"UBOOT_VERSION=" + DefaultVersion, "UBOOT_SHA256=none", "UBOOT_FALLBACK_SHA256=none",
+		"UBOOT_CACHE_KEY=test", "UBOOT_OWNER_GUID=" + DefaultOwnerGUID,
+		"UBOOT_KEYS_DIR=" + keys, "UBOOT_CONFIGS_DIR=" + t.TempDir(),
+		"UBOOT_SRC_DIR=" + t.TempDir(), "UBOOT_OUT_DIR=" + t.TempDir(), "UBOOT_WORK_DIR=" + t.TempDir(),
+		"UBOOT_DB_CERTS=DB.crt INSTALL-DB.crt",
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "missing Secure Boot certificate "+filepath.Join(keys, "INSTALL-DB.crt")) {
+		t.Errorf("err %v, output %q", err, out)
 	}
 }
 

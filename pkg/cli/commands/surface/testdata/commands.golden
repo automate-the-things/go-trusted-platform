@@ -3490,6 +3490,7 @@ command platformctl secure-boot aliases=sb,secureboot
   flag --help -h bool default="false"
 
 command platformctl secure-boot enforce
+  flag --boot-model string default=""
   flag --commit bool default="false"
   flag --db-cert string default=""
   flag --efivars string default="/sys/firmware/efi/efivars"
@@ -3500,6 +3501,7 @@ command platformctl secure-boot enforce
   flag --uki string default="/boot/efi/EFI/BOOT/BOOTX64.EFI"
 
 command platformctl secure-boot enroll
+  flag --boot-model string default=""
   flag --commit bool default="false"
   flag --db-cert string default=""
   flag --efivars string default="/sys/firmware/efi/efivars"

@@ -76,6 +76,16 @@ type Customizer struct {
 	sbPKCertFile  string
 	sbKEKCertFile string
 
+	// sbDBRef and sbInstallDBRef are the platform config's own references to
+	// the two signing keys, kept from before the override pass: the baked
+	// config carries no reference to the installer's private key.
+	sbDBRef        installer.SecureBootKeyRef
+	sbInstallDBRef installer.SecureBootKeyRef
+
+	// kmsClients reaches a kms:// installer key; nil when this build has no
+	// platform client.
+	kmsClients KMSClientsFunc
+
 	// hostStub returns the build host's systemd stub for an architecture
 	// (uki.StubPath when nil); tests point it at a fixture.
 	hostStub func(uki.Architecture) (string, error)
@@ -861,6 +871,130 @@ func (c *Customizer) mediaSigningEnabled() bool {
 	return c.config.Security.SecureBoot && (!c.sbMediaSigningKnown || c.sbMediaSigning)
 }
 
+// mediumSigned reports whether the boot image of this medium is signed: that of
+// every Secure Boot build is, wherever the DB key lies. The installer's own key
+// signs it, and a build without that key is refused (installerPair).
+func (c *Customizer) mediumSigned() bool {
+	return c.config.Security.SecureBoot
+}
+
+// secureBootKeysDir returns the build host's keys directory.
+func (c *Customizer) secureBootKeysDir() string {
+	if c.config.Directories.Keys != "" {
+		return c.config.Directories.Keys
+	}
+	return filepath.Join(c.config.Directories.Work, "secure-boot-keys")
+}
+
+// secureBootResolver resolves the two signing keys on the build host: the
+// platform config's references, and the filenames the baked config gives the
+// DB pair.
+func (c *Customizer) secureBootResolver() *materialResolver {
+	db := c.sbDBRef
+	if c.sbMediaKeyFile != "" && c.sbMediaCertFile != "" {
+		db = installer.SecureBootKeyRef{
+			KeyURI:  "file://" + SecureBootKeysMediaDir + "/" + c.sbMediaKeyFile,
+			CertURI: "file://" + SecureBootKeysMediaDir + "/" + c.sbMediaCertFile,
+		}
+	}
+	return &materialResolver{
+		keysDir:     c.secureBootKeysDir(),
+		sb:          &installer.SecureBootConfig{DB: db, InstallDB: c.sbInstallDBRef},
+		clientsFunc: c.kmsClients,
+	}
+}
+
+// installerSigner returns the signer of the medium's boot image: the
+// installer's key, and never the key of the images that run.
+func (c *Customizer) installerSigner(ctx context.Context) (authenticode.Authenticode, error) {
+	r := c.secureBootResolver()
+	pair, err := r.installerPair(ctx)
+	if err != nil {
+		return nil, err
+	}
+	run, err := r.runCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseOneKey(run, pair.cert); err != nil {
+		return nil, err
+	}
+	return pair.authenticode(ctx, "installer signer", c.logger)
+}
+
+// runCertificate loads the certificate of the images that run, to compare the
+// installer's key with it. A build without a platform client cannot read one
+// that is in the KMS: it takes DB.crt of the keys directory, which the medium
+// carries, and is refused without that file. A cert-uri that pins the
+// certificate ties the file to the KMS key: another certificate is refused.
+// Without a pin nothing on the build host says which certificate the key has.
+func (r *materialResolver) runCertificate(ctx context.Context) (*x509.Certificate, error) {
+	ref := r.sb.DB
+	inKMS := isKMSRef(ref.CertURI) || (ref.CertURI == "" && isKMSRef(ref.KeyURI))
+	if !inKMS || r.clientsFunc != nil {
+		return r.certificate(ctx, "DB", ref)
+	}
+	path := filepath.Join(r.keysDir, "DB.crt")
+	cert, err := authenticode.LoadCertificate(path)
+	if err != nil {
+		return nil, &DBCertificateUnreadableError{Path: path, Err: err}
+	}
+	if err := secureboot.CheckCertPin(cert, strings.TrimSpace(ref.CertURI)); err != nil {
+		return nil, &SecureBootMaterialError{Step: "checking " + path + " against secure-boot.db.cert-uri", Err: err}
+	}
+	return cert, nil
+}
+
+// isInstallerPrivateKey reports whether the keys-directory file at path holds
+// the installer's private key, or may: whatever carries the installer's key
+// name, or is the file the platform config names, and is not a public
+// enrollment artifact. No medium carries it, because no machine signs with it.
+func (r *materialResolver) isInstallerPrivateKey(path string) (bool, error) {
+	named := isInstallerKeyName(filepath.Base(path))
+	if !named && !isKMSRef(r.sb.InstallDB.KeyURI) {
+		keyPath, err := r.installerFile(r.sb.InstallDB.KeyURI, filepath.Join(r.keysDir, installer.SecureBootInstallKeyFile))
+		if err != nil {
+			return false, err
+		}
+		named = sameFile(path, keyPath)
+	}
+	if !named {
+		return false, nil
+	}
+	return isPrivateArtifact(path)
+}
+
+// sameFile reports whether two paths name one file, also when one of them is
+// relative or goes through a link.
+func sameFile(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	return err == nil && os.SameFile(aInfo, bInfo)
+}
+
+// isInstallerKeyName reports whether a filename carries the name the
+// installer's key has in a keys directory, or in a key store below one.
+func isInstallerKeyName(name string) bool {
+	return strings.Contains(strings.ToUpper(name), string(secureboot.KeyTypeInstallDB))
+}
+
+// isPrivateArtifact reports whether the file at path is anything but a public
+// enrollment artifact.
+func isPrivateArtifact(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer clear(data)
+	return !IsSecureBootPublicArtifact(filepath.Base(path), data), nil
+}
+
 // SecureBootRemoteSigning reports whether the platform configuration at
 // configPath carries a secure-boot db signing reference classified as
 // remote/KMS. The ISO orchestration consults this BEFORE its key-generation
@@ -1128,6 +1262,7 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
+			c.sbDBRef = installer.SecureBootKeyRef{KeyURI: keyURI, CertURI: certURI}
 			c.sbMediaSigning = keyFile != ""
 			c.sbMediaKeyFile = keyFile
 			c.sbMediaCertFile = certFile
@@ -1141,8 +1276,28 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 			c.sbMediaKeyFile = "DB.key"
 			c.sbMediaCertFile = "DB.crt"
 		}
+		// The installer's key signs this medium on the build host. The baked
+		// config names only its certificate, staged under one name, which the
+		// installer writes to the db of a machine with a disk.
+		if installDB, ok := sbSection["install-db"].(map[interface{}]interface{}); ok {
+			c.sbInstallDBRef = secureBootKeyRef(installDB)
+			if c.sbInstallDBRef == (installer.SecureBootKeyRef{}) {
+				// A section that names nothing is no section: the installer
+				// then takes the certificate only if the media carries it.
+				delete(sbSection, "install-db")
+			} else {
+				sbSection["install-db"] = map[interface{}]interface{}{
+					"cert-uri": "file://" + SecureBootKeysMediaDir + "/" + installer.SecureBootInstallCertFile,
+				}
+			}
+		}
 		c.logger.Debug("Applied secure-boot override", "enabled", true, "media_signing", c.sbMediaSigning)
 	} else if sbSection != nil {
+		// The keys directory is staged without Secure Boot too, and the key
+		// this reference names stays off the medium there as well.
+		if installDB, ok := sbSection["install-db"].(map[interface{}]interface{}); ok {
+			c.sbInstallDBRef = secureBootKeyRef(installDB)
+		}
 		sbSection["enabled"] = false
 		c.logger.Debug("Applied secure-boot override", "enabled", false)
 	}
@@ -1154,6 +1309,13 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 	}
 
 	return modifiedData, nil
+}
+
+// secureBootKeyRef reads the key reference in a section of the platform config.
+func secureBootKeyRef(section map[interface{}]interface{}) installer.SecureBootKeyRef {
+	keyURI, _ := section["key-uri"].(string)
+	certURI, _ := section["cert-uri"].(string)
+	return installer.SecureBootKeyRef{KeyURI: strings.TrimSpace(keyURI), CertURI: strings.TrimSpace(certURI)}
 }
 
 // BuildPreFetchRepository downloads all required packages and creates a local APK repository
@@ -1456,13 +1618,15 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 		return nil
 	}
 
+	keys := c.secureBootResolver()
+
 	// Verify the source keys directory exists
 	if _, err := os.Stat(keysDir); os.IsNotExist(err) {
 		if mediaSigning || enforcing {
 			return &MessageError{Msg: "Secure Boot signing/enforcement configured but the keys directory is missing: " + keysDir}
 		}
 		c.logger.Warn("Secure Boot keys directory not found", "path", keysDir)
-		return nil
+		return c.stageInstallerCertificate(ctx, keys, destDir)
 	}
 
 	// Copy all files from keys directory
@@ -1476,7 +1640,7 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 			return &MessageError{Msg: "Secure Boot signing/enforcement configured but keys directory is empty: " + keysDir}
 		}
 		c.logger.Warn("Secure Boot keys directory is empty", "path", keysDir)
-		return nil
+		return c.stageInstallerCertificate(ctx, keys, destDir)
 	}
 
 	filesCopied := 0
@@ -1491,6 +1655,17 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 		// suffixes would still embed material named DB.pem or signing.p8.
 		srcPath := filepath.Join(keysDir, entry.Name())
 		destPath := filepath.Join(destDir, entry.Name())
+
+		// The installer's private key stays on the build host: it signs the
+		// medium, and no machine that boots the medium signs with it.
+		private, err := keys.isInstallerPrivateKey(srcPath)
+		if err != nil {
+			return &WrappedError{Msg: "failed to classify key file " + entry.Name(), Err: err}
+		}
+		if private {
+			c.logger.Info("The installer's private key is not staged on the media", "file", entry.Name())
+			continue
+		}
 
 		// Remote/KMS signing stages ONLY positively identified public
 		// enrollment artifacts — content-validated, since neither a
@@ -1519,6 +1694,12 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 
 		c.logger.Debug("Copied key file", "file", entry.Name())
 		filesCopied++
+	}
+
+	// The baked install-db reference names one certificate file on the media,
+	// wherever the platform config's own reference points.
+	if err := c.stageInstallerCertificate(ctx, keys, destDir); err != nil {
+		return err
 	}
 
 	if filesCopied > 0 {
@@ -1577,6 +1758,25 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 	return nil
 }
 
+// stageInstallerCertificate writes the certificate secure-boot.install-db names
+// to destDir under the name the baked config gives, wherever the pair lies on
+// the build host. The key is never staged. It does nothing for a build with
+// Secure Boot off or without a reference.
+func (c *Customizer) stageInstallerCertificate(ctx context.Context, keys *materialResolver, destDir string) error {
+	if !c.config.Security.SecureBoot || keys.sb.InstallDB == (installer.SecureBootKeyRef{}) {
+		return nil
+	}
+	cert, err := keys.installerCertificate(ctx)
+	if err != nil {
+		return &WrappedError{Msg: "the installer's certificate could not be staged", Err: err}
+	}
+	staged := filepath.Join(destDir, installer.SecureBootInstallCertFile)
+	if err := os.WriteFile(staged, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644); err != nil {
+		return &WrappedError{Msg: "failed to stage the installer's certificate", Err: err}
+	}
+	return nil
+}
+
 // ensureSecureBootKeysExist checks if Secure Boot keys exist and generates them if not.
 // This ensures the ISO is always "Secure Boot ready" regardless of the SecureBoot flag.
 func (c *Customizer) ensureSecureBootKeysExist(ctx context.Context, keysDir string) error {
@@ -1619,9 +1819,15 @@ func (c *Customizer) ensureSecureBootKeysExist(ctx context.Context, keysDir stri
 	}
 	defer km.Close()
 
-	// Generate all keys (PK, KEK, DB)
+	// Generate all keys (PK, KEK, DB), and the installer's in a new set
+	fresh := !km.KeysExist()
 	if err := km.GenerateAll(ctx); err != nil {
 		return &WrappedError{Msg: "failed to generate Secure Boot keys", Err: err}
+	}
+	if fresh {
+		if err := ensureInstallerKey(ctx, km, keysDir, c.sbInstallDBRef, false, c.logger); err != nil {
+			return err
+		}
 	}
 
 	c.logger.Info("Secure Boot keys generated successfully", "path", keysDir)
@@ -2088,7 +2294,7 @@ func (c *Customizer) UpdateEFIBootloader(ctx context.Context) error {
 	// A media-signing build boots UEFI into a DB-signed UKI, not GRUB: the
 	// firmware then verifies the kernel, initrd and command line, where a
 	// signed GRUB would load them unchecked (#356).
-	if c.mediaSigningEnabled() {
+	if c.mediumSigned() {
 		return c.installSignedISOUKI(ctx, bootx64Path)
 	}
 
@@ -2213,38 +2419,28 @@ search --no-floppy --set=root --label "%s"
 }
 
 // signISOBootloader signs the media's UEFI boot file -- the installer UKI
-// (installSignedISOUKI) -- with the Secure Boot DB key staged on the media, so
-// firmware enforcing Secure Boot will load the installer ISO instead of
-// refusing it with "Access Denied" (#59). It signs before the file is copied
-// to the ISO filesystem and into the El Torito efi.img firmware boots, so
-// both copies carry the signature.
+// (installSignedISOUKI) -- with the installer's Secure Boot key
+// (secure-boot.install-db), so firmware that holds the installer's certificate
+// and enforces Secure Boot will load the installer ISO instead of refusing it
+// with "Access Denied" (#59). It signs before the file is copied to the ISO
+// filesystem and into the El Torito efi.img firmware boots, so both copies
+// carry the signature.
 //
-// No-op unless this build signs with media-staged keys. When it does, the key
-// material is guaranteed: CopySecureBootKeys runs earlier in Customize and
-// fails the build when the staged DB pair is absent, and validates it as a
-// usable signing pair rather than merely present files
-// (authenticode.LoadSigningPair). There is deliberately no
-// "keys missing" branch here -- that build has already failed.
+// The key is read on the build host, never from the media, which carries only
+// its certificate. A build without it fails with an InstallerKeyMissingError:
+// the DB key signs what a machine runs, and a node that never installs from a
+// medium would trust a medium signed with it.
+//
+// No-op unless the medium is signed (mediumSigned).
 //
 // The UKI holds the kernel, initrd and command line, so the firmware's check
 // of this one signature covers all three (#356).
 func (c *Customizer) signISOBootloader(ctx context.Context, efiPath string) error {
-	if !c.mediaSigningEnabled() {
+	if !c.mediumSigned() {
 		return nil
 	}
 
-	keyFile, certFile := c.sbMediaKeyFile, c.sbMediaCertFile
-	if keyFile == "" || certFile == "" {
-		keyFile, certFile = "DB.key", "DB.crt"
-	}
-	stagedDir := filepath.Join(c.config.Directories.ISO, SecureBootKeysISODirName)
-
-	signer, err := authenticode.NewFileSigner(
-		ctx,
-		filepath.Join(stagedDir, keyFile),
-		filepath.Join(stagedDir, certFile),
-		c.logger,
-	)
+	signer, err := c.installerSigner(ctx)
 	if err != nil {
 		return &WrappedError{Msg: "Secure Boot media signing configured but the ISO bootloader signer could not be built", Err: err}
 	}
@@ -2268,8 +2464,7 @@ func (c *Customizer) signISOBootloader(ctx context.Context, efiPath string) erro
 		return &WrappedError{Msg: "failed to install the signed ISO EFI bootloader", Err: err}
 	}
 
-	c.logger.Info("Signed ISO EFI bootloader with Secure Boot DB key",
-		"path", efiPath, "key", keyFile, "cert", certFile)
+	c.logger.Info("Signed ISO EFI bootloader with the installer's Secure Boot key", "path", efiPath)
 	return nil
 }
 

@@ -10,7 +10,10 @@
 #   make build KEYS_DIR=$(HOME)/.trusted-platform/secure-boot
 #
 # KEYS_DIR must hold PK.crt, KEK.crt and DB.crt (PEM or DER) — the same files
-# `platformctl iso create` stages on the install media.
+# `platformctl iso create` stages on the install media. When it also holds
+# INSTALL-DB.crt, the certificate of the key that signs the installer, db
+# takes both; UBOOT_DISKLESS=1 leaves that one out for a board that never
+# installs from a medium.
 
 UBOOT_VERSION ?= 2026.07
 UBOOT_SHA256  ?= 78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
@@ -36,7 +39,9 @@ DOCKER_IMAGE ?= trusted-platform-uboot-builder:$(UBOOT_VERSION)
 # writer) — a fix to any of them must miss the cache, or an old u-boot.bin
 # is staged into a new image while its manifest reports a matching key.
 CONFIG_INPUTS := configs/common-efi.config configs/rpi_arm64-tpm.config configs/qemu_arm64-tpm.config configs/tpm-soft-spi.dts patches/0001-mbedtls-glue-return-errno-for-parse-failures.patch Dockerfile build-uboot.sh mkesl.py
-KEY_INPUTS    := $(KEYS_DIR)/PK.crt $(KEYS_DIR)/KEK.crt $(KEYS_DIR)/DB.crt
+UBOOT_DISKLESS ?=
+UBOOT_DB_CERTS := DB.crt$(if $(UBOOT_DISKLESS),,$(if $(wildcard $(KEYS_DIR)/INSTALL-DB.crt), INSTALL-DB.crt))
+KEY_INPUTS    := $(KEYS_DIR)/PK.crt $(KEYS_DIR)/KEK.crt $(addprefix $(KEYS_DIR)/,$(UBOOT_DB_CERTS))
 
 .PHONY: all build image cache-key verify clean
 
@@ -72,6 +77,7 @@ build: image
 		-e UBOOT_BOARDS="$(UBOOT_BOARDS)" \
 		-e UBOOT_OWNER_GUID=$(UBOOT_OWNER_GUID) \
 		-e UBOOT_CACHE_KEY=$(UBOOT_CACHE_KEY) \
+		-e UBOOT_DB_CERTS="$(UBOOT_DB_CERTS)" \
 		$(DOCKER_IMAGE)
 	@echo ""
 	@echo "Build complete. Artifacts in: $(OUTPUT_DIR)"

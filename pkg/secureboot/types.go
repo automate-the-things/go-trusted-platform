@@ -25,6 +25,9 @@ const (
 	KeyTypeKEK KeyType = "KEK"
 	// KeyTypeDB is the Signature Database key - used to sign bootloaders
 	KeyTypeDB KeyType = "DB"
+	// KeyTypeInstallDB is the installer's Signature Database key - used to
+	// sign what installs a machine, never what runs on one
+	KeyTypeInstallDB KeyType = "INSTALL-DB"
 )
 
 // Secure Boot re-sign modes. These carry the same wire values as the installer

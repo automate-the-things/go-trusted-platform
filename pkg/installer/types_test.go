@@ -815,3 +815,53 @@ func TestNetworkConfig_OneMemberOVSBondIsATrunk(t *testing.T) {
 		assert.NoError(t, nc.Validate(nil))
 	})
 }
+
+// TestSecureBootConfig_InstallKeyIsNotTheRunKey: the installer and the images
+// that run are signed with two keys, however the second reference is spelled.
+func TestSecureBootConfig_InstallKeyIsNotTheRunKey(t *testing.T) {
+	config := func(install SecureBootKeyRef) *SecureBootConfig {
+		return &SecureBootConfig{
+			Enabled: true,
+			DB: SecureBootKeyRef{
+				KeyURI:  "kms://platform/secureboot/db",
+				CertURI: "kms://platform/secureboot/db-cert",
+			},
+			InstallDB: install,
+		}
+	}
+
+	accepted := map[string]SecureBootKeyRef{
+		"left out":            {},
+		"kms pair":            {KeyURI: "kms://platform/secureboot/install-db", CertURI: "kms://platform/secureboot/install-db-cert"},
+		"file pair":           {KeyURI: "file:///keys/INSTALL-DB.key", CertURI: "file:///keys/INSTALL-DB.crt"},
+		"certificate only":    {CertURI: "file:///keys/INSTALL-DB.crt"},
+		"file key by default": {KeyURI: "file:///keys/INSTALL-DB.key"},
+	}
+	for name, ref := range accepted {
+		t.Run("accepted: "+name, func(t *testing.T) {
+			assert.NoError(t, config(ref).Validate())
+		})
+	}
+
+	const installCert = "kms://platform/secureboot/install-db-cert"
+	refused := map[string]struct {
+		ref   SecureBootKeyRef
+		field string
+	}{
+		"the run key":              {SecureBootKeyRef{KeyURI: "kms://platform/secureboot/db", CertURI: installCert}, "install-db.key-uri"},
+		"the run key, other case":  {SecureBootKeyRef{KeyURI: "KMS://platform/secureboot/db", CertURI: installCert}, "install-db.key-uri"},
+		"the run key, other path":  {SecureBootKeyRef{KeyURI: "kms://platform//secureboot/db/", CertURI: installCert}, "install-db.key-uri"},
+		"the run key with a query": {SecureBootKeyRef{KeyURI: "kms://platform/secureboot/db?ensure=true", CertURI: installCert}, "install-db.key-uri"},
+		"the run certificate":      {SecureBootKeyRef{KeyURI: "kms://platform/secureboot/install-db", CertURI: "kms://platform/secureboot/db-cert#sha256=00"}, "install-db.cert-uri"},
+		"kms key, no certificate":  {SecureBootKeyRef{KeyURI: "kms://platform/secureboot/install-db"}, "install-db.cert-uri"},
+		"unknown key scheme":       {SecureBootKeyRef{KeyURI: "https://keys/install-db", CertURI: installCert}, "install-db.key-uri"},
+		"unknown cert scheme":      {SecureBootKeyRef{CertURI: "https://keys/install-db-cert"}, "install-db.cert-uri"},
+	}
+	for name, tc := range refused {
+		t.Run("refused: "+name, func(t *testing.T) {
+			var configErr *ErrSecureBootConfig
+			require.ErrorAs(t, config(tc.ref).Validate(), &configErr)
+			assert.Equal(t, tc.field, configErr.Field)
+		})
+	}
+}
