@@ -93,3 +93,26 @@ func TestDecodeBootDelivery_WithoutNetworks(t *testing.T) {
 		t.Errorf("wrong reply type: err = %v, want ErrUnexpectedReplyType", err)
 	}
 }
+
+// TestDecodeRewritten_RefusesNull: a JSON null carries no reply, so every
+// device decoder that rewrites its reply refuses it.
+func TestDecodeRewritten_RefusesNull(t *testing.T) {
+	decoders := map[string]func(raw []byte) error{
+		"boot delivery": func(raw []byte) error { return decodeBootDelivery(raw, &platformv1.BootDeliveryResponse{}) },
+		"device list":   func(raw []byte) error { return decodeDeviceList(raw, &platformv1.ListDevicesResponse{}) },
+		"profile list":  func(raw []byte) error { return decodeProfileList(raw, &platformv1.ListProfilesResponse{}) },
+		"activation":    func(raw []byte) error { return decodeActivation(raw, &platformv1.ActivateDeviceResponse{}) },
+		"profile":       func(raw []byte) error { _, err := decodeProfile(raw); return err },
+	}
+	for name, decode := range decoders {
+		for _, raw := range []string{"null", " null\n"} {
+			var failed ErrUnmarshalFailed
+			if err := decode([]byte(raw)); !errors.As(err, &failed) || failed.Err == nil {
+				t.Errorf("%s of %q: err = %v, want ErrUnmarshalFailed with a cause", name, raw, err)
+			}
+		}
+		if err := decode([]byte(`{}`)); err != nil {
+			t.Errorf("%s of {}: %v", name, err)
+		}
+	}
+}

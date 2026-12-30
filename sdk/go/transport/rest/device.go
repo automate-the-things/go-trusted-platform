@@ -343,8 +343,12 @@ func decodeBootDelivery(raw []byte, reply interface{}) error {
 }
 
 // decodeRewritten decodes a JSON object, applies rewrite to it and decodes
-// the result into msg with protojson.
+// the result into msg with protojson. A JSON null is no reply and is refused,
+// as protojson refuses it.
 func decodeRewritten(raw []byte, rewrite func(map[string]any) error, msg proto.Message) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return ErrUnmarshalFailed{Err: protojson.Unmarshal(raw, msg)}
+	}
 	obj := map[string]any{}
 	if err := decodeObject(raw, &obj); err != nil {
 		return ErrUnmarshalFailed{Err: err}
