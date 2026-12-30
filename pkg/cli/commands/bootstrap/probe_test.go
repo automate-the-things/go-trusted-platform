@@ -185,3 +185,8 @@ func TestNewProbeCommand(t *testing.T) {
 	var invalid *ErrProbeInvalidFlag
 	assert.ErrorAs(t, err, &invalid)
 }
+
+func TestIPString(t *testing.T) {
+	assert.Equal(t, "", ipString(nil))
+	assert.Equal(t, "192.0.2.7", ipString(net.ParseIP("192.0.2.7")))
+}
