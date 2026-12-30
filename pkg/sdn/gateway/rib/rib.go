@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -40,6 +41,11 @@ const maxRulePriority = 32765
 
 // dumpAttempts bounds the reads of a table that changes while it is read.
 const dumpAttempts = 5
+
+// retryInterval is the time between two attempts at a delete or a write of
+// the record that failed. No wait for a deadline is longer either: the timer
+// stands still while the machine is suspended, and the deadlines do not.
+const retryInterval = 10 * time.Second
 
 // NextHop is one next hop: a gateway, an interface, or both.
 type NextHop struct {
@@ -112,12 +118,16 @@ type kernelKey struct {
 
 // RIB is the route owner. It is safe for concurrent use.
 type RIB struct {
-	nl     netlinkOps
-	logger *slog.Logger
+	nl         netlinkOps
+	clock      clock
+	logger     *slog.Logger
+	configured map[Producer]ProducerConfig
 
-	mu         sync.Mutex
-	started    bool
-	configured map[Producer]bool
+	mu      sync.Mutex
+	started bool
+	record  *record
+	// stopTimer stops the wait for the next deadline; nil when none is due.
+	stopTimer  func()
 	registered map[Producer]bool
 	routes     map[RouteKey]map[Producer]*entry
 	// installed is what rib has in the kernel for a key, by metric. More
@@ -128,13 +138,42 @@ type RIB struct {
 	rules map[ruleKey]bool
 }
 
+// Config is what a route owner starts from.
+type Config struct {
+	Producers []ProducerConfig
+	// RecordPath is the retention record's file, in rib's runtime directory.
+	// An empty one keeps the record in memory, for this process only.
+	RecordPath string
+	Logger     *slog.Logger
+}
+
+// ProducerConfig is a configured producer and the bounds of its deadlines. A
+// bound that is zero takes its default.
+type ProducerConfig struct {
+	Producer Producer
+	// RestartTime is how long a lost producer has to register again.
+	RestartTime time.Duration
+	// SelectionDeferral and SelectionAllowance add up to how long it then
+	// has to end its sync.
+	SelectionDeferral  time.Duration
+	SelectionAllowance time.Duration
+}
+
+func (c ProducerConfig) convergence() time.Duration {
+	return c.SelectionDeferral + c.SelectionAllowance
+}
+
 // New returns a route owner for the configured producers.
-func New(configured []Producer, logger *slog.Logger) (*RIB, error) {
+func New(cfg Config) (*RIB, error) {
+	clk, err := newBootClock()
+	if err != nil {
+		return nil, err
+	}
 	handle, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, &ErrKernel{Operation: "open", Subject: "route netlink", Cause: err}
 	}
-	r, err := newRIB(configured, handle, logger)
+	r, err := newRIB(cfg, handle, clk)
 	if err != nil {
 		handle.Close()
 		return nil, err
@@ -142,49 +181,82 @@ func New(configured []Producer, logger *slog.Logger) (*RIB, error) {
 	return r, nil
 }
 
-func newRIB(configured []Producer, nl netlinkOps, logger *slog.Logger) (*RIB, error) {
-	if logger == nil {
-		logger = slog.Default()
+func newRIB(cfg Config, nl netlinkOps, clk clock) (*RIB, error) {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
-	r := &RIB{
+	configured := make(map[Producer]ProducerConfig, len(cfg.Producers))
+	for _, p := range cfg.Producers {
+		if p.Producer.protocol() == 0 {
+			return nil, &ErrUnknownProducer{Producer: p.Producer}
+		}
+		p.RestartTime = cmp.Or(p.RestartTime, DefaultRestartTime)
+		p.SelectionDeferral = cmp.Or(p.SelectionDeferral, DefaultSelectionDeferral)
+		p.SelectionAllowance = cmp.Or(p.SelectionAllowance, DefaultSelectionAllowance)
+		configured[p.Producer] = p
+	}
+	return &RIB{
 		nl:         nl,
-		logger:     logger,
-		configured: map[Producer]bool{},
+		clock:      clk,
+		logger:     cfg.Logger,
+		configured: configured,
+		record:     newRecord(cfg.RecordPath, configured),
 		registered: map[Producer]bool{},
 		routes:     map[RouteKey]map[Producer]*entry{},
 		installed:  map[RouteKey]map[int]Producer{},
 		rules:      map[ruleKey]bool{},
-	}
-	for _, p := range configured {
-		if p.protocol() == 0 {
-			return nil, &ErrUnknownProducer{Producer: p}
-		}
-		r.configured[p] = true
-	}
-	return r, nil
+	}, nil
 }
 
 // Close ends every session and releases the netlink socket. The routes stay
-// in the kernel, and every later call returns ErrNotStarted.
+// in the kernel and the deadlines in the record, for the next rib to enforce.
+// Every later call returns ErrNotStarted.
 func (r *RIB) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.started = false
 	clear(r.registered)
+	if r.stopTimer != nil {
+		r.stopTimer()
+		r.stopTimer = nil
+	}
 	if h, ok := r.nl.(*netlink.Handle); ok {
 		h.Close()
 	}
 }
 
-// Start adopts the kernel's routes and rules by protocol number, each stale
-// until its producer sends it again, and removes those of a producer that is
-// not configured.
+// Start counts every producer that was in sync as lost now, before anything
+// else. It then adopts the kernel's routes and rules by protocol number, each
+// stale until its producer sends it again, and removes those of a producer
+// that is not configured or whose deadline has passed.
 func (r *RIB) Start() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.started {
 		return nil
 	}
+	now := r.clock.now()
+	if err := r.record.load(now, r.logger); err != nil {
+		return err
+	}
+	r.record.start(now)
+	// Without the record on disk, the next start would count from its own
+	// time and extend the deadlines.
+	if err := r.record.save(); err != nil {
+		return err
+	}
+	if err := r.adoptLocked(); err != nil {
+		r.routes = map[RouteKey]map[Producer]*entry{}
+		r.installed = map[RouteKey]map[int]Producer{}
+		r.rules = map[ruleKey]bool{}
+		return err
+	}
+	r.started = true
+	r.settleLocked()
+	return nil
+}
+
+func (r *RIB) adoptLocked() error {
 	routes, err := r.dumpRoutes()
 	if err != nil {
 		return err
@@ -204,24 +276,67 @@ func (r *RIB) Start() error {
 		// A process that died between two writes left two routes.
 		errs = append(errs, r.removeLosersLocked(key))
 	}
-	if err := errors.Join(errs...); err != nil {
-		r.routes = map[RouteKey]map[Producer]*entry{}
-		r.installed = map[RouteKey]map[int]Producer{}
-		r.rules = map[ruleKey]bool{}
-		return err
-	}
-	r.started = true
-	return nil
+	return errors.Join(errs...)
 }
 
 // Register opens a producer's session: every route and rule rib holds for it
-// is stale until the producer sends it again.
+// is stale until the producer sends it again, and goes at the convergence
+// deadline if the producer has not ended its sync by then.
 func (r *RIB) Register(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.knownLocked(p); err != nil {
 		return err
 	}
+	// A recovery deadline that has passed holds although its timer is late.
+	r.enforceLocked(r.clock.now())
+	r.markStaleLocked(p)
+	r.registered[p] = true
+	r.record.register(p, r.clock.now())
+	r.settleLocked()
+	return nil
+}
+
+// Lost records that the producer's session ended without a planned stop. Its
+// routes stay, stale, until it registers again or the recovery deadline.
+func (r *RIB) Lost(p Producer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.knownLocked(p); err != nil {
+		return err
+	}
+	if !r.registered[p] {
+		return nil
+	}
+	delete(r.registered, p)
+	r.markStaleLocked(p)
+	r.record.lose(p, r.clock.now())
+	r.settleLocked()
+	return nil
+}
+
+// Stopped records a planned stop of the producer and removes its routes and
+// rules at once. One the kernel does not give up is tried again.
+func (r *RIB) Stopped(p Producer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.knownLocked(p); err != nil {
+		return err
+	}
+	delete(r.registered, p)
+	r.markStaleLocked(p)
+	err := r.removeStaleLocked(p)
+	if err == nil {
+		r.record.set(p, retention{phase: phaseInSync})
+	} else {
+		now := r.clock.now()
+		r.record.set(p, retention{phase: phaseLost, anchor: now, deadline: now})
+	}
+	r.settleLocked()
+	return err
+}
+
+func (r *RIB) markStaleLocked(p Producer) {
 	for _, held := range r.routes {
 		if e, ok := held[p]; ok {
 			e.stale = true
@@ -232,8 +347,62 @@ func (r *RIB) Register(p Producer) error {
 			r.rules[key] = true
 		}
 	}
-	r.registered[p] = true
-	return nil
+}
+
+func (r *RIB) removeStaleLocked(p Producer) error {
+	return r.removeLocked(p, &kernelView{rib: r},
+		func(_ RouteKey, e *entry) bool { return e.stale },
+		func(_ Rule, stale bool) bool { return stale })
+}
+
+// enforceLocked removes the stale routes and rules of every producer whose
+// deadline has passed. It reports whether all of them are gone.
+func (r *RIB) enforceLocked(now time.Duration) bool {
+	done := true
+	for p, e := range r.record.entries {
+		if !e.expired(now) {
+			continue
+		}
+		if err := r.removeStaleLocked(p); err != nil {
+			done = false
+			r.logger.Error("rib: routes past their deadline not removed, trying again",
+				slog.String("producer", string(p)), slog.Any("error", err))
+		}
+	}
+	return done
+}
+
+// settleLocked ends every change of the record: it enforces the deadlines
+// that have passed, writes the record and waits for the next deadline.
+func (r *RIB) settleLocked() {
+	now := r.clock.now()
+	done := r.enforceLocked(now)
+	if err := r.record.save(); err != nil {
+		done = false
+		r.logger.Error("rib: retention record not written, trying again", slog.Any("error", err))
+	}
+	if r.stopTimer != nil {
+		r.stopTimer()
+		r.stopTimer = nil
+	}
+	wait, due := retryInterval, !done
+	for _, e := range r.record.entries {
+		if e.phase != phaseInSync && !e.expired(now) {
+			wait, due = min(wait, e.deadline-now), true
+		}
+	}
+	if due {
+		r.stopTimer = r.clock.after(wait, r.wake)
+	}
+}
+
+// wake is the timer's call.
+func (r *RIB) wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.started {
+		r.settleLocked()
+	}
 }
 
 // SyncRoutes makes routes and rules the producer's whole set of one table.
@@ -309,16 +478,20 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 		func(rule Rule, _ bool) bool { return slices.Contains(rules, rule) })
 }
 
-// EndOfSync removes the producer's routes and rules that are still stale.
+// EndOfSync removes the producer's routes and rules that are still stale. The
+// producer is then in sync, and no deadline is in force for it.
 func (r *RIB) EndOfSync(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.registeredLocked(p); err != nil {
 		return err
 	}
-	return r.removeLocked(p, &kernelView{rib: r},
-		func(_ RouteKey, e *entry) bool { return e.stale },
-		func(_ Rule, stale bool) bool { return stale })
+	err := r.removeStaleLocked(p)
+	if err == nil {
+		r.record.set(p, retention{phase: phaseInSync})
+	}
+	r.settleLocked()
+	return err
 }
 
 // ListRoutes returns every route rib holds, by table, prefix and distance.
@@ -347,7 +520,7 @@ func (r *RIB) ListRoutes() ([]RouteStatus, error) {
 func (s RouteStatus) metric() int { return s.Producer.distance(s.Route.Internal) }
 
 func (r *RIB) knownLocked(p Producer) error {
-	if !r.configured[p] {
+	if _, ok := r.configured[p]; !ok {
 		return &ErrUnknownProducer{Producer: p}
 	}
 	if !r.started {
@@ -542,7 +715,7 @@ func (r *RIB) adoptRouteLocked(kr *netlink.Route) error {
 	prefix := prefixOf(kr)
 	key := RouteKey{Table: kr.Table, Prefix: prefix}
 	internal, known := p.internalOf(kr.Priority)
-	if !r.configured[p] || !known {
+	if _, configured := r.configured[p]; !configured || !known {
 		return r.deleteRoute(key, kr.Priority, p)
 	}
 	route := Route{Table: kr.Table, Prefix: prefix, Internal: internal, NextHops: r.nextHopsOf(kr)}
@@ -566,7 +739,7 @@ func (r *RIB) adoptRuleLocked(kr *netlink.Rule) error {
 		return nil
 	}
 	rule := Rule{Priority: kr.Priority, Table: kr.Table, Src: prefixOfNet(kr.Src), Dst: prefixOfNet(kr.Dst)}
-	if r.configured[p] && validateRule(p, rule) == nil {
+	if _, configured := r.configured[p]; configured && validateRule(p, rule) == nil {
 		r.rules[ruleKey{producer: p, rule: rule}] = true
 		return nil
 	}

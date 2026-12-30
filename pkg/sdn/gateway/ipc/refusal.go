@@ -17,6 +17,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
@@ -47,6 +48,7 @@ var sentinelRefusals = []struct {
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_NAT64_NOT_STARTED, nat64.ErrNotStarted},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE, perf.ErrNoBridgeAvailable},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE, perf.ErrAppCtlUnavailable},
+	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX, bgp.ErrInvalidPrefix},
 }
 
 // sentinelByClass is sentinelRefusals keyed by class, for the caller.
@@ -101,6 +103,33 @@ var typedRefusalEncoders = []func(err error, r *ipcv1.ServiceRefusal) bool{
 		r.Cause = errorText(bridge.Cause)
 		return true
 	},
+	func(err error, r *ipcv1.ServiceRefusal) bool {
+		var notConfigured *gateway.ErrBGPNotConfigured
+		if !errors.As(err, &notConfigured) {
+			return false
+		}
+		r.Class = ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED
+		return true
+	},
+	func(err error, r *ipcv1.ServiceRefusal) bool {
+		var stopped *gateway.ErrBGPSpeakerStopped
+		if !errors.As(err, &stopped) {
+			return false
+		}
+		r.Class = ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED
+		r.Cause = stopped.Reason
+		return true
+	},
+	func(err error, r *ipcv1.ServiceRefusal) bool {
+		var reserved *gateway.ErrBGPPrefixReserved
+		if !errors.As(err, &reserved) {
+			return false
+		}
+		r.Class = ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED
+		r.Prefix = reserved.Prefix
+		r.AnycastPrefix = reserved.Anycast
+		return true
+	},
 }
 
 // typedRefusalDecoders rebuild the struct service errors from their
@@ -117,6 +146,15 @@ var typedRefusalDecoders = map[ipcv1.ServiceRefusalClass]func(r *ipcv1.ServiceRe
 	},
 	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_BRIDGE_UNAVAILABLE: func(r *ipcv1.ServiceRefusal) error {
 		return &perf.ErrBridgeUnavailable{Bridge: r.GetBridge(), Cause: &ErrRemoteService{Message: r.GetCause()}}
+	},
+	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED: func(*ipcv1.ServiceRefusal) error {
+		return &gateway.ErrBGPNotConfigured{}
+	},
+	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED: func(r *ipcv1.ServiceRefusal) error {
+		return &gateway.ErrBGPSpeakerStopped{Reason: r.GetCause()}
+	},
+	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED: func(r *ipcv1.ServiceRefusal) error {
+		return &gateway.ErrBGPPrefixReserved{Prefix: r.GetPrefix(), Anycast: r.GetAnycastPrefix()}
 	},
 }
 

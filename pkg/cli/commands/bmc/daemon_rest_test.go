@@ -75,6 +75,7 @@ func (restBMCService) GetSystemInfo(context.Context, uint64) (*bmc.SystemInfo, e
 		FirmwareVersion: "1.2.3",
 		BIOSVersion:     "4.5.6",
 		PowerState:      bmc.PowerState("on"),
+		Health:          "warning",
 	}, nil
 }
 
@@ -138,7 +139,7 @@ func TestDaemonVerbs_PrintWhatTheRESTHandlerSends_JSON(t *testing.T) {
 			`{"profile_id":"42","mounted":true,"iso_url":"` + restTestISO + `"}`},
 		{"system-info", []string{"system-info"},
 			`{"profile_id":"42","manufacturer":"ExampleCorp","model":"Model-9","serial_number":"SN-1",
-			  "bios_version":"4.5.6","bmc_version":"1.2.3","power_state":"on","health":""}`},
+			  "bios_version":"4.5.6","bmc_version":"1.2.3","power_state":"on","health":"warning"}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,7 +166,8 @@ func TestDaemonVerbs_PrintWhatTheRESTHandlerSends_Table(t *testing.T) {
 			"Serial Number: SN-1\n" +
 			"BIOS Version:  4.5.6\n" +
 			"BMC Version:   1.2.3\n" +
-			"Power State:   on\n"},
+			"Power State:   on\n" +
+			"Health:        warning\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.verb, func(t *testing.T) {

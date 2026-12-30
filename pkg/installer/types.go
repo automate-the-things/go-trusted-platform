@@ -1273,4 +1273,8 @@ type DiskInfo struct {
 	LVMVolumeGroup   string
 	LVMLogicalVolume string
 	LVMDevice        string // /dev/mapper/vg-lv
+
+	// rootNotMounted is set while setupDisk has not mounted the root
+	// filesystem. Whatever is mounted at /mnt then belongs to the host.
+	rootNotMounted bool
 }
