@@ -151,6 +151,18 @@ func TestRib_NoReconnectRemovedAtRecovery(t *testing.T) {
 	assert.Nil(t, k.clock.timer)
 }
 
+// A producer that registers after its recovery deadline finds its routes gone,
+// also when the timer has not run yet, as after a suspend.
+func TestRib_RegisterAfterALateTimer(t *testing.T) {
+	k := newKernelLife(t, time.Hour)
+	r := k.synced(dest)
+	require.NoError(t, r.Lost(BGP))
+	k.clock.at += restartTime
+	assert.Len(t, k.nl.held(dest), 1)
+	require.NoError(t, r.Register(BGP))
+	assert.Empty(t, k.nl.held(dest))
+}
+
 // The routes the producer repeated stay at the convergence deadline.
 func TestRib_NoEndOfSyncRemovedAtConvergence(t *testing.T) {
 	k := newKernelLife(t, time.Hour)
