@@ -834,6 +834,7 @@ sdk/go/services/bmc.Client.SetUserPassword method (*Client) func(context.Context
 sdk/go/services/bmc.Client.SetUserPrivilege method (*Client) func(context.Context, uint64, uint32, uint32, Privilege) error
 sdk/go/services/bmc.Client.UnmountISO method (*Client) func(context.Context, uint64) error
 sdk/go/services/bmc.Client.VirtualMediaStatus method (*Client) func(context.Context, uint64) (*VirtualMediaInfo, error)
+sdk/go/services/bmc.DiscoverMACsReplyWindow const = 15 * time.Minute
 sdk/go/services/bmc.EnrollOptions type struct
 sdk/go/services/bmc.EnrollOptions.DANEPublish field *bool
 sdk/go/services/bmc.EnrollOptions.DNSRegister field *bool
