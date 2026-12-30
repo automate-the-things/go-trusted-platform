@@ -139,9 +139,9 @@ func newLogsCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Fetch the logs of a container.
 
 By default, this command fetches all logs from the container.
-Use --tail to limit the output to the last N lines, and --since and --until
-to limit it to a time range. The logs are read in pages, which works over
-every transport.
+Use --tail to limit the output to the last N lines, and --since to start at
+a time. The logs are read in pages, which works over every transport.
+The daemon refuses --until: it does not know the times of a container's lines.
 Use --follow to stream logs in real-time. It needs the gRPC or the Unix
 socket transport.
 
@@ -152,17 +152,17 @@ Examples:
   # Get last 100 lines
   platformctl container logs myapp --tail 100
 
-  # Get the logs of one hour
-  platformctl container logs myapp --since 2026-10-13T08:00:00Z --until 2026-10-13T09:00:00Z
+  # Get the logs from a time on
+  platformctl container logs myapp --since 2026-10-13T08:00:00Z
 
   # Follow log output
   platformctl container logs myapp --follow
 
-  # Show timestamps with logs
-  platformctl container logs myapp --timestamps
+  # Show the time each followed line was read
+  platformctl container logs myapp --follow --timestamps
 
   # Get only stderr
-  platformctl container logs myapp --stderr
+  platformctl container logs myapp --stdout=false
 
   # Get logs with JSON output
   platformctl container logs myapp --output json`,
@@ -176,7 +176,7 @@ Examples:
 	cmd.Flags().BoolVarP(&opts.follow, "follow", "f", false, "follow log output")
 	cmd.Flags().Uint32VarP(&opts.tail, "tail", "n", 0, "number of lines to show from the end (0 = all)")
 	cmd.Flags().StringVar(&opts.since, "since", "", "leave out lines before this RFC 3339 time")
-	cmd.Flags().StringVar(&opts.until, "until", "", "leave out lines after this RFC 3339 time (not with --follow)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "leave out lines after this RFC 3339 time (refused for a container whose lines have no times, and with --follow)")
 	cmd.Flags().BoolVarP(&opts.timestamps, "timestamps", "t", false, "show timestamps")
 	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show stdout logs")
 	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show stderr logs")
