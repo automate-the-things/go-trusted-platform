@@ -1238,7 +1238,7 @@ prepare_writerclass() {
     rm -rf /tmp/platformd-writerclass
     mkdir -p /tmp/platformd-writerclass
     export PLATFORM_WRITERCLASS_DIR="/tmp/platformd-writerclass"
-    export PLATFORM_WRITERCLASS_BIN="/tmp/platformd"
+    export PLATFORM_WRITERCLASS_BIN="${PROGRAM_DIR}/platformd"
     export PLATFORM_WRITERCLASS_CONFIG="${PLATFORM_BUILD_DIR}/test/integration/config.yaml"
 }
 
