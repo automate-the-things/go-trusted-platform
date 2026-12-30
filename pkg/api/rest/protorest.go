@@ -107,7 +107,11 @@ func protoRPCStatus[Svc any, Req any, PReq interface {
 		if !out.decodeProto(w, r, req) {
 			return
 		}
-		params := r.URL.Query()
+		params, err := queryParams(r)
+		if err != nil {
+			out.writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		for name, value := range mux.Vars(r) {
 			params.Set(name, value)
 		}
@@ -131,6 +135,37 @@ func protoRPCStatus[Svc any, Req any, PReq interface {
 // =============================================================================
 // URL Parameters
 // =============================================================================
+
+// DecodeQueryParams sets the fields of msg that the query string of r names,
+// by the rules of the daemon's own routes: a web service route that calls it
+// reads a query as the daemon does.
+func DecodeQueryParams(r *http.Request, msg proto.Message) error {
+	params, err := queryParams(r)
+	if err != nil {
+		return err
+	}
+	return decodeProtoParams(params, msg.ProtoReflect())
+}
+
+// queryParams parses the query string of r. One that does not parse is an
+// error: r.URL.Query drops the parameters it cannot read, so the request
+// would be served as if they were not given.
+func queryParams(r *http.Request) (url.Values, error) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, ErrInvalidQueryParameter{Name: "query string", Value: r.URL.RawQuery, Reason: err.Error()}
+	}
+	return params, nil
+}
+
+// limitBody serves next with a request body of at most limit bytes; reading
+// past it fails, so the decoder answers 400 and holds no more than limit.
+func limitBody(limit int64, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next(w, r)
+	}
+}
 
 // decodeProtoParams sets the request fields that URL parameters name. A
 // parameter is a field's proto name or JSON name (num_bytes or numBytes); a

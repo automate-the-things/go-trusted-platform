@@ -1806,6 +1806,8 @@ var grpcMethodToRESTMap = map[string]struct {
 	// SDN Service
 	// The bridge- and port-scoped methods and ListVLANs are templated in
 	// sdn.go.
+	"/platform.v1.SDNService/GetNetworkTopology": {"/api/v1/sdn/topology", http.MethodGet},
+
 	"/platform.v1.SDNService/CreateBridge": {"/api/v1/sdn/bridges", http.MethodPost},
 	"/platform.v1.SDNService/ListBridges":  {"/api/v1/sdn/bridges", http.MethodGet},
 	"/platform.v1.SDNService/AddFlow":      {"/api/v1/sdn/flows", http.MethodPost},

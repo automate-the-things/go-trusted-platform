@@ -76,6 +76,16 @@ func TestSDN_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 		body   map[string]interface{}
 	}{
 		{
+			name: "GetNetworkTopology",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.GetNetworkTopology(ctx, &platformv1.GetNetworkTopologyRequest{
+					Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}})
+				return err
+			},
+			method: http.MethodGet, path: "/api/v1/sdn/topology",
+			body: map[string]interface{}{"pagination": map[string]interface{}{"page": float64(2), "pageSize": float64(10)}},
+		},
+		{
 			name: "CreateBridge",
 			call: func(c platformv1.SDNServiceClient) error {
 				_, err := c.CreateBridge(ctx, &platformv1.CreateBridgeRequest{Config: &platformv1.BridgeConfig{
