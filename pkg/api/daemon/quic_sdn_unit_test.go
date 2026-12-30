@@ -310,7 +310,7 @@ func (s *stubOVSClient) AddPort(_ context.Context, bridge, name string) (*ovs.Po
 	return p, nil
 }
 
-func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, _ string) (*ovs.Port, error) {
+func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, _ string, _ map[string]string) (*ovs.Port, error) {
 	return s.AddPort(ctx, bridgeName, portName)
 }
 func (s *stubOVSClient) DeletePort(_ context.Context, _, _ string) error { return nil }

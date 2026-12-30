@@ -968,31 +968,40 @@ func TestSDNServiceUnit_DeletePort_TAPAfterRestart(t *testing.T) {
 	})
 }
 
-// TestSDNServiceUnit_AddPort_RecordsTAP pins that AddPort writes the TAP device
-// to the port, and leaves neither behind when it cannot.
+// TestSDNServiceUnit_AddPort_RecordsTAP pins that the insert of a port carries
+// its TAP device, and that no write by name follows it.
 func TestSDNServiceUnit_AddPort_RecordsTAP(t *testing.T) {
-	add := func(updateErr error) (fakeTAPs, *ConfigurableMockOVSClient, error) {
-		svc, mockClient := deletePortFixture()
-		taps := fakeTAPs{}
-		svc.netlinkManager = taps
-		mockClient.updatePortFunc = func(context.Context, string, map[string]interface{}) error { return updateErr }
-		_, err := svc.AddPort(context.Background(), &platformv1.AddPortRequest{BridgeId: "br0",
-			Config: &platformv1.PortConfig{Name: "tap0", Type: platformv1.PortType_PORT_TYPE_TAP}})
-		return taps, mockClient, err
-	}
-
-	taps, mockClient, err := add(nil)
-	require.NoError(t, err)
+	svc, mockClient := deletePortFixture()
+	taps := fakeTAPs{}
+	svc.netlinkManager = taps
+	require.NoError(t, addTAPPort(svc))
 	assert.Contains(t, taps, "tap0")
-	require.Len(t, mockClient.GetCalls("UpdatePort"), 1)
-	assert.Equal(t, []interface{}{"tap0", map[string]interface{}{
-		"external_ids": ovs.MarshalMap(map[string]string{tapIfindexKey: "7"}),
-	}}, mockClient.GetCalls("UpdatePort")[0].Args)
+	require.Len(t, mockClient.GetCalls("AddPortWithType"), 1)
+	assert.Equal(t, []interface{}{"br0", "tap0", "", map[string]string{tapIfindexKey: "7"}},
+		mockClient.GetCalls("AddPortWithType")[0].Args)
+	assert.Zero(t, mockClient.GetCallCount("UpdatePort"))
 
-	taps, mockClient, err = add(ovs.ErrConnectionClosed)
-	assert.Equal(t, codes.Unavailable, status.Code(err))
-	assert.NotContains(t, taps, "tap0")
-	assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+	// A device that cannot be identified is not attached.
+	svc, mockClient = deletePortFixture()
+	taps = fakeTAPs{}
+	svc.netlinkManager = unreadableTAPs{taps}
+	assert.Equal(t, codes.Internal, status.Code(addTAPPort(svc)))
+	assert.Empty(t, taps)
+	assert.Zero(t, mockClient.GetCallCount("AddPortWithType"))
+}
+
+// unreadableTAPs creates devices it cannot read back.
+type unreadableTAPs struct{ fakeTAPs }
+
+func (unreadableTAPs) GetTAP(string) (*netlink.TAPInfo, error) {
+	return nil, errors.New("netlink read failed")
+}
+
+// addTAPPort adds the TAP port tap0 to br0.
+func addTAPPort(svc *SDNService) error {
+	_, err := svc.AddPort(context.Background(), &platformv1.AddPortRequest{BridgeId: "br0",
+		Config: &platformv1.PortConfig{Name: "tap0", Type: platformv1.PortType_PORT_TYPE_TAP}})
+	return err
 }
 
 // TestSDNServiceUnit_DeletePort_ConnectionLost pins that a switch that went away

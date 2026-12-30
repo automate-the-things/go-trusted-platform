@@ -28,7 +28,7 @@ const (
 
 // AddPort adds a port to a bridge
 func (c *Client) AddPort(ctx context.Context, bridgeName, portName string) (*Port, error) {
-	return c.AddPortWithType(ctx, bridgeName, portName, "")
+	return c.AddPortWithType(ctx, bridgeName, portName, "", nil)
 }
 
 // interfaceTypes are the Interface table type values Open vSwitch implements
@@ -45,8 +45,9 @@ var interfaceTypes = map[string]bool{
 // AddPortWithType adds a port to a bridge whose single interface has the
 // given Open vSwitch type, written in the same transaction that creates it:
 // an "internal" port never exists, even briefly, as a system interface that
-// would attach a kernel device of the same name.
-func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*Port, error) {
+// would attach a kernel device of the same name. The port's external IDs are
+// part of that transaction too.
+func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*Port, error) {
 	if !interfaceTypes[ifType] {
 		return nil, &ErrInvalidPortType{Type: ifType}
 	}
@@ -80,6 +81,9 @@ func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifTy
 	portRow := map[string]interface{}{
 		"name":       portName,
 		"interfaces": NamedUUID{NamedUUID: "new_interface"},
+	}
+	if len(externalIDs) > 0 {
+		portRow["external_ids"] = MarshalMap(externalIDs)
 	}
 	portInsert := NewInsertOperation(portTable, portRow, "new_port")
 

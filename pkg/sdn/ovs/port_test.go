@@ -109,16 +109,20 @@ func TestClient_AddPortWithType(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("writes the interface type in the insert", func(t *testing.T) {
-		_, err := client.AddPortWithType(ctx, "br-port-test", "int0", "internal")
+		_, err := client.AddPortWithType(ctx, "br-port-test", "int0", "internal", map[string]string{"owner": "7"})
 		require.NoError(t, err)
 
 		iface, err := client.GetInterface(ctx, "int0")
 		require.NoError(t, err)
 		assert.Equal(t, "internal", iface.Type)
+
+		port, err := client.GetPort(ctx, "int0")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"owner": "7"}, port.ExternalIDs)
 	})
 
 	t.Run("refuses a type Open vSwitch does not implement", func(t *testing.T) {
-		_, err := client.AddPortWithType(ctx, "br-port-test", "bad0", "bogus")
+		_, err := client.AddPortWithType(ctx, "br-port-test", "bad0", "bogus", nil)
 		var invalid *ErrInvalidPortType
 		require.ErrorAs(t, err, &invalid)
 		assert.Equal(t, "bogus", invalid.Type)

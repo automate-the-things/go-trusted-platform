@@ -491,36 +491,21 @@ func (s *SDNService) AddPort(ctx context.Context, req *platformv1.AddPortRequest
 
 	client := s.getOVSClient()
 
-	// Create TAP device if port type is TAP (netlink ops are independent of OVS lock)
+	// Create TAP device if port type is TAP (netlink ops are independent of
+	// OVS lock). The switch keeps which device is this port's, so a delete
+	// after a restart removes the device too.
+	var externalIDs map[string]string
 	if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
-		tapConfig := &netlink.TAPConfig{
-			Name:       config.GetName(),
-			Owner:      0, // root
-			Group:      0, // root
-			MultiQueue: false,
-			Persist:    true,
-			MTU:        int(config.GetMtu()),
-		}
-		if err := s.netlinkManager.CreateTAP(tapConfig); err != nil {
+		index, err := s.createPortTAP(config)
+		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to create TAP device: %v", err))
 		}
-
-		// Track TAP device under write lock
-		s.mu.Lock()
-		s.taps[config.GetName()] = &tapResource{
-			name:      config.GetName(),
-			createdAt: time.Now(),
-		}
-		s.mu.Unlock()
-
-		// Bring TAP up
-		// Non-fatal: best-effort TAP interface activation
-		_ = s.netlinkManager.SetTAPUp(config.GetName())
+		externalIDs = map[string]string{tapIfindexKey: strconv.Itoa(index)}
 	}
 
 	// Add port to bridge via OVS without holding the lock, its interface
-	// typed in the same transaction
-	ovsPort, err := client.AddPortWithType(ctx, bridgeName, config.GetName(), portInterfaceTypes[config.GetType()])
+	// typed and its TAP device named in the same transaction
+	ovsPort, err := client.AddPortWithType(ctx, bridgeName, config.GetName(), portInterfaceTypes[config.GetType()], externalIDs)
 	if err != nil {
 		// Clean up TAP if we created it
 		if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
@@ -530,19 +515,6 @@ func (s *SDNService) AddPort(ctx context.Context, req *platformv1.AddPortRequest
 			s.mu.Unlock()
 		}
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to add port: %v", err))
-	}
-
-	// The switch keeps which TAP device is this port's, so a delete after a
-	// restart removes the device too.
-	if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
-		if err := s.recordPortTAP(ctx, client, config.GetName()); err != nil {
-			rollback := []error{err, client.DeletePortByUUID(ctx, bridgeName, ovsPort.UUID),
-				s.netlinkManager.DeleteTAP(config.GetName())}
-			s.mu.Lock()
-			delete(s.taps, config.GetName())
-			s.mu.Unlock()
-			return nil, ovsCallError("failed to record the port's TAP device", errors.Join(rollback...))
-		}
 	}
 
 	// Set VLAN if specified (best-effort, no lock needed for OVS call)
@@ -3088,15 +3060,34 @@ func (s *SDNService) untrackPort(port *ovs.Port) {
 // from a later device of the same name.
 const tapIfindexKey = "tp-tap-ifindex"
 
-// recordPortTAP writes the named port's TAP device to the port.
-func (s *SDNService) recordPortTAP(ctx context.Context, client ovs.ClientInterface, name string) error {
+// createPortTAP creates the TAP device of a new port, brings it up and returns
+// its interface index.
+func (s *SDNService) createPortTAP(config *platformv1.PortConfig) (int, error) {
+	name := config.GetName()
+	if err := s.netlinkManager.CreateTAP(&netlink.TAPConfig{
+		Name:       name,
+		Owner:      0, // root
+		Group:      0, // root
+		MultiQueue: false,
+		Persist:    true,
+		MTU:        int(config.GetMtu()),
+	}); err != nil {
+		return 0, err
+	}
 	tap, err := s.netlinkManager.GetTAP(name)
 	if err != nil {
-		return err
+		// No port has the device yet.
+		return 0, errors.Join(err, s.netlinkManager.DeleteTAP(name))
 	}
-	return client.UpdatePort(ctx, name, map[string]interface{}{
-		"external_ids": ovs.MarshalMap(map[string]string{tapIfindexKey: strconv.Itoa(tap.Index)}),
-	})
+
+	// Track TAP device under write lock
+	s.mu.Lock()
+	s.taps[name] = &tapResource{name: name, createdAt: time.Now()}
+	s.mu.Unlock()
+
+	// Non-fatal: best-effort TAP interface activation
+	_ = s.netlinkManager.SetTAPUp(name)
+	return tap.Index, nil
 }
 
 // deletePortTAP deletes the TAP device this platform created for a deleted

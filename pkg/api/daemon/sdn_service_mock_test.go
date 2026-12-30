@@ -262,9 +262,10 @@ func (m *ConfigurableMockOVSClient) AddPort(ctx context.Context, bridgeName, por
 	}, nil
 }
 
-// AddPortWithType records the requested interface type, then behaves as AddPort.
-func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*ovs.Port, error) {
-	m.recordCall("AddPortWithType", bridgeName, portName, ifType)
+// AddPortWithType records the requested interface type and external IDs, then
+// behaves as AddPort.
+func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*ovs.Port, error) {
+	m.recordCall("AddPortWithType", bridgeName, portName, ifType, externalIDs)
 	return m.AddPort(ctx, bridgeName, portName)
 }
 

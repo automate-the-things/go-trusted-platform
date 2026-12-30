@@ -215,7 +215,7 @@ func (m *MockOVSClientInterface) AddPort(ctx context.Context, bridgeName, portNa
 	return port, nil
 }
 
-func (m *MockOVSClientInterface) AddPortWithType(ctx context.Context, bridgeName, portName, _ string) (*ovs.Port, error) {
+func (m *MockOVSClientInterface) AddPortWithType(ctx context.Context, bridgeName, portName, _ string, _ map[string]string) (*ovs.Port, error) {
 	return m.AddPort(ctx, bridgeName, portName)
 }
 

@@ -41,7 +41,7 @@ type ClientInterface interface {
 
 	// Port operations
 	AddPort(ctx context.Context, bridgeName, portName string) (*Port, error)
-	AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*Port, error)
+	AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*Port, error)
 	AddBond(ctx context.Context, bridgeName, bondName string, members []string, mode string, lacp string) (*Port, error)
 	DeletePort(ctx context.Context, bridgeName, portName string) error
 	DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error
