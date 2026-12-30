@@ -36,6 +36,12 @@ import (
 	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/device"
 )
 
+// systemTenantTemplates serves templates to a caller of the system tenant.
+func systemTenantTemplates(templates device.DeviceTemplateService) device.DeviceTemplateService {
+	return wsdevice.NewTenantTemplateService(templates, "system",
+		func(context.Context) (string, error) { return "system", nil })
+}
+
 // newSeededTemplateMux mounts the CRUD device router and the bootstrap
 // seeder router on one mux in the order pkg/webservice/v1/router.go's
 // deviceRoutes registers them, over real template and profile services, so
@@ -57,7 +63,7 @@ func newSeededTemplateMux(t *testing.T) *mux.Router {
 	m := mux.NewRouter()
 	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, nil,
 		wsdevice.NewCRUDHandler(logger, writer, nil, profiles),
-		wsdevice.NewTemplateHandler(logger, writer, templates, profiles, nil), nil, nil)
+		wsdevice.NewTemplateHandler(logger, writer, systemTenantTemplates(templates), profiles, nil), nil, nil)
 	require.NoError(t, err)
 	deviceRouter.RegisterRoutes(m)
 	restdevice.NewDeviceRouter(logger, writer, templates, profiles).RegisterRoutes(m)

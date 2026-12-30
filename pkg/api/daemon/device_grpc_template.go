@@ -34,9 +34,11 @@ var errTemplateServiceUnavailable = status.Error(codes.Unavailable, "device temp
 // CreateTemplate and CreateProfileFromTemplate. It is the same
 // device.DeviceTemplateService the REST template handlers use, so a
 // template stored on one transport is the template every other transport
-// reads. Without it both RPCs answer Unavailable.
+// reads. Without it both RPCs answer Unavailable. Every template RPC is held
+// to the caller's tenant: a service New has not held already is held here
+// with no system tenant, so it admits no local operator.
 func WithDeviceTemplateService(templateService device.DeviceTemplateService) DeviceGRPCOption {
-	return func(s *DeviceGRPCService) { s.templateService = templateService }
+	return func(s *DeviceGRPCService) { s.templateService = tenantDeviceTemplates(templateService, "") }
 }
 
 // CreateTemplate stores a device template. A zero id is assigned here,
@@ -60,7 +62,7 @@ func (s *DeviceGRPCService) CreateTemplate(
 
 	if err := s.templateService.Save(ctx, template); err != nil {
 		s.logger.Error("failed to create device template", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	s.logger.Info("device template created", "id", template.ID, "name", template.Name)
@@ -88,7 +90,7 @@ func (s *DeviceGRPCService) GetTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	return &platformv1.DeviceTemplateGetResponse{Template: s.templateToPb(template)}, nil
@@ -106,7 +108,7 @@ func (s *DeviceGRPCService) ListTemplates(
 	result, err := s.templateService.Page(ctx, s.paginationToQuery(req.GetPagination()))
 	if err != nil {
 		s.logger.Error("failed to list device templates", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	templates := make([]*platformv1.DeviceTemplate, 0, len(result.Entities))
@@ -145,7 +147,7 @@ func (s *DeviceGRPCService) UpdateTemplate(
 	template := s.pbToTemplate(req.GetTemplate())
 	if err := s.templateService.Update(ctx, template); err != nil {
 		s.logger.Error("failed to update device template", "id", template.ID, "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	s.logger.Info("device template updated", "id", template.ID)
@@ -174,12 +176,12 @@ func (s *DeviceGRPCService) DeleteTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	if err := s.templateService.Delete(ctx, template); err != nil {
 		s.logger.Error("failed to delete device template", "id", req.GetId(), "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	s.logger.Info("device template deleted", "id", req.GetId())
@@ -218,7 +220,7 @@ func (s *DeviceGRPCService) CreateProfileFromTemplate(
 	profile, err := device.CreateProfileFromTemplate(ctx, s.templateService, s.profileService, req.GetTemplateId(), overrides)
 	if err != nil {
 		s.logger.Error("failed to create profile from template", "template_id", req.GetTemplateId(), "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 
 	s.logger.Info("profile created from template", "template_id", req.GetTemplateId(), "id", profile.ID)

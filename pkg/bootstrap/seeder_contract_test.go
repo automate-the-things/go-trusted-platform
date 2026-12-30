@@ -78,6 +78,13 @@ func newSeederContractServer(t *testing.T) *seederContractServer {
 	return &seederContractServer{server: server, profiles: profiles, templates: templates}
 }
 
+// adminTemplates serves templates to the seeder's administrator, whose
+// certificate names the system tenant.
+func adminTemplates(templates device.DeviceTemplateService) device.DeviceTemplateService {
+	return v1device.NewTenantTemplateService(templates, "system",
+		func(context.Context) (string, error) { return "system", nil })
+}
+
 // newSeederContractRouter builds the real device REST router over an
 // in-memory datastore, the routes the seeder calls on the control plane.
 func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService, *device.ProfileService) {
@@ -100,7 +107,7 @@ func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService
 	// The admin-gated route the seeder creates profiles through. The scope
 	// gate in front of it (router.DeviceRouter.requireScope) is not under
 	// test here; the handler and the profile it stores are.
-	admin := v1device.NewTemplateHandler(logger, writer, templates, profiles, nil)
+	admin := v1device.NewTemplateHandler(logger, writer, adminTemplates(templates), profiles, nil)
 	root.HandleFunc("/api/v1/device/templates/{id:[0-9]+}/create-profile",
 		admin.CreateProfileFromTemplate).Methods(http.MethodPost)
 
@@ -864,7 +871,7 @@ func newSeederContractScopedRouter(t *testing.T, scopes []string) (*mux.Router, 
 
 	deviceRouter, err := webrouter.NewDeviceRouter(nil, nil,
 		v1device.NewCRUDHandler(logger, writer, nil, profiles),
-		v1device.NewTemplateHandler(logger, writer, templates, profiles, nil),
+		v1device.NewTemplateHandler(logger, writer, adminTemplates(templates), profiles, nil),
 		nil, nil)
 	require.NoError(t, err)
 	guard := restapi.NewScopeGuard(nil, seederScopePeers{scopes: scopes}, logger.Slog())

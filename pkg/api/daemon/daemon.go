@@ -346,6 +346,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger = logging.DefaultLogger()
 	}
 
+	// Every transport reads device templates through this one service, held
+	// to the tenant of its caller.
+	config.DeviceTemplateService = tenantDeviceTemplates(config.DeviceTemplateService, config.PlatformTenantID)
+
 	// grpcAuthValidator + quicAuthValidator are populated later when the
 	// gRPC TCP / QUIC servers configure their auth interceptors. The
 	// outer scope holds the references so we can attach them to the
