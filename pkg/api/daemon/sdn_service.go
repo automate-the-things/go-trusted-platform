@@ -510,14 +510,14 @@ func (s *SDNService) AddPort(ctx context.Context, req *platformv1.AddPortRequest
 	// typed and its TAP device named in the same transaction
 	ovsPort, err := client.AddPortWithType(ctx, bridgeName, config.GetName(), portInterfaceTypes[config.GetType()], externalIDs)
 	if err != nil {
-		// Clean up TAP if we created it
-		if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
-			_ = s.netlinkManager.DeleteTAP(config.GetName())
-			s.mu.Lock()
-			delete(s.taps, config.GetName())
-			s.mu.Unlock()
+		if externalIDs != nil {
+			err = errors.Join(err, s.rollbackTAPPort(ctx, client, tapCleanup{
+				bridgeName: bridgeName,
+				bridgeID:   req.GetBridgeId(),
+				port:       &ovs.Port{Name: config.GetName(), ExternalIDs: externalIDs},
+			}))
 		}
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to add port: %v", err))
+		return nil, ovsCallError("failed to add port", err)
 	}
 
 	// Set VLAN if specified (best-effort, no lock needed for OVS call)
@@ -3168,6 +3168,36 @@ func (s *SDNService) finishTAPCleanup(name string, remove func(*ovs.Port) (bool,
 		delete(s.taps, name)
 	}
 	return nil
+}
+
+// tapRollbackTimeout bounds the switch calls that undo a failed AddPort.
+const tapRollbackTimeout = 10 * time.Second
+
+// rollbackTAPPort undoes an AddPort of a TAP port that did not succeed. The
+// switch may have committed the port all the same, so the device goes only
+// after the switch confirmed that the port is not there. Until then the
+// device stays recorded, and DeletePort finishes the rollback.
+func (s *SDNService) rollbackTAPPort(ctx context.Context, client ovs.ClientInterface, cleanup tapCleanup) error {
+	// The request's end may be what failed the add.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tapRollbackTimeout)
+	defer cancel()
+
+	s.keepTAPCleanup(cleanup)
+	name := cleanup.port.Name
+	port, err := client.GetPort(ctx, name)
+	if err == nil && port.ExternalIDs[tapIfindexKey] == cleanup.port.ExternalIDs[tapIfindexKey] {
+		err = client.DeletePortByUUID(ctx, cleanup.bridgeName, port.UUID)
+	}
+	switch {
+	case err == nil:
+		// The port was detached, or another one had the name and the
+		// insert was refused.
+		return s.finishTAPCleanup(name, s.removeTAP)
+	case errors.Is(err, ovs.ErrPortNotFound), errors.Is(err, ovs.ErrBridgeNotFound):
+		return s.finishTAPCleanup(name, s.removeDetachedTAP(ctx, client))
+	default:
+		return fmt.Errorf("the TAP device stays until the port is deleted: %w", err)
+	}
 }
 
 // removeDetachedTAP is removeTAP for a device that may carry a new port: such

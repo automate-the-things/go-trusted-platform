@@ -1077,6 +1077,67 @@ func TestSDNServiceUnit_DeletePort_FinishesTheTAPCleanup(t *testing.T) {
 	}
 }
 
+// TestSDNServiceUnit_AddPort_RollbackKeepsAnAttachedTAP pins that a failed add
+// deletes its TAP device only once the switch confirmed that the port is not
+// there, and that DeletePort finishes a rollback the switch did not confirm.
+func TestSDNServiceUnit_AddPort_RollbackKeepsAnAttachedTAP(t *testing.T) {
+	lost := ovs.ErrConnectionClosed
+	unanswered := func(context.Context, string) (*ovs.Port, error) { return nil, lost }
+	for name, tc := range map[string]struct {
+		live    *ovs.Port
+		answer  error
+		setup   func(*ConfigurableMockOVSClient)
+		stays   bool
+		deletes int
+	}{
+		"insert refused":                    {answer: errors.New("constraint violation")},
+		"another port has the name":         {answer: ovs.ErrPortExists, live: &ovs.Port{UUID: "uuid-other", Name: "tap0"}},
+		"port committed":                    {answer: lost, live: tapPort(), deletes: 1},
+		"port committed, detach unanswered": {answer: lost, live: tapPort(), deletes: 1, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnDeletePort(failDelete(lost)) }},
+		"switch gone":                       {answer: lost, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnGetPort(unanswered) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, mockClient := deletePortFixture()
+			taps := fakeTAPs{}
+			svc.netlinkManager = taps
+			mockClient.OnAddPort(func(context.Context, string, string) (*ovs.Port, error) { return nil, tc.answer })
+			tapSwitch(mockClient, tc.live, nil)
+			if tc.setup != nil {
+				tc.setup(mockClient)
+			}
+
+			require.ErrorContains(t, addTAPPort(svc), tc.answer.Error())
+			_, stays := taps["tap0"]
+			assert.Equal(t, tc.stays, stays)
+			assert.Equal(t, tc.deletes, mockClient.GetCallCount("DeletePortByUUID"))
+			if tc.stays {
+				tapSwitch(mockClient, tc.live, nil)
+				require.NoError(t, deletePort(svc, "tap0"))
+				assert.Empty(t, taps)
+			}
+		})
+	}
+
+	t.Run("request ended", func(t *testing.T) {
+		svc, mockClient := deletePortFixture()
+		taps := fakeTAPs{}
+		svc.netlinkManager = taps
+		ctx, cancel := context.WithCancel(context.Background())
+		mockClient.OnAddPort(func(ctx context.Context, _, _ string) (*ovs.Port, error) {
+			cancel()
+			return nil, ctx.Err()
+		})
+		mockClient.OnGetPort(func(ctx context.Context, _ string) (*ovs.Port, error) {
+			require.NoError(t, ctx.Err())
+			return nil, ovs.ErrPortNotFound
+		})
+		_, err := svc.AddPort(ctx, &platformv1.AddPortRequest{BridgeId: "br0",
+			Config: &platformv1.PortConfig{Name: "tap0", Type: platformv1.PortType_PORT_TYPE_TAP}})
+		require.Error(t, err)
+		assert.Empty(t, taps)
+	})
+}
+
 // TestSDNServiceUnit_DeletePort_ConnectionLost pins that a switch that went away
 // is Unavailable at the lookup and at the delete.
 func TestSDNServiceUnit_DeletePort_ConnectionLost(t *testing.T) {
