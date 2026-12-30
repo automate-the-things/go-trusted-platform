@@ -101,7 +101,8 @@ func NewService(ds *Datastore) (*Service, error) {
 // onto a record that has one writes the fields a create request carries and
 // keeps the rest of the record, its lifecycle state and tenant included; device
 // then shows the stored result. One that would replace the device's serial or
-// EK certificate is ErrBoundDeviceIdentity and leaves the record unchanged.
+// EK certificate is an ErrNetworkPortNotAssignable too and leaves the record
+// unchanged.
 func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if device == nil {
 		return ErrNilDevice
@@ -201,7 +202,7 @@ func setIfGiven[T comparable](field *T, value T) {
 	}
 }
 
-// refuseBoundIdentityChange fails with ErrBoundDeviceIdentity when writing
+// refuseBoundIdentityChange fails with a boundIdentityError when writing
 // device over stored would replace the serial or the EK certificate of a
 // record with a network port. A value the record does not hold yet may be
 // added. The caller holds the device's write lock.
@@ -209,11 +210,14 @@ func refuseBoundIdentityChange(stored, device *entities.Device) error {
 	if stored.NetworkPortID == "" {
 		return nil
 	}
+	refused := func(field string) error {
+		return boundIdentityError{deviceID: stored.ID, field: field, networkPortID: stored.NetworkPortID}
+	}
 	if stored.Serial != "" && device.Serial != stored.Serial {
-		return ErrBoundDeviceIdentity{DeviceID: stored.ID, Field: "serial"}
+		return refused("serial")
 	}
 	if stored.EKCert != "" && strings.TrimSpace(device.EKCert) != strings.TrimSpace(stored.EKCert) {
-		return ErrBoundDeviceIdentity{DeviceID: stored.ID, Field: "ek_cert"}
+		return refused("ek_cert")
 	}
 	return nil
 }

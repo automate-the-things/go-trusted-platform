@@ -1113,9 +1113,8 @@ func deviceStatusError(err error) error {
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
 		deviceClass      entities.ErrInvalidDeviceClass
 		networkPort      device.ErrNetworkPortNotAssignable
-		boundIdentity    device.ErrBoundDeviceIdentity
 	)
-	if errors.As(err, &networkPort) || errors.As(err, &boundIdentity) || errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
+	if errors.As(err, &networkPort) || errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
 		errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||

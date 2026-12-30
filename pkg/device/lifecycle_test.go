@@ -142,7 +142,7 @@ func TestLifecycleService_DisableAfterARefusedCreate(t *testing.T) {
 	f := newLifecycleFixture(t, dev)
 
 	err := f.devices.Create(ctx, &entities.Device{ID: 7, Serial: "SN-OTHER"})
-	require.Equal(t, ErrBoundDeviceIdentity{DeviceID: 7, Field: "serial"}, err)
+	require.Equal(t, boundIdentityError{deviceID: 7, field: "serial", networkPortID: "port-7"}, err)
 
 	res, err := f.service(t).Disable(ctx, 7, "rma")
 	require.NoError(t, err)

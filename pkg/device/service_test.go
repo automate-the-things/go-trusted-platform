@@ -1037,13 +1037,15 @@ func TestService_BoundDeviceKeepsItsIdentity(t *testing.T) {
 			request := tc.request
 			request.ID = 403
 			err := tc.write(ctx, &request)
-			assert.Equal(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: tc.field}, err)
+			assert.Equal(t, boundIdentityError{deviceID: 403, field: tc.field, networkPortID: "tap-403"}, err)
+			var portErr ErrNetworkPortNotAssignable
+			assert.ErrorAs(t, err, &portErr, "the listeners classify the refusal by the exported type")
 			after, err := service.Get(ctx, 403)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
 		})
 	}
-	assert.Contains(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: "serial"}.Error(), "device 403")
+	assert.Contains(t, boundIdentityError{deviceID: 403, field: "serial"}.Error(), "device 403")
 }
 
 // TestService_Create_RestoresABoundDevice: a create with the enrolled identity
@@ -1065,7 +1067,7 @@ func TestService_Create_RestoresABoundDevice(t *testing.T) {
 	}
 
 	err = service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", EKCert: "ek-other"})
-	assert.Equal(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: "ek_cert"}, err)
+	assert.Equal(t, boundIdentityError{deviceID: 403, field: "ek_cert", networkPortID: "tap-403"}, err)
 }
 
 // fillDevice sets every stored field of a device to a value made from seed.

@@ -85,10 +85,8 @@ func isValidation(err error) bool {
 		fwHash      entities.ErrInvalidGoldenFWHash
 		deviceClass entities.ErrInvalidDeviceClass
 		networkPort device.ErrNetworkPortNotAssignable
-		identity    device.ErrBoundDeviceIdentity
 	)
 	return errors.As(err, &vlans) ||
-		errors.As(err, &identity) ||
 		errors.As(err, &networkPort) ||
 		errors.As(err, &retired) ||
 		errors.As(err, &tlsName) ||
