@@ -187,7 +187,7 @@ func TestFileStore_RejectsManifestIDTraversal(t *testing.T) {
 	}
 }
 
-// The tests in this file cover the persistence surface the
+// The tests below cover the persistence surface the
 // AttestationService consumes (RFC 9334 §5.1): typed errors for invalid
 // input, missing and corrupt records, newest-first ordering and the
 // manifest and event filters.
