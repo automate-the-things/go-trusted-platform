@@ -25,9 +25,8 @@ the `cert` and `user` groups.
 | `power-on`, `power-off`, `power-reset`, `power-cycle`, `power-status` | — | daemon REST **or** standalone |
 | `set-boot-device`, `get-boot-device` | — | daemon REST **or** standalone |
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
-| `sensors`, `system-info` | — | daemon REST **or** standalone |
+| `sensors`, `system-info`, `mac` | — | daemon REST **or** standalone |
 | `provision`, `provision-status` | — | daemon REST only |
-| `mac` | — | **standalone only** |
 | `console` | — | **standalone only** |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
 | `cert restore` | `cert` | daemon gRPC SDK only |
@@ -41,7 +40,7 @@ takes is what makes its flags make sense.
 
 | Path | Verbs | Flags it needs |
 |---|---|---|
-| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
+| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, mac, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
 | **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
 | **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
@@ -74,7 +73,7 @@ there is no daemon to host.
 
 ### Daemon-mode flags (raw-HTTP path)
 
-Registered individually on power, boot, media, sensor, system-info,
+Registered individually on power, boot, media, sensor, system-info, mac,
 provision and provision-status verbs.
 
 | Flag | Type | Default | Environment | Meaning |
@@ -313,10 +312,15 @@ the BMC. A profile with no run gives `ErrUnexpectedStatus` with status 404.
 
 ## 8. `platformctl bmc mac`
 
-Standalone only — it takes the standalone flag set and nothing else, and errors
-if `--bmc-host` is absent.
+Daemon or standalone. With `--server-url` and `--profile-id` it reads
+`GET /api/v1/bmc/{profileID}/macs` from `platformd`; with `--bmc-host` it
+connects to the BMC itself. Both flag sets together, or neither, is an error.
 
 ```bash
+platformctl bmc mac \
+    --server-url https://platform.example.com:8443 \
+    --profile-id 42
+
 platformctl bmc mac \
     --bmc-host bmc.example.com \
     --bmc-user ADMIN \
@@ -324,7 +328,10 @@ platformctl bmc mac \
     --bmc-protocol ipmi
 ```
 
-`--output json` prints `{"host": "...", "macs": ["..."]}`, primary MAC first.
+`--output json` prints `{"profile_id": "42", "macs": ["..."]}` through the
+daemon and `{"host": "...", "macs": ["..."]}` standalone, primary MAC first.
+Through the daemon, a controller whose addresses cannot be read out of band
+gives status 501, and one that reports no address gives 404.
 
 Two discovery paths, chosen automatically:
 

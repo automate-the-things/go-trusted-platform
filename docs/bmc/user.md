@@ -56,12 +56,11 @@ defaults and putting them under the platform's control.
 | Persistence | Yes | **No** |
 | Use it for | Everyday operations | Bootstrap, one-off recovery, hardware you have not enrolled yet |
 
-**Do not mix them.** The power, boot-device, virtual-media, sensor and
-system-info commands reject both flag sets together, and reject neither. The
+**Do not mix them.** The power, boot-device, virtual-media, sensor,
+system-info and mac commands reject both flag sets together, and reject neither. The
 `cert` and `user` commands run standalone whenever `--bmc-host` is set.
 
-Two commands are standalone-only: `bmc console` and `bmc mac`. Three are
-daemon-only: `bmc provision`, `bmc enroll` and `bmc cert restore`.
+One command is standalone-only: `bmc console`. Three are daemon-only: `bmc provision`, `bmc enroll` and `bmc cert restore`.
 
 The commands that take `--server-url` identify you by a client certificate:
 pass `--client-cert`, `--client-key` and `--ca-cert`, or set
