@@ -637,6 +637,32 @@ template id on create is assigned by the server. Update replaces the stored
 template, so a field left unset is cleared. Finding a template by name is
 REST-only.
 
+**A template belongs to one tenant.** The template RPCs, sub-opcodes, tools and
+`/api/v1/device/templates` routes are held to the tenant of the caller:
+
+- Create records the caller's tenant on the template. A create or an update
+  whose `tenant_id` names another tenant is refused with `PermissionDenied`
+  (REST `403`); an empty `tenant_id` means the caller's own.
+- Get, update, delete, find by name and create-profile answer another tenant's
+  template as an unknown id: `NotFound`, with the same text.
+- List returns the caller's templates only, and its total counts only those.
+- A create that names a template id the caller cannot use is refused with
+  `AlreadyExists` (REST `409`).
+- The administrator of the system tenant is a caller like any other: it has no
+  right in another tenant's templates.
+- The local operator (the Unix socket's caller, as root or as the daemon's own
+  user) acts in the system tenant. Where no system tenant is configured the
+  operator is refused with `PermissionDenied`.
+- A template stored without a tenant belongs to the system tenant. Where none
+  is configured it belongs to nobody and is answered as an unknown id.
+
+A profile built from a template is stored in the caller's tenant.
+`tenantTemplateService` (`pkg/webservice/v1/device/template_handlers.go`) holds
+this rule for all of them.
+`TestDeviceTemplates_EveryVerbIsHeldToTheTenant`
+(`pkg/api/daemon/device_template_tenant_test.go`) drives each verb on gRPC,
+Unix, QUIC, MCP and REST.
+
 The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
 `ListTemplates`, `UpdateTemplate`, `DeleteTemplate` and
 `CreateProfileFromTemplate`. The messages carry the `DeviceTemplate…` prefix
@@ -1484,11 +1510,11 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 |---|---|---|---|
 | `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
-| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
+| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2); `ErrTemplateIDTaken` — creating a template under an id the caller cannot use (§4) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
 | `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6); `ActivateDevice` for a `revoked` or `suspended` device; assigning a profile to a device whose stored EK certificate gives no binding |
 | `Unauthenticated` | `0x03` `StatusUnauthorized` | 401 | Token missing or invalid; missing or unverified mTLS client certificate |
-| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof |
+| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof; `ErrTemplateTenantForbidden`, `ErrTemplateCallerRefused` — a template request that names another tenant, or whose caller acts in no tenant (§4) |
 | `Unavailable` | `0x0A` `StatusUnavailable` | 503 | A service the operation needs is not wired into the daemon; `ErrTemplateProfileDependency` |
 | `Internal` | `0x04` `StatusInternalError` | 500 | Storage failure and anything unclassified |
 
@@ -1503,7 +1529,7 @@ unassigned opcode in the device range. An operation with no scope entry is
 | Handler set | Function | Differences from the table |
 |---|---|---|
 | Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
-| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
+| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; on the template routes `ErrTemplateTenantForbidden` and `ErrTemplateCallerRefused` → 403, `ErrTemplateIDTaken` → 409; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
 | Webservice attest, challenge, attest-cert, disable and enable routes (`pkg/webservice/v1/device/attestcert_handler.go`) | `writeGRPCStatusError` | the gRPC code of the operation decides, as in the table, but `Unavailable` is `500`, not `503` |
 | Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
 | Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |
