@@ -31,6 +31,18 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md) | Kubernetes client credential plugins: the fields the platform uses, a description and not a copy | `client.authentication.k8s.io/v1`, Kubernetes 1.36 | `pkg/cli/commands/kube/execcredential.go` (request and answer); the command is planned, row `kubernetes-credential-plugin` |
 
+## Network address translation
+
+[nat/README.md](nat/README.md) gives what updates each document and its errata.
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [nat/rfc4787.txt](nat/rfc4787.txt) | Network Address Translation (NAT) Behavioral Requirements for Unicast UDP | RFC 4787, January 2007 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc5382.txt](nat/rfc5382.txt) | NAT Behavioral Requirements for TCP | RFC 5382, October 2008 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc5508.txt](nat/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508, April 2009 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc6888.txt](nat/rfc6888.txt) | Common Requirements for Carrier-Grade NATs (CGNs) | RFC 6888, April 2013 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc7857.txt](nat/rfc7857.txt) | Updates to Network Address Translation (NAT) Behavioral Requirements | RFC 7857, April 2016 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.
@@ -76,6 +88,12 @@ AMD's licence does not allow a copy in this folder, so the entry names the docum
 | Document | Title | Revision | Implemented in |
 |---|---|---|---|
 | [AMD publication 56860](https://www.amd.com/content/dam/amd/en/documents/developer/56860.pdf) | SEV Secure Nested Paging Firmware ABI Specification | pinned at revision 1.58, May 2025 | `pkg/diskimage/measure/snp.go` and `snp_vmsa.go` (predict the launch digest of `SNP_LAUNCH_UPDATE`) |
+
+## Server management
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [redfish/README.md](redfish/README.md) | Redfish Data Model Specification (DMTF DSP0268) with the schemas `ComponentIntegrity` and `Certificate`: named by version, a description and not a copy | DSP0268 2026.2; `ComponentIntegrity` 1.5.0; `Certificate` 1.11.0 | planned, row `device-firmware-inventory` |
 
 ## Other documents
 

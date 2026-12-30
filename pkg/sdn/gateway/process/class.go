@@ -20,12 +20,14 @@
 package process
 
 import (
+	"path/filepath"
 	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 )
 
 // Class is a privilege class. There are two, and the split is the whole
@@ -86,6 +88,10 @@ type Definition struct {
 	// reported up again; when it gives up on this one, it withdraws that
 	// state from the named process. Empty follows nothing.
 	Follows string
+	// Admits names the processes whose calls this one admits beside the
+	// supervisor's. The supervisor registers each live one's identity with
+	// it (SetPeers). Empty admits the supervisor alone.
+	Admits []string
 	// StateDir is the directory under the gatewayd data directory
 	// (--data-dir) the process writes its own state to. The supervisor
 	// creates it before every launch, owned by the credentials the process
@@ -97,6 +103,11 @@ type Definition struct {
 	// them root-owned; the supervisor hands each that exists to the
 	// process's credentials before every launch, keeping its content.
 	StateFiles []string
+	// DesiredFile is the file in StateDir the process keeps the last desired
+	// configuration it applied in, and applies again at start. Empty keeps
+	// none: the supervisor's re-send and the control plane are then the only
+	// sources of what the process applies.
+	DesiredFile string
 	// WatchdogInterval is how often the process must send WATCHDOG=1 once
 	// it is ready. The supervisor passes it to the child as WATCHDOG_USEC;
 	// a child silent for a whole interval is stopped and restarted under
@@ -128,6 +139,10 @@ var datapathFamilies = append(slices.Clone(serviceFamilies), unix.AF_PACKET)
 // WireGuardProcess is the `wireguard` process row: the one process that
 // owns the management VPN's WireGuard hub and serves VPNPlaneService.
 const WireGuardProcess = "wireguard"
+
+// RIBProcess is the `rib` process row: the one process that writes kernel
+// routes and rules and serves RouteService.
+const RIBProcess = gateway.ServiceRIB
 
 var definitions = []Definition{
 	{
@@ -166,6 +181,8 @@ var definitions = []Definition{
 		// removed groups' VIPs deletes only what it records.
 		StateDir:   gateway.FHRPStateDir,
 		StateFiles: []string{gateway.FHRPInventoryFile},
+		// The load-balancer and NAT sections it applied, fhrp/desired.json.
+		DesiredFile: gateway.DesiredConfigFile,
 	},
 	{
 		// The nftables host packet filter, out of the datapath (#2610
@@ -183,6 +200,21 @@ var definitions = []Definition{
 		Supervised:      true,
 	},
 	{
+		// The one writer of kernel routes and rules, enabled with any
+		// service that produces routes. It parses nothing from the network:
+		// AF_UNIX for its IPC and AF_NETLINK for the routes.
+		Name:            RIBProcess,
+		Class:           ClassKernel,
+		Services:        []string{gateway.ServiceRIB},
+		Capabilities:    []uintptr{unix.CAP_NET_ADMIN},
+		AddressFamilies: []uint32{unix.AF_UNIX, unix.AF_NETLINK},
+		MemoryMax:       128 << 20,
+		CPUMax:          "100000 100000",
+		Supervised:      true,
+		// The route producers' processes: tunnels and BGP.
+		Admits: []string{"datapath", "routing"},
+	},
+	{
 		Name:     WireGuardProcess,
 		Class:    ClassKernel,
 		Services: []string{gateway.ServiceVPNWireGuard},
@@ -198,6 +230,8 @@ var definitions = []Definition{
 		// A hung plane is restarted like a crashed one; the supervisor's
 		// exit hook deletes the hub before the relaunch.
 		WatchdogInterval: 10 * time.Second,
+		// The vpn process installs its leases' peers here.
+		Admits: []string{"vpn"},
 	},
 	{
 		Name:            "routing",
@@ -298,7 +332,9 @@ var definitions = []Definition{
 		ReconcilesDesired: true,
 		// Its peers live in the wireguard process's plane.
 		Follows: WireGuardProcess,
-		// Its revocation journal, vpn/pending-revocations.json.
+		// Its revocation journal, vpn/pending-revocations.json. It names no
+		// DesiredFile: which peers it admits comes from the control plane at
+		// each start, so a peer revoked while it was down stays out.
 		StateDir:   "vpn",
 		StateFiles: []string{gateway.VPNRevocationJournalFile},
 	},
@@ -336,6 +372,16 @@ func DefinitionForService(service string) (Definition, error) {
 	return def, nil
 }
 
+// DesiredPath is where the process keeps the last desired configuration it
+// applied, under the gatewayd data directory dataDir, or "" for a process
+// that keeps none and for a gatewayd with no data directory.
+func (d Definition) DesiredPath(dataDir string) string {
+	if d.DesiredFile == "" || dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, d.StateDir, d.DesiredFile)
+}
+
 // DefinitionByName returns a process definition by process name.
 func DefinitionByName(name string) (Definition, error) {
 	def, ok := byName[name]
@@ -366,6 +412,17 @@ func (d Definition) ServicesFor(enabled []string) []string {
 		}
 	}
 	return out
+}
+
+// Producer returns the route producer the process hosts; ok is false for a
+// process that hosts none. No process hosts two: its connection names one.
+func (d Definition) Producer() (producer rib.Producer, ok bool) {
+	for _, service := range d.Services {
+		if producer, ok = gateway.RouteProducer(service); ok {
+			return producer, true
+		}
+	}
+	return "", false
 }
 
 // Processes returns the processes needed to host the enabled services, in

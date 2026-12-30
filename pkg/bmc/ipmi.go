@@ -761,6 +761,8 @@ func definitiveIPMIError(err error) bool {
 
 // ensureRedfishClient lazily creates a Redfish client for virtual media operations.
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
+// A config with a nonstandard IPMI port is refused before any connection:
+// port 443 may be another controller's (see checkAlternatePort).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
 // When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
@@ -774,9 +776,12 @@ func (c *ipmiClient) ensureRedfishClient() error {
 	if c.redfishClient != nil {
 		return nil
 	}
+	if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+		return err
+	}
 	redfishConfig := &Config{
 		Address:  c.config.Address,
-		Port:     443,
+		Port:     redfishProbePort,
 		Username: c.config.Username,
 		Password: c.config.Password,
 		Protocol: ProtocolRedfish,
@@ -852,8 +857,9 @@ func (c *ipmiClient) UnmountVirtualMedia(ctx context.Context) error {
 
 // VirtualMediaStatus returns virtual media status via Redfish.
 // Falls back to a default "not mounted" status if Redfish is unavailable. A
-// controller that refuses TLS 1.3 is an error (ErrTLS13Required), not an
-// unmounted drive: its media state is unknown.
+// controller that refuses TLS 1.3 is an error (ErrTLS13Required), and so is a
+// nonstandard IPMI port, whose Redfish service is not known (ErrInvalidConfig,
+// see checkAlternatePort): the media state is unknown, not unmounted.
 func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
@@ -862,6 +868,9 @@ func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo,
 	if acqErr != nil {
 		if refused, ok := tls13Refused(acqErr); ok {
 			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
+		if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+			return nil, err
 		}
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}
@@ -884,7 +893,7 @@ func (c *ipmiClient) GetSensors(ctx context.Context) ([]SensorReading, error) {
 }
 
 // getSensorsOnce is one attempt of GetSensors.
-func (c *ipmiClient) getSensorsOnce(_ context.Context) ([]SensorReading, error) {
+func (c *ipmiClient) getSensorsOnce(ctx context.Context) ([]SensorReading, error) {
 	release, acqErr := c.acquire()
 	if acqErr != nil {
 		return nil, acqErr
@@ -896,6 +905,9 @@ func (c *ipmiClient) getSensorsOnce(_ context.Context) ([]SensorReading, error) 
 	}
 	sensors := make([]SensorReading, 0, len(records))
 	for i := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, ErrSensorRead{Cause: err}
+		}
 		rec := &records[i]
 		reading, err := c.readSensor(rec.SensorNumber)
 		if sessionLost(err) {
@@ -920,9 +932,27 @@ func (c *ipmiClient) getSensorsOnce(_ context.Context) ([]SensorReading, error) 
 	return sensors, nil
 }
 
-// GetSystemInfo returns system identification from IPMI Device ID and FRU data.
+// GetSystemInfo returns system identification from IPMI Device ID and FRU data,
+// and the health of the machine from its sensors.
 func (c *ipmiClient) GetSystemInfo(ctx context.Context) (*SystemInfo, error) {
-	return retryUnsent(func() (*SystemInfo, error) { return c.getSystemInfoOnce(ctx) })
+	info, err := retryUnsent(func() (*SystemInfo, error) { return c.getSystemInfoOnce(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	info.Health = c.sensorHealth(ctx)
+	return info, nil
+}
+
+// sensorHealth returns the worst status among the sensor readings, or
+// healthUnknown when the sensors cannot be read before ctx ends.
+func (c *ipmiClient) sensorHealth(ctx context.Context) string {
+	readings, err := c.GetSensors(ctx)
+	if err != nil {
+		c.logger.Debug("bmc: sensor read failed, machine health unknown",
+			slog.String("error", err.Error()))
+		return healthUnknown
+	}
+	return worstSensorHealth(readings)
 }
 
 // getSystemInfoOnce is one attempt of GetSystemInfo.
@@ -1190,6 +1220,18 @@ func (c *ipmiClient) Close() error {
 	return consoleErr
 }
 
+// errSDRWalkStalled indicates a Get SDR walk whose next record id was already
+// read: the BMC would loop forever, and the records read so far need not be
+// the whole repository.
+type errSDRWalkStalled struct {
+	recordID uint16
+	read     int
+}
+
+func (e errSDRWalkStalled) Error() string {
+	return fmt.Sprintf("bmc: SDR walk stalled: record %d was offered again after %d reads", e.recordID, e.read)
+}
+
 // readSDRRepository reads all Full Sensor Records (type 0x01) from the SDR repository.
 func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 	// Get SDR Repository Info to learn record count.
@@ -1217,8 +1259,14 @@ func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 
 	records := make([]sdrFullSensorRecord, 0, recordCount)
 	nextRecordID := uint16(0x0000)
+	visited := make(map[uint16]struct{}, recordCount)
 
 	for nextRecordID != 0xFFFF {
+		if _, repeated := visited[nextRecordID]; repeated {
+			return nil, errSDRWalkStalled{recordID: nextRecordID, read: len(visited)}
+		}
+		visited[nextRecordID] = struct{}{}
+
 		// Read entire SDR record. Requesting 0xFF bytes gets the full record.
 		getReq := make([]byte, 6)
 		binary.LittleEndian.PutUint16(getReq[0:2], reservationID)

@@ -119,7 +119,7 @@ func TestPerfRouter_ConntrackBadZone(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("zone=%q status = %d, want 400 (body=%s)", value, rec.Code, rec.Body.String())
 			}
-			if svc.calls != 0 {
+			if svc.calls.Load() != 0 {
 				t.Fatalf("zone=%q reached the backend", value)
 			}
 		})
@@ -142,7 +142,7 @@ func TestPerfRouter_MalformedQueryRefused(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 			}
-			if svc.calls != 0 {
+			if svc.calls.Load() != 0 {
 				t.Fatalf("a malformed query reached the backend")
 			}
 		})
@@ -160,7 +160,7 @@ type mockPerfFlowsService struct {
 }
 
 func (m *mockPerfFlowsService) GetPerfFlows(ctx context.Context, req *platformv1.GetPerfFlowsRequest) (*platformv1.GetPerfFlowsResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.flowsFunc != nil {
 		return m.flowsFunc(ctx, req)
 	}
@@ -259,12 +259,12 @@ func TestPerfRouter_FlowsBodyRefused(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.want, rec.Body.String())
 			}
-			wantCalls := 0
+			wantCalls := int64(0)
 			if tc.want == http.StatusOK {
 				wantCalls = 1
 			}
-			if svc.calls != wantCalls {
-				t.Fatalf("backend called %d times, want %d", svc.calls, wantCalls)
+			if svc.calls.Load() != wantCalls {
+				t.Fatalf("backend called %d times, want %d", svc.calls.Load(), wantCalls)
 			}
 		})
 	}
@@ -299,8 +299,8 @@ func TestPerfRouter_FlowsErrors(t *testing.T) {
 	t.Run("no guard", func(t *testing.T) {
 		svc := &mockPerfFlowsService{}
 		rec := serveGateway(t, newGatewayStatusTestRouter(t, svc, nil), http.MethodPost, perfFlowsPath, rest.PerfFlowsRequest{})
-		if rec.Code != http.StatusForbidden || svc.calls != 0 {
-			t.Fatalf("status = %d with %d backend calls, want 403 with none", rec.Code, svc.calls)
+		if rec.Code != http.StatusForbidden || svc.calls.Load() != 0 {
+			t.Fatalf("status = %d with %d backend calls, want 403 with none", rec.Code, svc.calls.Load())
 		}
 	})
 }
@@ -317,8 +317,8 @@ func TestPerfRouter_FlowsIsNotAGet(t *testing.T) {
 			t.Errorf("%s = %d, want no route", method, rec.Code)
 		}
 	}
-	if svc.calls != 0 {
-		t.Fatalf("backend called %d times without a POST", svc.calls)
+	if svc.calls.Load() != 0 {
+		t.Fatalf("backend called %d times without a POST", svc.calls.Load())
 	}
 }
 

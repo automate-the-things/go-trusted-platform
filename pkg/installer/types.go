@@ -15,6 +15,7 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/seedtrust"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
 
@@ -662,6 +664,13 @@ type Config struct {
 	// the BMC clients match on it, and the installer must carry the same
 	// identity so both sides resolve the same quirk entry.
 	HardwarePartNumber string `yaml:"hardware-part-number,omitempty" json:"hardware_part_number,omitempty" mapstructure:"hardware-part-number"`
+
+	// SeedTrustKey is the path of the PEM file with the public key the node
+	// checks its seed against, or the two keys of a hybrid seed. Their
+	// digests go into the signed kernel command line as platform_seed_trust.
+	// Empty means the node signs its own seed at first start, which a FIPS
+	// build does not accept (ErrSeedTrustKeyRequired).
+	SeedTrustKey string `yaml:"seed-trust-key,omitempty" json:"seed_trust_key,omitempty" mapstructure:"seed-trust-key"`
 }
 
 // HardwareIdentity returns the quirk-matching identity carried by the
@@ -1131,8 +1140,28 @@ func (nc *NetworkConfig) Validate(plan *netplan.Plan) error {
 	return nc.validateReferenceNetwork(plan)
 }
 
+// ErrSeedTrustKeyRequired is a FIPS build whose configuration names no seed
+// trust key: its node would sign its own seed.
+var ErrSeedTrustKeyRequired = errors.New("a FIPS build needs the public key its nodes check their seed against: set seed-trust-key")
+
+// ErrSeedTrustInUKICmdline is a uki.cmdline that sets platform_seed_trust. The
+// installer makes that parameter from SeedTrustKey and from nothing else.
+var ErrSeedTrustInUKICmdline = errors.New("uki.cmdline sets " + seedtrust.Param + ": name the key file in seed-trust-key instead")
+
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	if c.OS.FIPS && c.SeedTrustKey == "" {
+		return ErrSeedTrustKeyRequired
+	}
+	return nil
+}
+
+// validate is Validate without the demand for a seed trust key, for a
+// configuration that is written out as a template before its key is known.
+func (c *Config) validate() error {
 	if c.Disk == nil {
 		return ErrInvalidConfig("disk configuration is required")
 	}
@@ -1169,6 +1198,11 @@ func (c *Config) Validate() error {
 		}
 	}
 	// UKI configuration is optional - it can be handled externally
+	if c.UKI != nil {
+		if _, err := seedtrust.FromCmdline(c.UKI.Cmdline); !errors.Is(err, seedtrust.ErrNoMeasuredKey) {
+			return ErrSeedTrustInUKICmdline
+		}
+	}
 	return nil
 }
 
@@ -1273,4 +1307,8 @@ type DiskInfo struct {
 	LVMVolumeGroup   string
 	LVMLogicalVolume string
 	LVMDevice        string // /dev/mapper/vg-lv
+
+	// rootNotMounted is set while setupDisk has not mounted the root
+	// filesystem. Whatever is mounted at /mnt then belongs to the host.
+	rootNotMounted bool
 }

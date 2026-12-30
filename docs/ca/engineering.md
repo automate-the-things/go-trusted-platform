@@ -243,6 +243,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp
@@ -458,6 +459,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/1/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp

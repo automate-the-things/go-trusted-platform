@@ -864,11 +864,15 @@ func TestBMCGetSystemInfo_HappyPath(t *testing.T) {
 		FirmwareVersion: "1.0",
 		BIOSVersion:     "2.0",
 		PowerState:      bmc.PowerStateOn,
+		Health:          "critical",
 	}}
 	svc := newTestService(fake, nil)
 	resp, err := svc.GetSystemInfo(context.Background(), &platformv1.BMCGetSystemInfoRequest{ProfileId: 1})
 	if err != nil {
 		t.Fatalf("GetSystemInfo: %v", err)
+	}
+	if resp.GetHealth() != "critical" {
+		t.Errorf("health = %q, want critical", resp.GetHealth())
 	}
 	if resp.GetManufacturer() != "Supermicro" || resp.GetProduct() != "X10" ||
 		resp.GetSerialNumber() != "ABC" || resp.GetFirmwareVersion() != "1.0" ||

@@ -515,13 +515,62 @@ func convertToOpenFlow(flow *FlowMod) (*openflow.FlowMod, error) {
 	return ofFlow, nil
 }
 
-// ValidateFlowMod reports whether flow converts to an OpenFlow flow mod (cookie, match and actions), without contacting a switch.
+// ErrCTWithoutIPType is returned for a flow with a ct action whose match
+// fixes neither IPv4 nor IPv6. Open vSwitch refuses such a flow.
+type ErrCTWithoutIPType struct {
+	Match string
+}
+
+// Error implements the error interface.
+func (e *ErrCTWithoutIPType) Error() string {
+	return "ovs: a ct action needs a match on IPv4 or IPv6, match is " + strconv.Quote(e.Match)
+}
+
+// ValidateFlowMod reports whether flow converts to an OpenFlow flow mod
+// (cookie, match and actions) that encodes, without contacting a switch. It
+// refuses a ct action on a match that fixes no IP version, as the switch does.
 func ValidateFlowMod(flow *FlowMod) error {
 	if flow == nil {
 		return ErrInvalidFlow
 	}
-	_, err := convertToOpenFlow(flow)
+	ofFlow, err := convertToOpenFlow(flow)
+	if err != nil {
+		return err
+	}
+	if hasCTAction(ofFlow) && !matchesIP(ofFlow.Match) {
+		return &ErrCTWithoutIPType{Match: flow.Match}
+	}
+	_, err = ofFlow.MarshalBinary()
 	return err
+}
+
+// hasCTAction reports whether flow sends packets through conntrack.
+func hasCTAction(flow *openflow.FlowMod) bool {
+	for _, instruction := range flow.Instructions {
+		apply, ok := instruction.(*openflow.InstructionApplyActions)
+		if !ok {
+			continue
+		}
+		for _, action := range apply.Actions {
+			if _, ok := action.(*openflow.ActionCT); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchesIP reports whether match fixes the Ethernet type to IPv4 or IPv6.
+func matchesIP(match *openflow.Match) bool {
+	const ethTypeIPv4, ethTypeIPv6 = 0x0800, 0x86dd
+	for _, field := range match.Fields {
+		if field.Class != openflow.OFPXMCOpenflowBasic || field.Field != openflow.OFPXMTOFBEthType {
+			continue
+		}
+		ethType := openflow.ByteOrder.Uint16(field.Value)
+		return !field.HasMask && (ethType == ethTypeIPv4 || ethType == ethTypeIPv6)
+	}
+	return false
 }
 
 // parseMatchString parses ovs-ofctl style match string into OpenFlow match
@@ -1753,6 +1802,8 @@ var setFieldParsers = map[string]setFieldParser{
 	"nw_dst":   ipv4SetField(openflow.OFPXMTOFBIPv4Dst),
 	"ipv4_src": ipv4SetField(openflow.OFPXMTOFBIPv4Src),
 	"ipv4_dst": ipv4SetField(openflow.OFPXMTOFBIPv4Dst),
+	"ipv6_src": ipv6SetField(openflow.OFPXMTOFBIPv6Src),
+	"ipv6_dst": ipv6SetField(openflow.OFPXMTOFBIPv6Dst),
 }
 
 // macSetField parses a MAC for an Ethernet address field.
@@ -1774,6 +1825,18 @@ func ipv4SetField(field uint8) setFieldParser {
 			return 0, nil, &MessageError{Msg: fmt.Sprintf("invalid IPv4 address: %s", value)}
 		}
 		b := addr.As4()
+		return field, b[:], nil
+	}
+}
+
+// ipv6SetField parses an IPv6 address for an IPv6 address field.
+func ipv6SetField(field uint8) setFieldParser {
+	return func(value string) (uint8, []byte, error) {
+		addr, err := netip.ParseAddr(value)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return 0, nil, &MessageError{Msg: fmt.Sprintf("invalid IPv6 address: %s", value)}
+		}
+		b := addr.As16()
 		return field, b[:], nil
 	}
 }
@@ -1880,7 +1943,8 @@ func parseCTAction(spec string) (*openflow.ActionCT, error) {
 
 // parseNATAction parses a nat(...) specification nested inside a ct action.
 // Grammar: nat(src=IP[-IP][:pmin-pmax]) for source NAT and nat(dst=IP[:port])
-// for destination NAT. IPv4 only, matching the encoder.
+// for destination NAT. An IPv6 address with a port is written in brackets,
+// nat(dst=[2001:db8::1]:80), as ovs-ofctl does.
 func parseNATAction(spec string) (*openflow.ActionNAT, error) {
 	if !strings.HasPrefix(spec, "nat(") || !strings.HasSuffix(spec, ")") {
 		return nil, &MessageError{Msg: fmt.Sprintf("invalid nat action: %s", spec)}
@@ -1892,7 +1956,7 @@ func parseNATAction(spec string) (*openflow.ActionNAT, error) {
 		return nil, &MessageError{Msg: fmt.Sprintf("invalid nat argument: %s", spec)}
 	}
 
-	addrPart, portPart, hasPorts := strings.Cut(value, ":")
+	addrPart, portPart, hasPorts := cutNATPorts(value)
 
 	switch dir {
 	case "src":
@@ -1936,13 +2000,38 @@ func parseNATAction(spec string) (*openflow.ActionNAT, error) {
 	return nil, &MessageError{Msg: fmt.Sprintf("invalid nat direction: %s", dir)}
 }
 
-// parseNATAddr parses an IPv4 address for a NAT range endpoint.
+// parseNATAddr parses an IPv4 address, or an IPv6 address with or without
+// brackets, for a NAT range endpoint.
 func parseNATAddr(s string) (netip.Addr, error) {
+	if inner, ok := strings.CutPrefix(s, "["); ok {
+		if inner, ok = strings.CutSuffix(inner, "]"); !ok || !strings.Contains(inner, ":") {
+			return netip.Addr{}, &MessageError{Msg: fmt.Sprintf("invalid nat address: %s", s)}
+		}
+		s = inner
+	}
 	addr, err := netip.ParseAddr(s)
-	if err != nil || !addr.Is4() {
-		return netip.Addr{}, &MessageError{Msg: fmt.Sprintf("invalid nat IPv4 address: %s", s)}
+	if err != nil || addr.Is4In6() || addr.Zone() != "" {
+		return netip.Addr{}, &MessageError{Msg: fmt.Sprintf("invalid nat address: %s", s)}
 	}
 	return addr, nil
+}
+
+// cutNATPorts splits a NAT range into its addresses and its ports. The
+// colons of an IPv6 address are not a port separator: after a bracketed
+// address the separator follows the last bracket, and an unbracketed IPv6
+// address has no port.
+func cutNATPorts(value string) (string, string, bool) {
+	if end := strings.LastIndex(value, "]"); end >= 0 {
+		ports, ok := strings.CutPrefix(value[end+1:], ":")
+		if !ok {
+			return value, "", false
+		}
+		return value[:end+1], ports, true
+	}
+	if strings.Count(value, ":") > 1 {
+		return value, "", false
+	}
+	return strings.Cut(value, ":")
 }
 
 // parseNATPortRange parses "pmin-pmax" or a single "pmin".

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
@@ -75,6 +76,53 @@ func testLease() *vpn.Lease {
 		DataPlane: vpn.DataPlaneMASQUE,
 		Address:   netip.MustParsePrefix("100.64.0.7/32"),
 		Keys:      vpn.PeerKeys{ClientCertificateSHA256: []byte{0xab, 0xcd}},
+	}
+}
+
+// The client replaces a lost connection by itself, and a restarted child is
+// always a connection with a higher number.
+func TestDatapathPlane_ARestartedChildIsANewConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv, client := serve(t, &fakeNode{state: gateway.GatewayStateRunning}, Policy{})
+	p, err := vpn.NewDatapathPlane(vpn.DataPlaneMASQUE, client)
+	if err != nil {
+		t.Fatalf("NewDatapathPlane: %v", err)
+	}
+	first, err := p.WaitPeerConnection(ctx, 0)
+	if err != nil || first != 1 {
+		t.Fatalf("first connection = %d, %v; want 1", first, err)
+	}
+
+	unchanged, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	if n, err := p.WaitPeerConnection(unchanged, first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("an unchanged connection = %d, %v; want the wait to end with its context", n, err)
+	}
+
+	srv.Stop()
+	next := NewServer(&fakeNode{state: gateway.GatewayStateRunning}, Policy{})
+	if err := next.Listen(client.path, 0o600, -1); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- next.Serve() }()
+	t.Cleanup(func() {
+		next.Stop()
+		if err := <-served; err != nil {
+			t.Errorf("Serve returned %v", err)
+		}
+	})
+	second, err := p.WaitPeerConnection(ctx, first)
+	if err != nil || second <= first {
+		t.Fatalf("connection after the restart = %d, %v; want above %d", second, err, first)
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := p.WaitPeerConnection(ctx, second); !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("a closed client = %v; want ErrClientClosed", err)
 	}
 }
 

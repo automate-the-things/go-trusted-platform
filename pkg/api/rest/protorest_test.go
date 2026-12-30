@@ -158,6 +158,29 @@ func TestDecodeProtoParams(t *testing.T) {
 	}
 }
 
+// A query string that does not parse is an error, not a request without the
+// parameters that could not be read.
+func TestDecodeQueryParams(t *testing.T) {
+	decode := func(query string) (*platformv1.ListVMsRequest, error) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.URL.RawQuery = query
+		msg := &platformv1.ListVMsRequest{}
+		return msg, DecodeQueryParams(req, msg)
+	}
+	msg, err := decode("pagination.page=2&pagination.pageSize=25")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, msg.GetPagination().GetPage())
+	assert.EqualValues(t, 25, msg.GetPagination().GetPageSize())
+
+	for _, query := range []string{"pagination.page=%zz", "%zz=1", "pagination.page=2;pagination.pageSize=1"} {
+		msg, err := decode(query)
+		var invalid ErrInvalidQueryParameter
+		require.ErrorAs(t, err, &invalid, query)
+		assert.Equal(t, query, invalid.Value)
+		assert.Nil(t, msg.GetPagination(), query)
+	}
+}
+
 func TestProtoRESTErrors(t *testing.T) {
 	t.Run("ErrInvalidQueryParameter", func(t *testing.T) {
 		err := ErrInvalidQueryParameter{Name: "handle", Value: "-1", Reason: "not a valid uint32"}

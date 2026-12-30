@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -566,10 +567,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 	}
 
-	// Create a default in-memory IPAM allocator. This allows IPAM pool CRUD to
-	// work over all transports even when no persistent backend is configured.
-	// Production deployments replace this with a QuicBaaS-backed allocator.
-	defaultIPAM := ipambackends.NewMemoryBackend()
+	// Every transport serves the one IPAM allocator the application filled at
+	// start: a second one would hide the seeded pools and keep a pool made
+	// through the API out of the configured backend. Without one (the SDN
+	// start built no IPAM) pool CRUD still works, from memory.
+	ipamAllocator := config.IPAMAllocator
+	if ipamAllocator == nil {
+		ipamAllocator = ipambackends.NewMemoryBackend()
+	}
 
 	// Build the local gateway perf backend when the daemon has OVS access.
 	// The perf service measures REAL flow programming (timed
@@ -604,7 +609,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("Gateway LB, NAT64 and perf served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
-	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
+	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(ipamAllocator))...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)
 	}
@@ -790,12 +795,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(caHolder),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(caHolder),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -896,6 +896,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("IDevID gRPC service wired to app.TPM")
 	} else {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
+	}
+	if config.App != nil {
+		idevidService.SetPlatformDir(config.App.PlatformDir)
 	}
 
 	idevidService.SetCASource(caHolder.Get)
@@ -1348,9 +1351,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 		// Wire the full gateway QUIC adapter so that IPAM pool CRUD (sub-opcodes
 		// 0x08, 0x0C-0x0F) and zone operations (0x10-0x14) are both served over QUIC.
-		// defaultIPAM is the in-memory allocator created above. zoneSvcInstance may
-		// be nil — zone methods degrade to StatusUnavailable in that case.
-		quicGatewaySvc := newFullGatewayQUICAdapter(defaultIPAM, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
+		// ipamAllocator is the one the gRPC, REST and MCP transports serve.
+		// zoneSvcInstance may be nil — zone methods degrade to
+		// StatusUnavailable in that case.
+		quicGatewaySvc := newFullGatewayQUICAdapter(ipamAllocator, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
 		gatewayQUICHandler := quic.NewGatewayHandler(quicLogger, quicGatewaySvc)
 		// The perf sub-opcodes (0x36-0x38) read the shared gateway service's
 		// perf backend like every other transport; with none wired they
@@ -4266,6 +4270,21 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
+}
+
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
+	}
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

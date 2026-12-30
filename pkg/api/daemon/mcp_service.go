@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -26,6 +27,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1172,6 +1175,15 @@ func (p *MCPServiceProvider) SDNListBridges(ctx context.Context) ([]interface{},
 	return result, nil
 }
 
+// SDNGetNetworkTopology implements mcp.SDNTopologyProvider. It is the one
+// read sdn_get_topology needs, so the provider hands out no SDN servicer.
+func (p *MCPServiceProvider) SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	if p.sdnService == nil {
+		return nil, mcp.ErrAppServiceNotConfigured{Service: "sdn"}
+	}
+	return p.sdnService.GetNetworkTopology(ctx, req)
+}
+
 // SDNCreateBridge creates an SDN bridge.
 func (p *MCPServiceProvider) SDNCreateBridge(ctx context.Context, bridgeName string) error {
 	if p.sdnService == nil {
@@ -2100,29 +2112,48 @@ func (p *MCPServiceProvider) KMSGetKey(ctx context.Context, keyID string, versio
 	return resp.Key, nil
 }
 
-// KMSListKeys lists all keys in the KMS.
-func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error) {
+// KMSListKeys lists the keys of the KMS, sorted by ID, one page at a time. The
+// cursor is the next_cursor of the page before.
+//
+// The key service cuts its answer at a limit and gives no cursor to go on
+// from. So when one answer does not hold every key, the provider reads them all
+// and cuts the page itself, as the gRPC service does.
+func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error) {
 	if p.kmsService == nil {
 		return nil, ErrServiceNotAvailable{Service: "kms"}
 	}
 
-	pageSize := limit
-	if pageSize == 0 {
+	pageSize := min(limit, math.MaxInt32)
+	if pageSize <= 0 {
 		pageSize = 50
 	}
 
-	resp, err := p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{
-		Limit: pageSize,
-	})
+	req := &baasservice.ListKeysRequest{Limit: pageSize}
+	if cursor != "" {
+		req.Limit = math.MaxInt32
+	}
+	resp, err := p.kmsService.ListKeys(ctx, req)
+	if err == nil && resp.HasMore && req.Limit < math.MaxInt32 {
+		resp, err = p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{Limit: math.MaxInt32})
+	}
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "ListKeys", Cause: err}
 	}
 
+	keys := slices.Clone(resp.Keys)
+	slices.SortStableFunc(keys, func(a, b *baasservice.KeyHandle) int {
+		return cmp.Or(cmp.Compare(a.KeyID, b.KeyID), cmp.Compare(a.Version, b.Version))
+	})
+	start, end, nextCursor, hasMore, err := paginateKMSOffset(len(keys), int32(pageSize), cursor)
+	if err != nil {
+		return nil, err
+	}
+
 	return map[string]interface{}{
-		"keys":        resp.Keys,
+		"keys":        keys[start:end],
 		"total_count": resp.TotalCount,
-		"has_more":    resp.HasMore,
-		"next_cursor": resp.NextCursor,
+		"has_more":    hasMore,
+		"next_cursor": nextCursor,
 	}, nil
 }
 
