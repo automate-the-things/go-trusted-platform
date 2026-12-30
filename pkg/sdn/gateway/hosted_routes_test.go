@@ -113,7 +113,8 @@ func ribGateway(t *testing.T) *Gateway {
 func TestHostedRoutes_EveryStartOfRibIsASession(t *testing.T) {
 	gw := ribGateway(t)
 	routes := &hostedRoutes{gateway: gw}
-	ctx := context.Background()
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
 
 	first, err := routes.WaitSession(ctx, 0)
 	require.NoError(t, err)
