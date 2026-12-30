@@ -961,25 +961,27 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		return err
 	}
 
+	// The quota store knows of the delete before the guest is stopped: a store
+	// that does not answer refuses the delete, and the guest runs on.
+	keepQuota, err := qemuInst.hold.StartDelete(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Stop if running or suspended
 	if currentState == StateRunning || currentState == StateSuspended {
 		qemuInst.mu.Unlock()
 		err := o.Stop(ctx, instanceID)
 		qemuInst.mu.Lock()
 		if err != nil {
+			keepQuota()
 			return err
 		}
 		// Another delete can have finished while the lock was released.
 		if _, err := o.lifecycle.GetState(instanceID); err != nil {
+			keepQuota()
 			return err
 		}
-	}
-
-	// The quota store knows of the delete before anything is removed, so the
-	// amounts are returned also when this node does not come back.
-	keepQuota, err := qemuInst.hold.StartDelete(ctx)
-	if err != nil {
-		return err
 	}
 
 	// Update state to deleting
