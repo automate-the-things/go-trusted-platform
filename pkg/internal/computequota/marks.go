@@ -465,6 +465,7 @@ func (h *Hold) Adopt(ctx context.Context, id string) error {
 		return err
 	}
 	place := scope + "/" + id
+	h.adopted = place
 	err = h.mark(ctx, "adopt allocation", func(_ *quota.Record, held []*quota.Reservation) error {
 		for _, r := range held {
 			if token, _ := markOf(r.Purpose.Kind, markReceiving); token != h.claim {
@@ -489,25 +490,26 @@ func (h *Hold) Refuse(ctx context.Context) {
 	if h == nil {
 		return
 	}
-	h.guard.moved.Store(h.Ref(), homeward{purposeID: h.id + "@" + h.source, claim: h.claim})
+	h.guard.moved.Store(h.Ref(), homeward{purposeID: h.id + "@" + h.source, claim: h.claim, adopted: h.adopted})
 	h.guard.retryPending(ctx)
 }
 
 // homeward is a transfer that did not happen: the allocation goes back to the
 // purpose it had. claim is the token of the receiver that refused the VM, and
 // empty when the VM's own node withdraws the transfer.
-type homeward struct{ purposeID, claim string }
+type homeward struct{ purposeID, claim, adopted string }
 
 // apply writes the allocation back, unless another receiver has it since.
-func (w homeward) apply(scope string, held []*quota.Reservation) {
+func (w homeward) apply(held []*quota.Reservation) {
 	for _, r := range held {
 		token, claimed := markOf(r.Purpose.Kind, markReceiving)
 		_, moving := markOf(r.Purpose.Kind, markMoving)
 		allocation, place, _, _, _ := location(r.Purpose.ID)
 		back := allocation+"@"+place == w.purposeID && (moving || claimed)
 		if w.claim != "" {
-			// An Adopt whose answer was lost may have moved it here.
-			back = (claimed && token == w.claim) || strings.HasPrefix(place, scope+"/")
+			// An Adopt whose answer was lost may have moved it here. The VM
+			// may also have come since with a later receiver, which keeps it.
+			back = (claimed && token == w.claim) || (w.adopted != "" && place == w.adopted)
 		}
 		if back {
 			r.Purpose = quota.Purpose{Kind: kindOf(r.Purpose.Kind), ID: w.purposeID}

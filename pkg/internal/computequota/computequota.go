@@ -232,6 +232,8 @@ type Hold struct {
 	// claim is the receiver's token of an allocation that is taken over, and
 	// source the place it comes from.
 	claim, source string
+	// adopted is the place the receiver asked the store to move it to.
+	adopted string
 
 	mu       sync.Mutex
 	reserved int       // reservations that are not committed yet
@@ -468,7 +470,7 @@ func (g *Guard) retryPending(ctx context.Context) {
 	ctx, cancel := settleContext(ctx)
 	defer cancel()
 	g.settleAll(ctx, &g.moved, func(_ *quota.Record, held []*quota.Reservation, back any) {
-		back.(homeward).apply(g.known(), held)
+		back.(homeward).apply(held)
 	})
 	g.settleAll(ctx, &g.gone, func(record *quota.Record, held []*quota.Reservation, _ any) {
 		giveBack(record, g.own(held))

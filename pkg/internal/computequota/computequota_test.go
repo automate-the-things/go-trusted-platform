@@ -42,6 +42,7 @@ type records struct {
 	quota.QuotaStore
 	mu   sync.Mutex
 	down error
+	lost error // answers a change that was written
 	kept map[string][]byte // encoded, so that no caller shares memory with it
 }
 
@@ -98,7 +99,7 @@ func (s *records) UpdateRecord(ctx context.Context, tenantID string, change func
 		return err
 	}
 	s.kept[tenantID], err = json.Marshal(record)
-	return err
+	return errors.Join(err, s.lost)
 }
 
 // expire makes every reservation of the tenant end ago before now.
@@ -587,6 +588,57 @@ func TestReceive_RefusedGoesHome(t *testing.T) {
 		assert.Equal(t, KindVM, r.Purpose.Kind, "no transfer is left open")
 	}
 	next.GiveBack(asTenant())
+	store.requireUse(t, 1, 10, 0)
+	hold.GiveBack(asTenant())
+	store.requireUse(t, 0, 0, 0)
+}
+
+// The hand-back of a first, failed move reaches the store only after the VM has
+// come with a second one: the VM's amounts stay with it.
+func TestReceive_LateHandBackLeavesTheNextMove(t *testing.T) {
+	store, from, to := newRecords(t), newProvider(), newProvider()
+	source, target := nodeGuard(t, store, from, "node-a"), nodeGuard(t, store, to, "node-b")
+	hold := create(t, source, from, "one", "first")
+	end, err := hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	first, err := target.Receive(asTenant(), "one", hold.Ref(), 1, 1, 10)
+	require.NoError(t, err)
+	store.setDown(errDown)
+	require.ErrorIs(t, first.Adopt(asTenant(), "incoming-1"), errDown)
+	first.Refuse(asTenant())
+	store.setDown(nil)
+	end()
+
+	_, err = hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	second, err := target.Receive(asTenant(), "one", hold.Ref(), 1, 1, 10)
+	require.NoError(t, err)
+	require.NoError(t, second.Adopt(asTenant(), "incoming-2"))
+	to.set("incoming-2", second.Ref(), "arrived")
+
+	next, err := target.Reserve(asTenant(), KindVM, "next", 1, 1, 0)
+	require.NoError(t, err)
+	next.GiveBack(asTenant())
+	hold.GiveBack(asTenant())
+	store.requireUse(t, 1, 10, 0)
+	second.GiveBack(asTenant())
+	store.requireUse(t, 0, 0, 0)
+}
+
+// The store moved the allocation, but its answer was lost: the refused VM's
+// amounts go back to the source all the same.
+func TestReceive_AdoptAnswerLostGoesHome(t *testing.T) {
+	store, from := newRecords(t), newProvider()
+	hold := create(t, nodeGuard(t, store, from, "node-a"), from, "one", "first")
+	_, err := hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	received, err := nodeGuard(t, store, newProvider(), "node-b").Receive(asTenant(), "one", hold.Ref(), 1, 1, 10)
+	require.NoError(t, err)
+	store.lost = errDown
+	require.ErrorIs(t, received.Adopt(asTenant(), "incoming-1"), errDown)
+	store.lost = nil
+	received.Refuse(asTenant())
+
 	store.requireUse(t, 1, 10, 0)
 	hold.GiveBack(asTenant())
 	store.requireUse(t, 0, 0, 0)
