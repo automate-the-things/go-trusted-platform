@@ -32,8 +32,8 @@ import (
 // has answered for each of its interfaces (docs/bmc/api.md). Methods absent
 // from this map use the client's timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
-	platformv1.ComputeService_StopVM_FullMethodName:    stopVMReplyWindow,
-	platformv1.ComputeService_RebootVM_FullMethodName:  rebootVMReplyWindow,
+	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
+	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
 	platformv1.BMCService_DiscoverMACs_FullMethodName: discoverMACsReplyWindow,
 }
 
