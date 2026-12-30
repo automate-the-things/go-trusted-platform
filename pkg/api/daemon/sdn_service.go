@@ -218,6 +218,13 @@ func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
 		"host ports are managed by the system tenant only")
 }
 
+// newZoneOnlySDNService returns the service of a node without a switch: the
+// zone RPCs work and a host port RPC answers Unavailable. It knows the system
+// tenant, so a caller outside it is refused as on a node with a switch.
+func newZoneOnlySDNService(systemTenantID string) *SDNService {
+	return &SDNService{systemTenantID: systemTenantID}
+}
+
 // NewSDNService creates a new SDN service
 func NewSDNService(ovsSocketPath string, opts ...SDNServiceOption) (*SDNService, error) {
 	svc := &SDNService{
