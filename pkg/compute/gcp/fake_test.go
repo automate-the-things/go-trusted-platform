@@ -49,14 +49,26 @@ type fakeGCE struct {
 	getMachineType     func(context.Context, string) (*computepb.MachineType, error)
 	getImage           func(ctx context.Context, project, family, name string) (*computepb.Image, error)
 	pendingOperation   func(context.Context, string) (bool, error)
+	operation          func(ctx context.Context) error // the wait for an accepted insert
 	closed             bool
 }
 
-func (f *fakeGCE) InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error) {
+func (f *fakeGCE) InsertInstance(ctx context.Context, inst *computepb.Instance) (func(context.Context) (*computepb.Instance, error), error) {
+	made := &computepb.Instance{}
 	if f.insertInstance != nil {
-		return f.insertInstance(ctx, inst)
+		var err error
+		if made, err = f.insertInstance(ctx, inst); err != nil {
+			return nil, err
+		}
 	}
-	return &computepb.Instance{}, nil
+	return func(ctx context.Context) (*computepb.Instance, error) {
+		if f.operation != nil {
+			if err := f.operation(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return made, nil
+	}, nil
 }
 
 func (f *fakeGCE) StartInstance(ctx context.Context, name string) error {

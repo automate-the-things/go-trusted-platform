@@ -217,8 +217,12 @@ func (o *GCPOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 	}
 
 	sending, cancel := hold.Sending(ctx)
-	defer cancel()
-	gceInst, err := o.client.InsertInstance(sending, inst)
+	wait, err := o.client.InsertInstance(sending, inst)
+	cancel()
+	var gceInst *computepb.Instance
+	if err == nil {
+		gceInst, err = computequota.Accepted(ctx, hold, wait)
+	}
 	if err != nil {
 		if errors.As(err, new(*rejectedError)) {
 			hold.GiveBack(ctx)

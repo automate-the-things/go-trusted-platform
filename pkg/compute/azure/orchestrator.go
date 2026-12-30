@@ -253,8 +253,12 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 	}
 
 	sending, cancel := hold.Sending(ctx)
-	defer cancel()
-	azVM, err := o.client.CreateVM(sending, name, params)
+	wait, err := o.client.CreateVM(sending, name, params)
+	cancel()
+	var azVM *armcompute.VirtualMachine
+	if err == nil {
+		azVM, err = computequota.Accepted(ctx, hold, wait)
+	}
 	if err != nil {
 		return nil, o.createFailed(ctx, hold, name, err)
 	}
