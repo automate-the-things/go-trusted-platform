@@ -226,6 +226,14 @@ Template create, get, list, update and delete reach every transport: the
 QUIC `DeviceService` RPCs, the `device_template_*` MCP tools and the REST routes
 below ([api.md](api.md) §4). Only the lookup by name is REST-only.
 
+A template belongs to the tenant of the caller that creates it. You see, change,
+delete and use your own tenant's templates only; the ID of another tenant's
+template is answered as not found, and a request that names another tenant is
+refused. The administrator of the system tenant has no access to another
+tenant's templates either. On the control plane itself, `platformctl` over the
+Unix socket acts in the system tenant. A template stored without a tenant
+belongs to the system tenant.
+
 ```bash
 # Store a template
 platformctl device template create --name gateway-default --role gateway \
