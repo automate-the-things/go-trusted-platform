@@ -1076,12 +1076,15 @@ func TestDiscoverMACs(t *testing.T) {
 		{name: "failed_read", path: "/bmc/42/macs", err: bmcpkg.ErrMACRead{Address: "192.0.2.1", Cause: errors.New("x")}, wantStatus: http.StatusBadGateway},
 		{name: "profile_not_found", path: "/bmc/42/macs", err: bmcpkg.ErrProfileNotFound{ProfileID: 42}, wantStatus: http.StatusNotFound},
 		{name: "invalid_profile_id", path: "/bmc/abc/macs", wantStatus: http.StatusBadRequest},
+		{name: "profile_zero", path: "/bmc/0/macs", wantStatus: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			called := false
 			rw := &mockResponseWriter{}
 			h, err := NewHandler(HandlerParams{
 				Logger: newTestLogger(),
 				BMCService: &mockBMCService{discoverMACsFn: func(_ context.Context, profileID uint64) ([]string, error) {
+					called = true
 					if profileID != 42 {
 						t.Errorf("profile = %d, want 42", profileID)
 					}
@@ -1099,6 +1102,9 @@ func TestDiscoverMACs(t *testing.T) {
 
 			if rw.lastStatus != tc.wantStatus {
 				t.Errorf("status = %d, want %d", rw.lastStatus, tc.wantStatus)
+			}
+			if refused := tc.wantStatus == http.StatusBadRequest; called == refused {
+				t.Errorf("service called = %v, want %v", called, !refused)
 			}
 			if tc.wantStatus != http.StatusOK {
 				return
