@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
@@ -271,5 +272,20 @@ func (m *mockHealthChecker) Check(ctx context.Context) health.ComponentHealth {
 		Status:      m.status,
 		Message:     "test component healthy",
 		LastChecked: time.Now(),
+	}
+}
+
+func TestGetSystem_ReportsRuntime(t *testing.T) {
+	_, root := newMountedRouter(t)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/system", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var got struct {
+		System SystemInfoResponse `json:"system"`
+	}
+	payloadOf(t, rec, &got)
+	if got.System.OS != runtime.GOOS || got.System.Arch != runtime.GOARCH || got.System.NumCPUs != runtime.NumCPU() {
+		t.Errorf("system = %+v, want %s/%s with %d CPUs", got.System, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	}
 }
