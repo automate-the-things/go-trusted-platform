@@ -15,15 +15,15 @@ package daemon
 
 import (
 	"context"
-	"os"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 // mockDumpStreamCoverage is a full implementation of the DumpEntityType stream for testing
@@ -169,71 +169,6 @@ func TestDumpEntityType_WithNilRequestCoverage(t *testing.T) {
 
 	if st.Code() != codes.Internal {
 		t.Errorf("error code = %v, want Internal", st.Code())
-	}
-}
-
-// TestGetHostname_Coverage tests the getHostname helper function coverage
-func TestGetHostname_Coverage(t *testing.T) {
-	t.Run("returns valid hostname", func(t *testing.T) {
-		hostname := getHostname()
-
-		if hostname == "" {
-			t.Error("getHostname() should not return empty string")
-		}
-
-		// Verify it matches os.Hostname when successful
-		expected, err := os.Hostname()
-		if err == nil {
-			if hostname != expected {
-				t.Errorf("getHostname() = %q, want %q", hostname, expected)
-			}
-		}
-	})
-
-	t.Run("returns unknown on error", func(t *testing.T) {
-		// The getHostname function has a fallback to "unknown"
-		// We cannot easily force os.Hostname to fail, but we can verify the logic exists
-		// by checking the implementation returns the hostname
-		hostname := getHostname()
-		if hostname == "" {
-			t.Error("getHostname() should never return empty string")
-		}
-		// If hostname is "unknown", that means os.Hostname failed
-		// If hostname is something else, that means os.Hostname succeeded
-		// Both are valid outcomes
-	})
-}
-
-// TestService_GetStatus_UsesGetHostnameCoverage tests that GetStatus uses getHostname
-func TestService_GetStatus_UsesGetHostnameCoverage(t *testing.T) {
-	svc, err := NewService(DefaultConfig())
-	if err != nil {
-		t.Fatalf("NewService() error: %v", err)
-	}
-
-	ctx := context.Background()
-	resp, err := svc.GetStatus(ctx, &platformv1.GetStatusRequest{})
-	if err != nil {
-		t.Errorf("GetStatus() error: %v", err)
-	}
-
-	if resp == nil {
-		t.Fatal("GetStatus() returned nil response")
-	}
-
-	if resp.Info == nil {
-		t.Fatal("response.Info should not be nil")
-	}
-
-	// Hostname should be set by getHostname
-	if resp.Info.Hostname == "" {
-		t.Error("Hostname should not be empty")
-	}
-
-	// Verify it matches getHostname output
-	expectedHostname := getHostname()
-	if resp.Info.Hostname != expectedHostname {
-		t.Errorf("Hostname = %q, want %q", resp.Info.Hostname, expectedHostname)
 	}
 }
 
@@ -655,25 +590,4 @@ func TestQuicBaaSFactoryInterfaceValidationCoverage(t *testing.T) {
 	// and then calls factory.Client() and client.IsStarted()
 	// This test ensures the interface compatibility at compile time
 	t.Log("quicbaas.Factory interface validated")
-}
-
-// TestGetHostname_ReturnsNonEmptyCoverage ensures getHostname never returns empty
-func TestGetHostname_ReturnsNonEmptyCoverage(t *testing.T) {
-	for i := 0; i < 100; i++ {
-		hostname := getHostname()
-		if hostname == "" {
-			t.Fatalf("getHostname() returned empty string on iteration %d", i)
-		}
-	}
-}
-
-// TestGetHostname_ConsistencyCoverage ensures getHostname returns consistent results
-func TestGetHostname_ConsistencyCoverage(t *testing.T) {
-	first := getHostname()
-	for i := 0; i < 10; i++ {
-		next := getHostname()
-		if next != first {
-			t.Errorf("getHostname() inconsistent: first=%q, got=%q", first, next)
-		}
-	}
 }

@@ -18,18 +18,18 @@ package daemon
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
-// daemonRecordArms returns one pb Record per oneof arm for exhaustive mirror
-// coverage.
+// daemonRecordArms returns one pb Record for each oneof arm, so that the wire
+// round trip is checked for all of them.
 func daemonRecordArms() []*platformv1.Record {
 	return []*platformv1.Record{
 		{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "1.2.3.4", Ttl: 300}}},
