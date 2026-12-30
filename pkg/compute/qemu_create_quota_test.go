@@ -157,6 +157,36 @@ func TestDeleteVM_Frees(t *testing.T) {
 	requireVMsTaken(t, store, 2)
 }
 
+// The store refuses the delete of a running VM before the guest is stopped, and
+// a stop that fails gives the mark of the delete back.
+func TestDeleteVM_RunningGuest(t *testing.T) {
+	ctx := context.Background()
+	orch, store := newQuotaVMOrchestrator(t, 1)
+	created, err := createQuotaVM(ctx, orch)
+	require.NoError(t, err)
+	require.NoError(t, orch.lifecycle.SetState(created.ID, StateStarting))
+	require.NoError(t, orch.lifecycle.SetState(created.ID, StateRunning))
+	refused, stops := errors.New("no answer"), 0
+	original := stopVMProcess
+	t.Cleanup(func() { stopVMProcess = original })
+	stopVMProcess = func(*qemuInstance, StopOptions) error { stops++; return refused }
+
+	store.Unavailable = errors.New("down")
+	require.ErrorAs(t, orch.Delete(ctx, created.ID), new(quota.ErrStoreFailed))
+	store.Unavailable = nil
+	assert.Zero(t, stops)
+	state, err := orch.lifecycle.GetState(created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateRunning, state)
+
+	require.ErrorIs(t, orch.Delete(ctx, created.ID), refused)
+	assert.Equal(t, 1, stops)
+	for _, r := range store.Record(t).Reservations {
+		assert.Equal(t, computequota.KindVM, r.Purpose.Kind, "nothing is being deleted")
+	}
+	requireVMsTaken(t, store, 1)
+}
+
 func TestDeleteVM_StoreDownIsMadeGood(t *testing.T) {
 	for name, restart := range map[string]bool{"at the next create": false, "after a restart": true} {
 		t.Run(name, func(t *testing.T) {
