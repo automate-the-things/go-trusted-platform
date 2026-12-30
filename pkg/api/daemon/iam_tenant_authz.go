@@ -215,9 +215,10 @@ func authorizeIAMAccounts(ctx context.Context, systemTenantID, requested string)
 
 // iamTenantDecision is the own-tenant rule every transport applies to a
 // bound caller: the request may name only the caller's tenant. gRPC, QUIC
-// and MCP reach it through authorizeIAMTenant; REST calls it directly with
-// the tenant of the authenticated caller. A bound caller with no tenant is
-// never admitted, even when the request names no tenant either.
+// and MCP reach it through authorizeIAMTenant and authorizeIAMAccounts; REST
+// calls it directly with the tenant of the authenticated caller. A bound
+// caller with no tenant is never admitted, even when the request names no
+// tenant either.
 func iamTenantDecision(caller, requested string) error {
 	if caller == "" {
 		return ErrIAMTenantForbidden{Requested: requested}
