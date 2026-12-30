@@ -130,3 +130,63 @@ func TestStartMove_AnswerLost(t *testing.T) {
 	_, err = hold.StartMove(asTenant(), "one")
 	require.NoError(t, err)
 }
+
+// received is an allocation a receiver on node-b has adopted for the VM it
+// makes there as "incoming".
+func received(t *testing.T) (store *records, from, to *provider, source *Guard, hold *Hold) {
+	t.Helper()
+	store, from, to = newRecords(t), newProvider(), newProvider()
+	source = nodeGuard(t, store, from, "node-a")
+	sent := create(t, source, from, "one", "first")
+	_, err := sent.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	hold, err = nodeGuard(t, store, to, "node-b").Receive(asTenant(), "one", sent.Ref(), 1, 1, 10)
+	require.NoError(t, err)
+	require.NoError(t, hold.Adopt(asTenant(), "incoming"))
+	to.set("incoming", hold.Ref(), "arrived")
+	return store, from, to, source, hold
+}
+
+// A receiver that has the allocation does not keep the VM, the store does not
+// take that, and the receiver restarts: the source has the allocation again.
+func TestAdopt_NotKeptReturnsToTheSourceAfterARestart(t *testing.T) {
+	store, from, to, source, hold := received(t)
+	store.setDown(errDown)
+	to.drop("incoming")
+	hold.Refuse(asTenant())
+	store.setDown(nil)
+	store.expire(t, time.Second)
+
+	assert.False(t, source.reconcile(asTenant(), testTenant), "the receiver's node decides")
+	restarted := nodeGuard(t, store, to, "node-b")
+	assert.True(t, restarted.reconcile(asTenant(), testTenant))
+	store.requireUse(t, 1, 10, 0)
+
+	assert.False(t, restarted.reconcile(asTenant(), testTenant), "it is the source's")
+	assert.False(t, source.reconcile(asTenant(), testTenant), "the VM is there")
+	store.requireUse(t, 1, 10, 0)
+	from.drop("one")
+	assert.True(t, source.reconcile(asTenant(), testTenant))
+	store.requireUse(t, 0, 0, 0)
+}
+
+// A VM that was kept has no way back: its allocation ends with it. The store
+// may take that later.
+func TestKept_EndsTheTransfer(t *testing.T) {
+	for name, down := range map[string]error{"at once": nil, "store down": errDown} {
+		t.Run(name, func(t *testing.T) {
+			store, _, to, _, hold := received(t)
+			store.setDown(down)
+			hold.Kept(asTenant())
+			store.setDown(nil)
+			end, err := hold.StartMove(asTenant(), "incoming")
+			require.NoError(t, err, "it can move on")
+			end()
+
+			to.drop("incoming")
+			store.expire(t, time.Second)
+			assert.True(t, nodeGuard(t, store, to, "node-b").reconcile(asTenant(), testTenant))
+			store.requireUse(t, 0, 0, 0)
+		})
+	}
+}

@@ -173,8 +173,8 @@ type Guard struct {
 	// gone are the references whose resource is gone but whose amounts the
 	// store has not taken back yet.
 	gone sync.Map
-	// moved are the references of the transfers that did not happen, with the
-	// homeward the store has not taken yet.
+	// moved are the references of the transfers whose end the store has not
+	// taken yet, with their homeward or arrived.
 	moved sync.Map
 	// seen are the tenants whose allocations were reconciled since the start.
 	seen sync.Map
@@ -483,7 +483,7 @@ func (g *Guard) retryPending(ctx context.Context) {
 	ctx, cancel := settleContext(ctx)
 	defer cancel()
 	g.settleAll(ctx, &g.moved, func(_ *quota.Record, held []*quota.Reservation, back any) {
-		back.(homeward).apply(held)
+		back.(interface{ apply([]*quota.Reservation) }).apply(held)
 	})
 	g.settleAll(ctx, &g.gone, func(record *quota.Record, held []*quota.Reservation, _ any) {
 		giveBack(record, g.own(held))
@@ -534,6 +534,9 @@ const (
 	inUse
 	// discard: what an unfinished create left is removed first.
 	discard
+	// home: the resource was received but not kept here. Its allocation is the
+	// source's again.
+	home
 )
 
 // reconcile decides the tenant's reservations that no running operation
@@ -613,6 +616,10 @@ func (g *Guard) reconcile(ctx context.Context, tenantID string) bool {
 				giveBack(record, []*quota.Reservation{held})
 			case inUse:
 				commit(record, []*quota.Reservation{held})
+			case home:
+				allocation, _, _, _, _ := location(held.Purpose.ID)
+				_, source, _ := adoptedFrom(held.Purpose.Kind)
+				held.Purpose = quota.Purpose{Kind: kindOf(held.Purpose.Kind), ID: allocation + "@" + source}
 			default:
 				continue
 			}
@@ -657,6 +664,9 @@ func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.
 		g.logger.Error(err, "quota allocation stays: its resource could not be looked up", "id", id)
 		return keep
 	case !found:
+		if _, _, received := adoptedFrom(held.Purpose.Kind); received {
+			return home
+		}
 		return release
 	case held.Committed:
 		return keep

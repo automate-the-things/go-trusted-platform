@@ -41,6 +41,11 @@ const (
 	// markReceiving is followed by the token of the one receiver that may take
 	// the allocation over, and the attempt it answers: "<receiver>/<attempt>".
 	markReceiving = "/receiving/"
+	// markAdopted stands from the moment a receiver has the allocation until it
+	// keeps the VM. It is followed by the receiver's claim and the place the
+	// allocation goes back to when the VM is not there:
+	// "<receiver>/<attempt>/<place>".
+	markAdopted = "/adopted/"
 	// markDiscarding is followed by the token of the pass that removes what an
 	// unfinished create left. The create can no longer commit.
 	markDiscarding = "/discarding/"
@@ -412,8 +417,11 @@ func (h *Hold) StartMove(ctx context.Context, vmID string) (end func(), err erro
 	if h == nil {
 		return func() {}, nil
 	}
-	// The end of an earlier attempt may still wait for the store.
+	// The end of an earlier transfer may still wait for the store.
 	h.guard.retryPending(ctx)
+	if _, waits := h.guard.moved.Load(h.Ref()); waits {
+		return nil, ErrNotTransferable{Reason: "its last transfer is not in the quota store yet"}
+	}
 	attempt := uuid.NewString()
 	withdraw := func() { h.guard.moved.Store(h.Ref(), homeward{purposeID: h.purpose.ID, attempt: attempt}) }
 	err = h.mark(ctx, "mark move", func(_ *quota.Record, held []*quota.Reservation) error {
@@ -512,7 +520,9 @@ func (g *Guard) mayReceive(ctx context.Context, tenantID string) bool {
 
 // Adopt makes the received allocation the one of the resource id in this
 // guard's scope. The VM's own node may only drop its copy after Adopt has
-// succeeded: from then on the lookup here answers for the allocation.
+// succeeded: from then on the lookup here answers for the allocation. The hold
+// ends with Kept, or with Refuse. Until then the store has the way back, so an
+// allocation whose VM is not here returns to that node after a restart too.
 func (h *Hold) Adopt(ctx context.Context, id string) error {
 	if h == nil {
 		return nil
@@ -530,7 +540,7 @@ func (h *Hold) Adopt(ctx context.Context, id string) error {
 			}
 		}
 		for _, r := range held {
-			r.Purpose = quota.Purpose{Kind: KindVM, ID: h.id + "@" + place}
+			r.Purpose = quota.Purpose{Kind: KindVM + markAdopted + h.claim + "/" + h.source, ID: h.id + "@" + place}
 		}
 		return nil
 	})
@@ -539,6 +549,37 @@ func (h *Hold) Adopt(ctx context.Context, id string) error {
 	}
 	h.resource, h.purpose = id, quota.Purpose{Kind: KindVM, ID: h.id + "@" + place}
 	return h.Commit(ctx)
+}
+
+// Kept ends the transfer of a received hold whose VM stays here.
+func (h *Hold) Kept(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.guard.moved.Store(h.Ref(), arrived{claim: h.claim})
+	h.guard.retryPending(ctx)
+}
+
+// arrived is a transfer that is complete: the way back is dropped.
+type arrived struct{ claim string }
+
+func (a arrived) apply(held []*quota.Reservation) {
+	for _, r := range held {
+		if claim, _, ok := adoptedFrom(r.Purpose.Kind); ok && claim == a.claim {
+			r.Purpose.Kind = kindOf(r.Purpose.Kind)
+		}
+	}
+}
+
+// adoptedFrom reads markAdopted: the receiver's claim and the place the
+// allocation came from.
+func adoptedFrom(kind string) (claim, source string, ok bool) {
+	value, _ := markOf(kind, markAdopted)
+	parts := strings.SplitN(value, "/", 3)
+	if len(parts) < 3 || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[0] + "/" + parts[1], parts[2], true
 }
 
 // Refuse ends a received hold whose VM was not kept here: the allocation goes

@@ -764,6 +764,7 @@ func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID stri
 			o.releaseReceiver(receiverID, tr, "adoption failed")
 			return &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "adopt received VM", Err: err}}
 		}
+		tr.hold.Kept(ctx)
 		if tr.endLifetime != nil {
 			tr.endLifetime()
 		}
