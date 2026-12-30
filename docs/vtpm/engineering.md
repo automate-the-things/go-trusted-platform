@@ -228,8 +228,13 @@ permissions and symlink refusal are in
 | `Start(ctx)` | Runs swtpm in the foreground, in its own process group. The process outlives the start context: end it with `Stop` |
 | `WaitForSocket(timeout)` | Sets the socket file to mode 0600 and waits until swtpm listens on it, while the process is alive. It reads the listening state from the kernel and does not connect, because swtpm serves one client |
 | `SendStartup()` | Sends `TPM2_Startup`; a TPM that is already initialized is not an error. It needs a command socket |
-| `Stop()` | Sends SIGTERM, then kills the process after 5 seconds |
+| `Stop()` | Sends SIGTERM, then kills the process after 5 seconds, and cleans up. `ErrNotRunning` means that nothing is left to do |
 | `StopExisting(stateDir)` | Stops a leftover swtpm that uses the state directory, matched by command line (`pkill -f`) |
+
+swtpm can end by itself: QEMU tells its TPM emulator to shut down when it
+quits. `IsRunning` is false from then on, but the clean-up is still to be done.
+`Stop` does it and returns no error, and so does the next `Start`. Call `Stop`
+whatever `IsRunning` says.
 
 The typed errors are in `pkg/swtpm/errors.go`.
 

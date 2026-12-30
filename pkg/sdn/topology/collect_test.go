@@ -15,6 +15,7 @@ package topology
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"testing"
@@ -159,6 +160,67 @@ func TestCollect_BridgesPortsAndCounts(t *testing.T) {
 			Local: overlayTunnel.Local, Remote: overlayTunnel.Remote,
 			Segment: 100012, State: StateUp},
 	}, host.Tunnels)
+}
+
+// tenantSwitch is a recordedSwitch whose bridges have the given flows.
+type tenantSwitch struct {
+	*recordedSwitch
+	rows map[string][]*ovs.Flow
+}
+
+func (s *tenantSwitch) ListFlows(_ context.Context, bridge string) ([]*ovs.Flow, error) {
+	return s.rows[bridge], nil
+}
+
+// The record is a system record: of a tenant it has the identifiers and the
+// counts, and none of the names, addresses and rules the switch carries.
+func TestCollect_RecordHoldsNoNameAddressOrMatchOfATenant(t *testing.T) {
+	const (
+		tenantName   = "acme-payments"
+		instanceName = "ledger-primary"
+		address      = "10.77.3.21"
+		address6     = "fd00:77::21"
+		mac          = "52:54:00:77:03:21"
+		matchPort    = "tp_dst=5432"
+		peer         = "10.77.9.0/24"
+	)
+	recorded := newRecordedSwitch()
+	port, iface := recorded.ports["br-int"][0], recorded.ifaces["tap-web"]
+	port.MAC, iface.MAC = mac, mac
+	for key, value := range map[string]string{
+		"tenant_name": tenantName, "instance_name": instanceName, "attached-mac": mac,
+		"ip_address": address, "ip6_address": address6,
+	} {
+		port.ExternalIDs[key] = value
+	}
+	port.OtherConfig = map[string]string{"description": instanceName + " of " + tenantName}
+	iface.ExternalIDs = map[string]string{"vm-name": instanceName, "iface-addr": address}
+	iface.OtherConfig = map[string]string{"owner": tenantName}
+	recorded.options["tap-web"] = map[string]string{"allowed_ip": address, "allowed_ip6": address6, "owner": tenantName}
+	sw := &tenantSwitch{recordedSwitch: recorded, rows: map[string][]*ovs.Flow{
+		"br-int": {
+			{Match: "ip,nw_dst=" + address + "," + matchPort, Actions: "output:3", Cookie: "0x77"},
+			{Match: "ip,nw_src=" + peer, Actions: "mod_dl_dst:" + mac + ",output:3"},
+			{Match: "ipv6,ipv6_dst=" + address6, Actions: "drop"},
+		},
+		"br-fabric": {{Match: "arp,arp_tpa=" + address, Actions: "NORMAL"}},
+	}}
+
+	host, err := Collect(context.Background(), sw, Identity{ID: "1", Name: "host-1"}, nil, time.Now())
+	require.NoError(t, err)
+	// The store keeps the host as this JSON.
+	record, err := json.Marshal(host)
+	require.NoError(t, err)
+
+	for _, text := range []string{tenantName, instanceName, address, address6, mac, matchPort, peer, "nw_dst", "0x77"} {
+		assert.NotContains(t, string(record), text)
+	}
+	for _, text := range []string{
+		`"instance_id":"vm-1"`, `"instance_kind":"vm"`, `"tenant_id":"tenant-a"`, `"vlan":12`,
+		`"counts":{"ports":4,"flows":3}`, `"counts":{"ports":2,"flows":1}`,
+	} {
+		assert.Contains(t, string(record), text)
+	}
 }
 
 // An overlay tunnel with a switch port of its own is one tunnel, not two.

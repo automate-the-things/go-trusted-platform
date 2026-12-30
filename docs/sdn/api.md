@@ -17,7 +17,7 @@ over a Unix domain socket**, so gRPC and Unix share a column.
 Embedded column says "yes" where the embedded transport's dispatch table
 (`sdk/go/transport/embedded/dispatch.go`) has the method.
 
-Three gRPC services are in scope here: `SDNService` (30 RPCs, `sdn.proto`),
+Three gRPC services are in scope here: `SDNService` (31 RPCs, `sdn.proto`),
 `OverlayService` (10 RPCs, `overlay.proto`) and `SwitchService` (5 RPCs,
 `switch.proto`), all under `pkg/api/grpc/proto/`. The edge gateway's
 `GatewayService` and `ProxyService` are a separate feature:
@@ -140,10 +140,10 @@ answers `Unimplemented` and sends nothing.
 
 - **QUIC** maps `CreateBridge`, `DeleteBridge`, `GetBridge`, `ListBridges`,
   `AddPort`, `DeletePort`, `GetPort`, `ListPorts`, `SetPortState`, `AddFlow`,
-  `DeleteFlow` and `ListFlows`. The other opcodes in this document are for a
+  `DeleteFlow`, `ListFlows` and `GetNetworkTopology`. The other opcodes in this document are for a
   client that speaks the QUIC protocol itself.
 - **MCP** (`sdk/go/transport/mcp/sdn.go`, `sdn_policy.go`, `sdn_zone.go`) maps
-  23 methods. It does not map `ListPorts`, `GetFlowStats`, `StreamFlowLogs`,
+  24 methods. It does not map `ListPorts`, `GetFlowStats`, `StreamFlowLogs`,
   `CreatePolicy`, `DeletePolicy`, `AuthenticatePort` or `RevokePortAuth`.
 
 The SDK's MCP transport builds each tool's own arguments: `bridge_name`,
@@ -153,17 +153,81 @@ document for the policy tools and the zone fields for the zone tools.
 `sdn_set_port_state` answers with the refreshed port. `sdn_add_port` refuses a
 `port_type` it does not know. `AddFlow` sends the whole `FlowConfig` under its
 proto field names, which `sdn_add_flow` decodes as strictly as gRPC does.
+`GetNetworkTopology` sends the gRPC request and reads the gRPC response, both in
+protojson form.
 
 A request field the tool cannot carry is refused before the call
 (`InvalidArgument`, `ErrFieldNotSupported` naming the field), never dropped. On
 MCP, `CreateBridge` takes only the name and type `ovs`, `DeleteBridge` no
 `force`, `AddPort` no VLAN, trunk, MAC, MTU, promiscuous flag, options or zone,
 `CreateVLAN` no ports, `FlushFlows` no table, and the list calls no selector or
-pagination. Labels pass, since the daemon ignores them on every transport.
+pagination; `GetNetworkTopology` carries its pagination. Labels pass, since the daemon ignores them on every transport.
 
 The SDK's REST transport (`sdk/go/transport/rest/sdn.go`) puts every bridge and
 port ID in the path and refuses an empty one before the call
 (`InvalidArgument`).
+
+### Network topology
+
+One read call answers how the network is built: each host's bridges, the ports
+of each bridge, and the links between bridges and between hosts. It works in a
+cluster and on a single host, and asking any host of a cluster gives the whole
+network.
+
+| Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
+|---|---|---|---|---|---|
+| Get network topology | `GET /api/v1/sdn/topology` | `GetNetworkTopology` | `OpSDNGetTopology` (`0x6A`) | `sdn_get_topology` | yes |
+
+**Arguments.** `pagination` only, and all of it is optional. A page holds hosts:
+
+| Field | Meaning |
+|---|---|
+| `page` | From 1; 0 is the first page. A page past the end has no hosts |
+| `page_size` | Hosts on a page; 0 gives every host |
+| `sort_by` | `id` or `name`; any other value is `InvalidArgument`. Without it the hosts are in ascending order of their id |
+| `ascending` | Read when `sort_by` is set; false is descending |
+
+**Answer.** `topology` has `hosts`, `links` and `pagination`. The links are those
+with an end on a host of the page.
+
+| Message | Fields |
+|---|---|
+| Host | `id` (the cluster node id, or the host's name when it is in no cluster), `name`, `state` (answering or not answering), `read_at` (when its switch was read), `bridges` |
+| Bridge | `id`, `name`, `ports`, `port_count`, `flow_count` |
+| Port | `id`, `name`, `type` (the Open vSwitch interface type, or `bond`), `status`, `vlan` (0 for none), and what is behind it: `instance_id`, `instance_kind` (`vm`, `container` or `device`) and `tenant_id`, read from the port's `external_ids` and empty when it has none |
+| Link | `kind` (patch pair, tunnel port of the switch, or tunnel of the platform's overlay), `segment` (VNI or key, 0 for none), `state`, and the ends `a` and `b`, each with `host_id`, `bridge`, `port` and `address` |
+
+A link is up, down (one of its ends is down), open (only one end is known) or
+unspecified (the switch does not tell). `a` is always a known end. On an open
+link `b` holds only what `a` says of it: the peer a patch port names, or a
+tunnel's far address.
+
+**Hosts that do not answer.** The host that is asked reads its own switch during
+the call. Every other member of the cluster keeps a record of its part, written
+when it changes and at least every 30 seconds, and the answer is put together
+from those records. A member whose record is absent or more than 90 seconds old
+is listed as not answering, with what its last record had.
+
+**Permission.** The call needs `sdn:read` on every transport. What it answers
+depends on the caller's tenant (`topology.Filter` in `pkg/sdn/topology`):
+
+- A caller of the system tenant gets the network of every tenant. For a client
+  certificate, the certificate's stored user must have `sdn:read`.
+- The host's own operator on the Unix socket (root, or the user platformd runs
+  as) gets the network of every tenant.
+- A caller of another tenant gets only the ports that carry its tenant id, the
+  bridges those ports are on, without `port_count` and `flow_count`, and the
+  hosts of those bridges, without `name`. It gets a link only when each known end
+  is one of its own ports, and without the `address` of the ends. A host with
+  none of its ports is left out.
+
+**Errors.** `Unavailable` when Open vSwitch is not configured or not reachable on
+the asked host, or when that host cannot read the cluster's members or their
+records.
+
+The REST parameters and an example answer are in
+[§12.3](#123-request-and-response-messages), and the MCP arguments in
+[§13](#13-mcp-reference).
 
 ---
 
@@ -419,7 +483,7 @@ category and the third is a top-level opcode. A client that sends `0x01` at top
 level gets a liveness check, not overlay status. The
 category is what keeps equal values apart.
 
-`0x40`–`0x4F` and `0xB0`–`0xB4` are top-level SDN opcodes with no category
+`0x40`–`0x4F`, `0x6A` and `0xB0`–`0xB4` are top-level SDN opcodes with no category
 indirection.
 
 ---
@@ -442,7 +506,8 @@ sub-opcodes need `sdn:*` and switch sub-opcodes `switch:read` / `switch:write`.
 ### REST
 
 On the webservice, every `/api/v1/sdn` route, read or write, requires an
-authenticated caller holding `admin`. On the daemon's standalone REST server
+authenticated caller holding `admin`, except `GET /api/v1/sdn/topology`: it needs
+the scope `sdn:read` and no role. On the daemon's standalone REST server
 each route needs the `sdn:*` scope of its gRPC method (`sdnRouteScope`).
 
 Flow rules **are** the network policy this platform enforces. An anonymous
@@ -465,7 +530,7 @@ caller able to add one could route around every other control on the node. See
 | `0x09` | `StatusInvalidArgument` | 400 | An invalid field value; a zone mutation that fails zone or numbering validation (`ErrGatewayZoneInvalid`) |
 | `0x0A` | `StatusUnavailable` | 503 | SDN subsystem not wired into the daemon |
 
-On QUIC, only the policy opcodes and `OpSDNSetPortState` keep the service's own
+On QUIC, only the policy opcodes, `OpSDNSetPortState` and `OpSDNGetTopology` keep the service's own
 error class. The other top-level SDN opcodes check that the required fields are
 present (`StatusInvalidArgument`) and then answer `StatusInternalError` for any
 refusal by the service, or `StatusNotFound` where the opcode reads one bridge or
@@ -497,9 +562,9 @@ section has the bodies, the scopes and the error statuses.
 | Property | Webservice | Daemon only (`serve --enable-rest`) |
 |---|---|---|
 | Handlers | `pkg/webservice/v1/rest/sdn/` | `pkg/api/rest/sdn_handlers.go` |
-| Authentication | platform session, `admin` role on every route (`pkg/webservice/v1/router.go`) | mTLS, then the REST scope guard: a `Bearer` platform token or the operator certificate, holding the route's `sdn` scope |
+| Authentication | platform session, `admin` role on every route but `GET /topology`, which needs the scope `sdn:read` (`pkg/webservice/v1/router.go`) | mTLS, then the REST scope guard: a `Bearer` platform token or the operator certificate, holding the route's `sdn` scope |
 | Response body | the platform envelope (`{code, error, success, payload}`) with the response message as `payload` | the response message itself |
-| Unknown body fields and query parameters | ignored | `400` |
+| Unknown body fields and query parameters | ignored, but an unknown query parameter of `GET /topology` is `400` | `400` |
 
 The overlay has the same split: see [REST reference](overlay/api.md#rest-reference).
 
@@ -530,7 +595,7 @@ method. No credential answers `401`; a credential without the scope answers
 
 ### 12.3 Request and response messages
 
-A `GET` list body is optional. The other `GET` and `DELETE` routes without a
+A `GET` list body is optional, and so is the topology's. The other `GET` and `DELETE` routes without a
 request message here take none.
 
 | Capability | Request body | Response |
@@ -553,6 +618,7 @@ request message here take none.
 | Create VLAN | `CreateVLANRequest` | `CreateVLANResponse` |
 | List VLANs | `ListVLANsRequest` | `ListVLANsResponse` |
 | Delete VLAN | — | `DeleteVLANResponse` |
+| Get network topology | `GetNetworkTopologyRequest` | `GetNetworkTopologyResponse` |
 | Apply policy | `ApplyPolicyRequest` | `ApplyPolicyResponse` |
 | Create policy | `CreatePolicyRequest` | `CreatePolicyResponse` |
 | List policies | `ListPoliciesRequest` | `ListPoliciesResponse` |
@@ -606,6 +672,71 @@ row.
 **VLANs.** `config` carries `vlanId` (1–4095), `bridgeId` (bridge name or ID),
 optional `name`, `ports` (tagged with the VLAN) and `labels`. A non-numeric
 `vlan_id` is `400`.
+
+**Network topology.** `GET /topology` reads its page from the query, all of it
+optional:
+
+- `pagination.page`: from 1
+- `pagination.pageSize`: hosts on a page; without it every host is answered
+- `pagination.sortBy`: `id` (the default) or `name`
+- `pagination.ascending`: `true` or `false`; read when `pagination.sortBy` is
+  set, and descending without it
+
+The same fields are read from an optional JSON body
+(`{"pagination": {"page": 2, "pageSize": 50}}`) of at most 64 KiB. The query
+wins. An answer, shortened to one port and one link (the daemon's body; the
+webservice puts it in `payload`):
+
+```json
+{
+  "topology": {
+    "hosts": [
+      {
+        "id": "1",
+        "name": "node-a",
+        "state": "TOPOLOGY_HOST_STATE_ANSWERING",
+        "readAt": "2026-10-01T00:00:00Z",
+        "bridges": [
+          {
+            "id": "5f1c1f0e-6a0e-4c55-9d0b-0d4f6d1f2a10",
+            "name": "br-int",
+            "ports": [
+              {
+                "id": "0b8f8a3c-2f0c-4a53-8a44-6b1c2f5f7e21",
+                "name": "vnet0",
+                "type": "system",
+                "status": "PORT_STATUS_UP",
+                "vlan": 120,
+                "instanceId": "vm-1",
+                "instanceKind": "vm",
+                "tenantId": "tenant-a"
+              }
+            ],
+            "portCount": 2,
+            "flowCount": 12
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "kind": "TOPOLOGY_LINK_KIND_PATCH",
+        "segment": 0,
+        "state": "TOPOLOGY_LINK_STATE_UP",
+        "a": {"hostId": "1", "bridge": "br-fabric", "port": "to-int", "address": ""},
+        "b": {"hostId": "1", "bridge": "br-int", "port": "to-fabric", "address": ""}
+      }
+    ],
+    "pagination": {"page": 1, "pageSize": 1, "totalPages": 1, "totalItems": "1"}
+  }
+}
+```
+
+`readAt` is `null` for a host that was never read. `portCount` and `flowCount` are
+absent for a caller outside the system tenant. The refusals are `400` (unknown
+`sortBy`, malformed query or body), `401`, `403` (no `sdn:read`) and `503` (Open
+vSwitch is not configured or not reachable, or the cluster's members or records
+cannot be read).
 
 **Policies.** The body carries an optional `policyId` and the `config`: `name`
 (required), `description`, `type` (`POLICY_TYPE_ACL`, `POLICY_TYPE_QOS`, …),
@@ -709,7 +840,8 @@ tools `sdn:delete`, and the others `sdn:write`, `sdn_flush_flows` and
 
 Objects are addressed by name: `bridge_name`, `port_name`, `flow_id`, `vlan_id`
 and `policy_id`. SDN objects carry no tenant on any transport: every caller
-holding the scope sees and changes every bridge's flows and VLANs.
+holding the scope sees and changes every bridge's flows and VLANs. Only the
+network topology is cut to the caller's tenant (§2, "Network topology").
 
 The tools call the same `SDNService` as gRPC, so they answer what gRPC answers and
 fail with its error class: `NotFound` for an unknown bridge, port or VLAN, and
@@ -721,6 +853,7 @@ fail with its error class: `NotFound` for an unknown bridge, port or VLAN, and
 | `sdn_add_flow` | the `FlowConfig` fields, below; answers `{"success": true, "flow": <Flow>}` |
 | `sdn_flush_flows` | `bridge_name`; answers `deleted_count` |
 | `sdn_get_flow_stats` | `bridge_name`, `flow_id` |
+| `sdn_get_topology` | the `GetNetworkTopologyRequest`, below; answers `{"topology": {"hosts": [...], "links": [...], "pagination": {...}}}` |
 | `sdn_create_vlan` | answers `{"success": true, "vlan": <VLAN>}` |
 | `sdn_apply_policy` | `name` (required), `id`, `description`, `type`, `priority`, `enabled`, `rules`, `targets`, `schedule`; replaces the policy `id` names |
 | `sdn_get_policy`, `sdn_delete_policy` | `policy_id`: an ID or a name |
@@ -733,6 +866,12 @@ fail with its error class: `NotFound` for an unknown bridge, port or VLAN, and
 field, a wrong type, an unknown enum name, or an argument outside `FlowConfig`
 other than `bridge_name` and the token is refused with `InvalidArgument` before
 anything reaches the switch.
+
+`sdn_get_topology` takes the gRPC `GetNetworkTopologyRequest` under its proto
+field names: an optional `pagination` with `page`, `page_size`, `sort_by` (`id`
+or `name`) and `ascending`. The page is of hosts, and without `page_size` the
+tool answers every host. The result is the gRPC `GetNetworkTopologyResponse` in
+the same form.
 
 The policy tools take and return a flat snake_case document (`id`, `name`,
 `type`, `priority`, `status`, `rules`, `targets`, …) with short enum names

@@ -42,22 +42,15 @@ import (
 const (
 	lbBridge = "tp-grouplb"
 
-	// The root namespace attaches through an OVS internal port. The
-	// prober dials the backends from its primary address, lbHostIP; the
-	// test dials the VIP from a second address, lbClientIP. Sharing one
-	// address would let a probe and a VIP connection meet the backend
-	// with the same 4-tuple: the reply divert then reverse-translates the
-	// probe's replies as the VIP connection's, the probe fails and the
-	// prober demotes a healthy backend.
-	lbHostIP    = "198.18.40.1"
-	lbClientIP  = "198.18.40.2"
+	// lbHostPort is the OVS internal port the root namespace attaches
+	// through.
+	lbHostPort = "tplb-host"
+
 	lbBackend1  = "198.18.40.11"
 	lbBackend2  = "198.18.40.12"
-	lbSubnet    = "198.18.40.0/24"
 	lbVIPAddr   = "198.18.40.100"
 	lbVIPPort   = 8080
 	lbBackPort  = 9001
-	lbClientNS  = "" // root namespace
 	lbBackend1N = "tplb-b1"
 	lbBackend2N = "tplb-b2"
 
@@ -71,14 +64,86 @@ const (
 	// behind one gateway interface do. The backend answers an on-link
 	// client directly, so only source NAT to the VIP brings its reply
 	// back through the gateway.
-	lbHairpinNet     = "198.18.41.0/24"
-	lbHairpinClient  = "198.18.41.2"
-	lbHairpinBackend = "198.18.41.12"
-	lbHairpinVIP     = "198.18.41.101"
-	lbSegmentNS      = "tplb-seg"
-	lbHairpinCNS     = "tplb-hc"
-	lbHairpinBNS     = "tplb-hb"
+	lbSegmentNS  = "tplb-seg"
+	lbHairpinCNS = "tplb-hc"
+	lbHairpinBNS = "tplb-hb"
 )
+
+// lbFamily is one address family of the datapath test: the addresses of the
+// topology and the match names of the harness flows.
+type lbFamily struct {
+	name string
+
+	// match selects the packets to one address in a flow.
+	match string
+
+	// netBits and hostBits are the prefix lengths of a subnet and of a
+	// single address.
+	netBits, hostBits string
+
+	// The prober dials the backends from the root namespace's primary
+	// address, hostIP; the test dials the VIP from a second address,
+	// clientIP. Sharing one address would let a probe and a VIP connection
+	// meet the backend with the same 4-tuple: the reply divert then
+	// reverse-translates the probe's replies as the VIP connection's, the
+	// probe fails and the prober demotes a healthy backend.
+	hostIP, clientIP string
+
+	subnet, backend1, backend2, vip string
+
+	// The hairpin segment's network. hairpinVIP2 is the VIP of the subtest
+	// with two of them.
+	hairpinNet, hairpinClient, hairpinBackend, hairpinVIP, hairpinVIP2 string
+}
+
+// lbFamilies are the families the load balancer serves, each with the whole
+// datapath test.
+var lbFamilies = []lbFamily{
+	{
+		name:           "ipv4",
+		match:          "dl_type=0x0800,nw_dst=",
+		netBits:        "/24",
+		hostBits:       "/32",
+		hostIP:         "198.18.40.1",
+		clientIP:       "198.18.40.2",
+		subnet:         "198.18.40.0/24",
+		backend1:       lbBackend1,
+		backend2:       lbBackend2,
+		vip:            lbVIPAddr,
+		hairpinNet:     "198.18.41.0/24",
+		hairpinClient:  "198.18.41.2",
+		hairpinBackend: "198.18.41.12",
+		hairpinVIP:     "198.18.41.101",
+		hairpinVIP2:    "198.18.41.102",
+	},
+	{
+		name:           "ipv6",
+		match:          "dl_type=0x86dd,ipv6_dst=",
+		netBits:        "/64",
+		hostBits:       "/128",
+		hostIP:         "2001:db8:40::1",
+		clientIP:       "2001:db8:40::2",
+		subnet:         "2001:db8:40::/64",
+		backend1:       "2001:db8:40::11",
+		backend2:       "2001:db8:40::12",
+		vip:            "2001:db8:40::100",
+		hairpinNet:     "2001:db8:41::/64",
+		hairpinClient:  "2001:db8:41::2",
+		hairpinBackend: "2001:db8:41::12",
+		hairpinVIP:     "2001:db8:41::101",
+		hairpinVIP2:    "2001:db8:41::102",
+	},
+}
+
+// ipv6 reports whether the row is the IPv6 one.
+func (f lbFamily) ipv6() bool {
+	return netip.MustParseAddr(f.vip).Is6()
+}
+
+// hostPort joins an address of either family and a port.
+func hostPort(addr string, port int) string {
+	return net.JoinHostPort(addr, strconv.Itoa(port))
+}
 
 // lbBackendServer is a TCP server that identifies itself on every line.
 //
@@ -96,12 +161,24 @@ type lbBackendServer struct {
 	lastRemote string
 }
 
-// startLBBackend starts an identifying echo server inside the namespace.
+// startLBBackend starts an identifying echo server inside the namespace. It
+// stops when t ends: a server that a subtest starts does not outlive it.
 func startLBBackend(t *testing.T, ns, addr, id string) *lbBackendServer {
 	t.Helper()
 
-	listener, err := nsListen(ns, addr)
+	srv, err := serveLBBackend(ns, addr, id)
 	require.NoError(t, err, "listen in %s on %s", ns, addr)
+	t.Cleanup(srv.Stop)
+	return srv
+}
+
+// serveLBBackend starts an identifying echo server inside the namespace. The
+// caller stops it.
+func serveLBBackend(ns, addr, id string) (*lbBackendServer, error) {
+	listener, err := nsListen(ns, addr)
+	if err != nil {
+		return nil, err
+	}
 
 	srv := &lbBackendServer{id: id, listener: listener}
 	srv.wg.Add(1)
@@ -128,9 +205,7 @@ func startLBBackend(t *testing.T, ns, addr, id string) *lbBackendServer {
 			}(conn)
 		}
 	}()
-
-	t.Cleanup(srv.Stop)
-	return srv
+	return srv, nil
 }
 
 // Stop closes the listener and waits for connection goroutines.
@@ -164,26 +239,35 @@ func (s *lbBackendServer) LastRemote() string {
 }
 
 // setupLBHostPort attaches the root namespace to the bridge via an OVS
-// internal port carrying lbHostIP and lbClientIP, and a static neighbor
-// entry for the VIP.
-func setupLBHostPort(t *testing.T, bridge string) {
+// internal port carrying hostIP and clientIP, and a static neighbor entry for
+// the VIP.
+func setupLBHostPort(t *testing.T, bridge string, fam lbFamily) {
 	t.Helper()
 
-	hostIf := "tplb-host"
-	runCmd(t, "ovs-vsctl", "add-port", bridge, hostIf,
-		"--", "set", "Interface", hostIf, "type=internal")
+	runCmd(t, "ovs-vsctl", "add-port", bridge, lbHostPort,
+		"--", "set", "Interface", lbHostPort, "type=internal")
 	t.Cleanup(func() {
-		runCmdQuiet("ovs-vsctl", "--if-exists", "del-port", bridge, hostIf)
+		runCmdQuiet("ovs-vsctl", "--if-exists", "del-port", bridge, lbHostPort)
 	})
-	runCmd(t, "ip", "addr", "add", lbHostIP+"/24", "dev", hostIf)
-	// A /32 adds no route, so the subnet route keeps lbHostIP as its
-	// source and the prober never dials from lbClientIP.
-	runCmd(t, "ip", "addr", "add", lbClientIP+"/32", "dev", hostIf)
-	runCmd(t, "ip", "link", "set", hostIf, "up")
-	// The VIP is virtual: nothing answers ARP for it, so pin a
-	// locally-administered MAC. The table 30 harness rules rewrite it to
-	// the selected backend's MAC after DNAT.
-	runCmd(t, "ip", "neigh", "replace", lbVIPAddr, "lladdr", lbVIPMAC, "dev", hostIf)
+	clientArgs := addrAddArgs(fam.clientIP+fam.hostBits, lbHostPort)
+	if fam.ipv6() {
+		enableIPv6(t, lbHostPort)
+		// Between two addresses the kernel takes the one that shares the
+		// longer prefix with the destination, and a /128 shares more than a
+		// /64 can. A deprecated address is never taken while another one
+		// fits, so the prober dials from hostIP; a socket can still bind to
+		// it.
+		clientArgs = append(clientArgs, "preferred_lft", "0")
+	}
+	runCmd(t, "ip", "link", "set", lbHostPort, "up")
+	runCmd(t, "ip", addrAddArgs(fam.hostIP+fam.netBits, lbHostPort)...)
+	// The single address adds no route to the subnet, so the subnet route
+	// keeps hostIP as its source and the prober never dials from clientIP.
+	runCmd(t, "ip", clientArgs...)
+	// The VIP is virtual: nothing answers ARP or neighbor solicitation for
+	// it, so pin a locally-administered MAC. The table 30 harness rules
+	// rewrite it to the selected backend's MAC after DNAT.
+	runCmd(t, "ip", "neigh", "replace", fam.vip, "lladdr", lbVIPMAC, "dev", lbHostPort)
 }
 
 // segmentHost is a namespace on the hairpin segment.
@@ -195,7 +279,7 @@ type segmentHost struct {
 // setupHairpinSegment builds the hairpin segment: a Linux bridge inside its
 // own namespace, uplinked to one OVS port, with a client and a backend
 // namespace attached to it. It returns the uplink's OpenFlow port.
-func setupHairpinSegment(t *testing.T, bridge string) (int, segmentHost, segmentHost) {
+func setupHairpinSegment(t *testing.T, bridge string, fam lbFamily) (int, segmentHost, segmentHost) {
 	t.Helper()
 
 	uplink, inside := "tplb-sego", "tplb-segu"
@@ -227,21 +311,21 @@ func setupHairpinSegment(t *testing.T, bridge string) (int, segmentHost, segment
 		runCmd(t, "ip", "-n", lbSegmentNS, "link", "set", segIf, "master", "sbr")
 		runCmd(t, "ip", "-n", lbSegmentNS, "link", "set", segIf, "up")
 		runCmd(t, "ip", "-n", ns, "link", "set", "lo", "up")
-		runCmd(t, "ip", "-n", ns, "addr", "add", cidr, "dev", hostIf)
 		runCmd(t, "ip", "-n", ns, "link", "set", hostIf, "up")
+		runCmd(t, "ip", append([]string{"-n", ns}, addrAddArgs(cidr, hostIf)...)...)
 		// The VIP resolves to the gateway's MAC, as on a LAN where the
 		// gateway answers for it.
-		runCmd(t, "ip", "-n", ns, "neigh", "replace", lbHairpinVIP, "lladdr", lbVIPMAC, "dev", hostIf)
+		runCmd(t, "ip", "-n", ns, "neigh", "replace", fam.hairpinVIP, "lladdr", lbVIPMAC, "dev", hostIf)
 		if peer != "" {
 			runCmd(t, "ip", "-n", ns, "route", "add", peer, "dev", hostIf)
 		}
 		mac := strings.TrimSpace(runCmd(t, "ip", "netns", "exec", ns, "cat", "/sys/class/net/"+hostIf+"/address"))
 		return segmentHost{ns: ns, mac: mac}
 	}
-	client := attach(lbHairpinCNS, lbHairpinClient+"/24", "")
+	client := attach(lbHairpinCNS, fam.hairpinClient+fam.netBits, "")
 	// The backend also answers the prober in the root namespace, on-link
 	// through the gateway bridge.
-	backend := attach(lbHairpinBNS, lbHairpinBackend+"/24", lbSubnet)
+	backend := attach(lbHairpinBNS, fam.hairpinBackend+fam.netBits, fam.subnet)
 	return lookupOFPort(t, uplink), client, backend
 }
 
@@ -257,7 +341,7 @@ func setupHairpinSegment(t *testing.T, bridge string) (int, segmentHost, segment
 // It installs no reply flow. Reverse translation of a backend's reply is
 // the load balancer's job (#718); this harness used to supply it, which is
 // how a load balancer that never un-NATed replies passed this test.
-func installLBHarnessFlows(t *testing.T, client *ovs.Client, bridge string, backends map[string]*nsEndpoint, segmentPort int, hairpinClient, hairpinBackend segmentHost) {
+func installLBHarnessFlows(t *testing.T, client *ovs.Client, bridge string, fam lbFamily, backends map[string]*nsEndpoint, segmentPort int, hairpinClient, hairpinBackend segmentHost) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -273,15 +357,15 @@ func installLBHarnessFlows(t *testing.T, client *ovs.Client, bridge string, back
 		flows = append(flows, &ovs.FlowMod{
 			Table:    30,
 			Priority: 10,
-			Match:    "dl_type=0x0800,nw_dst=" + ip,
+			Match:    fam.match + ip,
 			Actions:  fmt.Sprintf("mod_dl_dst:%s,output:%d", endpoint.MAC, endpoint.OFPort),
 		})
 	}
-	for ip, host := range map[string]segmentHost{lbHairpinBackend: hairpinBackend, lbHairpinClient: hairpinClient} {
+	for ip, host := range map[string]segmentHost{fam.hairpinBackend: hairpinBackend, fam.hairpinClient: hairpinClient} {
 		flows = append(flows, &ovs.FlowMod{
 			Table:    30,
 			Priority: 11,
-			Match:    fmt.Sprintf("in_port=%d,dl_type=0x0800,nw_dst=%s", segmentPort, ip),
+			Match:    fmt.Sprintf("in_port=%d,%s%s", segmentPort, fam.match, ip),
 			Actions:  fmt.Sprintf("mod_dl_src:%s,mod_dl_dst:%s,in_port", lbVIPMAC, host.mac),
 		})
 	}
@@ -298,22 +382,22 @@ func requireOVSRunning(t *testing.T) {
 	require.NoError(t, err, "Open vSwitch must be running: %s", out)
 }
 
-// dialVIP connects to the VIP from lbClientIP, never from the prober's
+// dialVIP connects to the VIP from clientIP, never from the prober's
 // address.
-func dialVIP(timeout time.Duration) (net.Conn, error) {
+func dialVIP(fam lbFamily, timeout time.Duration) (net.Conn, error) {
 	dialer := net.Dialer{
 		Timeout:   timeout,
-		LocalAddr: &net.TCPAddr{IP: net.ParseIP(lbClientIP)},
+		LocalAddr: &net.TCPAddr{IP: net.ParseIP(fam.clientIP)},
 	}
-	return dialer.Dial("tcp", netip.AddrPortFrom(netip.MustParseAddr(lbVIPAddr), lbVIPPort).String())
+	return dialer.Dial("tcp", hostPort(fam.vip, lbVIPPort))
 }
 
-// dialVIPAndIdentify connects to the VIP from lbClientIP and returns the
+// dialVIPAndIdentify connects to the VIP from clientIP and returns the
 // backend ID that answered, closing the connection.
-func dialVIPAndIdentify(t *testing.T, timeout time.Duration) (string, error) {
+func dialVIPAndIdentify(t *testing.T, fam lbFamily, timeout time.Duration) (string, error) {
 	t.Helper()
 
-	conn, err := dialVIP(timeout)
+	conn, err := dialVIP(fam, timeout)
 	if err != nil {
 		return "", err
 	}
@@ -333,23 +417,31 @@ func dialVIPAndIdentify(t *testing.T, timeout time.Duration) (string, error) {
 // TestGroupLoadBalancer drives real TCP traffic through the OVS select
 // group + conntrack DNAT datapath: distribution across backends,
 // per-connection stickiness, prober-driven group rebuilds on backend
-// failure, and fail-closed behavior with zero healthy backends.
+// failure, and fail-closed behavior with zero healthy backends. Every family
+// runs all of it: a container without IPv6 fails the test.
 func TestGroupLoadBalancer(t *testing.T) {
 	requireOVSRunning(t)
 
+	for _, fam := range lbFamilies {
+		t.Run(fam.name, func(t *testing.T) { testGroupLoadBalancer(t, fam) })
+	}
+}
+
+// testGroupLoadBalancer is the datapath test of one address family.
+func testGroupLoadBalancer(t *testing.T, fam lbFamily) {
 	bridge := setupTestBridge(t, lbBridge)
 	client := newOVSDBClient(t)
 
-	setupLBHostPort(t, bridge.name)
-	b1 := createNSEndpoint(t, bridge.name, lbBackend1N, lbBackend1+"/24", 0)
-	b2 := createNSEndpoint(t, bridge.name, lbBackend2N, lbBackend2+"/24", 0)
+	setupLBHostPort(t, bridge.name, fam)
+	b1 := createNSEndpoint(t, bridge.name, lbBackend1N, fam.backend1+fam.netBits, 0)
+	b2 := createNSEndpoint(t, bridge.name, lbBackend2N, fam.backend2+fam.netBits, 0)
 
-	segmentPort, hairpinClient, hairpinBackend := setupHairpinSegment(t, bridge.name)
-	runCmd(t, "ip", "route", "add", lbHairpinNet, "dev", "tplb-host")
+	segmentPort, hairpinClient, hairpinBackend := setupHairpinSegment(t, bridge.name, fam)
+	runCmd(t, "ip", "route", "add", fam.hairpinNet, "dev", lbHostPort)
 
-	srv1 := startLBBackend(t, lbBackend1N, fmt.Sprintf("%s:%d", lbBackend1, lbBackPort), "backend-1")
-	srv2 := startLBBackend(t, lbBackend2N, fmt.Sprintf("%s:%d", lbBackend2, lbBackPort), "backend-2")
-	srvHairpin := startLBBackend(t, lbHairpinBNS, fmt.Sprintf("%s:%d", lbHairpinBackend, lbBackPort), "backend-hairpin")
+	srv1 := startLBBackend(t, lbBackend1N, hostPort(fam.backend1, lbBackPort), "backend-1")
+	srv2 := startLBBackend(t, lbBackend2N, hostPort(fam.backend2, lbBackPort), "backend-2")
+	srvHairpin := startLBBackend(t, lbHairpinBNS, hostPort(fam.hairpinBackend, lbBackPort), "backend-hairpin")
 
 	controller, err := policy.NewOVSFlowController(client)
 	require.NoError(t, err, "create flow controller")
@@ -365,7 +457,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 			HealthCheckTimeout:  150 * time.Millisecond,
 			Rise:                1,
 			Fall:                1,
-			HairpinPrefixes:     []netip.Prefix{netip.MustParsePrefix(lbHairpinNet)},
+			HairpinPrefixes:     []netip.Prefix{netip.MustParsePrefix(fam.hairpinNet)},
 		},
 		Allocator: ct.NewZoneAllocator(nil),
 	})
@@ -384,26 +476,26 @@ func TestGroupLoadBalancer(t *testing.T) {
 	})
 
 	vip := loadbalancer.VIP{
-		Address:  netip.MustParseAddr(lbVIPAddr),
+		Address:  netip.MustParseAddr(fam.vip),
 		Port:     lbVIPPort,
 		Protocol: "tcp",
 		Backends: []loadbalancer.Backend{
-			{Address: netip.MustParseAddr(lbBackend1), Port: lbBackPort},
-			{Address: netip.MustParseAddr(lbBackend2), Port: lbBackPort},
+			{Address: netip.MustParseAddr(fam.backend1), Port: lbBackPort},
+			{Address: netip.MustParseAddr(fam.backend2), Port: lbBackPort},
 		},
 	}
 	require.NoError(t, lbService.AddVIP(ctx, vip), "add VIP")
 
-	target := netip.AddrPortFrom(netip.MustParseAddr(lbVIPAddr), lbVIPPort)
+	target := netip.AddrPortFrom(netip.MustParseAddr(fam.vip), lbVIPPort)
 	status, err := lbService.GetVIP("tcp", target)
 	require.NoError(t, err, "get VIP status")
 	require.NotZero(t, status.CTZone, "VIP conntrack zone")
 
 	hairpinVIP := loadbalancer.VIP{
-		Address:  netip.MustParseAddr(lbHairpinVIP),
+		Address:  netip.MustParseAddr(fam.hairpinVIP),
 		Port:     lbVIPPort,
 		Protocol: "tcp",
-		Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(lbHairpinBackend), Port: lbBackPort}},
+		Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(fam.hairpinBackend), Port: lbBackPort}},
 	}
 	require.NoError(t, lbService.AddVIP(ctx, hairpinVIP), "add hairpin VIP")
 
@@ -425,9 +517,9 @@ func TestGroupLoadBalancer(t *testing.T) {
 		}
 	})
 
-	installLBHarnessFlows(t, client, bridge.name, map[string]*nsEndpoint{
-		lbBackend1: b1,
-		lbBackend2: b2,
+	installLBHarnessFlows(t, client, bridge.name, fam, map[string]*nsEndpoint{
+		fam.backend1: b1,
+		fam.backend2: b2,
 	}, segmentPort, hairpinClient, hairpinBackend)
 
 	// Both backends must probe healthy before traffic assertions.
@@ -451,7 +543,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// backend and its SYN-ACK came back from 198.18.40.1x:9001, which the
 	// client answers with a reset.
 	t.Run("RepliesAreReverseTranslated", func(t *testing.T) {
-		id, dialErr := dialVIPAndIdentify(t, 5*time.Second)
+		id, dialErr := dialVIPAndIdentify(t, fam, 5*time.Second)
 		require.NoError(t, dialErr, "TCP handshake and exchange through the VIP")
 		require.Contains(t, []string{"backend-1", "backend-2"}, id)
 	})
@@ -461,7 +553,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// leave untouched: a client that talks to the backend directly still
 	// gets its answers.
 	t.Run("BackendStillReachableDirectly", func(t *testing.T) {
-		conn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", lbBackend1, lbBackPort), 5*time.Second)
+		conn, dialErr := net.DialTimeout("tcp", hostPort(fam.backend1, lbBackPort), 5*time.Second)
 		require.NoError(t, dialErr, "direct connection to a backend")
 		defer conn.Close()
 		fmt.Fprintln(conn, "who")
@@ -470,6 +562,24 @@ func TestGroupLoadBalancer(t *testing.T) {
 		require.NoError(t, readErr)
 		require.Equal(t, "backend-1", strings.TrimSpace(id))
 	})
+
+	// Neighbor discovery is ICMPv6 and crosses the load balancer's tables as
+	// any other IPv6 packet of the bridge does. The backends have no traffic
+	// with each other, so nothing but this exchange resolves the address.
+	if fam.ipv6() {
+		t.Run("NeighbourDiscoveryPasses", func(t *testing.T) {
+			neighbour := func() string {
+				return runCmd(t, "ip", "-n", b1.NS, "-6", "neigh", "show", "to", fam.backend2, "dev", b1.DataIf)
+			}
+			runCmd(t, "ip", "-n", b1.NS, "-6", "neigh", "flush", "dev", b1.DataIf)
+			require.NotContains(t, neighbour(), b2.MAC, "the flushed neighbor is not known")
+
+			conn, dialErr := nsDial(b1.NS, hostPort(fam.backend2, lbBackPort), 5*time.Second)
+			require.NoError(t, dialErr, "connect to a neighbor that has to be resolved first")
+			defer conn.Close()
+			require.Contains(t, neighbour(), b2.MAC, "the solicitation was answered with the neighbor's MAC")
+		})
+	}
 
 	// #718 hairpin: the client and the backend share a segment behind one
 	// gateway port. Without source NAT the backend answers the client
@@ -481,7 +591,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 			return getErr == nil && len(current.Backends) == 1 && current.Backends[0].Healthy
 		})
 		for i := 0; i < 3; i++ {
-			conn, dialErr := nsDial(lbHairpinCNS, fmt.Sprintf("%s:%d", lbHairpinVIP, lbVIPPort), 5*time.Second)
+			conn, dialErr := nsDial(lbHairpinCNS, hostPort(fam.hairpinVIP, lbVIPPort), 5*time.Second)
 			require.NoError(t, dialErr, "hairpin TCP handshake %d through the VIP", i)
 			fmt.Fprintln(conn, "who")
 			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -489,7 +599,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 			conn.Close()
 			require.NoError(t, readErr, "hairpin exchange %d", i)
 			require.Equal(t, "backend-hairpin", strings.TrimSpace(id))
-			require.Equal(t, lbHairpinVIP, srvHairpin.LastRemote(),
+			require.Equal(t, fam.hairpinVIP, srvHairpin.LastRemote(),
 				"the hairpin backend must see the VIP as the client, so it answers through the gateway")
 		}
 	})
@@ -528,18 +638,18 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// backend's.
 	t.Run("TwoServicesOnOneAddress", func(t *testing.T) {
 		const secondPort, secondBackPort = lbVIPPort + 1, lbBackPort + 1
-		startLBBackend(t, lbBackend1N, fmt.Sprintf("%s:%d", lbBackend1, secondBackPort), "second-service")
+		startLBBackend(t, lbBackend1N, hostPort(fam.backend1, secondBackPort), "second-service")
 		addSecondVIP(t, loadbalancer.VIP{
-			Address:  netip.MustParseAddr(lbVIPAddr),
+			Address:  netip.MustParseAddr(fam.vip),
 			Port:     secondPort,
 			Protocol: "tcp",
-			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(lbBackend1), Port: secondBackPort}},
+			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(fam.backend1), Port: secondBackPort}},
 		})
 
 		dialFrom := func(sourcePort, vipPort int) net.Conn {
 			dialer := net.Dialer{
 				Timeout:   5 * time.Second,
-				LocalAddr: &net.TCPAddr{IP: net.ParseIP(lbClientIP), Port: sourcePort},
+				LocalAddr: &net.TCPAddr{IP: net.ParseIP(fam.clientIP), Port: sourcePort},
 				Control: func(_, _ string, raw syscall.RawConn) error {
 					var optErr error
 					if ctlErr := raw.Control(func(fd uintptr) {
@@ -550,7 +660,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 					return optErr
 				},
 			}
-			conn, dialErr := dialer.Dial("tcp", net.JoinHostPort(lbVIPAddr, strconv.Itoa(vipPort)))
+			conn, dialErr := dialer.Dial("tcp", net.JoinHostPort(fam.vip, strconv.Itoa(vipPort)))
 			require.NoError(t, dialErr, "connect to port %d of the VIP", vipPort)
 			return conn
 		}
@@ -571,11 +681,9 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// connection is for, so each backend must still see its own VIP as the
 	// client, on the first packet and on the later ones.
 	t.Run("HairpinToEachOfTwoVIPs", func(t *testing.T) {
-		const (
-			secondVIP      = "198.18.41.102"
-			secondBackPort = lbBackPort + 1
-		)
-		srvSecond := startLBBackend(t, lbHairpinBNS, fmt.Sprintf("%s:%d", lbHairpinBackend, secondBackPort), "second-hairpin")
+		const secondBackPort = lbBackPort + 1
+		secondVIP := fam.hairpinVIP2
+		srvSecond := startLBBackend(t, lbHairpinBNS, hostPort(fam.hairpinBackend, secondBackPort), "second-hairpin")
 		for _, ns := range []string{lbHairpinCNS, lbHairpinBNS} {
 			runCmd(t, "ip", "-n", ns, "neigh", "replace", secondVIP, "lladdr", lbVIPMAC, "dev", ns+"-i")
 		}
@@ -583,15 +691,15 @@ func TestGroupLoadBalancer(t *testing.T) {
 			Address:  netip.MustParseAddr(secondVIP),
 			Port:     lbVIPPort,
 			Protocol: "tcp",
-			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(lbHairpinBackend), Port: secondBackPort}},
+			Backends: []loadbalancer.Backend{{Address: netip.MustParseAddr(fam.hairpinBackend), Port: secondBackPort}},
 		})
 
 		dial := func(address string) net.Conn {
-			conn, dialErr := nsDial(lbHairpinCNS, fmt.Sprintf("%s:%d", address, lbVIPPort), 5*time.Second)
+			conn, dialErr := nsDial(lbHairpinCNS, hostPort(address, lbVIPPort), 5*time.Second)
 			require.NoError(t, dialErr, "hairpin TCP handshake through %s", address)
 			return conn
 		}
-		first := dial(lbHairpinVIP)
+		first := dial(fam.hairpinVIP)
 		defer first.Close()
 		second := dial(secondVIP)
 		defer second.Close()
@@ -599,7 +707,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 			require.Equal(t, "backend-hairpin", ask(t, first), "exchange %d through the first VIP", i)
 			require.Equal(t, "second-hairpin", ask(t, second), "exchange %d through the second VIP", i)
 		}
-		require.Equal(t, lbHairpinVIP, srvHairpin.LastRemote(), "the first VIP's backend sees the first VIP")
+		require.Equal(t, fam.hairpinVIP, srvHairpin.LastRemote(), "the first VIP's backend sees the first VIP")
 		require.Equal(t, secondVIP, srvSecond.LastRemote(), "the second VIP's backend sees the second VIP")
 	})
 
@@ -607,7 +715,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 		hits := map[string]int{}
 		before := srv1.Served() + srv2.Served()
 		for i := 0; i < 24; i++ {
-			id, dialErr := dialVIPAndIdentify(t, 5*time.Second)
+			id, dialErr := dialVIPAndIdentify(t, fam, 5*time.Second)
 			require.NoError(t, dialErr, "VIP connection %d", i)
 			hits[id]++
 		}
@@ -617,7 +725,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 	})
 
 	t.Run("PerConnectionStickiness", func(t *testing.T) {
-		conn, dialErr := dialVIP(5 * time.Second)
+		conn, dialErr := dialVIP(fam, 5*time.Second)
 		require.NoError(t, dialErr, "VIP connection")
 		defer conn.Close()
 
@@ -659,7 +767,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 		settleDatapath(t)
 
 		for i := 0; i < 8; i++ {
-			id, dialErr := dialVIPAndIdentify(t, 5*time.Second)
+			id, dialErr := dialVIPAndIdentify(t, fam, 5*time.Second)
 			require.NoError(t, dialErr, "VIP connection %d after failover", i)
 			require.Equal(t, "backend-2", id, "all new connections must land on the survivor")
 		}
@@ -683,7 +791,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 		// As above: drop the cached megaflows that still select backend-2.
 		settleDatapath(t)
 
-		_, dialErr := dialVIPAndIdentify(t, 2*time.Second)
+		_, dialErr := dialVIPAndIdentify(t, fam, 2*time.Second)
 		require.Error(t, dialErr, "new connections must fail with zero healthy backends")
 	})
 }
