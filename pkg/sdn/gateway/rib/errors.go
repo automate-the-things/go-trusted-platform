@@ -68,3 +68,16 @@ func (e *ErrKernel) Error() string {
 }
 
 func (e *ErrKernel) Unwrap() error { return e.Cause }
+
+// ErrRetentionRecord: the retention record could not be read or written.
+type ErrRetentionRecord struct {
+	Path  string
+	Op    string
+	Cause error
+}
+
+func (e *ErrRetentionRecord) Error() string {
+	return fmt.Sprintf("rib: retention record: %s %q: %v", e.Op, e.Path, e.Cause)
+}
+
+func (e *ErrRetentionRecord) Unwrap() error { return e.Cause }

@@ -52,7 +52,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
-    max-path-length: 1
+    max-path-length: 1  # one CA, the intermediate, may follow the root
     keys:
     - debug: true
       default: false
@@ -150,7 +150,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
-    max-path-length-zero: true
+    max-path-length-zero: true  # pathlen 0: this CA issues leaves only
     keys:
     - debug: true
       default: false

@@ -15,6 +15,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -148,7 +149,9 @@ func (g *Gateway) collectServices() []gwstate.ServiceState {
 // service is running, every session the speaker holds: FSM state, prefix
 // counters and the neighbour's BFD session. Peer counters come from the
 // speaker, never from the configured neighbour list — a configured peer
-// that never came up must not read as a session.
+// that never came up must not read as a session. A speaker that is not
+// running or cannot be read leaves its reason in the section's error, so it
+// is told from a speaker with no peers.
 func (g *Gateway) collectBGP(ctx context.Context) gwstate.BGPState {
 	var bgpState gwstate.BGPState
 	if g.config.BGP != nil {
@@ -163,11 +166,14 @@ func (g *Gateway) collectBGP(ctx context.Context) gwstate.BGPState {
 	}
 	speaker := g.transitSpeaker()
 	if speaker == nil {
+		bgpState.Error = g.stoppedSpeakerReason()
 		return bgpState
 	}
 	peers, err := speaker.ListPeers(ctx)
 	if err != nil {
+		err = speakerError(err)
 		g.logSnapshot("bgp peers unavailable for the snapshot", err)
+		bgpState.Error = err.Error()
 		return bgpState
 	}
 	bgpState.Peers = make([]gwstate.BGPPeerState, 0, len(peers))
@@ -188,6 +194,22 @@ func (g *Gateway) collectBGP(ctx context.Context) gwstate.BGPState {
 		bgpState.ReceivedPrefixes += int(bgpState.Peers[i].PrefixesAccepted)
 	}
 	return bgpState
+}
+
+// stoppedSpeakerReason is why the speaker this process hosts is not running,
+// or empty when there is none to run: no bgp: section, a speaker another
+// process hosts, or a gateway that is itself stopped, which the snapshot's
+// state already says.
+func (g *Gateway) stoppedSpeakerReason() string {
+	if g.GetState() == GatewayStateStopped {
+		return ""
+	}
+	_, err := g.runningSpeaker()
+	var stopped *ErrBGPSpeakerStopped
+	if !errors.As(err, &stopped) {
+		return ""
+	}
+	return stopped.Error()
 }
 
 // collectSupervisedBGP reads the BGP section from the child hosting the

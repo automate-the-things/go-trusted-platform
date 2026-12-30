@@ -1,6 +1,6 @@
 # Gateway services supervisor model
 
-> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-29
 > Part of the gateway feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 `gatewayd` is one build artifact that runs the network services as one OS
@@ -142,8 +142,7 @@ children. It runs in the `gatewayd serve` process.
 `<runtime-dir>/<process>.notify`, with mode `0660`. It reads the sender from the
 kernel's credentials message and drops a datagram that the child itself did not
 send. `ParseNotify` accepts `READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1` and
-`ERRNO=`. It also parses `X_PRODUCER=`, which no process sends or acts on. The
-child sends `READY=1` once its services have started.
+`ERRNO=`. The child sends `READY=1` once its services have started.
 
 The answer to a `Status` call decides whether a child is up. The supervisor
 repeats the call until the service is active, the child reports a start error or
@@ -191,11 +190,37 @@ the contract and answers `Unimplemented`.
 
 ### Retention across `rib` failure
 
-Not implemented as a running feature. `RetentionRecord` in
-`pkg/sdn/gateway/process` is the persisted record a supervisor would keep of each
-route producer: whether it is in sync, lost or registered, and the deadline after
-which its routes are deleted. No production code loads the record or enforces its
-deadlines.
+`rib` keeps the routes of a producer that is not in sync until a deadline. The
+routes stay in the kernel, marked stale, and `rib` removes those that are still
+stale when the deadline passes.
+
+| State of the producer | Deadline |
+|---|---|
+| In sync: it ended its sync | None |
+| Lost: its session ended without a planned stop, or `rib` started | The restart time after the loss: `gateway.bgp.graceful-restart-time` for `bgp`, 120 seconds for `tunnels` |
+| Registered: it registered again and has not ended its sync | 420 seconds after the registration |
+
+- A producer that registers in time and ends its sync keeps the routes it sent
+  again. A producer that is lost while it is registered has a new restart time.
+- A planned stop of a producer removes its routes at once.
+- Before `rib` does anything else at a start, it counts every enabled producer
+  that was in sync, or that it has no entry for, as lost at that time. An entry
+  that is lost or registered keeps its deadline, so a restart of `rib` extends
+  none.
+- While `rib` is down, the routes stay. It removes those whose deadline has
+  passed at its next start.
+- The deadlines are times of the boot clock, which counts suspended time and
+  does not follow the wall clock.
+- `rib` writes the record to `rib-record.json` in the runtime directory on every
+  change. A `gatewayd` that runs every service itself writes it in its data
+  directory. A record that does not decode counts every producer as lost at that
+  start. `rib` does not start when it cannot read or write the record.
+- A route or rule that the kernel does not delete, and a record that is not
+  written later on, are tried again every 10 seconds.
+
+Not implemented: `rib` is not told that the connection of a producer ended or
+that its stop is planned. Until a producer sends its routes to `rib`, only a
+start of `rib` begins a deadline.
 
 ## (e) BGP graceful restart per RFC 4724
 
@@ -221,6 +246,47 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `RouteService` (on the `rib` socket only) | `Register`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `WatchInstalled` | The registered `datapath` process as `tunnels`, the registered `routing` process as `bgp` |
 | `RouteService` (on the `rib` socket only) | `ListRoutes` | The supervisor |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the supervisor's socket) | `BGPStatus`, `RoutingProcess` | The supervisor's user ID and the user IDs in `process.platform-uids` |
+
+The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
+speaker: its `BGPStatus` answer tells the caller whether the gateway has a
+`bgp:` section, whichever processes run. `RoutingProcess` returns the identity
+of the routing process that runs now: the pidfs inode of its pidfd, or zero.
+That socket serves no other method to any caller, because the kernel processes
+share the supervisor's user ID (`ipc.NewConfigurationServer`).
+
+The supervisor also takes ownership of `routing.sock` once the kernel confirms
+that the launched process listens on it, so another process of the parsers'
+account cannot stand in for the routing process. The client of that socket is
+`ipc.DialRouting`. On every connection it reads the listener's identity from the
+kernel and refuses a listener that `RoutingProcess` does not name at that
+moment. After a restart the next connection therefore reaches the new process
+and no earlier one. It also refuses a listener that runs under the supervisor's
+user ID, so a kernel process cannot stand in either.
+
+A kernel process could replace the name `supervisor.sock` itself, with a socket
+of its own or another gateway's. The client of that socket, `ipc.DialSupervised`,
+therefore accepts a listener only if the kernel reports that it bound exactly
+the path the client dials and holds `CAP_SETPCAP`, which every child gives up
+before it serves. The client must be able to see the supervisor's process ID.
+
+**The path is the identity of the gateway.** The kernel keeps the name a socket
+was bound to, also after the file is renamed, so the path tells two gateways
+apart:
+
+- The supervisor binds an absolute, clean path. It reads a relative
+  `process.runtime-dir` from its own working directory, once, when it reads the
+  configuration. It does not serve from a relative directory.
+- The client makes its own path absolute before it compares, and refuses a
+  listener whose bound name is not absolute.
+- A socket path longer than 107 bytes is refused with `ErrSocketPathTooLong`,
+  which names the path.
+- A path through a symbolic link is another name and is refused. Name the
+  directory in the same way on both sides.
+- Two gateways in different mount namespaces can have the same path. The path
+  does not tell them apart, so do not share a runtime directory's file system
+  between them.
 
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.
@@ -251,4 +317,4 @@ its caller, `platformd`, is not a child of the supervisor.
 
 - The move of the process classes to node-agent units, described under
   [Current state](#current-state).
-- The producers of section (d), and the route retention of sections (d) and (e).
+- The producers of section (d), and with them the route retention of section (e).

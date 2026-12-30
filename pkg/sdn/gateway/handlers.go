@@ -143,6 +143,9 @@ type backedServiceHandler struct {
 	// retained is a service whose Start failed but which still has
 	// cleanup outstanding; nil when there is none.
 	retained backedService
+	// startErr is why the last Start failed; nil once the service starts or
+	// is stopped.
+	startErr error
 }
 
 // releasePendingService is implemented by a backedService that can be left
@@ -180,6 +183,12 @@ func (h *backedServiceHandler) Start(ctx context.Context) error {
 	if h.svc != nil {
 		return &ErrServiceAlreadyActive{Service: h.name}
 	}
+	h.startErr = h.startLocked(ctx)
+	return h.startErr
+}
+
+// startLocked builds and starts the service. Callers hold h.mu.
+func (h *backedServiceHandler) startLocked(ctx context.Context) error {
 	svc := h.retained
 	if svc == nil {
 		built, err := h.build(h.gateway)
@@ -204,6 +213,7 @@ func (h *backedServiceHandler) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	h.startErr = nil
 	if h.svc == nil {
 		if h.retained == nil {
 			return &ErrServiceNotActive{Service: h.name}
@@ -228,11 +238,16 @@ func (h *backedServiceHandler) IsActive() bool {
 	return h.svc != nil && h.svc.Active()
 }
 
+// Health is nil while the service runs and is healthy. After a failed Start it
+// is that failure, so a caller learns why the service is down.
 func (h *backedServiceHandler) Health() error {
 	h.mu.Lock()
-	svc := h.svc
+	svc, startErr := h.svc, h.startErr
 	h.mu.Unlock()
 
+	if startErr != nil {
+		return startErr
+	}
 	if svc == nil || !svc.Healthy() {
 		return &ErrServiceNotActive{Service: h.name}
 	}
@@ -650,13 +665,20 @@ func (b *ribBackend) Healthy() bool { return b.Active() }
 // enables, those this process does not host included: rib removes the routes
 // of every other one at its start.
 func buildRIB(g *Gateway) (backedService, error) {
-	var producers []rib.Producer
+	host := g.config.hostRuntime()
+	cfg := rib.Config{RecordPath: host.RIBRecord, Logger: host.Logger}
 	for _, service := range g.config.EnabledServices() {
-		if p, ok := RouteProducer(service); ok {
-			producers = append(producers, p)
+		p, ok := RouteProducer(service)
+		if !ok {
+			continue
 		}
+		producer := rib.ProducerConfig{Producer: p}
+		if p == rib.BGP && g.config.BGP != nil {
+			producer.RestartTime = time.Duration(g.config.BGP.GracefulRestartTime) * time.Second
+		}
+		cfg.Producers = append(cfg.Producers, producer)
 	}
-	owner, err := rib.New(producers, g.config.hostRuntime().Logger)
+	owner, err := rib.New(cfg)
 	if err != nil {
 		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
 	}
