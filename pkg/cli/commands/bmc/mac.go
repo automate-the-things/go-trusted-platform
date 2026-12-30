@@ -88,13 +88,17 @@ func runMAC(ctx context.Context, flags *bmcFlags, getFlags func() *cli.CommonFla
 	if err := validateBMCFlags(flags); err != nil {
 		return err
 	}
+	profileID, err := parseProfileID(flags.profileID)
+	if err != nil {
+		return err
+	}
 	client, err := newBMCHTTPClient(flags)
 	if err != nil {
 		return err
 	}
 
-	resp := profileMACResponse{ProfileID: flags.profileID}
-	if err := doGet(ctx, client, buildURL(flags.serverURL, flags.profileID, "macs"), &resp); err != nil {
+	resp := profileMACResponse{ProfileID: profileID}
+	if err := doGet(ctx, client, buildURL(flags.serverURL, profileID, "macs"), &resp); err != nil {
 		return err
 	}
 
