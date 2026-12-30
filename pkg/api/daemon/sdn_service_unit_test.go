@@ -1004,6 +1004,79 @@ func addTAPPort(svc *SDNService) error {
 	return err
 }
 
+// busyTAPs refuses to delete a device until free is set.
+type busyTAPs struct {
+	fakeTAPs
+	free *bool
+}
+
+func (b busyTAPs) DeleteTAPByIndex(name string, index int) error {
+	if !*b.free {
+		return errors.New("device is busy")
+	}
+	return b.fakeTAPs.DeleteTAPByIndex(name, index)
+}
+
+// tapSwitch makes the mocked switch hold the given port on br0 until it is
+// deleted. deleteAnswer is what a delete answers after it was committed.
+func tapSwitch(mockClient *ConfigurableMockOVSClient, port *ovs.Port, deleteAnswer error) {
+	mockClient.OnListPorts(func(context.Context, string) ([]*ovs.Port, error) {
+		if port == nil {
+			return nil, nil
+		}
+		return []*ovs.Port{port}, nil
+	})
+	mockClient.OnGetPort(func(context.Context, string) (*ovs.Port, error) {
+		if port == nil {
+			return nil, ovs.ErrPortNotFound
+		}
+		return port, nil
+	})
+	mockClient.OnDeletePort(func(context.Context, string, string) error {
+		port = nil
+		return deleteAnswer
+	})
+}
+
+// TestSDNServiceUnit_DeletePort_FinishesTheTAPCleanup pins that a device that
+// outlived its port is recorded until it is gone, so the next delete of the
+// port, by name or by UUID, finishes the first.
+func TestSDNServiceUnit_DeletePort_FinishesTheTAPCleanup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deleteAnswer error
+		retry        string
+		bridgeGone   bool
+		want         codes.Code
+	}{
+		"device busy, by name":          {retry: "tap0", want: codes.Internal},
+		"device busy, by UUID":          {retry: "uuid-tap0", want: codes.Internal},
+		"device busy, bridge gone":      {retry: "tap0", bridgeGone: true, want: codes.Internal},
+		"switch did not answer in time": {deleteAnswer: ovs.ErrConnectionClosed, retry: "tap0", want: codes.Unavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, mockClient := deletePortFixture()
+			tapSwitch(mockClient, tapPort(), tc.deleteAnswer)
+			taps, free := fakeTAPs{"tap0": 7}, false
+			svc.netlinkManager = busyTAPs{taps, &free}
+
+			require.Equal(t, tc.want, status.Code(deletePort(svc, "tap0")))
+			require.Contains(t, taps, "tap0")
+			require.Equal(t, codes.NotFound, status.Code(deletePort(svc, "tap1")))
+			if tc.bridgeGone {
+				delete(svc.bridges, "br0")
+				mockClient.OnListBridges(func(context.Context) ([]*ovs.Bridge, error) { return nil, nil })
+			}
+
+			require.Equal(t, codes.Internal, status.Code(deletePort(svc, tc.retry)))
+			free = true
+			require.NoError(t, deletePort(svc, tc.retry))
+			assert.Empty(t, taps)
+			assert.Equal(t, 1, mockClient.GetCallCount("DeletePortByUUID"))
+			assert.Equal(t, codes.NotFound, status.Code(deletePort(svc, tc.retry)))
+		})
+	}
+}
+
 // TestSDNServiceUnit_DeletePort_ConnectionLost pins that a switch that went away
 // is Unavailable at the lookup and at the delete.
 func TestSDNServiceUnit_DeletePort_ConnectionLost(t *testing.T) {
