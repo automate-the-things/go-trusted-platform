@@ -898,7 +898,7 @@ export type {
   IPAMPoolActionResponse,
 } from './types/gateway.js';
 
-// Gateway load balancer and datapath counter types
+// Gateway load balancer, flow measurement and datapath counter types
 // (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
 export type {
   LBBackend,
@@ -907,6 +907,8 @@ export type {
   LBVIP,
   ListVIPsResponse,
   LBStatus,
+  PerfFlowsRequest,
+  PerfFlowsResult,
   PerfDatapath,
   PerfConntrack,
 } from './types/gateway.js';
