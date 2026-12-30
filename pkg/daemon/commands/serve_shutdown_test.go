@@ -217,6 +217,11 @@ func (w orderedWebServer) Run() error { return nil }
 // Run never serves: the tests using blockingWebServer only stop it.
 func (w *blockingWebServer) Run() error { return nil }
 
+func (w orderedWebServer) Ready() <-chan struct{} { return nil }
+
+// Ready stays open: the tests using blockingWebServer only stop it.
+func (w *blockingWebServer) Ready() <-chan struct{} { return nil }
+
 func (w orderedWebServer) Shutdown() { *w.order = append(*w.order, "web") }
 
 // TestServeStop_StopsEverythingOnceInOrder pins the stop a failed startup step

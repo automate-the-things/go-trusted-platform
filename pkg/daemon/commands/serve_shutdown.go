@@ -79,6 +79,8 @@ func setServeShutdownPolicy(svc *daemon.Service, sig chan<- os.Signal) {
 type webServer interface {
 	// Run serves until Shutdown, or returns why it could not.
 	Run() error
+	// Ready is closed once Run has bound every listener.
+	Ready() <-chan struct{}
 	Shutdown()
 }
 
@@ -147,6 +149,23 @@ func (s *serveStop) runWebServer(name string, ws webServer, ended func()) {
 			s.webFailed <- webServiceFailed(name, err)
 		}
 	}()
+}
+
+// serve calls started once every web server has bound its listeners, then waits.
+// It returns nil once a stop signal arrives, or the error of the first web
+// server that failed; started is not called when that comes first.
+func (s *serveStop) serve(signals <-chan os.Signal, started func()) error {
+	for _, ws := range s.webServers {
+		select {
+		case <-ws.Ready():
+		case <-signals:
+			return nil
+		case err := <-s.webFailed:
+			return err
+		}
+	}
+	started()
+	return s.wait(signals)
 }
 
 // wait returns nil once a stop signal arrives, or the error of the first web

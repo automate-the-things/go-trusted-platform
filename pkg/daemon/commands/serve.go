@@ -1188,6 +1188,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		return acmeServing.Load() > 0
 	})
 
+	var notServed []string // the web services without a listener
 	for _, wsConfig := range App.WebServices {
 		wsName := wsConfig.Name
 		if wsName == "" {
@@ -1199,6 +1200,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if wsKeyAttrs == nil {
 			logger.Error(&MessageError{Msg: "key attributes not found"}, "Failed to get key attributes for webservice", "name", wsName)
 			cmd.PrintErrln(fmt.Sprintf("Failed to get key attributes for webservice %s: key attributes not initialized", wsName))
+			notServed = append(notServed, wsName)
 			continue
 		}
 
@@ -1642,19 +1644,14 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		}
 	}
 
-	logger.Info("Platform daemon started with webservices",
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	if err := serveWebservices(cmd, logger, stop, sigChan, notServed,
 		"socket", serveSocketPath,
 		"grpc", listeners.GRPC.Address(),
 		"quic", listeners.QUIC.Address(),
 		"mcp", listeners.MCP.Address(),
 		"webservices", len(App.WebServices),
-	)
-	cmd.Println("Platform daemon running with webservices. Press Ctrl+C to stop.")
-
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	if err := stop.wait(sigChan); err != nil {
-		logger.Error(err, "A webservice failed; shutting down")
-		cmd.PrintErrln(err.Error())
+	); err != nil {
 		return err
 	}
 
@@ -1671,6 +1668,27 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	// shutdown, which must keep exiting 0. Every other exit from here is a
 	// startup failure and returns ErrServeStartup (#53).
 	return nil
+}
+
+// serveWebservices waits until a stop signal arrives and returns nil, or returns
+// the error of the first web service that failed. It says that the daemon runs,
+// which is what a container's first start waits for, once every web service has
+// bound its listeners; it does not while notServed names one that has none.
+// details are the log attributes of that message.
+func serveWebservices(cmd *cobra.Command, logger *logging.Logger, stop *serveStop, signals <-chan os.Signal, notServed []string, details ...any) error {
+	err := stop.serve(signals, func() {
+		if len(notServed) > 0 {
+			logger.Warn("Platform daemon started, but webservices are not served", append(details, "not_served", notServed)...)
+			return
+		}
+		logger.Info("Platform daemon started with webservices", details...)
+		cmd.Println("Platform daemon running with webservices. Press Ctrl+C to stop.")
+	})
+	if err != nil {
+		logger.Error(err, "A webservice failed; shutting down")
+		cmd.PrintErrln(err.Error())
+	}
+	return err
 }
 
 // newWebServer builds the web service params describes. It returns the error of

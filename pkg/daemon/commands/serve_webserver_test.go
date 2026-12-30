@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -9,12 +10,15 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -157,6 +161,79 @@ func TestNewWebServer_SignerErrorStopsTheOthers(t *testing.T) {
 	assert.True(t, daemonStopped)
 	_, err = plainClient.Get(url)
 	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+}
+
+// lockedBuffer is a buffer the command writes while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestServeWebservices_SaysRunningOnceBound pins that the message a container's
+// first start waits for comes only once every web service has its listeners.
+func TestServeWebservices_SaysRunningOnceBound(t *testing.T) {
+	const running = "Platform daemon running with webservices."
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, occupied.Close()) }()
+
+	// start serves web services on ports; a value on the returned channel is
+	// what serveWebservices returned.
+	start := func(t *testing.T, notServed []string, ports ...int) (*lockedBuffer, chan os.Signal, chan error) {
+		stop := newServeStop(logging.DefaultLogger(), func(context.Context) error { return nil }, len(ports))
+		t.Cleanup(func() { stop.run(context.Background()) })
+		for _, port := range ports {
+			name := strconv.Itoa(port)
+			stop.runWebServer(name, newPlainWebServer(t, name, port), func() {})
+		}
+		out := &lockedBuffer{}
+		cmd := &cobra.Command{}
+		cmd.SetOut(out)
+		cmd.SetErr(out)
+		signals, ended := make(chan os.Signal, 1), make(chan error, 1)
+		go func() { ended <- serveWebservices(cmd, logging.DefaultLogger(), stop, signals, notServed) }()
+		return out, signals, ended
+	}
+
+	t.Run("every address free", func(t *testing.T) {
+		first, second := freePort(t), freePort(t)
+		out, signals, ended := start(t, nil, first, second)
+		require.Eventually(t, func() bool { return strings.Contains(out.String(), running) },
+			10*time.Second, time.Millisecond)
+		for _, port := range []int{first, second} {
+			conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			require.NoError(t, err, "bound when the message is out")
+			require.NoError(t, conn.Close())
+		}
+		signals <- syscall.SIGTERM
+		require.NoError(t, <-ended)
+	})
+	t.Run("one address in use", func(t *testing.T) {
+		out, _, ended := start(t, nil, freePort(t), occupied.Addr().(*net.TCPAddr).Port)
+		require.ErrorIs(t, <-ended, syscall.EADDRINUSE)
+		assert.NotContains(t, out.String(), running)
+		assert.Contains(t, out.String(), "address already in use")
+	})
+	t.Run("one web service without a listener", func(t *testing.T) {
+		port := freePort(t)
+		out, signals, ended := start(t, []string{"keyless"}, port)
+		waitServing(t, "http://127.0.0.1:"+strconv.Itoa(port)+"/")
+		signals <- syscall.SIGTERM
+		require.NoError(t, <-ended)
+		assert.NotContains(t, out.String(), running)
+	})
 }
 
 // TestServeStop_SignalIsNotAnError pins that a stop signal ends wait without

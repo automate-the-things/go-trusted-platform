@@ -90,6 +90,11 @@ func TestRun_ReturnsListenerErrors(t *testing.T) {
 		require.NoError(t, err)
 		err = server.Run()
 		server.Shutdown()
+		select {
+		case <-server.Ready():
+			t.Error("ready without its listener")
+		default:
+		}
 		var failed *listenerError
 		require.ErrorAs(t, err, &failed)
 		assert.Equal(t, protocol, failed.Protocol)
@@ -118,4 +123,35 @@ func TestRun_ReturnsListenerErrors(t *testing.T) {
 		err := run(t, runErrorConfig(t, 0, occupyTCP(t)), &fakeTLSCA964{err: refused}, "HTTPS")
 		require.ErrorIs(t, err, refused)
 	})
+	t.Run("ready with every listener bound", func(t *testing.T) {
+		server, err := newRunErrorServer(t, runErrorConfig(t, freeTCPUDP(t), freeTCPUDP(t)), withCert(t))
+		require.NoError(t, err)
+		ended := make(chan error, 1)
+		go func() { ended <- server.Run() }()
+		select {
+		case <-server.Ready():
+		case err := <-ended:
+			t.Fatalf("Run ended: %v", err)
+		}
+		for _, port := range []int{server.config.Port, server.config.TLSPort} {
+			_, err := net.Listen("tcp", server.listener(port).Address())
+			require.ErrorIs(t, err, syscall.EADDRINUSE)
+		}
+		_, err = net.ListenPacket("udp", server.listener(server.config.TLSPort).Address())
+		require.ErrorIs(t, err, syscall.EADDRINUSE)
+		server.Shutdown()
+		require.NoError(t, <-ended)
+	})
+}
+
+// freeTCPUDP returns a loopback port free for TCP and for UDP.
+func freeTCPUDP(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, l.Close()) }()
+	c, err := net.ListenPacket("udp", l.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+	return l.Addr().(*net.TCPAddr).Port
 }

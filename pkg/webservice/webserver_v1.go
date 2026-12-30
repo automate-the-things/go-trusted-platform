@@ -202,6 +202,10 @@ type WebServerV1 struct {
 	router              *mux.Router
 	routerMutex         *sync.Mutex
 	keyAttributes       *xkmssdk.KeyAttributes
+	// ready is closed once every listener Run starts is bound; unbound
+	// counts the ones that are not.
+	ready   chan struct{}
+	unbound atomic.Int32
 }
 
 // h3Listener is the HTTP/3 server, the UDP socket it serves, and done,
@@ -287,6 +291,7 @@ func NewWebServerV1(
 		router:              mux.NewRouter().StrictSlash(true),
 		routerMutex:         &sync.Mutex{},
 		keyAttributes:       keyAttributes,
+		ready:               make(chan struct{}),
 	}
 
 	// The surface and the listener limits are settled here, before any
@@ -409,6 +414,19 @@ func (server *WebServerV1) shutdownHTTP3(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// Ready is closed once Run has bound every configured listener: the plaintext
+// one, and for TLS both the UDP and the TCP one. It stays open when one of
+// them does not bind.
+func (server *WebServerV1) Ready() <-chan struct{} { return server.ready }
+
+// bound records that one of the listeners Run counted is bound. Only a server
+// NewWebServerV1 built has the channel to close.
+func (server *WebServerV1) bound() {
+	if server.unbound.Add(-1) == 0 && server.ready != nil {
+		close(server.ready)
+	}
+}
+
 // Run serves the configured listeners until Shutdown, then returns nil. When
 // the routes are refused, or a listener does not open or stops serving, it
 // returns that error at once: the other listeners stay open until the caller
@@ -425,11 +443,19 @@ func (server *WebServerV1) Run() error {
 	// One place per listener, so a listener that ends after Run returned
 	// does not block.
 	ended := make(chan error, 2)
+	var listeners []func() error
 	if server.config.TLSPort > 0 {
-		go func() { ended <- server.startHTTPS() }()
+		listeners = append(listeners, server.startHTTPS)
 	}
 	if plaintext != nil {
-		go func() { ended <- server.startHTTP(plaintext) }()
+		listeners = append(listeners, func() error { return server.startHTTP(plaintext) })
+	}
+	// Run itself counts as one until the others are counted, so a web service
+	// without a listener is ready as well.
+	server.unbound.Store(int32(len(listeners)) + 1)
+	server.bound()
+	for _, listen := range listeners {
+		go func() { ended <- listen() }()
 	}
 	for {
 		select {
@@ -1073,6 +1099,7 @@ func (server *WebServerV1) startHTTP(handler http.Handler) error {
 		return server.listenerFailed("HTTP", sWebAddr, err)
 	}
 	httpListener = server.limits.limitListener(httpListener)
+	server.bound()
 
 	server.logger.Info(
 		"Listening for incoming HTTP (HTTP/1.1, HTTP/2) connections",
@@ -1169,6 +1196,7 @@ func (server *WebServerV1) startHTTPS() error {
 		return server.listenerFailed("HTTPS", sTlsAddr, err)
 	}
 	tlsListener = server.limits.limitListener(tlsListener)
+	server.bound()
 
 	server.logger.Info(
 		"Listening for incoming HTTPS (HTTP/1.1, HTTP/2) connections",

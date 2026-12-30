@@ -191,15 +191,21 @@ func TestLocalhostExampleMarksAReadyPlatform(t *testing.T) {
 // TestLocalhostExampleFailedInitEndsTheContainer pins that a failed first start
 // ends the container with platformd's status and is not marked as done.
 func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
+	failures := map[string]string{
+		"initialization": "FATAL: App initialization failed: the TPM is in lockout",
+		"address in use": `Error: serve: webservice default: webserver: web service "default": HTTPS listener on :8443: listen tcp :8443: bind: address already in use`,
+	}
 	for _, role := range []string{"server", "client"} {
-		t.Run(role, func(t *testing.T) {
-			e := newLocalhostExample(t, role)
-			e.initErr = "FATAL: App initialization failed: the TPM is in lockout"
-			e.start()
-			require.Equal(t, 3, e.waitExit())
-			require.Equal(t, []string{"init"}, e.calls())
-			require.NoFileExists(t, e.marker())
-		})
+		for name, failure := range failures {
+			t.Run(role+" "+name, func(t *testing.T) {
+				e := newLocalhostExample(t, role)
+				e.initErr = failure
+				e.start()
+				require.Equal(t, 3, e.waitExit())
+				require.Equal(t, []string{"init"}, e.calls())
+				require.NoFileExists(t, e.marker())
+			})
+		}
 	}
 }
 
