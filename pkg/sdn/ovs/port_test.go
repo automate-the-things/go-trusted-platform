@@ -208,7 +208,7 @@ func TestClient_DeletePortByUUID(t *testing.T) {
 
 	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "br-gone", port.UUID), ErrBridgeNotFound)
 	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "", port.UUID), ErrInvalidBridgeName)
-	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "br-port-test", ""), ErrInvalidPortUUID)
+	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "br-port-test", ""), ErrUUIDRequired)
 }
 
 // TestClient_ConnectionLostDuringRequest pins that a switch that closes the

@@ -241,7 +241,7 @@ func (c *Client) DeletePortByUUID(ctx context.Context, bridgeName, portUUID stri
 		return ErrInvalidBridgeName
 	}
 	if portUUID == "" {
-		return ErrInvalidPortUUID
+		return ErrUUIDRequired
 	}
 
 	port := []interface{}{"uuid", portUUID}
