@@ -32,7 +32,8 @@ the route owner and the IPC contracts, and has no supervisor of its own.
 
 `gatewayd` can be invoked through a link named `gatewayd-<process>`, for example
 `gatewayd-routing`. `resolveMulticall` turns that name into
-`service run <process>` and passes the remaining arguments on. A name that no
+`service run <process>` and passes the remaining arguments on. When the first
+argument is `cleanup`, it is `service cleanup <process>`. A name that no
 process class carries is refused with `ErrUnknownMulticallName` before the
 configuration is read.
 
@@ -155,6 +156,40 @@ so that the supervisor can read the start error.
 `wireguard` has its own interval of 10 seconds. The child sends `WATCHDOG=1` at
 half the interval. A child that misses the interval is stopped with
 `ErrWatchdogMissed` and restarted as after a crash.
+
+### Clean-up step
+
+`gatewayd service cleanup <process>` removes what a stopped process left in the
+kernel. The class table says which process has a step (`HasCleanup`).
+
+| Process | Step |
+|---|---|
+| `datapath` | Deletes the virtual addresses in the inventory of `fhrp` and the ESP state in the inventory of `tunnels`. It leaves everything that no inventory names |
+| `rib` | Deletes the routes and rules whose deadline has passed, and fails with `ErrDeadlineToCome` while one is still to come |
+| `wireguard` | Deletes the hub interface |
+| `vpn` | Has the `wireguard` process withdraw every peer. When that process is down, the step fails while the hub interface exists |
+
+Every other process is refused with `ErrNoCleanupStep`. `hostfw` has no step
+because its rules stay: a node whose host filter is down keeps filtering.
+
+- The step confines itself with `EnterHardened` like the process it cleans up
+  after, before it reads the configuration.
+- It connects to the control socket of the process and refuses with
+  `ErrServiceRunning` when something serves there. The socket file that a killed
+  process leaves does not stop it.
+- It goes on after a failure and returns every error, with one exception: the
+  ESP sweep stops at its first failure, so that no tunnel sends in the clear.
+- An inventory or a record that cannot be read is an error.
+
+The supervisor does not run the step. It has its own clean-up, described above.
+
+Known limits:
+
+- With `process.enabled: false` the services run inside `gatewayd serve` and
+  serve no control socket, so the step cannot see that they run. Do not run it
+  there while `gatewayd serve` runs.
+- A `wireguard` process under the supervisor admits only the `vpn` process that
+  the supervisor registered. It refuses the `vpn` step, which then fails.
 
 The `process:` keys and their defaults are in [user.md](user.md).
 

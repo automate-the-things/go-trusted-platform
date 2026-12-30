@@ -114,6 +114,20 @@ func TestClassTable_RibHoldsNetAdminAlone(t *testing.T) {
 	}
 }
 
+// TestClassTable_WhichProcessHasACleanupStep: the four processes that leave
+// state in the kernel which must not outlive them have a clean-up step.
+// hostfw has none by design: its rules stay, so a node whose host filter is
+// down keeps filtering.
+func TestClassTable_WhichProcessHasACleanupStep(t *testing.T) {
+	var with []string
+	for _, def := range Definitions() {
+		if def.HasCleanup {
+			with = append(with, def.Name)
+		}
+	}
+	assert.ElementsMatch(t, []string{"datapath", RIBProcess, WireGuardProcess, "vpn"}, with)
+}
+
 // TestClassTable_ProcessHostsOneProducer: rib tells producers apart by the
 // connection's process, so a process hosts at most one producer, each
 // producer runs in one process, and rib admits exactly those processes.
