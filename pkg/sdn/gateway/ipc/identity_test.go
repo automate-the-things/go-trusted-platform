@@ -128,6 +128,7 @@ var supervisorOnlyMethods = []string{
 	ipcv1.ProcessControlService_Snapshot_FullMethodName,
 	ipcv1.ProcessControlService_SetPeers_FullMethodName,
 	ipcv1.DatapathService_ApplyDesired_FullMethodName,
+	ipcv1.RouteService_ListRoutes_FullMethodName,
 }
 
 // TestPolicy_RootChildRefusedSupervisorOnlyMethod proves a server admits the

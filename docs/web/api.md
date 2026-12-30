@@ -98,7 +98,9 @@ given.
 **`/api/v1/capabilities`** lists every service and every mounted route:
 `{"capabilities": [...], "total": N, "enabled": M}`. An entry has `op`, `kind`,
 `service`, `enabled` and, when it is disabled, `reason`: `not-configured: <name>`
-for a service that is not wired, `unimplemented` for a route whose backend does
+for a service that is not wired or a route whose backend this node lacks (for
+example `not-configured: gateway` and `not-configured: gateway-bgp`,
+[gateway API](../gateway/api.md) §11), `unimplemented` for a route whose backend does
 not serve the operation, or `blocked: integration`. The tenant barrier and tenant
 key routes are listed as `not-configured: tenant-barrier` and
 `not-configured: tenant-key` on a server whose tenant manager does not have them.
