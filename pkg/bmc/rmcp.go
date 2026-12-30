@@ -702,6 +702,8 @@ func (s *rmcpSession) rakpExchange12(_ context.Context) error {
 		return ErrRAKPAuthFailed{
 			Stage:  "RAKP message 2",
 			Reason: "BMC authentication code verification failed",
+			// The controller keyed its code with another password.
+			wrongPassword: true,
 		}
 	}
 
