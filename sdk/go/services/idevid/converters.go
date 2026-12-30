@@ -127,6 +127,32 @@ func DeviceIdentityCertificateFromProto(cert *platformv1.DeviceIdentityCertifica
 	return dic
 }
 
+// IDevIDChainFromProto converts a proto GetIDevIDChainResponse to a domain type.
+func IDevIDChainFromProto(resp *platformv1.GetIDevIDChainResponse) *IDevIDChain {
+	if resp == nil {
+		return nil
+	}
+	verdict := resp.GetVerdict()
+	chain := &IDevIDChain{Verdict: IDevIDChainVerdict{
+		Status:      IDevIDChainStatusUnknown,
+		Position:    verdict.GetPosition(),
+		Certificate: verdict.GetCertificate(),
+		Reason:      verdict.GetReason(),
+	}}
+	switch verdict.GetStatus() {
+	case platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_VALID:
+		chain.Verdict.Status = IDevIDChainStatusValid
+	case platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INVALID:
+		chain.Verdict.Status = IDevIDChainStatusInvalid
+	case platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INCOMPLETE:
+		chain.Verdict.Status = IDevIDChainStatusIncomplete
+	}
+	for _, cert := range resp.GetCertificates() {
+		chain.Certificates = append(chain.Certificates, DeviceIdentityCertificateFromProto(cert))
+	}
+	return chain
+}
+
 // CSRTemplateToProto converts a domain CSRTemplate to a proto CSRTemplate.
 func CSRTemplateToProto(t *CSRTemplate) *platformv1.CSRTemplate {
 	if t == nil {
