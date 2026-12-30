@@ -24,6 +24,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 func TestCopyFile_Success(t *testing.T) {
@@ -143,11 +145,11 @@ func TestFileExists_True(t *testing.T) {
 	testFile := filepath.Join(tempDir, "exists.txt")
 	require.NoError(t, os.WriteFile(testFile, []byte("test"), 0644))
 
-	assert.True(t, fileExists(testFile))
+	assert.True(t, util.FileExists(testFile))
 }
 
 func TestFileExists_False(t *testing.T) {
-	assert.False(t, fileExists("/nonexistent/file.txt"))
+	assert.False(t, util.FileExists("/nonexistent/file.txt"))
 }
 
 func TestIsDir_True(t *testing.T) {
@@ -267,8 +269,8 @@ func TestCopySecureBootKeys_Success(t *testing.T) {
 
 	// Verify keys were copied
 	dstKeys := filepath.Join(isoDir, "keys")
-	assert.True(t, fileExists(filepath.Join(dstKeys, "PK.auth")))
-	assert.True(t, fileExists(filepath.Join(dstKeys, "KEK.auth")))
+	assert.True(t, util.FileExists(filepath.Join(dstKeys, "PK.auth")))
+	assert.True(t, util.FileExists(filepath.Join(dstKeys, "KEK.auth")))
 }
 
 func TestCopySecureBootKeys_SourceNotFound(t *testing.T) {
