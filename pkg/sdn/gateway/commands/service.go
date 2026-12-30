@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -462,18 +463,25 @@ func servicePolicy(def process.Definition, opts serviceOptions, settings *proces
 }
 
 // withIdentity puts policy in identity mode when identity is non-nil: the
-// supervisor is the parent's pidfd, never a uid, and the processes that
-// follow def are the peers admitted beside it (the vpn process on the
-// wireguard socket). A nil identity leaves policy in uid mode.
+// supervisor is the parent's pidfd, never a uid, and the processes def admits
+// are the peers beside it: the vpn process on the wireguard socket, the route
+// producers on the rib socket. A nil identity leaves policy in uid mode, in
+// which no route producer is admitted.
 func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Identity) ipc.Policy {
 	if identity == nil {
 		return policy
 	}
 	policy.Identity = identity
-	policy.VPNPeers = nil
-	for _, other := range process.Definitions() {
-		if other.Follows == def.Name {
-			policy.VPNPeers = append(policy.VPNPeers, other.Name)
+	policy.VPNPeers, policy.RouteProducers = nil, nil
+	if policy.VPNPlane {
+		policy.VPNPeers = def.Admits
+	}
+	if def.Name == process.RIBProcess {
+		policy.RouteProducers = make(map[string]rib.Producer, len(def.Admits))
+		for _, other := range process.Definitions() {
+			if producer, ok := other.Producer(); ok && slices.Contains(def.Admits, other.Name) {
+				policy.RouteProducers[other.Name] = producer
+			}
 		}
 	}
 	return policy
@@ -481,11 +489,15 @@ func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Ident
 
 // datapathServices is what the datapath child serves platformd live on
 // GatewayServicesService (#660): the gateway's load balancer and NAT64, and
-// a perf service on the runtime's OVS client. Every other process serves
-// none, so those calls refuse with ErrServiceNotActive.
+// a perf service on the runtime's OVS client. The rib child serves its route
+// owner. A parser serves none, so those calls refuse with
+// ErrServiceNotActive.
 func datapathServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
 	if def.Class != process.ClassKernel {
 		return ipc.Services{}, nil
+	}
+	if def.Name == process.RIBProcess {
+		return ipc.Services{Routes: func() (ipc.RouteOwner, error) { return gw.RouteOwner() }}, nil
 	}
 	services := ipc.Services{LoadBalancer: gw, NAT64: gw}
 	rt := gw.GetConfig().Runtime

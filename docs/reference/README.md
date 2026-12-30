@@ -76,6 +76,12 @@ AMD's licence does not allow a copy in this folder, so the entry names the docum
 |---|---|---|---|
 | [AMD publication 56860](https://www.amd.com/content/dam/amd/en/documents/developer/56860.pdf) | SEV Secure Nested Paging Firmware ABI Specification | pinned at revision 1.58, May 2025 | `pkg/diskimage/measure/snp.go` and `snp_vmsa.go` (predict the launch digest of `SNP_LAUNCH_UPDATE`) |
 
+## Server management
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [redfish/README.md](redfish/README.md) | Redfish Data Model Specification (DMTF DSP0268) with the schemas `ComponentIntegrity` and `Certificate`: named by version, a description and not a copy | DSP0268 2026.2; `ComponentIntegrity` 1.5.0; `Certificate` 1.11.0 | planned, row `device-firmware-inventory` |
+
 ## Other documents
 
 | File | Content |
