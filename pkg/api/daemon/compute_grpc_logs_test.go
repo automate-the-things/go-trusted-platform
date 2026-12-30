@@ -66,6 +66,9 @@ func (p *logPodman) CreateContainer(context.Context, *container.PodmanContainerC
 	return p.state(), nil
 }
 
+// FinishCreate accepts the record that the container's create is complete.
+func (p *logPodman) FinishCreate(context.Context, string) error { return nil }
+
 func (p *logPodman) InspectContainer(context.Context, string) (*container.PodmanContainer, error) {
 	return p.state(), nil
 }
