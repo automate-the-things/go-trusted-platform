@@ -34,6 +34,10 @@ var (
 	// size or an image is.
 	errSizeNotReported = errors.New("azure compute: Azure reports no size")
 
+	// errIDNotReported is returned when Azure names no VM ID of a VM that is
+	// to be deleted. Its name alone could be another VM's by then.
+	errIDNotReported = errors.New("azure compute: Azure reports no VM ID")
+
 	// ErrWaitTimeout is returned when a VM does not reach the expected power
 	// state before the configured deadline.
 	ErrWaitTimeout = errors.New("azure compute: timed out waiting for target state")

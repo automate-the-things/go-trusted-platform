@@ -61,6 +61,9 @@ func generationOf(azVM *armcompute.VirtualMachine) string {
 // only and takes no condition, so the caller holds the lease of the delete: no
 // other delete then frees the name between the look and the request.
 func (o *AzureOrchestrator) removeGeneration(ctx context.Context, name, generation string) (gone bool, err error) {
+	if generation == "" {
+		return false, errIDNotReported
+	}
 	azVM, err := o.describeVM(ctx, name)
 	if errors.Is(err, compute.ErrInstanceNotFound) {
 		return true, nil

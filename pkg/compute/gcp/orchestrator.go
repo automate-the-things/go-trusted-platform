@@ -271,6 +271,13 @@ func (o *GCPOrchestrator) Delete(ctx context.Context, instanceID string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
+	if o.quotaGuard == nil {
+		if err := o.client.DeleteInstance(ctx, instanceID); err != nil {
+			return &APIError{Op: "DeleteInstance", Err: err}
+		}
+		o.logger.Infof("Deleted instance %s", instanceID)
+		return nil
+	}
 	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
 		func(ctx context.Context) (computequota.Observed, error) {
 			inst, err := o.describeInstance(ctx, instanceID)
