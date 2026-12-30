@@ -131,7 +131,7 @@ func (p *computePackage) returnsError(errName string, stmts []ast.Stmt) bool {
 	if errName == "" || errName == "_" || len(stmts) == 0 {
 		return false
 	}
-	var failure, last ast.Stmt = stmts[0], stmts[0]
+	failure, last := stmts[0], stmts[0]
 	if branch, ok := failure.(*ast.IfStmt); ok {
 		cond, ok := branch.Cond.(*ast.BinaryExpr)
 		if !ok || branch.Init != nil || cond.Op != token.NEQ || lastName(cond.X) != errName || lastName(cond.Y) != "nil" || len(branch.Body.List) == 0 {
