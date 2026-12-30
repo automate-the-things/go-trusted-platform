@@ -438,7 +438,16 @@ func (p *MCPServiceProvider) SecretDelete(ctx context.Context, secretID string) 
 		return ErrKMSInvalidParameter{Parameter: "secret_id", Reason: "secret ID is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return ErrSecretsOperationFailed{Operation: "DeleteSecret", Cause: err}
+	}
 	if _, err := p.secretsService.DeleteSecret(ctx, &baasservice.DeleteSecretRequest{SecretID: secretID}); err != nil {
+		// The service answers a delete of a missing secret as an internal
+		// failure; the read says that it is missing.
+		if _, getErr := p.secretsService.GetSecret(ctx, &baasservice.GetSecretRequest{SecretID: secretID}); errclass.Code(getErr) == codes.NotFound {
+			err = getErr
+		}
 		return ErrSecretsOperationFailed{Operation: "DeleteSecret", Cause: err}
 	}
 

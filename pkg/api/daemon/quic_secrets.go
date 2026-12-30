@@ -333,7 +333,7 @@ func (h *QUICServiceHandler) handleSecretsDelete(ctx context.Context, payload []
 	pbResp, err := h.secretsService.DeleteSecret(ctx, &pb.DeleteSecretRequest{SecretId: deleteReq.SecretID})
 	if err != nil {
 		h.logger.Error(err, "failed to delete secret", "secret_id", deleteReq.SecretID)
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SecretsDelete", Cause: err})
+		return h.errorResponse(errclass.QUICStatus(err), ErrQUICOperationFailed{Op: "SecretsDelete", Cause: err})
 	}
 
 	return h.encodeKMSExtendedResponse(&SecretsDeleteResponse{

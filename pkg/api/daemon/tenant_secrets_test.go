@@ -213,6 +213,10 @@ func grpcSecretsTransport(adapter *SecretsServerAdapter) secretsTransport {
 				_, err := adapter.UpdateSecretStatus(ctx, &pb.UpdateSecretStatusRequest{SecretId: id, Status: pb.SecretStatus_SECRET_STATUS_ENABLED})
 				return status.Code(err)
 			}},
+			{"delete", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.DeleteSecret(ctx, &pb.DeleteSecretRequest{SecretId: id})
+				return status.Code(err)
+			}},
 		},
 	}
 }
@@ -287,6 +291,10 @@ func quicSecretsTransport(t *testing.T, handler *QUICServiceHandler) secretsTran
 				_, code := call(ctx, quicwire.SecretsSubUpdateStatus, &pb.UpdateSecretStatusRequest{SecretId: id, Status: pb.SecretStatus_SECRET_STATUS_ENABLED})
 				return code
 			}},
+			{"delete", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubDelete, &SecretsDeleteRequest{SecretID: id})
+				return code
+			}},
 		},
 	}
 }
@@ -351,6 +359,9 @@ func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
 			{"update status", func(ctx context.Context, id string) codes.Code {
 				_, err := provider.SecretUpdateStatus(ctx, id, "enabled")
 				return errclass.Code(err)
+			}},
+			{"delete", func(ctx context.Context, id string) codes.Code {
+				return errclass.Code(provider.SecretDelete(ctx, id))
 			}},
 		},
 	}

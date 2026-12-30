@@ -597,7 +597,7 @@ type SecretsServerAdapter struct {
 func NewSecretsServerAdapter(client quicbaas.SecretsClient, logger *slog.Logger) *SecretsServerAdapter {
 	adapter := &SecretsServerAdapter{logger: logger}
 	if client != nil {
-		adapter.client = &tenantSecretsClient{SecretsClient: client}
+		adapter.client = &tenantSecretsClient{client: client}
 	}
 	return adapter
 }
@@ -719,7 +719,7 @@ func (a *SecretsServerAdapter) DeleteSecret(ctx context.Context, req *pb.DeleteS
 
 	err := a.client.Delete(ctx, req.GetSecretId())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "secret deletion failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret deletion failed: %v", err)
 	}
 
 	return &pb.DeleteSecretResponse{

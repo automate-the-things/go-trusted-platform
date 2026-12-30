@@ -106,9 +106,11 @@ func secretServiceData(secretID string, data map[string]interface{}) ([]byte, er
 // tenantSecretsClient is the secrets client the adapter holds. It binds each
 // call to the caller's tenant with tenantCall before the SDK client sees it.
 type tenantSecretsClient struct {
-	quicbaas.SecretsClient
+	client       quicbaas.SecretsClient
 	systemTenant string
 }
+
+var _ quicbaas.SecretsClient = (*tenantSecretsClient)(nil)
 
 // Store stores a secret under the caller's tenant.
 func (c *tenantSecretsClient) Store(ctx context.Context, req *quicbaas.StoreSecretRequest) (*quicbaas.StoreSecretResponse, error) {
@@ -116,7 +118,7 @@ func (c *tenantSecretsClient) Store(ctx context.Context, req *quicbaas.StoreSecr
 	if err != nil {
 		return nil, err
 	}
-	return c.SecretsClient.Store(ctx, req)
+	return c.client.Store(ctx, req)
 }
 
 // Get reads a secret of the caller's tenant.
@@ -125,7 +127,7 @@ func (c *tenantSecretsClient) Get(ctx context.Context, path string, opts ...quic
 	if err != nil {
 		return nil, err
 	}
-	return c.SecretsClient.Get(ctx, path, opts...)
+	return c.client.Get(ctx, path, opts...)
 }
 
 // GetVersion reads one version of a secret of the caller's tenant.
@@ -134,7 +136,7 @@ func (c *tenantSecretsClient) GetVersion(ctx context.Context, req *secretsclient
 	if err != nil {
 		return nil, err
 	}
-	return c.SecretsClient.GetVersion(ctx, req)
+	return c.client.GetVersion(ctx, req)
 }
 
 // ListVersions lists the versions of a secret of the caller's tenant.
@@ -143,7 +145,7 @@ func (c *tenantSecretsClient) ListVersions(ctx context.Context, secretID string)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.SecretsClient.ListVersions(ctx, secretID)
+	resp, err := c.client.ListVersions(ctx, secretID)
 	if err != nil {
 		return nil, c.missing(ctx, secretID, err)
 	}
@@ -160,7 +162,7 @@ func (c *tenantSecretsClient) List(ctx context.Context, prefix string) (*quicbaa
 	if hasRelativeSegment(prefix) {
 		return &quicbaas.ListSecretsResponse{}, nil
 	}
-	resp, err := c.SecretsClient.List(ctx, prefix)
+	resp, err := c.client.List(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -174,10 +176,32 @@ func (c *tenantSecretsClient) missing(ctx context.Context, name string, err erro
 	if errclass.Code(err) != codes.Internal {
 		return err
 	}
-	if _, getErr := c.SecretsClient.Get(ctx, name); getErr != nil && errclass.Code(getErr) == codes.NotFound {
+	if _, getErr := c.client.Get(ctx, name); getErr != nil && errclass.Code(getErr) == codes.NotFound {
 		return ErrTenantCallRefused{Code: codes.NotFound, Reason: "not found"}
 	}
 	return err
+}
+
+// Delete deletes a secret of the caller's tenant.
+func (c *tenantSecretsClient) Delete(ctx context.Context, path string) error {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, path)
+	if err != nil {
+		return err
+	}
+	if err := c.client.Delete(ctx, path); err != nil {
+		return c.missing(ctx, path, err)
+	}
+	return nil
+}
+
+// Ensure returns a secret of the caller's tenant, and stores a generated one
+// when there is none.
+func (c *tenantSecretsClient) Ensure(ctx context.Context, req *secretsclient.EnsureSecretRequest) (*secretsclient.EnsureSecretResponse, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.Path)
+	if err != nil {
+		return nil, err
+	}
+	return c.client.Ensure(ctx, req)
 }
 
 // Rotate writes a new version of a secret of the caller's tenant.
@@ -186,7 +210,7 @@ func (c *tenantSecretsClient) Rotate(ctx context.Context, req *secretsclient.Rot
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.SecretsClient.Rotate(ctx, req)
+	resp, err := c.client.Rotate(ctx, req)
 	if err != nil {
 		return nil, c.missing(ctx, req.SecretID, err)
 	}
@@ -200,7 +224,7 @@ func (c *tenantSecretsClient) Rollback(ctx context.Context, req *secretsclient.R
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.SecretsClient.Rollback(ctx, req)
+	resp, err := c.client.Rollback(ctx, req)
 	if err != nil {
 		return nil, c.missing(ctx, req.SecretID, err)
 	}
@@ -213,7 +237,7 @@ func (c *tenantSecretsClient) UpdateStatus(ctx context.Context, req *secretsclie
 	if err != nil {
 		return err
 	}
-	if err := c.SecretsClient.UpdateStatus(ctx, req); err != nil {
+	if err := c.client.UpdateStatus(ctx, req); err != nil {
 		return c.missing(ctx, req.SecretID, err)
 	}
 	return nil
@@ -226,7 +250,7 @@ func (c *tenantSecretsClient) SetRotationPolicy(ctx context.Context, req *secret
 	if err != nil {
 		return err
 	}
-	if err := c.SecretsClient.SetRotationPolicy(ctx, req); err != nil {
+	if err := c.client.SetRotationPolicy(ctx, req); err != nil {
 		return c.missing(ctx, req.SecretID, err)
 	}
 	return nil
@@ -239,7 +263,7 @@ func (c *tenantSecretsClient) GetRotationPolicy(ctx context.Context, secretID st
 	if err != nil {
 		return nil, err
 	}
-	return c.SecretsClient.GetRotationPolicy(ctx, secretID)
+	return c.client.GetRotationPolicy(ctx, secretID)
 }
 
 // listSecretPaths returns the sorted secret paths under prefix so offset
