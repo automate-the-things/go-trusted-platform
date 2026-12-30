@@ -442,7 +442,7 @@ func TestInfraToolsAnswerOnlyUnderTheirScope(t *testing.T) {
 		{"platform_cluster_bootstrap", "cluster:write", "cluster:read",
 			map[string]interface{}{"cluster_name": "alpha", "node_name": "node-1"}, newClusterToolHarness},
 		{"platform_cluster_join", "cluster:write", "cluster:read",
-			map[string]interface{}{"node_name": "node-2", "seed_addresses": []string{"10.0.0.2:7001"}}, newClusterToolHarness},
+			map[string]interface{}{"node_name": "node-2", "seed_addresses": []string{"198.18.0.2:7001"}}, newClusterToolHarness},
 		{"platform_cluster_leave", "cluster:write", "cluster:read", nil, newClusterToolHarness},
 
 		{"platform_registry_status", "registry:read", "cluster:read", nil, newRegistryToolHarness},

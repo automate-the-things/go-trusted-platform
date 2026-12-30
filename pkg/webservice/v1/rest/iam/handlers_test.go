@@ -637,7 +637,7 @@ func TestCreateUser_GRPCError(t *testing.T) {
 
 	handlers.CreateUser(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListUsers_Success(t *testing.T) {
@@ -2356,7 +2356,7 @@ func TestHandleGRPCError_PermissionDenied(t *testing.T) {
 
 	handlers.handleGRPCError(rec, req, status.Error(codes.PermissionDenied, "denied"))
 
-	assert.Equal(t, http.StatusUnauthorized, writer.lastStatus)
+	assert.Equal(t, http.StatusForbidden, writer.lastStatus)
 }
 
 func TestHandleGRPCError_Unauthenticated(t *testing.T) {
@@ -2380,7 +2380,7 @@ func TestHandleGRPCError_AlreadyExists(t *testing.T) {
 
 	handlers.handleGRPCError(rec, req, status.Error(codes.AlreadyExists, "exists"))
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestHandleGRPCError_FailedPreconditionIsConflict(t *testing.T) {
@@ -2613,7 +2613,7 @@ func TestCreateGroup_GRPCError(t *testing.T) {
 
 	handlers.CreateGroup(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListGroups_MissingTenantID(t *testing.T) {
@@ -3145,7 +3145,7 @@ func TestCreateRole_GRPCError(t *testing.T) {
 
 	handlers.CreateRole(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListRoles_MissingTenantID(t *testing.T) {
@@ -3352,7 +3352,7 @@ func TestCreateTenant_GRPCError(t *testing.T) {
 
 	handlers.CreateTenant(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListTenants_GRPCError(t *testing.T) {
@@ -3524,7 +3524,7 @@ func TestCreatePolicy_GRPCError(t *testing.T) {
 
 	handlers.CreatePolicy(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListPolicies_MissingTenantID(t *testing.T) {
@@ -4091,7 +4091,7 @@ func TestRegisterApp_GRPCError(t *testing.T) {
 
 	handlers.RegisterApp(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.Equal(t, http.StatusConflict, writer.lastStatus)
 }
 
 func TestListApps_MissingTenantID(t *testing.T) {

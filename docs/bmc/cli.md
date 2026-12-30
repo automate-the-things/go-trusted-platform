@@ -1,11 +1,11 @@
 # BMC — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> Every verb and every flag below was read out of `pkg/cli/commands/bmc/` on
-> 2026-08-18. All hosts in examples are placeholders.
+> The verbs and flags are defined in `pkg/cli/commands/bmc/`. All hosts in
+> examples are placeholders.
 
 ---
 
@@ -17,7 +17,7 @@ platformctl bmc cert     Manage BMC web server certificates
 platformctl bmc user     Manage BMC user accounts
 ```
 
-Eighteen entries registered in `NewCommand` (`bmc.go`): fifteen leaf verbs plus
+Nineteen entries registered in `NewCommand` (`bmc.go`): seventeen leaf verbs plus
 the `cert` and `user` groups.
 
 | Verb | Group | Reaches the BMC via |
@@ -26,7 +26,7 @@ the `cert` and `user` groups.
 | `set-boot-device`, `get-boot-device` | — | daemon REST **or** standalone |
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
 | `sensors`, `system-info` | — | daemon REST **or** standalone |
-| `provision` | — | daemon REST only |
+| `provision`, `provision-status` | — | daemon REST only |
 | `mac` | — | **standalone only** |
 | `console` | — | **standalone only** |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
@@ -41,9 +41,9 @@ takes is what makes its flags make sense.
 
 | Path | Verbs | Flags it needs |
 |---|---|---|
-| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
+| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
 | **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
-| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
+| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
 `--server-url` is **not** a `platformctl` persistent flag; it is registered
 per-verb only on the raw-HTTP path. The SDK-path verbs use the persistent
@@ -74,8 +74,8 @@ there is no daemon to host.
 
 ### Daemon-mode flags (raw-HTTP path)
 
-Registered individually on power, boot, media, sensor, system-info and
-provision verbs.
+Registered individually on power, boot, media, sensor, system-info,
+provision and provision-status verbs.
 
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
@@ -103,9 +103,22 @@ Registered by `addStandaloneFlags` on every verb that supports the direct path.
 | `--bmc-pin` | string | `""` | Hex SHA-256 SPKI fingerprint of the BMC TLS leaf |
 | `--bmc-ca-file` | string | `""` | PEM CA bundle for the BMC. Mutually exclusive with `--bmc-pin` |
 
-**Mode selection is explicit and enforced.** `checkModeConflict` rejects both
-flag sets together (`ErrBMCFlagConflict`) and rejects neither
-(`ErrBMCNoMode`). Nothing is guessed.
+**The raw-HTTP verbs enforce the mode.** `checkModeConflict` rejects both flag
+sets together (`ErrBMCFlagConflict`) and rejects neither (`ErrBMCNoMode`). The
+`cert` and `user` verbs do not make this check: they run standalone when
+`--bmc-host` is set and use the daemon otherwise.
+
+`--bmc-protocol auto` probes the BMC for up to 5 seconds; a BMC that does not
+answer is `ErrBMCStandaloneNotReachable`. A missing user name or password is
+`ErrBMCMissingCredential`.
+
+`--bmc-pin` and `--bmc-ca-file` take effect when the client is Redfish, and on
+the standalone `cert` verbs. With `--bmc-protocol ipmi` they are ignored, also by
+the media verbs, whose HTTPS connection then trusts only the system roots. Use
+`--bmc-protocol redfish` for media on a BMC with a self-signed certificate.
+
+Every HTTPS connection to a BMC is TLS 1.3 only. A BMC that offers only older
+versions fails with `ErrTLS13Required`; no flag lowers the minimum.
 
 **`--bmc-pass` and `--bmc-pass-file` are mutually exclusive.** A password file
 whose permission bits allow group or other access is refused outright with
@@ -116,7 +129,7 @@ whose permission bits allow group or other access is refused outright with
 - On an interactive terminal, `platformctl` dials once with verification off to
   capture the peer certificate — exchanging no application data — prints the
   subject, issuer, expiry and SPKI pin to stderr, and requires you to type
-  `yes`. It then reconnects *pinned*, and tells you the `--bmc-pin` value to
+  `yes` or `y`. It then reconnects *pinned*, and tells you the `--bmc-pin` value to
   use next time.
 - Non-interactively it fails with `ErrBMCNoPinOrCAFile`. Scripts must pin.
 
@@ -143,8 +156,8 @@ platformctl bmc power-status \
     --bmc-host bmc.example.com \
     --bmc-user admin \
     --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" \
-    --bmc-protocol ipmi \
-    --bmc-pin 3f2a...c91d
+    --bmc-protocol redfish \
+    --bmc-pin <spki-sha256-hex>
 ```
 
 Daemon mode POSTs `{"action":"on"|"off"|"reset"|"cycle"}` to
@@ -158,7 +171,7 @@ Daemon mode POSTs `{"action":"on"|"off"|"reset"|"cycle"}` to
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--device` | string | `""` | **Required.** `pxe`, `disk`, `cdrom`, `bios` |
+| `--device` | string | `""` | **Required.** `pxe`, `disk`, `cdrom`; standalone mode also `virtual_media`, `none` |
 | `--persistent` | bool | `false` | Survive reboots |
 
 **`get-boot-device`** takes no verb-specific flags.
@@ -172,16 +185,17 @@ platformctl bmc set-boot-device \
 **The CLI's accepted device set is not the API's.** `validBootDevices` in
 `pkg/cli/commands/bmc/helpers.go` accepts `pxe`, `disk`, `cdrom`, `bios`, while
 `bmc.BootDevice` defines `pxe`, `disk`, `cdrom`, `virtual_media`, `none`.
-So `--device virtual_media` and `--device none` are rejected by the CLI even
-though the API accepts them, and `--device bios` is accepted by the CLI with no
-matching `BootDevice` constant. Use REST, gRPC or MCP to select
-`virtual_media` or to clear an override with `none`.
+In daemon mode the CLI therefore rejects `virtual_media` and `none`, which the
+API accepts, and passes on `bios`, which the daemon refuses with `400`.
+Standalone mode checks against `bmc.BootDevice`: it accepts `virtual_media` and
+`none` and rejects `bios`. To select `virtual_media` or to clear an override
+with `none`, use standalone mode, REST, gRPC or MCP.
 
 **`--persistent` does not always mean what it says.** On boards whose quirk sets
 `BootOverrideContinuous` (all Supermicro entries, and the VeloCloud EDGE840),
 the Redfish path always requests `Continuous` regardless of this flag, because
 X10 ATEN firmware erases a `Once` override before BIOS POST reads it. Clear it
-afterwards with a `none` override through a non-CLI transport.
+afterwards with a `none` override, in standalone mode or through the API.
 
 ---
 
@@ -208,7 +222,10 @@ platformctl bmc unmount-iso  --server-url https://platform.example.com:8443 --pr
 Virtual media is a Redfish operation. On a `protocol: ipmi` profile the IPMI
 client opens an embedded Redfish connection on port 443 with the same
 credentials — so the BMC's HTTPS port must be reachable even when the profile
-says IPMI.
+says IPMI. It does so only when the profile's port is the standard one (623 or
+443, or none): on any other port the controller behind 443 can be a different
+one, so the operation is refused and the password is not sent. Use a
+`protocol: redfish` profile with the controller's HTTPS port instead.
 
 `mount-iso` only takes a URL. The richer `bmc.MediaSpec` form — explicit
 `Protocol` (`http`, `https`, `cifs`, `nfs`), share `Username`/`Password`,
@@ -251,7 +268,31 @@ platformctl bmc provision \
 **This returns an error on a stock daemon.** `pkg/api/daemon/daemon.go`
 constructs the BMC gRPC service with a nil baremetal orchestrator, so
 `Provision` and `ProvisionStatus` answer `Unavailable` (service not configured)
-until one is wired via `SetBaremetalService`.
+until one is wired via `SetBaremetalService`. The REST route of both verbs
+answers 503 on such a daemon.
+
+### `platformctl bmc provision-status`
+
+Prints the state of a profile's provisioning run, as `power-status` and
+`media-status` print theirs. No verb-specific flags.
+`GET /api/v1/bmc/{profileID}/provision`.
+
+```bash
+platformctl bmc provision-status \
+    --server-url https://platform.example.com:8443 --profile-id 42
+```
+
+| Field (`--output json`, `yaml`) | Meaning |
+|---|---|
+| `profile_id` | Device profile ID |
+| `provision_id` | ID of the provisioning run |
+| `status` | `pending`, `connecting`, `setting_boot`, `mounting_iso`, `powering_on`, `installing`, `finalizing`, `complete` or `failed` |
+| `message` | Text the run reports; absent when there is none |
+| `started_at`, `updated_at` | Start of the run and its last change (RFC 3339) |
+
+Daemon-only: `platformd` holds the state, so `--bmc-host` returns
+`ErrBMCRequiresDaemon{Subcommand: "provision-status"}` before any connection to
+the BMC. A profile with no run gives `ErrUnexpectedStatus` with status 404.
 
 ---
 
@@ -299,8 +340,11 @@ bidirectional stream with no request/response shape.
 | `--send-delay` | duration | `500ms` | Delay between consecutive `--send` strings |
 | `--sol-instance` | uint8 | `0` | IPMI 2.0 SOL payload instance (Table 24-2). `0` consults the quirk registry, falling back to `0x01` |
 
-Plus the standalone flag set. Requires `--bmc-protocol ipmi`, or auto-detection
-landing on IPMI — Redfish exposes no SOL transport.
+Plus the standalone flag set. The console always runs over IPMI: `auto` means
+`ipmi` here, and `--bmc-protocol redfish` is refused
+(`ErrBMCConsoleNotSupported`), because Redfish exposes no SOL transport. The
+log file is replaced on every run and has mode `0600`. When stdin is not a
+terminal and no `--log-file` is given, the output goes to stdout.
 
 ```bash
 # Interactive; Ctrl+] disconnects, stdin is in raw mode for the session
@@ -340,12 +384,16 @@ fix.
 
 Four verbs: `get`, `status`, `replace`, `restore`.
 
-| Verb | Flags |
-|---|---|
-| `get` | `--profile-id` (daemon mode) + standalone set |
-| `status` | `--profile-id` (daemon mode) + standalone set |
-| `replace` | `--profile-id`, `--cert` (path, required), `--key` (path, required) + standalone set |
-| `restore` | `--profile-id` (required), `--factory` (bool, **required**) |
+| Flag | Type | Default | Verbs | Meaning |
+|---|---|---|---|---|
+| `--profile-id` | string | `""` | all four | Device profile ID (**required** in daemon mode and on `restore`) |
+| `--cert` | string | `""` | `replace` | **Required.** Path to the PEM certificate |
+| `--key` | string | `""` | `replace` | **Required.** Path to the PEM private key |
+| `--factory` | bool | `false` | `restore` | **Required.** Confirms the restore |
+
+`get`, `status` and `replace` also take the standalone flag set. In standalone
+mode they always talk to the BMC's HTTPS server, whatever `--bmc-protocol`
+says: `--bmc-port` `0` means 443, and the pin or CA bundle verifies the server.
 
 `get` and `status` run the **same code path** and print the same fields:
 subject, issuer, serial, not-before, not-after, days remaining, SANs,
@@ -369,15 +417,16 @@ platformctl bmc cert restore --profile-id 42 --factory
 certificate management: it reads the live TLS handshake peer certificate rather
 than asking a backend.
 
-**`--factory` on `restore` is required and has no default.** It exists only to
-make accidental invocation impossible. Restore removes the platform-issued
-certificate and cannot be undone without re-enrolling. It also does **not**
+**`--factory` on `restore` must be given.** It exists only to make accidental
+invocation impossible. Restore removes the platform-issued certificate and cannot be undone without re-enrolling. It also does **not**
 re-upload your backup — the platform never held that key; the BMC regenerates
 its own self-signed certificate.
 
 `cert restore` has **no standalone mode**: the ceremony deletes the platform's
 SPKI pin, removes DANE TLSA records and clears `Device.BMCEnrollment`, none of
-which exist without a daemon.
+which exist without a daemon. For a controller on another port than 443 that an
+older release enrolled, the step `dane-unpublish-legacy` reports the records
+under port 443; see [user.md](user.md#one-address-several-controllers).
 
 ---
 
@@ -385,13 +434,15 @@ which exist without a daemon.
 
 Five verbs. All accept `--profile-id` (daemon) or the standalone flag set.
 
-| Verb | Verb-specific flags |
-|---|---|
-| `list` | — |
-| `create` | `--username` (required), `--role` (required), `--slot` uint32 default `0` (auto-assign), `--channel` uint32 default `1` |
-| `delete` | `--username` (required) |
-| `update-password` | `--username` (required) |
-| `update-access` | `--username` (required), `--role` (required), `--channel` uint32 default `1` |
+| Flag | Type | Default | Verbs | Meaning |
+|---|---|---|---|---|
+| `--username` | string | `""` | `create`, `delete`, `update-password`, `update-access` | **Required.** Account name |
+| `--role` | string | `""` | `create`, `update-access` | **Required.** Privilege |
+| `--slot` | uint32 | `0` | `create` | User slot; `0` assigns one |
+| `--channel` | uint32 | `1` | `create`, `update-access` | IPMI channel |
+
+`list` takes no verb-specific flag. No verb enables or disables an account;
+the API does ([api.md](api.md) §6).
 
 Valid `--role` values: `administrator`, `operator`, `user`, `callback`,
 `no-access`.
@@ -421,6 +472,7 @@ that requires an explicit slot; `0` auto-assigns.
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
 | `--profile-id` | string | `""` | | **Required** |
+| `--device-id` | string | `""` | | Device ID to stamp the enrollment on. Default: the device already enrolled at the profile's BMC host and port |
 | `--backups-dir` | string | `""` | `PLATFORMCTL_BACKUPS_DIR` | Persist the factory certificate and full result client-side |
 | `--replace-certificate` | bool | tri-state | | Override the profile's `replace-certificate` |
 | `--rotate-password` | bool | tri-state | | Override `rotate-password` |
@@ -462,28 +514,19 @@ never re-deploy it.
 
 The result lists every ceremony step — `trust`, `factory-cert`, `credentials`,
 `replace-certificate`, `dns-register`, `dane-publish`, `device-stamp` — with an
-outcome each, including skipped ones and why. A failure still prints the partial
-result.
+outcome each, including skipped ones and why. When the call itself fails, only
+the error is printed.
 
 ---
 
 ## 13. Exit codes and output
 
-`0` on success, non-zero on failure. `--output json` is the parseable form;
-the `table` renderer is for humans and its columns are not a stable interface.
+`0` on success, non-zero on failure. `--output json` and `--output yaml` are
+the parseable forms, with the same field names; the `table` renderer is for
+humans and its columns are not a stable interface.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 
 The daemon REST path unwraps the platform envelope
-(`{"code","success","error","payload"}`) transparently; a non-zero `code` with
-an `error` string becomes `ErrUnexpectedStatus`.
-
----
-
-## 14. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** — grepped repo-wide on 2026-08-18, it appears only
-in documentation. The requirement is unmet repo-wide, not only for BMC, and is
-recorded here rather than quietly marked satisfied.
+(`{"code","success","error","payload"}`) transparently; a non-empty
+`error` string becomes `ErrUnexpectedStatus`.

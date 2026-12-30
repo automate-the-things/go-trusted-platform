@@ -48,7 +48,7 @@ func (f *fakeRESTRestorer) BMCTLSProvider() bmcpkg.TLSProvider {
 func goodRESTRestoreResult() *RestoreResult {
 	return &RestoreResult{
 		DeviceID: 77,
-		Endpoint: "192.168.1.50:443",
+		Endpoint: "198.51.100.50:443",
 		Hostname: "bmc-02.example.com",
 		NewCertMeta: FactoryCertMeta{
 			Subject:    "CN=bmc-02",
@@ -116,7 +116,7 @@ func TestRestoreBMC_HappyPathReturns200(t *testing.T) {
 	want := goodRESTRestoreResult()
 	h, rw, err := newRestoreTestHandler(
 		&fakeRESTRestorer{result: want},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.168.1.50"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "198.51.100.50"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestRestoreBMC_HappyPathReturns200(t *testing.T) {
 func TestRestoreBMC_InvalidProfileIDReturns400(t *testing.T) {
 	h, rw, err := newRestoreTestHandler(
 		&fakeRESTRestorer{result: goodRESTRestoreResult()},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestRestoreBMC_ProfileLookupErrorReturns(t *testing.T) {
 func TestRestoreBMC_RestorerErrorReturns(t *testing.T) {
 	h, rw, err := newRestoreTestHandler(
 		&fakeRESTRestorer{err: errors.New("restore ceremony failed")},
-		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "10.0.0.1"}},
+		&fakeProfileLookup{cfg: &bmcpkg.Config{Address: "192.0.2.1"}},
 	)
 	if err != nil {
 		t.Fatal(err)

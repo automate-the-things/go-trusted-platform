@@ -1,7 +1,7 @@
 {
   "gateway_id": "node-01-gateway",
   "hostname": "node-01",
-  "mode": "firewall,hostfw,nat,transit,tunnels",
+  "mode": "firewall,hostfw,nat,rib,transit,tunnels",
   "reported_at": "2026-09-08T22:30:00Z",
   "received_at": "0001-01-01T00:00:00Z",
   "health": {
@@ -10,6 +10,7 @@
       "firewall": "healthy",
       "hostfw": "healthy",
       "nat": "healthy",
+      "rib": "healthy",
       "transit": "healthy",
       "tunnels": "healthy"
     }
@@ -22,7 +23,7 @@
     "received_prefixes": 118,
     "peers": [
       {
-        "address": "10.255.0.2",
+        "address": "198.18.255.2",
         "asn": 64512,
         "description": "POP",
         "state": "Established",
@@ -31,7 +32,7 @@
         "prefixes_sent": 2,
         "messages_received": 40,
         "messages_sent": 41,
-        "local_address": "10.255.0.1",
+        "local_address": "198.18.255.1",
         "remote_router_id": "203.0.113.1",
         "hold_time_seconds": 30,
         "families": [
@@ -82,6 +83,11 @@
       "healthy": true
     },
     {
+      "name": "rib",
+      "active": true,
+      "healthy": true
+    },
+    {
       "name": "transit",
       "active": true,
       "healthy": true
@@ -100,7 +106,7 @@
       "state": "up",
       "local_ip": "198.51.100.4",
       "remote_ip": "192.0.2.100",
-      "tunnel_ip": "10.255.0.5/30",
+      "tunnel_ip": "198.18.255.5/30",
       "last_rekey": "0001-01-01T00:00:00Z"
     },
     {
@@ -112,7 +118,7 @@
       "bound": true,
       "local_ip": "198.51.100.4",
       "remote_ip": "198.51.100.100",
-      "tunnel_ip": "10.255.0.1/30",
+      "tunnel_ip": "198.18.255.1/30",
       "rx_bytes": 4096,
       "tx_bytes": 2048,
       "rx_packets": 32,

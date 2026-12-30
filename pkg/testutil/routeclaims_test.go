@@ -103,7 +103,7 @@ func TestDaemonOnlyPrefixOf(t *testing.T) {
 	}{
 		{"bare prefix", "/api/v1/version", "version", true},
 		{"under a prefix", "/api/v1/ceremony/sessions", "ceremony", true},
-		{"multi-segment prefix", "/api/v1/sdn/gateway/nat64/status", "sdn/gateway/nat64", true},
+		{"multi-segment prefix", "/api/v1/sdn/gateway/overlay/status", "sdn/gateway/overlay", true},
 		{"sibling of a multi-segment prefix", "/api/v1/sdn/gateway/ipam/pools", "", false},
 		{"prefix is only a word prefix", "/api/v1/versions", "", false},
 		{"shared prefix", "/api/v1/tpm/info", "", false},
@@ -181,7 +181,7 @@ func TestConcreteClaim(t *testing.T) {
 }
 
 func TestNormalisePlaceholders(t *testing.T) {
-	require.Equal(t, "/api/v1/devices/{}/disable", NormalisePlaceholders("/api/v1/devices/{id:[0-9]+}/disable"))
+	require.Equal(t, "/api/v1/platform/devices/{}/disable", NormalisePlaceholders("/api/v1/platform/devices/{id:[0-9]+}/disable"))
 	require.Equal(t, NormalisePlaceholders("/a/{x}/b/{y}"), NormalisePlaceholders("/a/{id}/b/{port:[0-9]+}"))
 	require.NotEqual(t, NormalisePlaceholders("/a/{x}/b"), NormalisePlaceholders("/a/{x}/c"),
 		"literal segments must still differ")

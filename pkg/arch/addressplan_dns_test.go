@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,9 +18,18 @@ var dnsAddressTrees = []string{
 	"docs/dns",
 }
 
+// dnsPrivateAddressFile holds dnsPrivateAddressDecl, the one private address
+// the DNS tree keeps: Register's zone rule is about RFC 1918 membership, so no
+// documentation address can test it.
+const (
+	dnsPrivateAddressFile = "pkg/dns/service_test.go"
+	dnsPrivateAddressDecl = "var rfc1918TestAddr = net.IPv4(10, 0, 0, 1).String()"
+)
+
 // TestDNSCarriesNoPrivateAddresses walks the DNS package and its docs and
-// refuses any RFC 1918 IPv4 literal: a deployment's real forwarders and
-// name servers come from its platform configuration, not from a default.
+// refuses any RFC 1918 IPv4 address but dnsPrivateAddressDecl: a deployment's
+// real forwarders and name servers come from its platform configuration, not
+// from a default.
 func TestDNSCarriesNoPrivateAddresses(t *testing.T) {
 	root := repoRoot(t)
 	var findings []string
@@ -41,7 +51,12 @@ func TestDNSCarriesNoPrivateAddresses(t *testing.T) {
 				return err
 			}
 			files++
-			findings = append(findings, privateAddressFindings(filepath.ToSlash(rel), string(data))...)
+			name, text := filepath.ToSlash(rel), string(data)
+			if name == dnsPrivateAddressFile {
+				require.Equal(t, 1, strings.Count(text, dnsPrivateAddressDecl), "%s must declare its exempt address once: %s", name, dnsPrivateAddressDecl)
+				text = strings.Replace(text, dnsPrivateAddressDecl, "", 1)
+			}
+			findings = append(findings, privateAddressFindings(name, text)...)
 			return nil
 		})
 		require.NoError(t, err, "walk %s", tree)

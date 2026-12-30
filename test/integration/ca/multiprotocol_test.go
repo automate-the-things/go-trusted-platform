@@ -28,6 +28,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -36,13 +37,18 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
@@ -129,6 +135,14 @@ func testCAProtocol(t *testing.T, ctx context.Context, cmd CACommands) {
 	t.Run("ExportBundle", func(t *testing.T) {
 		testExportBundle(t, ctx, cmd)
 	})
+
+	t.Run("Init", func(t *testing.T) {
+		testCAInit(t, ctx, cmd)
+	})
+
+	t.Run("TrustInstallUninstall", func(t *testing.T) {
+		testCATrustInstallUninstall(t, ctx, cmd)
+	})
 }
 
 // =============================================================================
@@ -202,7 +216,7 @@ func testIssueCertificate(t *testing.T, ctx context.Context, cmd CACommands, pre
 			Algorithm:  "ECDSA-P256",
 			ValidDays:  365,
 			SANsDNS:    []string{"www.example.com", "api.example.com"},
-			SANsIPs:    []string{"192.168.1.1", "10.0.0.1"},
+			SANsIPs:    []string{"198.51.100.1", "192.0.2.1"},
 		}
 
 		result, err := cmd.IssueCertificate(testCtx, opts)
@@ -450,6 +464,27 @@ func testListCertificates(t *testing.T, ctx context.Context, cmd CACommands) {
 		require.NotNil(t, result, "Result should not be nil")
 
 		assert.LessOrEqual(t, len(result.Certificates), 5, "Should respect limit")
+	})
+
+	// The certificates issued above fill more than one page of three.
+	t.Run("PagesGiveEachCertificateOnce", func(t *testing.T) {
+		const size = 3
+		type key struct{ issuer, serial string }
+		seen := map[key]bool{}
+		total := int32(size + 1)
+		for offset := int32(0); offset < total; offset += size {
+			page, err := cmd.ListCertificates(testCtx, ListCertificatesOptions{Status: "all", Limit: size, Offset: offset})
+			require.NoError(t, err)
+			total = page.Total
+			require.Len(t, page.Certificates, int(min(size, total-offset)), "page at offset %d", offset)
+			for _, cert := range page.Certificates {
+				k := key{cert.Issuer, cert.Serial}
+				assert.False(t, seen[k], "certificate %s is on two pages", cert.Serial)
+				seen[k] = true
+			}
+		}
+		assert.Greater(t, total, int32(size), "the list should fill more than one page")
+		assert.Len(t, seen, int(total))
 	})
 }
 
@@ -704,4 +739,255 @@ func testExportBundle(t *testing.T, ctx context.Context, cmd CACommands) {
 		assert.Equal(t, tmpFile, result.FilePath, "File path should match")
 		assert.Greater(t, result.Size, int64(0), "File size should be positive")
 	})
+}
+
+// =============================================================================
+// CA Lifecycle Tests
+// =============================================================================
+
+// Operations of the CA lifecycle, as an adapter names one its transport has no
+// surface for.
+const (
+	opCAInit         = "CA init"
+	opTrustInstall   = "install CA certificates"
+	opTrustUninstall = "uninstall CA certificates"
+)
+
+// caLifecycleGaps are the transports that carry no CA lifecycle operation, with
+// the reason. Every other adapter reaches platformd as an operator: root on the
+// Unix socket (Unix, CLI) or the harness admin client certificate (gRPC, REST).
+var caLifecycleGaps = map[string]string{
+	"QUIC": "the QUIC protocol has no opcode for CA init or trust install",
+	"MCP":  "the MCP server has no tool for CA init or trust install",
+}
+
+// requireDeclaredGap requires that err is the adapter's typed declaration that
+// its transport has no surface for operation.
+func requireDeclaredGap(t *testing.T, cmd CACommands, operation string, err error) {
+	t.Helper()
+
+	var gap surface.ErrNoSurface
+	require.ErrorAs(t, err, &gap, "%s must declare that it has no surface for %q", cmd.Name(), operation)
+	assert.Equal(t, cmd.Name(), gap.Transport, "declared transport")
+	assert.Equal(t, operation, gap.Operation, "declared operation")
+	t.Logf("MISSING: %s %s: %s", cmd.Name(), operation, caLifecycleGaps[cmd.Name()])
+}
+
+// requireFailedPrecondition requires that err is platformd's FailedPrecondition
+// refusal as cmd's transport reports it: the gRPC code, HTTP 409 on REST, and
+// exit status 1 of platformctl, which prints no code.
+func requireFailedPrecondition(t *testing.T, cmd CACommands, err error) {
+	t.Helper()
+
+	require.Error(t, err, "platformd must refuse the call")
+	switch cmd.Name() {
+	case "REST":
+		var refused ErrRESTRequestFailed
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.StatusCode, "REST refusal: %v", err)
+	case "CLI":
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, "platformctl must run and exit with a failure")
+		require.Equal(t, 1, exit.ExitCode(), "platformctl refusal: %v", err)
+	default:
+		require.Equal(t, codes.FailedPrecondition, status.Code(err), "refusal: %v", err)
+	}
+}
+
+// caCertificates reads the CA's root and intermediate certificate from the CA
+// bundle platformd serves.
+func caCertificates(t *testing.T, ctx context.Context, cmd CACommands) (root, intermediate *x509.Certificate) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "ca-bundle.pem")
+	_, err := cmd.ExportBundle(ctx, path)
+	require.NoError(t, err, "Export bundle should succeed")
+	rest, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		if bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+			require.Nil(t, root, "The CA bundle must hold one root")
+			root = cert
+			continue
+		}
+		require.Nil(t, intermediate, "The CA bundle must hold one intermediate")
+		intermediate = cert
+	}
+	require.NotNil(t, root, "The CA bundle must hold the root")
+	require.NotNil(t, intermediate, "The CA bundle must hold the intermediate")
+	return root, intermediate
+}
+
+// requireSameCA requires that the CA still serves root and intermediate.
+func requireSameCA(t *testing.T, ctx context.Context, cmd CACommands, root, intermediate *x509.Certificate) {
+	t.Helper()
+
+	gotRoot, gotIntermediate := caCertificates(t, ctx, cmd)
+	require.True(t, root.Equal(gotRoot), "The root certificate must not change")
+	require.True(t, intermediate.Equal(gotIntermediate), "The intermediate certificate must not change")
+}
+
+// testCAInit runs init on the harness CA, which platformd initialised at
+// start-up: plain init answers with the CA as it is, and force is refused.
+func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if _, gap := caLifecycleGaps[cmd.Name()]; gap {
+		_, err := cmd.Init(testCtx, InitOptions{})
+		requireDeclaredGap(t, cmd, opCAInit, err)
+		return
+	}
+
+	t.Run("AnswersAlreadyInitialised", func(t *testing.T) {
+		root, intermediate := caCertificates(t, testCtx, cmd)
+
+		result, err := cmd.Init(testCtx, InitOptions{})
+		require.NoError(t, err, "Init on an initialised CA should succeed")
+		require.NotNil(t, result)
+		assert.True(t, result.Success, "Init should be successful")
+		assert.True(t, result.IsInitialized, "The answer should report an initialised CA")
+		// platformctl prints the CA info only, not the status message.
+		if cmd.Name() != "CLI" {
+			assert.Equal(t, "CA already initialised", result.Message)
+		}
+
+		requireSameCA(t, testCtx, cmd, root, intermediate)
+	})
+
+	t.Run("RefusesForceOnAnInitialisedCA", func(t *testing.T) {
+		root, intermediate := caCertificates(t, testCtx, cmd)
+		before, err := cmd.Info(testCtx)
+		require.NoError(t, err)
+		require.NotNil(t, before.RootCertificate)
+
+		_, err = cmd.Init(testCtx, InitOptions{Force: true})
+		requireFailedPrecondition(t, cmd, err)
+		require.ErrorContains(t, err, "re-initialising an existing CA is not supported")
+
+		after, err := cmd.Info(testCtx)
+		require.NoError(t, err)
+		require.NotNil(t, after.RootCertificate)
+		assert.Equal(t, before.RootCertificate.Serial, after.RootCertificate.Serial, "A refused init must leave the root in place")
+		requireSameCA(t, testCtx, cmd, root, intermediate)
+	})
+}
+
+// daemonTrustPath is where platformd installs the CA's root certificate
+// (defaultCATrustInstallPath in pkg/api/daemon), and
+// daemonIntermediateTrustPath where it installs the intermediate, one
+// certificate per file. The suite runs as root in the daemon's container, so
+// it reads both files directly.
+const (
+	daemonTrustPath             = "/usr/local/share/ca-certificates/trusted-platform-ca.crt"
+	daemonIntermediateTrustPath = "/usr/local/share/ca-certificates/trusted-platform-ca-intermediate-1.crt"
+)
+
+// requireTrustFile requires that path holds exactly cert as one PEM block, and
+// returns its file information.
+func requireTrustFile(t *testing.T, path string, cert *x509.Certificate) os.FileInfo {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "The daemon must have written %s", path)
+	want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	require.Equal(t, string(want), string(got), "%s must hold the certificate %q of the CA", path, cert.Subject.CommonName)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info
+}
+
+// requireNoTrustFiles requires that neither trust file of the CA exists.
+func requireNoTrustFiles(t *testing.T) {
+	t.Helper()
+
+	for _, path := range []string{daemonTrustPath, daemonIntermediateTrustPath} {
+		_, err := os.Lstat(path)
+		require.ErrorIs(t, err, fs.ErrNotExist, "%s must not exist", path)
+	}
+}
+
+// testCATrustInstallUninstall installs the CA into the daemon's system trust
+// path and removes it again, repeating each step to check it is idempotent,
+// and checks the installed files against the CA's own certificates.
+func testCATrustInstallUninstall(t *testing.T, ctx context.Context, cmd CACommands) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if _, gap := caLifecycleGaps[cmd.Name()]; gap {
+		_, err := cmd.InstallCACertificates(testCtx)
+		requireDeclaredGap(t, cmd, opTrustInstall, err)
+		_, err = cmd.UninstallCACertificates(testCtx)
+		requireDeclaredGap(t, cmd, opTrustUninstall, err)
+		return
+	}
+
+	t.Cleanup(func() {
+		// testCtx is already cancelled when cleanups run.
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		_, err := cmd.UninstallCACertificates(cleanupCtx)
+		assert.NoError(t, err, "Cleanup should leave no CA certificate in the trust path")
+	})
+
+	root, intermediate := caCertificates(t, testCtx, cmd)
+
+	// Start-up may have installed the bundle: begin with nothing installed.
+	_, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "Clearing the trust path should succeed")
+	requireNoTrustFiles(t)
+
+	installed, err := cmd.InstallCACertificates(testCtx)
+	require.NoError(t, err, "Install should succeed")
+	require.NotNil(t, installed)
+	assert.True(t, installed.Success)
+	assert.Equal(t, int32(2), installed.CertificatesInstalled, "Install should report the root and the intermediate")
+	assert.Equal(t, daemonTrustPath, installed.InstallPath)
+	rootFile := requireTrustFile(t, daemonTrustPath, root)
+	intermediateFile := requireTrustFile(t, daemonIntermediateTrustPath, intermediate)
+
+	again, err := cmd.InstallCACertificates(testCtx)
+	require.NoError(t, err, "A second install should succeed")
+	require.NotNil(t, again)
+	assert.Equal(t, "CA certificates already installed", again.Message)
+	assert.Zero(t, again.CertificatesInstalled, "A second install should write nothing")
+	assert.Equal(t, daemonTrustPath, again.InstallPath)
+	assert.Equal(t, rootFile.ModTime(), requireTrustFile(t, daemonTrustPath, root).ModTime(), "A second install must not rewrite the root file")
+	assert.Equal(t, intermediateFile.ModTime(), requireTrustFile(t, daemonIntermediateTrustPath, intermediate).ModTime(), "A second install must not rewrite the intermediate file")
+
+	removed, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "Uninstall should succeed")
+	require.NotNil(t, removed)
+	assert.True(t, removed.Success)
+	assert.Equal(t, installed.CertificatesInstalled, removed.CertificatesRemoved, "Uninstall should remove what install wrote")
+	requireNoTrustFiles(t)
+
+	nothing, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "A second uninstall should succeed")
+	require.NotNil(t, nothing)
+	assert.Equal(t, "nothing installed", nothing.Message)
+	assert.Zero(t, nothing.CertificatesRemoved, "A second uninstall should remove nothing")
+
+	// A file at the trust path that the CA did not write is not the daemon's
+	// to remove. The intermediate alone at the root's path is such a file.
+	foreign := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw})
+	require.NoError(t, os.WriteFile(daemonTrustPath, foreign, 0o644))
+	// Registered after the uninstall cleanup, so it runs before it.
+	t.Cleanup(func() {
+		if err := os.Remove(daemonTrustPath); err != nil {
+			assert.ErrorIs(t, err, fs.ErrNotExist)
+		}
+	})
+	_, err = cmd.UninstallCACertificates(testCtx)
+	requireFailedPrecondition(t, cmd, err)
+	kept, err := os.ReadFile(daemonTrustPath)
+	require.NoError(t, err, "A refused uninstall must leave the file")
+	assert.Equal(t, string(foreign), string(kept), "A refused uninstall must leave the file as it was")
 }

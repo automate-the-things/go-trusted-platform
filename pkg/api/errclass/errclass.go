@@ -119,12 +119,16 @@ func Code(err error) codes.Code {
 	if err == nil {
 		return codes.OK
 	}
-	// Typed device profile validation failures are invalid input on every
+	// Typed device profile validation failures and a prestaged EK
+	// certificate that does not parse are invalid input on every
 	// transport (MCP falls back to this classifier).
 	var diceID entities.ErrInvalidDICEDeviceID
 	var fwHash entities.ErrInvalidGoldenFWHash
 	var class entities.ErrInvalidDeviceClass
-	if errors.As(err, &diceID) || errors.As(err, &fwHash) || errors.As(err, &class) {
+	var ekNotPEM entities.ErrEKCertNotPEM
+	var ekInvalid entities.ErrEKCertInvalid
+	if errors.As(err, &diceID) || errors.As(err, &fwHash) || errors.As(err, &class) ||
+		errors.As(err, &ekNotPEM) || errors.As(err, &ekInvalid) {
 		return codes.InvalidArgument
 	}
 	for _, classify := range classifiers {

@@ -365,6 +365,10 @@ func TestDeviceGetCommand(t *testing.T) {
 	require.True(t, errors.As(err, &getErr), "err = %v", err)
 	assert.Equal(t, uint64(99), getErr.ID)
 	assert.Contains(t, err.Error(), "device not found", "the server's reason is shown")
+
+	h.srv.devices[8] = nil
+	_, err = h.run(t, cli.OutputFormatJSON, "get", "8")
+	assert.Equal(t, ErrDeviceNotFound{ID: 8}, err, "a reply without a device is refused")
 }
 
 func TestDeviceFindSerialCommand(t *testing.T) {

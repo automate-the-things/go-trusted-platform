@@ -161,7 +161,7 @@ type claimClient struct {
 // claim token to whatever answers, so an unauthenticated server would be
 // handed the operator's proof.
 func newClaimClient(api, caFile, serverName string) (*claimClient, error) {
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 	if serverName != "" {
 		tlsConfig.ServerName = serverName
 	}

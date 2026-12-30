@@ -2,14 +2,14 @@
  * Unit tests for DeviceService routes.
  *
  * The server serves each device resource under exactly one name (#266,
- * docs/device/api.md §3.1): device RECORDS under the plural `/v1/devices`,
+ * docs/device/api.md §3.1): device RECORDS under the plural `/v1/platform/devices`,
  * and profiles, templates and the machine-facing routes under the singular
  * `/v1/device`. The plural profile and template aliases are gone, so a client
  * that still calls one gets a 404. mux also answers a wrong verb with 404, not
  * 405, which makes it look exactly like a missing route. The route table below
  * therefore pins the verb as tightly as the path for every method (#228).
  *
- * Template creation must not use the plural `POST /v1/devices/templates`
+ * Template creation must not use the plural `POST /v1/platform/devices/templates`
  * either: that is the bootstrap seeder's route, and it takes a different body
  * (docs/device/api.md §4.1).
  */
@@ -70,7 +70,7 @@ describe('DeviceService templates', () => {
       expect(result.data?.name).toBe('gw-default');
       expect(mockClient.post).toHaveBeenCalledTimes(1);
       expect(mockClient.post).toHaveBeenCalledWith('/v1/device/templates', request);
-      expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).not.toBe('/v1/devices/templates');
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).not.toBe('/v1/platform/devices/templates');
     });
 
     it('propagates a transport error unchanged', async () => {
@@ -101,15 +101,15 @@ interface RouteCase {
  */
 const routes: RouteCase[] = [
   // Device records: plural.
-  { method: 'createDevice', verb: 'post', path: '/v1/devices', call: (s) => s.createDevice({} as never) },
-  { method: 'getDevice', verb: 'get', path: '/v1/devices/5', call: (s) => s.getDevice('5') },
-  { method: 'deleteDevice', verb: 'delete', path: '/v1/devices/5', call: (s) => s.deleteDevice('5') },
-  { method: 'listDevices', verb: 'get', path: '/v1/devices', call: (s) => s.listDevices() },
-  { method: 'countDevices', verb: 'get', path: '/v1/devices/count', call: (s) => s.countDevices() },
+  { method: 'createDevice', verb: 'post', path: '/v1/platform/devices', call: (s) => s.createDevice({} as never) },
+  { method: 'getDevice', verb: 'get', path: '/v1/platform/devices/5', call: (s) => s.getDevice('5') },
+  { method: 'deleteDevice', verb: 'delete', path: '/v1/platform/devices/5', call: (s) => s.deleteDevice('5') },
+  { method: 'listDevices', verb: 'get', path: '/v1/platform/devices', call: (s) => s.listDevices() },
+  { method: 'countDevices', verb: 'get', path: '/v1/platform/devices/count', call: (s) => s.countDevices() },
   {
     method: 'findDeviceBySerial',
     verb: 'get',
-    path: '/v1/devices/serial/SN%2F1',
+    path: '/v1/platform/devices/serial/SN%2F1',
     call: (s) => s.findDeviceBySerial('SN/1'),
   },
   // Operator activation: the singular JSON-body route, not the mTLS one.
@@ -224,8 +224,8 @@ describe('DeviceService route table', () => {
     const sent = verbs.flatMap((verb) => vi.mocked(mockClient[verb]).mock.calls.map((c) => String(c[0])));
     expect(sent).toHaveLength(routes.length);
     for (const path of sent) {
-      expect(path.startsWith('/v1/devices/profiles')).toBe(false);
-      expect(path.startsWith('/v1/devices/templates')).toBe(false);
+      expect(path.startsWith('/v1/platform/devices/profiles')).toBe(false);
+      expect(path.startsWith('/v1/platform/devices/templates')).toBe(false);
     }
   });
 
@@ -246,7 +246,7 @@ describe('DeviceService route table', () => {
 
     await service.listDevices({ page: 1, pageSize: 40 } as never);
 
-    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/devices?page=1&page_size=40');
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/platform/devices?page=1&page_size=40');
   });
 
   it('asks listProfiles for a page size above the server default and gets that many back', async () => {
@@ -296,7 +296,7 @@ describe('DeviceService updateDevice', () => {
     const result = await service.updateDevice(request);
 
     expect(mockClient.put).toHaveBeenCalledTimes(1);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/devices/1', request);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/platform/devices/1', request);
     expect(result.success).toBe(true);
   });
 
@@ -305,7 +305,7 @@ describe('DeviceService updateDevice', () => {
     vi.mocked(mockClient.put).mockRejectedValue(failure);
 
     await expect(service.updateDevice(request)).rejects.toBe(failure);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/devices/1', request);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/platform/devices/1', request);
   });
 
   it('reports an unsuccessful response as unsuccessful', async () => {
@@ -384,7 +384,7 @@ describe('DeviceService findConfigForDevice', () => {
     const path = firstGetPath(mockClient);
     expect(path.startsWith('/v1/device/profiles/find-config')).toBe(true);
     // The controls: the two paths this must never go back to.
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
     expect(path).not.toContain('/profiles/config');
   });
 
@@ -562,7 +562,7 @@ describe('DeviceService getDeviceProfile', () => {
 
     const path = firstGetPath(mockClient);
     // The controls: the operator surface this must not be confused with.
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
     expect(path).not.toContain('/profiles');
   });
 });
@@ -596,6 +596,6 @@ describe('DeviceService fulfillProvisioningSession', () => {
 
     const [path] = vi.mocked(mockClient.post).mock.calls[0] as [string, unknown];
     expect(path).toBe('/v1/provisioning/sessions/a%2Fb%20c/fulfill');
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
   });
 });

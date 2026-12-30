@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 )
@@ -87,6 +88,75 @@ func TestOrchestrator_DoEnrollRequest_Success(t *testing.T) {
 	}
 	if resp.FactoryCertPEM == "" {
 		t.Error("expected factory_cert_pem in response")
+	}
+}
+
+// TestOrchestrator_DoEnrollRequest_OutlivesTheClientTimeout verifies that an
+// enrollment is not cut off by the short timeout of the seeder's client, and
+// that the client itself keeps that timeout for its other calls.
+func TestOrchestrator_DoEnrollRequest_OutlivesTheClientTimeout(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"code":200,"success":true,"payload":{"device_id":"7"}}`))
+	}))
+	defer server.Close()
+
+	o := &Orchestrator{
+		logger: orchTestLogger(),
+		config: minimalConfig(),
+	}
+	client := server.Client()
+	client.Timeout = time.Nanosecond
+
+	resp, err := o.doEnrollRequest(context.Background(), client, server.Listener.Addr().String(), 7)
+	if err != nil {
+		t.Fatalf("enrollment ended by the client timeout: %v", err)
+	}
+	if resp.DeviceID != 7 {
+		t.Errorf("DeviceID = %d, want 7", resp.DeviceID)
+	}
+	if client.Timeout != time.Nanosecond {
+		t.Errorf("client timeout changed to %s", client.Timeout)
+	}
+}
+
+// enrollTransport is an http.RoundTripper that answers an enrollment and
+// records the deadline of the request.
+type enrollTransport struct {
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func (e *enrollTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	e.deadline, e.hasDeadline = req.Context().Deadline()
+	rec := httptest.NewRecorder()
+	rec.WriteString(`{"code":200,"success":true,"payload":{"device_id":"7"}}`)
+	return rec.Result(), nil
+}
+
+// TestOrchestrator_DoEnrollRequest_FifteenMinuteDeadline pins the deadline of
+// the enrollment request, so a stalled control plane cannot hold the bootstrap
+// forever.
+func TestOrchestrator_DoEnrollRequest_FifteenMinuteDeadline(t *testing.T) {
+	const window = 15 * time.Minute
+	transport := &enrollTransport{}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	o := &Orchestrator{
+		logger: orchTestLogger(),
+		config: minimalConfig(),
+	}
+
+	before := time.Now()
+	if _, err := o.doEnrollRequest(context.Background(), client, "control.example:8443", 7); err != nil {
+		t.Fatalf("doEnrollRequest: %v", err)
+	}
+	after := time.Now()
+
+	if !transport.hasDeadline {
+		t.Fatal("the enrollment request has no deadline")
+	}
+	if got := transport.deadline; got.Before(before.Add(window)) || got.After(after.Add(window)) {
+		t.Fatalf("deadline = %s, want %s after the request at %s", got, window, before)
 	}
 }
 

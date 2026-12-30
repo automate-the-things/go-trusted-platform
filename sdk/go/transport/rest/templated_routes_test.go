@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -446,7 +454,7 @@ func TestSingularAccessors_IdentifierTravelsInThePath(t *testing.T) {
 			grpcMethod: "/platform.v1.DeviceService/GetDevice",
 			req:        &platformv1.GetDeviceRequest{Id: 42},
 			resp:       &platformv1.GetDeviceResponse{},
-			wantPath:   "/api/v1/devices/42",
+			wantPath:   "/api/v1/platform/devices/42",
 			strippedIn: "id",
 		},
 		{

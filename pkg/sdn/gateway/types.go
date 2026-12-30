@@ -1270,8 +1270,8 @@ type LoadBalancerConfig struct {
 	// carries the load balancer tables.
 	Bridge string `yaml:"bridge,omitempty" json:"bridge,omitempty" mapstructure:"bridge"`
 
-	// HairpinPrefixes are the IPv4 client networks that share a segment
-	// with the backends. A connection from one of them to a VIP is
+	// HairpinPrefixes are the client networks, IPv4 and IPv6, that share a
+	// segment with the backends. A connection from one of them to a VIP is
 	// source-NATed to the VIP as well, so the backend replies through the
 	// gateway instead of straight to the client (which would drop a reply
 	// from an address it never connected to).
@@ -1286,7 +1286,7 @@ func (c *LoadBalancerConfig) ServiceHairpinPrefixes() ([]netip.Prefix, error) {
 	out := make([]netip.Prefix, 0, len(c.HairpinPrefixes))
 	for _, raw := range c.HairpinPrefixes {
 		prefix, err := netip.ParsePrefix(raw)
-		if err != nil || !prefix.Addr().Is4() {
+		if err != nil || prefix.Addr().Is4In6() {
 			return nil, loadbalancer.ErrInvalidHairpinPrefix
 		}
 		out = append(out, prefix)
@@ -1296,7 +1296,8 @@ func (c *LoadBalancerConfig) ServiceHairpinPrefixes() ([]netip.Prefix, error) {
 
 // VIPConfig defines one load-balanced virtual IP.
 type VIPConfig struct {
-	// Address is the virtual IPv4 address.
+	// Address is the virtual address, IPv4 or IPv6. A service with both is
+	// two VIPs.
 	Address string `yaml:"address" json:"address" mapstructure:"address"`
 
 	// Port is the virtual L4 port.
@@ -1314,7 +1315,7 @@ type VIPConfig struct {
 
 // BackendConfig defines one backend endpoint of a VIP.
 type BackendConfig struct {
-	// Address is the backend IPv4 address.
+	// Address is the backend address, of the VIP's IP version.
 	Address string `yaml:"address" json:"address" mapstructure:"address"`
 
 	// Port is the backend L4 port.
@@ -1443,6 +1444,9 @@ type GatewayConfig struct {
 
 	// PXE is the PXE boot server configuration.
 	PXE *PXEServiceConfig `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
+
+	// Inspection is the traffic inspection service configuration.
+	Inspection *InspectionServiceConfig `yaml:"inspection,omitempty" json:"inspection,omitempty" mapstructure:"inspection"`
 
 	// LoadBalancer is the load balancer configuration.
 	LoadBalancer *LoadBalancerConfig `yaml:"load-balancer,omitempty" json:"load_balancer,omitempty" mapstructure:"load-balancer"`
@@ -1670,6 +1674,8 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 // against it: a section here with no process is one the supervisor cannot
 // start (#631 review).
 //
+// rib precedes tunnels and transit, whose routes it writes.
+//
 // Tunnels precede fhrp because a group may name a tunnel interface, so it
 // must exist before the speaker opens its socket and outlive it on the
 // reverse stop.
@@ -1685,13 +1691,17 @@ func (c *GatewayConfig) EnabledServices() []string {
 	add(c.LoadBalancer != nil && c.LoadBalancer.Enabled, ServiceLoadBalancer)
 	add(c.NAT64 != nil && c.NAT64.Enabled, ServiceNAT64)
 	add(c.HostFW != nil && c.HostFW.Enabled, ServiceHostFW)
-	add(len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0, ServiceTunnels)
+	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
+	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
+	add(tunnels || transit, ServiceRIB)
+	add(tunnels, ServiceTunnels)
 	add(c.FHRP != nil && c.FHRP.Enabled, ServiceFHRP)
-	add(c.BGP != nil || (c.Transit != nil && c.Transit.Enabled), ServiceTransit)
+	add(transit, ServiceTransit)
 	add(c.Overlay != nil && c.Overlay.Enabled, ServiceOverlay)
 	add(c.Edge != nil && c.Edge.Enabled, ServiceEdge)
 	add(c.DHCP != nil && c.DHCP.Enabled, ServiceDHCP)
 	add(c.PXE != nil && c.PXE.Enabled, ServicePXE)
+	add(c.Inspection != nil && c.Inspection.Enabled, ServiceInspection)
 	add(c.ManagementVPN != nil && c.ManagementVPN.Enabled, ServiceManagementVPN)
 	// The WireGuard plane runs in its own `wireguard` process (ruling 942),
 	// enabled with the management VPN whenever its data-planes offer

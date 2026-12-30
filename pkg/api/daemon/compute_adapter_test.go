@@ -462,7 +462,7 @@ func TestOrchestratorAdapter_Get(t *testing.T) {
 						{
 							PortName:   "eth0",
 							BridgeName: "br0",
-							IPAddress:  "192.168.1.100",
+							IPAddress:  "192.0.2.100",
 							MACAddress: "00:11:22:33:44:55",
 						},
 					},
@@ -494,8 +494,8 @@ func TestOrchestratorAdapter_Get(t *testing.T) {
 		if c.NetworkSettings == nil {
 			t.Fatal("expected NetworkSettings to not be nil")
 		}
-		if c.NetworkSettings.IPAddress != "192.168.1.100" {
-			t.Errorf("expected IPAddress '192.168.1.100', got: %s", c.NetworkSettings.IPAddress)
+		if c.NetworkSettings.IPAddress != "192.0.2.100" {
+			t.Errorf("expected IPAddress '192.0.2.100', got: %s", c.NetworkSettings.IPAddress)
 		}
 		if c.NetworkSettings.MACAddress != "00:11:22:33:44:55" {
 			t.Errorf("expected MACAddress '00:11:22:33:44:55', got: %s", c.NetworkSettings.MACAddress)
@@ -969,13 +969,13 @@ func TestInstanceToContainer(t *testing.T) {
 				{
 					PortName:   "eth0",
 					BridgeName: "ovs-br0",
-					IPAddress:  "10.0.0.5",
+					IPAddress:  "198.18.0.5",
 					MACAddress: "aa:bb:cc:dd:ee:ff",
 				},
 				{
 					PortName:   "eth1",
 					BridgeName: "ovs-br1",
-					IPAddress:  "10.0.1.5",
+					IPAddress:  "198.18.1.5",
 					MACAddress: "11:22:33:44:55:66",
 				},
 			},
@@ -1020,8 +1020,8 @@ func TestInstanceToContainer(t *testing.T) {
 		if c.NetworkSettings == nil {
 			t.Fatal("expected NetworkSettings to not be nil")
 		}
-		if c.NetworkSettings.IPAddress != "10.0.0.5" {
-			t.Errorf("expected IPAddress '10.0.0.5', got: %s", c.NetworkSettings.IPAddress)
+		if c.NetworkSettings.IPAddress != "198.18.0.5" {
+			t.Errorf("expected IPAddress '198.18.0.5', got: %s", c.NetworkSettings.IPAddress)
 		}
 		if c.NetworkSettings.MACAddress != "aa:bb:cc:dd:ee:ff" {
 			t.Errorf("expected MACAddress 'aa:bb:cc:dd:ee:ff', got: %s", c.NetworkSettings.MACAddress)

@@ -105,7 +105,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 				EnrolledPeers:     3,
 				LeasesByDataPlane: map[string]int{"masque": 1},
 				Leases: []gwstate.VPNLeaseState{{
-					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "10.99.0.2",
+					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "198.19.199.2",
 					DataPlane: "masque", Zones: []string{"management"},
 					IssuedAt: reported, ExpiresAt: reported.Add(time.Hour), Renewals: 4,
 				}},
@@ -304,7 +304,7 @@ func TestVPNGRPCService_GetStatusReportsGatewayTelemetry(t *testing.T) {
 	assert.Equal(t, uint32(3), vpnGateway.GetEnrolledPeers())
 	assert.Equal(t, map[string]uint32{"masque": 1}, vpnGateway.GetLeasesByDataPlane())
 	require.Len(t, vpnGateway.GetLeases(), 1)
-	assert.Equal(t, "10.99.0.2", vpnGateway.GetLeases()[0].GetAddress())
+	assert.Equal(t, "198.19.199.2", vpnGateway.GetLeases()[0].GetAddress())
 	assert.Equal(t, uint32(4), vpnGateway.GetLeases()[0].GetRenewals())
 	assert.Equal(t, []string{"globex/corp: compile failed"}, vpnGateway.GetPosturePolicyErrors())
 	require.Len(t, vpnGateway.GetRejectedPeers(), 1, "a refused peer is reported with its gateway")

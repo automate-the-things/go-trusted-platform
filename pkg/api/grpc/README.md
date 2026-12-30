@@ -8,7 +8,7 @@ The platformd daemon exposes a comprehensive gRPC API over a Unix socket for roo
 
 - `platformctl` - Local CLI tool for platform operations
 
-`platformd` is the only process that serves gRPC. REST, QUIC, MCP and the Unix socket are served by the same daemon; see `docs/daemon/api.md` for the transport model.
+`platformd` is the only process that serves this API. It serves the API on the Unix socket and on a gRPC TCP listener, which listens on loopback by default. The same daemon also serves REST, QUIC and MCP; see `docs/daemon/api.md` for the transport model.
 
 ## Architecture
 
@@ -26,10 +26,11 @@ The platformd daemon exposes a comprehensive gRPC API over a Unix socket for roo
 
 Main orchestration service that provides:
 - System status and health checks
-- Platform provisioning
-- Service lifecycle management
-- Configuration management
+- Liveness and readiness probes, version and shutdown
+- Service status and listing (there is no call that starts, stops or restarts one service)
+- Configuration read, update and reload
 - Event, log, and metrics streaming
+- Listing and dumping of the stored entity types
 
 ### 2. TPMService (`tpm.proto`)
 
@@ -38,6 +39,8 @@ Trusted Platform Module operations:
 - Provisioning (EK, SRK, AK creation)
 - Seal/unseal operations
 - Attestation (quote generation and verification)
+- Reading and extending PCRs
+- Credential challenges (`MakeCredential`, `ActivateCredential`)
 - NVRAM operations
 - Random number generation
 - Event log access
@@ -45,22 +48,23 @@ Trusted Platform Module operations:
 ### 3. SDNService (`sdn.proto`)
 
 Software-Defined Networking operations:
-- Bridge management (OVS, Linux bridge)
+- Bridge management (Open vSwitch; the bridge type in the request does not create a Linux bridge)
 - Port operations (add, delete, statistics)
 - OpenFlow rule management
 - VLAN configuration
-- x509-based port authentication
+- Network policies and network zones
+- Port authentication: `AuthenticatePort` and `RevokePortAuth` are defined but not available; both answer `FailedPrecondition`
 - Flow log streaming
 
 ### 4. ComputeService (`compute.proto`)
 
 Virtual machine and container lifecycle:
 - VM creation, start, stop, delete
-- Container operations
+- Container operations (attach, exec, logs, metrics and attestation answer `Unimplemented` when the container orchestrator does not support them)
 - Console attachment and streaming
 - Disk operations (attach, detach, resize)
 - Snapshot management
-- Live migration
+- Cold and live migration
 - VM attestation (vTPM)
 - Resource metrics
 
@@ -83,9 +87,10 @@ pkg/api/grpc/
 │   ├── tpm.proto         # TPM service definitions
 │   ├── sdn.proto         # SDN service definitions
 │   ├── compute.proto     # Compute service definitions
-│   └── daemon.proto      # Main daemon service
-├── gen/                  # Generated Go code (gitignored)
-├── generate.go           # go:generate directive
+│   ├── daemon.proto      # Main daemon service
+│   └── ...               # One file for each further service
+├── buf.gen.yaml          # Code generation settings; output goes to sdk/go/gen/
+├── generate.go           # go:generate directive; calls a local protoc on some of the files
 └── README.md             # This file
 ```
 
@@ -93,43 +98,28 @@ pkg/api/grpc/
 
 ### Prerequisites
 
-Install the required tools:
-
-```bash
-# Install protoc compiler
-# Ubuntu/Debian
-sudo apt-get install -y protobuf-compiler
-
-# macOS
-brew install protobuf
-
-# Install Go plugins
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-
-# Ensure $GOPATH/bin is in your PATH
-export PATH="$PATH:$(go env GOPATH)/bin"
-```
+Install [`buf`](https://buf.build/docs/installation). `buf.gen.yaml` uses the
+remote plugins `buf.build/protocolbuffers/go` and `buf.build/grpc/go`, so the
+generation needs network access and no local `protoc` plugins.
 
 ### Generate Go Code
 
-```bash
-# From repository root
-cd pkg/api/grpc
-go generate
+From the repository root:
 
-# Or use make
-make proto-gen
+```bash
+make proto
 ```
 
-This will generate:
-- `gen/platform/v1/*.pb.go` - Protocol buffer message types
-- `gen/platform/v1/*_grpc.pb.go` - gRPC service interfaces
+This runs `buf generate` for every file in `proto/` and writes:
+- `sdk/go/gen/*.pb.go` - Protocol buffer message types
+- `sdk/go/gen/*_grpc.pb.go` - gRPC service interfaces
+
+`make proto-lint` checks the proto files with `buf lint`.
 
 ### Clean Generated Code
 
 ```bash
-rm -rf sdk/go/gen
+make proto-clean
 ```
 
 ## Usage Examples
@@ -141,7 +131,9 @@ package main
 
 import (
     "context"
+    "log"
     "net"
+
     "google.golang.org/grpc"
     platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -163,7 +155,7 @@ func (s *daemonServer) GetStatus(ctx context.Context, req *platformv1.GetStatusR
 }
 
 func main() {
-    lis, err := net.Listen("unix", "/var/run/platformd.sock")
+    lis, err := net.Listen("unix", "/run/platformd.sock")
     if err != nil {
         log.Fatalf("failed to listen: %v", err)
     }
@@ -184,14 +176,16 @@ package main
 
 import (
     "context"
+    "log"
+
     "google.golang.org/grpc"
     "google.golang.org/grpc/credentials/insecure"
     platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func main() {
-    conn, err := grpc.Dial(
-        "unix:///var/run/platformd.sock",
+    conn, err := grpc.NewClient(
+        "unix:///run/platformd.sock",
         grpc.WithTransportCredentials(insecure.NewCredentials()),
     )
     if err != nil {
@@ -212,13 +206,12 @@ func main() {
 
 ### Streaming Events
 
+The daemon does not apply the filters in `StreamEventsRequest`: a client
+receives every event and filters on its own side. Today the daemon publishes
+one kind of event, an `EVENT_TYPE_ERROR` event for a bridge address conflict.
+
 ```go
-stream, err := client.StreamEvents(context.Background(), &platformv1.StreamEventsRequest{
-    Types: []platformv1.EventType{
-        platformv1.EventType_EVENT_TYPE_VM_CREATED,
-        platformv1.EventType_EVENT_TYPE_VM_STARTED,
-    },
-})
+stream, err := client.StreamEvents(context.Background(), &platformv1.StreamEventsRequest{})
 if err != nil {
     log.Fatalf("failed to stream events: %v", err)
 }
@@ -244,20 +237,16 @@ for {
 - High performance, low overhead
 
 ### 2. Error Handling
-- Consistent error codes across all services
-- Structured error details with metadata
-- Status messages in responses
-- Proper gRPC status codes
+- Errors are returned as gRPC status codes with a message
+- `ErrorDetail` in `common.proto` is filled only in the `Shutdown` response
 
 ### 3. Streaming Support
 - Console output (VM/container)
-- Log streaming with follow mode
-- Real-time event notifications
-- Metrics collection
+- Event, log and metrics streams (`StreamEvents`, `StreamLogs`, `StreamMetrics`). They send only what is published after the client connects and do not apply the filters in the request
 
 ### 4. Resource Management
 - Pagination for large result sets
-- Label selectors for filtering
+- Label selectors for filtering the VM list
 - Resource limits and quotas
 - Proper resource cleanup
 
@@ -269,19 +258,19 @@ for {
 
 ## API Versioning
 
-The API uses semantic versioning with the package version `platform.v1`. Breaking changes will result in a new package version (e.g., `platform.v2`).
+The API uses semantic versioning with the package version `platform.v1`. From the production release of version 1 a breaking change means a new package version (e.g., `platform.v2`), as [docs/public-surface/README.md](../../../docs/public-surface/README.md) states.
 
 ### Backward Compatibility
 
 When making changes:
 - Add new fields instead of modifying existing ones
 - Mark deprecated fields with comments
-- Maintain support for deprecated fields for at least 2 major versions
+- From the production release of version 1, keep a deprecated field until the next major version and through at least two minor releases, as [docs/public-surface/README.md](../../../docs/public-surface/README.md) states
 - Use reserved field numbers for removed fields
 
-Example:
+Example (a made-up message, not one of the API):
 ```protobuf
-message VMConfig {
+message ExampleConfig {
   string name = 1;
 
   // Deprecated: use cpu.cores instead
@@ -338,7 +327,7 @@ func TestPlatformDaemonService(t *testing.T) {
     defer s.Stop()
 
     // Create client
-    conn, _ := grpc.DialContext(ctx, "bufnet",
+    conn, _ := grpc.NewClient("passthrough:///bufnet",
         grpc.WithContextDialer(bufDialer(lis)),
         grpc.WithTransportCredentials(insecure.NewCredentials()))
     defer conn.Close()
@@ -392,7 +381,7 @@ All service implementations must:
 Default gRPC message size: 4MB
 - Large files: Use streaming RPCs
 - Console output: Stream in chunks
-- Event logs: Paginate or stream
+- TPM event log: `GetEventLog` returns the log in one response
 
 ### Connection Pooling
 
@@ -412,7 +401,7 @@ func getConnection() (*grpc.ClientConn, error) {
     }
 
     var err error
-    conn, err = grpc.Dial("unix:///var/run/platformd.sock", ...)
+    conn, err = grpc.NewClient("unix:///run/platformd.sock", ...)
     return conn, err
 }
 ```
@@ -430,18 +419,18 @@ resp, err := client.GetStatus(ctx, req)
 ## Future Enhancements
 
 1. gRPC-Web support for browser clients
-3. Policy-based authorization
-4. Audit logging for all operations
-5. Rate limiting per client
-6. Request/response compression
-7. OpenTelemetry tracing integration
+2. Policy-based authorization
+3. Audit logging for all operations
+4. Rate limiting per client
+5. Request/response compression
+6. OpenTelemetry tracing integration
 
 ## References
 
 - [gRPC Documentation](https://grpc.io/docs/)
 - [Protocol Buffers v3](https://protobuf.dev/)
 - [gRPC-Go](https://github.com/grpc/grpc-go)
-- [go-trusted-platform Documentation](../../docs/)
+- [go-trusted-platform Documentation](../../../docs/)
 
 ## Contributing
 
@@ -450,7 +439,7 @@ When adding new RPC methods:
 1. Add the method to the appropriate service in the proto file
 2. Define request/response messages
 3. Update this README with usage examples
-4. Regenerate code with `go generate`
+4. Regenerate code with `make proto`
 5. Implement the server-side handler
 6. Add unit and integration tests
 7. Update API documentation

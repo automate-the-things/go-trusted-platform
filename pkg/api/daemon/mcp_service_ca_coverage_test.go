@@ -421,7 +421,7 @@ func TestMCPServiceProvider_CAIssue_WithSANsCoverage(t *testing.T) {
 	req := &mcp.CAIssueRequest{
 		CommonName:     "test.example.com",
 		DNSNames:       []string{"www.example.com", "api.example.com"},
-		IPAddresses:    []string{"192.168.1.1"},
+		IPAddresses:    []string{"192.0.2.1"},
 		EmailAddresses: []string{"admin@example.com"},
 		URIs:           []string{"spiffe://cluster.local/ns/default/sa/myservice"},
 		ValidDays:      365,
@@ -654,7 +654,7 @@ func TestMCPServiceProvider_CAList_SuccessCoverage(t *testing.T) {
 		Logger:    slog.Default(),
 	})
 
-	result, err := provider.CAList(ctx, 50, "", "")
+	result, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{Pagination: &platformv1.PaginationRequest{PageSize: 50}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -684,8 +684,7 @@ func TestMCPServiceProvider_CAList_WithDefaultPageSizeCoverage(t *testing.T) {
 		Logger:    slog.Default(),
 	})
 
-	// Test with limit=0 which should use default page size
-	result, err := provider.CAList(ctx, 0, "", "")
+	result, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -710,7 +709,7 @@ func TestMCPServiceProvider_CAList_WithCustomPageSizeCoverage(t *testing.T) {
 		Logger:    slog.Default(),
 	})
 
-	result, err := provider.CAList(ctx, 10, "", "")
+	result, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{Pagination: &platformv1.PaginationRequest{PageSize: 10}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1129,7 +1128,7 @@ func TestMCPServiceProvider_CA_NilServiceCoverage(t *testing.T) {
 			return err
 		}},
 		{"CAList", func() error {
-			_, err := provider.CAList(ctx, 10, "", "")
+			_, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{Pagination: &platformv1.PaginationRequest{PageSize: 10}})
 			return err
 		}},
 		{"CARevoke", func() error {
@@ -1347,7 +1346,7 @@ func TestMCPServiceProvider_CA_TimestampsPresentCoverage(t *testing.T) {
 
 	// Test CAList timestamp
 	t.Run("CAList", func(t *testing.T) {
-		result, err := provider.CAList(ctx, 10, "", "")
+		result, err := provider.CAList(ctx, &platformv1.ListCertificatesRequest{Pagination: &platformv1.PaginationRequest{PageSize: 10}})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

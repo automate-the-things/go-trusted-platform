@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -40,7 +53,7 @@ func zoneAdapter(t *testing.T, status int, reply string) (*Adapter, *zoneCall) {
 	return a, call
 }
 
-const flatZoneReply = `{"success":true,"code":200,"payload":{"name":"lab","offset":12,"port_classes":["hypervisor"],"isolate":true,"allow_to":[{"zone":"edge","services":["dns"]}],"numbering":{"vlan":112,"subnet4":"10.0.12.0/24","gateway":"10.0.12.1"},"restart_required":true,"created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T11:00:00Z"}}`
+const flatZoneReply = `{"success":true,"code":200,"payload":{"name":"lab","offset":12,"port_classes":["hypervisor"],"isolate":true,"allow_to":[{"zone":"edge","services":["dns"]}],"numbering":{"vlan":112,"subnet4":"192.0.2.0/24","gateway":"192.0.2.1"},"restart_required":true,"created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T11:00:00Z"}}`
 
 func TestSDNZoneRoutes_ResolveToTheServedRoutes(t *testing.T) {
 	cases := []struct {
@@ -160,7 +173,7 @@ func TestSDNZoneDecode_FoldsTheFlatZoneIntoConfig(t *testing.T) {
 	if got := zone.GetConfig().GetAllowTo(); len(got) != 1 || got[0].GetZone() != "edge" {
 		t.Errorf("allow_to = %v", got)
 	}
-	if zone.GetNumbering().GetVlan() != 112 || zone.GetNumbering().GetGateway() != "10.0.12.1" {
+	if zone.GetNumbering().GetVlan() != 112 || zone.GetNumbering().GetGateway() != "192.0.2.1" {
 		t.Errorf("numbering = %v", zone.GetNumbering())
 	}
 	if !zone.GetRestartRequired() || zone.GetCreatedAt() == nil || zone.GetUpdatedAt() == nil {

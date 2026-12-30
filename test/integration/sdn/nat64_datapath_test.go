@@ -37,7 +37,7 @@ import (
 //
 // Topology, inside the NAT64 VM:
 //
-//	n64cli (2001:db8:6::10, 10.64.0.10) --veth-- [ bridge ] --internal-- n64gw  2001:db8:6::1, 10.64.0.1 (the router)
+//	n64cli (2001:db8:6::10, 198.18.64.10) --veth-- [ bridge ] --internal-- n64gw  2001:db8:6::1, 198.18.64.1 (the router)
 //	                                             [        ] --internal-- nat640 (the translator port)
 //	host: 192.0.2.1 (pool4) --veth-- n64srv (192.0.2.2)
 //
@@ -54,8 +54,8 @@ const (
 
 	n64ClientV6 = "2001:db8:6::10"
 	n64RouterV6 = "2001:db8:6::1"
-	n64ClientV4 = "10.64.0.10"
-	n64RouterV4 = "10.64.0.1"
+	n64ClientV4 = "198.18.64.10"
+	n64RouterV4 = "198.18.64.1"
 	n64Pool4    = "192.0.2.1"
 	n64ServerV4 = "192.0.2.2"
 	// n64Target is 192.0.2.2 embedded in the well-known prefix.

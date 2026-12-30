@@ -62,6 +62,7 @@ type ConfigurableMockOVSClient struct {
 	setPortStateFunc         func(ctx context.Context, portName string, state ovs.PortState) error
 	setIngressPolicingFunc   func(ctx context.Context, name string, rateBps, burstBits uint64) error
 	setEgressShapingFunc     func(ctx context.Context, name string, rateBps, burstBits uint64) error
+	setPortRatesFunc         func(ctx context.Context, name string, rates ovs.PortRates) error
 	getInterfaceFunc         func(ctx context.Context, name string) (*ovs.Interface, error)
 	getOFPortFunc            func(ctx context.Context, portName string) (int32, error)
 	getInterfaceOptionsFunc  func(ctx context.Context, name string) (map[string]string, error)
@@ -364,6 +365,24 @@ func (m *ConfigurableMockOVSClient) SetEgressShaping(ctx context.Context, name s
 	return nil
 }
 
+// SetPortRates is, unless a test replaces it, SetIngressPolicing and
+// SetEgressShaping for the rates asked for, so a test can look at one limit.
+func (m *ConfigurableMockOVSClient) SetPortRates(ctx context.Context, name string, rates ovs.PortRates) error {
+	m.recordCall("SetPortRates", name, rates)
+	if m.setPortRatesFunc != nil {
+		return m.setPortRatesFunc(ctx, name, rates)
+	}
+	if rates.IngressRate > 0 {
+		if err := m.SetIngressPolicing(ctx, name, rates.IngressRate, rates.IngressBurst); err != nil {
+			return err
+		}
+	}
+	if rates.EgressRate > 0 {
+		return m.SetEgressShaping(ctx, name, rates.EgressRate, rates.EgressBurst)
+	}
+	return nil
+}
+
 // Interface operations
 
 func (m *ConfigurableMockOVSClient) GetInterface(ctx context.Context, name string) (*ovs.Interface, error) {
@@ -552,8 +571,8 @@ func (m *ConfigurableMockOVSClient) GetVXLANPort(ctx context.Context, bridgeName
 			Name:        portName,
 			ExternalIDs: map[string]string{},
 		},
-		RemoteIP: netip.MustParseAddr("10.0.0.2"),
-		LocalIP:  netip.MustParseAddr("10.0.0.1"),
+		RemoteIP: netip.MustParseAddr("198.18.0.2"),
+		LocalIP:  netip.MustParseAddr("198.18.0.1"),
 		Key:      100,
 		DstPort:  4789,
 		Options:  map[string]string{},
@@ -571,13 +590,13 @@ func (m *ConfigurableMockOVSClient) GetVXLANPortWithOptions(ctx context.Context,
 			Name:        portName,
 			ExternalIDs: map[string]string{},
 		},
-		RemoteIP: netip.MustParseAddr("10.0.0.2"),
-		LocalIP:  netip.MustParseAddr("10.0.0.1"),
+		RemoteIP: netip.MustParseAddr("198.18.0.2"),
+		LocalIP:  netip.MustParseAddr("198.18.0.1"),
 		Key:      100,
 		DstPort:  4789,
 		Options: map[string]string{
-			"remote_ip": "10.0.0.2",
-			"local_ip":  "10.0.0.1",
+			"remote_ip": "198.18.0.2",
+			"local_ip":  "198.18.0.1",
 			"key":       "100",
 			"dst_port":  "4789",
 		},
@@ -829,6 +848,11 @@ func (m *ConfigurableMockOVSClient) OnSetIngressPolicing(fn func(ctx context.Con
 
 func (m *ConfigurableMockOVSClient) OnSetEgressShaping(fn func(ctx context.Context, name string, rateBps, burstBits uint64) error) *ConfigurableMockOVSClient {
 	m.setEgressShapingFunc = fn
+	return m
+}
+
+func (m *ConfigurableMockOVSClient) OnSetPortRates(fn func(ctx context.Context, name string, rates ovs.PortRates) error) *ConfigurableMockOVSClient {
+	m.setPortRatesFunc = fn
 	return m
 }
 

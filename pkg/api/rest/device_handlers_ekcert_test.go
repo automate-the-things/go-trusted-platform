@@ -76,7 +76,7 @@ func TestHandleCreateProfile_EKPrestageFields(t *testing.T) {
 	body, err := json.Marshal(reqBody)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -108,7 +108,7 @@ func TestHandleCreateProfile_InvalidEKCert(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -127,7 +127,7 @@ func TestHandleUpdateProfile_EKPrestageFields(t *testing.T) {
 	// Seed a profile without EK prestage.
 	seedBody, err := json.Marshal(ProfileCreateRequest{Name: "prestage-target"})
 	require.NoError(t, err)
-	seedReq := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(seedBody))
+	seedReq := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(seedBody))
 	seedReq.Header.Set("Content-Type", "application/json")
 	seedW := httptest.NewRecorder()
 	router.ServeHTTP(seedW, seedReq)
@@ -150,7 +150,7 @@ func TestHandleUpdateProfile_EKPrestageFields(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	url := "/api/v1/devices/profiles/" + jsonNumber(seeded.ID)
+	url := "/api/v1/platform/devices/profiles/" + jsonNumber(seeded.ID)
 	req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(updateBody))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -178,7 +178,7 @@ func TestHandleUpdateProfile_InvalidEKCert(t *testing.T) {
 
 	seedBody, err := json.Marshal(ProfileCreateRequest{Name: "keep-clean"})
 	require.NoError(t, err)
-	seedReq := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(seedBody))
+	seedReq := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(seedBody))
 	seedReq.Header.Set("Content-Type", "application/json")
 	seedW := httptest.NewRecorder()
 	router.ServeHTTP(seedW, seedReq)
@@ -190,7 +190,7 @@ func TestHandleUpdateProfile_InvalidEKCert(t *testing.T) {
 	updateBody, err := json.Marshal(ProfileUpdateRequest{EKCert: "garbage"})
 	require.NoError(t, err)
 
-	url := "/api/v1/devices/profiles/" + jsonNumber(seeded.ID)
+	url := "/api/v1/platform/devices/profiles/" + jsonNumber(seeded.ID)
 	req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(updateBody))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

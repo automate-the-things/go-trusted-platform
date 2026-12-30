@@ -342,7 +342,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   publicProxyConfig(),
 			},
-			want: []string{gateway.ServiceTransit, gateway.ServiceProxy},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit, gateway.ServiceProxy},
 		},
 		{
 			name: "the proxy alone, with no gateway section",
@@ -355,7 +355,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   &proxysvc.Config{Enabled: false},
 			},
-			want: []string{gateway.ServiceTransit},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit},
 		},
 		{
 			name: "nothing configured",
@@ -659,6 +659,9 @@ func TestBuildServerTLSWithClientCAs(t *testing.T) {
 	}
 	if tlsCfg.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("MinVersion = %x, want TLS 1.3", tlsCfg.MinVersion)
+	}
+	if !tlsCfg.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
 	}
 
 	// No cert file: no server TLS.

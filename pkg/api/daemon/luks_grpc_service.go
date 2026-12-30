@@ -52,6 +52,10 @@ func luksErrorToGRPC(err error) error {
 	}
 	switch {
 	case errors.Is(err, ErrLUKSNotConfigured):
+		return serviceNotConfigured("luks", err.Error())
+	case errors.Is(err, ErrLUKSFIDO2NotWired),
+		errors.Is(err, ErrLUKSTPMNotWired),
+		errors.Is(err, ErrLUKSHardwareUnavailable):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, ErrLUKSRootRequired):
 		return status.Error(codes.PermissionDenied, err.Error())
@@ -61,6 +65,7 @@ func luksErrorToGRPC(err error) error {
 		errors.Is(err, ErrLUKSNewPassphraseRequired),
 		errors.Is(err, ErrLUKSCredentialIDRequired),
 		errors.Is(err, ErrLUKSSlotRequired),
+		errors.Is(err, ErrLUKSPCRInvalid),
 		errors.Is(err, ErrLUKSFIDO2PINUnsupported):
 		return status.Error(codes.InvalidArgument, err.Error())
 	}

@@ -18,11 +18,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -109,19 +111,52 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	for _, opt := range opts {
 		opt(tlsConfig)
 	}
+	transport := NewTLS13Transport(tlsConfig)
+	transport.IdleConnTimeout = 90 * time.Second
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConfig,
-				IdleConnTimeout: 90 * time.Second,
-			},
+			Timeout:       30 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseWriteRedirect,
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
 		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
+}
+
+// refuseWriteRedirect is the Redfish client's CheckRedirect: a write is
+// never redirected. Go turns a 301, 302 or 303 answer to a POST into a GET
+// of the new location, whose 200 would read as the write's success, so a
+// request chain that began with anything but GET or HEAD stops at the
+// redirect, which reaches the caller as a 3xx response and is reported as
+// a Redfish error. A redirected read is followed as SameOriginRedirect
+// allows.
+func refuseWriteRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 {
+		switch via[0].Method {
+		case http.MethodGet, http.MethodHead:
+		default:
+			return http.ErrUseLastResponse
+		}
+	}
+	return SameOriginRedirect(req, via)
+}
+
+// SameOriginRedirect is a CheckRedirect that follows a redirect only to the
+// scheme, host and port the first request was sent to, up to Go's limit of
+// 10. Go sends the account and the session cookie along to any port of the
+// same host, where another controller can listen. Any other redirect is not
+// followed: it reaches the caller as a 3xx response.
+func SameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // HTTPClient returns the underlying HTTP client for paths that need
@@ -230,9 +265,10 @@ func (t *redfishTransport) doJSON(ctx context.Context, method, path string, body
 // through Redfish (which doesn't expose the leaf cert directly).
 func peerCertificate(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.ConnectionState, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", fmt.Sprintf("%s:%d", host, port), tlsCfg)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, TLS13Only(tlsCfg))
 	if err != nil {
-		return nil, ErrConnectionFailed{Address: host, Cause: err}
+		return nil, ErrConnectionFailed{Address: host, Cause: TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
 	state := conn.ConnectionState()

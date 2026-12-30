@@ -58,6 +58,17 @@ func startAgentWithConfigForClient(t *testing.T, ca *testCA, cb func(*tls.Client
 
 // A GetConfigForClient callback returning a default configuration must not
 // drop the client certificate requirement.
+func TestHardenServerConfigNoSessionTickets(t *testing.T) {
+	conf := &tls.Config{}
+	hardenServerConfig(conf, x509.NewCertPool())
+	if conf.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatalf("ClientAuth = %v, want RequireAndVerifyClientCert", conf.ClientAuth)
+	}
+	if !conf.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
+}
+
 func TestServerConfigForClientKeepsClientAuth(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	leaf := ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)

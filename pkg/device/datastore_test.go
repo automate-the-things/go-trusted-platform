@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -41,6 +42,41 @@ func TestNewDatastore(t *testing.T) {
 	require.NotNil(t, ds)
 	assert.NotNil(t, ds.storage)
 	assert.NotNil(t, ds.logger)
+}
+
+// fakeDAOSource answers fixed DAOs, standing in for the storage factory.
+type fakeDAOSource struct {
+	device   dao.DeviceDAO
+	profile  dao.DeviceProfileDAO
+	template dao.DeviceTemplateDAO
+}
+
+func (f fakeDAOSource) DeviceDAO() (dao.DeviceDAO, error)               { return f.device, nil }
+func (f fakeDAOSource) DeviceProfileDAO() (dao.DeviceProfileDAO, error) { return f.profile, nil }
+func (f fakeDAOSource) DeviceTemplateDAO() (dao.DeviceTemplateDAO, error) {
+	return f.template, nil
+}
+
+// A datastore built with a DAO source answers the source's DAOs, not new
+// raw-key DAOs on its storage.
+func TestNewDatastoreWithDAOs_UsesTheSourcesDAOs(t *testing.T) {
+	ds := testDatastore(t)
+	src := fakeDAOSource{
+		device:   quicbaas.NewDeviceDAO(ds.storage, ds.logger),
+		profile:  quicbaas.NewDeviceProfileDAO(ds.storage, ds.logger),
+		template: quicbaas.NewDeviceTemplateDAO(ds.storage, ds.logger),
+	}
+	withDAOs := NewDatastoreWithDAOs(ds.storage, src, ds.logger)
+
+	deviceDAO, err := withDAOs.DeviceDAO()
+	require.NoError(t, err)
+	assert.Same(t, src.device, deviceDAO)
+	profileDAO, err := withDAOs.ProfileDAO()
+	require.NoError(t, err)
+	assert.Same(t, src.profile, profileDAO)
+	templateDAO, err := withDAOs.TemplateDAO()
+	require.NoError(t, err)
+	assert.Same(t, src.template, templateDAO)
 }
 
 func TestDatastore_DeviceDAO(t *testing.T) {

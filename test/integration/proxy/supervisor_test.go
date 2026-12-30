@@ -39,6 +39,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 )
@@ -92,11 +95,11 @@ const supervisedConfig = `gateway:
     health-check-timeout: 1s
     max-backends: 8
     vips:
-      - address: 10.100.0.20
+      - address: 198.18.100.20
         port: 80
         protocol: tcp
         backends:
-          - address: 10.0.1.7
+          - address: 198.19.1.7
             port: 8080
 proxy:
   enabled: true
@@ -145,6 +148,7 @@ const supervisedBridge = "br-gwsup"
 var probes = map[string]func(gw *supervisedGatewayd) bool{
 	"datapath": (*supervisedGatewayd).datapathReconciled,
 	"proxy":    (*supervisedGatewayd).proxyServes,
+	"rib":      (*supervisedGatewayd).ribAdopted,
 	"routing":  (*supervisedGatewayd).bgpListens,
 }
 
@@ -185,8 +189,8 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if strings.Join(names, ",") != "datapath,proxy,routing" {
-		t.Fatalf("supervised children = %v, want the datapath, proxy and routing processes", started)
+	if strings.Join(names, ",") != "datapath,proxy,rib,routing" {
+		t.Fatalf("supervised children = %v, want the datapath, proxy, rib and routing processes", started)
 	}
 
 	for _, name := range names {
@@ -198,6 +202,9 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 			before := gw.children(t)
 			failedBefore := load.failed.Load()
 			gw.programmed = gw.bridge(t)
+			if name == "rib" {
+				plantRoutes(t)
+			}
 
 			killedAt := time.Now()
 			if err := syscall.Kill(before[name], syscall.SIGKILL); err != nil {
@@ -370,7 +377,7 @@ func processGone(pid int) bool {
 }
 
 // startSupervisedGatewayd runs `gatewayd serve` with the process model on
-// and waits until both supervised children serve.
+// and waits until every supervised child serves.
 func startSupervisedGatewayd(t *testing.T) *supervisedGatewayd {
 	t.Helper()
 	binary := os.Getenv(EnvGatewaydPath)
@@ -479,11 +486,11 @@ func (g *supervisedGatewayd) launch(t *testing.T) {
 		close(exited)
 	}()
 
-	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy and routing children to serve", cmd.Process.Pid)
+	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy, rib and routing children to serve", cmd.Process.Pid)
 	waitUntil(t, 60*time.Second, what, func() string {
 		g.requireRunning(t)
 		children := g.children(t)
-		for _, name := range []string{"datapath", "proxy", "routing"} {
+		for _, name := range []string{"datapath", "proxy", "rib", "routing"} {
 			if children[name] == 0 {
 				return "no " + name + " child running"
 			}
@@ -630,6 +637,61 @@ func (g *supervisedGatewayd) bgpListens() bool {
 		return false
 	}
 	return conn.Close() == nil
+}
+
+// The routes plantRoutes puts in a table nothing else uses, with the protocol
+// number and metric rib writes for each producer. The suite's configuration
+// enables bgp and not tunnels.
+const (
+	ribTable         = 26100
+	bgpRoute         = "198.18.201.0/24"
+	bgpProtocol      = 241
+	bgpDistance      = 20
+	tunnelsRoute     = "198.18.200.0/24"
+	tunnelsProtocol  = 240
+	tunnelsDistance  = 1
+	ribRouteLinkName = "lo"
+)
+
+// plantRoutes installs one route of each producer.
+func plantRoutes(t *testing.T) {
+	t.Helper()
+	link, err := netlink.LinkByName(ribRouteLinkName)
+	if err != nil {
+		t.Fatalf("find %s: %v", ribRouteLinkName, err)
+	}
+	for _, planted := range []struct {
+		prefix             string
+		protocol, distance int
+	}{
+		{bgpRoute, bgpProtocol, bgpDistance},
+		{tunnelsRoute, tunnelsProtocol, tunnelsDistance},
+	} {
+		dst, err := netlink.ParseIPNet(planted.prefix)
+		if err != nil {
+			t.Fatalf("parse %s: %v", planted.prefix, err)
+		}
+		route := &netlink.Route{
+			Table: ribTable, Dst: dst, Priority: planted.distance, LinkIndex: link.Attrs().Index,
+			Protocol: netlink.RouteProtocol(planted.protocol), Scope: netlink.SCOPE_LINK,
+		}
+		if err := netlink.RouteAdd(route); err != nil {
+			t.Fatalf("add route %s: %v", planted.prefix, err)
+		}
+		t.Cleanup(func() {
+			if err := netlink.RouteDel(route); err != nil && !errors.Is(err, unix.ESRCH) {
+				t.Errorf("delete route %s: %v", planted.prefix, err)
+			}
+		})
+	}
+}
+
+// ribAdopted reports whether the relaunched rib has read the planted routes:
+// it keeps the bgp one and removes the one of tunnels, which is not
+// configured.
+func (g *supervisedGatewayd) ribAdopted() bool {
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: ribTable}, netlink.RT_FILTER_TABLE)
+	return err == nil && len(routes) == 1 && routes[0].Dst.String() == bgpRoute
 }
 
 // datapathProgrammed reports whether the running datapath child has
@@ -807,11 +869,16 @@ func ovsCommand(args ...string) (string, error) {
 	return string(out), nil
 }
 
-// revalidate waits for OVS to bring its datapath flows in line with the
-// OpenFlow tables, so nothing the comparison reads is still in flight.
+// revalidate makes the OVS datapath follow the OpenFlow tables as they are
+// now. It purges: the comparison after it reads the bridge's OpenFlow flows,
+// without their counters, and groups, never the datapath flows a purge
+// deletes, and the traffic after it must be translated against those tables.
+// `revalidator/wait` is not enough: it replies when the revalidation round in
+// progress ends, and a round that began before a flow change can keep an old
+// datapath flow.
 func revalidate(t *testing.T) {
 	t.Helper()
-	if _, err := ovsCommand("ovs-appctl", "revalidator/wait"); err != nil {
+	if _, err := ovsCommand("ovs-appctl", "revalidator/purge"); err != nil {
 		t.Fatalf("revalidate: %v", err)
 	}
 }
@@ -842,14 +909,14 @@ func createSupervisedBridge(t *testing.T) {
 func TestParseBridgeComparesProgrammingNotGenerations(t *testing.T) {
 	const header = "OFPST_FLOW reply (OF1.3) (xid=0x2):\n"
 	first, err := parseBridge(header+
-		" cookie=0xf1be000300000001, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"+
+		" cookie=0xf1be000300000001, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"+
 		" cookie=0x0, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=0 actions=NORMAL\n",
 		"OFPST_GROUP_DESC reply (OF1.3) (xid=0x2):\n group_id=1,type=select,bucket=actions=output:7\n")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	second, err := parseBridge(header+
-		" cookie=0xf1be000300000002, duration=9.1s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"+
+		" cookie=0xf1be000300000002, duration=9.1s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"+
 		" cookie=0x0, duration=9.1s, table=0, n_packets=7, n_bytes=420, priority=0 actions=NORMAL\n",
 		" group_id=1,type=select,bucket=actions=output:7\n")
 	if err != nil {
@@ -873,7 +940,7 @@ func TestProgrammedSinceRefusesAPredecessorsLeftovers(t *testing.T) {
 	const (
 		header = "OFPST_FLOW reply (OF1.3) (xid=0x2):\n"
 		group  = " group_id=1,type=select,bucket=actions=output:7\n"
-		flow   = ", duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n"
+		flow   = ", duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n"
 	)
 	parse := func(t *testing.T, flows, groups string) bridgeState {
 		t.Helper()
@@ -928,7 +995,7 @@ func TestParseBridgeLeavesFixedCookiesOutOfTheGenerations(t *testing.T) {
 	state, err := parseBridge(header+
 		" cookie=0xf1be000000000000, duration=1.5s, table=0, n_packets=4, n_bytes=240, priority=0 actions=resubmit(,10)\n"+
 		" cookie=0xf1be000600000000, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=200,icmp6,icmp_type=135 actions=CONTROLLER:65535\n"+
-		" cookie=0xf1be000300000007, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=10.100.0.20,tp_dst=80 actions=group:1\n",
+		" cookie=0xf1be000300000007, duration=1.5s, table=0, n_packets=0, n_bytes=0, priority=100,tcp,nw_dst=198.18.100.20,tp_dst=80 actions=group:1\n",
 		"")
 	if err != nil {
 		t.Fatalf("parse: %v", err)

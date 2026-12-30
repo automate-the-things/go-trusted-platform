@@ -16,8 +16,6 @@ package vm
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -50,7 +48,7 @@ func newMockVTPMDevice() *mockVTPMDevice {
 	// Generate EK certificate
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "vm:vm-test-123@host:host-test-456"},
+		Subject:      pkix.Name{CommonName: "guest.example.internal"},
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().Add(time.Hour * 24 * 365),
 	}
@@ -477,6 +475,7 @@ func TestVMAttestor_GetIdentity(t *testing.T) {
 		attestor := NewVMAttestor(WithVTPMDevice(mock))
 
 		config := &AttestorConfig{
+			VMID:                 "vm-test-123",
 			VTPMDevicePath:       "/dev/tpm0",
 			DefaultHashAlgorithm: HashAlgorithmSHA256,
 		}
@@ -487,28 +486,39 @@ func TestVMAttestor_GetIdentity(t *testing.T) {
 		return mock, attestor
 	}
 
-	t.Run("successful identity retrieval", func(t *testing.T) {
-		_, attestor := setupAttestor()
+	for name, commonName := range map[string]string{
+		"hostname CN":         "guest.example.internal",
+		"empty CN":            "",
+		"CN names another VM": "vm:other@host:other",
+	} {
+		t.Run("successful identity retrieval, "+name, func(t *testing.T) {
+			mock, attestor := setupAttestor()
+			privKey, err := testRSAKey()
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			_, mock.ekCert = newTestCA().issueEKCertificate(commonName, &privKey.PublicKey)
 
-		identity, err := attestor.GetIdentity(ctx)
-		if err != nil {
-			t.Errorf("GetIdentity() unexpected error: %v", err)
-		}
-		if identity == nil {
-			t.Error("Expected non-nil identity")
-			return
-		}
+			identity, err := attestor.GetIdentity(ctx)
+			if err != nil {
+				t.Errorf("GetIdentity() unexpected error: %v", err)
+			}
+			if identity == nil {
+				t.Error("Expected non-nil identity")
+				return
+			}
 
-		if identity.VMID != "vm-test-123" {
-			t.Errorf("Expected vmID 'vm-test-123', got %s", identity.VMID)
-		}
-		if identity.HostID != "host-test-456" {
-			t.Errorf("Expected hostID 'host-test-456', got %s", identity.HostID)
-		}
-		if identity.EKCertificate == nil {
-			t.Error("Expected non-nil EK certificate")
-		}
-	})
+			if identity.VMID != "vm-test-123" {
+				t.Errorf("Expected vmID 'vm-test-123', got %s", identity.VMID)
+			}
+			if identity.EKCertificate == nil {
+				t.Fatal("Expected non-nil EK certificate")
+			}
+			if !bytes.Equal(identity.EKCertificate.Raw, mock.ekCert) {
+				t.Error("EK certificate is not the vTPM's")
+			}
+		})
+	}
 
 	t.Run("not initialized", func(t *testing.T) {
 		attestor := NewVMAttestor()
@@ -548,6 +558,7 @@ func TestVMAttestor_GetAttestation(t *testing.T) {
 		attestor := NewVMAttestor(WithVTPMDevice(mock))
 
 		config := &AttestorConfig{
+			VMID:                 "vm-test-123",
 			VTPMDevicePath:       "/dev/tpm0",
 			DefaultHashAlgorithm: HashAlgorithmSHA256,
 			IncludeWorkloadPCR:   true,
@@ -582,8 +593,13 @@ func TestVMAttestor_GetAttestation(t *testing.T) {
 			return
 		}
 
+		if err := attestation.Validate(); err != nil {
+			t.Errorf("GetAttestation() returned an attestation that does not validate: %v", err)
+		}
 		if attestation.Identity == nil {
 			t.Error("Expected non-nil identity")
+		} else if attestation.Identity.VMID != "vm-test-123" {
+			t.Errorf("Expected the configured VM ID, got %q", attestation.Identity.VMID)
 		}
 		if attestation.Quote == nil {
 			t.Error("Expected non-nil quote")
@@ -776,35 +792,10 @@ func TestVMAttestor_GetIdentity_Refusals(t *testing.T) {
 			t.Fatalf("want ErrAttestorNotInitialized after Close, got %v", err)
 		}
 	})
-
-	t.Run("EK certificate CN is not a VM identity", func(t *testing.T) {
-		mock, attestor := newInitializedAttestor(t, config)
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatalf("GenerateKey: %v", err)
-		}
-		template := x509.Certificate{
-			SerialNumber: big.NewInt(2),
-			Subject:      pkix.Name{CommonName: "not-a-vm-identity"},
-			NotBefore:    time.Now(),
-			NotAfter:     time.Now().Add(time.Hour),
-		}
-		der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
-		if err != nil {
-			t.Fatalf("CreateCertificate: %v", err)
-		}
-		mock.ekCert = der
-
-		_, err = attestor.GetIdentity(context.Background())
-		var invalid ErrInvalidVMIdentity
-		if !errors.As(err, &invalid) {
-			t.Fatalf("want ErrInvalidVMIdentity for a non-VM CN, got %v", err)
-		}
-	})
 }
 
 func TestVMAttestor_GetAttestation_Refusals(t *testing.T) {
-	config := &AttestorConfig{VTPMDevicePath: "/dev/tpm0", DefaultHashAlgorithm: HashAlgorithmSHA256}
+	config := &AttestorConfig{VMID: "vm-test-123", VTPMDevicePath: "/dev/tpm0", DefaultHashAlgorithm: HashAlgorithmSHA256}
 	request := &QuoteRequest{
 		Nonce:         []byte{0x01, 0x02},
 		PCRIndices:    []int{0},
@@ -846,6 +837,33 @@ func TestVMAttestor_GetAttestation_Refusals(t *testing.T) {
 	})
 }
 
+// TestVMAttestor_NoVMID proves an attestor without a VM ID still generates
+// quotes and refuses to report an identity or an attestation.
+func TestVMAttestor_NoVMID(t *testing.T) {
+	ctx := context.Background()
+	_, attestor := newInitializedAttestor(t, &AttestorConfig{
+		VTPMDevicePath:       "/dev/tpm0",
+		DefaultHashAlgorithm: HashAlgorithmSHA256,
+	})
+	request := &QuoteRequest{
+		Nonce:         []byte{0x01, 0x02},
+		PCRIndices:    []int{0},
+		HashAlgorithm: HashAlgorithmSHA256,
+	}
+
+	if _, err := attestor.GenerateQuote(ctx, request); err != nil {
+		t.Errorf("GenerateQuote() must not need a VM ID: %v", err)
+	}
+
+	var invalid ErrInvalidVMIdentity
+	if identity, err := attestor.GetIdentity(ctx); !errors.As(err, &invalid) || identity != nil {
+		t.Errorf("GetIdentity() = %v, %v; want ErrInvalidVMIdentity", identity, err)
+	}
+	if attestation, err := attestor.GetAttestation(ctx, request); !errors.As(err, &invalid) || attestation != nil {
+		t.Errorf("GetAttestation() = %v, %v; want ErrInvalidVMIdentity", attestation, err)
+	}
+}
+
 func TestVMAttestor_GetAttestation_WorkloadPCR(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -859,6 +877,7 @@ func TestVMAttestor_GetAttestation_WorkloadPCR(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, attestor := newInitializedAttestor(t, &AttestorConfig{
+				VMID:                 "vm-test-123",
 				VTPMDevicePath:       "/dev/tpm0",
 				DefaultHashAlgorithm: HashAlgorithmSHA256,
 				IncludeWorkloadPCR:   true,

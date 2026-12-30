@@ -877,7 +877,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -887,6 +887,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -970,6 +971,7 @@ certificate-authority:
           - hostmaster@cp.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -1089,14 +1091,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     rewrite:
     - pattern: "^/test.html$"
       target: /swagger/
@@ -1163,14 +1160,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     jwt:
       expiration: 60
       issuer: trusted-platform

@@ -22,7 +22,7 @@ func TestFirstbootStaticAddress(t *testing.T) {
 		{name: "cidr suffix wins", address: "192.0.2.140/24", netmask: "", wantIP: "192.0.2.140", wantPrefix: 24},
 		{name: "cidr suffix ignores netmask", address: "192.0.2.140/28", netmask: "255.255.255.0", wantIP: "192.0.2.140", wantPrefix: 28},
 		{name: "bare address with netmask", address: "192.0.2.140", netmask: "255.255.255.0", wantIP: "192.0.2.140", wantPrefix: 24},
-		{name: "bare address with wide netmask", address: "10.1.2.3", netmask: "255.255.0.0", wantIP: "10.1.2.3", wantPrefix: 16},
+		{name: "bare address with wide netmask", address: "198.18.2.3", netmask: "255.255.0.0", wantIP: "198.18.2.3", wantPrefix: 16},
 		{name: "bare address defaults to /24", address: "192.0.2.140", netmask: "", wantIP: "192.0.2.140", wantPrefix: defaultStaticPrefixLen},
 		{name: "host route", address: "192.0.2.140/32", netmask: "", wantIP: "192.0.2.140", wantPrefix: 32},
 	}

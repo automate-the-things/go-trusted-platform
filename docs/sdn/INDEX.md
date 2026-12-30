@@ -1,176 +1,84 @@
 # SDN Documentation Index
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the SDN documents.
 
-Complete documentation for the Software-Defined Networking (SDN) components in go-trusted-platform.
+## Start here
 
-## Quick Navigation
+| You want to | Read |
+|---|---|
+| Turn the SDN on, build networks, find a fault | [user.md](./user.md) |
+| Look up a configuration key | [configuration.md](./configuration.md) |
+| Look up a command or flag | [cli.md](./cli.md), examples in [cli-usage.md](./cli-usage.md) |
+| Look up an API operation on any transport | [api.md](./api.md) |
+| Understand the design | [architecture.md](./architecture.md) |
+| Change the code | [engineering.md](./engineering.md), [README.md](./README.md), [Test layers and targets](engineering.md#test-layers-and-targets) |
 
-### By Component
+## By component
 
 | Component | Purpose | Documentation |
 |-----------|---------|-----------------|
-| **Physical Fabric** | Unified switch management (VLAN/EVPN) | [fabric/README.md](./fabric/README.md) |
-| **Stateful Firewall** | Zone-based packet filtering + NAT | [firewall/README.md](./firewall/README.md) |
-| **Gateway Node** | Multi-service overlay, edge, transit node | [gateway/architecture.md](../gateway/architecture.md) |
+| **Physical fabric** | Port classes and VLANs on the physical switches | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
+| **Firewall** | Stateful zone firewall and NAT in Open vSwitch | [firewall/README.md](./firewall/README.md) |
+| **Gateway node** | gatewayd: overlay, edge and transit services | [docs/gateway/](../gateway/architecture.md) |
 | **BGP** | The gateway's BGP speaker (EVPN overlay, transit peering) | [docs/bgp/](../bgp/architecture.md) |
-| **DHCP** | Dynamic IP allocation | [dhcp/README.md](./dhcp/README.md) |
-| **IPAM** | IP address pool management | [ipam/README.md](./ipam/README.md) |
-| **Tunnels** | GRE/IPIP tunnel lifecycle | [tunnel/README.md](./tunnel/README.md) |
-| **Overlay** | VXLAN-based overlay networking | [overlay/README.md](./overlay/README.md) |
+| **DHCP** | The gateway's DHCP server | [Who runs the DHCP server](dhcp/architecture.md#who-runs-the-dhcp-server) |
+| **IPAM** | IP address pools and allocations | [ipam/README.md](./ipam/README.md) |
+| **Tunnels** | The gateway's tunnels to the transit relays | [tunnel/README.md](./tunnel/README.md) |
+| **Overlay** | VXLAN/EVPN networks across hosts | [overlay/README.md](./overlay/README.md) |
+| **Port access** | Certificate-based port authentication | [802.1X port authentication in the policy engine](engineering.md#8021x-port-authentication-in-the-policy-engine) |
+| **Provisioning** | The network a new device boots in | [provisioning.md](./provisioning.md) |
 
-### By Use Case
+## By use case
 
-#### Network Provisioning
-1. Read [fabric/README.md](./fabric/README.md) — Understand fabric architecture
-2. Configure switches in [fabric/configuration.md](./fabric/configuration.md)
-3. Review port lifecycle in [fabric/api-reference.md](./fabric/api-reference.md)
+**Physical switches.** [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) for the port
+classes, [fabric/configuration.md](./fabric/configuration.md) for the schema,
+[Go interface](fabric/engineering.md#go-interface) for the Go interfaces,
+[Adding a switch driver](fabric/engineering.md#adding-a-switch-driver) for another vendor.
 
-#### Device PXE Provisioning
-1. Review provisioning flow in [provisioning.md](./provisioning.md)
-2. Understand VLAN transitions in [fabric/README.md](./fabric/README.md) (PXE Provisioning Workflow)
-3. Check provisioning segment config in [fabric/configuration.md](./fabric/configuration.md)
+**Firewall.** [firewall/README.md](./firewall/README.md) for the concepts,
+[firewall/configuration.md](./firewall/configuration.md) for the keys,
+[firewall/architecture.md](./firewall/architecture.md) for the packet pipeline,
+[Performance](firewall/architecture.md#performance) for tuning.
 
-#### Firewall and Security
-1. Start with [firewall/README.md](./firewall/README.md) for concepts
-2. Configure zones and rules in [firewall/configuration.md](./firewall/configuration.md)
-3. Understand packet pipeline in [firewall/architecture.md](./firewall/architecture.md)
-4. Tune for performance in [firewall/performance.md](./firewall/performance.md)
+**Overlay networks.** [overlay/README.md](./overlay/README.md) for the
+concepts, [overlay/configuration.md](./overlay/configuration.md) for the keys,
+[overlay/architecture.md](./overlay/architecture.md) for the design,
+[overlay/operations.md](./overlay/operations.md) to run it.
 
-#### Multi-Tenant Overlay Networking
-1. Review [overlay/README.md](./overlay/README.md) for VXLAN concepts
-2. Configure segments in [overlay/configuration.md](./overlay/configuration.md)
-3. Check API integration in [overlay/api-reference.md](./overlay/api-reference.md)
+**Addresses.** [ipam/README.md](./ipam/README.md),
+[ipam/configuration.md](./ipam/configuration.md) and
+[ipam/architecture.md](./ipam/architecture.md) for the pools;
+[dhcp/configuration.md](./dhcp/configuration.md),
+[dhcp/architecture.md](./dhcp/architecture.md),
+[Plugins](dhcp/engineering.md#plugins) and
+[dhcp/cli-usage.md](./dhcp/cli-usage.md) for DHCP.
 
-#### BGP
-BGP is its own feature: start with
-[docs/bgp/architecture.md](../bgp/architecture.md), then
-[user.md](../bgp/user.md) to configure peers.
+**Tunnels.** [tunnel/README.md](./tunnel/README.md) and
+[tunnel/configuration.md](./tunnel/configuration.md).
 
-#### Gateway Node Operations
-The gateway is its own feature: start with
-[docs/gateway/architecture.md](../gateway/architecture.md), then
-[user.md](../gateway/user.md) to configure its service sections.
+**BGP and the gateway.** Each has its own folder:
+[docs/bgp/user.md](../bgp/user.md) to configure peers,
+[docs/gateway/user.md](../gateway/user.md) to configure gatewayd's sections.
 
-## Complete Documentation Map
+**Fast NICs.** [performance/hw-offload.md](./performance/hw-offload.md) for
+Open vSwitch hardware offload,
+[Validating hardware offload](engineering.md#validating-hardware-offload) for
+the validation runbook.
 
-### Fabric Management
+## Configuration examples
 
-```
-fabric/
-├── README.md              # Overview, VLAN vs EVPN, quick start
-├── configuration.md       # FabricConfig schema, 3 complete examples
-├── api-reference.md       # Driver/Manager interfaces, types, usage patterns
-└── adding-drivers.md      # Guide for implementing vendor drivers
-```
+platformd reads the `sdn:` section; gatewayd reads the top-level `gateway:`
+section. `sdn.gateway` in platformd's configuration does not configure
+gatewayd's services.
 
-**When to use:**
-- Configuring physical switches
-- Managing VLAN or EVPN segments
-- Implementing port lifecycle (provision/activate/quarantine)
-- Adding support for new switch vendors
-
-### Firewall Engine
-
-```
-firewall/
-├── README.md              # Features, zones, rules, connection states
-├── configuration.md       # Zone/rule/NAT config schema
-├── architecture.md        # Packet pipeline, conntrack, design
-└── performance.md         # Benchmarks, tuning guide
-```
-
-**When to use:**
-- Configuring firewall zones and policies
-- Creating packet filtering rules
-- Setting up SNAT/DNAT rules
-- Tuning for high throughput
-- Understanding connection tracking
-
-### Gateway Node
-
-Documented in the [docs/gateway/](../gateway/) feature folder
-(architecture, engineering, cli, api, user); `docs/sdn/` has no gateway
-folder of its own.
-
-### BGP Routing
-
-Documented in the [docs/bgp/](../bgp/architecture.md) feature folder
-(architecture, engineering, cli, api, user).
-
-### DHCP Service
-
-```
-dhcp/
-├── README.md              # DHCP overview
-├── configuration.md       # DHCP pools, options
-├── architecture.md        # Packet handling
-├── plugins.md            # Plugin extensions
-├── cli-usage.md          # CLI commands
-└── api-reference*.md     # REST, gRPC, QUIC, MCP API
-```
-
-**When to use:**
-- Configuring DHCP pools per segment
-- Setting DHCP options (DNS, gateway, etc)
-- Extending DHCP with plugins
-- Querying lease information
-
-### IPAM Service
-
-```
-ipam/
-├── README.md              # IPAM overview
-├── configuration.md       # IP pool configuration
-├── architecture.md        # Allocation algorithms
-└── api-reference*.md     # REST, gRPC, QUIC, MCP API
-```
-
-**When to use:**
-- Managing IP address pools
-- Reserving/allocating addresses
-- Tracking address usage
-
-### Tunnel Management
-
-```
-tunnel/
-├── README.md              # GRE/IPIP tunnel overview
-└── configuration.md       # TunnelConfig schema
-```
-
-**When to use:**
-- Creating GRE tunnels to the transit relays
-- Configuring IPv6 tunnels
-- Setting up BGP peer transport
-
-### Overlay Networking
-
-```
-overlay/
-├── README.md              # VXLAN overlay overview
-├── configuration.md       # Segment/VTEP configuration
-├── architecture.md        # VNI mapping, EVPN integration
-├── operations.md          # Runtime operations
-└── api-reference*.md     # REST, gRPC, QUIC, MCP API
-```
-
-**When to use:**
-- Configuring overlay segments
-- Setting VNI mappings
-- EVPN with VXLAN underlays
-- Multi-tenant isolation
-
-## Configuration Examples
-
-### Minimal Firewall
+### Firewall and NAT (gatewayd)
 
 ```yaml
 gateway:
   firewall:
     enabled: true
-    default-policy: deny   # verdict for connections no zone-matrix rule matched
+    default-policy: deny   # allow or deny: connections no zone rule matched
   nat:
     enabled: true
     external-ip: 203.0.113.10
@@ -180,12 +88,11 @@ gateway:
     internal-cidr: 198.18.100.0/24
 ```
 
-Inter-zone policy is not configured on the firewall — it is derived from
-the zone declarations and their compiled allow/deny matrix.
+Inter-zone policy is not configured on the firewall. It is derived from the
+zone declarations and their compiled allow/deny matrix. See
+[firewall/configuration.md](./firewall/configuration.md).
 
-See: [firewall/configuration.md](./firewall/configuration.md)
-
-### Minimal Fabric
+### Fabric (platformd)
 
 ```yaml
 sdn:
@@ -200,12 +107,10 @@ sdn:
       - {switch-id: switch-01, port: Ethernet1/25, class: hypervisor}
 ```
 
-See: [fabric/configuration.md](./fabric/configuration.md)
+The Nexus driver also needs `ssh-key-path` and `known-hosts-path` on each
+switch. See [fabric/configuration.md](./fabric/configuration.md).
 
-### Minimal Gateway
-
-gatewayd reads the top-level `gateway:` section (`sdn.gateway` carries only
-`enabled`):
+### Gateway (gatewayd)
 
 ```yaml
 gateway:
@@ -215,155 +120,77 @@ gateway:
   overlay:
     enabled: true
     local-vtep: 192.0.2.1
-
-  firewall:
-    enabled: true
-    # ... firewall config
 ```
 
-See: [gateway/user.md — Configuring the daemon](../gateway/user.md#configuring-the-daemon)
+See [gateway/user.md — Configuring the daemon](../gateway/user.md#configuring-the-daemon).
 
-## API References
-
-Each service exposes APIs via multiple protocols:
+## API references
 
 | Service | REST | gRPC | QUIC | MCP | Unix |
 |---------|------|------|------|-----|------|
-| Fabric | No ([Go API only](./fabric/api-reference.md)) | No | No | No | No |
-| Firewall | No | No | No | No | No |
+| SDN core | [ref](./api-reference-rest.md) | [ref](./api.md) | [ref](./api.md) | [ref](./api-reference-mcp.md) | [ref](./api.md#1-the-six-transports) |
+| Overlay | [ref](overlay/api.md#rest-reference) | [ref](overlay/api.md#grpc-reference) | [ref](overlay/api.md#quic-reference) | [ref](overlay/api.md#mcp-reference) | [ref](overlay/api.md#unix-socket-reference) |
+| IPAM | [ref](./ipam/api-reference-rest.md) | [ref](./ipam/api-reference-grpc.md) | [ref](./ipam/api-reference-quic.md) | [ref](./ipam/api-reference-mcp.md) | [ref](./ipam/api-reference-unix.md) |
 | Gateway | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md) | [ref](../gateway/api.md#1-the-six-transports) |
 | BGP | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md) | [ref](../bgp/api.md#1-the-six-transports) |
-| DHCP | No | No | No | No | No |
-| IPAM | [ref](./ipam/api-reference-rest.md) | [ref](./ipam/api-reference-grpc.md) | [ref](./ipam/api-reference-quic.md) | [ref](./ipam/api-reference-mcp.md) | [ref](./ipam/api-reference-unix.md) |
+| DHCP | No ([Go API only](dhcp/engineering.md#go-service-interface)) | No | No | No | No |
+| Fabric | No ([Go API only](fabric/engineering.md#go-interface)) | No | No | No | No |
+| Firewall | No | No | No | No | No |
 
-## CLI Tools
+[ipam/api-reference.md](./ipam/api-reference.md) and
+[Operations and data types](overlay/api.md#operations-and-data-types) are the overviews of
+those two services.
 
-Platform SDN is controlled via CLI:
+## CLI
 
 ```bash
 # Gateway node status and modes
 platformctl sdn gateway status
 platformctl sdn gateway mode set --modes overlay,edge,transit
 
-# Query BGP status and peers
+# BGP status and peers
 platformctl sdn gateway bgp status
 platformctl sdn gateway bgp peers
 
-# Check IPAM pools and allocations
+# IPAM pools and allocations
 platformctl sdn ipam pool list
 platformctl sdn ipam allocations
 
-# Manage network policies (firewall policy type)
+# Network policies
 platformctl sdn policy list
-platformctl sdn policy apply --type firewall [options]
 ```
 
-DHCP has no CLI command group; the DHCP server is configured via the
-`sdn.dhcp` YAML section (see [dhcp/configuration.md](./dhcp/configuration.md)).
-
-See: [cli-usage.md](./cli-usage.md) for full command reference
-
-## Architecture Overviews
-
-### System Architecture
-
-See: [architecture.md](./architecture.md)
-
-```
-Platform Daemon
-├── Gateway (overlay, edge, transit)
-├── Firewall (zone-based, stateful)
-├── BGP (route announcement)
-├── DHCP (address allocation)
-├── Tunnel (GRE/IPIP)
-├── Fabric (physical switches)
-└── Overlay (VXLAN multi-tenant)
-```
-
-### Packet Flow
-
-See: [firewall/architecture.md](./firewall/architecture.md)
-
-```
-Packet → ConnTrack → Zone Resolver → NAT → Rules → Verdict
-```
+DHCP has no command group of its own: see
+[dhcp/cli-usage.md](./dhcp/cli-usage.md).
 
 ## Troubleshooting
 
-| Issue | Component | Solution |
-|-------|-----------|----------|
-| VLAN not created on switch | [Fabric](./fabric/README.md) | Check driver, vendor config, credentials |
-| Packets dropped unexpectedly | [Firewall](./firewall/README.md) | Review rules, check zones, verify rules order |
-| BGP neighbors not coming up | [BGP](../bgp/user.md#7-when-it-does-not-start) | Match the error to its cause and fix |
-| Devices not getting DHCP | [DHCP](./dhcp/architecture.md) | Verify pool config, check zone reachability |
-| Overlay segments isolated | [Overlay](./overlay/architecture.md) | Check VNI mapping, EVPN state |
-
-See: [user.md — Troubleshooting](./user.md#troubleshooting), and for the gateway
-[gateway/user.md — Troubleshooting](../gateway/user.md#troubleshooting)
+| Issue | Read |
+|-------|------|
+| VLAN not created on a switch | [The switch fabric manager](fabric/architecture.md#the-switch-fabric-manager) |
+| Packets dropped between zones | [firewall/README.md](./firewall/README.md) |
+| BGP neighbours not coming up | [bgp/user.md](../bgp/user.md#7-when-it-does-not-start) |
+| Devices get no DHCP address | [dhcp/configuration.md](./dhcp/configuration.md) |
+| Overlay segments isolated | [overlay/operations.md](./overlay/operations.md) |
+| Anything else in the SDN | [user.md](./user.md#troubleshooting) |
+| Anything else in the gateway | [gateway/user.md](../gateway/user.md#troubleshooting) |
 
 ## Testing
 
-### Unit Tests
-
 ```bash
-make test                                   # All tests
-make test-pkg PKG=./pkg/sdn/fabric/...      # Fabric tests
-make test-pkg PKG=./pkg/sdn/gateway/...     # Gateway tests
+make test-pkg PKG=./pkg/sdn/fabric/...      # Unit tests of one package tree
 make coverage-sdn                           # SDN coverage
 make bench-sdn-gateway                      # Gateway benchmarks
+make integration-test-sdn                   # SDN integration suite, in the devcontainer
+make integration-test-sdn-full              # Full SDN suite, privileged devcontainer
 ```
 
-### Integration Tests
+See [Test layers and targets](engineering.md#test-layers-and-targets).
 
-```bash
-make integration-test              # All integration tests
-make integration-test-sdn          # SDN suite (devcontainer)
-make integration-test-sdn-full     # SDN suite, full
-```
+## Related documentation
 
-See: [testing.md](./testing.md) for comprehensive testing guide
-
-## Performance
-
-- **Firewall**: stateful zone filtering in the OVS kernel datapath via conntrack (`ct()`/`ct_state`) flows; no userspace packet path (no published benchmarks yet) — See [firewall/performance.md](./firewall/performance.md)
-- **Hardware offload**: OVS tc-flower offload for 100/200/400G NICs — ConnectX/BlueField (mlx5 switchdev) and Broadcom NetXtreme-E (bnxt TruFlow) — See [performance/hw-offload.md](./performance/hw-offload.md)
-- **Lab validation runbook**: X10 hardware-offload/400G validation procedure with `platformctl sdn gateway perf` measurement steps and a measured-values-only results template — See [performance/x10-lab-validation.md](./performance/x10-lab-validation.md)
-- **BGP**: GoBGP-based speaker in `gatewayd` for EVPN and transit peering — See [docs/bgp/](../bgp/architecture.md)
-- **DHCP**: native Go DHCP server with IPAM-backed lease allocation — See [dhcp/architecture.md](./dhcp/architecture.md)
-
-## Security
-
-### Secrets in Configuration
-
-See: [secrets/config-secret-schemes.md](../secrets/config-secret-schemes.md)
-
-- `kms://` — QuicBaaS KMS-managed secrets (canonical; generate-on-first-boot)
-- `idevid://` — Node IDevID key (RSA-OAEP) for per-node secrets
-- `file://` — Raw bytes from a local file (airgap/dev escape hatch, opt-in)
-
-### mTLS
-
-All services support mutual TLS for inter-node communication.
-
-## Related Documentation
-
-- [Configuration Guide](../daemon/configuration.md#configuration-structure) — Top-level config structure
-- [Security Architecture](../security/architecture.md) — Overall security design
-- [Secrets Framework](../secrets/architecture.md) — Secret management
-- [Bootstrap Process](../bootstrap/architecture.md) — Node initialization
-- [TPM/Device Identity](../tpm/device-identity-design.md) — IDevID design
-
-## Contributing
-
-To update SDN documentation:
-
-1. Edit relevant `.md` file in `docs/sdn/{component}/`
-2. Keep examples current with code
-3. Update cross-references in this INDEX.md
-4. Test configuration examples
-
-## Version History
-
-| Version | Date | Changes |
-|---------|------|---------|
-| 1.0 | 2026-04-13 | Initial comprehensive SDN documentation (Phase 7) |
+- [Configuration structure](../daemon/configuration.md#configuration-structure) — the top-level sections
+- [Security architecture](../security/architecture.md)
+- [Secret schemes](../secrets/config-secret-schemes.md) — `kms://`, `idevid://` and `file://` values
+- [Bootstrap](../bootstrap/architecture.md) — how a node initialises
+- [Device identity](../tpm/architecture.md#device-identity-idevid-iak-and-ldevid) — the IDevID that identifies a port's device
