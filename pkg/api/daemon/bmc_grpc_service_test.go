@@ -951,6 +951,7 @@ func TestBMCDiscoverMACs_Refusals(t *testing.T) {
 	}{
 		{"unsupported controller", &fakeBMCService{macsErr: bmc.ErrMACDiscoveryUnsupported{Protocol: bmc.ProtocolIPMI}}, 1, codes.Unimplemented},
 		{"no MAC found", &fakeBMCService{macsErr: bmc.ErrMACNotFound{}}, 1, codes.NotFound},
+		{"failed read", &fakeBMCService{macsErr: bmc.ErrMACRead{Address: "192.0.2.1", Cause: errors.New("x")}}, 1, codes.Unavailable},
 		{"service failure", &fakeBMCService{macsErr: errors.New("x")}, 1, codes.Internal},
 		{"no service", nil, 1, codes.Unavailable},
 		{"profile zero", &fakeBMCService{}, 0, codes.InvalidArgument},

@@ -43,6 +43,8 @@ func TestDiscoverMACs_EthernetInterfaceWalk(t *testing.T) {
 		protocol  Protocol
 		want      []string
 		wantErr   bool
+		// wantUnsupported wants ErrMACDiscoveryUnsupported for Redfish.
+		wantUnsupported bool
 		// wantFailed is the resource ErrMACRead names, when it is wanted.
 		wantFailed string
 	}{
@@ -68,11 +70,30 @@ func TestDiscoverMACs_EthernetInterfaceWalk(t *testing.T) {
 			wantFailed: ifacePath + "1",
 		},
 		{
-			name:      "interface collection fails",
-			protocol:  ProtocolRedfish,
-			macs:      []string{"AA:BB:CC:00:00:01"},
-			overrides: map[string]http.HandlerFunc{"/redfish/v1/Systems/1/EthernetInterfaces": failWith(http.StatusInternalServerError)},
-			wantErr:   true,
+			name:       "interface collection fails",
+			protocol:   ProtocolRedfish,
+			macs:       []string{"AA:BB:CC:00:00:01"},
+			overrides:  map[string]http.HandlerFunc{"/redfish/v1/Systems/1/EthernetInterfaces": failWith(http.StatusInternalServerError)},
+			wantFailed: "/redfish/v1/Systems/1/EthernetInterfaces",
+		},
+		{
+			name:            "no interface collection",
+			protocol:        ProtocolRedfish,
+			macs:            []string{"AA:BB:CC:00:00:01"},
+			overrides:       map[string]http.HandlerFunc{"/redfish/v1/Systems/1/EthernetInterfaces": failWith(http.StatusNotFound)},
+			wantUnsupported: true,
+		},
+		{
+			name:            "interface collection not implemented",
+			protocol:        ProtocolRedfish,
+			macs:            []string{"AA:BB:CC:00:00:01"},
+			overrides:       map[string]http.HandlerFunc{"/redfish/v1/Systems/1/EthernetInterfaces": failWith(http.StatusNotImplemented)},
+			wantUnsupported: true,
+		},
+		{
+			name:     "empty interface collection",
+			protocol: ProtocolRedfish,
+			wantErr:  true,
 		},
 	}
 	for _, tt := range tests {
@@ -90,6 +111,13 @@ func TestDiscoverMACs_EthernetInterfaceWalk(t *testing.T) {
 			}, newTestLogger())
 			if tt.wantFailed != "" {
 				requireMACRead(t, err, tt.wantFailed)
+				return
+			}
+			if tt.wantUnsupported {
+				var unsupported ErrMACDiscoveryUnsupported
+				if !errors.As(err, &unsupported) || unsupported.Protocol != ProtocolRedfish {
+					t.Fatalf("error = %v, want ErrMACDiscoveryUnsupported for Redfish", err)
+				}
 				return
 			}
 			if tt.wantErr {
@@ -254,16 +282,15 @@ func TestRedfishTransport_LinkPath(t *testing.T) {
 }
 
 func TestDiscoverMACs_TLSProviderFailure(t *testing.T) {
-	t.Run("Redfish reports the MAC as not found", func(t *testing.T) {
+	t.Run("Redfish reports a failed read with its cause", func(t *testing.T) {
 		_, err := DiscoverMACs(context.Background(), &Config{
 			Address:  "bmc.example.test",
 			Port:     443,
 			Protocol: ProtocolRedfish,
 			TLS:      &fakeTLSProvider{err: errFakeTrustStoreDown},
 		}, newTestLogger())
-		var notFound ErrMACNotFound
-		if !errors.As(err, &notFound) || notFound.Address != "bmc.example.test" {
-			t.Fatalf("error = %v, want ErrMACNotFound for bmc.example.test", err)
+		if read := requireMACRead(t, err, ""); read.Address != "bmc.example.test" || !errors.Is(err, errFakeTrustStoreDown) {
+			t.Fatalf("error = %v, want the trust store failure for bmc.example.test", err)
 		}
 	})
 	t.Run("IPMI fallthrough reports discovery unsupported", func(t *testing.T) {

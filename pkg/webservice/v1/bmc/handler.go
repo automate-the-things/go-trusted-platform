@@ -917,6 +917,14 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Error404(w, r, macNotFound)
 		return
 	}
+	// A read the controller failed says nothing about the addresses: it is an
+	// upstream failure, as gRPC's Unavailable says.
+	var macRead bmcpkg.ErrMACRead
+	if errors.As(err, &macRead) {
+		h.logger.Error(macRead, slog.Uint64("profile_id", profileID))
+		h.responseWriter.Write(w, r, http.StatusBadGateway, restwire.WebServiceResponse{Code: http.StatusBadGateway, Error: macRead.Error(), Success: false})
+		return
+	}
 	// Web certificate replace: a leaf that does not parse is the caller's
 	// input; a profile with no trust transition wired is refused until the
 	// operator configures one (retrying cannot help); a failed pin, TLSA or
