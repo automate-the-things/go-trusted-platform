@@ -76,6 +76,12 @@ type RouteOwner interface {
 	EndOfSync(ctx context.Context) error
 }
 
+// plannedStop is implemented by a RouteOwner that can be told of a planned
+// stop. It then removes everything it has from the producer.
+type plannedStop interface {
+	Stopped(ctx context.Context) error
+}
+
 // routeSet is a set of routes and rules.
 type routeSet struct {
 	routes map[rib.RouteKey]rib.Route
@@ -310,7 +316,9 @@ func (p *routeProducer) Close(ctx context.Context) error {
 	defer p.mu.Unlock()
 	p.held = make(map[routeHolder]routeSet)
 	var err error
-	if !p.sent.empty() {
+	if owner, ok := p.owner.(plannedStop); ok && p.complete {
+		err = owner.Stopped(ctx)
+	} else if !p.sent.empty() {
 		err = p.applyLocked(ctx)
 	}
 	p.sent, p.missing = newRouteSet(nil, nil), nil
