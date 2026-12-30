@@ -679,6 +679,42 @@ func startServiceProcess(t *testing.T, name string, run *serviceRun, opts servic
 	return cancel, done
 }
 
+// TestServeProcess_AppliesTheKeptDesiredConfigAtStart reads the wiring off a
+// damaged file: the datapath child reports it with its services up, and the
+// next document replaces it.
+func TestServeProcess_AppliesTheKeptDesiredConfigAtStart(t *testing.T) {
+	run := newServiceRun()
+	run.handler = &fakeServiceHandler{name: gateway.ServiceNAT}
+	run.loaded.Gateway.NAT = &gateway.NATConfig{Enabled: true}
+	run.loaded.DataDir = t.TempDir()
+	stateDir := filepath.Join(run.loaded.DataDir, gateway.FHRPStateDir)
+	require.NoError(t, os.Mkdir(stateDir, 0o700))
+	file := filepath.Join(stateDir, gateway.DesiredConfigFile)
+	require.NoError(t, os.WriteFile(file, []byte("{"), 0o600))
+	opts := serviceTestOptions(t)
+
+	cancel, done := startServiceProcess(t, "datapath", run, opts)
+	require.Eventually(t, func() bool {
+		startError, active, ok := processStatus(t, opts.socket)
+		return ok && active[gateway.ServiceNAT] && strings.Contains(startError, file)
+	}, 5*time.Second, 10*time.Millisecond, "the damaged file is reported beside the active service")
+
+	client, err := ipc.Dial(opts.socket)
+	require.NoError(t, err)
+	defer client.Close()
+	ctx, cancelApply := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelApply()
+	_, err = client.ApplyDesired(ctx, &gwstate.DesiredConfig{GatewayID: "gw-test", Version: "rev-1"})
+	require.NoError(t, err)
+	startError, _, ok := processStatus(t, opts.socket)
+	require.True(t, ok)
+	assert.Empty(t, startError)
+	assert.NoFileExists(t, file)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // processStatus asks the child's control service for its status, as the
 // supervisor does.
 func processStatus(t *testing.T, socket string) (startError string, active map[string]bool, ok bool) {

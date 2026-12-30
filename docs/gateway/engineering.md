@@ -518,6 +518,29 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   (`gwstate.DesiredConfigState`: `version`, `applied_at`, `attempted_at`,
   `last_error`) rides the next telemetry push, so the control plane sees
   whether what it authored took effect.
+- **The datapath process applies its last document again at start.** After a
+  document is applied in whole, the `datapath` child writes the load-balancer
+  and NAT sections it applied (`Gateway.AppliedDesired`) to
+  `<data-dir>/fhrp/desired.json` (`Definition.DesiredPath`), mode `0600`, in a
+  temporary file renamed over the old one. A child that starts applies the
+  file once its services are up and before `READY=1`
+  (`ipc.Server.RestoreDesired`), so VIPs and DNAT rules are back while the
+  control plane is unreachable. The control plane stays the author: a document
+  it sends is applied over the kept sections and replaces the file, one that
+  arrives first is never overwritten by the file, and one with neither section
+  removes it. The file carries no version, so a document that holds more than
+  the kept sections is never skipped as already applied. Without a
+  `--data-dir` nothing is kept.
+- **A damaged file is reported, never taken as an empty configuration.** One
+  that cannot be read, does not parse, holds neither section or cannot be
+  applied is `ipc.ErrDesiredFile{Path, Op, Cause}`: it is logged, left in
+  place and carried as the child's start error in `Status`, with the services
+  up, until a document replaces it. A file that cannot be written is reported
+  the same way and does not fail the apply; the next document, a repeated one
+  included, tries the write again.
+- **The `vpn` process keeps no peers on disk.** Its `Definition` names no
+  `DesiredFile`. Which peers it admits comes from the control plane at each
+  start, so a peer revoked while `vpn` was down never comes back from a file.
 
 On the control plane the document comes from `DesiredConfigSource`
 (`pkg/webservice/v1/rest/gateway/control_plane.go`), which returns the
@@ -895,7 +918,7 @@ model.
 
 | Type | What it is |
 |---|---|
-| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), and `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal) |
+| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal, `fhrp` for the datapath's VIP inventory and desired configuration), and `DesiredFile` (the file in it that holds the last desired configuration applied: `desired.json` for `datapath`, none for `vpn`) |
 | `DefinitionForService`, `DefinitionByName`, `Definitions`, `Processes` | the class table's lookups; `Processes(enabled)` returns only the processes those services need, each carrying only the enabled ones |
 | `Supervisor` | implements `gateway.ServiceSupervisor`: `Supervises`, `StartService`, `StopService`, `ServiceActive`, `ServiceHealth`, `ServiceSnapshot`, `Apply`, plus `Snapshot` and `Shutdown` |
 | `Config`, `Settings` | the supervisor's wiring, and the `process:` YAML section that builds it |
@@ -1566,7 +1589,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
 the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
-`pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
+`pkg/sdn/gateway/process/class.go:339`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
 every launch, while the supervisor is still root
 (`pkg/sdn/gateway/process/supervisor.go:474`, `handOverStateFiles`,
@@ -2021,7 +2044,7 @@ RouteService            Register, SyncRoutes, AddRoutes, WithdrawRoutes, EndOfSy
 
 | Type | Purpose |
 |---|---|
-| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
+| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)`, `KeepDesired(path, applied, logger)`, `RestoreDesired(ctx)` |
 | `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `RegisterRoutes`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `ListRoutes`, `Close` |
 | `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
@@ -3061,7 +3084,8 @@ desired configuration is fetched from it
 management VPN's leases through to it (`PUT` / `DELETE
 /api/v1/gateway/vpn-leases/…`). **The control plane is the
 author.** A gateway that writes its own desired configuration has inverted the
-model.
+model. The `datapath` process's `desired.json` is a copy of what the control
+plane sent and was applied, read only at start.
 
 ## 7. Test strategy
 

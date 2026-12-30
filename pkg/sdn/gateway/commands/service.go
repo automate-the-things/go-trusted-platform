@@ -284,6 +284,7 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 	}
 	server := ipc.NewServer(gw, withIdentity(servicePolicy(def, opts, cfg.Process), def, identity))
 	server.SetServices(services)
+	server.KeepDesired(def.DesiredPath(cfg.DataDir), gw.AppliedDesired, logger)
 	// The planes start with the child and before the socket is bound, so
 	// the first peer RPC finds them up; one that fails to start is reported
 	// to the supervisor with the services.
@@ -327,6 +328,13 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		// supervisor over the control socket, never through the notify one.
 		notifySupervisor(logger, def.Name, "STATUS="+def.Name+": services failed to start")
 	} else {
+		// A kept configuration that is damaged does not keep the services
+		// down: the control plane's document replaces it, and Status carries
+		// the reason until then.
+		if err := server.RestoreDesired(ctx); err != nil {
+			logger.Error("Kept desired config is not applied",
+				slog.String("process", def.Name), slog.Any("error", err))
+		}
 		logger.Info("Supervised services started",
 			slog.String("process", def.Name), slog.Any("services", hosted))
 		notifySupervisor(logger, def.Name, "READY=1")
