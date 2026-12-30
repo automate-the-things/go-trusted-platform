@@ -17,10 +17,13 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestCreateContainer_FlatToolArguments(t *testing.T) {
@@ -85,6 +88,30 @@ func TestCreateContainer_FlatToolArguments(t *testing.T) {
 	}
 	if !response.GetStatus().GetSuccess() || response.GetStatus().GetMessage() != "Container created successfully" {
 		t.Errorf("status = %+v, want the daemon's success status", response.GetStatus())
+	}
+}
+
+// A limit the container runtime does not enforce fails the call with the
+// daemon's gRPC answer, instead of being left out of the tool's arguments.
+func TestCreateContainer_UnsupportedLimitRefused(t *testing.T) {
+	for limit, resources := range map[string]*platformv1.ResourceLimits{
+		"max_disk_gb":   {MaxCpus: 1, MaxDiskGb: 5},
+		"max_instances": {MaxCpus: 1, MaxInstances: 5},
+	} {
+		var calls []toolCall
+		a := provisioningTestServer(t, map[string]interface{}{
+			"container_create": daemonContainerResult("c-1", "web", "creating", nil),
+		}, &calls)
+		request := &platformv1.CreateContainerRequest{Config: &platformv1.ContainerConfig{
+			Name: "web", Image: "nginx:1.27", Resources: resources,
+		}}
+		err := a.Connection().Invoke(context.Background(), createContainerMethod, request, &platformv1.CreateContainerResponse{})
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "container resource limit "+limit+" is not supported") {
+			t.Errorf("%s: error = %v, want the refusal of the limit", limit, err)
+		}
+		if len(calls) != 0 {
+			t.Errorf("%s: calls = %+v, want none", limit, calls)
+		}
 	}
 }
 
