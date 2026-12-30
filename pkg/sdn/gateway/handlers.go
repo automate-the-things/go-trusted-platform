@@ -22,12 +22,14 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
@@ -67,6 +69,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceNAT64:         buildNAT64,
 	ServiceHostFW:        buildHostFW,
 	ServiceFHRP:          buildFHRP,
+	ServiceRIB:           buildRIB,
 	ServiceTunnels:       buildTunnels,
 	ServiceOverlay:       buildOverlay,
 	ServiceTransit:       buildTransit,
@@ -615,6 +618,49 @@ func buildHostFW(g *Gateway) (backedService, error) {
 		return nil, &ErrServiceStartFailed{Service: ServiceHostFW, Cause: err}
 	}
 	return hostFWBackend{svc}, nil
+}
+
+// ribBackend adapts *rib.RIB.
+type ribBackend struct {
+	*rib.RIB
+	active atomic.Bool
+}
+
+func (b *ribBackend) Start(context.Context) error {
+	if err := b.RIB.Start(); err != nil {
+		b.Close()
+		return err
+	}
+	b.active.Store(true)
+	return nil
+}
+
+// Stop leaves the routes in the kernel, where the next start adopts them.
+func (b *ribBackend) Stop(context.Context) error {
+	b.active.Store(false)
+	b.Close()
+	return nil
+}
+
+func (b *ribBackend) Active() bool { return b.active.Load() }
+
+func (b *ribBackend) Healthy() bool { return b.Active() }
+
+// buildRIB builds the route owner for the producers the configuration
+// enables, those this process does not host included: rib removes the routes
+// of every other one at its start.
+func buildRIB(g *Gateway) (backedService, error) {
+	var producers []rib.Producer
+	for _, service := range g.config.EnabledServices() {
+		if p, ok := RouteProducer(service); ok {
+			producers = append(producers, p)
+		}
+	}
+	owner, err := rib.New(producers, g.config.hostRuntime().Logger)
+	if err != nil {
+		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
+	}
+	return &ribBackend{RIB: owner}, nil
 }
 
 // fhrpAddressOwner reports whether the group runs at the address-owner
