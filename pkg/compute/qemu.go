@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -97,6 +98,12 @@ type QEMUOrchestrator struct {
 	// Nil means through sysfs. Overridable seam for tests.
 	openGPUConfig func(path string) (pciConfigSpace, error)
 
+	// quotaGuard reserves each VM from its tenant's quota: see bindQuota.
+	quotaGuard *computequota.Guard
+	quotaSlot  computequota.Slot
+	// growing has the VM of each disk path whose last growth is not settled.
+	growing sync.Map
+
 	// netMonitorFor returns a running VM's monitor for interface management.
 	// Overridable seam for tests; defaults to defaultNetMonitorFor.
 	netMonitorFor func(ctx context.Context, inst *qemuInstance) (netMonitorOps, error)
@@ -132,6 +139,17 @@ type qemuInstance struct {
 	primaryPortName   string
 	primaryBridgeName string
 	logs              serialLog
+
+	// hold is what the VM takes of its tenant's quota; nil takes nothing.
+	hold *computequota.Hold
+
+	// chargedGB is what hold takes for each disk image, by path, once an image
+	// was made or grown after the create.
+	chargedGB map[string]int
+
+	// growths are the disks, by path, whose last growth is not settled with
+	// the quota yet.
+	growths map[string]openGrowth
 
 	// ports are the host ports of the running machine's interfaces beside
 	// the management interface.
@@ -191,6 +209,7 @@ func NewQEMUOrchestrator(config *OrchestratorConfig, logger *logging.Logger) (*Q
 		tpmProvider:    vtpm.NewTPMProvider(logger),
 		launchRegister: newMemoryLaunchRegister(),
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
 	o.snapshotOpsFor = o.defaultSnapshotOps
 	o.vtpmDeviceFor = o.defaultVTPMDevice
 	o.emulatorFor = o.defaultEmulator
@@ -376,6 +395,25 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, ErrInstanceAlreadyExists
 	}
 
+	instanceConfig := o.instanceConfig(instanceID, spec)
+	if len(interfaces) > 0 {
+		instanceConfig.Interfaces = interfaces
+		instanceConfig.MACAddress = interfaces[0].MACAddress
+	}
+
+	// Take the VM from its tenant's quota before anything is made for it, and
+	// give it back on every path that does not end in a created VM.
+	created := false
+	hold, err := o.reserveVM(ctx, instanceID, instanceConfig)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !created {
+			o.endHold(ctx, instanceID, hold, os.RemoveAll(instanceConfig.WorkDir))
+		}
+	}()
+
 	// Assign the GPUs the spec asks for: inventory each, refuse one another
 	// unit holds, and collect its report for the manifest. Only these GPUs
 	// are passed through; no other host GPU is visible to the unit. This
@@ -391,7 +429,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// measured is not created, and a refused measurement leaves no
 	// lifecycle entry, work directory, vTPM state or disk behind. A
 	// provisioning step that fails after it releases the record again.
-	created := false
 	if len(gpus) > 0 {
 		event, err := gpuInventoryEvent(gpus)
 		if err == nil {
@@ -411,12 +448,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// Set initial state
 	if err := o.lifecycle.SetState(instanceID, StateCreating); err != nil {
 		return nil, err
-	}
-
-	instanceConfig := o.instanceConfig(instanceID, spec)
-	if len(interfaces) > 0 {
-		instanceConfig.Interfaces = interfaces
-		instanceConfig.MACAddress = interfaces[0].MACAddress
 	}
 
 	// Create work directory
@@ -497,11 +528,18 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		instance.Metadata["vtpm_bundle_id"] = bundleID
 	}
 
+	// A VM whose amounts could not be made use is not kept.
+	if err := hold.Commit(ctx); err != nil {
+		o.lifecycle.SetState(instanceID, StateError)
+		return nil, err
+	}
+
 	// Store instance
 	o.instances[instanceID] = &qemuInstance{
 		vm:       vm,
 		instance: instance,
 		swtpm:    tpm,
+		hold:     hold,
 	}
 
 	// Update state to stopped
@@ -925,22 +963,32 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		return err
 	}
 
+	// The quota store knows of the delete before the guest is stopped: a store
+	// that does not answer refuses the delete, and the guest runs on.
+	keepQuota, err := qemuInst.hold.StartDelete(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Stop if running or suspended
 	if currentState == StateRunning || currentState == StateSuspended {
 		qemuInst.mu.Unlock()
 		err := o.Stop(ctx, instanceID)
 		qemuInst.mu.Lock()
 		if err != nil {
+			keepQuota()
 			return err
 		}
 		// Another delete can have finished while the lock was released.
 		if _, err := o.lifecycle.GetState(instanceID); err != nil {
+			keepQuota()
 			return err
 		}
 	}
 
 	// Update state to deleting
 	if err := o.lifecycle.SetState(instanceID, StateDeleting); err != nil {
+		keepQuota()
 		return err
 	}
 	qemuInst.instance.State = StateDeleting
@@ -977,9 +1025,7 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	}
 
 	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
-	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {
-		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, err)
-	}
+	removeErr := os.RemoveAll(qemuInst.instance.Config.WorkDir)
 
 	// Remove from lifecycle manager
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
@@ -998,6 +1044,15 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	delete(o.instanceToPort, instanceID)
 	delete(o.instances, instanceID)
 	o.mu.Unlock()
+	for path := range qemuInst.growths {
+		o.growing.Delete(path)
+	}
+
+	// The VM is gone: its tenant gets the amounts back.
+	if removeErr != nil {
+		keepQuota()
+	}
+	o.endHold(ctx, instanceID, qemuInst.hold, removeErr)
 
 	o.logger.Infof("Deleted VM instance: %s", instanceID)
 

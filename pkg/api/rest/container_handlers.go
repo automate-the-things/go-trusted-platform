@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -622,7 +623,7 @@ func (h *ContainerHandlers) writeContainerError(w http.ResponseWriter, operation
 	case errors.Is(err, container.ErrPolicyDenied):
 		status = http.StatusForbidden
 	default:
-		status = http.StatusInternalServerError
+		status = errclass.HTTPStatus(err)
 	}
 
 	h.writeError(w, status, ErrContainerOperationFailed{

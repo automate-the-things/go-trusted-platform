@@ -20,13 +20,17 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -43,14 +47,15 @@ type migrationReceiverOrchestrator struct {
 	// mu guards the recorded call arguments below: the QUIC transport
 	// records them on its server goroutine while the test reads them.
 	mu             sync.Mutex
+	gotCtx         context.Context
 	gotSpec        compute.MigrationSpec
 	lastReceiverID string
 	lastCommit     bool
 }
 
-func (m *migrationReceiverOrchestrator) ReceiveIncoming(_ context.Context, spec compute.MigrationSpec) (*compute.ReceiverHandle, error) {
+func (m *migrationReceiverOrchestrator) ReceiveIncoming(ctx context.Context, spec compute.MigrationSpec) (*compute.ReceiverHandle, error) {
 	m.mu.Lock()
-	m.gotSpec = spec
+	m.gotCtx, m.gotSpec = ctx, spec
 	m.mu.Unlock()
 	if m.receiveErr != nil {
 		return nil, m.receiveErr
@@ -89,6 +94,40 @@ func (m *migrationReceiverOrchestrator) recordedCommit() bool {
 
 func newMigrationReceiverService(recv *migrationReceiverOrchestrator) *ComputeGRPCService {
 	return NewComputeGRPCService(logging.DefaultLogger(), recv)
+}
+
+func TestPrepareMigration_ReceivesTheQuotaReference(t *testing.T) {
+	recv := &migrationReceiverOrchestrator{
+		grpcMockOrchestrator: newGRPCMockOrchestrator(),
+		handle:               &compute.ReceiverHandle{ReceiverID: "recv-1", Port: 49200},
+	}
+	sent, _ := metadata.FromOutgoingContext(computequota.SendRef(context.Background(), "tenant/allocation"))
+	_, err := newMigrationReceiverService(recv).PrepareMigration(metadata.NewIncomingContext(context.Background(), sent),
+		&platformv1.PrepareMigrationRequest{VmName: "guest", Mode: "cold", Spec: &platformv1.VMMigrationSpec{MemoryMb: 2048, Cpus: 2}})
+	require.NoError(t, err)
+	assert.Equal(t, "tenant/allocation", recv.recordedSpec().Config.Metadata[computequota.RefKey])
+}
+
+// The receiver learns who the transport authenticated, so its quota guard can
+// refuse an allocation of another tenant.
+func TestPrepareMigration_NamesTheAuthenticatedCaller(t *testing.T) {
+	recv := &migrationReceiverOrchestrator{
+		grpcMockOrchestrator: newGRPCMockOrchestrator(),
+		handle:               &compute.ReceiverHandle{ReceiverID: "recv-1", Port: 49200},
+	}
+	request := &platformv1.PrepareMigrationRequest{VmName: "guest", Mode: "cold", Spec: &platformv1.VMMigrationSpec{MemoryMb: 2048, Cpus: 2}}
+	tenantOf := computequota.CallerTenant("platform")
+
+	_, err := newMigrationReceiverService(recv).PrepareMigration(grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-b"}), request)
+	require.NoError(t, err)
+	tenant, err := tenantOf(recv.gotCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-b", tenant)
+
+	_, err = newMigrationReceiverService(recv).PrepareMigration(context.Background(), request)
+	require.NoError(t, err)
+	_, err = tenantOf(recv.gotCtx)
+	require.ErrorAs(t, err, new(computequota.ErrNoTenant))
 }
 
 func TestPrepareMigration_HappyPath(t *testing.T) {

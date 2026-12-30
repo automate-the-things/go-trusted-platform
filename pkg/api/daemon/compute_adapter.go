@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 )
 
 // OrchestratorAdapter bridges the interface mismatch between compute.Orchestrator
@@ -75,6 +76,20 @@ type containerImageVerifier interface {
 	VerifyImage(ctx context.Context, ref string) (*container.ImageVerification, error)
 }
 
+// withComputeCaller returns ctx with who the create is for, as the quota guard
+// reads it: the tenant the transport verified, or the platform for a local
+// operator the kernel's peer credentials identify. A caller that is neither
+// stays unnamed, and the guard refuses its creates.
+func withComputeCaller(ctx context.Context) context.Context {
+	if tenantID, bound := callerTenant(ctx); bound {
+		return computequota.WithCaller(ctx, tenantID)
+	}
+	if admitUnboundCaller(ctx) == nil {
+		return computequota.WithOperator(ctx)
+	}
+	return ctx
+}
+
 // Create creates a new container from a specification.
 // This method converts OrchestratorContainerSpec to DeviceProfile and delegates
 // to the underlying orchestrator.
@@ -89,6 +104,11 @@ func (a *OrchestratorAdapter) Create(ctx context.Context, spec *container.Orches
 
 	profile := specToDeviceProfile(spec)
 
+	ctx = computequota.WithContainerLimits(withComputeCaller(ctx), computequota.ContainerLimits{
+		CPUs:   spec.Resources.CPULimit,
+		Memory: spec.Resources.MemoryLimit,
+		Pids:   spec.Resources.PidsLimit,
+	})
 	instance, err := a.orchestrator.Create(ctx, profile)
 	if err != nil {
 		return nil, &ErrContainerOperationFailed{

@@ -35,6 +35,9 @@ type PodmanManager interface {
 
 	// Container operations
 	CreateContainer(ctx context.Context, config *ContainerConfig) (*Container, error)
+	// FinishCreate records durably that the caller's create is complete; see
+	// Container.CreateFinished.
+	FinishCreate(ctx context.Context, id string) error
 	StartContainer(ctx context.Context, id string) error
 	StopContainer(ctx context.Context, id string, timeout *int) error
 	RemoveContainer(ctx context.Context, id string, force bool) error
@@ -172,6 +175,13 @@ func (m *podmanManager) Initialize(ctx context.Context) error {
 
 	m.runtime = runtime
 	m.initialized.Store(true)
+
+	// The containers of an earlier process count against MaxContainers too.
+	loaded, err := m.ListContainers(ctx, true)
+	if err != nil {
+		return err
+	}
+	m.containerCount.Store(int64(len(loaded)))
 
 	m.logger.Info("embedded container runtime initialized")
 	return nil
@@ -349,6 +359,17 @@ func (m *podmanManager) StopContainer(ctx context.Context, id string, timeout *i
 	return nil
 }
 
+// FinishCreate records that the caller's create is complete.
+func (m *podmanManager) FinishCreate(_ context.Context, id string) error {
+	if !m.initialized.Load() {
+		return ErrClientNotConnected
+	}
+	if id == "" {
+		return NewContainerError("", "finish create", ErrContainerNotFound)
+	}
+	return m.runtime.FinishCreate(id)
+}
+
 // RemoveContainer removes a container
 func (m *podmanManager) RemoveContainer(ctx context.Context, id string, force bool) error {
 	if !m.initialized.Load() {
@@ -507,6 +528,8 @@ func mapContainerState(state *containerState) *Container {
 		CreatedAt: state.CreatedAt,
 		PID:       state.PID,
 		ExitCode:  state.ExitCode,
+
+		CreateFinished: state.createFinished.Load(),
 	}
 
 	if state.StartedAt != nil {

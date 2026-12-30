@@ -14,11 +14,18 @@
 package compute
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"maps"
+	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
@@ -92,4 +99,87 @@ func (o *QEMUOrchestrator) instanceConfig(instanceID string, spec VMSpec) *Insta
 	}
 	cfg.DiskPath = filepath.Join(cfg.WorkDir, "disk.qcow2")
 	return cfg
+}
+
+// bindQuota makes every create reserve through guard.
+func (o *QEMUOrchestrator) bindQuota(guard *computequota.Guard) {
+	guard.Bind(computequota.Resources{
+		Scope: func(context.Context) (string, error) {
+			hostname, err := os.Hostname()
+			if err != nil {
+				return "", &WrappedError{Msg: "read the host's name", Err: err}
+			}
+			return "qemu:" + hostname + ":" + filepath.Clean(o.config.WorkDir), nil
+		},
+		Local:   true,
+		Exists:  o.vmDirExists,
+		Discard: o.discardVMDir,
+		DiskGB:  imageSizeGB,
+
+		DiskAtRest: o.diskAtRest,
+	})
+	o.quotaGuard = guard
+}
+
+// vmDirExists reports whether the created VM with the work directory dir
+// exists: a delete removes the directory last, so the disk in it counts as long
+// as it is there, also after a restart that forgot the VM.
+func (o *QEMUOrchestrator) vmDirExists(_ context.Context, dir, _ string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(o.config.WorkDir, filepath.Base(dir)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// discardVMDir removes the work directory a create of an earlier process did
+// not finish. No VM runs from it: a VM is only started once it was created. It
+// takes no lock, because a create that holds it reconciles its tenant.
+func (o *QEMUOrchestrator) discardVMDir(_ context.Context, dir, _ string) error {
+	if dir == "." || dir == ".." || dir != filepath.Base(dir) || !filepath.IsLocal(dir) {
+		return &MessageError{Msg: "not a VM's work directory: " + strconv.Quote(dir)}
+	}
+	return os.RemoveAll(filepath.Join(o.config.WorkDir, dir))
+}
+
+// endHold settles the hold of a VM after its work directory was removed, or was
+// not when removeErr is set: the disk in it still takes its tenant's quota then.
+func (o *QEMUOrchestrator) endHold(ctx context.Context, instanceID string, hold *computequota.Hold, removeErr error) {
+	if removeErr != nil {
+		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, removeErr)
+	}
+	hold.End(ctx, removeErr == nil)
+}
+
+// reserveVM reserves what the VM of cfg takes.
+func (o *QEMUOrchestrator) reserveVM(ctx context.Context, instanceID string, cfg *InstanceConfig) (*computequota.Hold, error) {
+	if o.quotaGuard == nil {
+		return nil, nil
+	}
+	diskGB, err := diskSizeGB(cfg.DiskSize)
+	if err != nil {
+		return nil, err
+	}
+	return o.quotaGuard.Reserve(ctx, computequota.KindVM, instanceID, cfg.CPUs, cfg.Memory, diskGB)
+}
+
+// diskSizeGB reads a qemu-img size ("20G", "512M", a number of bytes) in
+// gigabytes, rounded up.
+func diskSizeGB(size string) (int, error) {
+	digits, shift := size, 0
+	if n := len(size); n > 0 {
+		if i := strings.IndexByte("KMGT", size[n-1]&^0x20); i >= 0 {
+			digits, shift = size[:n-1], 10*(i+1)
+		}
+	}
+	value, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || value < 0 || value > math.MaxInt64>>shift {
+		return 0, invalidVMSpec("invalid disk size " + strconv.Quote(size))
+	}
+	bytes := value << shift
+	gb := bytes >> 30
+	if bytes&(1<<30-1) != 0 {
+		gb++
+	}
+	return int(gb), nil
 }

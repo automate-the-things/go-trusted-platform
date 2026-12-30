@@ -119,7 +119,6 @@ func tenantIDRoutes() []tenantIDRoute {
 		{http.MethodPost, "/api/v1/tenants/%s/suspend", nil},
 		{http.MethodPost, "/api/v1/tenants/%s/resume", nil},
 		{http.MethodGet, "/api/v1/tenants/%s/quotas", nil},
-		{http.MethodPut, "/api/v1/tenants/%s/quotas", UpdateQuotasRequest{}},
 		{http.MethodGet, "/api/v1/tenants/%s/usage", nil},
 		{http.MethodPost, "/api/v1/tenants/%s/check-quota", CheckQuotaRequest{Resource: "vms", Amount: 1}},
 		{http.MethodPost, "/api/v1/tenants/%s/dek/rotate", RotateDEKRequest{}},
@@ -145,6 +144,8 @@ func tenantSystemRoutes() []tenantSystemRoute {
 		{http.MethodGet, "/api/v1/tenants", nil, "ListTenants"},
 		{http.MethodPost, "/api/v1/tenants", CreateTenantRequest{Name: "charlie"}, "CreateTenant"},
 		{http.MethodPost, "/api/v1/tenants/sync", nil, "Sync"},
+		// A tenant's own administrator may not raise its limits.
+		{http.MethodPut, "/api/v1/tenants/" + tenantAID + "/quotas", UpdateQuotasRequest{}, "UpdateQuotas"},
 	}
 }
 
@@ -167,8 +168,8 @@ func TestTenantRoutes_OwnOrSystem(t *testing.T) {
 	}
 }
 
-// TestTenantRoutes_SystemOnly: list, create and sync admit the system tenant
-// only; any other tenant gets 403 and tenant.ErrTenantSystemOnly naming the
+// TestTenantRoutes_SystemOnly: list, create, sync and quota updates
+// admit the system tenant only; any other tenant gets 403 and tenant.ErrTenantSystemOnly naming the
 // TenantService method.
 func TestTenantRoutes_SystemOnly(t *testing.T) {
 	for _, route := range tenantSystemRoutes() {

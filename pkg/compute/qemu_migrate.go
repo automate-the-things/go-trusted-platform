@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
@@ -218,6 +219,24 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		Arch:       o.config.Arch.OrDefault(),
 		Config:     cloneInstance(inst.instance).Config,
 	}
+	for path := range inst.growths {
+		if err := o.settleGrowth(ctx, inst, path); err != nil {
+			inst.mu.Unlock()
+			return nil, err
+		}
+	}
+	// The VM's quota allocation moves with it: the destination releases it
+	// when it deletes the VM.
+	if spec.Config != nil {
+		// Metadata is the client's, which must not name an allocation.
+		delete(spec.Config.Metadata, computequota.RefKey)
+		if ref := inst.hold.Ref(); ref != "" {
+			if spec.Config.Metadata == nil {
+				spec.Config.Metadata = map[string]string{}
+			}
+			spec.Config.Metadata[computequota.RefKey] = ref
+		}
+	}
 	inst.migrations++
 	inst.mu.Unlock()
 	defer func() {
@@ -235,6 +254,19 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		}
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
 	}
+
+	// The destination takes the allocation over only while the quota store has
+	// it as moving. It is this VM's again when the VM stays here.
+	stay, err := inst.hold.StartMove(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	moved := false
+	defer func() {
+		if !moved {
+			stay()
+		}
+	}()
 
 	// Ask the destination daemon to launch a receiver and hand back the target.
 	endpoint, err := coordinator.PrepareIncoming(ctx, destination, spec)
@@ -303,6 +335,8 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationFailed, Cause: &WrappedError{Msg: "destination finalize failed", Err: err}}
 	}
 
+	moved = true
+
 	// Retire the local copy: the source QEMU is quit (releasing its resources)
 	// and the bookkeeping dropped. The guest already moved, so this never goes
 	// through Stop's process-kill path; failures are logged, not fatal, because
@@ -336,6 +370,7 @@ func (o *QEMUOrchestrator) retireMigratedInstance(instanceID string, mode Migrat
 	delete(o.instances, instanceID)
 	delete(o.instanceToPort, instanceID)
 	o.mu.Unlock()
+	inst.hold.Abandon() // the destination holds it now
 
 	o.closeConsole(instanceID)
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {

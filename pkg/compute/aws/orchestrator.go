@@ -32,6 +32,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -43,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
@@ -53,6 +55,7 @@ const (
 	managedTagKey   = "trusted-platform:managed"
 	managedTagValue = "true"
 	vmIDTagKey      = "trusted-platform:vm-id"
+	quotaTagKey     = "trusted-platform:quota"
 	nameTagKey      = "Name"
 )
 
@@ -72,6 +75,7 @@ type ec2API interface {
 	StopInstances(ctx context.Context, in *ec2.StopInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
 	TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, optFns ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
 	DescribeInstances(ctx context.Context, in *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
+	DescribeInstanceTypes(ctx context.Context, in *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error)
 	DescribeImages(ctx context.Context, in *ec2.DescribeImagesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeImagesOutput, error)
 	AttachNetworkInterface(ctx context.Context, in *ec2.AttachNetworkInterfaceInput, optFns ...func(*ec2.Options)) (*ec2.AttachNetworkInterfaceOutput, error)
 	DetachNetworkInterface(ctx context.Context, in *ec2.DetachNetworkInterfaceInput, optFns ...func(*ec2.Options)) (*ec2.DetachNetworkInterfaceOutput, error)
@@ -108,6 +112,13 @@ type AWSOrchestrator struct {
 	// shrink them so waits complete instantly against the fake API.
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// account names the AWS account of the client's credentials.
+	account func(ctx context.Context) (string, error)
+
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *computequota.Guard
+	quotaSlot  computequota.Slot
 }
 
 // New constructs an AWSOrchestrator with a live EC2 client built from the
@@ -155,7 +166,9 @@ func New(ctx context.Context, cfg *compute.OrchestratorConfig, deps *compute.Dep
 	}
 
 	client := ec2.NewFromConfig(loaded, clientOpts...)
-	return newOrchestrator(cfg, logger, client), nil
+	o := newOrchestrator(cfg, logger, client)
+	o.account = accountOf(loaded, o.endpoint())
+	return o, nil
 }
 
 // newOrchestrator wires an orchestrator around a supplied ec2API. It is the
@@ -164,7 +177,7 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	return &AWSOrchestrator{
+	o := &AWSOrchestrator{
 		config:       cfg,
 		aws:          cfg.AWS,
 		logger:       logger,
@@ -173,6 +186,8 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 		pollInterval: defaultPollInterval,
 		pollTimeout:  defaultPollTimeout,
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
+	return o
 }
 
 // validateAWSConfig enforces the minimum fields required to launch a
@@ -209,6 +224,16 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 	}
 
 	name := profile.Name
+	hold, volumes, err := o.reserveQuota(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	// The tag keeps the reference to what the instance takes with it.
+	tags := o.resourceTags(name, "")
+	if ref := hold.Ref(); ref != "" {
+		tags = append(tags, ec2types.Tag{Key: awssdk.String(quotaTagKey), Value: awssdk.String(ref)})
+	}
+
 	runInput := &ec2.RunInstancesInput{
 		ImageId:      awssdk.String(o.aws.AMIID),
 		InstanceType: ec2types.InstanceType(o.aws.InstanceType),
@@ -216,7 +241,7 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		MaxCount:     awssdk.Int32(1),
 		TagSpecifications: []ec2types.TagSpecification{{
 			ResourceType: ec2types.ResourceTypeInstance,
-			Tags:         o.resourceTags(name, ""),
+			Tags:         tags,
 		}},
 	}
 	if o.aws.SubnetID != "" {
@@ -235,7 +260,7 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 	}
 	if o.aws.RootVolumeSizeGiB > 0 {
 		runInput.BlockDeviceMappings = []ec2types.BlockDeviceMapping{{
-			DeviceName: awssdk.String("/dev/xvda"),
+			DeviceName: awssdk.String(rootDevice),
 			Ebs: &ec2types.EbsBlockDevice{
 				VolumeSize:          awssdk.Int32(o.aws.RootVolumeSizeGiB),
 				DeleteOnTermination: awssdk.Bool(true),
@@ -243,15 +268,37 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		}}
 	}
 
-	out, err := o.client.RunInstances(ctx, runInput)
+	if hold != nil {
+		runInput.BlockDeviceMappings = reservedVolumes(volumes)
+	}
+
+	sending, cancel := hold.Sending(ctx)
+	defer cancel()
+	out, err := o.client.RunInstances(sending, runInput)
 	if err != nil {
+		if isRejected(err) {
+			hold.GiveBack(ctx)
+		} else {
+			o.undoLaunch(ctx, hold)
+		}
 		return nil, &APIError{Op: "RunInstances", Err: err}
 	}
 	if len(out.Instances) == 0 {
+		o.undoLaunch(ctx, hold)
 		return nil, &APIError{Op: "RunInstances", Err: ErrWaitTimeout}
 	}
 
 	inst := out.Instances[0]
+	if err := hold.Commit(ctx); err != nil {
+		cleanup, cancel := hold.Sending(context.WithoutCancel(ctx))
+		defer cancel()
+		gone, termErr := o.terminate(cleanup, awssdk.ToString(inst.InstanceId))
+		if termErr != nil {
+			o.logger.Error(termErr, "failed to terminate the instance of a failed create", "id", awssdk.ToString(inst.InstanceId))
+		}
+		hold.End(cleanup, gone)
+		return nil, err
+	}
 	// Tag the instance with its own ID for snapshot/list correlation.
 	instance := o.toInstance(&inst, name)
 	o.logger.Infof("Launched NitroTPM instance %s (type=%s, ami=%s)", instance.ID, o.aws.InstanceType, o.aws.AMIID)
@@ -261,19 +308,31 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 // assertNitroTPM fails closed unless the configured AMI is registered with
 // TpmSupport=v2.0.
 func (o *AWSOrchestrator) assertNitroTPM(ctx context.Context) error {
+	image, err := o.describeImage(ctx)
+	if err != nil {
+		return err
+	}
+	if image == nil {
+		return &SentinelCauseError{Sentinel: ErrNitroTPMUnsupported, Cause: &compute.MessageError{Msg: "AMI " + o.aws.AMIID + " not found"}}
+	}
+	if image.TpmSupport != ec2types.TpmSupportValuesV20 {
+		return &SentinelCauseError{Sentinel: ErrNitroTPMUnsupported, Cause: &compute.MessageError{Msg: "AMI " + o.aws.AMIID + " TpmSupport=" + string(image.TpmSupport)}}
+	}
+	return nil
+}
+
+// describeImage fetches the configured AMI. It is nil when EC2 has none.
+func (o *AWSOrchestrator) describeImage(ctx context.Context) (*ec2types.Image, error) {
 	out, err := o.client.DescribeImages(ctx, &ec2.DescribeImagesInput{
 		ImageIds: []string{o.aws.AMIID},
 	})
 	if err != nil {
-		return &APIError{Op: "DescribeImages", Err: err}
+		return nil, &APIError{Op: "DescribeImages", Err: err}
 	}
 	if len(out.Images) == 0 {
-		return &SentinelCauseError{Sentinel: ErrNitroTPMUnsupported, Cause: &compute.MessageError{Msg: "AMI " + o.aws.AMIID + " not found"}}
+		return nil, nil
 	}
-	if out.Images[0].TpmSupport != ec2types.TpmSupportValuesV20 {
-		return &SentinelCauseError{Sentinel: ErrNitroTPMUnsupported, Cause: &compute.MessageError{Msg: "AMI " + o.aws.AMIID + " TpmSupport=" + string(out.Images[0].TpmSupport)}}
-	}
-	return nil
+	return &out.Images[0], nil
 }
 
 // Start starts a stopped instance.
@@ -307,19 +366,62 @@ func (o *AWSOrchestrator) Stop(ctx context.Context, instanceID string) error {
 }
 
 // Delete terminates an instance. EC2 releases the instance's resources on
-// termination.
+// termination; with a quota it waits for that, up to the poll timeout.
 func (o *AWSOrchestrator) Delete(ctx context.Context, instanceID string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	_, err := o.client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
-		InstanceIds: []string{instanceID},
-	})
+	if o.quotaGuard == nil {
+		// EC2 gives no two instances the same ID: nothing has to be looked up.
+		if _, err := o.terminate(ctx, instanceID); err != nil {
+			return err
+		}
+		o.logger.Infof("Terminated instance %s", instanceID)
+		return nil
+	}
+	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
+		func(ctx context.Context) (computequota.Observed, error) {
+			inst, err := o.describeInstance(ctx, instanceID)
+			if err != nil {
+				return computequota.Observed{}, err
+			}
+			return computequota.Observed{Ref: tagValue(inst.Tags, quotaTagKey), Generation: awssdk.ToString(inst.InstanceId)}, nil
+		},
+		func(err error) bool { return errors.Is(err, compute.ErrInstanceNotFound) },
+		o.terminate)
 	if err != nil {
-		return &APIError{Op: "TerminateInstances", Err: err}
+		return err
 	}
 	o.logger.Infof("Terminated instance %s", instanceID)
 	return nil
+}
+
+// terminate terminates an instance. With a quota it also waits, and reports
+// whether the instance is known to be terminated: until then it still runs or
+// shuts down, and takes what it takes.
+func (o *AWSOrchestrator) terminate(ctx context.Context, instanceID string) (gone bool, err error) {
+	if _, err := o.client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
+		InstanceIds: []string{instanceID},
+	}); err != nil {
+		err = &APIError{Op: "TerminateInstances", Err: err}
+		if isNotFound(err) {
+			return true, &SentinelCauseError{Sentinel: compute.ErrInstanceNotFound, Cause: err}
+		}
+		return false, err
+	}
+	if o.quotaGuard == nil {
+		return false, nil
+	}
+	err = o.pollInstanceUntil(ctx, instanceID, func(name ec2types.InstanceStateName) bool {
+		return name == ec2types.InstanceStateNameTerminated
+	})
+	if err != nil {
+		// EC2 shows a terminated instance for a while, so one it does not show
+		// here is not known to be gone either.
+		o.logger.Warnf("instance %s is not known to be terminated yet: %v", instanceID, err)
+		return false, nil
+	}
+	return true, nil
 }
 
 // List returns platform-managed instances, applying the supplied filter

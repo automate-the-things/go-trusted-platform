@@ -46,14 +46,29 @@ type fakeGCE struct {
 	insertDisk         func(context.Context, *computepb.Disk) error
 	attachDisk         func(context.Context, string, *computepb.AttachedDisk) error
 	detachDisk         func(context.Context, string, string) error
+	getMachineType     func(context.Context, string) (*computepb.MachineType, error)
+	getImage           func(ctx context.Context, project, family, name string) (*computepb.Image, error)
+	pendingOperation   func(context.Context, string) (bool, error)
+	operation          func(ctx context.Context) error // the wait for an accepted insert
 	closed             bool
 }
 
-func (f *fakeGCE) InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error) {
+func (f *fakeGCE) InsertInstance(ctx context.Context, inst *computepb.Instance) (func(context.Context) (*computepb.Instance, error), error) {
+	made := &computepb.Instance{}
 	if f.insertInstance != nil {
-		return f.insertInstance(ctx, inst)
+		var err error
+		if made, err = f.insertInstance(ctx, inst); err != nil {
+			return nil, err
+		}
 	}
-	return &computepb.Instance{}, nil
+	return func(ctx context.Context) (*computepb.Instance, error) {
+		if f.operation != nil {
+			if err := f.operation(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return made, nil
+	}, nil
 }
 
 func (f *fakeGCE) StartInstance(ctx context.Context, name string) error {
@@ -75,6 +90,13 @@ func (f *fakeGCE) DeleteInstance(ctx context.Context, name string) error {
 		return f.deleteInstance(ctx, name)
 	}
 	return nil
+}
+
+func (f *fakeGCE) HasPendingOperation(ctx context.Context, name string) (bool, error) {
+	if f.pendingOperation != nil {
+		return f.pendingOperation(ctx, name)
+	}
+	return false, nil
 }
 
 func (f *fakeGCE) GetInstance(ctx context.Context, name string) (*computepb.Instance, error) {
@@ -140,6 +162,20 @@ func (f *fakeGCE) DetachDisk(ctx context.Context, instanceName, deviceName strin
 	return nil
 }
 
+func (f *fakeGCE) GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error) {
+	if f.getMachineType != nil {
+		return f.getMachineType(ctx, name)
+	}
+	return &computepb.MachineType{}, nil
+}
+
+func (f *fakeGCE) GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error) {
+	if f.getImage != nil {
+		return f.getImage(ctx, project, family, name)
+	}
+	return &computepb.Image{}, nil
+}
+
 func (f *fakeGCE) Close() error {
 	f.closed = true
 	return nil
@@ -173,6 +209,7 @@ func runningInstance(name string) *computepb.Instance {
 	boot := true
 	return &computepb.Instance{
 		Name:        ptr(name),
+		Id:          ptr(uint64(4711)),
 		Status:      ptr(statusRunning),
 		Zone:        ptr("projects/proj-1/zones/us-central1-a"),
 		MachineType: ptr("projects/proj-1/zones/us-central1-a/machineTypes/n2-standard-2"),

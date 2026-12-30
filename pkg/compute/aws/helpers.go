@@ -17,10 +17,23 @@ package aws
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
+
+// isRejected reports whether EC2 answered that it did not accept the request,
+// so the request made nothing. A server error or no answer says nothing.
+func isRejected(err error) bool {
+	var answer *smithyhttp.ResponseError
+	if !errors.As(err, &answer) {
+		return false
+	}
+	code := answer.HTTPStatusCode()
+	return code >= http.StatusBadRequest && code < http.StatusInternalServerError && code != http.StatusRequestTimeout
+}
 
 // isNotFound reports whether an EC2 API error is a "resource not found"
 // condition. EC2 signals these with error codes ending in ".NotFound"

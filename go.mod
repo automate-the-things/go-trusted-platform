@@ -31,6 +31,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.32.36 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.35 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.200.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
+	github.com/aws/aws-sdk-go-v2/service/sts v1.45.5
 	github.com/aws/smithy-go v1.27.7 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/boombuler/barcode v1.1.0
 	github.com/cespare/xxhash/v2 v2.3.0
@@ -139,7 +140,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.5.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.33.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.38.5 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.45.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bep/debounce v1.2.1 // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect

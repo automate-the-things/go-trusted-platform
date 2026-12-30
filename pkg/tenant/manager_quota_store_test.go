@@ -200,6 +200,40 @@ func TestManager_UpdateQuotas_KeepsTheRestOfTheRecord(t *testing.T) {
 	}
 }
 
+// The use a tenant is shown is the use its record counts, on every node.
+func TestManager_GetUsage_ReadsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	iamClient, store := newMockIAMClient(), newMemRecordStore()
+	entity, err := managerOn(t, iamClient, store).CreateTenant(ctx, &CreateTenantRequest{Name: "usage"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	other := managerOn(t, iamClient, store)
+	usage, err := other.GetUsage(ctx, entity.ID)
+	if err != nil || usage.VMs != 0 {
+		t.Fatalf("GetUsage before any create = %+v, %v; want no use", usage, err)
+	}
+
+	if err := store.UpdateRecord(ctx, entity.ID, func(r *quota.Record) error {
+		r.Usage = &quota.TenantUsage{TenantID: entity.ID, VMs: 2, Containers: 3, VCPUs: 7}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateRecord: %v", err)
+	}
+	usage, err = other.GetUsage(ctx, entity.ID)
+	if err != nil {
+		t.Fatalf("GetUsage: %v", err)
+	}
+	if usage.TenantID != entity.ID || usage.VMs != 2 || usage.Containers != 3 || usage.VCPUs != 7 {
+		t.Errorf("GetUsage = %+v, want the recorded 2 VMs, 3 containers, 7 vCPUs", usage)
+	}
+
+	store.err = errors.New("down")
+	if _, err := other.GetUsage(ctx, entity.ID); !errors.Is(err, store.err) {
+		t.Errorf("GetUsage with the store down = %v, want its error and not zero use", err)
+	}
+}
+
 func TestManager_QuotaStoreFailure(t *testing.T) {
 	ctx := context.Background()
 	iamClient, store := newMockIAMClient(), newMemRecordStore()

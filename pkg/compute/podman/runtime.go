@@ -18,7 +18,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -135,6 +137,8 @@ type containerState struct {
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	Config     *ContainerConfig
+
+	createFinished atomic.Bool
 }
 
 // RuntimeOption configures a Runtime
@@ -177,6 +181,11 @@ func NewRuntime(ctx context.Context, config *RuntimeConfig, opts ...RuntimeOptio
 	// Verify OCI runtime is available
 	if err := r.verifyOCIRuntime(); err != nil {
 		return nil, &RuntimeError{Operation: "verify runtime", Err: err}
+	}
+
+	// The containers of an earlier process are still on this host.
+	if err := r.loadContainers(ctx); err != nil {
+		return nil, &RuntimeError{Operation: "load containers", Err: err}
 	}
 
 	r.initialized.Store(true)
@@ -274,6 +283,15 @@ func (r *Runtime) CreateContainer(ctx context.Context, config *ContainerConfig) 
 	if err := os.MkdirAll(bundleDir, 0755); err != nil {
 		return nil, &RuntimeError{Operation: "create bundle", Err: err}
 	}
+	created := false
+	defer func() {
+		if created {
+			return
+		}
+		if err := os.RemoveAll(bundleDir); err != nil {
+			r.logger.Warn("failed to remove the bundle of a failed create", "dir", bundleDir, "error", err)
+		}
+	}()
 
 	// Create rootfs directory (placeholder - in production would unpack image)
 	rootfsDir := filepath.Join(bundleDir, "rootfs")
@@ -303,12 +321,128 @@ func (r *Runtime) CreateContainer(ctx context.Context, config *ContainerConfig) 
 		Config:    config,
 	}
 
+	// From here on the container also exists for a later process.
+	if err := saveContainer(state, false); err != nil {
+		return nil, &RuntimeError{Operation: "write container record", Err: err}
+	}
+	created = true
+
 	// Store container state
 	r.containers.Store(id, state)
 	r.containers.Store(config.Name, state)
 
 	r.logger.Info("created container", "name", config.Name, "id", id)
 	return state, nil
+}
+
+// containerRecordFile holds a container's record in its bundle. It is the last
+// file a create writes: a bundle without it is no container.
+const containerRecordFile = "container.json"
+
+// containerRecord is what a later process needs to know a container again.
+type containerRecord struct {
+	ID        string           `json:"id"`
+	CreatedAt time.Time        `json:"created_at"`
+	Config    *ContainerConfig `json:"config"`
+	// CreateFinished is absent from the record until FinishCreate.
+	CreateFinished bool `json:"create_finished,omitempty"`
+}
+
+// saveContainer writes the container's record in one step. The record holds the
+// environment, which may carry secrets, so only its owner reads it.
+func saveContainer(state *containerState, createFinished bool) error {
+	data, err := json.Marshal(containerRecord{
+		ID: state.ID, CreatedAt: state.CreatedAt, Config: state.Config, CreateFinished: createFinished,
+	})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(state.BundleDir, containerRecordFile)
+	partial := path + ".partial"
+	if err := os.WriteFile(partial, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(partial, path)
+}
+
+// FinishCreate records that the caller has done everything a container needs
+// before it may be used. The record outlives the process.
+func (r *Runtime) FinishCreate(id string) error {
+	state, err := r.lookupContainer(id)
+	if err != nil {
+		return err
+	}
+	if err := saveContainer(state, true); err != nil {
+		return &RuntimeError{Operation: "write container record", Err: err}
+	}
+	state.createFinished.Store(true)
+	return nil
+}
+
+// loadContainers makes the containers of an earlier process known again. A
+// record that cannot be read is an error: without it a container that exists
+// would look deleted.
+func (r *Runtime) loadContainers(ctx context.Context) error {
+	bundles := filepath.Join(r.config.RunRoot, "bundles")
+	entries, err := os.ReadDir(bundles)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		bundleDir := filepath.Join(bundles, entry.Name())
+		path := filepath.Join(bundleDir, containerRecordFile)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // its create did not finish
+		}
+		if err != nil {
+			return err
+		}
+		var record containerRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return &WrappedError{Msg: "read container record " + path, Err: err}
+		}
+		if record.ID != entry.Name() || record.Config == nil {
+			return &WrappedError{Msg: "read container record " + path, Err: ErrInvalidContainerConfig}
+		}
+		state := &containerState{
+			ID:        record.ID,
+			Name:      record.Config.Name,
+			Image:     record.Config.Image,
+			BundleDir: bundleDir,
+			State:     ContainerStateCreated,
+			CreatedAt: record.CreatedAt,
+			Config:    record.Config,
+		}
+		state.createFinished.Store(record.CreateFinished)
+		r.refreshState(ctx, state)
+		r.containers.Store(state.ID, state)
+		r.containers.Store(state.Name, state)
+	}
+	return nil
+}
+
+// refreshState reads a loaded container's state from the OCI runtime, which
+// does not know a container that was never started.
+func (r *Runtime) refreshState(ctx context.Context, state *containerState) {
+	output, err := exec.CommandContext(ctx, r.config.OCIRuntime, "state", state.ID).Output()
+	if err != nil {
+		return
+	}
+	var runtimeState struct {
+		PID    int    `json:"pid"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(output, &runtimeState); err != nil {
+		r.logger.Warn("state of a loaded container is not known", "id", state.ID, "error", err)
+		return
+	}
+	switch runtimeState.Status {
+	case "running":
+		state.State, state.PID = ContainerStateRunning, runtimeState.PID
+	case "stopped":
+		state.State = ContainerStateStopped
+	}
 }
 
 // ociConfig represents a minimal OCI runtime specification
@@ -792,10 +926,10 @@ func (r *Runtime) RemoveContainer(ctx context.Context, id string, force bool) er
 	)
 	_ = deleteCmd.Run() // Ignore error - container might not exist in runtime
 
-	// Remove bundle directory
+	// Remove bundle directory. While it is there, so is the container.
 	if state.BundleDir != "" {
 		if rerr := os.RemoveAll(state.BundleDir); rerr != nil {
-			r.logger.Warn("failed to remove bundle directory", "dir", state.BundleDir, "error", rerr)
+			return &RuntimeError{Operation: "remove bundle", Err: rerr}
 		}
 	}
 

@@ -18,6 +18,7 @@ package azure
 import (
 	"context"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	armcompute "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 )
@@ -27,7 +28,12 @@ import (
 // the concrete implementation so the seam exposes only settled values; unit
 // tests provide a fake that never touches the network or the Poller machinery.
 type vmAPI interface {
-	CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error)
+	// CreateVM creates a VM and never changes an existing one. Its error is a
+	// *rejectedError when Azure did not accept the request; after any other
+	// error the VM may exist.
+	// It returns once Azure has accepted the request; wait then waits for the
+	// VM.
+	CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (wait func(context.Context) (*armcompute.VirtualMachine, error), err error)
 	StartVM(ctx context.Context, name string) error
 	PowerOffVM(ctx context.Context, name string) error
 	DeallocateVM(ctx context.Context, name string) error
@@ -43,6 +49,11 @@ type vmAPI interface {
 
 	CreateDisk(ctx context.Context, name string, params armcompute.Disk) (*armcompute.Disk, error)
 
+	// ListSKUs lists the compute SKUs of a location.
+	ListSKUs(ctx context.Context, location string) ([]*armcompute.ResourceSKU, error)
+	// ImageDisks reads the disk sizes of a marketplace, gallery or managed image.
+	ImageDisks(ctx context.Context, location string, image *armcompute.ImageReference) (imageDisks, error)
+
 	Close() error
 }
 
@@ -53,6 +64,8 @@ type armClients struct {
 	vms           *armcompute.VirtualMachinesClient
 	snapshots     *armcompute.SnapshotsClient
 	disks         *armcompute.DisksClient
+	skus          *armcompute.ResourceSKUsClient
+	images        imageClients
 }
 
 // newARMClients builds the compute clients from the provider configuration,
@@ -79,25 +92,42 @@ func newARMClients(subscriptionID, resourceGroup, tenantID string) (*armClients,
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
 	}
+	skus, err := armcompute.NewResourceSKUsClient(subscriptionID, cred, nil)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
+	}
+	images, err := newImageClients(subscriptionID, cred, nil)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
+	}
 	return &armClients{
 		resourceGroup: resourceGroup,
 		vms:           vms,
 		snapshots:     snapshots,
 		disks:         disks,
+		skus:          skus,
+		images:        images,
 	}, nil
 }
 
 // CreateVM implements vmAPI.
-func (c *armClients) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error) {
-	poller, err := c.vms.BeginCreateOrUpdate(ctx, c.resourceGroup, name, params, nil)
+func (c *armClients) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (func(context.Context) (*armcompute.VirtualMachine, error), error) {
+	poller, err := c.vms.BeginCreateOrUpdate(ctx, c.resourceGroup, name, params, &armcompute.VirtualMachinesClientBeginCreateOrUpdateOptions{
+		IfNoneMatch: to.Ptr("*"),
+	})
 	if err != nil {
+		if isRejected(err) {
+			return nil, &rejectedError{err: err}
+		}
 		return nil, err
 	}
-	resp, err := poller.PollUntilDone(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &resp.VirtualMachine, nil
+	return func(ctx context.Context) (*armcompute.VirtualMachine, error) {
+		resp, err := poller.PollUntilDone(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &resp.VirtualMachine, nil
+	}, nil
 }
 
 // StartVM implements vmAPI.

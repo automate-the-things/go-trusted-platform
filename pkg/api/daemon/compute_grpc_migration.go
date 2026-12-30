@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -77,7 +78,12 @@ func (s *ComputeGRPCService) PrepareMigration(ctx context.Context, req *platform
 		Config:     fromProtoMigrationSpec(protoSpec),
 	}
 
-	handle, err := receiver.ReceiveIncoming(ctx, spec)
+	if ref := computequota.ReceivedRef(ctx); ref != "" {
+		spec.Config.Metadata = map[string]string{computequota.RefKey: ref}
+	}
+
+	// The allocation the VM brings must be one the authenticated peer may move.
+	handle, err := receiver.ReceiveIncoming(withComputeCaller(ctx), spec)
 	if err != nil {
 		s.logger.Error(err, "Failed to prepare migration receiver", "vm_name", spec.VMName)
 		return nil, prepareMigrationErrToStatus(err)

@@ -204,7 +204,7 @@ func TestDaemonRESTTenantRoutesAuthorizeLikeGRPC(t *testing.T) {
 			})
 		}
 	}
-	assert.Equal(t, 15, routes, "every per-tenant route")
+	assert.Equal(t, 14, routes, "every per-tenant route")
 }
 
 func TestDaemonRESTTenantSystemOnlyRoutesLikeGRPC(t *testing.T) {
@@ -221,7 +221,7 @@ func TestDaemonRESTTenantSystemOnlyRoutesLikeGRPC(t *testing.T) {
 			assertRESTLikeGRPC(t, op, parityTenantA, op.subject, true)
 		})
 	}
-	assert.Equal(t, 3, routes, "list, create and sync act across tenants")
+	assert.Equal(t, 4, routes, "list, create, sync and quota updates are the system tenant's")
 }
 
 func TestDaemonRESTTenantGetByNameLikeGRPC(t *testing.T) {

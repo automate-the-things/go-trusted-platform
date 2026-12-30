@@ -128,6 +128,7 @@ type fakeCoordinator struct {
 	finalizeErr error // streamErr passed to the last Finalize call
 	prepareErr  error
 	endpoint    *IncomingEndpoint
+	prepareHook func() // runs in PrepareIncoming when set
 }
 
 func (c *fakeCoordinator) PrepareIncoming(ctx context.Context, destination string, spec MigrationSpec) (*IncomingEndpoint, error) {
@@ -136,6 +137,9 @@ func (c *fakeCoordinator) PrepareIncoming(ctx context.Context, destination strin
 	}
 	c.prepared = true
 	c.spec = spec
+	if c.prepareHook != nil {
+		c.prepareHook()
+	}
 	if c.endpoint != nil {
 		return c.endpoint, nil
 	}
@@ -189,7 +193,7 @@ func migrateTestOrchestrator(t *testing.T, live bool) (*QEMUOrchestrator, *fakeC
 	// the only image a live receiver opens.
 	instDir := filepath.Join(orch.config.WorkDir, "vm1")
 	require.NoError(t, os.MkdirAll(instDir, 0o700))
-	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: instDir, DiskPath: filepath.Join(instDir, "disk.qcow2"), Memory: 2048})
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: instDir, DiskPath: filepath.Join(instDir, "disk.qcow2"), Memory: 2048, CPUs: 2, DiskSize: "20G"})
 
 	fake := &fakeMigrateSession{}
 	orig := vmMigrationSessionFor

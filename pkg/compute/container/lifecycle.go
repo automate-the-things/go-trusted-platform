@@ -19,13 +19,22 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 )
+
+// quotaLabel is the container label that names what the container holds of its
+// tenant's quota, so that a later process can still give it back.
+const quotaLabel = "trusted-platform.quota"
 
 // PodmanBackend defines the interface for Podman container operations.
 // This interface allows for dependency injection and mocking in tests.
@@ -44,6 +53,11 @@ type PodmanBackend interface {
 
 	// CreateContainer creates a new container.
 	CreateContainer(ctx context.Context, config *PodmanContainerConfig) (*PodmanContainer, error)
+
+	// FinishCreate records that the container was measured and is accounted
+	// for. The record outlives the process; without it the container is
+	// Unfinished.
+	FinishCreate(ctx context.Context, id string) error
 
 	// StartContainer starts a container.
 	StartContainer(ctx context.Context, id string) error
@@ -97,6 +111,11 @@ type PodmanContainer struct {
 	PID         int
 	Command     []string
 	NetworkMode string
+
+	// Unfinished is set on what a create made and has not finished yet, or
+	// left when its process ended. It may be unmeasured: nobody is shown it
+	// and it is never started.
+	Unfinished bool
 }
 
 // PodmanContainerConfig is a container's effective launch configuration: the
@@ -302,6 +321,17 @@ type Orchestrator struct {
 	// containersByName maps container names to IDs for fast lookup.
 	containersByName sync.Map
 
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *computequota.Guard
+	quotaSlot  computequota.Slot
+
+	// creating are the quota references of the creates that run now.
+	creating sync.Map
+
+	// inventory names the runtime on this host the containers are in, when
+	// there can be several.
+	inventory string
+
 	// closed indicates if the orchestrator has been closed.
 	closed atomic.Bool
 
@@ -332,6 +362,7 @@ func NewOrchestrator(config OrchestratorConfig, opts ...OrchestratorOption) (*Or
 		o.config.DefaultStopTimeout = 10 * time.Second
 	}
 
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
 	return o, nil
 }
 
@@ -377,6 +408,22 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		}
 	}
 
+	// The container's share of the tenant's quota is taken before an image is
+	// pulled or anything is created. It goes back when the create fails and
+	// leaves no container.
+	hold, err := o.reserveContainer(ctx, spec)
+	if err != nil {
+		return nil, NewContainerError("", spec.Name, "reserve_quota", err)
+	}
+	o.creating.Store(hold.Ref(), struct{}{})
+	created, gone := false, true
+	defer func() {
+		if !created {
+			hold.End(ctx, gone)
+		}
+		o.creating.Delete(hold.Ref())
+	}()
+
 	// Step 3: Pull image if needed
 	if o.imageManager != nil {
 		if err := o.imageManager.PullImage(ctx, spec.Image, PullOptions{}); err != nil {
@@ -389,8 +436,13 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 	// nothing can reach the container without passing through the
 	// measurement. See launch_config.go.
 	launchConfig := newLaunchConfig(spec)
+	launchConfig.Labels = quotaLabels(spec.Labels, hold.Ref())
 	podmanContainer, err := o.podman.CreateContainer(ctx, launchConfig)
 	if err != nil {
+		if hold != nil {
+			exists, lookupErr := o.quotaRefExists(context.WithoutCancel(ctx), spec.Name, hold.Ref())
+			gone = lookupErr == nil && !exists
+		}
 		return nil, NewContainerError("", spec.Name, "podman_create", err)
 	}
 
@@ -400,10 +452,22 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 	// verifier, exactly like one that was never approved.
 	if o.measurementRequired() {
 		if err := o.measureCreate(ctx, podmanContainer.ID, launchConfig); err != nil {
-			o.rollbackUnmeasured(ctx, podmanContainer.ID, spec.Name)
+			gone = o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
 			return nil, err
 		}
 	}
+
+	if err := hold.Commit(ctx); err != nil {
+		gone = o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
+		return nil, NewContainerError(podmanContainer.ID, spec.Name, "commit_quota", err)
+	}
+
+	// Only now may a later process show the container and start it.
+	if err := o.podman.FinishCreate(context.WithoutCancel(ctx), podmanContainer.ID); err != nil {
+		gone = o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
+		return nil, NewContainerError(podmanContainer.ID, spec.Name, "record_create", err)
+	}
+	created = true
 
 	// Step 6: Create Container struct
 	container := &Container{
@@ -414,7 +478,7 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		State:     StateCreated,
 		Spec:      spec,
 		CreatedAt: time.Now(),
-		Labels:    spec.Labels,
+		Labels:    launchConfig.Labels,
 	}
 
 	// Store container in maps
@@ -512,13 +576,129 @@ func (o *Orchestrator) measureCreate(ctx context.Context, containerID string, la
 	return nil
 }
 
-// rollbackUnmeasured removes a container that was created but could not be
-// measured, so nothing unmeasured is left behind for a later Start to run.
-func (o *Orchestrator) rollbackUnmeasured(ctx context.Context, containerID, name string) {
-	if err := o.podman.RemoveContainer(ctx, containerID, true); err != nil {
-		o.logger.Error("failed to remove unmeasured container",
-			"id", containerID, "name", name, "error", err)
+// bindQuota keeps guard and tells it where the containers are. They stay on this
+// host, in the runtime's bundles.
+func (o *Orchestrator) bindQuota(guard *computequota.Guard) {
+	guard.Bind(computequota.Resources{
+		Scope: func(context.Context) (string, error) {
+			hostname, err := os.Hostname()
+			if err != nil {
+				return "", NewContainerError("", "", "read the host's name", err)
+			}
+			return "container:" + hostname + ":" + o.inventory, nil
+		},
+		Local:   true,
+		Exists:  o.quotaRefInUse,
+		Discard: o.discardUnfinished,
+	})
+	o.quotaGuard = guard
+}
+
+// discardUnfinished removes the container a create of an earlier process made
+// but did not finish: it was never started and may be unmeasured.
+func (o *Orchestrator) discardUnfinished(ctx context.Context, _, ref string) error {
+	containers, err := o.podman.ListContainers(ctx, true)
+	if err != nil {
+		return err
 	}
+	for _, c := range containers {
+		if c.Labels[quotaLabel] != ref {
+			continue
+		}
+		if err := o.podman.RemoveContainer(ctx, c.ID, true); err != nil {
+			return err
+		}
+		o.containers.Delete(c.ID)
+		o.containersByName.Delete(c.Name)
+	}
+	return nil
+}
+
+// quotaRefInUse reports whether a container its create has finished, or still
+// works on, carries ref. A process that ended between the commit of the quota
+// and the record of the create left an unfinished one, which nobody can use or
+// delete: it is removed here, so that its amounts are returned.
+func (o *Orchestrator) quotaRefInUse(ctx context.Context, _, ref string) (bool, error) {
+	if _, creating := o.creating.Load(ref); creating {
+		return true, nil
+	}
+	containers, err := o.podman.ListContainers(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range containers {
+		if c.Labels[quotaLabel] == ref && !c.Unfinished {
+			return true, nil
+		}
+	}
+	return false, o.discardUnfinished(ctx, "", ref)
+}
+
+// quotaRefExists reports whether a container carries ref.
+func (o *Orchestrator) quotaRefExists(ctx context.Context, _, ref string) (bool, error) {
+	containers, err := o.podman.ListContainers(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range containers {
+		if c.Labels[quotaLabel] == ref {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// quotaLabels are a container's labels with ref as its quota allocation. Only
+// the orchestrator sets that label: a caller's own value is dropped.
+func quotaLabels(labels map[string]string, ref string) map[string]string {
+	out := maps.Clone(labels)
+	delete(out, quotaLabel)
+	if ref == "" {
+		return out
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[quotaLabel] = ref
+	return out
+}
+
+// reserveContainer reserves one container and the CPU and memory limits spec
+// declares, rounded up to whole CPUs and megabytes. A container without a limit
+// could use the whole host, so no reservation covers it and it is refused.
+func (o *Orchestrator) reserveContainer(ctx context.Context, spec *OrchestratorContainerSpec) (*computequota.Hold, error) {
+	if o.quotaGuard == nil {
+		return nil, nil
+	}
+	limits, err := backendResources(spec.Resources)
+	if err != nil {
+		return nil, err
+	}
+	var cpus, memoryMB int
+	if limits != nil {
+		if !(limits.CPUs <= math.MaxInt32) {
+			return nil, &ResourceValueError{Field: "cpu_limit", Value: spec.Resources.CPULimit}
+		}
+		cpus = int(math.Ceil(limits.CPUs))
+		memoryMB = int((limits.MemoryLimit + 1<<20 - 1) >> 20)
+	}
+	if cpus <= 0 || memoryMB <= 0 {
+		return nil, computequota.ErrAmountUnknown{What: "CPU and memory limits of container " + spec.Name}
+	}
+	return o.quotaGuard.Reserve(ctx, computequota.KindContainer, spec.Name, cpus, memoryMB, 0)
+}
+
+// rollbackCreate removes a container whose create did not complete, so that
+// nothing unmeasured or unreserved is left behind for a later Start to run. It
+// also runs when the request is already cancelled, and reports whether the
+// container is gone.
+func (o *Orchestrator) rollbackCreate(ctx context.Context, containerID, name string) bool {
+	if err := o.podman.RemoveContainer(context.WithoutCancel(ctx), containerID, true); err != nil {
+		o.logger.Error("failed to remove container of a failed create",
+			"id", containerID, "name", name, "error", err)
+		return false
+	}
+	return true
 }
 
 // Start starts a stopped container.
@@ -678,6 +858,21 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 
 	o.logger.Info("removing container", "id", id, "name", container.Name, "force", force)
 
+	id = container.ID // a caller may name the container
+
+	// The quota store knows about the delete before anything is removed.
+	var hold *computequota.Hold
+	if o.quotaGuard != nil {
+		hold, err = o.quotaGuard.HoldOf(computequota.KindContainer, container.Name, container.Labels[quotaLabel])
+		if err != nil {
+			o.logger.Warn("container has no quota to give back", "id", id, "error", err)
+		}
+	}
+	keepQuota, err := hold.StartDelete(ctx)
+	if err != nil {
+		return NewContainerError(id, container.Name, "release_quota", err)
+	}
+
 	// Stop if running and force is true
 	if container.State.IsRunning() && force {
 		if err := o.Stop(ctx, id, o.config.DefaultStopTimeout); err != nil {
@@ -694,6 +889,7 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 
 	// Remove via Podman
 	if err := o.podman.RemoveContainer(ctx, id, force); err != nil {
+		keepQuota()
 		return NewContainerError(id, container.Name, "podman_remove", err)
 	}
 
@@ -708,6 +904,7 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 	// Remove from maps
 	o.containers.Delete(id)
 	o.containersByName.Delete(container.Name)
+	hold.GiveBack(ctx)
 
 	o.logger.Info("removed container", "id", id, "name", container.Name)
 	return nil
@@ -731,7 +928,7 @@ func (o *Orchestrator) Get(ctx context.Context, id string) (*Container, error) {
 
 	// Try Podman backend
 	podmanContainer, err := o.podman.InspectContainer(ctx, id)
-	if err != nil {
+	if err != nil || podmanContainer.Unfinished {
 		return nil, ErrContainerNotFound
 	}
 
@@ -745,7 +942,8 @@ func (o *Orchestrator) Get(ctx context.Context, id string) (*Container, error) {
 	return container, nil
 }
 
-// List returns containers matching the filter options.
+// List returns the containers matching the filter options. One whose create did
+// not finish is not among them.
 func (o *Orchestrator) List(ctx context.Context, opts ListOptions) ([]*Container, error) {
 	if o.closed.Load() {
 		return nil, ErrOrchestratorClosed
@@ -759,6 +957,9 @@ func (o *Orchestrator) List(ctx context.Context, opts ListOptions) ([]*Container
 
 	containers := make([]*Container, 0, len(podmanContainers))
 	for _, pc := range podmanContainers {
+		if pc.Unfinished {
+			continue
+		}
 		container := convertPodmanContainerToContainer(pc)
 
 		// Apply filters

@@ -85,6 +85,10 @@ type Container struct {
 	// FinishedAt is the timestamp when the container stopped
 	FinishedAt *time.Time `json:"finished_at,omitempty" yaml:"finished_at,omitempty"`
 
+	// CreateFinished is set once FinishCreate was recorded. A container
+	// without it is what a create left that did not come to its end.
+	CreateFinished bool `json:"create_finished,omitempty" yaml:"create_finished,omitempty"`
+
 	// ExitCode is the exit code from the container process
 	ExitCode int `json:"exit_code,omitempty" yaml:"exit_code,omitempty"`
 

@@ -33,6 +33,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
@@ -54,6 +56,7 @@ const (
 	vmIDTagKey      = "trusted-platform-vm-id"
 	nameTagKey      = "trusted-platform-name"
 	snapNameTagKey  = "trusted-platform-snapshot-name"
+	quotaTagKey     = "trusted-platform-quota"
 )
 
 // adminUsername is the OSProfile admin user set on created VMs. Access is
@@ -104,6 +107,10 @@ type AzureOrchestrator struct {
 	// so waits complete instantly against the fake API.
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *computequota.Guard
+	quotaSlot  computequota.Slot
 }
 
 // New constructs an AzureOrchestrator with live ARM clients built from the
@@ -138,7 +145,7 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	return &AzureOrchestrator{
+	o := &AzureOrchestrator{
 		config:       cfg,
 		azure:        cfg.Azure,
 		logger:       logger,
@@ -147,6 +154,8 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 		pollInterval: defaultPollInterval,
 		pollTimeout:  defaultPollTimeout,
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
+	return o
 }
 
 // validateAzureConfig enforces the minimum fields required to launch a Trusted
@@ -185,10 +194,19 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
 	}
+	hold, disks, err := o.reserveQuota(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	// The tag keeps the reference to what the VM takes with it.
+	tags := o.resourceTags(name, "")
+	if ref := hold.Ref(); ref != "" {
+		tags[quotaTagKey] = to.Ptr(ref)
+	}
 
 	params := armcompute.VirtualMachine{
 		Location: to.Ptr(o.azure.Location),
-		Tags:     o.resourceTags(name, ""),
+		Tags:     tags,
 		Properties: &armcompute.VirtualMachineProperties{
 			HardwareProfile: &armcompute.HardwareProfile{
 				VMSize: to.Ptr(armcompute.VirtualMachineSizeTypes(o.azure.VMSize)),
@@ -230,11 +248,27 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 		}
 	}
 
-	created, err := o.client.CreateVM(ctx, name, params)
-	if err != nil {
-		return nil, &APIError{Op: "CreateVM", Err: err}
+	if hold != nil {
+		setDisks(params.Properties.StorageProfile, disks)
 	}
-	instance := o.toInstance(created, powerStateStarting)
+
+	sending, cancel := hold.Sending(ctx)
+	wait, err := o.client.CreateVM(sending, name, params)
+	cancel()
+	var azVM *armcompute.VirtualMachine
+	if err == nil {
+		azVM, err = computequota.Accepted(ctx, hold, wait)
+	}
+	if err != nil {
+		return nil, o.createFailed(ctx, hold, name, err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		// Azure deletes by name: only the holder of the lease of the delete may
+		// do that, as for every other delete.
+		o.undoCreate(ctx, hold, name)
+		return nil, err
+	}
+	instance := o.toInstance(azVM, powerStateStarting)
 	o.logger.Infof("Launched Trusted Launch VM %s (size=%s, image=%s)", instance.ID, o.azure.VMSize, o.azure.ImageReference)
 	return instance, nil
 }
@@ -269,8 +303,28 @@ func (o *AzureOrchestrator) Delete(ctx context.Context, instanceID string) error
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	if err := o.client.DeleteVM(ctx, instanceID); err != nil {
-		return &APIError{Op: "DeleteVM", Err: err}
+	if o.quotaGuard == nil {
+		if err := o.client.DeleteVM(ctx, instanceID); err != nil {
+			return &APIError{Op: "DeleteVM", Err: err}
+		}
+		o.logger.Infof("Deleted VM %s", instanceID)
+		return nil
+	}
+	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
+		func(ctx context.Context) (computequota.Observed, error) {
+			azVM, err := o.describeVM(ctx, instanceID)
+			if err != nil {
+				return computequota.Observed{}, err
+			}
+			return computequota.Observed{Ref: tagValue(azVM.Tags, quotaTagKey), Generation: generationOf(azVM)}, nil
+		},
+		func(err error) bool { return errors.Is(err, compute.ErrInstanceNotFound) || isNotFound(err) },
+		func(ctx context.Context, generation string) (bool, error) {
+			return o.removeGeneration(ctx, instanceID, generation)
+		})
+	// Azure accepts the delete of a VM that is gone.
+	if err != nil && !errors.Is(err, compute.ErrInstanceNotFound) {
+		return err
 	}
 	o.logger.Infof("Deleted VM %s", instanceID)
 	return nil

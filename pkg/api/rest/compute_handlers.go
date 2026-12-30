@@ -20,8 +20,10 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/protobuf/proto"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -89,9 +91,17 @@ func NewComputeHandlers(compute platformv1.ComputeServiceServer, guard *ScopeGua
 // RegisterRoutes mounts every compute route behind the scope it requires.
 func (h *ComputeHandlers) RegisterRoutes(router *mux.Router) {
 	for _, route := range h.routes() {
-		router.HandleFunc(computeBasePath+route.path, h.guard.Require(route.scope, route.handler)).Methods(route.method)
+		router.HandleFunc(computeBasePath+route.path, h.guard.RequireCaller(route.scope, withCaller(route.handler))).Methods(route.method)
 	}
 	h.logger.Info("Compute REST routes registered")
+}
+
+// withCaller runs handler with the verified caller on the request context, where
+// the RPC it runs reads the caller's tenant as it does for a gRPC caller.
+func withCaller(handler http.HandlerFunc) func(http.ResponseWriter, *http.Request, *platformtoken.AuthorizedContext) {
+	return func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		handler(w, r.WithContext(grpcapi.ContextWithAuthorizedContext(r.Context(), caller)))
+	}
 }
 
 // routes is the compute route table. Path variables are named after the

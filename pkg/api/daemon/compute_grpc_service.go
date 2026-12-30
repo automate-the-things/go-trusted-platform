@@ -20,10 +20,12 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -82,7 +84,7 @@ func (s *ComputeGRPCService) CreateVM(ctx context.Context, req *platformv1.Creat
 	profile := &entities.DeviceProfile{
 		Name: config.GetName(),
 	}
-	instance, err := compute.CreateWithSpec(ctx, s.orchestrator, profile, spec)
+	instance, err := compute.CreateWithSpec(withComputeCaller(ctx), s.orchestrator, profile, spec)
 	if err != nil {
 		s.logger.Error(err, "Failed to create VM", "name", config.GetName())
 		return nil, vmLifecycleStatus("create", err)
@@ -387,6 +389,8 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrVMLogsUnavailable),
 		errors.Is(err, compute.ErrUnsupportedOperation):
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case computequota.IsRefusal(err):
+		return status.Error(errclass.Code(err), err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -889,13 +893,17 @@ func (s *ComputeGRPCService) CreateContainer(ctx context.Context, req *platformv
 		return nil, status.Error(codes.InvalidArgument, "container image is required")
 	}
 
-	creation, err := createContainer(ctx, s.orchestrator, config.GetName(), config.GetImage(), req.GetAttestOnCreate())
+	limits, err := containerLimits(config.GetResources())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	creation, err := createContainer(ctx, s.orchestrator, config.GetName(), config.GetImage(), limits, req.GetAttestOnCreate())
 	if errors.As(err, new(ErrContainerAttestNotSupported)) {
 		return nil, status.Error(codes.Unimplemented, "attest-on-create not supported by this orchestrator")
 	}
 	if err != nil {
 		s.logger.Error(err, "Failed to create container")
-		return nil, status.Error(codes.Internal, "failed to create container: "+err.Error())
+		return nil, status.Error(errclass.Code(err), "failed to create container: "+err.Error())
 	}
 	if creation.AttestErr != nil {
 		s.logger.Error(creation.AttestErr, "Container created but attestation failed", "container_id", creation.Instance.ID)

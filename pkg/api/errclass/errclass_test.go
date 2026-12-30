@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -73,6 +74,9 @@ func TestCode(t *testing.T) {
 		{"ek certificate not PEM", entities.ErrEKCertNotPEM{}, codes.InvalidArgument},
 		{"ek certificate invalid", entities.ErrEKCertInvalid{Cause: errors.New("bad DER")}, codes.InvalidArgument},
 		{"embedded unknown method", embedded.NewUnknownMethodError("quicbaas.Secrets", "Rotate"), codes.Unimplemented},
+		{"quota exceeded", wrapper{quota.ErrQuotaExceeded{Resource: quota.ResourceVMs}}, codes.ResourceExhausted},
+		{"quota store down", wrapper{quota.ErrStoreFailed{Operation: "read", Err: sdkerrors.NewForbidden("op", "no")}}, codes.Unavailable},
+		{"quota record conflict", quota.ErrRecordConflict{}, codes.Unavailable},
 		{"wrapped embedded unknown method", wrapper{embedded.NewUnknownMethodError("quicbaas.Secrets", "Rotate")}, codes.Unimplemented},
 	}
 	for _, tt := range tests {

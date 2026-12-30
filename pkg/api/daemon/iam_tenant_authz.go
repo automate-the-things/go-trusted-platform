@@ -29,7 +29,9 @@ import (
 // the tenant the certificate authenticator extracted from it, and a REST
 // caller that reaches these servers with its request context carries the
 // verified platform token or IAM session the webservice middleware stored,
-// in the order callerPrincipal reads them.
+// in the order callerPrincipal reads them. An MCP caller whose token was
+// validated without a grant carries the tenant the policy enforcement point
+// verified.
 func callerTenant(ctx context.Context) (string, bool) {
 	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.TenantID, true
@@ -48,6 +50,9 @@ func callerTenant(ctx context.Context) (string, bool) {
 	}
 	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
 		return session.TenantID(), true
+	}
+	if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+		return tenantID, true
 	}
 	return "", false
 }

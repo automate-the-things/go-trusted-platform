@@ -31,6 +31,9 @@ const defaultStopTimeoutSeconds = 10
 // podman's --cpus uses.
 const cpuQuotaPeriodMicroseconds = 100000
 
+// minCPUQuotaMicroseconds is the smallest CFS quota the kernel accepts.
+const minCPUQuotaMicroseconds = 1000
+
 // EmbeddedPodmanAdapter adapts the embedded podman.PodmanManager to
 // the PodmanBackend interface used by the Container Orchestrator.
 // This provides a bridge between the embedded OCI runtime and the
@@ -101,6 +104,11 @@ func (a *EmbeddedPodmanAdapter) StartContainer(ctx context.Context, id string) e
 // StopContainer stops a running container.
 func (a *EmbeddedPodmanAdapter) StopContainer(ctx context.Context, id string, timeout *int) error {
 	return a.manager.StopContainer(ctx, id, timeout)
+}
+
+// FinishCreate records durably that the container's create is complete.
+func (a *EmbeddedPodmanAdapter) FinishCreate(ctx context.Context, id string) error {
+	return a.manager.FinishCreate(ctx, id)
 }
 
 // RemoveContainer removes a container.
@@ -184,6 +192,7 @@ func convertToPodmanContainer(c *podman.Container) *PodmanContainer {
 		PID:         c.PID,
 		Command:     c.Command,
 		NetworkMode: c.NetworkMode,
+		Unfinished:  !c.CreateFinished,
 	}
 	if c.StartedAt != nil {
 		pc.StartedAt = c.StartedAt
@@ -336,6 +345,11 @@ func backendResources(r ResourceConfig) (*podman.ResourceLimits, error) {
 		limits.CPUs = cpus
 		limits.CPUPeriod = cpuQuotaPeriodMicroseconds
 		limits.CPUQuota = int64(cpus * cpuQuotaPeriodMicroseconds)
+		if cpus > 0 && limits.CPUQuota < minCPUQuotaMicroseconds {
+			// The kernel takes no such quota, and the runtime reads zero as
+			// no limit at all.
+			return nil, &ResourceValueError{Field: "cpu_limit", Value: r.CPULimit}
+		}
 	}
 
 	return limits, nil

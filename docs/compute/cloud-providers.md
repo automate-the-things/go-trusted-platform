@@ -385,6 +385,24 @@ compute:
     # tenant_id: <aad-tenant>          # optional; the default chain applies
 ```
 
+### Permissions a create needs
+
+With tenant quotas, a create first reads the size of the instance type and of the
+image's disks, and reserves them from the tenant's quota. The platform's cloud
+identity needs these read permissions beside the ones that manage the instances.
+Without them the size stays unknown and the create is refused.
+
+| Provider | Permission | Read for |
+|---|---|---|
+| AWS | `ec2:DescribeInstanceTypes` | vCPUs and memory of `instance_type` |
+| AWS | `ec2:DescribeImages` | the disks of `ami_id` |
+| GCP | `compute.machineTypes.get` | vCPUs and memory of `machine_type` |
+| GCP | `compute.images.get`, `compute.images.getFromFamily`, in the project that owns the image | the disk size of `source_image` |
+| Azure | `Microsoft.Compute/skus/read`, on the subscription | vCPUs and memory of `vm_size` |
+| Azure | `Microsoft.Compute/locations/publishers/artifacttypes/offers/skus/versions/read`, on the subscription | the disks of a marketplace image |
+| Azure | `Microsoft.Compute/images/read` | the disks of a managed image |
+| Azure | `Microsoft.Compute/galleries/images/versions/read` | the disks of a gallery image |
+
 If the binary was built without the tag of the configured provider, `platformd`
 starts without a compute orchestrator: it logs "Compute orchestrator not
 available" with the `ErrComputeProviderNotCompiled` reason, which names the

@@ -171,15 +171,17 @@ const topologyScope = "sdn:read"
 // point allowed it one permission: decided reports a caller it allowed
 // sdn:read. A caller it allowed another permission is not bound.
 func topologyCaller(ctx context.Context) (tenantID string, bound, decided bool) {
-	if tenantID, bound = callerTenant(ctx); bound {
-		return tenantID, true, false
-	}
 	for _, pepTenant := range []func(context.Context, string) (string, bool){quic.PEPTenantForScope, mcp.PEPTenantForScope} {
 		if tenantID, ok := pepTenant(ctx, topologyScope); ok {
 			return tenantID, true, true
 		}
 	}
-	return "", false, false
+	// callerTenant binds an MCP caller to the tenant of any decision.
+	if _, other := mcp.PEPTenantFromContext(ctx); other {
+		return "", false, false
+	}
+	tenantID, bound = callerTenant(ctx)
+	return tenantID, bound, false
 }
 
 // authorizeWhole admits a caller of the system tenant, systemTenantID, to the

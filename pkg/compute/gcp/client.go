@@ -17,6 +17,8 @@ package gcp
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	gce "cloud.google.com/go/compute/apiv1"
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
@@ -29,12 +31,19 @@ import (
 // implementation so the seam exposes only settled values; unit tests provide a
 // fake that never touches the network or the Operation machinery.
 type gceAPI interface {
-	// InsertInstance creates an instance, waits for the operation to settle,
-	// and returns the freshly-read instance.
-	InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error)
+	// InsertInstance creates an instance and returns once GCE has accepted the
+	// request; wait then waits for the operation to settle and returns the
+	// freshly-read instance. Its error is a *rejectedError when
+	// GCE did not accept the request; after any other error the instance may
+	// exist.
+	InsertInstance(ctx context.Context, inst *computepb.Instance) (wait func(context.Context) (*computepb.Instance, error), err error)
 	StartInstance(ctx context.Context, name string) error
 	StopInstance(ctx context.Context, name string) error
-	DeleteInstance(ctx context.Context, name string) error
+	// DeleteInstance deletes the instance with the numeric ID, or the name.
+	DeleteInstance(ctx context.Context, id string) error
+	// HasPendingOperation reports whether an operation on the instance with the
+	// name is not done.
+	HasPendingOperation(ctx context.Context, name string) (bool, error)
 	GetInstance(ctx context.Context, name string) (*computepb.Instance, error)
 	ListInstances(ctx context.Context, filter string) ([]*computepb.Instance, error)
 	ShieldedIdentity(ctx context.Context, name string) (*computepb.ShieldedInstanceIdentity, error)
@@ -50,6 +59,11 @@ type gceAPI interface {
 	AttachDisk(ctx context.Context, instanceName string, disk *computepb.AttachedDisk) error
 	DetachDisk(ctx context.Context, instanceName, deviceName string) error
 
+	GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error)
+	// GetImage reads the newest image of the family, or the named one when
+	// family is empty.
+	GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error)
+
 	Close() error
 }
 
@@ -61,6 +75,10 @@ type gceClients struct {
 	instances *gce.InstancesClient
 	disks     *gce.DisksClient
 	snapshots *gce.SnapshotsClient
+	machines  *gce.MachineTypesClient
+	images    *gce.ImagesClient
+
+	operations *gce.ZoneOperationsClient
 }
 
 // newGCEClients builds the composite client from the provider configuration,
@@ -87,29 +105,62 @@ func newGCEClients(ctx context.Context, project, zone, credentialsFile string) (
 		_ = disks.Close()
 		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
 	}
+	machines, err := gce.NewMachineTypesRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
+	images, err := gce.NewImagesRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		_ = machines.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
+	operations, err := gce.NewZoneOperationsRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		_ = machines.Close()
+		_ = images.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
 	return &gceClients{
 		project:   project,
 		zone:      zone,
 		instances: instances,
 		disks:     disks,
 		snapshots: snapshots,
+		machines:  machines,
+		images:    images,
+
+		operations: operations,
 	}, nil
 }
 
 // InsertInstance implements gceAPI.
-func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error) {
+func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instance) (func(context.Context) (*computepb.Instance, error), error) {
 	op, err := c.instances.Insert(ctx, &computepb.InsertInstanceRequest{
 		Project:          c.project,
 		Zone:             c.zone,
 		InstanceResource: inst,
 	})
 	if err != nil {
+		if isRejected(err) {
+			return nil, &rejectedError{err: err}
+		}
 		return nil, err
 	}
-	if err := op.Wait(ctx); err != nil {
-		return nil, err
-	}
-	return c.GetInstance(ctx, inst.GetName())
+	return func(ctx context.Context) (*computepb.Instance, error) {
+		if err := op.Wait(ctx); err != nil {
+			return nil, err
+		}
+		return c.GetInstance(ctx, inst.GetName())
+	}, nil
 }
 
 // StartInstance implements gceAPI.
@@ -139,16 +190,37 @@ func (c *gceClients) StopInstance(ctx context.Context, name string) error {
 }
 
 // DeleteInstance implements gceAPI.
-func (c *gceClients) DeleteInstance(ctx context.Context, name string) error {
+func (c *gceClients) DeleteInstance(ctx context.Context, id string) error {
 	op, err := c.instances.Delete(ctx, &computepb.DeleteInstanceRequest{
 		Project:  c.project,
 		Zone:     c.zone,
-		Instance: name,
+		Instance: id,
 	})
 	if err != nil {
 		return err
 	}
 	return op.Wait(ctx)
+}
+
+// HasPendingOperation implements gceAPI.
+func (c *gceClients) HasPendingOperation(ctx context.Context, name string) (bool, error) {
+	it := c.operations.List(ctx, &computepb.ListZoneOperationsRequest{
+		Project: c.project,
+		Zone:    c.zone,
+		Filter:  ptr(`status != "DONE"`),
+	})
+	for {
+		op, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if op.GetStatus() != computepb.Operation_DONE && strings.HasSuffix(op.GetTargetLink(), "/instances/"+name) {
+			return true, nil
+		}
+	}
 }
 
 // GetInstance implements gceAPI.
@@ -284,10 +356,23 @@ func (c *gceClients) DetachDisk(ctx context.Context, instanceName, deviceName st
 	return op.Wait(ctx)
 }
 
-// Close releases the three underlying REST clients.
+// GetMachineType implements gceAPI.
+func (c *gceClients) GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error) {
+	return c.machines.Get(ctx, &computepb.GetMachineTypeRequest{Project: c.project, Zone: c.zone, MachineType: name})
+}
+
+// GetImage implements gceAPI.
+func (c *gceClients) GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error) {
+	if family != "" {
+		return c.images.GetFromFamily(ctx, &computepb.GetFromFamilyImageRequest{Project: project, Family: family})
+	}
+	return c.images.Get(ctx, &computepb.GetImageRequest{Project: project, Image: name})
+}
+
+// Close releases the underlying REST clients.
 func (c *gceClients) Close() error {
 	var firstErr error
-	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close} {
+	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close, c.machines.Close, c.images.Close, c.operations.Close} {
 		if err := closer(); err != nil && firstErr == nil {
 			firstErr = err
 		}

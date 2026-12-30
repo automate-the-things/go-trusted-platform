@@ -1016,8 +1016,15 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	// The platform tenant.Manager behind every tenant transport (and the
 	// dashboard's GET /api/v1/tenants/{id}, which otherwise renders 400
 	// "tenant manager not initialized" on every page load).
-	daemonConfig.PlatformTenantManager = platformTenantManager(logger, App)
+	quotas, err := platformQuotas(logger, App)
+	if err != nil {
+		return err
+	}
+	daemonConfig.PlatformTenantManager = platformTenantManager(logger, App, quotas)
 	daemonConfig.PlatformTenantID = platformTenantID(App)
+	if err := guardCompute(logger, daemonConfig, quotas); err != nil {
+		return err
+	}
 
 	// Provision daemon mTLS identity for the gRPC TCP / QUIC listeners. In
 	// webservices mode this used to be skipped, leaving the gRPC TCP server
@@ -1820,7 +1827,11 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 
 	// The same platform tenant.Manager the webservices path wires: without
 	// it a daemon-only node registers TenantService but cannot serve it.
-	config.PlatformTenantManager = platformTenantManager(logger, App)
+	quotas, err := platformQuotas(logger, App)
+	if err != nil {
+		return err
+	}
+	config.PlatformTenantManager = platformTenantManager(logger, App, quotas)
 	config.PlatformTenantID = platformTenantID(App)
 
 	// Surface device + profile services into the daemon config so the BMC,
@@ -1876,6 +1887,9 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	} else {
 		config.ComputeOrchestrator = computeOrchestrator
 		logger.Info("Compute orchestrator initialized successfully")
+	}
+	if err := guardCompute(logger, config, quotas); err != nil {
+		return err
 	}
 
 	// The OCI registry and the attestation backend are served over gRPC,

@@ -18,6 +18,14 @@ package gcp
 import "errors"
 
 var (
+	// errSizeNotReported is returned when GCE does not say how large a machine
+	// type or an image is.
+	errSizeNotReported = errors.New("gcp compute: GCE reports no size")
+
+	// errIDNotReported is returned when GCE names no numeric ID of an instance
+	// that is to be deleted. Its name alone could be another instance's by then.
+	errIDNotReported = errors.New("gcp compute: GCE reports no instance ID")
+
 	// ErrShieldedVMUnsupported is returned when the launch configuration would
 	// not yield a vTPM-backed Shielded VM (e.g. the source image or machine
 	// type cannot enable the vTPM).
@@ -69,6 +77,15 @@ func (e *APIError) Error() string {
 func (e *APIError) Unwrap() error {
 	return e.Err
 }
+
+// rejectedError is the error of an insert GCE did not accept: it made nothing.
+type rejectedError struct{ err error }
+
+// Error implements the error interface.
+func (e *rejectedError) Error() string { return e.err.Error() }
+
+// Unwrap returns the wrapped cause.
+func (e *rejectedError) Unwrap() error { return e.err }
 
 // SentinelCauseError attaches an underlying cause to a package sentinel so
 // errors.Is matches both the sentinel and the cause.

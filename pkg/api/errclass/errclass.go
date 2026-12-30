@@ -29,12 +29,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // classifiers are tried in order; the first that recognises the error
 // decides its class.
 var classifiers = []func(error) (codes.Code, bool){
+	quotaClass,
 	statusClass,
 	sdkClass,
 	embeddedClass,
@@ -153,6 +155,19 @@ func QUICStatus(err error) byte {
 		return quicStatus
 	}
 	return quicwire.StatusInternalError
+}
+
+// quotaClass classifies a refusal by a tenant's quota, and a quota store that
+// did not answer. It comes first, so what the store's own error says of itself
+// does not decide.
+func quotaClass(err error) (codes.Code, bool) {
+	switch {
+	case errors.As(err, new(quota.ErrQuotaExceeded)):
+		return codes.ResourceExhausted, true
+	case errors.As(err, new(quota.ErrStoreFailed)), errors.As(err, new(quota.ErrRecordConflict)):
+		return codes.Unavailable, true
+	}
+	return codes.Unknown, false
 }
 
 // statusClass classifies a gRPC status error, or any error in whose chain

@@ -26,6 +26,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // MockComputeOrchestrator is a mock implementation of compute.Orchestrator for testing
@@ -245,6 +248,28 @@ func TestMCPContainerCreate_NoInstance(t *testing.T) {
 	assert.True(t, errors.As(err, new(ErrContainerOperationFailed)))
 	assert.True(t, errors.As(err, new(ErrContainerCreateNoInstance)))
 	mockOrchestrator.AssertExpectations(t)
+}
+
+// A limit the runtime does not enforce is refused with the words of the gRPC
+// service, before anything is created.
+func TestMCPContainerCreate_UnsupportedLimitRefused(t *testing.T) {
+	for limit, onGRPC := range map[string]*platformv1.ResourceLimits{
+		"max_disk_gb":   {MaxDiskGb: 5},
+		"max_instances": {MaxInstances: 5},
+	} {
+		t.Run(limit, func(t *testing.T) {
+			orchestrator := new(MockComputeOrchestrator)
+			provider := NewMCPServiceProvider(&MCPServiceProviderConfig{ComputeOrchestrator: orchestrator, Logger: slog.Default()})
+			_, wanted := containerLimits(onGRPC)
+			require.Error(t, wanted)
+			for _, value := range []interface{}{float64(5), 5, int64(5), -1.0, "5"} {
+				_, err := provider.ContainerCreate(context.Background(), "web", "nginx:latest",
+					map[string]interface{}{"resources": map[string]interface{}{"cpu_limit": "1", limit: value}})
+				require.Equal(t, wanted, err, "%T", value)
+			}
+			orchestrator.AssertNotCalled(t, "Create", mock.Anything, mock.Anything)
+		})
+	}
 }
 
 func TestMCPContainerCreate_OrchestratorNotConfigured(t *testing.T) {
