@@ -112,6 +112,16 @@ type tenantSecretsClient struct {
 
 var _ quicbaas.SecretsClient = (*tenantSecretsClient)(nil)
 
+// NewTenantSecretsClient returns client with each call bound to the caller's
+// tenant. systemTenant is the tenant ID of the platform's administrators. It
+// returns nil for a nil client.
+func NewTenantSecretsClient(client quicbaas.SecretsClient, systemTenant string) quicbaas.SecretsClient {
+	if client == nil {
+		return nil
+	}
+	return &tenantSecretsClient{client: client, systemTenant: systemTenant}
+}
+
 // Store stores a secret under the caller's tenant.
 func (c *tenantSecretsClient) Store(ctx context.Context, req *quicbaas.StoreSecretRequest) (*quicbaas.StoreSecretResponse, error) {
 	ctx, err := tenantNameCall(ctx, c.systemTenant, req.Path)

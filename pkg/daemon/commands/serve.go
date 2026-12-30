@@ -1373,6 +1373,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				App.QuicBaaSConfig.DataDir, adminTrustAnchorPath, logger.Warn)
 		}
 
+		// The secret routes act in the caller's tenant, as gRPC, QUIC and MCP do.
+		secretsSDK = daemon.NewTenantSecretsClient(secretsSDK, App.TenantID)
+
 		params := v1.RegistryParams{
 			ACMEServerConfig:          acmeServerConfig,
 			ACMEStorageFactory:        acmeDAOFactory,

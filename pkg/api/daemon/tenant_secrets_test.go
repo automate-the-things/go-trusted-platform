@@ -47,6 +47,9 @@ type secretsTransport struct {
 	named []secretVerb
 	// prefix lists the names under a prefix; QUIC has no such call.
 	prefix func(ctx context.Context, prefix string) ([]string, codes.Code)
+	// record returns the bytes the transport stores for data; nil stores data
+	// as it is.
+	record func(data string) string
 }
 
 // secretVerb is a call that gives the name of one stored secret.
@@ -139,10 +142,11 @@ func newSecretsFixture(t *testing.T) *secretsFixture {
 	service := factory.Client().Service().Secrets()
 	require.NotNil(t, service)
 
-	adapter := NewSecretsServerAdapter(&serviceSecretsClient{
+	client := &serviceSecretsClient{
 		SecretsClient: factory.SDK().Security().Secrets(),
 		service:       service,
-	}, slog.Default())
+	}
+	adapter := NewSecretsServerAdapter(client, slog.Default())
 	adapter.SetSystemTenant(callSystemTenant)
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
 	handler.SetSecretsService(adapter)
@@ -157,6 +161,7 @@ func newSecretsFixture(t *testing.T) *secretsFixture {
 		grpcSecretsTransport(adapter),
 		quicSecretsTransport(t, handler),
 		mcpSecretsTransport(provider),
+		restSecretsTransport(t, NewTenantSecretsClient(client, callSystemTenant)),
 	}}
 }
 
@@ -419,7 +424,11 @@ func TestSecrets_OtherTenantsNameNotFound(t *testing.T) {
 	for _, tr := range f.transports {
 		t.Run(tr.name, func(t *testing.T) {
 			id := "shared/" + tr.name
-			f.put(t, "tenant-a", id, "of-a")
+			record := "of-a"
+			if tr.record != nil {
+				record = tr.record(record)
+			}
+			f.put(t, "tenant-a", id, record)
 
 			tr.requireNotFound(t, tr.caller("tenant-b"), id)
 			tr.requireNotFound(t, tr.caller("tenant-b"), "tenant/tenant-a/"+id)
