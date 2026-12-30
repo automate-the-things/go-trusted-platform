@@ -1381,7 +1381,7 @@ func requireMissingChallengeRefusal(t *testing.T, adapter DeviceCommands, err er
 // ============================================================================
 
 func testTemplateCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("CreateAndGetTemplate", func(t *testing.T) {
@@ -1605,7 +1605,7 @@ func testTemplateCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands)
 // ============================================================================
 
 func testTemplateToProfile(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("CreateProfileFromTemplate", func(t *testing.T) {
@@ -1684,7 +1684,7 @@ func testTemplateToProfile(t *testing.T, ctx context.Context, adapter DeviceComm
 // ============================================================================
 
 func testConfigForDevice(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("FindConfigByEKSerial", func(t *testing.T) {
@@ -1826,7 +1826,7 @@ func testConfigForDevice(t *testing.T, ctx context.Context, adapter DeviceComman
 // ============================================================================
 
 func testProfileAssignment(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("AssignProfileToDevice", func(t *testing.T) {
