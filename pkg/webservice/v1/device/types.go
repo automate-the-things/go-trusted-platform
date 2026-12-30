@@ -202,7 +202,11 @@ type ProfileListResponse struct {
 // See DeviceResponse for why ID is encoded as a JSON string.
 // Networks maps logical phase names to their configurations.
 type ProfileFullResponse struct {
-	ID                    ID                               `json:"id"`
+	ID ID `json:"id"`
+	// TenantID is the tenant the profile belongs to. It is read-only over
+	// REST: ProfileRequest deliberately has no such field, so a body that
+	// names a tenant has it ignored.
+	TenantID              string                           `json:"tenant_id,omitempty"`
 	Name                  string                           `json:"name"`
 	Zone                  string                           `json:"zone,omitempty"`
 	Model                 string                           `json:"model,omitempty"`

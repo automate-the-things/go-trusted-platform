@@ -48,6 +48,7 @@ func readBackThroughTheEnvelope(t *testing.T, sent, received any) {
 func TestProfileResponseSurvivesTheEnvelope(t *testing.T) {
 	sent := &ProfileFullResponse{
 		ID:                    7,
+		TenantID:              "acme",
 		Name:                  "edge-node",
 		Zone:                  "edge",
 		Model:                 "r650",
