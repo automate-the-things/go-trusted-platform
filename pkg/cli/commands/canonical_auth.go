@@ -74,9 +74,9 @@ func SetAuthClientFactory(f AuthClientFactory) func() {
 
 // defaultAuthClientFactory dials go-quicbaas using the active CLI
 // context. Address precedence: PLATFORMCTL_QUICBAAS_ADDR env, then
-// remote server URL, then local Unix socket. The TLS files come from the
-// context: the quicbaas SDK refuses every connection without TLS, its Unix
-// transport included.
+// remote server URL or local quicbaas_addr, then local Unix socket. The
+// TLS files come from the context: the quicbaas SDK refuses every
+// connection without TLS, its Unix transport included.
 func defaultAuthClientFactory(_ context.Context, flags *cli.CommonFlags) (authsvc.Service, error) {
 	addr, opts, err := resolveQuicBaaSAddress(flags)
 	if err != nil {
@@ -143,9 +143,9 @@ func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
 
 // resolveQuicBaaSAddress determines the quicbaas SDK address from the
 // CLI context plus PLATFORMCTL_QUICBAAS_ADDR env var. The env var
-// takes precedence; otherwise local-context contexts default to the
-// platformd-colocated socket "/run/quicbaas.sock", and remote
-// contexts use the configured server URL.
+// takes precedence; otherwise local contexts use their quicbaas_addr,
+// by default the platformd-colocated socket "/run/quicbaas.sock", and
+// remote contexts use the configured server URL.
 func resolveQuicBaaSAddress(flags *cli.CommonFlags) (string, []quicbaas.Option, error) {
 	if env := strings.TrimSpace(os.Getenv("PLATFORMCTL_QUICBAAS_ADDR")); env != "" {
 		opts := transportOptions(env)
@@ -160,8 +160,8 @@ func resolveQuicBaaSAddress(flags *cli.CommonFlags) (string, []quicbaas.Option, 
 	}
 	switch ctx.Type {
 	case cli.ContextTypeLocal:
-		path := "/run/quicbaas.sock"
-		return path, []quicbaas.Option{quicbaas.WithUnix(path)}, nil
+		addr := ctx.ResolveQuicBaaSAddr()
+		return addr, transportOptions(addr), nil
 	case cli.ContextTypeRemote:
 		if ctx.Remote == nil || ctx.Remote.Server == "" {
 			return "", nil, &MessageError{Msg: fmt.Sprintf("auth: remote context %q has no server configured", ctx.Name)}

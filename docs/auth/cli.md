@@ -45,7 +45,7 @@ resolved as:
 
 1. `PLATFORMCTL_QUICBAAS_ADDR` if set.
 2. Otherwise from the active CLI context:
-   - **local** — `/run/quicbaas.sock`.
+   - **local** — the context's `quicbaas_addr`, by default `/run/quicbaas.sock`.
    - **remote** — the context's configured server. A remote context with no
      server is an error.
    - **embedded** — an error: *"auth: embedded context cannot dial quicbaas

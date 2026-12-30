@@ -135,3 +135,33 @@ func TestDefaultAuthClientFactory_RefusesMissingOrBadTLSFiles(t *testing.T) {
 		})
 	}
 }
+
+// A local context's quicbaas_addr replaces the default socket, and the
+// environment variable wins over both.
+func TestResolveQuicBaaSAddress_UsesTheLocalContextAddress(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      string
+		addr     string
+		wantAddr string
+		wantOpts int
+	}{
+		{name: "socket", addr: "/tmp/custom.sock", wantAddr: "/tmp/custom.sock", wantOpts: 1},
+		{name: "host and port select gRPC", addr: "q.example:9000", wantAddr: "q.example:9000", wantOpts: 0},
+		{name: "unset uses the default socket", wantAddr: cli.DefaultQuicBaaSSocketPath, wantOpts: 1},
+		{name: "environment wins", env: "/tmp/env.sock", addr: "/tmp/custom.sock", wantAddr: "/tmp/env.sock", wantOpts: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PLATFORMCTL_QUICBAAS_ADDR", tt.env)
+
+			addr, opts, err := resolveQuicBaaSAddress(authFlags(&cli.Context{
+				Type: cli.ContextTypeLocal, Local: &cli.LocalContext{QuicBaaSAddr: tt.addr},
+			}))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAddr, addr)
+			assert.Len(t, opts, tt.wantOpts)
+		})
+	}
+}
