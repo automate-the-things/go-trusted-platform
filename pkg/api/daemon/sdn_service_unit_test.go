@@ -832,13 +832,10 @@ func (sdnTokenManager) GetTokenClaims(_ context.Context, token string) (map[stri
 }
 
 // sdnAllowPEP is a decision point that allows every check.
-type sdnAllowPEP struct {
-	allowingAuthFactorPEP
-	sdkiam.PEPClient
-}
+type sdnAllowPEP struct{ sdkiam.PEPClient }
 
-func (p sdnAllowPEP) Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
-	return p.allowingAuthFactorPEP.Check(ctx, req)
+func (sdnAllowPEP) Check(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	return &sdkiam.CheckResponse{Allowed: true}, nil
 }
 
 // boolTokenValidator validates every token and names no principal.
