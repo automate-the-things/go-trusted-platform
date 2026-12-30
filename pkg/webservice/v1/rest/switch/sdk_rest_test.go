@@ -90,7 +90,13 @@ func recordingManager(calls *[]portCall) *mockManager {
 func connectSwitchSDK(t *testing.T) (platformv1.SwitchServiceClient, *[]portCall) {
 	t.Helper()
 	calls := &[]portCall{}
-	svc := &mockSwitchService{managers: map[string]switchmgmt.Manager{sdkSwitch: recordingManager(calls)}}
+	return connectSwitchSDKTo(t, recordingManager(calls)), calls
+}
+
+// connectSwitchSDKTo is connectSwitchSDK with sdkSwitch backed by mgr.
+func connectSwitchSDKTo(t *testing.T, mgr switchmgmt.Manager) platformv1.SwitchServiceClient {
+	t.Helper()
+	svc := &mockSwitchService{managers: map[string]switchmgmt.Manager{sdkSwitch: mgr}}
 
 	root := mux.NewRouter()
 	root.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -104,7 +110,26 @@ func connectSwitchSDK(t *testing.T) (platformv1.SwitchServiceClient, *[]portCall
 		platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig)))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
-	return platformv1.NewSwitchServiceClient(adapter.Connection()), calls
+	return platformv1.NewSwitchServiceClient(adapter.Connection())
+}
+
+// TestListPorts_SDKReadsASwitchWithoutPorts: a manager that reports no ports
+// is an empty list for the SDK, not a failed call.
+func TestListPorts_SDKReadsASwitchWithoutPorts(t *testing.T) {
+	for name, ports := range map[string][]*switchwire.PortStatus{
+		"nil list":   nil,
+		"empty list": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := connectSwitchSDKTo(t, &mockManager{
+				listPortsFunc: func(context.Context) ([]*switchwire.PortStatus, error) { return ports, nil },
+			})
+
+			reply, err := client.ListPorts(context.Background(), &platformv1.ListSwitchPortsRequest{SwitchName: sdkSwitch})
+			require.NoError(t, err)
+			assert.Empty(t, reply.GetPorts())
+		})
+	}
 }
 
 func TestSwitchPorts_SDKReachesTheHandlerWithTheNamesFromThePath(t *testing.T) {
