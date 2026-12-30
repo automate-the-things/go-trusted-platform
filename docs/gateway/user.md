@@ -223,8 +223,9 @@ gateway:
 - **`edge`** admits a device only when the control plane verifies its TPM
   evidence (EK, quote and IDevID) against a fresh challenge; any error refuses
   the device. The exchange is in [api.md §10a](api.md#10a-edge-onboarding-exchange).
-  `listen`, `max-devices` and `max-services` are required. `p2p: true` and
-  `service-discovery: true` are refused: they are not implemented.
+  `listen`, `max-devices` and `max-services` are required.
+  `service-discovery: true` is refused: it is not implemented. The removed
+  `p2p` key fails the load, whatever its value.
 
 The host filter opens each section's ports only in the process that runs it.
 
@@ -430,6 +431,7 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 |---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
+| `rib` | The kernel routes of `tunnels` and `transit`; it starts with either one, and neither sends its routes to it yet | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
 | `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |

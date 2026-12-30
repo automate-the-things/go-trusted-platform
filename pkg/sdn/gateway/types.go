@@ -227,7 +227,7 @@ type OverlayGatewayState struct {
 
 // EdgeGatewayState holds state specific to the edge service.
 type EdgeGatewayState struct {
-	// ConnectedDevices is the number of connected IoT/P2P devices.
+	// ConnectedDevices is the number of connected IoT devices.
 	ConnectedDevices int
 
 	// ActiveServices is the number of active edge services.
@@ -269,7 +269,7 @@ type GatewayNode struct {
 	// ID is a unique identifier for the gateway node.
 	ID string
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64
 
 	// Tier is the BGP speaker tier (backbone, datacenter, coordinator).
@@ -752,9 +752,6 @@ type EdgeConfig struct {
 
 	// ServiceDiscoveryEnabled enables service discovery.
 	ServiceDiscoveryEnabled bool `yaml:"service-discovery" json:"service_discovery" mapstructure:"service-discovery"`
-
-	// P2PEnabled enables peer-to-peer connectivity.
-	P2PEnabled bool `yaml:"p2p" json:"p2p" mapstructure:"p2p"`
 }
 
 // Validate checks if the edge configuration is valid.
@@ -768,9 +765,9 @@ func (c *EdgeConfig) Validate() error {
 	if c.MaxServices <= 0 {
 		return ErrConfigurationInvalid
 	}
-	// Peer-to-peer connectivity and service discovery are design only: a
-	// section that asks for them is refused rather than run without them.
-	if c.P2PEnabled || c.ServiceDiscoveryEnabled {
+	// Service discovery is design only: a section that asks for it is refused
+	// rather than run without it.
+	if c.ServiceDiscoveryEnabled {
 		return ErrConfigurationInvalid
 	}
 	_, port, err := net.SplitHostPort(c.Listen)
@@ -1402,7 +1399,7 @@ type GatewayConfig struct {
 	// ID is the gateway identifier.
 	ID string `yaml:"id" json:"id" mapstructure:"id"`
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64 `yaml:"node-id,omitempty" json:"node_id,omitempty" mapstructure:"node-id"`
 
 	// Tier is the BGP speaker tier name.
@@ -1425,7 +1422,7 @@ type GatewayConfig struct {
 	// Overlay is the overlay (VXLAN/EVPN) service configuration.
 	Overlay *OverlayServiceConfig `yaml:"overlay,omitempty" json:"overlay,omitempty" mapstructure:"overlay"`
 
-	// Edge is the edge (IoT/P2P) service configuration.
+	// Edge is the edge (IoT onboarding) service configuration.
 	Edge *EdgeConfig `yaml:"edge,omitempty" json:"edge,omitempty" mapstructure:"edge"`
 
 	// Firewall is the stateful firewall service configuration.
@@ -1674,6 +1671,8 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 // against it: a section here with no process is one the supervisor cannot
 // start (#631 review).
 //
+// rib precedes tunnels and transit, whose routes it writes.
+//
 // Tunnels precede fhrp because a group may name a tunnel interface, so it
 // must exist before the speaker opens its socket and outlive it on the
 // reverse stop.
@@ -1689,9 +1688,12 @@ func (c *GatewayConfig) EnabledServices() []string {
 	add(c.LoadBalancer != nil && c.LoadBalancer.Enabled, ServiceLoadBalancer)
 	add(c.NAT64 != nil && c.NAT64.Enabled, ServiceNAT64)
 	add(c.HostFW != nil && c.HostFW.Enabled, ServiceHostFW)
-	add(len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0, ServiceTunnels)
+	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
+	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
+	add(tunnels || transit, ServiceRIB)
+	add(tunnels, ServiceTunnels)
 	add(c.FHRP != nil && c.FHRP.Enabled, ServiceFHRP)
-	add(c.BGP != nil || (c.Transit != nil && c.Transit.Enabled), ServiceTransit)
+	add(transit, ServiceTransit)
 	add(c.Overlay != nil && c.Overlay.Enabled, ServiceOverlay)
 	add(c.Edge != nil && c.Edge.Enabled, ServiceEdge)
 	add(c.DHCP != nil && c.DHCP.Enabled, ServiceDHCP)

@@ -52,14 +52,13 @@ func TestBuildEdge_WithoutAVerifierIsRuntimeMissing(t *testing.T) {
 	assert.Equal(t, ServiceEdge, missing.Service)
 }
 
-func TestEdgeConfig_P2PIsRefused(t *testing.T) {
+func TestEdgeConfig_InvalidSectionIsRefused(t *testing.T) {
 	valid := func() *EdgeConfig {
 		return &EdgeConfig{Enabled: true, Listen: "192.0.2.1:9443", MaxDevices: 10, MaxServices: 10}
 	}
 	require.NoError(t, valid().Validate())
 
 	for name, mutate := range map[string]func(*EdgeConfig){
-		"p2p":                 func(c *EdgeConfig) { c.P2PEnabled = true },
 		"service discovery":   func(c *EdgeConfig) { c.ServiceDiscoveryEnabled = true },
 		"no listen":           func(c *EdgeConfig) { c.Listen = "" },
 		"listen without port": func(c *EdgeConfig) { c.Listen = "192.0.2.1" },
@@ -72,7 +71,7 @@ func TestEdgeConfig_P2PIsRefused(t *testing.T) {
 			assert.ErrorIs(t, cfg.Validate(), ErrConfigurationInvalid)
 		})
 	}
-	assert.NoError(t, (&EdgeConfig{Enabled: false, P2PEnabled: true}).Validate(), "a disabled section is not checked")
+	assert.NoError(t, (&EdgeConfig{Enabled: false, ServiceDiscoveryEnabled: true}).Validate(), "a disabled section is not checked")
 }
 
 func TestGateway_EdgeSectionAdmitsThroughTheVerifier(t *testing.T) {

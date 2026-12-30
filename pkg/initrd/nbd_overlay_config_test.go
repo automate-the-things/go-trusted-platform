@@ -1,15 +1,22 @@
 package initrd
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
 	"math/big"
 	"net/netip"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Compile-time proof that the delivered configuration is the attach's third step.
@@ -175,6 +182,222 @@ func TestDeliveredDeviceConfig_Refuses(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantText) {
 				t.Errorf("error %q does not name %q", err, tc.wantText)
 			}
+		})
+	}
+}
+
+// testCRL is a DER revocation list of a tunnel certificate issuer.
+func testCRL(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	issuer := &x509.Certificate{
+		Subject:      pkix.Name{CommonName: "tunnel CA"},
+		KeyUsage:     x509.KeyUsageCRLSign,
+		SubjectKeyId: []byte{1, 2, 3, 4},
+	}
+	now := time.Now()
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: now, NextUpdate: now.Add(time.Hour),
+	}, issuer, key)
+	if err != nil {
+		t.Fatalf("CreateRevocationList: %v", err)
+	}
+	return der
+}
+
+// deliveredIPsecJSON is a delivered configuration of the IPsec form, with old
+// replaced by repl once.
+func deliveredIPsecJSON(crl []byte, old, repl string) []byte {
+	doc := `{"hostname":"node-7","diskless_nbd":{` +
+		`"ipsec":{"peer":"192.0.2.1","crls":["` + base64.StdEncoding.EncodeToString(crl) + `"]},` +
+		`"nbd_server":"192.0.2.1:10809","export":"node-7-root"}}`
+	return []byte(strings.Replace(doc, old, repl, 1))
+}
+
+// refusedOverlayConfig requires raw to be refused with an error naming text.
+func refusedOverlayConfig(t *testing.T, raw []byte, text string) {
+	t.Helper()
+	cfg, err := ParseNBDOverlayDeviceConfig(raw)
+	if err == nil {
+		t.Fatalf("parsed %+v, want an error", cfg)
+	}
+	if cfg != nil {
+		t.Errorf("returned a configuration with its error")
+	}
+	if !strings.Contains(err.Error(), text) {
+		t.Errorf("error %q does not name %q", err, text)
+	}
+}
+
+// TestNBDOverlayConfig_IPsecCarriesNoKey proves the IPsec form holds the peer
+// and the CRLs only: a key in it refuses the whole configuration, and so do a
+// peer or CRLs that are missing or malformed, when the object is read.
+func TestNBDOverlayConfig_IPsecCarriesNoKey(t *testing.T) {
+	crl := testCRL(t)
+	cfg, err := ParseNBDOverlayDeviceConfig(deliveredIPsecJSON(crl, "", ""))
+	if err != nil {
+		t.Fatalf("ParseNBDOverlayDeviceConfig: %v", err)
+	}
+	want := NBDOverlayTunnelConfig{IPsec: &NBDOverlayIPsecConfig{
+		Peer: netip.MustParseAddr("192.0.2.1"), Port: 10809, CRLs: [][]byte{crl},
+	}}
+	if !reflect.DeepEqual(cfg.Tunnel, want) {
+		t.Errorf("Tunnel = %+v, want %+v", cfg.Tunnel, want)
+	}
+	if cfg.NBDServer != netip.MustParseAddrPort("192.0.2.1:10809") || cfg.Export != "node-7-root" {
+		t.Errorf("NBD = %s %q", cfg.NBDServer, cfg.Export)
+	}
+
+	peer, crls := `"peer":"192.0.2.1"`, `"`+base64.StdEncoding.EncodeToString(crl)+`"`
+	for name, tc := range map[string]struct{ old, repl, text string }{
+		"private key":    {peer, peer + `,"private_key":"` + testWGKey(1) + `"`, "private_key"},
+		"pre-shared key": {peer, peer + `,"psk":"c2VjcmV0"`, "psk"},
+		"no peer":        {peer + ",", "", "ipsec peer"},
+		"peer a name":    {peer, `"peer":"nbd.example"`, "ipsec peer"},
+		"peer a prefix":  {peer, `"peer":"192.0.2.0/24"`, "ipsec peer"},
+		"peer unset":     {peer, `"peer":"0.0.0.0"`, "ipsec peer"},
+		"peer multicast": {peer, `"peer":"224.0.0.1"`, "ipsec peer"},
+		"peer with zone": {peer, `"peer":"2001:db8::1%eth0"`, "ipsec peer"},
+		"no crls":        {crls, "", "ipsec crls"},
+		"crl not base64": {crls, `"!!"`, "ipsec"},
+		"crl not DER":    {crls, crls + `,"Y3Js"`, "ipsec crls[1]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusedOverlayConfig(t, deliveredIPsecJSON(crl, tc.old, tc.repl), tc.text)
+		})
+	}
+}
+
+// TestNBDOverlayConfig_IPsecServerIsThePeer proves the NBD server must be the
+// host the security association runs to: both when the object is read and when
+// the attach takes a configuration, before the tunnel comes up.
+func TestNBDOverlayConfig_IPsecServerIsThePeer(t *testing.T) {
+	crl := testCRL(t)
+	for name, server := range map[string]string{
+		"another host": "192.0.2.9:10809",
+		"no port":      "192.0.2.1",
+		"port zero":    "192.0.2.1:0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusedOverlayConfig(t, deliveredIPsecJSON(crl, "192.0.2.1:10809", server), "nbd_server")
+		})
+	}
+
+	withNBDOverlayKind(t, NBDOverlayIPsec)
+	for name, tc := range map[string]struct {
+		server string
+		ok     bool
+	}{
+		"attach to the peer":     {"192.0.2.1:10809", true},
+		"attach to another host": {"192.0.2.9:10809", false},
+		"attach to another port": {"192.0.2.1:10810", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := ParseNBDOverlayDeviceConfig(deliveredIPsecJSON(crl, "", ""))
+			if err != nil {
+				t.Fatalf("ParseNBDOverlayDeviceConfig: %v", err)
+			}
+			cfg.NBDServer = netip.MustParseAddrPort(tc.server)
+			r, steps := newOverlayRecorder("")
+			iface := "eth0"
+			r.cfg, r.upIface = cfg, &iface
+			_, err = AttachNBDOverlay(context.Background(), steps)
+			if tc.ok {
+				if err != nil || r.gotIface != iface || r.gotServer != cfg.NBDServer || r.gotTunnel.IPsec != cfg.Tunnel.IPsec {
+					t.Errorf("attach: %v, bound to %q for %s with %+v", err, r.gotIface, r.gotServer, r.gotTunnel)
+				}
+				return
+			}
+			requireConfigStepRefusal(t, r, err)
+		})
+	}
+}
+
+// requireConfigStepRefusal requires the attach to have stopped at the device
+// configuration, with neither a tunnel nor an NBD session.
+func requireConfigStepRefusal(t *testing.T, r *overlayRecorder, err error) {
+	t.Helper()
+	var stepErr *NBDOverlayStepError
+	if !errors.As(err, &stepErr) || stepErr.Step != NBDOverlayStepConfig {
+		t.Errorf("error = %v, want a %s step error", err, NBDOverlayStepConfig)
+	}
+	if !slices.Equal(r.calls, nbdOverlayOrder[:3]) {
+		t.Errorf("ran %v, want %v", r.calls, nbdOverlayOrder[:3])
+	}
+}
+
+// TestNBDOverlayConfig_KindOfTheBuildOnly proves the delivered object holds
+// exactly one kind of tunnel, and that a build refuses the kind it does not
+// have with a typed error before the tunnel step, keeping no key.
+func TestNBDOverlayConfig_KindOfTheBuildOnly(t *testing.T) {
+	crl := testCRL(t)
+	wireGuard := deliveredConfigJSON(nil)
+	ipsec := deliveredIPsecJSON(crl, "", "")
+
+	t.Run("both", func(t *testing.T) {
+		raw := deliveredConfigJSON(func(s string) string {
+			return strings.Replace(s, `"overlay":`, `"ipsec":{"peer":"192.0.2.1","crls":["`+
+				base64.StdEncoding.EncodeToString(crl)+`"]},"overlay":`, 1)
+		})
+		refusedOverlayConfig(t, raw, "both overlay and ipsec")
+	})
+	t.Run("none", func(t *testing.T) {
+		refusedOverlayConfig(t, []byte(`{"diskless_nbd":{"nbd_server":"192.0.2.1:10809","export":"node-7-root"}}`),
+			"neither overlay nor ipsec")
+	})
+
+	for _, tc := range []struct {
+		build, other NBDOverlayKind
+		has, refused []byte
+	}{
+		{NBDOverlayWireGuard, NBDOverlayIPsec, wireGuard, ipsec},
+		{NBDOverlayIPsec, NBDOverlayWireGuard, ipsec, wireGuard},
+	} {
+		t.Run("build with "+string(tc.build), func(t *testing.T) {
+			withNBDOverlayKind(t, tc.build)
+			attach := func(raw []byte, mutate func(*NBDOverlayTunnelConfig)) (*overlayRecorder, error) {
+				cfg, err := ParseNBDOverlayDeviceConfig(raw)
+				if err != nil {
+					t.Fatalf("ParseNBDOverlayDeviceConfig: %v", err)
+				}
+				if mutate != nil {
+					mutate(&cfg.Tunnel)
+				}
+				r, steps := newOverlayRecorder("")
+				iface := "eth0"
+				r.cfg, r.upIface = cfg, &iface
+				_, err = AttachNBDOverlay(context.Background(), steps)
+				return r, err
+			}
+
+			if _, err := attach(tc.has, nil); err != nil {
+				t.Errorf("the build's own kind: %v", err)
+			}
+
+			r, err := attach(tc.refused, nil)
+			requireConfigStepRefusal(t, r, err)
+			var kindErr *NBDOverlayKindError
+			if !errors.As(err, &kindErr) || kindErr.Kind != tc.other || kindErr.Want != tc.build {
+				t.Errorf("error = %v, want an NBDOverlayKindError for %s", err, tc.other)
+			}
+			if key := r.cfg.Tunnel.PrivateKey; !bytes.Equal(key, make([]byte, len(key))) {
+				t.Errorf("private key left after the refusal")
+			}
+
+			// A source other than the delivered document can hand over both
+			// kinds or none.
+			r, err = attach(tc.has, func(c *NBDOverlayTunnelConfig) {
+				c.Name = "wg-nbd"
+				if c.IPsec == nil {
+					c.IPsec = &NBDOverlayIPsecConfig{}
+				}
+			})
+			requireConfigStepRefusal(t, r, err)
+			r, err = attach(tc.has, func(c *NBDOverlayTunnelConfig) { *c = NBDOverlayTunnelConfig{} })
+			requireConfigStepRefusal(t, r, err)
 		})
 	}
 }

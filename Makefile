@@ -1268,7 +1268,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1382,6 +1382,14 @@ test-nokubernetes:
 test-kube-reader:
 	cd kubernetes && $(GOBIN)/go test -count=1 ./...
 
+.PHONY: test-kube-csi
+## test-kube-csi: Unit tests of the nested kubernetes module with the kubernetes tag (SPEC row kubernetes-csi)
+#
+# The CSI driver's code carries the tag, so test-kube-reader never compiles it.
+# `make test` runs both once (shard 0).
+test-kube-csi:
+	cd kubernetes && $(GOBIN)/go test -count=1 -tags kubernetes ./...
+
 ## build-kube-reader: Build the live-cluster reader plugin next to platformctl
 build-kube-reader:
 	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
@@ -1455,17 +1463,40 @@ PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
 #
-# The golden files of docs/public-surface/surfaces.yaml's guards that are
-# written from the code: the exported API of sdk/go
-# (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
-# sdk-api-diff) and the public names (pkg/arch/testdata/names, guard
-# public-names), each written by the test of the package that owns them.
-# A second run leaves the tree unchanged. After the freeze a
-# removed or changed name of a stable surface still fails its guard: the
-# rewrite accepts a change, it does not make a break compatible.
+# The golden files of docs/public-surface/surfaces.yaml's guards, each written
+# by the test that compares it with the code: the exported API of sdk/go, the
+# public names, the REST routes, platformctl's commands and JSON output, and
+# the list of stored fixtures. A second run leaves the tree unchanged. After
+# the freeze a removed or changed name still fails its guard: the rewrite
+# accepts a change, it does not make a break compatible.
 update-public-surface:
 	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
 	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestPublicNames_MatchTheFile$$' $(PUBLIC_NAMES_PKGS) -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestRegisterRoutes|TestDaemonREST|TestInitOnlyServer)_EveryRouteStillExists$$' ./pkg/webservice/v1/ ./pkg/api/daemon/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestCommandTree_MatchesGolden|TestJSONOutput_MatchesGolden|TestJSONOutput_EveryPrintedTypeIsListed)$$' ./pkg/cli/commands/surface/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestFormatFixtures_EveryListedFormatIsRead$$' ./pkg/arch/ -args -update
+
+# Every golden file update-public-surface writes. sdk/go's test and
+# testutil.CheckReleasedGolden read x.released.golden beside x.golden.
+PUBLIC_SURFACE_GOLDENS = $(filter-out %.released.golden,$(wildcard \
+	sdk/go/internal/apisurface/testdata/exported_api.golden \
+	pkg/arch/testdata/names/*/*.golden \
+	pkg/arch/testdata/formats.golden \
+	pkg/webservice/v1/testdata/*routes.golden \
+	pkg/api/daemon/testdata/*routes.golden \
+	pkg/cli/commands/surface/testdata/commands.golden \
+	pkg/cli/commands/surface/testdata/output/*.golden))
+
+.PHONY: release-public-surface
+## release-public-surface: Copy each public-surface golden file to <name>.released.golden, what the guards compare with after the freeze
+#
+# Run it on the commit of a release, and commit the copies. It is not a way to
+# accept a break: a copy taken between releases hides one.
+release-public-surface:
+	@set -e; for golden in $(PUBLIC_SURFACE_GOLDENS); do \
+		cp "$$golden" "$${golden%.golden}.released.golden"; \
+		echo "$${golden%.golden}.released.golden"; \
+	done
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
@@ -1562,10 +1593,13 @@ integration-test-ca-quicbaas-adapter: build-devcontainer
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
 	@docker run --rm --privileged \
 		--name go-trusted-platform-ca-quicbaas-adapter-test \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):/workspace \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=0 \
 		$(DEVCONTAINER_IMAGE) \
 		go test -v $(TEST_BUILD_TAGS_ARG) -count=1 -parallel 1 -timeout 10m ./pkg/store/datastore/...
@@ -2087,6 +2121,10 @@ GO_MODULE_CACHE := $(if $(GO_CMD),$(shell go env GOMODCACHE),$(or $(GOMODCACHE),
 # The source tree is mounted at BOTH paths on purpose: -w is the
 # $(SOURCES_BASE) path, while the runner script is invoked by its
 # /workspace path. Collapsing them breaks one or the other.
+#
+# /tmp has a size and temporary files go to the anonymous volume /var/tmp:
+# files in a tmpfs count as the container's memory (#4353). compose.yaml's
+# integration service does the same.
 define run-integration-suite
 	@echo "Running $(1) integration tests in the development container..."
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
@@ -2095,12 +2133,15 @@ define run-integration-suite
 		--memory $(IT_MEMORY) --memory-swap $(IT_MEMORY) \
 		$(if $(CI_CGROUP_PARENT),--cgroup-parent $(CI_CGROUP_PARENT)) \
 		--device /dev/net/tun:/dev/net/tun \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):$(SOURCES_BASE)/go-trusted-platform \
 		-v $(PWD):/workspace \
 		-v $(GO_MODULE_CACHE):/go/pkg/mod \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w $(SOURCES_BASE)/go-trusted-platform \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=1 \
 		-e GOTOOLCHAIN=auto \
 		-e GOWORK=off \
@@ -4334,7 +4375,7 @@ IPSEC_SUITE_ENV := --init \
 	-e IPSEC_VM_KERNEL=/workspace/$(IPSEC_WORK_DIR)/vm/Image \
 	-e IPSEC_VM_INITRD=/workspace/$(IPSEC_WORK_DIR)/vm/initrd.gz \
 	-e IPSEC_TEST_ARM64=/workspace/$(IPSEC_WORK_DIR)/ipsec-arm64.test \
-	-e IPSEC_WORK_DIR=/tmp/ipsec-integration
+	-e IPSEC_WORK_DIR=/var/tmp/ipsec-integration
 
 .PHONY: ipsec-peer-rootfs
 ## ipsec-peer-rootfs: Export the ipsec suite's Alpine peer root filesystems (amd64, arm64) with the strongSwan apks installed

@@ -140,6 +140,10 @@ platformctl bmc sensors       --server-url https://platform.example.com:8443 --p
 platformctl bmc system-info   --server-url https://platform.example.com:8443 --profile-id 42
 ```
 
+The `Health` line of `system-info` shows at a glance whether the server is
+healthy: `ok`, `warning`, `critical`, or `unknown` when the controller does not
+say. For `warning` or `critical`, `bmc sensors` lists the status of each sensor.
+
 `power-off` is a hard shutdown — the equivalent of holding the button, not of
 asking the OS to shut down. `power-cycle` is off then on. `power-reset` is the
 reset button.

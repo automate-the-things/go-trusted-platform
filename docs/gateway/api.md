@@ -62,8 +62,12 @@ a refused VTEP's routes that failed (`refused_replays`). The admitted-VTEP read/
 by the same service layer and are exposed on REST, gRPC, QUIC, MCP, Unix and
 the SDK/CLI; they return `NotFound` for an address that is not currently
 admitted, and `Unavailable` (REST 503) on a gateway with no overlay section.
-The Go SDK reaches them on every transport: REST uses the two `GET` routes
-above (daemon REST stack only), QUIC translates to and from the
+Both REST servers serve the two `GET` routes. The web router
+(`pkg/webservice/v1/rest/gateway/vteps.go`) answers the protobuf JSON of the
+RPC in its envelope, with `deviceId` and `profileId` as decimal strings, and
+refuses a `{vtep}` that is not an IP address with 400; the daemon answers the
+bare record. The Go SDK reaches them on every transport: REST uses the daemon's
+two `GET` routes, QUIC translates to and from the
 `Gateway*AdmittedVTEP*` wire structs (whose field names differ from the pb
 messages, with `verdict_at` as Unix seconds), and REST and MCP wrap the bare
 single-VTEP record into `GetGatewayAdmittedVTEPResponse.vtep`.
@@ -549,7 +553,8 @@ identities.
 **Operator half — requires an authenticated `admin` of the system tenant with
 the scope of the route's RPC:** the `GatewayService` surface
 (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`,
-`/sdn/gateway/ipam/**`) and the fleet-wide control-plane state surface
+`/sdn/gateway/ipam/**`, `/sdn/gateway/overlay/vteps`,
+`/sdn/gateway/overlay/vteps/{vtep}`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
 
@@ -558,6 +563,7 @@ announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
 | `GET /gateway/status`, `GET /gateway/bgp/{status,peers,prefixes}` | `sdn:read` |
 | `POST /gateway/mode`, `POST /gateway/bgp/prefixes`, `DELETE /gateway/bgp/prefixes` | `sdn:write` |
 | `/gateway/ipam/**`, `/sdn/gateway/ipam/**` | per verb, see §4 |
+| `GET /sdn/gateway/overlay/vteps`, `GET /sdn/gateway/overlay/vteps/{vtep}` | `sdn:read` |
 | `GET /gateway/state`, `GET /gateway/state/{id}` | `sdn:read` |
 | `DELETE /gateway/state/{id}` | `sdn:delete` |
 
@@ -674,6 +680,14 @@ backend as disabled, separately for each one, with the reason
 stay enabled. The listing asks each backend again on every request, so it
 follows a datapath child that starts after `platformd`; while the child is
 unreachable its routes stay enabled.
+
+The gateway and the BGP speaker are listed the same way. On a node with no
+gateway, `GET /api/v1/gateway/status` and `POST /api/v1/gateway/mode` are
+disabled with the reason `not-configured: gateway`. On a node with no BGP
+speaker, the five `/api/v1/gateway/bgp` routes are disabled with the reason
+`not-configured: gateway-bgp`. A gateway or speaker that is configured but
+stopped, or that does not answer, leaves its routes enabled. The pool,
+allocation and `/api/v1/gateway/state` routes need neither and stay enabled.
 
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is

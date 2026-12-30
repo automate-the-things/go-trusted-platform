@@ -835,21 +835,35 @@ device the export is attached on:
 | `provisioning network` | `NBDProvisioningNetwork.Up` | `CommandProvisioningNetwork` (`nbd_overlay_network.go`): `network.conf` with `ip` and `udhcpc`; every command must succeed |
 | `enroll-01` | `NBDIdentityEnroller.Enroll` | `ACMEIdentityEnroll` (`nbd_overlay_enroll.go`), the go-quicbaas ACME client; the installer passes its own enrollment client |
 | `device configuration` | `NBDDeviceConfigSource.Fetch` | `DeliveredDeviceConfig` with `HTTPDeviceConfigFetcher` (`nbd_overlay_config.go`, `nbd_overlay_fetch.go`): the signed device configuration from configdelivery over mTLS with the IDevID the enroll step kept |
-| `overlay` | `NBDOverlayTunnel.Up` | `WireGuardOverlayTunnel` (`nbd_overlay_tunnel.go`), kernel WireGuard from the configuration's `Tunnel` |
+| `overlay` | `NBDOverlayTunnel.Up` | `WireGuardOverlayTunnel` (`nbd_overlay_tunnel.go`), kernel WireGuard from the configuration's `Tunnel`. `Up` returns the interface NBD binds to, and an empty name stops the attach |
 | `nbd` | `NBDAttacher.Attach` | `KernelNBDAttacher` (`nbd_overlay_attach.go`): dials the server's overlay address, negotiates the export as plain NBD and hands the socket to the kernel `nbd` driver over generic netlink |
 
-The overlay's keys and peers (`NBDOverlayTunnelConfig`: interface name,
-private key, own address, peer public key and endpoint, routes) and the NBD
-server and export come only from the device configuration. Before the
-overlay step the configuration must name a server and an export, and one of
-the tunnel's routes must contain the server's address. A step's failure is
-`*NBDOverlayStepError{Step, Err}`, and no later step runs, so no NBD dial
-follows a failed overlay. A step left nil is refused before the first one runs.
+The tunnel (`NBDOverlayTunnelConfig`), the NBD server and the export come only
+from the `diskless_nbd` object of the device configuration. The object holds
+one kind of tunnel; both or none is refused when it is read:
 
-A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), and there
-`AttachNBDOverlay` returns `ErrNBDOverlayUnavailable`
-(`pkg/initrd/nbd_overlay_fips.go`) before any step: it never attaches NBD
-outside a tunnel.
+| Member | Kind | Holds | Build that takes it |
+|---|---|---|---|
+| `overlay` | WireGuard | interface name, private key, own address, peer public key and endpoint, routes | ordinary |
+| `ipsec` | IPsec with IKEv2 | `peer`, the address of the host that runs the export server, and `crls`, the revocation lists of the tunnel certificates' issuers (DER in base64) | FIPS, which has no step that brings it up |
+
+The `ipsec` form carries no key, and any member besides these two refuses the
+configuration. `peer` must be one unicast address, `crls` must hold at least
+one list and every list must parse. These checks run when the object is read
+(`ParseNBDOverlayDeviceConfig`).
+
+Before the overlay step the configuration must name a server and an export. A
+tunnel of the other build's kind is refused with
+`*NBDOverlayKindError{Kind, Want}`. For WireGuard, one of the tunnel's routes
+must contain the server's address; for IPsec, the server must be the peer. A
+step's failure is `*NBDOverlayStepError{Step, Err}`, and no later step runs, so
+no NBD dial follows a failed overlay. A step left nil is refused before the
+first one runs.
+
+A FIPS build does not boot a `diskless-nbd` node. It offers no WireGuard
+(`pkg/sdn/tunnel`) and has no IPsec step, so `AttachNBDOverlay` returns
+`ErrNBDOverlayUnavailable` (`pkg/initrd/nbd_overlay_fips.go`) before any step:
+it never attaches NBD outside a tunnel.
 
 `platform-initrd` runs the attach on `platform_boot_model=diskless-nbd`
 before the unlock chain (`pkg/boot/commands/boot.go`, `disklessNBDSteps`).
@@ -857,6 +871,19 @@ Neither the enrollment client nor the device configuration fetcher's
 control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
 the enroll-01 step refuses (`no enrollment client is configured`) and the
 attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
+
+`ACMEIdentityClient` (`nbd_overlay_acme.go`) is the enrollment client for a
+node in its initrd. It needs the node's TPM, which must hold its EK
+certificate, the control plane's `https` address, the CA bundle and the node's
+own address; it uses no datastore and writes no file. While the TPM holds an
+IDevID certificate that is valid and is for its IDevID key, the client returns
+that one and sends nothing. Otherwise it makes an ACME account key in memory,
+orders with `enroll-01`, answers the challenge on the node's address at port
+8080, and gives the IAK and IDevID certificates to the TPM, in place of ones
+that have ended. The CA bundle is its only source of trust: an address that is
+not `https`, or a bundle with no certificate in it, is refused before any
+connection, and a server the bundle does not verify is refused in the TLS
+handshake. A failure is an `IdentityEnrollError`, which names the step.
 
 ### The installer target `nbd`
 

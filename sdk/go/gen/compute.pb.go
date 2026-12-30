@@ -3326,6 +3326,145 @@ func (x *GetVMLogsRequest) GetSince() *timestamppb.Timestamp {
 	return nil
 }
 
+// Request for one page of a VM's log
+type ReadVMLogsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Since         *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=since,proto3" json:"since,omitempty"`   // First time of the lines to give
+	Until         *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=until,proto3" json:"until,omitempty"`   // Last time of the lines to give
+	Lines         uint32                 `protobuf:"varint,4,opt,name=lines,proto3" json:"lines,omitempty"`  // 1 to 5000; 0 means 500
+	Cursor        string                 `protobuf:"bytes,5,opt,name=cursor,proto3" json:"cursor,omitempty"` // next_cursor of an earlier page; empty means the start of the log
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadVMLogsRequest) Reset() {
+	*x = ReadVMLogsRequest{}
+	mi := &file_compute_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadVMLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadVMLogsRequest) ProtoMessage() {}
+
+func (x *ReadVMLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadVMLogsRequest.ProtoReflect.Descriptor instead.
+func (*ReadVMLogsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *ReadVMLogsRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ReadVMLogsRequest) GetSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Since
+	}
+	return nil
+}
+
+func (x *ReadVMLogsRequest) GetUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Until
+	}
+	return nil
+}
+
+func (x *ReadVMLogsRequest) GetLines() uint32 {
+	if x != nil {
+		return x.Lines
+	}
+	return 0
+}
+
+func (x *ReadVMLogsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+// One page of the log of a VM or a container. A page holds at most 1 MiB of
+// whole lines; a single longer line is given alone.
+type ReadLogsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Entries       []*LogEntry            `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"` // Continues the log after this page; always set
+	End           bool                   `protobuf:"varint,3,opt,name=end,proto3" json:"end,omitempty"`                                // The log held no more lines for the request
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadLogsResponse) Reset() {
+	*x = ReadLogsResponse{}
+	mi := &file_compute_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadLogsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadLogsResponse) ProtoMessage() {}
+
+func (x *ReadLogsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadLogsResponse.ProtoReflect.Descriptor instead.
+func (*ReadLogsResponse) Descriptor() ([]byte, []int) {
+	return file_compute_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *ReadLogsResponse) GetEntries() []*LogEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *ReadLogsResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
+func (x *ReadLogsResponse) GetEnd() bool {
+	if x != nil {
+		return x.End
+	}
+	return false
+}
+
 // VM metrics request/response
 type GetVMMetricsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3336,7 +3475,7 @@ type GetVMMetricsRequest struct {
 
 func (x *GetVMMetricsRequest) Reset() {
 	*x = GetVMMetricsRequest{}
-	mi := &file_compute_proto_msgTypes[41]
+	mi := &file_compute_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3348,7 +3487,7 @@ func (x *GetVMMetricsRequest) String() string {
 func (*GetVMMetricsRequest) ProtoMessage() {}
 
 func (x *GetVMMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[41]
+	mi := &file_compute_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3361,7 +3500,7 @@ func (x *GetVMMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVMMetricsRequest.ProtoReflect.Descriptor instead.
 func (*GetVMMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{41}
+	return file_compute_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GetVMMetricsRequest) GetId() string {
@@ -3380,7 +3519,7 @@ type VMMetricsResponse struct {
 
 func (x *VMMetricsResponse) Reset() {
 	*x = VMMetricsResponse{}
-	mi := &file_compute_proto_msgTypes[42]
+	mi := &file_compute_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3392,7 +3531,7 @@ func (x *VMMetricsResponse) String() string {
 func (*VMMetricsResponse) ProtoMessage() {}
 
 func (x *VMMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[42]
+	mi := &file_compute_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3405,7 +3544,7 @@ func (x *VMMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VMMetricsResponse.ProtoReflect.Descriptor instead.
 func (*VMMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{42}
+	return file_compute_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *VMMetricsResponse) GetMetrics() *VMMetrics {
@@ -3426,7 +3565,7 @@ type AttachDiskRequest struct {
 
 func (x *AttachDiskRequest) Reset() {
 	*x = AttachDiskRequest{}
-	mi := &file_compute_proto_msgTypes[43]
+	mi := &file_compute_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3438,7 +3577,7 @@ func (x *AttachDiskRequest) String() string {
 func (*AttachDiskRequest) ProtoMessage() {}
 
 func (x *AttachDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[43]
+	mi := &file_compute_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3451,7 +3590,7 @@ func (x *AttachDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachDiskRequest.ProtoReflect.Descriptor instead.
 func (*AttachDiskRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{43}
+	return file_compute_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *AttachDiskRequest) GetVmId() string {
@@ -3477,7 +3616,7 @@ type AttachDiskResponse struct {
 
 func (x *AttachDiskResponse) Reset() {
 	*x = AttachDiskResponse{}
-	mi := &file_compute_proto_msgTypes[44]
+	mi := &file_compute_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3489,7 +3628,7 @@ func (x *AttachDiskResponse) String() string {
 func (*AttachDiskResponse) ProtoMessage() {}
 
 func (x *AttachDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[44]
+	mi := &file_compute_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3502,7 +3641,7 @@ func (x *AttachDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachDiskResponse.ProtoReflect.Descriptor instead.
 func (*AttachDiskResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{44}
+	return file_compute_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *AttachDiskResponse) GetStatus() *Status {
@@ -3522,7 +3661,7 @@ type DetachDiskRequest struct {
 
 func (x *DetachDiskRequest) Reset() {
 	*x = DetachDiskRequest{}
-	mi := &file_compute_proto_msgTypes[45]
+	mi := &file_compute_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3534,7 +3673,7 @@ func (x *DetachDiskRequest) String() string {
 func (*DetachDiskRequest) ProtoMessage() {}
 
 func (x *DetachDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[45]
+	mi := &file_compute_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3547,7 +3686,7 @@ func (x *DetachDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachDiskRequest.ProtoReflect.Descriptor instead.
 func (*DetachDiskRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{45}
+	return file_compute_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *DetachDiskRequest) GetVmId() string {
@@ -3573,7 +3712,7 @@ type DetachDiskResponse struct {
 
 func (x *DetachDiskResponse) Reset() {
 	*x = DetachDiskResponse{}
-	mi := &file_compute_proto_msgTypes[46]
+	mi := &file_compute_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3585,7 +3724,7 @@ func (x *DetachDiskResponse) String() string {
 func (*DetachDiskResponse) ProtoMessage() {}
 
 func (x *DetachDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[46]
+	mi := &file_compute_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3598,7 +3737,7 @@ func (x *DetachDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachDiskResponse.ProtoReflect.Descriptor instead.
 func (*DetachDiskResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{46}
+	return file_compute_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DetachDiskResponse) GetStatus() *Status {
@@ -3619,7 +3758,7 @@ type ResizeDiskRequest struct {
 
 func (x *ResizeDiskRequest) Reset() {
 	*x = ResizeDiskRequest{}
-	mi := &file_compute_proto_msgTypes[47]
+	mi := &file_compute_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3631,7 +3770,7 @@ func (x *ResizeDiskRequest) String() string {
 func (*ResizeDiskRequest) ProtoMessage() {}
 
 func (x *ResizeDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[47]
+	mi := &file_compute_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3644,7 +3783,7 @@ func (x *ResizeDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResizeDiskRequest.ProtoReflect.Descriptor instead.
 func (*ResizeDiskRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{47}
+	return file_compute_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ResizeDiskRequest) GetVmId() string {
@@ -3677,7 +3816,7 @@ type ResizeDiskResponse struct {
 
 func (x *ResizeDiskResponse) Reset() {
 	*x = ResizeDiskResponse{}
-	mi := &file_compute_proto_msgTypes[48]
+	mi := &file_compute_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3689,7 +3828,7 @@ func (x *ResizeDiskResponse) String() string {
 func (*ResizeDiskResponse) ProtoMessage() {}
 
 func (x *ResizeDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[48]
+	mi := &file_compute_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3702,7 +3841,7 @@ func (x *ResizeDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResizeDiskResponse.ProtoReflect.Descriptor instead.
 func (*ResizeDiskResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{48}
+	return file_compute_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ResizeDiskResponse) GetStatus() *Status {
@@ -3723,7 +3862,7 @@ type CreateSnapshotRequest struct {
 
 func (x *CreateSnapshotRequest) Reset() {
 	*x = CreateSnapshotRequest{}
-	mi := &file_compute_proto_msgTypes[49]
+	mi := &file_compute_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3735,7 +3874,7 @@ func (x *CreateSnapshotRequest) String() string {
 func (*CreateSnapshotRequest) ProtoMessage() {}
 
 func (x *CreateSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[49]
+	mi := &file_compute_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3748,7 +3887,7 @@ func (x *CreateSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*CreateSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{49}
+	return file_compute_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CreateSnapshotRequest) GetVmId() string {
@@ -3775,7 +3914,7 @@ type CreateSnapshotResponse struct {
 
 func (x *CreateSnapshotResponse) Reset() {
 	*x = CreateSnapshotResponse{}
-	mi := &file_compute_proto_msgTypes[50]
+	mi := &file_compute_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3787,7 +3926,7 @@ func (x *CreateSnapshotResponse) String() string {
 func (*CreateSnapshotResponse) ProtoMessage() {}
 
 func (x *CreateSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[50]
+	mi := &file_compute_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3800,7 +3939,7 @@ func (x *CreateSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*CreateSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{50}
+	return file_compute_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *CreateSnapshotResponse) GetStatus() *Status {
@@ -3827,7 +3966,7 @@ type RestoreSnapshotRequest struct {
 
 func (x *RestoreSnapshotRequest) Reset() {
 	*x = RestoreSnapshotRequest{}
-	mi := &file_compute_proto_msgTypes[51]
+	mi := &file_compute_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3839,7 +3978,7 @@ func (x *RestoreSnapshotRequest) String() string {
 func (*RestoreSnapshotRequest) ProtoMessage() {}
 
 func (x *RestoreSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[51]
+	mi := &file_compute_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3852,7 +3991,7 @@ func (x *RestoreSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*RestoreSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{51}
+	return file_compute_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *RestoreSnapshotRequest) GetVmId() string {
@@ -3878,7 +4017,7 @@ type RestoreSnapshotResponse struct {
 
 func (x *RestoreSnapshotResponse) Reset() {
 	*x = RestoreSnapshotResponse{}
-	mi := &file_compute_proto_msgTypes[52]
+	mi := &file_compute_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3890,7 +4029,7 @@ func (x *RestoreSnapshotResponse) String() string {
 func (*RestoreSnapshotResponse) ProtoMessage() {}
 
 func (x *RestoreSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[52]
+	mi := &file_compute_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3903,7 +4042,7 @@ func (x *RestoreSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*RestoreSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{52}
+	return file_compute_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RestoreSnapshotResponse) GetStatus() *Status {
@@ -3923,7 +4062,7 @@ type DeleteSnapshotRequest struct {
 
 func (x *DeleteSnapshotRequest) Reset() {
 	*x = DeleteSnapshotRequest{}
-	mi := &file_compute_proto_msgTypes[53]
+	mi := &file_compute_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3935,7 +4074,7 @@ func (x *DeleteSnapshotRequest) String() string {
 func (*DeleteSnapshotRequest) ProtoMessage() {}
 
 func (x *DeleteSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[53]
+	mi := &file_compute_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3948,7 +4087,7 @@ func (x *DeleteSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{53}
+	return file_compute_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *DeleteSnapshotRequest) GetVmId() string {
@@ -3974,7 +4113,7 @@ type DeleteSnapshotResponse struct {
 
 func (x *DeleteSnapshotResponse) Reset() {
 	*x = DeleteSnapshotResponse{}
-	mi := &file_compute_proto_msgTypes[54]
+	mi := &file_compute_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3986,7 +4125,7 @@ func (x *DeleteSnapshotResponse) String() string {
 func (*DeleteSnapshotResponse) ProtoMessage() {}
 
 func (x *DeleteSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[54]
+	mi := &file_compute_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3999,7 +4138,7 @@ func (x *DeleteSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{54}
+	return file_compute_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *DeleteSnapshotResponse) GetStatus() *Status {
@@ -4018,7 +4157,7 @@ type ListSnapshotsRequest struct {
 
 func (x *ListSnapshotsRequest) Reset() {
 	*x = ListSnapshotsRequest{}
-	mi := &file_compute_proto_msgTypes[55]
+	mi := &file_compute_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4030,7 +4169,7 @@ func (x *ListSnapshotsRequest) String() string {
 func (*ListSnapshotsRequest) ProtoMessage() {}
 
 func (x *ListSnapshotsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[55]
+	mi := &file_compute_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4043,7 +4182,7 @@ func (x *ListSnapshotsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSnapshotsRequest.ProtoReflect.Descriptor instead.
 func (*ListSnapshotsRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{55}
+	return file_compute_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ListSnapshotsRequest) GetVmId() string {
@@ -4062,7 +4201,7 @@ type ListSnapshotsResponse struct {
 
 func (x *ListSnapshotsResponse) Reset() {
 	*x = ListSnapshotsResponse{}
-	mi := &file_compute_proto_msgTypes[56]
+	mi := &file_compute_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4074,7 +4213,7 @@ func (x *ListSnapshotsResponse) String() string {
 func (*ListSnapshotsResponse) ProtoMessage() {}
 
 func (x *ListSnapshotsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[56]
+	mi := &file_compute_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4087,7 +4226,7 @@ func (x *ListSnapshotsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSnapshotsResponse.ProtoReflect.Descriptor instead.
 func (*ListSnapshotsResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{56}
+	return file_compute_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ListSnapshotsResponse) GetSnapshots() []*Snapshot {
@@ -4107,7 +4246,7 @@ type GetSnapshotRequest struct {
 
 func (x *GetSnapshotRequest) Reset() {
 	*x = GetSnapshotRequest{}
-	mi := &file_compute_proto_msgTypes[57]
+	mi := &file_compute_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4119,7 +4258,7 @@ func (x *GetSnapshotRequest) String() string {
 func (*GetSnapshotRequest) ProtoMessage() {}
 
 func (x *GetSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[57]
+	mi := &file_compute_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4132,7 +4271,7 @@ func (x *GetSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*GetSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{57}
+	return file_compute_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *GetSnapshotRequest) GetVmId() string {
@@ -4158,7 +4297,7 @@ type GetSnapshotResponse struct {
 
 func (x *GetSnapshotResponse) Reset() {
 	*x = GetSnapshotResponse{}
-	mi := &file_compute_proto_msgTypes[58]
+	mi := &file_compute_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4170,7 +4309,7 @@ func (x *GetSnapshotResponse) String() string {
 func (*GetSnapshotResponse) ProtoMessage() {}
 
 func (x *GetSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[58]
+	mi := &file_compute_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4183,7 +4322,7 @@ func (x *GetSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*GetSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{58}
+	return file_compute_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *GetSnapshotResponse) GetSnapshot() *Snapshot {
@@ -4206,7 +4345,7 @@ type MigrateVMRequest struct {
 
 func (x *MigrateVMRequest) Reset() {
 	*x = MigrateVMRequest{}
-	mi := &file_compute_proto_msgTypes[59]
+	mi := &file_compute_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4218,7 +4357,7 @@ func (x *MigrateVMRequest) String() string {
 func (*MigrateVMRequest) ProtoMessage() {}
 
 func (x *MigrateVMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[59]
+	mi := &file_compute_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4231,7 +4370,7 @@ func (x *MigrateVMRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateVMRequest.ProtoReflect.Descriptor instead.
 func (*MigrateVMRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{59}
+	return file_compute_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *MigrateVMRequest) GetVmId() string {
@@ -4271,7 +4410,7 @@ type MigrateVMResponse struct {
 
 func (x *MigrateVMResponse) Reset() {
 	*x = MigrateVMResponse{}
-	mi := &file_compute_proto_msgTypes[60]
+	mi := &file_compute_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4283,7 +4422,7 @@ func (x *MigrateVMResponse) String() string {
 func (*MigrateVMResponse) ProtoMessage() {}
 
 func (x *MigrateVMResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[60]
+	mi := &file_compute_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4296,7 +4435,7 @@ func (x *MigrateVMResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateVMResponse.ProtoReflect.Descriptor instead.
 func (*MigrateVMResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{60}
+	return file_compute_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *MigrateVMResponse) GetStatus() *Status {
@@ -4325,7 +4464,7 @@ type VMMigrationSpec struct {
 
 func (x *VMMigrationSpec) Reset() {
 	*x = VMMigrationSpec{}
-	mi := &file_compute_proto_msgTypes[61]
+	mi := &file_compute_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4337,7 +4476,7 @@ func (x *VMMigrationSpec) String() string {
 func (*VMMigrationSpec) ProtoMessage() {}
 
 func (x *VMMigrationSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[61]
+	mi := &file_compute_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4350,7 +4489,7 @@ func (x *VMMigrationSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VMMigrationSpec.ProtoReflect.Descriptor instead.
 func (*VMMigrationSpec) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{61}
+	return file_compute_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *VMMigrationSpec) GetMemoryMb() int32 {
@@ -4445,7 +4584,7 @@ type VMMigrationInterface struct {
 
 func (x *VMMigrationInterface) Reset() {
 	*x = VMMigrationInterface{}
-	mi := &file_compute_proto_msgTypes[62]
+	mi := &file_compute_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4457,7 +4596,7 @@ func (x *VMMigrationInterface) String() string {
 func (*VMMigrationInterface) ProtoMessage() {}
 
 func (x *VMMigrationInterface) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[62]
+	mi := &file_compute_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4470,7 +4609,7 @@ func (x *VMMigrationInterface) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VMMigrationInterface.ProtoReflect.Descriptor instead.
 func (*VMMigrationInterface) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{62}
+	return file_compute_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *VMMigrationInterface) GetId() string {
@@ -4527,7 +4666,7 @@ type PrepareMigrationRequest struct {
 
 func (x *PrepareMigrationRequest) Reset() {
 	*x = PrepareMigrationRequest{}
-	mi := &file_compute_proto_msgTypes[63]
+	mi := &file_compute_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4539,7 +4678,7 @@ func (x *PrepareMigrationRequest) String() string {
 func (*PrepareMigrationRequest) ProtoMessage() {}
 
 func (x *PrepareMigrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[63]
+	mi := &file_compute_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4552,7 +4691,7 @@ func (x *PrepareMigrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareMigrationRequest.ProtoReflect.Descriptor instead.
 func (*PrepareMigrationRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{63}
+	return file_compute_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *PrepareMigrationRequest) GetVmId() string {
@@ -4595,7 +4734,7 @@ type PrepareMigrationResponse struct {
 
 func (x *PrepareMigrationResponse) Reset() {
 	*x = PrepareMigrationResponse{}
-	mi := &file_compute_proto_msgTypes[64]
+	mi := &file_compute_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4607,7 +4746,7 @@ func (x *PrepareMigrationResponse) String() string {
 func (*PrepareMigrationResponse) ProtoMessage() {}
 
 func (x *PrepareMigrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[64]
+	mi := &file_compute_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4620,7 +4759,7 @@ func (x *PrepareMigrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareMigrationResponse.ProtoReflect.Descriptor instead.
 func (*PrepareMigrationResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{64}
+	return file_compute_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *PrepareMigrationResponse) GetStatus() *Status {
@@ -4661,7 +4800,7 @@ type FinalizeMigrationRequest struct {
 
 func (x *FinalizeMigrationRequest) Reset() {
 	*x = FinalizeMigrationRequest{}
-	mi := &file_compute_proto_msgTypes[65]
+	mi := &file_compute_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4673,7 +4812,7 @@ func (x *FinalizeMigrationRequest) String() string {
 func (*FinalizeMigrationRequest) ProtoMessage() {}
 
 func (x *FinalizeMigrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[65]
+	mi := &file_compute_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4686,7 +4825,7 @@ func (x *FinalizeMigrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinalizeMigrationRequest.ProtoReflect.Descriptor instead.
 func (*FinalizeMigrationRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{65}
+	return file_compute_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *FinalizeMigrationRequest) GetReceiverId() string {
@@ -4712,7 +4851,7 @@ type FinalizeMigrationResponse struct {
 
 func (x *FinalizeMigrationResponse) Reset() {
 	*x = FinalizeMigrationResponse{}
-	mi := &file_compute_proto_msgTypes[66]
+	mi := &file_compute_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4724,7 +4863,7 @@ func (x *FinalizeMigrationResponse) String() string {
 func (*FinalizeMigrationResponse) ProtoMessage() {}
 
 func (x *FinalizeMigrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[66]
+	mi := &file_compute_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4737,7 +4876,7 @@ func (x *FinalizeMigrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinalizeMigrationResponse.ProtoReflect.Descriptor instead.
 func (*FinalizeMigrationResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{66}
+	return file_compute_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *FinalizeMigrationResponse) GetStatus() *Status {
@@ -4759,7 +4898,7 @@ type CreateContainerRequest struct {
 
 func (x *CreateContainerRequest) Reset() {
 	*x = CreateContainerRequest{}
-	mi := &file_compute_proto_msgTypes[67]
+	mi := &file_compute_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4771,7 +4910,7 @@ func (x *CreateContainerRequest) String() string {
 func (*CreateContainerRequest) ProtoMessage() {}
 
 func (x *CreateContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[67]
+	mi := &file_compute_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4784,7 +4923,7 @@ func (x *CreateContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateContainerRequest.ProtoReflect.Descriptor instead.
 func (*CreateContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{67}
+	return file_compute_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *CreateContainerRequest) GetConfig() *ContainerConfig {
@@ -4818,7 +4957,7 @@ type CreateContainerResponse struct {
 
 func (x *CreateContainerResponse) Reset() {
 	*x = CreateContainerResponse{}
-	mi := &file_compute_proto_msgTypes[68]
+	mi := &file_compute_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4830,7 +4969,7 @@ func (x *CreateContainerResponse) String() string {
 func (*CreateContainerResponse) ProtoMessage() {}
 
 func (x *CreateContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[68]
+	mi := &file_compute_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4843,7 +4982,7 @@ func (x *CreateContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateContainerResponse.ProtoReflect.Descriptor instead.
 func (*CreateContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{68}
+	return file_compute_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *CreateContainerResponse) GetStatus() *Status {
@@ -4869,7 +5008,7 @@ type StartContainerRequest struct {
 
 func (x *StartContainerRequest) Reset() {
 	*x = StartContainerRequest{}
-	mi := &file_compute_proto_msgTypes[69]
+	mi := &file_compute_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4881,7 +5020,7 @@ func (x *StartContainerRequest) String() string {
 func (*StartContainerRequest) ProtoMessage() {}
 
 func (x *StartContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[69]
+	mi := &file_compute_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4894,7 +5033,7 @@ func (x *StartContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartContainerRequest.ProtoReflect.Descriptor instead.
 func (*StartContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{69}
+	return file_compute_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *StartContainerRequest) GetId() string {
@@ -4913,7 +5052,7 @@ type StartContainerResponse struct {
 
 func (x *StartContainerResponse) Reset() {
 	*x = StartContainerResponse{}
-	mi := &file_compute_proto_msgTypes[70]
+	mi := &file_compute_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4925,7 +5064,7 @@ func (x *StartContainerResponse) String() string {
 func (*StartContainerResponse) ProtoMessage() {}
 
 func (x *StartContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[70]
+	mi := &file_compute_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4938,7 +5077,7 @@ func (x *StartContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartContainerResponse.ProtoReflect.Descriptor instead.
 func (*StartContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{70}
+	return file_compute_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *StartContainerResponse) GetStatus() *Status {
@@ -4958,7 +5097,7 @@ type StopContainerRequest struct {
 
 func (x *StopContainerRequest) Reset() {
 	*x = StopContainerRequest{}
-	mi := &file_compute_proto_msgTypes[71]
+	mi := &file_compute_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4970,7 +5109,7 @@ func (x *StopContainerRequest) String() string {
 func (*StopContainerRequest) ProtoMessage() {}
 
 func (x *StopContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[71]
+	mi := &file_compute_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4983,7 +5122,7 @@ func (x *StopContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopContainerRequest.ProtoReflect.Descriptor instead.
 func (*StopContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{71}
+	return file_compute_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *StopContainerRequest) GetId() string {
@@ -5009,7 +5148,7 @@ type StopContainerResponse struct {
 
 func (x *StopContainerResponse) Reset() {
 	*x = StopContainerResponse{}
-	mi := &file_compute_proto_msgTypes[72]
+	mi := &file_compute_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5021,7 +5160,7 @@ func (x *StopContainerResponse) String() string {
 func (*StopContainerResponse) ProtoMessage() {}
 
 func (x *StopContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[72]
+	mi := &file_compute_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5034,7 +5173,7 @@ func (x *StopContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopContainerResponse.ProtoReflect.Descriptor instead.
 func (*StopContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{72}
+	return file_compute_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *StopContainerResponse) GetStatus() *Status {
@@ -5055,7 +5194,7 @@ type DeleteContainerRequest struct {
 
 func (x *DeleteContainerRequest) Reset() {
 	*x = DeleteContainerRequest{}
-	mi := &file_compute_proto_msgTypes[73]
+	mi := &file_compute_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5067,7 +5206,7 @@ func (x *DeleteContainerRequest) String() string {
 func (*DeleteContainerRequest) ProtoMessage() {}
 
 func (x *DeleteContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[73]
+	mi := &file_compute_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5080,7 +5219,7 @@ func (x *DeleteContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteContainerRequest.ProtoReflect.Descriptor instead.
 func (*DeleteContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{73}
+	return file_compute_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *DeleteContainerRequest) GetId() string {
@@ -5113,7 +5252,7 @@ type DeleteContainerResponse struct {
 
 func (x *DeleteContainerResponse) Reset() {
 	*x = DeleteContainerResponse{}
-	mi := &file_compute_proto_msgTypes[74]
+	mi := &file_compute_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5125,7 +5264,7 @@ func (x *DeleteContainerResponse) String() string {
 func (*DeleteContainerResponse) ProtoMessage() {}
 
 func (x *DeleteContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[74]
+	mi := &file_compute_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5138,7 +5277,7 @@ func (x *DeleteContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteContainerResponse.ProtoReflect.Descriptor instead.
 func (*DeleteContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{74}
+	return file_compute_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *DeleteContainerResponse) GetStatus() *Status {
@@ -5157,7 +5296,7 @@ type GetContainerRequest struct {
 
 func (x *GetContainerRequest) Reset() {
 	*x = GetContainerRequest{}
-	mi := &file_compute_proto_msgTypes[75]
+	mi := &file_compute_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5169,7 +5308,7 @@ func (x *GetContainerRequest) String() string {
 func (*GetContainerRequest) ProtoMessage() {}
 
 func (x *GetContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[75]
+	mi := &file_compute_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5182,7 +5321,7 @@ func (x *GetContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainerRequest.ProtoReflect.Descriptor instead.
 func (*GetContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{75}
+	return file_compute_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GetContainerRequest) GetId() string {
@@ -5201,7 +5340,7 @@ type GetContainerResponse struct {
 
 func (x *GetContainerResponse) Reset() {
 	*x = GetContainerResponse{}
-	mi := &file_compute_proto_msgTypes[76]
+	mi := &file_compute_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5213,7 +5352,7 @@ func (x *GetContainerResponse) String() string {
 func (*GetContainerResponse) ProtoMessage() {}
 
 func (x *GetContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[76]
+	mi := &file_compute_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5226,7 +5365,7 @@ func (x *GetContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainerResponse.ProtoReflect.Descriptor instead.
 func (*GetContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{76}
+	return file_compute_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetContainerResponse) GetContainer() *Container {
@@ -5248,7 +5387,7 @@ type ListContainersRequest struct {
 
 func (x *ListContainersRequest) Reset() {
 	*x = ListContainersRequest{}
-	mi := &file_compute_proto_msgTypes[77]
+	mi := &file_compute_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5260,7 +5399,7 @@ func (x *ListContainersRequest) String() string {
 func (*ListContainersRequest) ProtoMessage() {}
 
 func (x *ListContainersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[77]
+	mi := &file_compute_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5273,7 +5412,7 @@ func (x *ListContainersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListContainersRequest.ProtoReflect.Descriptor instead.
 func (*ListContainersRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{77}
+	return file_compute_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *ListContainersRequest) GetSelector() *LabelSelector {
@@ -5314,7 +5453,7 @@ type ListContainersResponse struct {
 
 func (x *ListContainersResponse) Reset() {
 	*x = ListContainersResponse{}
-	mi := &file_compute_proto_msgTypes[78]
+	mi := &file_compute_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5326,7 +5465,7 @@ func (x *ListContainersResponse) String() string {
 func (*ListContainersResponse) ProtoMessage() {}
 
 func (x *ListContainersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[78]
+	mi := &file_compute_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5339,7 +5478,7 @@ func (x *ListContainersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListContainersResponse.ProtoReflect.Descriptor instead.
 func (*ListContainersResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{78}
+	return file_compute_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ListContainersResponse) GetContainers() []*Container {
@@ -5370,7 +5509,7 @@ type AttachContainerRequest struct {
 
 func (x *AttachContainerRequest) Reset() {
 	*x = AttachContainerRequest{}
-	mi := &file_compute_proto_msgTypes[79]
+	mi := &file_compute_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5382,7 +5521,7 @@ func (x *AttachContainerRequest) String() string {
 func (*AttachContainerRequest) ProtoMessage() {}
 
 func (x *AttachContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[79]
+	mi := &file_compute_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5395,7 +5534,7 @@ func (x *AttachContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachContainerRequest.ProtoReflect.Descriptor instead.
 func (*AttachContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{79}
+	return file_compute_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *AttachContainerRequest) GetId() string {
@@ -5447,7 +5586,7 @@ type ExecContainerRequest struct {
 
 func (x *ExecContainerRequest) Reset() {
 	*x = ExecContainerRequest{}
-	mi := &file_compute_proto_msgTypes[80]
+	mi := &file_compute_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5459,7 +5598,7 @@ func (x *ExecContainerRequest) String() string {
 func (*ExecContainerRequest) ProtoMessage() {}
 
 func (x *ExecContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[80]
+	mi := &file_compute_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5472,7 +5611,7 @@ func (x *ExecContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecContainerRequest.ProtoReflect.Descriptor instead.
 func (*ExecContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{80}
+	return file_compute_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *ExecContainerRequest) GetId() string {
@@ -5522,7 +5661,7 @@ type ExecContainerResponse struct {
 
 func (x *ExecContainerResponse) Reset() {
 	*x = ExecContainerResponse{}
-	mi := &file_compute_proto_msgTypes[81]
+	mi := &file_compute_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5534,7 +5673,7 @@ func (x *ExecContainerResponse) String() string {
 func (*ExecContainerResponse) ProtoMessage() {}
 
 func (x *ExecContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[81]
+	mi := &file_compute_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5547,7 +5686,7 @@ func (x *ExecContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecContainerResponse.ProtoReflect.Descriptor instead.
 func (*ExecContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{81}
+	return file_compute_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ExecContainerResponse) GetStatus() *Status {
@@ -5595,7 +5734,7 @@ type GetContainerLogsRequest struct {
 
 func (x *GetContainerLogsRequest) Reset() {
 	*x = GetContainerLogsRequest{}
-	mi := &file_compute_proto_msgTypes[82]
+	mi := &file_compute_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5607,7 +5746,7 @@ func (x *GetContainerLogsRequest) String() string {
 func (*GetContainerLogsRequest) ProtoMessage() {}
 
 func (x *GetContainerLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[82]
+	mi := &file_compute_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5620,7 +5759,7 @@ func (x *GetContainerLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainerLogsRequest.ProtoReflect.Descriptor instead.
 func (*GetContainerLogsRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{82}
+	return file_compute_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *GetContainerLogsRequest) GetId() string {
@@ -5679,6 +5818,99 @@ func (x *GetContainerLogsRequest) GetTimestamps() bool {
 	return false
 }
 
+// Request for one page of a container's log
+type ReadContainerLogsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Since         *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=since,proto3" json:"since,omitempty"`    // First time of the lines to give
+	Until         *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=until,proto3" json:"until,omitempty"`    // Refused while the runtime keeps no time for a line
+	Lines         uint32                 `protobuf:"varint,4,opt,name=lines,proto3" json:"lines,omitempty"`   // 1 to 5000; 0 means 500
+	Cursor        string                 `protobuf:"bytes,5,opt,name=cursor,proto3" json:"cursor,omitempty"`  // next_cursor of an earlier page with the same since, stdout and stderr
+	Stdout        bool                   `protobuf:"varint,6,opt,name=stdout,proto3" json:"stdout,omitempty"` // Neither stdout nor stderr means both
+	Stderr        bool                   `protobuf:"varint,7,opt,name=stderr,proto3" json:"stderr,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadContainerLogsRequest) Reset() {
+	*x = ReadContainerLogsRequest{}
+	mi := &file_compute_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadContainerLogsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadContainerLogsRequest) ProtoMessage() {}
+
+func (x *ReadContainerLogsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadContainerLogsRequest.ProtoReflect.Descriptor instead.
+func (*ReadContainerLogsRequest) Descriptor() ([]byte, []int) {
+	return file_compute_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *ReadContainerLogsRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ReadContainerLogsRequest) GetSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Since
+	}
+	return nil
+}
+
+func (x *ReadContainerLogsRequest) GetUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Until
+	}
+	return nil
+}
+
+func (x *ReadContainerLogsRequest) GetLines() uint32 {
+	if x != nil {
+		return x.Lines
+	}
+	return 0
+}
+
+func (x *ReadContainerLogsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *ReadContainerLogsRequest) GetStdout() bool {
+	if x != nil {
+		return x.Stdout
+	}
+	return false
+}
+
+func (x *ReadContainerLogsRequest) GetStderr() bool {
+	if x != nil {
+		return x.Stderr
+	}
+	return false
+}
+
 // Container metrics request/response
 type GetContainerMetricsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5689,7 +5921,7 @@ type GetContainerMetricsRequest struct {
 
 func (x *GetContainerMetricsRequest) Reset() {
 	*x = GetContainerMetricsRequest{}
-	mi := &file_compute_proto_msgTypes[83]
+	mi := &file_compute_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5701,7 +5933,7 @@ func (x *GetContainerMetricsRequest) String() string {
 func (*GetContainerMetricsRequest) ProtoMessage() {}
 
 func (x *GetContainerMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[83]
+	mi := &file_compute_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5714,7 +5946,7 @@ func (x *GetContainerMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainerMetricsRequest.ProtoReflect.Descriptor instead.
 func (*GetContainerMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{83}
+	return file_compute_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *GetContainerMetricsRequest) GetId() string {
@@ -5733,7 +5965,7 @@ type ContainerMetricsResponse struct {
 
 func (x *ContainerMetricsResponse) Reset() {
 	*x = ContainerMetricsResponse{}
-	mi := &file_compute_proto_msgTypes[84]
+	mi := &file_compute_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5745,7 +5977,7 @@ func (x *ContainerMetricsResponse) String() string {
 func (*ContainerMetricsResponse) ProtoMessage() {}
 
 func (x *ContainerMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[84]
+	mi := &file_compute_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5758,7 +5990,7 @@ func (x *ContainerMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerMetricsResponse.ProtoReflect.Descriptor instead.
 func (*ContainerMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{84}
+	return file_compute_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *ContainerMetricsResponse) GetMetrics() *ContainerMetrics {
@@ -5781,7 +6013,7 @@ type AttestVMRequest struct {
 
 func (x *AttestVMRequest) Reset() {
 	*x = AttestVMRequest{}
-	mi := &file_compute_proto_msgTypes[85]
+	mi := &file_compute_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5793,7 +6025,7 @@ func (x *AttestVMRequest) String() string {
 func (*AttestVMRequest) ProtoMessage() {}
 
 func (x *AttestVMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[85]
+	mi := &file_compute_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5806,7 +6038,7 @@ func (x *AttestVMRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestVMRequest.ProtoReflect.Descriptor instead.
 func (*AttestVMRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{85}
+	return file_compute_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *AttestVMRequest) GetVmId() string {
@@ -5854,7 +6086,7 @@ type AttestVMResponse struct {
 
 func (x *AttestVMResponse) Reset() {
 	*x = AttestVMResponse{}
-	mi := &file_compute_proto_msgTypes[86]
+	mi := &file_compute_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5866,7 +6098,7 @@ func (x *AttestVMResponse) String() string {
 func (*AttestVMResponse) ProtoMessage() {}
 
 func (x *AttestVMResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[86]
+	mi := &file_compute_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5879,7 +6111,7 @@ func (x *AttestVMResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestVMResponse.ProtoReflect.Descriptor instead.
 func (*AttestVMResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{86}
+	return file_compute_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *AttestVMResponse) GetStatus() *Status {
@@ -5947,7 +6179,7 @@ type VerifyVMAttestationRequest struct {
 
 func (x *VerifyVMAttestationRequest) Reset() {
 	*x = VerifyVMAttestationRequest{}
-	mi := &file_compute_proto_msgTypes[87]
+	mi := &file_compute_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5959,7 +6191,7 @@ func (x *VerifyVMAttestationRequest) String() string {
 func (*VerifyVMAttestationRequest) ProtoMessage() {}
 
 func (x *VerifyVMAttestationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[87]
+	mi := &file_compute_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5972,7 +6204,7 @@ func (x *VerifyVMAttestationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyVMAttestationRequest.ProtoReflect.Descriptor instead.
 func (*VerifyVMAttestationRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{87}
+	return file_compute_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *VerifyVMAttestationRequest) GetVmId() string {
@@ -6029,7 +6261,7 @@ type VerifyVMAttestationResponse struct {
 
 func (x *VerifyVMAttestationResponse) Reset() {
 	*x = VerifyVMAttestationResponse{}
-	mi := &file_compute_proto_msgTypes[88]
+	mi := &file_compute_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6041,7 +6273,7 @@ func (x *VerifyVMAttestationResponse) String() string {
 func (*VerifyVMAttestationResponse) ProtoMessage() {}
 
 func (x *VerifyVMAttestationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[88]
+	mi := &file_compute_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6054,7 +6286,7 @@ func (x *VerifyVMAttestationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyVMAttestationResponse.ProtoReflect.Descriptor instead.
 func (*VerifyVMAttestationResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{88}
+	return file_compute_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *VerifyVMAttestationResponse) GetStatus() *Status {
@@ -6098,7 +6330,7 @@ type AttestContainerRequest struct {
 
 func (x *AttestContainerRequest) Reset() {
 	*x = AttestContainerRequest{}
-	mi := &file_compute_proto_msgTypes[89]
+	mi := &file_compute_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6110,7 +6342,7 @@ func (x *AttestContainerRequest) String() string {
 func (*AttestContainerRequest) ProtoMessage() {}
 
 func (x *AttestContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[89]
+	mi := &file_compute_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6123,7 +6355,7 @@ func (x *AttestContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestContainerRequest.ProtoReflect.Descriptor instead.
 func (*AttestContainerRequest) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{89}
+	return file_compute_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *AttestContainerRequest) GetId() string {
@@ -6174,7 +6406,7 @@ type AttestContainerResponse struct {
 
 func (x *AttestContainerResponse) Reset() {
 	*x = AttestContainerResponse{}
-	mi := &file_compute_proto_msgTypes[90]
+	mi := &file_compute_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6186,7 +6418,7 @@ func (x *AttestContainerResponse) String() string {
 func (*AttestContainerResponse) ProtoMessage() {}
 
 func (x *AttestContainerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_proto_msgTypes[90]
+	mi := &file_compute_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6199,7 +6431,7 @@ func (x *AttestContainerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestContainerResponse.ProtoReflect.Descriptor instead.
 func (*AttestContainerResponse) Descriptor() ([]byte, []int) {
-	return file_compute_proto_rawDescGZIP(), []int{90}
+	return file_compute_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *AttestContainerResponse) GetStatus() *Status {
@@ -6534,7 +6766,18 @@ const file_compute_proto_rawDesc = "" +
 	"\x06follow\x18\x02 \x01(\bR\x06follow\x12\x1d\n" +
 	"\n" +
 	"tail_lines\x18\x03 \x01(\rR\ttailLines\x120\n" +
-	"\x05since\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\"%\n" +
+	"\x05since\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\"\xb5\x01\n" +
+	"\x11ReadVMLogsRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x120\n" +
+	"\x05since\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x120\n" +
+	"\x05until\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x05until\x12\x14\n" +
+	"\x05lines\x18\x04 \x01(\rR\x05lines\x12\x16\n" +
+	"\x06cursor\x18\x05 \x01(\tR\x06cursor\"v\n" +
+	"\x10ReadLogsResponse\x12/\n" +
+	"\aentries\x18\x01 \x03(\v2\x15.platform.v1.LogEntryR\aentries\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\x12\x10\n" +
+	"\x03end\x18\x03 \x01(\bR\x03end\"%\n" +
 	"\x13GetVMMetricsRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"E\n" +
 	"\x11VMMetricsResponse\x120\n" +
@@ -6706,7 +6949,15 @@ const file_compute_proto_rawDesc = "" +
 	"\x05until\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x05until\x12\x1e\n" +
 	"\n" +
 	"timestamps\x18\b \x01(\bR\n" +
-	"timestamps\",\n" +
+	"timestamps\"\xec\x01\n" +
+	"\x18ReadContainerLogsRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x120\n" +
+	"\x05since\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x120\n" +
+	"\x05until\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x05until\x12\x14\n" +
+	"\x05lines\x18\x04 \x01(\rR\x05lines\x12\x16\n" +
+	"\x06cursor\x18\x05 \x01(\tR\x06cursor\x12\x16\n" +
+	"\x06stdout\x18\x06 \x01(\bR\x06stdout\x12\x16\n" +
+	"\x06stderr\x18\a \x01(\bR\x06stderr\",\n" +
 	"\x1aGetContainerMetricsRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"S\n" +
 	"\x18ContainerMetricsResponse\x127\n" +
@@ -6820,7 +7071,7 @@ const file_compute_proto_rawDesc = "" +
 	"\x11RESTART_POLICY_NO\x10\x01\x12\x1d\n" +
 	"\x19RESTART_POLICY_ON_FAILURE\x10\x02\x12\x19\n" +
 	"\x15RESTART_POLICY_ALWAYS\x10\x03\x12!\n" +
-	"\x1dRESTART_POLICY_UNLESS_STOPPED\x10\x042\xa6\x18\n" +
+	"\x1dRESTART_POLICY_UNLESS_STOPPED\x10\x042\xce\x19\n" +
 	"\x0eComputeService\x12G\n" +
 	"\bCreateVM\x12\x1c.platform.v1.CreateVMRequest\x1a\x1d.platform.v1.CreateVMResponse\x12D\n" +
 	"\aStartVM\x12\x1b.platform.v1.StartVMRequest\x1a\x1c.platform.v1.StartVMResponse\x12A\n" +
@@ -6833,7 +7084,9 @@ const file_compute_proto_rawDesc = "" +
 	"\aListVMs\x12\x1b.platform.v1.ListVMsRequest\x1a\x1c.platform.v1.ListVMsResponse\x12T\n" +
 	"\x0fAttachVMConsole\x12#.platform.v1.AttachVMConsoleRequest\x1a\x1a.platform.v1.ConsoleOutput0\x01\x12T\n" +
 	"\x12SendVMConsoleInput\x12\x19.platform.v1.ConsoleInput\x1a!.platform.v1.ConsoleInputResponse(\x01\x12C\n" +
-	"\tGetVMLogs\x12\x1d.platform.v1.GetVMLogsRequest\x1a\x15.platform.v1.LogEntry0\x01\x12P\n" +
+	"\tGetVMLogs\x12\x1d.platform.v1.GetVMLogsRequest\x1a\x15.platform.v1.LogEntry0\x01\x12K\n" +
+	"\n" +
+	"ReadVMLogs\x12\x1e.platform.v1.ReadVMLogsRequest\x1a\x1d.platform.v1.ReadLogsResponse\x12P\n" +
 	"\fGetVMMetrics\x12 .platform.v1.GetVMMetricsRequest\x1a\x1e.platform.v1.VMMetricsResponse\x12M\n" +
 	"\n" +
 	"AttachDisk\x12\x1e.platform.v1.AttachDiskRequest\x1a\x1f.platform.v1.AttachDiskResponse\x12M\n" +
@@ -6857,7 +7110,8 @@ const file_compute_proto_rawDesc = "" +
 	"\x0eListContainers\x12\".platform.v1.ListContainersRequest\x1a#.platform.v1.ListContainersResponse\x12T\n" +
 	"\x0fAttachContainer\x12#.platform.v1.AttachContainerRequest\x1a\x1a.platform.v1.ConsoleOutput0\x01\x12V\n" +
 	"\rExecContainer\x12!.platform.v1.ExecContainerRequest\x1a\".platform.v1.ExecContainerResponse\x12Q\n" +
-	"\x10GetContainerLogs\x12$.platform.v1.GetContainerLogsRequest\x1a\x15.platform.v1.LogEntry0\x01\x12e\n" +
+	"\x10GetContainerLogs\x12$.platform.v1.GetContainerLogsRequest\x1a\x15.platform.v1.LogEntry0\x01\x12Y\n" +
+	"\x11ReadContainerLogs\x12%.platform.v1.ReadContainerLogsRequest\x1a\x1d.platform.v1.ReadLogsResponse\x12e\n" +
 	"\x13GetContainerMetrics\x12'.platform.v1.GetContainerMetricsRequest\x1a%.platform.v1.ContainerMetricsResponse\x12G\n" +
 	"\bAttestVM\x12\x1c.platform.v1.AttestVMRequest\x1a\x1d.platform.v1.AttestVMResponse\x12h\n" +
 	"\x13VerifyVMAttestation\x12'.platform.v1.VerifyVMAttestationRequest\x1a(.platform.v1.VerifyVMAttestationResponse\x12\\\n" +
@@ -6876,7 +7130,7 @@ func file_compute_proto_rawDescGZIP() []byte {
 }
 
 var file_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 97)
+var file_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 100)
 var file_compute_proto_goTypes = []any{
 	(VMState)(0),                        // 0: platform.v1.VMState
 	(FirmwareType)(0),                   // 1: platform.v1.FirmwareType
@@ -6928,78 +7182,81 @@ var file_compute_proto_goTypes = []any{
 	(*ListVMsResponse)(nil),             // 47: platform.v1.ListVMsResponse
 	(*AttachVMConsoleRequest)(nil),      // 48: platform.v1.AttachVMConsoleRequest
 	(*GetVMLogsRequest)(nil),            // 49: platform.v1.GetVMLogsRequest
-	(*GetVMMetricsRequest)(nil),         // 50: platform.v1.GetVMMetricsRequest
-	(*VMMetricsResponse)(nil),           // 51: platform.v1.VMMetricsResponse
-	(*AttachDiskRequest)(nil),           // 52: platform.v1.AttachDiskRequest
-	(*AttachDiskResponse)(nil),          // 53: platform.v1.AttachDiskResponse
-	(*DetachDiskRequest)(nil),           // 54: platform.v1.DetachDiskRequest
-	(*DetachDiskResponse)(nil),          // 55: platform.v1.DetachDiskResponse
-	(*ResizeDiskRequest)(nil),           // 56: platform.v1.ResizeDiskRequest
-	(*ResizeDiskResponse)(nil),          // 57: platform.v1.ResizeDiskResponse
-	(*CreateSnapshotRequest)(nil),       // 58: platform.v1.CreateSnapshotRequest
-	(*CreateSnapshotResponse)(nil),      // 59: platform.v1.CreateSnapshotResponse
-	(*RestoreSnapshotRequest)(nil),      // 60: platform.v1.RestoreSnapshotRequest
-	(*RestoreSnapshotResponse)(nil),     // 61: platform.v1.RestoreSnapshotResponse
-	(*DeleteSnapshotRequest)(nil),       // 62: platform.v1.DeleteSnapshotRequest
-	(*DeleteSnapshotResponse)(nil),      // 63: platform.v1.DeleteSnapshotResponse
-	(*ListSnapshotsRequest)(nil),        // 64: platform.v1.ListSnapshotsRequest
-	(*ListSnapshotsResponse)(nil),       // 65: platform.v1.ListSnapshotsResponse
-	(*GetSnapshotRequest)(nil),          // 66: platform.v1.GetSnapshotRequest
-	(*GetSnapshotResponse)(nil),         // 67: platform.v1.GetSnapshotResponse
-	(*MigrateVMRequest)(nil),            // 68: platform.v1.MigrateVMRequest
-	(*MigrateVMResponse)(nil),           // 69: platform.v1.MigrateVMResponse
-	(*VMMigrationSpec)(nil),             // 70: platform.v1.VMMigrationSpec
-	(*VMMigrationInterface)(nil),        // 71: platform.v1.VMMigrationInterface
-	(*PrepareMigrationRequest)(nil),     // 72: platform.v1.PrepareMigrationRequest
-	(*PrepareMigrationResponse)(nil),    // 73: platform.v1.PrepareMigrationResponse
-	(*FinalizeMigrationRequest)(nil),    // 74: platform.v1.FinalizeMigrationRequest
-	(*FinalizeMigrationResponse)(nil),   // 75: platform.v1.FinalizeMigrationResponse
-	(*CreateContainerRequest)(nil),      // 76: platform.v1.CreateContainerRequest
-	(*CreateContainerResponse)(nil),     // 77: platform.v1.CreateContainerResponse
-	(*StartContainerRequest)(nil),       // 78: platform.v1.StartContainerRequest
-	(*StartContainerResponse)(nil),      // 79: platform.v1.StartContainerResponse
-	(*StopContainerRequest)(nil),        // 80: platform.v1.StopContainerRequest
-	(*StopContainerResponse)(nil),       // 81: platform.v1.StopContainerResponse
-	(*DeleteContainerRequest)(nil),      // 82: platform.v1.DeleteContainerRequest
-	(*DeleteContainerResponse)(nil),     // 83: platform.v1.DeleteContainerResponse
-	(*GetContainerRequest)(nil),         // 84: platform.v1.GetContainerRequest
-	(*GetContainerResponse)(nil),        // 85: platform.v1.GetContainerResponse
-	(*ListContainersRequest)(nil),       // 86: platform.v1.ListContainersRequest
-	(*ListContainersResponse)(nil),      // 87: platform.v1.ListContainersResponse
-	(*AttachContainerRequest)(nil),      // 88: platform.v1.AttachContainerRequest
-	(*ExecContainerRequest)(nil),        // 89: platform.v1.ExecContainerRequest
-	(*ExecContainerResponse)(nil),       // 90: platform.v1.ExecContainerResponse
-	(*GetContainerLogsRequest)(nil),     // 91: platform.v1.GetContainerLogsRequest
-	(*GetContainerMetricsRequest)(nil),  // 92: platform.v1.GetContainerMetricsRequest
-	(*ContainerMetricsResponse)(nil),    // 93: platform.v1.ContainerMetricsResponse
-	(*AttestVMRequest)(nil),             // 94: platform.v1.AttestVMRequest
-	(*AttestVMResponse)(nil),            // 95: platform.v1.AttestVMResponse
-	(*VerifyVMAttestationRequest)(nil),  // 96: platform.v1.VerifyVMAttestationRequest
-	(*VerifyVMAttestationResponse)(nil), // 97: platform.v1.VerifyVMAttestationResponse
-	(*AttestContainerRequest)(nil),      // 98: platform.v1.AttestContainerRequest
-	(*AttestContainerResponse)(nil),     // 99: platform.v1.AttestContainerResponse
-	nil,                                 // 100: platform.v1.VMConfig.LabelsEntry
-	nil,                                 // 101: platform.v1.VMConfig.MetadataEntry
-	nil,                                 // 102: platform.v1.VolumeMount.OptionsEntry
-	nil,                                 // 103: platform.v1.ContainerConfig.LabelsEntry
-	nil,                                 // 104: platform.v1.ContainerConfig.MetadataEntry
-	nil,                                 // 105: platform.v1.LogEntry.MetadataEntry
-	(TPMVersion)(0),                     // 106: platform.v1.TPMVersion
-	(*timestamppb.Timestamp)(nil),       // 107: google.protobuf.Timestamp
-	(*ResourceLimits)(nil),              // 108: platform.v1.ResourceLimits
-	(*Status)(nil),                      // 109: platform.v1.Status
-	(*LabelSelector)(nil),               // 110: platform.v1.LabelSelector
-	(*PaginationRequest)(nil),           // 111: platform.v1.PaginationRequest
-	(*PaginationResponse)(nil),          // 112: platform.v1.PaginationResponse
-	(PCRBank)(0),                        // 113: platform.v1.PCRBank
-	(*PCRValue)(nil),                    // 114: platform.v1.PCRValue
+	(*ReadVMLogsRequest)(nil),           // 50: platform.v1.ReadVMLogsRequest
+	(*ReadLogsResponse)(nil),            // 51: platform.v1.ReadLogsResponse
+	(*GetVMMetricsRequest)(nil),         // 52: platform.v1.GetVMMetricsRequest
+	(*VMMetricsResponse)(nil),           // 53: platform.v1.VMMetricsResponse
+	(*AttachDiskRequest)(nil),           // 54: platform.v1.AttachDiskRequest
+	(*AttachDiskResponse)(nil),          // 55: platform.v1.AttachDiskResponse
+	(*DetachDiskRequest)(nil),           // 56: platform.v1.DetachDiskRequest
+	(*DetachDiskResponse)(nil),          // 57: platform.v1.DetachDiskResponse
+	(*ResizeDiskRequest)(nil),           // 58: platform.v1.ResizeDiskRequest
+	(*ResizeDiskResponse)(nil),          // 59: platform.v1.ResizeDiskResponse
+	(*CreateSnapshotRequest)(nil),       // 60: platform.v1.CreateSnapshotRequest
+	(*CreateSnapshotResponse)(nil),      // 61: platform.v1.CreateSnapshotResponse
+	(*RestoreSnapshotRequest)(nil),      // 62: platform.v1.RestoreSnapshotRequest
+	(*RestoreSnapshotResponse)(nil),     // 63: platform.v1.RestoreSnapshotResponse
+	(*DeleteSnapshotRequest)(nil),       // 64: platform.v1.DeleteSnapshotRequest
+	(*DeleteSnapshotResponse)(nil),      // 65: platform.v1.DeleteSnapshotResponse
+	(*ListSnapshotsRequest)(nil),        // 66: platform.v1.ListSnapshotsRequest
+	(*ListSnapshotsResponse)(nil),       // 67: platform.v1.ListSnapshotsResponse
+	(*GetSnapshotRequest)(nil),          // 68: platform.v1.GetSnapshotRequest
+	(*GetSnapshotResponse)(nil),         // 69: platform.v1.GetSnapshotResponse
+	(*MigrateVMRequest)(nil),            // 70: platform.v1.MigrateVMRequest
+	(*MigrateVMResponse)(nil),           // 71: platform.v1.MigrateVMResponse
+	(*VMMigrationSpec)(nil),             // 72: platform.v1.VMMigrationSpec
+	(*VMMigrationInterface)(nil),        // 73: platform.v1.VMMigrationInterface
+	(*PrepareMigrationRequest)(nil),     // 74: platform.v1.PrepareMigrationRequest
+	(*PrepareMigrationResponse)(nil),    // 75: platform.v1.PrepareMigrationResponse
+	(*FinalizeMigrationRequest)(nil),    // 76: platform.v1.FinalizeMigrationRequest
+	(*FinalizeMigrationResponse)(nil),   // 77: platform.v1.FinalizeMigrationResponse
+	(*CreateContainerRequest)(nil),      // 78: platform.v1.CreateContainerRequest
+	(*CreateContainerResponse)(nil),     // 79: platform.v1.CreateContainerResponse
+	(*StartContainerRequest)(nil),       // 80: platform.v1.StartContainerRequest
+	(*StartContainerResponse)(nil),      // 81: platform.v1.StartContainerResponse
+	(*StopContainerRequest)(nil),        // 82: platform.v1.StopContainerRequest
+	(*StopContainerResponse)(nil),       // 83: platform.v1.StopContainerResponse
+	(*DeleteContainerRequest)(nil),      // 84: platform.v1.DeleteContainerRequest
+	(*DeleteContainerResponse)(nil),     // 85: platform.v1.DeleteContainerResponse
+	(*GetContainerRequest)(nil),         // 86: platform.v1.GetContainerRequest
+	(*GetContainerResponse)(nil),        // 87: platform.v1.GetContainerResponse
+	(*ListContainersRequest)(nil),       // 88: platform.v1.ListContainersRequest
+	(*ListContainersResponse)(nil),      // 89: platform.v1.ListContainersResponse
+	(*AttachContainerRequest)(nil),      // 90: platform.v1.AttachContainerRequest
+	(*ExecContainerRequest)(nil),        // 91: platform.v1.ExecContainerRequest
+	(*ExecContainerResponse)(nil),       // 92: platform.v1.ExecContainerResponse
+	(*GetContainerLogsRequest)(nil),     // 93: platform.v1.GetContainerLogsRequest
+	(*ReadContainerLogsRequest)(nil),    // 94: platform.v1.ReadContainerLogsRequest
+	(*GetContainerMetricsRequest)(nil),  // 95: platform.v1.GetContainerMetricsRequest
+	(*ContainerMetricsResponse)(nil),    // 96: platform.v1.ContainerMetricsResponse
+	(*AttestVMRequest)(nil),             // 97: platform.v1.AttestVMRequest
+	(*AttestVMResponse)(nil),            // 98: platform.v1.AttestVMResponse
+	(*VerifyVMAttestationRequest)(nil),  // 99: platform.v1.VerifyVMAttestationRequest
+	(*VerifyVMAttestationResponse)(nil), // 100: platform.v1.VerifyVMAttestationResponse
+	(*AttestContainerRequest)(nil),      // 101: platform.v1.AttestContainerRequest
+	(*AttestContainerResponse)(nil),     // 102: platform.v1.AttestContainerResponse
+	nil,                                 // 103: platform.v1.VMConfig.LabelsEntry
+	nil,                                 // 104: platform.v1.VMConfig.MetadataEntry
+	nil,                                 // 105: platform.v1.VolumeMount.OptionsEntry
+	nil,                                 // 106: platform.v1.ContainerConfig.LabelsEntry
+	nil,                                 // 107: platform.v1.ContainerConfig.MetadataEntry
+	nil,                                 // 108: platform.v1.LogEntry.MetadataEntry
+	(TPMVersion)(0),                     // 109: platform.v1.TPMVersion
+	(*timestamppb.Timestamp)(nil),       // 110: google.protobuf.Timestamp
+	(*ResourceLimits)(nil),              // 111: platform.v1.ResourceLimits
+	(*Status)(nil),                      // 112: platform.v1.Status
+	(*LabelSelector)(nil),               // 113: platform.v1.LabelSelector
+	(*PaginationRequest)(nil),           // 114: platform.v1.PaginationRequest
+	(*PaginationResponse)(nil),          // 115: platform.v1.PaginationResponse
+	(PCRBank)(0),                        // 116: platform.v1.PCRBank
+	(*PCRValue)(nil),                    // 117: platform.v1.PCRValue
 }
 var file_compute_proto_depIdxs = []int32{
 	3,   // 0: platform.v1.DiskConfig.type:type_name -> platform.v1.DiskType
 	4,   // 1: platform.v1.DiskConfig.bus:type_name -> platform.v1.DiskBus
 	5,   // 2: platform.v1.NetworkConfig.model:type_name -> platform.v1.NetworkModel
 	6,   // 3: platform.v1.GraphicsConfig.type:type_name -> platform.v1.GraphicsType
-	106, // 4: platform.v1.TPMConfig.version:type_name -> platform.v1.TPMVersion
+	109, // 4: platform.v1.TPMConfig.version:type_name -> platform.v1.TPMVersion
 	1,   // 5: platform.v1.VMConfig.firmware:type_name -> platform.v1.FirmwareType
 	2,   // 6: platform.v1.VMConfig.boot_device:type_name -> platform.v1.BootDevice
 	9,   // 7: platform.v1.VMConfig.cpu:type_name -> platform.v1.CPUConfig
@@ -7008,173 +7265,182 @@ var file_compute_proto_depIdxs = []int32{
 	12,  // 10: platform.v1.VMConfig.networks:type_name -> platform.v1.NetworkConfig
 	13,  // 11: platform.v1.VMConfig.graphics:type_name -> platform.v1.GraphicsConfig
 	14,  // 12: platform.v1.VMConfig.tpm:type_name -> platform.v1.TPMConfig
-	100, // 13: platform.v1.VMConfig.labels:type_name -> platform.v1.VMConfig.LabelsEntry
-	101, // 14: platform.v1.VMConfig.metadata:type_name -> platform.v1.VMConfig.MetadataEntry
+	103, // 13: platform.v1.VMConfig.labels:type_name -> platform.v1.VMConfig.LabelsEntry
+	104, // 14: platform.v1.VMConfig.metadata:type_name -> platform.v1.VMConfig.MetadataEntry
 	15,  // 15: platform.v1.VM.config:type_name -> platform.v1.VMConfig
 	0,   // 16: platform.v1.VM.state:type_name -> platform.v1.VMState
-	107, // 17: platform.v1.VM.created_at:type_name -> google.protobuf.Timestamp
-	107, // 18: platform.v1.VM.updated_at:type_name -> google.protobuf.Timestamp
+	110, // 17: platform.v1.VM.created_at:type_name -> google.protobuf.Timestamp
+	110, // 18: platform.v1.VM.updated_at:type_name -> google.protobuf.Timestamp
 	17,  // 19: platform.v1.VM.metrics:type_name -> platform.v1.VMMetrics
 	18,  // 20: platform.v1.Snapshot.config:type_name -> platform.v1.SnapshotConfig
-	107, // 21: platform.v1.Snapshot.created_at:type_name -> google.protobuf.Timestamp
+	110, // 21: platform.v1.Snapshot.created_at:type_name -> google.protobuf.Timestamp
 	0,   // 22: platform.v1.Snapshot.vm_state:type_name -> platform.v1.VMState
-	102, // 23: platform.v1.VolumeMount.options:type_name -> platform.v1.VolumeMount.OptionsEntry
+	105, // 23: platform.v1.VolumeMount.options:type_name -> platform.v1.VolumeMount.OptionsEntry
 	22,  // 24: platform.v1.ContainerConfig.env:type_name -> platform.v1.EnvVar
 	20,  // 25: platform.v1.ContainerConfig.volumes:type_name -> platform.v1.VolumeMount
 	21,  // 26: platform.v1.ContainerConfig.ports:type_name -> platform.v1.PortMapping
-	108, // 27: platform.v1.ContainerConfig.resources:type_name -> platform.v1.ResourceLimits
+	111, // 27: platform.v1.ContainerConfig.resources:type_name -> platform.v1.ResourceLimits
 	8,   // 28: platform.v1.ContainerConfig.restart_policy:type_name -> platform.v1.RestartPolicy
-	103, // 29: platform.v1.ContainerConfig.labels:type_name -> platform.v1.ContainerConfig.LabelsEntry
-	104, // 30: platform.v1.ContainerConfig.metadata:type_name -> platform.v1.ContainerConfig.MetadataEntry
+	106, // 29: platform.v1.ContainerConfig.labels:type_name -> platform.v1.ContainerConfig.LabelsEntry
+	107, // 30: platform.v1.ContainerConfig.metadata:type_name -> platform.v1.ContainerConfig.MetadataEntry
 	23,  // 31: platform.v1.Container.config:type_name -> platform.v1.ContainerConfig
 	7,   // 32: platform.v1.Container.state:type_name -> platform.v1.ContainerState
-	107, // 33: platform.v1.Container.created_at:type_name -> google.protobuf.Timestamp
-	107, // 34: platform.v1.Container.started_at:type_name -> google.protobuf.Timestamp
-	107, // 35: platform.v1.Container.finished_at:type_name -> google.protobuf.Timestamp
+	110, // 33: platform.v1.Container.created_at:type_name -> google.protobuf.Timestamp
+	110, // 34: platform.v1.Container.started_at:type_name -> google.protobuf.Timestamp
+	110, // 35: platform.v1.Container.finished_at:type_name -> google.protobuf.Timestamp
 	25,  // 36: platform.v1.Container.metrics:type_name -> platform.v1.ContainerMetrics
-	107, // 37: platform.v1.ConsoleOutput.timestamp:type_name -> google.protobuf.Timestamp
-	109, // 38: platform.v1.ConsoleInputResponse.status:type_name -> platform.v1.Status
-	107, // 39: platform.v1.LogEntry.timestamp:type_name -> google.protobuf.Timestamp
-	105, // 40: platform.v1.LogEntry.metadata:type_name -> platform.v1.LogEntry.MetadataEntry
+	110, // 37: platform.v1.ConsoleOutput.timestamp:type_name -> google.protobuf.Timestamp
+	112, // 38: platform.v1.ConsoleInputResponse.status:type_name -> platform.v1.Status
+	110, // 39: platform.v1.LogEntry.timestamp:type_name -> google.protobuf.Timestamp
+	108, // 40: platform.v1.LogEntry.metadata:type_name -> platform.v1.LogEntry.MetadataEntry
 	15,  // 41: platform.v1.CreateVMRequest.config:type_name -> platform.v1.VMConfig
-	109, // 42: platform.v1.CreateVMResponse.status:type_name -> platform.v1.Status
+	112, // 42: platform.v1.CreateVMResponse.status:type_name -> platform.v1.Status
 	16,  // 43: platform.v1.CreateVMResponse.vm:type_name -> platform.v1.VM
-	109, // 44: platform.v1.StartVMResponse.status:type_name -> platform.v1.Status
-	109, // 45: platform.v1.StopVMResponse.status:type_name -> platform.v1.Status
-	109, // 46: platform.v1.RebootVMResponse.status:type_name -> platform.v1.Status
-	109, // 47: platform.v1.SuspendVMResponse.status:type_name -> platform.v1.Status
-	109, // 48: platform.v1.ResumeVMResponse.status:type_name -> platform.v1.Status
-	109, // 49: platform.v1.DeleteVMResponse.status:type_name -> platform.v1.Status
+	112, // 44: platform.v1.StartVMResponse.status:type_name -> platform.v1.Status
+	112, // 45: platform.v1.StopVMResponse.status:type_name -> platform.v1.Status
+	112, // 46: platform.v1.RebootVMResponse.status:type_name -> platform.v1.Status
+	112, // 47: platform.v1.SuspendVMResponse.status:type_name -> platform.v1.Status
+	112, // 48: platform.v1.ResumeVMResponse.status:type_name -> platform.v1.Status
+	112, // 49: platform.v1.DeleteVMResponse.status:type_name -> platform.v1.Status
 	16,  // 50: platform.v1.GetVMResponse.vm:type_name -> platform.v1.VM
-	110, // 51: platform.v1.ListVMsRequest.selector:type_name -> platform.v1.LabelSelector
-	111, // 52: platform.v1.ListVMsRequest.pagination:type_name -> platform.v1.PaginationRequest
+	113, // 51: platform.v1.ListVMsRequest.selector:type_name -> platform.v1.LabelSelector
+	114, // 52: platform.v1.ListVMsRequest.pagination:type_name -> platform.v1.PaginationRequest
 	0,   // 53: platform.v1.ListVMsRequest.states:type_name -> platform.v1.VMState
 	16,  // 54: platform.v1.ListVMsResponse.vms:type_name -> platform.v1.VM
-	112, // 55: platform.v1.ListVMsResponse.pagination:type_name -> platform.v1.PaginationResponse
-	107, // 56: platform.v1.GetVMLogsRequest.since:type_name -> google.protobuf.Timestamp
-	17,  // 57: platform.v1.VMMetricsResponse.metrics:type_name -> platform.v1.VMMetrics
-	11,  // 58: platform.v1.AttachDiskRequest.disk:type_name -> platform.v1.DiskConfig
-	109, // 59: platform.v1.AttachDiskResponse.status:type_name -> platform.v1.Status
-	109, // 60: platform.v1.DetachDiskResponse.status:type_name -> platform.v1.Status
-	109, // 61: platform.v1.ResizeDiskResponse.status:type_name -> platform.v1.Status
-	18,  // 62: platform.v1.CreateSnapshotRequest.config:type_name -> platform.v1.SnapshotConfig
-	109, // 63: platform.v1.CreateSnapshotResponse.status:type_name -> platform.v1.Status
-	19,  // 64: platform.v1.CreateSnapshotResponse.snapshot:type_name -> platform.v1.Snapshot
-	109, // 65: platform.v1.RestoreSnapshotResponse.status:type_name -> platform.v1.Status
-	109, // 66: platform.v1.DeleteSnapshotResponse.status:type_name -> platform.v1.Status
-	19,  // 67: platform.v1.ListSnapshotsResponse.snapshots:type_name -> platform.v1.Snapshot
-	19,  // 68: platform.v1.GetSnapshotResponse.snapshot:type_name -> platform.v1.Snapshot
-	109, // 69: platform.v1.MigrateVMResponse.status:type_name -> platform.v1.Status
-	71,  // 70: platform.v1.VMMigrationSpec.interfaces:type_name -> platform.v1.VMMigrationInterface
-	70,  // 71: platform.v1.PrepareMigrationRequest.spec:type_name -> platform.v1.VMMigrationSpec
-	109, // 72: platform.v1.PrepareMigrationResponse.status:type_name -> platform.v1.Status
-	109, // 73: platform.v1.FinalizeMigrationResponse.status:type_name -> platform.v1.Status
-	23,  // 74: platform.v1.CreateContainerRequest.config:type_name -> platform.v1.ContainerConfig
-	109, // 75: platform.v1.CreateContainerResponse.status:type_name -> platform.v1.Status
-	24,  // 76: platform.v1.CreateContainerResponse.container:type_name -> platform.v1.Container
-	109, // 77: platform.v1.StartContainerResponse.status:type_name -> platform.v1.Status
-	109, // 78: platform.v1.StopContainerResponse.status:type_name -> platform.v1.Status
-	109, // 79: platform.v1.DeleteContainerResponse.status:type_name -> platform.v1.Status
-	24,  // 80: platform.v1.GetContainerResponse.container:type_name -> platform.v1.Container
-	110, // 81: platform.v1.ListContainersRequest.selector:type_name -> platform.v1.LabelSelector
-	111, // 82: platform.v1.ListContainersRequest.pagination:type_name -> platform.v1.PaginationRequest
-	7,   // 83: platform.v1.ListContainersRequest.states:type_name -> platform.v1.ContainerState
-	24,  // 84: platform.v1.ListContainersResponse.containers:type_name -> platform.v1.Container
-	112, // 85: platform.v1.ListContainersResponse.pagination:type_name -> platform.v1.PaginationResponse
-	22,  // 86: platform.v1.ExecContainerRequest.env:type_name -> platform.v1.EnvVar
-	109, // 87: platform.v1.ExecContainerResponse.status:type_name -> platform.v1.Status
-	107, // 88: platform.v1.GetContainerLogsRequest.since:type_name -> google.protobuf.Timestamp
-	107, // 89: platform.v1.GetContainerLogsRequest.until:type_name -> google.protobuf.Timestamp
-	25,  // 90: platform.v1.ContainerMetricsResponse.metrics:type_name -> platform.v1.ContainerMetrics
-	113, // 91: platform.v1.AttestVMRequest.pcr_bank:type_name -> platform.v1.PCRBank
-	109, // 92: platform.v1.AttestVMResponse.status:type_name -> platform.v1.Status
-	114, // 93: platform.v1.AttestVMResponse.pcr_values:type_name -> platform.v1.PCRValue
-	114, // 94: platform.v1.VerifyVMAttestationRequest.expected_pcrs:type_name -> platform.v1.PCRValue
-	109, // 95: platform.v1.VerifyVMAttestationResponse.status:type_name -> platform.v1.Status
-	114, // 96: platform.v1.VerifyVMAttestationResponse.actual_pcrs:type_name -> platform.v1.PCRValue
-	113, // 97: platform.v1.AttestContainerRequest.pcr_bank:type_name -> platform.v1.PCRBank
-	109, // 98: platform.v1.AttestContainerResponse.status:type_name -> platform.v1.Status
-	114, // 99: platform.v1.AttestContainerResponse.pcr_values:type_name -> platform.v1.PCRValue
-	107, // 100: platform.v1.AttestContainerResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30,  // 101: platform.v1.ComputeService.CreateVM:input_type -> platform.v1.CreateVMRequest
-	32,  // 102: platform.v1.ComputeService.StartVM:input_type -> platform.v1.StartVMRequest
-	34,  // 103: platform.v1.ComputeService.StopVM:input_type -> platform.v1.StopVMRequest
-	36,  // 104: platform.v1.ComputeService.RebootVM:input_type -> platform.v1.RebootVMRequest
-	38,  // 105: platform.v1.ComputeService.SuspendVM:input_type -> platform.v1.SuspendVMRequest
-	40,  // 106: platform.v1.ComputeService.ResumeVM:input_type -> platform.v1.ResumeVMRequest
-	42,  // 107: platform.v1.ComputeService.DeleteVM:input_type -> platform.v1.DeleteVMRequest
-	44,  // 108: platform.v1.ComputeService.GetVM:input_type -> platform.v1.GetVMRequest
-	46,  // 109: platform.v1.ComputeService.ListVMs:input_type -> platform.v1.ListVMsRequest
-	48,  // 110: platform.v1.ComputeService.AttachVMConsole:input_type -> platform.v1.AttachVMConsoleRequest
-	27,  // 111: platform.v1.ComputeService.SendVMConsoleInput:input_type -> platform.v1.ConsoleInput
-	49,  // 112: platform.v1.ComputeService.GetVMLogs:input_type -> platform.v1.GetVMLogsRequest
-	50,  // 113: platform.v1.ComputeService.GetVMMetrics:input_type -> platform.v1.GetVMMetricsRequest
-	52,  // 114: platform.v1.ComputeService.AttachDisk:input_type -> platform.v1.AttachDiskRequest
-	54,  // 115: platform.v1.ComputeService.DetachDisk:input_type -> platform.v1.DetachDiskRequest
-	56,  // 116: platform.v1.ComputeService.ResizeDisk:input_type -> platform.v1.ResizeDiskRequest
-	58,  // 117: platform.v1.ComputeService.CreateSnapshot:input_type -> platform.v1.CreateSnapshotRequest
-	60,  // 118: platform.v1.ComputeService.RestoreSnapshot:input_type -> platform.v1.RestoreSnapshotRequest
-	62,  // 119: platform.v1.ComputeService.DeleteSnapshot:input_type -> platform.v1.DeleteSnapshotRequest
-	64,  // 120: platform.v1.ComputeService.ListSnapshots:input_type -> platform.v1.ListSnapshotsRequest
-	66,  // 121: platform.v1.ComputeService.GetSnapshot:input_type -> platform.v1.GetSnapshotRequest
-	68,  // 122: platform.v1.ComputeService.MigrateVM:input_type -> platform.v1.MigrateVMRequest
-	72,  // 123: platform.v1.ComputeService.PrepareMigration:input_type -> platform.v1.PrepareMigrationRequest
-	74,  // 124: platform.v1.ComputeService.FinalizeMigration:input_type -> platform.v1.FinalizeMigrationRequest
-	76,  // 125: platform.v1.ComputeService.CreateContainer:input_type -> platform.v1.CreateContainerRequest
-	78,  // 126: platform.v1.ComputeService.StartContainer:input_type -> platform.v1.StartContainerRequest
-	80,  // 127: platform.v1.ComputeService.StopContainer:input_type -> platform.v1.StopContainerRequest
-	82,  // 128: platform.v1.ComputeService.DeleteContainer:input_type -> platform.v1.DeleteContainerRequest
-	84,  // 129: platform.v1.ComputeService.GetContainer:input_type -> platform.v1.GetContainerRequest
-	86,  // 130: platform.v1.ComputeService.ListContainers:input_type -> platform.v1.ListContainersRequest
-	88,  // 131: platform.v1.ComputeService.AttachContainer:input_type -> platform.v1.AttachContainerRequest
-	89,  // 132: platform.v1.ComputeService.ExecContainer:input_type -> platform.v1.ExecContainerRequest
-	91,  // 133: platform.v1.ComputeService.GetContainerLogs:input_type -> platform.v1.GetContainerLogsRequest
-	92,  // 134: platform.v1.ComputeService.GetContainerMetrics:input_type -> platform.v1.GetContainerMetricsRequest
-	94,  // 135: platform.v1.ComputeService.AttestVM:input_type -> platform.v1.AttestVMRequest
-	96,  // 136: platform.v1.ComputeService.VerifyVMAttestation:input_type -> platform.v1.VerifyVMAttestationRequest
-	98,  // 137: platform.v1.ComputeService.AttestContainer:input_type -> platform.v1.AttestContainerRequest
-	31,  // 138: platform.v1.ComputeService.CreateVM:output_type -> platform.v1.CreateVMResponse
-	33,  // 139: platform.v1.ComputeService.StartVM:output_type -> platform.v1.StartVMResponse
-	35,  // 140: platform.v1.ComputeService.StopVM:output_type -> platform.v1.StopVMResponse
-	37,  // 141: platform.v1.ComputeService.RebootVM:output_type -> platform.v1.RebootVMResponse
-	39,  // 142: platform.v1.ComputeService.SuspendVM:output_type -> platform.v1.SuspendVMResponse
-	41,  // 143: platform.v1.ComputeService.ResumeVM:output_type -> platform.v1.ResumeVMResponse
-	43,  // 144: platform.v1.ComputeService.DeleteVM:output_type -> platform.v1.DeleteVMResponse
-	45,  // 145: platform.v1.ComputeService.GetVM:output_type -> platform.v1.GetVMResponse
-	47,  // 146: platform.v1.ComputeService.ListVMs:output_type -> platform.v1.ListVMsResponse
-	26,  // 147: platform.v1.ComputeService.AttachVMConsole:output_type -> platform.v1.ConsoleOutput
-	28,  // 148: platform.v1.ComputeService.SendVMConsoleInput:output_type -> platform.v1.ConsoleInputResponse
-	29,  // 149: platform.v1.ComputeService.GetVMLogs:output_type -> platform.v1.LogEntry
-	51,  // 150: platform.v1.ComputeService.GetVMMetrics:output_type -> platform.v1.VMMetricsResponse
-	53,  // 151: platform.v1.ComputeService.AttachDisk:output_type -> platform.v1.AttachDiskResponse
-	55,  // 152: platform.v1.ComputeService.DetachDisk:output_type -> platform.v1.DetachDiskResponse
-	57,  // 153: platform.v1.ComputeService.ResizeDisk:output_type -> platform.v1.ResizeDiskResponse
-	59,  // 154: platform.v1.ComputeService.CreateSnapshot:output_type -> platform.v1.CreateSnapshotResponse
-	61,  // 155: platform.v1.ComputeService.RestoreSnapshot:output_type -> platform.v1.RestoreSnapshotResponse
-	63,  // 156: platform.v1.ComputeService.DeleteSnapshot:output_type -> platform.v1.DeleteSnapshotResponse
-	65,  // 157: platform.v1.ComputeService.ListSnapshots:output_type -> platform.v1.ListSnapshotsResponse
-	67,  // 158: platform.v1.ComputeService.GetSnapshot:output_type -> platform.v1.GetSnapshotResponse
-	69,  // 159: platform.v1.ComputeService.MigrateVM:output_type -> platform.v1.MigrateVMResponse
-	73,  // 160: platform.v1.ComputeService.PrepareMigration:output_type -> platform.v1.PrepareMigrationResponse
-	75,  // 161: platform.v1.ComputeService.FinalizeMigration:output_type -> platform.v1.FinalizeMigrationResponse
-	77,  // 162: platform.v1.ComputeService.CreateContainer:output_type -> platform.v1.CreateContainerResponse
-	79,  // 163: platform.v1.ComputeService.StartContainer:output_type -> platform.v1.StartContainerResponse
-	81,  // 164: platform.v1.ComputeService.StopContainer:output_type -> platform.v1.StopContainerResponse
-	83,  // 165: platform.v1.ComputeService.DeleteContainer:output_type -> platform.v1.DeleteContainerResponse
-	85,  // 166: platform.v1.ComputeService.GetContainer:output_type -> platform.v1.GetContainerResponse
-	87,  // 167: platform.v1.ComputeService.ListContainers:output_type -> platform.v1.ListContainersResponse
-	26,  // 168: platform.v1.ComputeService.AttachContainer:output_type -> platform.v1.ConsoleOutput
-	90,  // 169: platform.v1.ComputeService.ExecContainer:output_type -> platform.v1.ExecContainerResponse
-	29,  // 170: platform.v1.ComputeService.GetContainerLogs:output_type -> platform.v1.LogEntry
-	93,  // 171: platform.v1.ComputeService.GetContainerMetrics:output_type -> platform.v1.ContainerMetricsResponse
-	95,  // 172: platform.v1.ComputeService.AttestVM:output_type -> platform.v1.AttestVMResponse
-	97,  // 173: platform.v1.ComputeService.VerifyVMAttestation:output_type -> platform.v1.VerifyVMAttestationResponse
-	99,  // 174: platform.v1.ComputeService.AttestContainer:output_type -> platform.v1.AttestContainerResponse
-	138, // [138:175] is the sub-list for method output_type
-	101, // [101:138] is the sub-list for method input_type
-	101, // [101:101] is the sub-list for extension type_name
-	101, // [101:101] is the sub-list for extension extendee
-	0,   // [0:101] is the sub-list for field type_name
+	115, // 55: platform.v1.ListVMsResponse.pagination:type_name -> platform.v1.PaginationResponse
+	110, // 56: platform.v1.GetVMLogsRequest.since:type_name -> google.protobuf.Timestamp
+	110, // 57: platform.v1.ReadVMLogsRequest.since:type_name -> google.protobuf.Timestamp
+	110, // 58: platform.v1.ReadVMLogsRequest.until:type_name -> google.protobuf.Timestamp
+	29,  // 59: platform.v1.ReadLogsResponse.entries:type_name -> platform.v1.LogEntry
+	17,  // 60: platform.v1.VMMetricsResponse.metrics:type_name -> platform.v1.VMMetrics
+	11,  // 61: platform.v1.AttachDiskRequest.disk:type_name -> platform.v1.DiskConfig
+	112, // 62: platform.v1.AttachDiskResponse.status:type_name -> platform.v1.Status
+	112, // 63: platform.v1.DetachDiskResponse.status:type_name -> platform.v1.Status
+	112, // 64: platform.v1.ResizeDiskResponse.status:type_name -> platform.v1.Status
+	18,  // 65: platform.v1.CreateSnapshotRequest.config:type_name -> platform.v1.SnapshotConfig
+	112, // 66: platform.v1.CreateSnapshotResponse.status:type_name -> platform.v1.Status
+	19,  // 67: platform.v1.CreateSnapshotResponse.snapshot:type_name -> platform.v1.Snapshot
+	112, // 68: platform.v1.RestoreSnapshotResponse.status:type_name -> platform.v1.Status
+	112, // 69: platform.v1.DeleteSnapshotResponse.status:type_name -> platform.v1.Status
+	19,  // 70: platform.v1.ListSnapshotsResponse.snapshots:type_name -> platform.v1.Snapshot
+	19,  // 71: platform.v1.GetSnapshotResponse.snapshot:type_name -> platform.v1.Snapshot
+	112, // 72: platform.v1.MigrateVMResponse.status:type_name -> platform.v1.Status
+	73,  // 73: platform.v1.VMMigrationSpec.interfaces:type_name -> platform.v1.VMMigrationInterface
+	72,  // 74: platform.v1.PrepareMigrationRequest.spec:type_name -> platform.v1.VMMigrationSpec
+	112, // 75: platform.v1.PrepareMigrationResponse.status:type_name -> platform.v1.Status
+	112, // 76: platform.v1.FinalizeMigrationResponse.status:type_name -> platform.v1.Status
+	23,  // 77: platform.v1.CreateContainerRequest.config:type_name -> platform.v1.ContainerConfig
+	112, // 78: platform.v1.CreateContainerResponse.status:type_name -> platform.v1.Status
+	24,  // 79: platform.v1.CreateContainerResponse.container:type_name -> platform.v1.Container
+	112, // 80: platform.v1.StartContainerResponse.status:type_name -> platform.v1.Status
+	112, // 81: platform.v1.StopContainerResponse.status:type_name -> platform.v1.Status
+	112, // 82: platform.v1.DeleteContainerResponse.status:type_name -> platform.v1.Status
+	24,  // 83: platform.v1.GetContainerResponse.container:type_name -> platform.v1.Container
+	113, // 84: platform.v1.ListContainersRequest.selector:type_name -> platform.v1.LabelSelector
+	114, // 85: platform.v1.ListContainersRequest.pagination:type_name -> platform.v1.PaginationRequest
+	7,   // 86: platform.v1.ListContainersRequest.states:type_name -> platform.v1.ContainerState
+	24,  // 87: platform.v1.ListContainersResponse.containers:type_name -> platform.v1.Container
+	115, // 88: platform.v1.ListContainersResponse.pagination:type_name -> platform.v1.PaginationResponse
+	22,  // 89: platform.v1.ExecContainerRequest.env:type_name -> platform.v1.EnvVar
+	112, // 90: platform.v1.ExecContainerResponse.status:type_name -> platform.v1.Status
+	110, // 91: platform.v1.GetContainerLogsRequest.since:type_name -> google.protobuf.Timestamp
+	110, // 92: platform.v1.GetContainerLogsRequest.until:type_name -> google.protobuf.Timestamp
+	110, // 93: platform.v1.ReadContainerLogsRequest.since:type_name -> google.protobuf.Timestamp
+	110, // 94: platform.v1.ReadContainerLogsRequest.until:type_name -> google.protobuf.Timestamp
+	25,  // 95: platform.v1.ContainerMetricsResponse.metrics:type_name -> platform.v1.ContainerMetrics
+	116, // 96: platform.v1.AttestVMRequest.pcr_bank:type_name -> platform.v1.PCRBank
+	112, // 97: platform.v1.AttestVMResponse.status:type_name -> platform.v1.Status
+	117, // 98: platform.v1.AttestVMResponse.pcr_values:type_name -> platform.v1.PCRValue
+	117, // 99: platform.v1.VerifyVMAttestationRequest.expected_pcrs:type_name -> platform.v1.PCRValue
+	112, // 100: platform.v1.VerifyVMAttestationResponse.status:type_name -> platform.v1.Status
+	117, // 101: platform.v1.VerifyVMAttestationResponse.actual_pcrs:type_name -> platform.v1.PCRValue
+	116, // 102: platform.v1.AttestContainerRequest.pcr_bank:type_name -> platform.v1.PCRBank
+	112, // 103: platform.v1.AttestContainerResponse.status:type_name -> platform.v1.Status
+	117, // 104: platform.v1.AttestContainerResponse.pcr_values:type_name -> platform.v1.PCRValue
+	110, // 105: platform.v1.AttestContainerResponse.timestamp:type_name -> google.protobuf.Timestamp
+	30,  // 106: platform.v1.ComputeService.CreateVM:input_type -> platform.v1.CreateVMRequest
+	32,  // 107: platform.v1.ComputeService.StartVM:input_type -> platform.v1.StartVMRequest
+	34,  // 108: platform.v1.ComputeService.StopVM:input_type -> platform.v1.StopVMRequest
+	36,  // 109: platform.v1.ComputeService.RebootVM:input_type -> platform.v1.RebootVMRequest
+	38,  // 110: platform.v1.ComputeService.SuspendVM:input_type -> platform.v1.SuspendVMRequest
+	40,  // 111: platform.v1.ComputeService.ResumeVM:input_type -> platform.v1.ResumeVMRequest
+	42,  // 112: platform.v1.ComputeService.DeleteVM:input_type -> platform.v1.DeleteVMRequest
+	44,  // 113: platform.v1.ComputeService.GetVM:input_type -> platform.v1.GetVMRequest
+	46,  // 114: platform.v1.ComputeService.ListVMs:input_type -> platform.v1.ListVMsRequest
+	48,  // 115: platform.v1.ComputeService.AttachVMConsole:input_type -> platform.v1.AttachVMConsoleRequest
+	27,  // 116: platform.v1.ComputeService.SendVMConsoleInput:input_type -> platform.v1.ConsoleInput
+	49,  // 117: platform.v1.ComputeService.GetVMLogs:input_type -> platform.v1.GetVMLogsRequest
+	50,  // 118: platform.v1.ComputeService.ReadVMLogs:input_type -> platform.v1.ReadVMLogsRequest
+	52,  // 119: platform.v1.ComputeService.GetVMMetrics:input_type -> platform.v1.GetVMMetricsRequest
+	54,  // 120: platform.v1.ComputeService.AttachDisk:input_type -> platform.v1.AttachDiskRequest
+	56,  // 121: platform.v1.ComputeService.DetachDisk:input_type -> platform.v1.DetachDiskRequest
+	58,  // 122: platform.v1.ComputeService.ResizeDisk:input_type -> platform.v1.ResizeDiskRequest
+	60,  // 123: platform.v1.ComputeService.CreateSnapshot:input_type -> platform.v1.CreateSnapshotRequest
+	62,  // 124: platform.v1.ComputeService.RestoreSnapshot:input_type -> platform.v1.RestoreSnapshotRequest
+	64,  // 125: platform.v1.ComputeService.DeleteSnapshot:input_type -> platform.v1.DeleteSnapshotRequest
+	66,  // 126: platform.v1.ComputeService.ListSnapshots:input_type -> platform.v1.ListSnapshotsRequest
+	68,  // 127: platform.v1.ComputeService.GetSnapshot:input_type -> platform.v1.GetSnapshotRequest
+	70,  // 128: platform.v1.ComputeService.MigrateVM:input_type -> platform.v1.MigrateVMRequest
+	74,  // 129: platform.v1.ComputeService.PrepareMigration:input_type -> platform.v1.PrepareMigrationRequest
+	76,  // 130: platform.v1.ComputeService.FinalizeMigration:input_type -> platform.v1.FinalizeMigrationRequest
+	78,  // 131: platform.v1.ComputeService.CreateContainer:input_type -> platform.v1.CreateContainerRequest
+	80,  // 132: platform.v1.ComputeService.StartContainer:input_type -> platform.v1.StartContainerRequest
+	82,  // 133: platform.v1.ComputeService.StopContainer:input_type -> platform.v1.StopContainerRequest
+	84,  // 134: platform.v1.ComputeService.DeleteContainer:input_type -> platform.v1.DeleteContainerRequest
+	86,  // 135: platform.v1.ComputeService.GetContainer:input_type -> platform.v1.GetContainerRequest
+	88,  // 136: platform.v1.ComputeService.ListContainers:input_type -> platform.v1.ListContainersRequest
+	90,  // 137: platform.v1.ComputeService.AttachContainer:input_type -> platform.v1.AttachContainerRequest
+	91,  // 138: platform.v1.ComputeService.ExecContainer:input_type -> platform.v1.ExecContainerRequest
+	93,  // 139: platform.v1.ComputeService.GetContainerLogs:input_type -> platform.v1.GetContainerLogsRequest
+	94,  // 140: platform.v1.ComputeService.ReadContainerLogs:input_type -> platform.v1.ReadContainerLogsRequest
+	95,  // 141: platform.v1.ComputeService.GetContainerMetrics:input_type -> platform.v1.GetContainerMetricsRequest
+	97,  // 142: platform.v1.ComputeService.AttestVM:input_type -> platform.v1.AttestVMRequest
+	99,  // 143: platform.v1.ComputeService.VerifyVMAttestation:input_type -> platform.v1.VerifyVMAttestationRequest
+	101, // 144: platform.v1.ComputeService.AttestContainer:input_type -> platform.v1.AttestContainerRequest
+	31,  // 145: platform.v1.ComputeService.CreateVM:output_type -> platform.v1.CreateVMResponse
+	33,  // 146: platform.v1.ComputeService.StartVM:output_type -> platform.v1.StartVMResponse
+	35,  // 147: platform.v1.ComputeService.StopVM:output_type -> platform.v1.StopVMResponse
+	37,  // 148: platform.v1.ComputeService.RebootVM:output_type -> platform.v1.RebootVMResponse
+	39,  // 149: platform.v1.ComputeService.SuspendVM:output_type -> platform.v1.SuspendVMResponse
+	41,  // 150: platform.v1.ComputeService.ResumeVM:output_type -> platform.v1.ResumeVMResponse
+	43,  // 151: platform.v1.ComputeService.DeleteVM:output_type -> platform.v1.DeleteVMResponse
+	45,  // 152: platform.v1.ComputeService.GetVM:output_type -> platform.v1.GetVMResponse
+	47,  // 153: platform.v1.ComputeService.ListVMs:output_type -> platform.v1.ListVMsResponse
+	26,  // 154: platform.v1.ComputeService.AttachVMConsole:output_type -> platform.v1.ConsoleOutput
+	28,  // 155: platform.v1.ComputeService.SendVMConsoleInput:output_type -> platform.v1.ConsoleInputResponse
+	29,  // 156: platform.v1.ComputeService.GetVMLogs:output_type -> platform.v1.LogEntry
+	51,  // 157: platform.v1.ComputeService.ReadVMLogs:output_type -> platform.v1.ReadLogsResponse
+	53,  // 158: platform.v1.ComputeService.GetVMMetrics:output_type -> platform.v1.VMMetricsResponse
+	55,  // 159: platform.v1.ComputeService.AttachDisk:output_type -> platform.v1.AttachDiskResponse
+	57,  // 160: platform.v1.ComputeService.DetachDisk:output_type -> platform.v1.DetachDiskResponse
+	59,  // 161: platform.v1.ComputeService.ResizeDisk:output_type -> platform.v1.ResizeDiskResponse
+	61,  // 162: platform.v1.ComputeService.CreateSnapshot:output_type -> platform.v1.CreateSnapshotResponse
+	63,  // 163: platform.v1.ComputeService.RestoreSnapshot:output_type -> platform.v1.RestoreSnapshotResponse
+	65,  // 164: platform.v1.ComputeService.DeleteSnapshot:output_type -> platform.v1.DeleteSnapshotResponse
+	67,  // 165: platform.v1.ComputeService.ListSnapshots:output_type -> platform.v1.ListSnapshotsResponse
+	69,  // 166: platform.v1.ComputeService.GetSnapshot:output_type -> platform.v1.GetSnapshotResponse
+	71,  // 167: platform.v1.ComputeService.MigrateVM:output_type -> platform.v1.MigrateVMResponse
+	75,  // 168: platform.v1.ComputeService.PrepareMigration:output_type -> platform.v1.PrepareMigrationResponse
+	77,  // 169: platform.v1.ComputeService.FinalizeMigration:output_type -> platform.v1.FinalizeMigrationResponse
+	79,  // 170: platform.v1.ComputeService.CreateContainer:output_type -> platform.v1.CreateContainerResponse
+	81,  // 171: platform.v1.ComputeService.StartContainer:output_type -> platform.v1.StartContainerResponse
+	83,  // 172: platform.v1.ComputeService.StopContainer:output_type -> platform.v1.StopContainerResponse
+	85,  // 173: platform.v1.ComputeService.DeleteContainer:output_type -> platform.v1.DeleteContainerResponse
+	87,  // 174: platform.v1.ComputeService.GetContainer:output_type -> platform.v1.GetContainerResponse
+	89,  // 175: platform.v1.ComputeService.ListContainers:output_type -> platform.v1.ListContainersResponse
+	26,  // 176: platform.v1.ComputeService.AttachContainer:output_type -> platform.v1.ConsoleOutput
+	92,  // 177: platform.v1.ComputeService.ExecContainer:output_type -> platform.v1.ExecContainerResponse
+	29,  // 178: platform.v1.ComputeService.GetContainerLogs:output_type -> platform.v1.LogEntry
+	51,  // 179: platform.v1.ComputeService.ReadContainerLogs:output_type -> platform.v1.ReadLogsResponse
+	96,  // 180: platform.v1.ComputeService.GetContainerMetrics:output_type -> platform.v1.ContainerMetricsResponse
+	98,  // 181: platform.v1.ComputeService.AttestVM:output_type -> platform.v1.AttestVMResponse
+	100, // 182: platform.v1.ComputeService.VerifyVMAttestation:output_type -> platform.v1.VerifyVMAttestationResponse
+	102, // 183: platform.v1.ComputeService.AttestContainer:output_type -> platform.v1.AttestContainerResponse
+	145, // [145:184] is the sub-list for method output_type
+	106, // [106:145] is the sub-list for method input_type
+	106, // [106:106] is the sub-list for extension type_name
+	106, // [106:106] is the sub-list for extension extendee
+	0,   // [0:106] is the sub-list for field type_name
 }
 
 func init() { file_compute_proto_init() }
@@ -7190,7 +7456,7 @@ func file_compute_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_compute_proto_rawDesc), len(file_compute_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   97,
+			NumMessages:   100,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
