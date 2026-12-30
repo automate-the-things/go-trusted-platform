@@ -1097,6 +1097,15 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &macNotFound) {
 		return status.Error(codes.NotFound, macNotFound.Error())
 	}
+	// A read the controller failed says nothing about the addresses, so it is
+	// neither of the two above and the caller may try again.
+	var macRead bmc.ErrMACRead
+	if errors.As(err, &macRead) {
+		s.logger.Error("bmc grpc: operation failed",
+			slog.String("operation", operation),
+			slog.String("error", macRead.Error()))
+		return status.Error(codes.Unavailable, macRead.Error())
+	}
 	var connFailed bmc.ErrConnectionFailed
 	if errors.As(err, &connFailed) {
 		return status.Error(codes.Unavailable, connFailed.Error())

@@ -1073,6 +1073,7 @@ func TestDiscoverMACs(t *testing.T) {
 		{name: "success", path: "/bmc/42/macs", macs: []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}, wantStatus: http.StatusOK},
 		{name: "unsupported_controller", path: "/bmc/42/macs", err: bmcpkg.ErrMACDiscoveryUnsupported{Protocol: bmcpkg.ProtocolIPMI}, wantStatus: http.StatusNotImplemented},
 		{name: "no_mac_found", path: "/bmc/42/macs", err: bmcpkg.ErrMACNotFound{}, wantStatus: http.StatusNotFound},
+		{name: "failed_read", path: "/bmc/42/macs", err: bmcpkg.ErrMACRead{Address: "192.0.2.1", Cause: errors.New("x")}, wantStatus: http.StatusBadGateway},
 		{name: "profile_not_found", path: "/bmc/42/macs", err: bmcpkg.ErrProfileNotFound{ProfileID: 42}, wantStatus: http.StatusNotFound},
 		{name: "invalid_profile_id", path: "/bmc/abc/macs", wantStatus: http.StatusBadRequest},
 	} {

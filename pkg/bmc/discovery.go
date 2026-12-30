@@ -94,9 +94,12 @@ func DiscoverMAC(ctx context.Context, config *Config, logger *slog.Logger) (stri
 // so an endpoint that turns out not to be a BMC never sees the operator's
 // password. See discoverMACsRedfishSpeculative.
 //
-// Only when both the OEM path and that conversation fail do we surface
-// ErrMACDiscoveryUnsupported, signalling the caller must provide MACs
-// manually in the bootstrap config.
+// ErrMACDiscoveryUnsupported says the controller has no way to report the
+// addresses, so the caller must provide them: a Redfish controller without
+// the EthernetInterfaces collection, or an IPMI one where the OEM path fails
+// and no Redfish service answers with addresses. ErrMACRead says the read
+// failed and may be tried again. ErrMACNotFound says the collection was read
+// and holds no address.
 func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	if config == nil {
 		return nil, ErrNilConfig{}
@@ -145,6 +148,14 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
+		// Past its interfaces the endpoint is a Redfish service that serves
+		// them, so its failure is not the lack of a way to discover. A peer
+		// that is not the one identified was never such a service.
+		var read ErrMACRead
+		var otherPeer ErrPeerPinMismatch
+		if errors.As(err, &read) && read.Path != "" && !errors.As(err, &otherPeer) {
+			return nil, read
+		}
 		return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolIPMI}
 	default:
 		return nil, ErrInvalidConfig{Field: "protocol", Reason: "unsupported protocol: " + string(config.Protocol)}
@@ -156,7 +167,7 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 func discoverMACsRedfish(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	rc, err := newRedfishClient(config, logger)
 	if err != nil {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 	defer rc.Close()
 
@@ -184,7 +195,7 @@ func discoverMACsRedfish(ctx context.Context, config *Config, logger *slog.Logge
 func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	rc, err := newRedfishClient(config, logger, withPinnedPeer())
 	if err != nil {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 	defer rc.Close()
 
@@ -195,10 +206,18 @@ func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger 
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 
 	return macsFromRedfish(ctx, rc, config, logger)
+}
+
+// collectionAbsent reports whether err is a controller's answer that it does
+// not serve the resource asked for, as opposed to a read that failed.
+func collectionAbsent(err error) bool {
+	var refused ErrRedfishRequest
+	return errors.As(err, &refused) &&
+		(refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusNotImplemented)
 }
 
 // redfishMaxInterfacePages bounds a walk of the EthernetInterfaces collection
@@ -215,12 +234,12 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 
 	systemPath := rc.getSystemPath()
 	if systemPath == "" {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolRedfish}
 	}
 
 	var macs []string
@@ -235,8 +254,8 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 			logger.Debug("bmc: failed to fetch EthernetInterfaces",
 				slog.String("address", config.Address),
 				slog.String("error", err.Error()))
-			if len(pages) == 0 {
-				return nil, ErrMACNotFound{Address: config.Address}
+			if len(pages) == 0 && collectionAbsent(err) {
+				return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolRedfish}
 			}
 			return nil, ErrMACRead{Address: config.Address, Path: page, Cause: err}
 		}
