@@ -482,3 +482,86 @@ func createCertWithoutPolicies(t *testing.T) *x509.Certificate {
 
 	return cert
 }
+
+func TestParseCertificatePolicies_TrailingData(t *testing.T) {
+	// Test the trailing data error case
+	// Create valid policy data followed by garbage
+	type policyInfo struct {
+		PolicyIdentifier asn1.ObjectIdentifier
+	}
+
+	policies := []policyInfo{
+		{PolicyIdentifier: asn1.ObjectIdentifier{1, 2, 3, 4}},
+	}
+
+	validData, err := asn1.Marshal(policies)
+	require.NoError(t, err)
+
+	// Append trailing garbage
+	dataWithTrailing := append(validData, []byte("garbage")...)
+
+	oids, err := parseCertificatePolicies(dataWithTrailing)
+	assert.Error(t, err)
+	assert.Nil(t, oids)
+	assert.IsType(t, ErrCertInvalid{}, err)
+}
+
+func TestParseCertificatePolicies_InvalidData(t *testing.T) {
+	// Test with completely invalid ASN.1 data
+	invalidData := []byte{0xFF, 0xFF, 0xFF}
+
+	oids, err := parseCertificatePolicies(invalidData)
+	assert.Error(t, err)
+	assert.Nil(t, oids)
+}
+
+func TestPolicyExtractor_ExtractPolicyInfo_WithOIDs(t *testing.T) {
+	ctx := context.Background()
+	extractor := NewPolicyExtractor()
+
+	// Create a certificate with policy OIDs
+	oid := asn1.ObjectIdentifier{1, 2, 3, 4, 5}
+	cert := createCertWithOIDs(t, []asn1.ObjectIdentifier{oid})
+
+	info, err := extractor.ExtractPolicyInfo(ctx, cert)
+	require.NoError(t, err)
+	assert.NotNil(t, info)
+	assert.True(t, len(info.OIDs) > 0)
+}
+
+func TestOPAEvaluator_Evaluate_ConnectionError(t *testing.T) {
+	ctx := context.Background()
+
+	evaluator := NewOPAEvaluator()
+	// Initialize with invalid endpoint that will fail to connect
+	err := evaluator.Initialize(ctx, "http://localhost:99999", "network/auth")
+	require.NoError(t, err)
+
+	input := &OPAInput{DeviceID: "device-123"}
+	result, err := evaluator.Evaluate(ctx, input)
+	assert.Error(t, err)
+	assert.Nil(t, result)
+	assert.IsType(t, ErrOPAEvaluation{}, err)
+}
+
+// A certificate policies extension with valid data parses.
+func TestParseCertificatePolicies_ValidData(t *testing.T) {
+	// Create valid certificate policies data
+	type policyInfo struct {
+		PolicyIdentifier asn1.ObjectIdentifier
+	}
+
+	policies := []policyInfo{
+		{PolicyIdentifier: asn1.ObjectIdentifier{1, 2, 3, 4}},
+		{PolicyIdentifier: asn1.ObjectIdentifier{1, 2, 3, 5}},
+	}
+
+	validData, err := asn1.Marshal(policies)
+	require.NoError(t, err)
+
+	oids, err := parseCertificatePolicies(validData)
+	require.NoError(t, err)
+	assert.Len(t, oids, 2)
+	assert.True(t, oids[0].Equal(asn1.ObjectIdentifier{1, 2, 3, 4}))
+	assert.True(t, oids[1].Equal(asn1.ObjectIdentifier{1, 2, 3, 5}))
+}
