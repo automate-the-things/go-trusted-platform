@@ -16,7 +16,7 @@ package mcp
 // Ceremony, PIV, FIDO2 and LUKS tool mapping for the MCP transport.
 //
 // The platform_ceremony_*, platform_piv_*, platform_fido2_* and
-// platform_luks_* tools (pkg/api/mcp/phase35_tools.go) take snake_case
+// platform_luks_* tools (pkg/api/mcp/ceremony_piv_luks_fido2_tools.go) take snake_case
 // arguments and carry enums as strings, so the four requests with an enum
 // field build their arguments explicitly. So do the three LUKS requests that
 // name a keyslot: the pb JSON tags omit a zero slot, and keyslot 0 is a real
