@@ -18,10 +18,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,14 +37,15 @@ import (
 )
 
 // writeAuthTestCertificate writes a self-signed certificate and its key as
-// PEM files and returns both paths.
-func writeAuthTestCertificate(t *testing.T) (certPath, keyPath string) {
+// PEM files and returns both paths. The certificate carries dnsNames only.
+func writeAuthTestCertificate(t *testing.T, dnsNames ...string) (certPath, keyPath string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "quicbaas test CA"},
+		DNSNames:              dnsNames,
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		IsCA:                  true,
@@ -105,6 +108,74 @@ func TestQuicbaasTLSConfig_PresentsTheClientCertificate(t *testing.T) {
 	assert.Len(t, cfg.Certificates, 1)
 	assert.NotNil(t, cfg.RootCAs)
 	assert.False(t, cfg.InsecureSkipVerify)
+}
+
+// authTestServerName is the only name in the server certificate of the
+// handshake tests. The clients dial 127.0.0.1, which it does not cover.
+const authTestServerName = "quicbaas.example.com"
+
+// handshakeAsRemoteContext completes one TLS 1.3 handshake between a loopback
+// server that presents certPath and a client configured from remote. It
+// returns the client's error, or else the server's.
+func handshakeAsRemoteContext(
+	t *testing.T, certPath, keyPath string, clientAuth tls.ClientAuthType, remote *cli.RemoteContext,
+) error {
+	t.Helper()
+	clientConfig, err := quicbaasTLSConfig(authFlags(&cli.Context{Type: cli.ContextTypeRemote, Remote: remote}))
+	require.NoError(t, err)
+	require.False(t, clientConfig.InsecureSkipVerify)
+
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	require.NoError(t, err)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, listener.Close()) }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		server := tls.Server(conn, &tls.Config{
+			Certificates: []tls.Certificate{cert}, ClientAuth: clientAuth, MinVersion: tls.VersionTLS13,
+		})
+		err = server.HandshakeContext(ctx)
+		_ = conn.Close()
+		serverErr <- err
+	}()
+
+	conn, err := (&tls.Dialer{Config: clientConfig}).DialContext(ctx, "tcp", listener.Addr().String())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	return <-serverErr
+}
+
+func TestQuicbaasTLSConfig_VerifiesTheServerNameWithTheCAAlone(t *testing.T) {
+	certPath, keyPath := writeAuthTestCertificate(t, authTestServerName)
+	remote := &cli.RemoteContext{CACert: certPath}
+
+	var hostnameErr x509.HostnameError
+	require.ErrorAs(t, handshakeAsRemoteContext(t, certPath, keyPath, tls.NoClientCert, remote), &hostnameErr)
+
+	remote.ServerName = authTestServerName
+	require.NoError(t, handshakeAsRemoteContext(t, certPath, keyPath, tls.NoClientCert, remote))
+}
+
+func TestQuicbaasTLSConfig_VerifiesTheServerNameWithAClientCertificate(t *testing.T) {
+	certPath, keyPath := writeAuthTestCertificate(t, authTestServerName)
+	remote := &cli.RemoteContext{CACert: certPath, ClientCert: certPath, ClientKey: keyPath}
+
+	var hostnameErr x509.HostnameError
+	require.ErrorAs(t, handshakeAsRemoteContext(t, certPath, keyPath, tls.RequireAnyClientCert, remote), &hostnameErr)
+
+	remote.ServerName = authTestServerName
+	require.NoError(t, handshakeAsRemoteContext(t, certPath, keyPath, tls.RequireAnyClientCert, remote))
 }
 
 func TestDefaultAuthClientFactory_RefusesMissingOrBadTLSFiles(t *testing.T) {
