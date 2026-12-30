@@ -17,7 +17,11 @@ package aws
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -332,6 +336,48 @@ func TestReconcile_AnotherAccountsInstancesStayTaken(t *testing.T) {
 		require.ErrorIs(t, err, errUnreachable)
 		assert.Zero(t, cloud.launches)
 	})
+}
+
+// The scope has the endpoint the client uses, wherever the SDK read it, and
+// the account is asked for there.
+func TestScopeOfQuota_EndpointInEffect(t *testing.T) {
+	emulator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = io.WriteString(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`)
+	}))
+	t.Cleanup(emulator.Close)
+	const elsewhere = "http://127.0.0.1:1"
+
+	for name, tc := range map[string]struct {
+		env            map[string]string
+		configured, in string
+	}{
+		"environment, for EC2":          {env: map[string]string{"AWS_ENDPOINT_URL_EC2": emulator.URL}, in: emulator.URL},
+		"environment, for all services": {env: map[string]string{"AWS_ENDPOINT_URL": emulator.URL}, in: emulator.URL},
+		"environment, one for each": {
+			env: map[string]string{"AWS_ENDPOINT_URL_EC2": elsewhere, "AWS_ENDPOINT_URL_STS": emulator.URL}, in: elsewhere,
+		},
+		"platform configuration first": {
+			env: map[string]string{"AWS_ENDPOINT_URL_EC2": elsewhere}, configured: emulator.URL, in: emulator.URL,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+			for _, variable := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_EC2", "AWS_ENDPOINT_URL_STS", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"} {
+				t.Setenv(variable, tc.env[variable])
+			}
+			created, err := New(context.Background(), &compute.OrchestratorConfig{Provider: compute.ProviderAWS, AWS: &compute.AWSProviderConfig{
+				Region: "eu-west-1", AMIID: "ami-1", InstanceType: "m5.large",
+				AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret", Endpoint: tc.configured,
+			}}, nil)
+			require.NoError(t, err)
+			scope, err := created.(*AWSOrchestrator).scopeOfQuota(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, "aws:123456789012:"+url.QueryEscape(tc.in)+":eu-west-1", scope)
+		})
+	}
 }
 
 // Every volume of the AMI is as large as reserved and ends with the instance,

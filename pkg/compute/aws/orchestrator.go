@@ -167,7 +167,7 @@ func New(ctx context.Context, cfg *compute.OrchestratorConfig, deps *compute.Dep
 
 	client := ec2.NewFromConfig(loaded, clientOpts...)
 	o := newOrchestrator(cfg, logger, client)
-	o.account = accountOf(loaded, cfg.AWS.Endpoint)
+	o.account = accountOf(loaded, o.endpoint())
 	return o, nil
 }
 
