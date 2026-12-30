@@ -52,7 +52,9 @@ func mapLBError(err error) error {
 		errors.Is(err, loadbalancer.ErrNoBackends),
 		errors.Is(err, loadbalancer.ErrTooManyBackends),
 		errors.Is(err, loadbalancer.ErrInvalidBackend),
-		errors.Is(err, loadbalancer.ErrDuplicateBackend):
+		errors.Is(err, loadbalancer.ErrDuplicateBackend),
+		errors.Is(err, loadbalancer.ErrBackendFamily),
+		errors.Is(err, loadbalancer.ErrBackendInUse):
 		return rest.ErrLBInvalidVIP{Reason: err.Error()}
 	default:
 		return err
