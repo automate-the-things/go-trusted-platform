@@ -16,6 +16,7 @@ package device
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -982,7 +983,7 @@ func TestService_Create_KeepsTheStoredNetworkPort(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, service.Save(ctx, &entities.Device{ID: 402, Serial: "SN-402", NetworkPortID: "tap-402"}))
 
-	created := &entities.Device{ID: 402, Serial: "SN-402-B"}
+	created := &entities.Device{ID: 402, Serial: "SN-402"}
 	require.NoError(t, service.Create(ctx, created))
 	assert.Equal(t, "tap-402", created.NetworkPortID)
 	stored, err := service.Get(ctx, 402)
@@ -996,6 +997,104 @@ func TestService_Create_KeepsTheStoredNetworkPort(t *testing.T) {
 	stored, err = service.Get(ctx, 402)
 	require.NoError(t, err)
 	assert.Equal(t, "tap-402", stored.NetworkPortID)
+}
+
+// boundDevice is a device as enrollment and activation leave it.
+func boundDevice() *entities.Device {
+	return &entities.Device{
+		ID: 403, Serial: "SN-403", Model: "old", Hostname: "node-403.example",
+		EKCert: "ek-403", AttestPub: "ak-403", State: entities.DeviceStateActivated,
+		NetworkPortID: "tap-403",
+	}
+}
+
+// TestService_BoundDeviceKeepsItsIdentity: neither a create nor an update
+// replaces the serial or the EK certificate of a device with a network port,
+// and a refused one leaves the whole record as it was.
+func TestService_BoundDeviceKeepsItsIdentity(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, boundDevice()))
+	before, err := service.Get(ctx, 403)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		write   func(context.Context, *entities.Device) error
+		request entities.Device
+		field   string
+	}{
+		{"create, another serial", service.Create, entities.Device{Serial: "SN-OTHER", EKCert: "ek-403"}, "serial"},
+		{"create, no serial", service.Create, entities.Device{EKCert: "ek-403"}, "serial"},
+		{"create, another EK certificate", service.Create, entities.Device{Serial: "SN-403", EKCert: "ek-other"}, "ek_cert"},
+		{"update, another serial", service.Update, entities.Device{Serial: "SN-OTHER"}, "serial"},
+		{"update, another EK certificate", service.Update, entities.Device{EKCert: "ek-other"}, "ek_cert"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := tc.request
+			request.ID = 403
+			err := tc.write(ctx, &request)
+			assert.Equal(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: tc.field}, err)
+			after, err := service.Get(ctx, 403)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+	assert.Contains(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: "serial"}.Error(), "device 403")
+}
+
+// TestService_Create_RestoresABoundDevice: a create with the enrolled identity
+// passes. An omitted EK certificate stays recorded, so the next create cannot
+// name another one.
+func TestService_Create_RestoresABoundDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, boundDevice()))
+
+	for _, ek := range []string{"ek-403", "ek-403\n", ""} {
+		require.NoError(t, service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", Model: "new", EKCert: ek}))
+		stored, err := service.Get(ctx, 403)
+		require.NoError(t, err)
+		assert.Equal(t, "new", stored.Model)
+		assert.Equal(t, "ek-403", strings.TrimSpace(stored.EKCert))
+		assert.Equal(t, "tap-403", stored.NetworkPortID)
+	}
+
+	err = service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", EKCert: "ek-other"})
+	assert.Equal(t, ErrBoundDeviceIdentity{DeviceID: 403, Field: "ek_cert"}, err)
+}
+
+// TestService_BoundDeviceGainsAMissingIdentity: a value the record does not
+// hold yet replaces nothing.
+func TestService_BoundDeviceGainsAMissingIdentity(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 404, Hostname: "node-404", NetworkPortID: "tap-404"}))
+
+	require.NoError(t, service.Update(ctx, &entities.Device{ID: 404, Serial: "SN-404", EKCert: "ek-404"}))
+	stored, err := service.Get(ctx, 404)
+	require.NoError(t, err)
+	assert.Equal(t, "SN-404", stored.Serial)
+	assert.Equal(t, "ek-404", stored.EKCert)
+	assert.Equal(t, "tap-404", stored.NetworkPortID)
+}
+
+// TestService_Create_OntoAnUnboundDevice: without a network port the create
+// writes the record it was given.
+func TestService_Create_OntoAnUnboundDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 405, Serial: "SN-405", EKCert: "ek-405"}))
+
+	require.NoError(t, service.Create(ctx, &entities.Device{ID: 405, Serial: "SN-405-B"}))
+	stored, err := service.Get(ctx, 405)
+	require.NoError(t, err)
+	assert.Equal(t, "SN-405-B", stored.Serial)
+	assert.Empty(t, stored.EKCert)
 }
 
 // TestService_Update_NetworkPort: the stored port is accepted, any other is

@@ -97,8 +97,10 @@ func NewService(ds *Datastore) (*Service, error) {
 // path exactly as Save is; it is not a claim that the ID is unused.
 //
 // The network port binding is the exception: a create that names one is
-// ErrNetworkPortNotAssignable, since no activation has confirmed it, and a
-// create onto a record that has one keeps it.
+// ErrNetworkPortNotAssignable, since no activation has confirmed it. A create
+// onto a record that has one restores the same device and keeps the binding; one
+// that would replace the device's serial or EK certificate is
+// ErrBoundDeviceIdentity and leaves the record unchanged.
 func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if device == nil {
 		return ErrNilDevice
@@ -126,24 +128,56 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 
 	s.createLock.Lock()
 	defer s.createLock.Unlock()
-	if err := s.refuseTakenSerial(ctx, device.Serial); err != nil {
-		return err
-	}
-
 	lock := s.writeLock(device.ID)
 	lock.Lock()
 	defer lock.Unlock()
+
+	var bound *entities.Device
 	if callerID {
 		existing, err := s.deviceDAO.Get(ctx, device.ID)
 		if err != nil && !isLookupMiss(err) {
 			return &WrappedError{Msg: "failed to check device network port", Err: err}
 		}
-		if err == nil && existing != nil {
-			device.NetworkPortID = existing.NetworkPortID
+		if err == nil && existing != nil && existing.NetworkPortID != "" {
+			bound = existing
 		}
+	}
+	// The serial a bound device already holds is its own, not a taken one.
+	if bound == nil || device.Serial != bound.Serial {
+		if err := s.refuseTakenSerial(ctx, device.Serial); err != nil {
+			return err
+		}
+	}
+	if bound != nil {
+		// An omitted EK certificate is kept: were it erased, a later create
+		// could name another one for the same port.
+		if device.EKCert == "" {
+			device.EKCert = bound.EKCert
+		}
+		if err := refuseBoundIdentityChange(bound, device); err != nil {
+			return err
+		}
+		device.NetworkPortID = bound.NetworkPortID
 	}
 	if err := s.deviceDAO.Save(ctx, device); err != nil {
 		return &WrappedError{Msg: "failed to save device", Err: err}
+	}
+	return nil
+}
+
+// refuseBoundIdentityChange fails with ErrBoundDeviceIdentity when writing
+// device over stored would replace the serial or the EK certificate of a
+// record with a network port. A value the record does not hold yet may be
+// added. The caller holds the device's write lock.
+func refuseBoundIdentityChange(stored, device *entities.Device) error {
+	if stored.NetworkPortID == "" {
+		return nil
+	}
+	if stored.Serial != "" && device.Serial != stored.Serial {
+		return ErrBoundDeviceIdentity{DeviceID: stored.ID, Field: "serial"}
+	}
+	if stored.EKCert != "" && strings.TrimSpace(device.EKCert) != strings.TrimSpace(stored.EKCert) {
+		return ErrBoundDeviceIdentity{DeviceID: stored.ID, Field: "ek_cert"}
 	}
 	return nil
 }
@@ -332,14 +366,19 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if device.HashAlgoId == 0 {
 		device.HashAlgoId = existing.HashAlgoId
 	}
-	// Model and Serial are legitimately editable, and remain so: a caller
-	// that sends a new value still wins. Restoring only the zero value stops
+	// Model and Serial are editable: a caller that sends a new value wins,
+	// save for the serial of a device with a recorded network port, which
+	// refuseBoundIdentityChange holds below. Restoring only the zero value stops
 	// an omission from erasing the device's identifier.
 	if device.Model == "" {
 		device.Model = existing.Model
 	}
 	if device.Serial == "" {
 		device.Serial = existing.Serial
+	}
+	// Both stay as enrolled while the record has a network port.
+	if err := refuseBoundIdentityChange(existing, device); err != nil {
+		return err
 	}
 
 	device.UpdatedAt = time.Now().UTC()

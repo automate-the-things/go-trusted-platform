@@ -502,6 +502,21 @@ func (e ErrNetworkPortNotAssignable) Error() string {
 	return fmt.Sprintf("device network_port_id %q is not the port recorded at activation and cannot be set by a request", e.NetworkPortID)
 }
 
+// ErrBoundDeviceIdentity is returned when a create or an update would replace
+// the serial or the EK certificate of a device whose network port activation
+// recorded. The port was confirmed for that identity, so a machine with
+// another one is a new device.
+type ErrBoundDeviceIdentity struct {
+	DeviceID uint64
+	// Field is the device's JSON name of the value that differs.
+	Field string
+}
+
+// Error returns the error message.
+func (e ErrBoundDeviceIdentity) Error() string {
+	return fmt.Sprintf("device %d has a network port recorded at activation: its %s cannot be replaced by a request", e.DeviceID, e.Field)
+}
+
 // ErrDeviceRequestConflict reports a device request that sets the same field
 // flat and inside the {device:{...}} envelope to different values.
 type ErrDeviceRequestConflict struct {
