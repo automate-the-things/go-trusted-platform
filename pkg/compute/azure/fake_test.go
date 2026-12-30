@@ -191,6 +191,7 @@ func managedVM(name string) *armcompute.VirtualMachine {
 			nameTagKey:    to.Ptr(name),
 		},
 		Properties: &armcompute.VirtualMachineProperties{
+			VMID: to.Ptr("id-of-" + name),
 			HardwareProfile: &armcompute.HardwareProfile{
 				VMSize: to.Ptr(armcompute.VirtualMachineSizeTypes("Standard_D2s_v5")),
 			},

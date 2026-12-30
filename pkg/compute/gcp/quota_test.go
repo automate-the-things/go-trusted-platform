@@ -39,16 +39,37 @@ const vmDiskGB = 10
 // quotaCloud is a cloud that keeps its VMs.
 type quotaCloud struct {
 	*fakeGCE
-	mu             sync.Mutex
-	vms            map[string]*computepb.Instance
-	creates        int
-	createErr      error  // answered instead of creating
-	lostAnswer     error  // answered after creating
-	created        func() // called after creating
-	getErr         error
-	deleteErr      error
-	readers        sync.WaitGroup
-	waitForReaders bool
+	mu         sync.Mutex
+	vms        map[string]*computepb.Instance
+	creates    int
+	createErr  error  // answered instead of creating
+	lostAnswer error  // answered after creating
+	created    func() // called after creating
+	getErr     error
+	deleteErr  error
+	readers    int           // lookups that wait for each other
+	allRead    chan struct{} // closed by the last of them
+}
+
+// holdReaders makes the next n lookups answer only once all of them have read.
+func (c *quotaCloud) holdReaders(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readers, c.allRead = n, make(chan struct{})
+}
+
+func (c *quotaCloud) awaitReaders() {
+	c.mu.Lock()
+	allRead := c.allRead
+	if c.readers == 0 {
+		c.mu.Unlock()
+		return
+	}
+	if c.readers--; c.readers == 0 {
+		close(allRead)
+	}
+	c.mu.Unlock()
+	<-allRead
 }
 
 func newQuotaCloud() *quotaCloud {
@@ -80,11 +101,9 @@ func newQuotaCloud() *quotaCloud {
 		return created, nil
 	}
 	c.getInstance = func(ctx context.Context, name string) (*computepb.Instance, error) {
+		defer c.awaitReaders()
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.waitForReaders {
-			defer c.readers.Done()
-		}
 		if err := errors.Join(ctx.Err(), c.getErr); err != nil {
 			return nil, err
 		}
@@ -94,9 +113,6 @@ func newQuotaCloud() *quotaCloud {
 		return nil, &googleapi.Error{Code: http.StatusNotFound}
 	}
 	c.deleteInstance = func(_ context.Context, id string) error {
-		if c.waitForReaders {
-			c.readers.Wait()
-		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.deleteErr != nil {
@@ -263,8 +279,7 @@ func TestDelete_ConcurrentFreeOnce(t *testing.T) {
 
 	// Every deleter has read the VM before the first one deletes it.
 	deleters := []*GCPOrchestrator{o, o, restart(t, cloud, store), restart(t, cloud, store)}
-	cloud.readers.Add(len(deleters))
-	cloud.waitForReaders = true
+	cloud.holdReaders(len(deleters))
 	errs := make([]error, len(deleters))
 	var wg sync.WaitGroup
 	for i, deleter := range deleters {

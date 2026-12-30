@@ -371,6 +371,14 @@ func (o *AWSOrchestrator) Delete(ctx context.Context, instanceID string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
+	if o.quotaGuard == nil {
+		// EC2 gives no two instances the same ID: nothing has to be looked up.
+		if _, err := o.terminate(ctx, instanceID); err != nil {
+			return err
+		}
+		o.logger.Infof("Terminated instance %s", instanceID)
+		return nil
+	}
 	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
 		func(ctx context.Context) (computequota.Observed, error) {
 			inst, err := o.describeInstance(ctx, instanceID)

@@ -303,6 +303,13 @@ func (o *AzureOrchestrator) Delete(ctx context.Context, instanceID string) error
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
+	if o.quotaGuard == nil {
+		if err := o.client.DeleteVM(ctx, instanceID); err != nil {
+			return &APIError{Op: "DeleteVM", Err: err}
+		}
+		o.logger.Infof("Deleted VM %s", instanceID)
+		return nil
+	}
 	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
 		func(ctx context.Context) (computequota.Observed, error) {
 			azVM, err := o.describeVM(ctx, instanceID)
@@ -315,7 +322,8 @@ func (o *AzureOrchestrator) Delete(ctx context.Context, instanceID string) error
 		func(ctx context.Context, generation string) (bool, error) {
 			return o.removeGeneration(ctx, instanceID, generation)
 		})
-	if err != nil {
+	// Azure accepts the delete of a VM that is gone.
+	if err != nil && !errors.Is(err, compute.ErrInstanceNotFound) {
 		return err
 	}
 	o.logger.Infof("Deleted VM %s", instanceID)

@@ -300,10 +300,12 @@ func TestReceiveIncoming_NoReceiverWithoutTheVMsAllocation(t *testing.T) {
 		ctx    context.Context
 		change func(*InstanceConfig)
 	}{
-		"no reference":           {owner, func(c *InstanceConfig) { delete(c.Metadata, computequota.RefKey) }},
-		"an unknown reference":   {owner, func(c *InstanceConfig) { c.Metadata[computequota.RefKey] = "00000000-0000-4000-8000-000000000000 tenant=" + quotatest.Tenant }},
-		"a larger VM":            {owner, func(c *InstanceConfig) { c.Memory = 4096 }},
-		"another tenant's":       {computequota.WithCaller(context.Background(), "tenant-b"), func(*InstanceConfig) {}},
+		"no reference": {owner, func(c *InstanceConfig) { delete(c.Metadata, computequota.RefKey) }},
+		"an unknown reference": {owner, func(c *InstanceConfig) {
+			c.Metadata[computequota.RefKey] = "00000000-0000-4000-8000-000000000000 tenant=" + quotatest.Tenant
+		}},
+		"a larger VM":             {owner, func(c *InstanceConfig) { c.Memory = 4096 }},
+		"another tenant's":        {computequota.WithCaller(context.Background(), "tenant-b"), func(*InstanceConfig) {}},
 		"no authenticated caller": {context.Background(), func(*InstanceConfig) {}},
 	} {
 		t.Run(name, func(t *testing.T) {

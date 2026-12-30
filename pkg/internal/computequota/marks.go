@@ -228,7 +228,8 @@ func (g *Guard) Delete(ctx context.Context, kind, id string, observe func(ctx co
 	if errors.As(err, new(ErrDeleteRunning)) {
 		return hold.awaitDelete(ctx)
 	}
-	if errors.As(err, new(errNoAllocation)) {
+	byName := errors.As(err, new(errNoAllocation))
+	if byName {
 		leased, end, err = g.leaseName(ctx, kind, id)
 	}
 	if err != nil {
@@ -240,7 +241,7 @@ func (g *Guard) Delete(ctx context.Context, kind, id string, observe func(ctx co
 	case err != nil && !notFound(err):
 		end()
 		return err
-	case err != nil || now != seen:
+	case err != nil || now.Generation != seen.Generation:
 		end()
 		hold.GiveBack(ctx)
 		return nil
@@ -250,7 +251,9 @@ func (g *Guard) Delete(ctx context.Context, kind, id string, observe func(ctx co
 		end()
 		return err
 	}
-	if gone = gone || err != nil; !gone || hold == nil {
+	// The lease of an allocation that is returned ends with it. When the store
+	// does not take that now, the mark tells another node that it may.
+	if gone = gone || err != nil; !gone || byName {
 		end()
 	}
 	hold.End(ctx, gone)
