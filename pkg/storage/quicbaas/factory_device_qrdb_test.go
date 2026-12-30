@@ -4,8 +4,12 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -74,4 +78,75 @@ func TestFactory_DeviceDAOsStayRawUntilIndexesServed(t *testing.T) {
 	assert.NotContains(t, facadeEntityTypes, entityTypeDevice, "client facade serves the device type")
 	assert.NotContains(t, facadeEntityTypes, entityTypeDeviceProfile, "client facade serves the device profile type")
 	assert.NotContains(t, facadeEntityTypes, entityTypeDeviceTemplate, "client facade serves the device template type")
+}
+
+// A template DAO taken after a restart works on the new datastore, not on the
+// stopped one. A factory restarts only after a failed Start, so the test stops
+// the storage and fails one Start first.
+func TestFactory_TemplateDAOWorksAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, f.Start(ctx))
+	before, err := f.DeviceTemplateDAO()
+	require.NoError(t, err)
+	require.NoError(t, before.Save(ctx, &deviceentities.DeviceTemplate{ID: 9, TenantID: "tenant-a", Name: "before"}))
+	require.NoError(t, f.Storage().Stop(ctx))
+
+	openErr := errors.New("data store unavailable")
+	original := openDataStore
+	t.Cleanup(func() { openDataStore = original })
+	openDataStore = func(quicbaassdk.Client) (quicbaassdk.QRDBKVStore, error) { return nil, openErr }
+	require.ErrorIs(t, f.Start(ctx), openErr)
+	openDataStore = original
+	require.NoError(t, f.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
+
+	after, err := f.DeviceTemplateDAO()
+	require.NoError(t, err)
+	assert.NotSame(t, before, after, "the template DAO of the stopped datastore was handed out again")
+	require.NoError(t, after.Save(ctx, &deviceentities.DeviceTemplate{ID: 10, TenantID: "tenant-a", Name: "after"}))
+	found, err := after.FindByName(ctx, "tenant-a", "after")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10), found.ID)
+}
+
+// dropDAOs forgets every cached DAO. The fields are found by reflection, so a
+// DAO field added to Factory fails here until its getter is called below and
+// dropDAOs resets it.
+func TestFactory_DropDAOsForgetsEveryDAO(t *testing.T) {
+	ctx := context.Background()
+	raw := NewMockStorage()
+	require.NoError(t, raw.Start(ctx))
+	f := &Factory{storage: raw, kvStore: newCountingKVStore(), logger: logging.DefaultLogger(), client: &Client{}}
+	for name, get := range map[string]func() (any, error){
+		"UserDAO":           func() (any, error) { return f.UserDAO() },
+		"RegistrationDAO":   func() (any, error) { return f.RegistrationDAO() },
+		"InvitationDAO":     func() (any, error) { return f.InvitationDAO() },
+		"WebAuthnDAO":       func() (any, error) { return f.WebAuthnDAO() },
+		"DeviceDAO":         func() (any, error) { return f.DeviceDAO() },
+		"DeviceProfileDAO":  func() (any, error) { return f.DeviceProfileDAO() },
+		"DeviceTemplateDAO": func() (any, error) { return f.DeviceTemplateDAO() },
+		"ZoneDAO":           func() (any, error) { return f.ZoneDAO() },
+	} {
+		_, err := get()
+		require.NoError(t, err, name)
+	}
+
+	var daos []string
+	fields := reflect.ValueOf(f).Elem()
+	for i := range fields.NumField() {
+		field := fields.Type().Field(i)
+		if !strings.HasSuffix(field.Name, "DAO") && !strings.HasSuffix(field.Type.String(), "DAO") {
+			continue
+		}
+		daos = append(daos, field.Name)
+		assert.False(t, fields.Field(i).IsNil(), "Factory.%s is not cached: call its getter in this test", field.Name)
+	}
+	require.NotEmpty(t, daos)
+
+	f.dropDAOs()
+	for _, name := range daos {
+		assert.True(t, fields.FieldByName(name).IsNil(), "dropDAOs keeps Factory.%s", name)
+	}
 }

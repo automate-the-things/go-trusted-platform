@@ -205,6 +205,7 @@ func (f *Factory) dropDAOs() {
 	f.webAuthnDAO = nil
 	f.deviceDAO = nil
 	f.deviceProfileDAO = nil
+	f.templateDAO = nil
 	f.zoneDAO = nil
 }
 
@@ -564,11 +565,11 @@ func (f *Factory) DeviceTemplateDAO() (devicedao.DeviceTemplateDAO, error) {
 // false, the getters serve the raw-key DAOs and the client facade does not
 // list the device types: the embedded qrdb store has no index service yet, so
 // the indexed DAOs cannot be built on it ("IndexServicer must not be nil").
+// The device services of pkg/app follow it: their pkg/device.Datastore takes
+// its DAOs from this factory.
 // Flip it with the store that serves indexes, in the same change that
 //   - adds the device, device profile and device template types to
 //     facadeEntityTypes;
-//   - builds the DAOs of pkg/device.Datastore on the qrdb store: it calls the
-//     raw-key constructors itself and does not read this constant;
 //   - makes records written at the raw keys resolve through the indexes.
 const deviceQRDBIndexesServed = false
 
