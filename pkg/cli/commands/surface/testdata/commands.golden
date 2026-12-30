@@ -3425,6 +3425,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 

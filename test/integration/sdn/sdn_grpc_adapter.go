@@ -621,5 +621,14 @@ func (s *SDNGRPCAdapter) ListZones(ctx context.Context, lifecycleRole string) (*
 	return grpcZoneList(resp), nil
 }
 
+// GetNetworkTopology returns the network topology via gRPC.
+func (g *SDNGRPCAdapter) GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error) {
+	resp, err := g.sdn.GetNetworkTopology(ctx, &platformv1.GetNetworkTopologyRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetTopology(), nil
+}
+
 // Ensure SDNGRPCAdapter implements SDNTestAdapter interface.
 var _ SDNTestAdapter = (*SDNGRPCAdapter)(nil)
