@@ -1534,6 +1534,9 @@ func registerBMCHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.BMCService_GetSystemInfo_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetSystemInfo(ctx, req.(*platformv1.BMCGetSystemInfoRequest))
 	}
+	m[platformv1.BMCService_DiscoverMACs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DiscoverMACs(ctx, req.(*platformv1.BMCDiscoverMACsRequest))
+	}
 	m[platformv1.BMCService_Provision_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.Provision(ctx, req.(*platformv1.BMCProvisionRequest))
 	}

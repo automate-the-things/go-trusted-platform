@@ -31,6 +31,7 @@ const (
 	BMCService_VirtualMediaStatus_FullMethodName    = "/platform.v1.BMCService/VirtualMediaStatus"
 	BMCService_GetSensors_FullMethodName            = "/platform.v1.BMCService/GetSensors"
 	BMCService_GetSystemInfo_FullMethodName         = "/platform.v1.BMCService/GetSystemInfo"
+	BMCService_DiscoverMACs_FullMethodName          = "/platform.v1.BMCService/DiscoverMACs"
 	BMCService_Provision_FullMethodName             = "/platform.v1.BMCService/Provision"
 	BMCService_ProvisionStatus_FullMethodName       = "/platform.v1.BMCService/ProvisionStatus"
 	BMCService_GetWebCertificate_FullMethodName     = "/platform.v1.BMCService/GetWebCertificate"
@@ -69,6 +70,9 @@ type BMCServiceClient interface {
 	// Monitoring
 	GetSensors(ctx context.Context, in *BMCGetSensorsRequest, opts ...grpc.CallOption) (*BMCGetSensorsResponse, error)
 	GetSystemInfo(ctx context.Context, in *BMCGetSystemInfoRequest, opts ...grpc.CallOption) (*BMCGetSystemInfoResponse, error)
+	// DiscoverMACs reads the MAC addresses of the machine's network interfaces
+	// from its controller. It changes nothing.
+	DiscoverMACs(ctx context.Context, in *BMCDiscoverMACsRequest, opts ...grpc.CallOption) (*BMCDiscoverMACsResponse, error)
 	// Orchestrated provisioning
 	Provision(ctx context.Context, in *BMCProvisionRequest, opts ...grpc.CallOption) (*BMCProvisionResponse, error)
 	ProvisionStatus(ctx context.Context, in *BMCProvisionStatusRequest, opts ...grpc.CallOption) (*BMCProvisionStatusResponse, error)
@@ -215,6 +219,16 @@ func (c *bMCServiceClient) GetSystemInfo(ctx context.Context, in *BMCGetSystemIn
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BMCGetSystemInfoResponse)
 	err := c.cc.Invoke(ctx, BMCService_GetSystemInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bMCServiceClient) DiscoverMACs(ctx context.Context, in *BMCDiscoverMACsRequest, opts ...grpc.CallOption) (*BMCDiscoverMACsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BMCDiscoverMACsResponse)
+	err := c.cc.Invoke(ctx, BMCService_DiscoverMACs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -374,6 +388,9 @@ type BMCServiceServer interface {
 	// Monitoring
 	GetSensors(context.Context, *BMCGetSensorsRequest) (*BMCGetSensorsResponse, error)
 	GetSystemInfo(context.Context, *BMCGetSystemInfoRequest) (*BMCGetSystemInfoResponse, error)
+	// DiscoverMACs reads the MAC addresses of the machine's network interfaces
+	// from its controller. It changes nothing.
+	DiscoverMACs(context.Context, *BMCDiscoverMACsRequest) (*BMCDiscoverMACsResponse, error)
 	// Orchestrated provisioning
 	Provision(context.Context, *BMCProvisionRequest) (*BMCProvisionResponse, error)
 	ProvisionStatus(context.Context, *BMCProvisionStatusRequest) (*BMCProvisionStatusResponse, error)
@@ -441,6 +458,9 @@ func (UnimplementedBMCServiceServer) GetSensors(context.Context, *BMCGetSensorsR
 }
 func (UnimplementedBMCServiceServer) GetSystemInfo(context.Context, *BMCGetSystemInfoRequest) (*BMCGetSystemInfoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSystemInfo not implemented")
+}
+func (UnimplementedBMCServiceServer) DiscoverMACs(context.Context, *BMCDiscoverMACsRequest) (*BMCDiscoverMACsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DiscoverMACs not implemented")
 }
 func (UnimplementedBMCServiceServer) Provision(context.Context, *BMCProvisionRequest) (*BMCProvisionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Provision not implemented")
@@ -714,6 +734,24 @@ func _BMCService_GetSystemInfo_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BMCServiceServer).GetSystemInfo(ctx, req.(*BMCGetSystemInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BMCService_DiscoverMACs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BMCDiscoverMACsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BMCServiceServer).DiscoverMACs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BMCService_DiscoverMACs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BMCServiceServer).DiscoverMACs(ctx, req.(*BMCDiscoverMACsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1006,6 +1044,10 @@ var BMCService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSystemInfo",
 			Handler:    _BMCService_GetSystemInfo_Handler,
+		},
+		{
+			MethodName: "DiscoverMACs",
+			Handler:    _BMCService_DiscoverMACs_Handler,
 		},
 		{
 			MethodName: "Provision",

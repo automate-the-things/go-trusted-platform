@@ -132,6 +132,12 @@ var bmcTools = map[string]bmcTool{
 		description: "Return manufacturer, product, serial, firmware/BIOS versions and power state",
 		binding:     grpcToolMethod(platformv1.BMCServiceServer.GetSystemInfo, "profile_id"),
 	},
+	"platform_bmc_discover_macs": {
+		method:      platformv1.BMCService_DiscoverMACs_FullMethodName,
+		scope:       "bmc:read",
+		description: "Return the MAC addresses of the system's network interfaces, the primary first",
+		binding:     grpcToolMethod(platformv1.BMCServiceServer.DiscoverMACs, "profile_id"),
+	},
 	"platform_bmc_provision": {
 		method:      platformv1.BMCService_Provision_FullMethodName,
 		scope:       "bmc:admin",

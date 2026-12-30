@@ -139,6 +139,14 @@ func TestBMCReplies_DecodeTheServerShapes(t *testing.T) {
 			},
 		},
 		{
+			name:    "discover macs",
+			method:  platformv1.BMCService_DiscoverMACs_FullMethodName,
+			req:     &platformv1.BMCDiscoverMACsRequest{ProfileId: 42},
+			payload: `{"macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`,
+			got:     &platformv1.BMCDiscoverMACsResponse{},
+			want:    &platformv1.BMCDiscoverMACsResponse{Macs: []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}},
+		},
+		{
 			name:   "provision",
 			method: platformv1.BMCService_Provision_FullMethodName,
 			req:    &platformv1.BMCProvisionRequest{ProfileId: 42},

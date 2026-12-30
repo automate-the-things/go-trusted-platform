@@ -74,6 +74,7 @@ func newBMCSDKFixture(enroll *app.BMCEnrollResult, restore *app.BMCRestoreResult
 				Manufacturer: "Dell Inc.", Product: "PowerEdge R650", SerialNumber: "SN-1",
 				FirmwareVersion: "7.10", BIOSVersion: "2.1.4", PowerState: bmc.PowerStateOn,
 			},
+			macs: []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"},
 			getCertInfo: &bmc.CertificateInfo{
 				Subject: "CN=bmc-01", Issuer: "CN=platform-ca", SerialNumber: "0A",
 				NotBefore: bmcSDKNow.Add(-time.Hour), NotAfter: bmcSDKNow.Add(90 * 24 * time.Hour),
@@ -127,6 +128,7 @@ func bmcSDKRequests() map[string]proto.Message {
 		platformv1.BMCService_VirtualMediaStatus_FullMethodName: &platformv1.BMCVirtualMediaStatusRequest{ProfileId: bmcSDKProfile},
 		platformv1.BMCService_GetSensors_FullMethodName:         &platformv1.BMCGetSensorsRequest{ProfileId: bmcSDKProfile},
 		platformv1.BMCService_GetSystemInfo_FullMethodName:      &platformv1.BMCGetSystemInfoRequest{ProfileId: bmcSDKProfile},
+		platformv1.BMCService_DiscoverMACs_FullMethodName:       &platformv1.BMCDiscoverMACsRequest{ProfileId: bmcSDKProfile},
 		platformv1.BMCService_ProvisionStatus_FullMethodName:    &platformv1.BMCProvisionStatusRequest{ProfileId: bmcSDKProfile},
 		platformv1.BMCService_GetWebCertificate_FullMethodName:  &platformv1.BMCGetWebCertificateRequest{ProfileId: bmcSDKProfile},
 		platformv1.BMCService_RestoreFactoryCert_FullMethodName: &platformv1.BMCRestoreRequest{ProfileId: bmcSDKProfile},
@@ -280,6 +282,25 @@ func testSDKBMCRefusesScope(t *testing.T, transport string, connect bmcSDKConnec
 			require.Equal(t, before, f.recorded(), "a refused caller reached the BMC service")
 		})
 	}
+}
+
+// testSDKBMCRefusesUnsupportedMACs checks that a controller which cannot
+// report its host's MAC addresses reaches the SDK caller as Unimplemented, the
+// code gRPC gives.
+func testSDKBMCRefusesUnsupportedMACs(t *testing.T, transport string, connect bmcSDKConnect) {
+	t.Run("unsupported MAC discovery", func(t *testing.T) {
+		const method = platformv1.BMCService_DiscoverMACs_FullMethodName
+		f := newBMCSDKFixture(goodEnrollResult(), goodRestoreResult())
+		f.bmc.macs, f.bmc.macsErr = nil, bmc.ErrMACDiscoveryUnsupported{Protocol: bmc.ProtocolIPMI}
+		req := bmcSDKRequests()[method]
+
+		_, err := invokeBMCServer(f.server, method, req)
+		require.Equal(t, codes.Unimplemented, status.Code(err), "gRPC: %v", err)
+
+		conn := connect(t, f.server, "bmc:read")
+		err = conn.Invoke(context.Background(), method, req, &platformv1.BMCDiscoverMACsResponse{})
+		require.Equal(t, codes.Unimplemented, status.Code(err), "%s: %v", transport, err)
+	})
 }
 
 // testSDKBMCRefusesNotFound checks, for one method of each permission class,

@@ -45,7 +45,8 @@ const (
 // take. A certificate change restarts the BMC and waits up to five minutes
 // for each certificate backend it tries, and a user change waits up to two
 // minutes for the task the BMC answers with; both outlast the listener's
-// write timeout.
+// write timeout, and so can an address discovery, which reads each network
+// interface from the BMC in turn.
 const longReplyWindow = 15 * time.Minute
 
 // longReply lets next answer after the server's write timeout has passed.
@@ -59,7 +60,7 @@ func longReply(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// RegisterRoutes mounts the twenty-two BMC routes on api (a router whose paths
+// RegisterRoutes mounts the twenty-three BMC routes on api (a router whose paths
 // are relative to /api/v1), each behind guard with its scope: reads under
 // bmc:read, power on under bmc:write and the other power actions under
 // bmc:power, the boot device under bmc:write,
@@ -83,6 +84,7 @@ func RegisterRoutes(api *mux.Router, h RestHandler, guard RouteGuard) (provision
 	route(profile+"/virtual-media", http.MethodGet, ScopeRead, h.VirtualMediaStatus)
 	route(profile+"/sensors", http.MethodGet, ScopeRead, h.GetSensors)
 	route(profile+"/system-info", http.MethodGet, ScopeRead, h.GetSystemInfo)
+	route(profile+"/macs", http.MethodGet, ScopeRead, longReply(h.DiscoverMACs))
 	provisionRoutes = append(provisionRoutes,
 		route(profile+"/provision", http.MethodPost, ScopeAdmin, h.Provision),
 		route(profile+"/provision", http.MethodGet, ScopeRead, h.ProvisionStatus))

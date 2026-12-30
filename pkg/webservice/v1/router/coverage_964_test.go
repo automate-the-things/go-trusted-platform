@@ -64,6 +64,10 @@ func (h *cov964BMCHandler) GetSystemInfo(w http.ResponseWriter, r *http.Request)
 	h.record("GetSystemInfo", w, r)
 }
 
+func (h *cov964BMCHandler) DiscoverMACs(w http.ResponseWriter, r *http.Request) {
+	h.record("DiscoverMACs", w, r)
+}
+
 func (h *cov964BMCHandler) Provision(w http.ResponseWriter, r *http.Request) {
 	h.record("Provision", w, r)
 }
@@ -160,6 +164,7 @@ func TestCov964BMCRouter_RoutesDispatchToHandler(t *testing.T) {
 		{http.MethodGet, "/bmc/7/virtual-media", "VirtualMediaStatus", ""},
 		{http.MethodGet, "/bmc/7/sensors", "GetSensors", ""},
 		{http.MethodGet, "/bmc/7/system-info", "GetSystemInfo", ""},
+		{http.MethodGet, "/bmc/7/macs", "DiscoverMACs", ""},
 		{http.MethodPost, "/bmc/7/provision", "Provision", ""},
 		{http.MethodGet, "/bmc/7/provision", "ProvisionStatus", ""},
 		{http.MethodGet, "/bmc/7/cert", "GetWebCertificate", ""},

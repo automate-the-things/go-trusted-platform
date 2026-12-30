@@ -324,7 +324,12 @@ command platformctl bmc mac
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
   flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
 
 command platformctl bmc media-status
   flag --bmc-ca-file string default=""
