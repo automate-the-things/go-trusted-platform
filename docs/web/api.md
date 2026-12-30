@@ -562,8 +562,8 @@ returns an error and the view has no operation to offer.
 | `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | - | - | - | missing |
 | `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/state/{id}` | - | - | - | missing |
 | `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/state` | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | - | - | - | missing |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /api/v1/sdn/gateway/overlay/vteps` | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /api/v1/gateway/bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |

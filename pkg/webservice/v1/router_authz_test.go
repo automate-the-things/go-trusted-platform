@@ -1596,6 +1596,8 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		"POST /api/v1/gateway/ipam/allocations",
 		"GET /api/v1/gateway/state",
 		"DELETE /api/v1/gateway/state/{id}",
+		"GET /api/v1/sdn/gateway/overlay/vteps",
+		"GET /api/v1/sdn/gateway/overlay/vteps/{vtep}",
 	} {
 		require.True(t, registered[want],
 			"%s did not register; the gate assertion below would be vacuous", want)
@@ -1608,6 +1610,8 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		{"set gateway mode", http.MethodPost, "/api/v1/gateway/mode"},
 		{"fleet state list", http.MethodGet, "/api/v1/gateway/state"},
 		{"clear gateway record", http.MethodDelete, "/api/v1/gateway/state/g1"},
+		{"admitted vtep list", http.MethodGet, "/api/v1/sdn/gateway/overlay/vteps"},
+		{"admitted vtep", http.MethodGet, "/api/v1/sdn/gateway/overlay/vteps/198.18.0.9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))
@@ -1737,9 +1741,9 @@ var gatewayLBProbeRPCs = map[string]string{
 type countingGatewayServer struct {
 	platformv1.UnimplementedGatewayServiceServer
 	calls atomic.Int32
-	// absent names the backends ("lb", "nat64", "perf", "gateway" or "bgp",
-	// separated by commas) that answer SERVICE_NOT_CONFIGURED, as the daemon
-	// does for a backend this node lacks.
+	// absent names the backends ("lb", "nat64", "perf", "gateway", "bgp" or
+	// "telemetry", separated by commas) that answer SERVICE_NOT_CONFIGURED,
+	// as the daemon does for a backend this node lacks.
 	absent string
 	// unreachable answers every call with a plain Unavailable, as the daemon
 	// does while the datapath child behind it is down.
@@ -1805,6 +1809,18 @@ func (c *countingGatewayServer) GetPerfDatapath(ctx context.Context, _ *platform
 
 func (c *countingGatewayServer) GetPerfConntrack(ctx context.Context, _ *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
 	return nil, c.answer(ctx, "perf")
+}
+
+func (c *countingGatewayServer) ListGatewaySnapshots(ctx context.Context, _ *platformv1.ListGatewaySnapshotsRequest) (*platformv1.ListGatewaySnapshotsResponse, error) {
+	return nil, c.answer(ctx, "telemetry")
+}
+
+func (c *countingGatewayServer) ListGatewayAdmittedVTEPs(ctx context.Context, _ *platformv1.ListGatewayAdmittedVTEPsRequest) (*platformv1.ListGatewayAdmittedVTEPsResponse, error) {
+	return nil, c.answer(ctx, "telemetry")
+}
+
+func (c *countingGatewayServer) GetGatewayAdmittedVTEP(ctx context.Context, _ *platformv1.GetGatewayAdmittedVTEPRequest) (*platformv1.GetGatewayAdmittedVTEPResponse, error) {
+	return nil, c.answer(ctx, "telemetry")
 }
 
 func (c *countingGatewayServer) GetGatewayStatus(ctx context.Context, _ *platformv1.GetGatewayStatusRequest) (*platformv1.GetGatewayStatusResponse, error) {
@@ -1970,6 +1986,43 @@ func TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild(t *testing.T) {
 	caps = getCapabilities(t, router)
 	for _, tc := range gatewayLBProbes {
 		assert.Equalf(t, gatewayBackendOf(tc.name) != "perf", caps[tc.route].Enabled, "%s enabled", tc.route)
+	}
+}
+
+// TestGatewayOperatorRoutes_VTEPsFollowTheTelemetryStore: a node with no
+// telemetry store answers 503 on both admitted-VTEP routes and lists them
+// disabled. With a store they are enabled, and so they are when the service
+// fails for another reason, which does not show that the store is missing.
+func TestGatewayOperatorRoutes_VTEPsFollowTheTelemetryStore(t *testing.T) {
+	routes := map[string]string{
+		"GET /api/v1/sdn/gateway/overlay/vteps":        "/api/v1/sdn/gateway/overlay/vteps?gateway_id=gw-a",
+		"GET /api/v1/sdn/gateway/overlay/vteps/{vtep}": "/api/v1/sdn/gateway/overlay/vteps/198.18.0.9?gateway_id=gw-a",
+	}
+	for _, tc := range []struct {
+		name, absent string
+		unreachable  bool
+		enabled      bool
+		code         int
+	}{
+		{"no store", "telemetry", false, false, http.StatusServiceUnavailable},
+		{"store", "", false, true, http.StatusNotImplemented},
+		{"unreachable", "telemetry", true, true, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := &countingGatewayServer{absent: tc.absent}
+			gw.unreachable.Store(tc.unreachable)
+			router := gatewayScopedAdmin(t, gw, "sdn:read")
+			caps := getCapabilities(t, router)
+			for route, path := range routes {
+				c, found := caps[route]
+				require.Truef(t, found, "%s is missing from the capabilities", route)
+				assert.Equalf(t, tc.enabled, c.Enabled, "%s enabled (%s)", route, c.Reason)
+				if !tc.enabled {
+					assert.Equal(t, "not-configured: gateway-telemetry", c.Reason, route)
+				}
+				assert.Equal(t, tc.code, probe(router, http.MethodGet, path), route)
+			}
+		})
 	}
 }
 

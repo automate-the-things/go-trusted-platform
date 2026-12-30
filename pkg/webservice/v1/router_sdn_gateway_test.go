@@ -130,12 +130,15 @@ func TestSDNGatewayIPAM_NotShadowedBySDNStub(t *testing.T) {
 
 func TestSDNGatewayStatusRoutes_NotShadowedBySDNStub(t *testing.T) {
 	// SDN unconfigured (503 stub on /sdn), gateway configured: the load
-	// balancer, NAT64 and perf routes register first and must be reached.
+	// balancer, NAT64, perf and admitted-VTEP routes register first and must
+	// be reached.
 	// UnimplementedGatewayServiceServer answers Unimplemented (501), which
 	// proves the request dispatched to the gateway handler.
 	mr := newSDNGatewayTestRouter(t, nil, &platformv1.UnimplementedGatewayServiceServer{})
 
 	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/sdn/gateway/overlay/vteps"},
+		{http.MethodGet, "/sdn/gateway/overlay/vteps/198.18.0.9"},
 		{http.MethodGet, "/sdn/gateway/lb/vips"},
 		{http.MethodGet, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443"},
 		{http.MethodDelete, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443"},
