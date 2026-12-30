@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -87,9 +88,15 @@ var gatewayCertificateRoutes = []string{
 }
 
 // gatewayCalls records the backend calls of one router, in order.
-type gatewayCalls struct{ names []string }
+// The capabilities listing asks its backends concurrently, so record locks.
+type gatewayCalls struct {
+	mu    sync.Mutex
+	names []string
+}
 
 func (c *gatewayCalls) record(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.names = append(c.names, name)
 	return status.Error(codes.Unimplemented, "counted")
 }
