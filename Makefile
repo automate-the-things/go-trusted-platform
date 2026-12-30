@@ -1463,17 +1463,40 @@ PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
 #
-# The golden files of docs/public-surface/surfaces.yaml's guards that are
-# written from the code: the exported API of sdk/go
-# (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
-# sdk-api-diff) and the public names (pkg/arch/testdata/names, guard
-# public-names), each written by the test of the package that owns them.
-# A second run leaves the tree unchanged. After the freeze a
-# removed or changed name of a stable surface still fails its guard: the
-# rewrite accepts a change, it does not make a break compatible.
+# The golden files of docs/public-surface/surfaces.yaml's guards, each written
+# by the test that compares it with the code: the exported API of sdk/go, the
+# public names, the REST routes, platformctl's commands and JSON output, and
+# the list of stored fixtures. A second run leaves the tree unchanged. After
+# the freeze a removed or changed name still fails its guard: the rewrite
+# accepts a change, it does not make a break compatible.
 update-public-surface:
 	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
 	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestPublicNames_MatchTheFile$$' $(PUBLIC_NAMES_PKGS) -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestRegisterRoutes|TestDaemonREST|TestInitOnlyServer)_EveryRouteStillExists$$' ./pkg/webservice/v1/ ./pkg/api/daemon/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestCommandTree_MatchesGolden|TestJSONOutput_MatchesGolden|TestJSONOutput_EveryPrintedTypeIsListed)$$' ./pkg/cli/commands/surface/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestFormatFixtures_EveryListedFormatIsRead$$' ./pkg/arch/ -args -update
+
+# Every golden file update-public-surface writes. sdk/go's test and
+# testutil.CheckReleasedGolden read x.released.golden beside x.golden.
+PUBLIC_SURFACE_GOLDENS = $(filter-out %.released.golden,$(wildcard \
+	sdk/go/internal/apisurface/testdata/exported_api.golden \
+	pkg/arch/testdata/names/*/*.golden \
+	pkg/arch/testdata/formats.golden \
+	pkg/webservice/v1/testdata/*routes.golden \
+	pkg/api/daemon/testdata/*routes.golden \
+	pkg/cli/commands/surface/testdata/commands.golden \
+	pkg/cli/commands/surface/testdata/output/*.golden))
+
+.PHONY: release-public-surface
+## release-public-surface: Copy each public-surface golden file to <name>.released.golden, what the guards compare with after the freeze
+#
+# Run it on the commit of a release, and commit the copies. It is not a way to
+# accept a break: a copy taken between releases hides one.
+release-public-surface:
+	@set -e; for golden in $(PUBLIC_SURFACE_GOLDENS); do \
+		cp "$$golden" "$${golden%.golden}.released.golden"; \
+		echo "$${golden%.golden}.released.golden"; \
+	done
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
