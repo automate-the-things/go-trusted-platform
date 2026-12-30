@@ -214,9 +214,11 @@ func (h *Hold) lease(ctx context.Context) (leased context.Context, end func(), e
 }
 
 // StartDelete records that the hold's resource is being deleted, before
-// anything of it is removed. From then on another node can return the amounts
-// when this one does not come back. A store that does not answer refuses the
-// delete. keep takes the record back when the resource was not removed.
+// anything of it is stopped or removed. A store that does not answer refuses
+// the delete, and so does a delete that runs already. The amounts stay taken
+// until the resource is known to be gone: when this delete is held up, the next
+// look at the resource decides, for a local resource one of its own node. keep
+// takes the record back when the resource was not removed.
 func (h *Hold) StartDelete(ctx context.Context) (keep func(), err error) {
 	if h == nil {
 		return func() {}, nil

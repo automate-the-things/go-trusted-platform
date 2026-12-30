@@ -364,7 +364,8 @@ func TestDelete_RepeatedWhileStillShown(t *testing.T) {
 }
 
 // The store fails after the removal and the daemon does not come back: another
-// one returns the amounts.
+// one that can see that the resource is gone returns the amounts. One that
+// cannot look keeps them, because the resource may still be there.
 func TestDelete_AnotherNodeReturnsTheAmounts(t *testing.T) {
 	t.Run("of a cloud", func(t *testing.T) {
 		store, cloud := newRecords(t), newProvider()
@@ -392,7 +393,13 @@ func TestDelete_AnotherNodeReturnsTheAmounts(t *testing.T) {
 		store.expire(t, foreignGrace/2)
 		assert.False(t, other.reconcile(asTenant(), testTenant), "its own node has time to finish")
 		store.expire(t, 2*foreignGrace)
-		assert.True(t, other.reconcile(asTenant(), testTenant))
+		assert.False(t, other.reconcile(asTenant(), testTenant), "the VM is still there")
+		store.requireUse(t, 1, 10, 0)
+
+		restarted := nodeGuard(t, store, disk, "node-a")
+		assert.False(t, restarted.reconcile(asTenant(), testTenant), "its own node sees the VM")
+		disk.drop("one")
+		assert.True(t, restarted.reconcile(asTenant(), testTenant))
 		store.requireUse(t, 0, 0, 0)
 	})
 }

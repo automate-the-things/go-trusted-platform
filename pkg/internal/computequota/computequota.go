@@ -140,8 +140,8 @@ type Resources struct {
 // localScope begins the scope of resources only their own node can look at.
 const localScope = "local:"
 
-// foreignGrace is how long after its expiry an unfinished create or delete of
-// another node is left to that node.
+// foreignGrace is how long after its expiry an unfinished create of another node
+// is left to that node.
 const foreignGrace = time.Hour
 
 // Quotas are the tenants' quota records and the enforcer over them.
@@ -631,11 +631,11 @@ func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.
 	}
 	id, here := strings.CutPrefix(place, scope+"/")
 	if !here {
-		// Only its own node can look, and it may never come back. What it
-		// recorded tells enough of a delete and of an unfinished create.
-		_, deleting := markOf(held.Purpose.Kind, markDeleting)
+		// Only its own node can look, and it may never come back. A create that
+		// did not commit made nothing that can be used. Anything else, also
+		// what was being deleted, may exist until that node says otherwise.
 		if strings.HasPrefix(place, localScope) && time.Since(held.ExpiresAt) > foreignGrace &&
-			(deleting || (!held.Committed && path == "")) {
+			!held.Committed && path == "" {
 			return release
 		}
 		return keep
