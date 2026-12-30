@@ -14,9 +14,12 @@
 package device
 
 import (
+	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,9 +103,9 @@ func NewService(ds *Datastore) (*Service, error) {
 // ErrNetworkPortNotAssignable, since no activation has confirmed it. A create
 // onto a record that has one writes the fields a create request carries and
 // keeps the rest of the record, its lifecycle state and tenant included; device
-// then shows the stored result. One that would replace the device's serial or
-// EK certificate is an ErrNetworkPortNotAssignable too and leaves the record
-// unchanged.
+// then shows the stored result. One that would replace the device's serial, EK
+// certificate or attestation identity is an ErrNetworkPortNotAssignable too and
+// leaves the record unchanged.
 func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if device == nil {
 		return ErrNilDevice
@@ -152,12 +155,7 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	}
 	saved := device
 	if bound != nil {
-		// An omitted EK certificate is kept: were it erased, a later create
-		// could name another one for the same port.
-		if device.EKCert == "" {
-			device.EKCert = bound.EKCert
-		}
-		if err := refuseBoundIdentityChange(bound, device); err != nil {
+		if err := keepBoundIdentity(bound, device, false); err != nil {
 			return err
 		}
 		saved = createOnto(bound, device)
@@ -175,7 +173,8 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 // stored value, whatever the request's entity holds: the tenant, the hostname,
 // the IDevID certificate, the network port, the lifecycle state with its
 // reason, prior values and timestamps, the attestation and heartbeat records
-// and the BMC enrollment. UpdatedAt is the time of this write.
+// and the BMC enrollment. UpdatedAt is the time of this write. The caller has
+// held request to the stored identity with keepBoundIdentity.
 func createOnto(stored, request *entities.Device) *entities.Device {
 	merged := *stored
 	setIfGiven(&merged.Serial, request.Serial)
@@ -202,11 +201,17 @@ func setIfGiven[T comparable](field *T, value T) {
 	}
 }
 
-// refuseBoundIdentityChange fails with a boundIdentityError when writing
-// device over stored would replace the serial or the EK certificate of a
-// record with a network port. A value the record does not hold yet may be
-// added. The caller holds the device's write lock.
-func refuseBoundIdentityChange(stored, device *entities.Device) error {
+// keepBoundIdentity holds device to the identity of stored, a record with a
+// network port, and leaves any other record's identity to the caller. A value
+// device omits or repeats becomes the stored one, encoded as stored; another
+// value fails with a boundIdentityError. The caller holds the device's write
+// lock.
+//
+// The serial and the EK certificate may be added where the record has none.
+// The attestation identity may not: enrollment proves the attestation and
+// signing keys and records them with their certificates, and it writes through
+// updateEnrolled, which sets enrolled.
+func keepBoundIdentity(stored, device *entities.Device, enrolled bool) error {
 	if stored.NetworkPortID == "" {
 		return nil
 	}
@@ -216,10 +221,65 @@ func refuseBoundIdentityChange(stored, device *entities.Device) error {
 	if stored.Serial != "" && device.Serial != stored.Serial {
 		return refused("serial")
 	}
-	if stored.EKCert != "" && strings.TrimSpace(device.EKCert) != strings.TrimSpace(stored.EKCert) {
-		return refused("ek_cert")
+	for _, id := range []struct {
+		field    string
+		stored   string
+		value    *string
+		same     func(a, b string) bool
+		writable bool
+	}{
+		{"ek_cert", stored.EKCert, &device.EKCert, sameCertificates, stored.EKCert == ""},
+		{"attest_cert", stored.AttestCert, &device.AttestCert, sameCertificates, enrolled},
+		{"idevid_cert", stored.IDevIDCert, &device.IDevIDCert, sameCertificates, enrolled},
+		{"attest_pub", stored.AttestPub, &device.AttestPub, sameText, enrolled},
+		{"signing_pub", stored.SigningPub, &device.SigningPub, sameText, enrolled},
+	} {
+		switch {
+		case *id.value == "":
+			*id.value = id.stored
+		case id.writable:
+			// The given value is written as it came.
+		case id.same(id.stored, *id.value):
+			*id.value = id.stored
+		default:
+			return refused(id.field)
+		}
 	}
 	return nil
+}
+
+// sameText reports whether two values are equal apart from surrounding space.
+func sameText(a, b string) bool {
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+// sameCertificates reports whether two PEM values hold the same certificates in
+// the same order, however their text is encoded. A value that does not decode
+// is compared as text.
+func sameCertificates(a, b string) bool {
+	aDER, aOK := certificatesDER(a)
+	bDER, bOK := certificatesDER(b)
+	if !aOK || !bOK {
+		return sameText(a, b)
+	}
+	return slices.EqualFunc(aDER, bDER, bytes.Equal)
+}
+
+// certificatesDER returns the DER of each certificate in text, and false when
+// text is not a sequence of PEM certificates.
+func certificatesDER(text string) ([][]byte, bool) {
+	var ders [][]byte
+	rest := []byte(strings.TrimSpace(text))
+	for len(rest) > 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, false
+		}
+		ders = append(ders, block.Bytes)
+		rest = bytes.TrimSpace(rest)
+	}
+	return ders, len(ders) > 0
 }
 
 // refuseTakenSerial fails with ErrDeviceSerialExists when another device
@@ -290,7 +350,34 @@ func (s *Service) Delete(ctx context.Context, device *entities.Device) error {
 	return nil
 }
 
+// Update writes the fields a caller sets over the stored record and keeps the
+// rest. The identity of a device with a recorded network port stays as stored.
 func (s *Service) Update(ctx context.Context, device *entities.Device) error {
+	return s.update(ctx, device, false)
+}
+
+// updateEnrolled is Update for material an enrollment or the attestation
+// certificate recorder has verified: it may also renew the attestation identity
+// of a device with a recorded network port. The serial and the EK certificate
+// stay fixed, since they say which machine the port was confirmed for.
+func (s *Service) updateEnrolled(ctx context.Context, device *entities.Device) error {
+	return s.update(ctx, device, true)
+}
+
+// updateEnrolledDevice writes verified enrollment material through
+// updateEnrolled where devices offers it, and through Update otherwise.
+func updateEnrolledDevice(ctx context.Context, devices interface {
+	Update(ctx context.Context, device *entities.Device) error
+}, device *entities.Device) error {
+	if enrolled, ok := devices.(interface {
+		updateEnrolled(ctx context.Context, device *entities.Device) error
+	}); ok {
+		return enrolled.updateEnrolled(ctx, device)
+	}
+	return devices.Update(ctx, device)
+}
+
+func (s *Service) update(ctx context.Context, device *entities.Device, enrolled bool) error {
 	if device == nil || device.ID == 0 {
 		return ErrInvalidDeviceID
 	}
@@ -408,7 +495,7 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	}
 	// Model and Serial are editable: a caller that sends a new value wins,
 	// save for the serial of a device with a recorded network port, which
-	// refuseBoundIdentityChange holds below. Restoring only the zero value stops
+	// keepBoundIdentity holds below. Restoring only the zero value stops
 	// an omission from erasing the device's identifier.
 	if device.Model == "" {
 		device.Model = existing.Model
@@ -416,8 +503,8 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if device.Serial == "" {
 		device.Serial = existing.Serial
 	}
-	// Both stay as enrolled while the record has a network port.
-	if err := refuseBoundIdentityChange(existing, device); err != nil {
+	// The identity stays as enrolled while the record has a network port.
+	if err := keepBoundIdentity(existing, device, enrolled); err != nil {
 		return err
 	}
 
