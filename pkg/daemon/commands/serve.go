@@ -1597,31 +1597,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				params.GatewayVPNLeases = vpnControl
 			}
 		}
-		restHandlerRegistry := v1.NewHandlerRegistry(ctx, params)
-
-		// Wire the webserver's JWT service into the daemon's gRPC TCP /
-		// QUIC / MCP auth interceptors so platformctl --transport
-		// {grpc,quic,mcp} accepts /api/v1/login-issued JWTs (the same
-		// token the WebUI already uses). Without this the daemon
-		// validators return "authentication service not configured" or
-		// "token validation failed" for valid platform tokens.
-		if hr, ok := restHandlerRegistry.(interface {
-			JWTService() *jwt.Service
-		}); ok && platformDaemon != nil {
-			if jwtSvc := hr.JWTService(); jwtSvc != nil {
-				platformDaemon.SetPlatformJWTVerifier(jwtSvc)
-			}
-		}
-
-		webserver, err := webservice.NewWebServerV1(
-			ctx,
-			App.DebugFlag,
-			logger,
-			App.CA,
-			App.CAConfig,
-			wsConfig,
-			restHandlerRegistry,
-			wsKeyAttrs)
+		webserver, err := newWebServer(ctx, params, platformDaemon.SetPlatformJWTVerifier)
 		if err != nil {
 			logger.Error(err, "Failed to create webservice", "name", wsName)
 			cmd.PrintErrln(fmt.Sprintf("Failed to create webservice %s: %v", wsName, err))
@@ -1695,6 +1671,38 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	// shutdown, which must keep exiting 0. Every other exit from here is a
 	// startup failure and returns ErrServeStartup (#53).
 	return nil
+}
+
+// newWebServer builds the web service params describes. It returns the error of
+// a part that cannot be built, so the caller stops what already runs.
+//
+// It gives the web service's JWT service to setVerifier, for the daemon's gRPC
+// TCP / QUIC / MCP auth interceptors, so platformctl --transport
+// {grpc,quic,mcp} accepts /api/v1/login-issued JWTs (the same token the WebUI
+// already uses). Without this the daemon validators return "authentication
+// service not configured" or "token validation failed" for valid platform
+// tokens.
+func newWebServer(ctx context.Context, params v1.RegistryParams, setVerifier func(daemon.PlatformJWTVerifier)) (*webservice.WebServerV1, error) {
+	registry, err := v1.NewHandlerRegistry(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if hr, ok := registry.(interface {
+		JWTService() *jwt.Service
+	}); ok {
+		if jwtSvc := hr.JWTService(); jwtSvc != nil {
+			setVerifier(jwtSvc)
+		}
+	}
+	return webservice.NewWebServerV1(
+		ctx,
+		params.Debug,
+		params.Logger,
+		params.CA,
+		params.CAConfig,
+		params.WebServiceConfig,
+		registry,
+		params.ServerKeyAttributes)
 }
 
 // wireSDNOnConfig carries what the application's SDN start built onto cfg:
