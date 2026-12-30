@@ -392,12 +392,41 @@ func (p *MCPServiceProvider) SecretList(ctx context.Context, limit int) (interfa
 		return nil, ErrServiceNotAvailable{Service: "secrets"}
 	}
 
-	resp, err := p.secretsService.ListSecrets(ctx, &baasservice.ListSecretsRequest{Limit: limit})
+	ctx, scope, err := tenantCall(ctx, p.systemTenant())
 	if err != nil {
 		return nil, ErrSecretsOperationFailed{Operation: "ListSecrets", Cause: err}
 	}
-
+	// The system tenant's list is filtered here, so the limit counts what is
+	// left after the filter.
+	asked := limit
+	if scope.system {
+		asked = 0
+	}
+	resp, err := p.secretsService.ListSecrets(ctx, &baasservice.ListSecretsRequest{Limit: asked})
+	if err != nil {
+		return nil, ErrSecretsOperationFailed{Operation: "ListSecrets", Cause: err}
+	}
+	if scope.system {
+		return ownSecrets(resp, scope, limit), nil
+	}
 	return resp, nil
+}
+
+// ownSecrets returns up to limit of the listed secrets that are inside the
+// scope, and counts those only. A limit of zero returns them all.
+func ownSecrets(resp *baasservice.ListSecretsResponse, scope tenantScope, limit int) *baasservice.ListSecretsResponse {
+	own := &baasservice.ListSecretsResponse{Secrets: make([]*baasservice.Secret, 0, len(resp.Secrets)), Timestamp: resp.Timestamp}
+	for _, secret := range resp.Secrets {
+		if scope.admits(secret.SecretID) {
+			own.Secrets = append(own.Secrets, secret)
+		}
+	}
+	own.TotalCount = len(own.Secrets)
+	if limit > 0 && limit < own.TotalCount {
+		own.Secrets = own.Secrets[:limit]
+		own.HasMore = true
+	}
+	return own
 }
 
 // SecretDelete deletes a secret.

@@ -307,7 +307,7 @@ func (h *QUICServiceHandler) handleSecretsList(ctx context.Context, payload []by
 	})
 	if err != nil {
 		h.logger.Error(err, "failed to list secrets")
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SecretsList", Cause: err})
+		return h.errorResponse(errclass.QUICStatus(err), ErrQUICOperationFailed{Op: "SecretsList", Cause: err})
 	}
 
 	secretIDs := make([]string, 0, len(pbResp.Secrets))

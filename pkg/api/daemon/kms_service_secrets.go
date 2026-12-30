@@ -150,6 +150,23 @@ func (c *tenantSecretsClient) ListVersions(ctx context.Context, secretID string)
 	return resp, nil
 }
 
+// List lists the caller's secrets under a prefix. A prefix outside the caller's
+// scope lists nothing.
+func (c *tenantSecretsClient) List(ctx context.Context, prefix string) (*quicbaas.ListSecretsResponse, error) {
+	ctx, scope, err := tenantCall(ctx, c.systemTenant)
+	if err != nil {
+		return nil, err
+	}
+	if hasRelativeSegment(prefix) {
+		return &quicbaas.ListSecretsResponse{}, nil
+	}
+	resp, err := c.SecretsClient.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return &quicbaas.ListSecretsResponse{Paths: scope.filter(resp.Paths)}, nil
+}
+
 // missing returns the error of a failed call on a named secret. QuicBaaS
 // answers some calls on a name that does not exist with an internal error;
 // those answer NotFound, as a name outside the caller's scope does.
@@ -178,7 +195,7 @@ func (c *tenantSecretsClient) GetRotationPolicy(ctx context.Context, secretID st
 func (a *SecretsServerAdapter) listSecretPaths(ctx context.Context, prefix string) ([]string, error) {
 	resp, err := a.client.List(ctx, prefix)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "list secrets failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "list secrets failed: %v", err)
 	}
 	paths := append([]string(nil), resp.Paths...)
 	sort.Strings(paths)

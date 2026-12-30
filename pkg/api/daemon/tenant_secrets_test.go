@@ -42,7 +42,10 @@ type secretsTransport struct {
 	name  string
 	store func(ctx context.Context, id string, data []byte) codes.Code
 	read  func(ctx context.Context, id string) ([]byte, codes.Code)
+	list  func(ctx context.Context, limit int) ([]string, codes.Code)
 	named []secretVerb
+	// prefix lists the names under a prefix; QUIC has no such call.
+	prefix func(ctx context.Context, prefix string) ([]string, codes.Code)
 }
 
 // secretVerb is a call that gives the name of one stored secret.
@@ -138,6 +141,18 @@ func grpcSecretsTransport(adapter *SecretsServerAdapter) secretsTransport {
 			resp, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: id})
 			return resp.GetData(), status.Code(err)
 		},
+		list: func(ctx context.Context, limit int) ([]string, codes.Code) {
+			resp, err := adapter.ListSecrets(ctx, &pb.ListSecretsRequest{Limit: int32(limit)})
+			ids := []string{}
+			for _, secret := range resp.GetSecrets() {
+				ids = append(ids, secret.GetSecretId())
+			}
+			return ids, status.Code(err)
+		},
+		prefix: func(ctx context.Context, prefix string) ([]string, codes.Code) {
+			resp, err := adapter.GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{Prefix: prefix, IncludeData: true})
+			return prefixIDs(resp), status.Code(err)
+		},
 		named: []secretVerb{
 			{"get version", func(ctx context.Context, id string) codes.Code {
 				_, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: id, Version: 1})
@@ -186,6 +201,15 @@ func quicSecretsTransport(t *testing.T, handler *QUICServiceHandler) secretsTran
 			require.NoError(t, quicwire.DecodePayload(resp.Payload, &got))
 			return got.Data, code
 		},
+		list: func(ctx context.Context, limit int) ([]string, codes.Code) {
+			resp, code := call(ctx, quicwire.SecretsSubList, &SecretsListRequest{Limit: int32(limit)})
+			if code != codes.OK {
+				return nil, code
+			}
+			var got SecretsListResponse
+			require.NoError(t, quicwire.DecodePayload(resp.Payload, &got))
+			return got.SecretIDs, code
+		},
 		named: []secretVerb{
 			{"get version", func(ctx context.Context, id string) codes.Code {
 				_, code := call(ctx, quicwire.SecretsSubGetVersion, &pb.GetSecretVersionRequest{SecretId: id, Version: 1})
@@ -217,6 +241,24 @@ func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
 			}
 			return resp.(*baasservice.GetSecretResponse).Data, codes.OK
 		},
+		list: func(ctx context.Context, limit int) ([]string, codes.Code) {
+			resp, err := provider.SecretList(ctx, limit)
+			if err != nil {
+				return nil, errclass.Code(err)
+			}
+			ids := []string{}
+			for _, secret := range resp.(*baasservice.ListSecretsResponse).Secrets {
+				ids = append(ids, secret.SecretID)
+			}
+			return ids, codes.OK
+		},
+		prefix: func(ctx context.Context, prefix string) ([]string, codes.Code) {
+			resp, err := provider.SecretGetByPrefix(ctx, prefix, true, 0, "")
+			if err != nil {
+				return nil, errclass.Code(err)
+			}
+			return prefixIDs(resp.(*pb.GetSecretsByPrefixResponse)), codes.OK
+		},
 		named: []secretVerb{
 			{"get version", func(ctx context.Context, id string) codes.Code {
 				_, err := provider.SecretGetVersion(ctx, id, 1)
@@ -232,6 +274,15 @@ func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
 			}},
 		},
 	}
+}
+
+// prefixIDs returns the names a prefix call answered.
+func prefixIDs(resp *pb.GetSecretsByPrefixResponse) []string {
+	ids := []string{}
+	for id := range resp.GetSecrets() {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // caller returns a verified caller of the tenant on the transport.
@@ -290,6 +341,62 @@ func TestSecrets_OtherTenantsNameNotFound(t *testing.T) {
 			for _, verb := range tr.named {
 				assert.Equal(t, codes.OK, verb.call(tr.caller("tenant-a"), id), verb.name)
 				assert.Equal(t, codes.PermissionDenied, verb.call(context.Background(), id), "%s without a tenant", verb.name)
+			}
+		})
+	}
+}
+
+func TestSecrets_ListHoldsTheCallersOnly(t *testing.T) {
+	f := newSecretsFixture(t)
+	f.put(t, "tenant-a", "app/a1", "a1")
+	f.put(t, "tenant-a", "app/a2", "a2")
+	f.put(t, "tenant-b", "app/b1", "b1")
+	f.put(t, "system", "app/s1", "s1")
+	f.put(t, "system", "zone/s2", "s2")
+
+	for _, tr := range f.transports {
+		t.Run(tr.name, func(t *testing.T) {
+			callers := map[string]struct {
+				ctx    context.Context
+				all    []string
+				prefix []string
+			}{
+				"tenant-a":      {tr.caller("tenant-a"), []string{"app/a1", "app/a2"}, []string{"app/a1", "app/a2"}},
+				"tenant-b":      {tr.caller("tenant-b"), []string{"app/b1"}, []string{"app/b1"}},
+				"tenant-c":      {tr.caller("tenant-c"), []string{}, []string{}},
+				"administrator": {tr.caller(callSystemTenant), []string{"app/s1", "zone/s2"}, []string{"app/s1"}},
+				"operator":      {operatorContext(), []string{"app/s1", "zone/s2"}, []string{"app/s1"}},
+			}
+			for name, want := range callers {
+				t.Run(name, func(t *testing.T) {
+					ids, code := tr.list(want.ctx, 50)
+					require.Equal(t, codes.OK, code)
+					assert.ElementsMatch(t, want.all, ids)
+
+					ids, code = tr.list(want.ctx, 1)
+					require.Equal(t, codes.OK, code)
+					assert.Len(t, ids, min(1, len(want.all)))
+					assert.Subset(t, want.all, ids)
+
+					if tr.prefix == nil {
+						return
+					}
+					ids, code = tr.prefix(want.ctx, "app/")
+					require.Equal(t, codes.OK, code)
+					assert.ElementsMatch(t, want.prefix, ids)
+					for _, other := range []string{"tenant/", "tenant/tenant-b/", "../tenant-b/"} {
+						ids, code = tr.prefix(want.ctx, other)
+						require.Equal(t, codes.OK, code)
+						assert.Empty(t, ids, other)
+					}
+				})
+			}
+
+			_, code := tr.list(context.Background(), 50)
+			assert.Equal(t, codes.PermissionDenied, code, "list without a tenant")
+			if tr.prefix != nil {
+				_, code = tr.prefix(context.Background(), "app/")
+				assert.Equal(t, codes.PermissionDenied, code, "prefix without a tenant")
 			}
 		})
 	}
