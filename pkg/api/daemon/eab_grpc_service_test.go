@@ -28,7 +28,7 @@ import (
 )
 
 // newEABGRPCFixture builds an EABGRPCService against the shared fake
-// servicer + delivery.
+// servicer + delivery, with "system" as the system tenant.
 func newEABGRPCFixture() (*EABGRPCService, *fakeEABService, *fakeEABDelivery) {
 	svc := newFakeEABService()
 	del := &fakeEABDelivery{
@@ -36,7 +36,9 @@ func newEABGRPCFixture() (*EABGRPCService, *fakeEABService, *fakeEABDelivery) {
 		url:         "https://acme.example/enroll?kid=x",
 		urlWithPath: "https://acme.example/custom?kid=x",
 	}
-	return NewEABGRPCService(logging.DefaultLogger(), svc, del), svc, del
+	service := NewEABGRPCService(logging.DefaultLogger(), svc, del)
+	service.SetSystemTenant("system")
+	return service, svc, del
 }
 
 func TestNewEABGRPCService_NilLoggerDefaults(t *testing.T) {
@@ -127,7 +129,7 @@ func TestEABGRPCService_NilServiceReturnsUnavailable(t *testing.T) {
 // requireDelivery guard on the QR / URL RPCs.
 func TestEABGRPCService_NilDeliveryReturnsUnavailable(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	service := NewEABGRPCService(logging.DefaultLogger(), svc, nil)
 	ctx := operatorContext()
 
@@ -149,7 +151,7 @@ func TestEABGRPCService_CreateCredential(t *testing.T) {
 
 	resp, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
 		ProfileId:        7,
-		TenantId:         "tenant-1",
+		TenantId:         "system",
 		ExpiresInSeconds: 3600,
 		HmacKeyLength:    64,
 	})
@@ -188,7 +190,7 @@ func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 	// Negative expiry rejected up front.
 	if _, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
 		ProfileId:        1,
-		TenantId:         "t",
+		TenantId:         "system",
 		ExpiresInSeconds: -1,
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("negative expiry: expected InvalidArgument, got %v", err)
@@ -197,7 +199,7 @@ func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 	// Typed domain errors map through the matcher table.
 	svc.errGenerate = eab.ErrInvalidProfileID{ProfileID: 0}
 	if _, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
-		TenantId: "t",
+		TenantId: "system",
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("invalid profile: expected InvalidArgument, got %v", err)
 	}
@@ -205,7 +207,7 @@ func TestEABGRPCService_CreateCredential_Errors(t *testing.T) {
 	svc.errGenerate = eab.ErrKeyGenerationFailed{Cause: context.Canceled}
 	if _, err := service.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
 		ProfileId: 1,
-		TenantId:  "t",
+		TenantId:  "system",
 	}); status.Code(err) != codes.Internal {
 		t.Errorf("keygen failure: expected Internal, got %v", err)
 	}
@@ -218,7 +220,7 @@ func TestEABGRPCService_CreateCredential_NoExpiry(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	if _, err := service.CreateCredential(operatorContext(), &platformv1.CreateEABCredentialRequest{
 		ProfileId: 1,
-		TenantId:  "t",
+		TenantId:  "system",
 	}); err != nil {
 		t.Fatalf("omitted expiry: unexpected error %v", err)
 	}
@@ -230,7 +232,7 @@ func TestEABGRPCService_CreateCredential_NoExpiry(t *testing.T) {
 func TestEABGRPCService_GetCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: cred.ID})
 	if err != nil {
@@ -255,7 +257,7 @@ func TestEABGRPCService_GetCredential_NotFound(t *testing.T) {
 func TestEABGRPCService_GetCredentialByKeyID(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.GetCredentialByKeyID(ctx,
 		&platformv1.GetEABCredentialByKeyIDRequest{KeyId: cred.KeyID})
@@ -275,56 +277,56 @@ func TestEABGRPCService_GetCredentialByKeyID(t *testing.T) {
 func TestEABGRPCService_ListCredentials_FilterCascade(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
+	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t2"})
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "t1"})
+	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "system"})
 
-	// Unfiltered: full store via Page walk.
-	resp, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetTotal() != 3 {
-		t.Errorf("unfiltered total = %d, want 3", resp.GetTotal())
-	}
-
-	// By tenant.
-	resp, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{TenantId: "t1"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetTotal() != 2 {
-		t.Errorf("tenant total = %d, want 2", resp.GetTotal())
-	}
-
-	// By profile, tenant refines.
-	resp, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		ProfileId: 1, TenantId: "t2",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetTotal() != 1 {
-		t.Errorf("profile+tenant total = %d, want 1", resp.GetTotal())
-	}
-
-	// HMAC keys never leak from list.
-	for _, c := range resp.GetCredentials() {
-		if c.GetHmacKey() != "" {
-			t.Error("list leaked hmac_key")
+	// The caller's own tenant with no filter, by tenant, by profile, and by
+	// profile and tenant: tenant t2's credential is in none of the answers.
+	for _, tc := range []struct {
+		name string
+		req  *platformv1.ListEABCredentialsRequest
+		want int64
+	}{
+		{"unfiltered", &platformv1.ListEABCredentialsRequest{}, 2},
+		{"tenant", &platformv1.ListEABCredentialsRequest{TenantId: "system"}, 2},
+		{"profile", &platformv1.ListEABCredentialsRequest{ProfileId: 1}, 1},
+		{"profile+tenant", &platformv1.ListEABCredentialsRequest{ProfileId: 1, TenantId: "system"}, 1},
+	} {
+		resp, err := service.ListCredentials(ctx, tc.req)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
 		}
+		if resp.GetTotal() != tc.want {
+			t.Errorf("%s total = %d, want %d", tc.name, resp.GetTotal(), tc.want)
+		}
+		for _, c := range resp.GetCredentials() {
+			if c.GetTenantId() != "system" {
+				t.Errorf("%s listed a credential of tenant %q", tc.name, c.GetTenantId())
+			}
+			// HMAC keys never leak from list.
+			if c.GetHmacKey() != "" {
+				t.Errorf("%s leaked hmac_key", tc.name)
+			}
+		}
+	}
+
+	// Another tenant, with or without a profile, is refused.
+	for _, profile := range []uint64{0, 1} {
+		_, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{ProfileId: profile, TenantId: "t2"})
+		requireEABCode(t, "list t2", err, codes.PermissionDenied)
 	}
 }
 
 func TestEABGRPCService_ListCredentials_StatusAndActiveFilters(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	c1, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
+	c1, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	_ = svc.Revoke(ctx, c1.ID)
 
 	resp, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:     "t1",
+		TenantId:     "system",
 		StatusFilter: platformv1.EABCredentialStatus_EAB_CREDENTIAL_STATUS_REVOKED,
 	})
 	if err != nil {
@@ -335,7 +337,7 @@ func TestEABGRPCService_ListCredentials_StatusAndActiveFilters(t *testing.T) {
 	}
 
 	resp, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		ActiveOnly: true,
 	})
 	if err != nil {
@@ -350,11 +352,11 @@ func TestEABGRPCService_ListCredentials_Pagination(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
 	for i := 0; i < 5; i++ {
-		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
+		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	}
 
 	resp, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 2},
 	})
 	if err != nil {
@@ -376,7 +378,7 @@ func TestEABGRPCService_ListCredentials_Pagination(t *testing.T) {
 
 	// Out-of-range page: empty slice, totals intact.
 	resp, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		Pagination: &platformv1.PaginationRequest{Page: 9, PageSize: 2},
 	})
 	if err != nil {
@@ -392,12 +394,12 @@ func TestEABGRPCService_ListCredentials_SortOptions(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
 	for i := 0; i < 3; i++ {
-		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
+		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	}
 
 	// Descending by id.
 	resp, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		Pagination: &platformv1.PaginationRequest{SortBy: "id", Ascending: false},
 	})
 	if err != nil {
@@ -410,7 +412,7 @@ func TestEABGRPCService_ListCredentials_SortOptions(t *testing.T) {
 	// created_at ascending is stable (fake stamps identical times, falls
 	// back to id ordering).
 	resp, err = service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		Pagination: &platformv1.PaginationRequest{SortBy: "created_at", Ascending: true},
 	})
 	if err != nil {
@@ -422,7 +424,7 @@ func TestEABGRPCService_ListCredentials_SortOptions(t *testing.T) {
 
 	// Unknown sort field: typed InvalidArgument.
 	if _, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId:   "t1",
+		TenantId:   "system",
 		Pagination: &platformv1.PaginationRequest{SortBy: "nope"},
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("unknown sort field: expected InvalidArgument, got %v", err)
@@ -433,15 +435,14 @@ func TestEABGRPCService_ListCredentials_PropagatesErrors(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
 
-	svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "x"}
+	svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "system"}
 	if _, err := service.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{
-		TenantId: "x",
+		TenantId: "system",
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("expected InvalidArgument, got %v", err)
 	}
 
-	svc.errListByTenant = nil
-	svc.errPage = context.DeadlineExceeded
+	svc.errListByTenant = context.DeadlineExceeded
 	if _, err := service.ListCredentials(ctx,
 		&platformv1.ListEABCredentialsRequest{}); status.Code(err) != codes.Internal {
 		t.Errorf("expected Internal for unknown error, got %v", err)
@@ -451,7 +452,7 @@ func TestEABGRPCService_ListCredentials_PropagatesErrors(t *testing.T) {
 func TestEABGRPCService_RevokeCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.RevokeCredential(ctx, &platformv1.RevokeEABCredentialRequest{
 		CredentialId: cred.ID,
@@ -477,7 +478,7 @@ func TestEABGRPCService_RevokeCredential(t *testing.T) {
 func TestEABGRPCService_ValidateCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.ValidateCredential(ctx, &platformv1.ValidateEABCredentialRequest{
 		KeyId:   cred.KeyID,
@@ -528,7 +529,7 @@ func TestEABGRPCService_ValidateCredential_Failures(t *testing.T) {
 func TestEABGRPCService_DeleteCredential(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.DeleteCredential(ctx, &platformv1.DeleteEABCredentialRequest{
 		CredentialId: cred.ID,
@@ -550,7 +551,7 @@ func TestEABGRPCService_DeleteCredential(t *testing.T) {
 func TestEABGRPCService_GetCredentialQRCode(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{
 		CredentialId: cred.ID,
@@ -573,7 +574,7 @@ func TestEABGRPCService_GetCredentialQRCode(t *testing.T) {
 func TestEABGRPCService_GetCredentialQRCode_Errors(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	if _, err := service.GetCredentialQRCode(ctx, &platformv1.GetEABCredentialQRCodeRequest{
 		CredentialId: cred.ID,
@@ -599,7 +600,7 @@ func TestEABGRPCService_GetCredentialQRCode_Errors(t *testing.T) {
 func TestEABGRPCService_GetEnrollmentURL(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.GetEnrollmentURL(ctx, &platformv1.GetEABEnrollmentURLRequest{
 		CredentialId: cred.ID,
@@ -626,7 +627,7 @@ func TestEABGRPCService_GetEnrollmentURL(t *testing.T) {
 func TestEABGRPCService_GetEnrollmentURL_Errors(t *testing.T) {
 	service, svc, del := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	if _, err := service.GetEnrollmentURL(ctx, &platformv1.GetEABEnrollmentURLRequest{
 		CredentialId: 999,
@@ -645,7 +646,7 @@ func TestEABGRPCService_GetEnrollmentURL_Errors(t *testing.T) {
 func TestEABGRPCService_MarkCredentialUsed(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	resp, err := service.MarkCredentialUsed(ctx, &platformv1.MarkEABCredentialUsedRequest{
 		CredentialId: cred.ID,
@@ -668,37 +669,36 @@ func TestEABGRPCService_MarkCredentialUsed(t *testing.T) {
 }
 
 func TestEABGRPCService_CleanupExpiredCredentials(t *testing.T) {
-	service, svc, _ := newEABGRPCFixture()
-	ctx := operatorContext()
-	svc.cleanupCount = 4
+	// With no tenant and with the caller's own: only the expired credential
+	// of the caller's tenant goes.
+	for _, requested := range []string{"", "system"} {
+		service, svc, _ := newEABGRPCFixture()
+		ctx := operatorContext()
+		svc.cleanupCount = 4
+		expired, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+		expired.ExpiresAt = time.Now().Add(-time.Hour)
+		active, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+		otherTenant, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t2"})
+		otherTenant.ExpiresAt = time.Now().Add(-time.Hour)
 
-	// Global cleanup delegates to CleanupExpired.
-	resp, err := service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetDeletedCount() != 4 {
-		t.Errorf("deleted_count = %d, want 4", resp.GetDeletedCount())
-	}
-
-	// Tenant-scoped cleanup deletes only that tenant's expired creds.
-	expired, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
-	expired.ExpiresAt = time.Now().Add(-time.Hour)
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
-	otherTenant, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t2"})
-	otherTenant.ExpiresAt = time.Now().Add(-time.Hour)
-
-	resp, err = service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{
-		TenantId: "t1",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetDeletedCount() != 1 {
-		t.Errorf("tenant-scoped deleted_count = %d, want 1", resp.GetDeletedCount())
-	}
-	if _, getErr := svc.Get(ctx, otherTenant.ID); getErr != nil {
-		t.Error("tenant-scoped cleanup must not touch other tenants")
+		resp, err := service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{
+			TenantId: requested,
+		})
+		if err != nil {
+			t.Fatalf("tenant %q: unexpected error: %v", requested, err)
+		}
+		if resp.GetDeletedCount() != 1 {
+			t.Errorf("tenant %q: deleted_count = %d, want 1", requested, resp.GetDeletedCount())
+		}
+		if _, getErr := svc.Get(ctx, expired.ID); getErr == nil {
+			t.Errorf("tenant %q: the expired credential is still stored", requested)
+		}
+		if _, getErr := svc.Get(ctx, active.ID); getErr != nil {
+			t.Errorf("tenant %q: cleanup deleted an active credential", requested)
+		}
+		if _, getErr := svc.Get(ctx, otherTenant.ID); getErr != nil {
+			t.Errorf("tenant %q: cleanup must not touch other tenants", requested)
+		}
 	}
 }
 
@@ -706,18 +706,27 @@ func TestEABGRPCService_CleanupExpiredCredentials_Errors(t *testing.T) {
 	service, svc, _ := newEABGRPCFixture()
 	ctx := operatorContext()
 
-	svc.errCleanupExpired = context.DeadlineExceeded
+	svc.errListByTenant = context.DeadlineExceeded
 	if _, err := service.CleanupExpiredCredentials(ctx,
 		&platformv1.CleanupExpiredEABCredentialsRequest{}); status.Code(err) != codes.Internal {
 		t.Errorf("expected Internal, got %v", err)
 	}
 
-	svc.errCleanupExpired = nil
-	svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "t1"}
+	svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "system"}
 	if _, err := service.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{
-		TenantId: "t1",
+		TenantId: "system",
 	}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("expected InvalidArgument, got %v", err)
+	}
+
+	// A failed delete of an expired credential is reported too.
+	svc.errListByTenant = nil
+	expired, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+	expired.ExpiresAt = time.Now().Add(-time.Hour)
+	svc.errDelete = context.DeadlineExceeded
+	if _, err := service.CleanupExpiredCredentials(ctx,
+		&platformv1.CleanupExpiredEABCredentialsRequest{}); status.Code(err) != codes.Internal {
+		t.Errorf("failed delete: expected Internal, got %v", err)
 	}
 }
 
