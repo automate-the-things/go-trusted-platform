@@ -35,10 +35,14 @@ func TestTenantVerbs_LookupFailureKeepsTheCause(t *testing.T) {
 		"update": func(f *cli.CommonFlags) error {
 			return runTenantUpdate(f, "acme", &updateTenantOptions{DisplayName: "Acme"})
 		},
-		"usage":          func(f *cli.CommonFlags) error { return runTenantUsage(f, "acme") },
-		"delete":         func(f *cli.CommonFlags) error { return runTenantDelete(f, "acme", true) },
-		"barrier init":   func(f *cli.CommonFlags) error { return runBarrierInit(f, "acme", 0, 0) },
-		"barrier unseal": func(f *cli.CommonFlags) error { return runBarrierUnseal(f, "acme", "", "") },
+		"usage":  func(f *cli.CommonFlags) error { return runTenantUsage(f, "acme") },
+		"delete": func(f *cli.CommonFlags) error { return runTenantDelete(f, "acme", true) },
+		"barrier init": func(f *cli.CommonFlags) error {
+			return runBarrierInit(secretCmd("pass"), f, "acme", &barrierSecretFlags{passphraseFile: stdinPath}, 0, 0)
+		},
+		"barrier unseal": func(f *cli.CommonFlags) error {
+			return runBarrierUnseal(secretCmd("pass"), f, "acme", &barrierSecretFlags{passphraseFile: stdinPath})
+		},
 		"barrier seal":   func(f *cli.CommonFlags) error { return runBarrierSeal(f, "acme") },
 		"barrier status": func(f *cli.CommonFlags) error { return runBarrierStatus(f, "acme") },
 	}

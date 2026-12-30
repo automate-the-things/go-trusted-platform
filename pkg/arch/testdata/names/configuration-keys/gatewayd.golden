@@ -120,7 +120,6 @@ gateway.edge.enabled bool
 gateway.edge.listen string
 gateway.edge.max-devices int
 gateway.edge.max-services int
-gateway.edge.p2p bool
 gateway.edge.service-discovery bool
 gateway.enabled bool
 gateway.fhrp.enabled bool
