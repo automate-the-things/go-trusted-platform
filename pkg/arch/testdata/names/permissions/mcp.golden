@@ -426,6 +426,7 @@ sdn_get_flow_stats sdn:read
 sdn_get_policy sdn:read
 sdn_get_port_state sdn:read
 sdn_get_port_stats sdn:read
+sdn_get_topology sdn:read
 sdn_list_bridges sdn:read
 sdn_list_flows sdn:read
 sdn_list_policies sdn:read

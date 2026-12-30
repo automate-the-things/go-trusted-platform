@@ -20,6 +20,7 @@
 package process
 
 import (
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -102,6 +103,11 @@ type Definition struct {
 	// them root-owned; the supervisor hands each that exists to the
 	// process's credentials before every launch, keeping its content.
 	StateFiles []string
+	// DesiredFile is the file in StateDir the process keeps the last desired
+	// configuration it applied in, and applies again at start. Empty keeps
+	// none: the supervisor's re-send and the control plane are then the only
+	// sources of what the process applies.
+	DesiredFile string
 	// WatchdogInterval is how often the process must send WATCHDOG=1 once
 	// it is ready. The supervisor passes it to the child as WATCHDOG_USEC;
 	// a child silent for a whole interval is stopped and restarted under
@@ -175,6 +181,8 @@ var definitions = []Definition{
 		// removed groups' VIPs deletes only what it records.
 		StateDir:   gateway.FHRPStateDir,
 		StateFiles: []string{gateway.FHRPInventoryFile},
+		// The load-balancer and NAT sections it applied, fhrp/desired.json.
+		DesiredFile: gateway.DesiredConfigFile,
 	},
 	{
 		// The nftables host packet filter, out of the datapath (#2610
@@ -324,7 +332,9 @@ var definitions = []Definition{
 		ReconcilesDesired: true,
 		// Its peers live in the wireguard process's plane.
 		Follows: WireGuardProcess,
-		// Its revocation journal, vpn/pending-revocations.json.
+		// Its revocation journal, vpn/pending-revocations.json. It names no
+		// DesiredFile: which peers it admits comes from the control plane at
+		// each start, so a peer revoked while it was down stays out.
 		StateDir:   "vpn",
 		StateFiles: []string{gateway.VPNRevocationJournalFile},
 	},
@@ -360,6 +370,16 @@ func DefinitionForService(service string) (Definition, error) {
 		return Definition{}, &ErrServiceUnplaced{Service: service}
 	}
 	return def, nil
+}
+
+// DesiredPath is where the process keeps the last desired configuration it
+// applied, under the gatewayd data directory dataDir, or "" for a process
+// that keeps none and for a gatewayd with no data directory.
+func (d Definition) DesiredPath(dataDir string) string {
+	if d.DesiredFile == "" || dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, d.StateDir, d.DesiredFile)
 }
 
 // DefinitionByName returns a process definition by process name.

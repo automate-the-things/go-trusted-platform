@@ -32,9 +32,9 @@ const (
 	// maxLogPageLines is the most lines a caller can ask for.
 	maxLogPageLines = 5000
 
-	// maxLogPageBytes bounds the transcript bytes of a page. A single longer
+	// MaxLogPageBytes bounds the log bytes of a page. A single longer
 	// line is given alone.
-	maxLogPageBytes = 1 << 20
+	MaxLogPageBytes = 1 << 20
 
 	// logScanBlock is the block size of a search for a line's start or end.
 	logScanBlock = 64 << 10
@@ -43,6 +43,18 @@ const (
 	logCursorSize = 16
 )
 
+// LogPageLines returns the most lines a page holds when lines are asked for,
+// where 0 asks for the default.
+func LogPageLines(lines int) (int, error) {
+	switch {
+	case lines == 0:
+		return defaultLogPageLines, nil
+	case lines < 0 || lines > maxLogPageLines:
+		return 0, invalidLogRequest(fmt.Sprintf("lines must be 1 to %d", maxLogPageLines))
+	}
+	return lines, nil
+}
+
 // ReadVMLogs reads one page of a machine's serial transcript. A page is read
 // by position and by the times of the transcript's index, so its cost does not
 // grow with the log.
@@ -50,15 +62,12 @@ func (o *QEMUOrchestrator) ReadVMLogs(ctx context.Context, instanceID string, re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	span := logSpan{since: req.Since, until: req.Until, lines: req.Lines}
-	switch {
-	case span.lines == 0:
-		span.lines = defaultLogPageLines
-	case span.lines < 0 || span.lines > maxLogPageLines:
-		return nil, invalidLogRequest(fmt.Sprintf("lines must be 1 to %d", maxLogPageLines))
+	lines, err := LogPageLines(req.Lines)
+	if err != nil {
+		return nil, err
 	}
+	span := logSpan{since: req.Since, until: req.Until, lines: lines}
 	if req.Cursor != "" {
-		var err error
 		if span.run, span.from, err = decodeLogCursor(req.Cursor); err != nil {
 			return nil, err
 		}
@@ -315,7 +324,7 @@ func (span *logSpan) cut(f *os.File, times logTimes, final bool) (*logPart, erro
 		part.end = true
 		return part, nil
 	}
-	data := make([]byte, min(span.limit-span.from, maxLogPageBytes))
+	data := make([]byte, min(span.limit-span.from, MaxLogPageBytes))
 	if err := readTranscript(f, data, span.from); err != nil {
 		return nil, err
 	}
@@ -323,7 +332,7 @@ func (span *logSpan) cut(f *os.File, times logTimes, final bool) (*logPart, erro
 	slot := int64(-1)
 	var arrived logTime
 	for {
-		if part.next < span.limit && part.next-span.from >= maxLogPageBytes {
+		if part.next < span.limit && part.next-span.from >= MaxLogPageBytes {
 			return part, nil
 		}
 		end, whole, err := span.lineEnd(f, data, part.next, final)
@@ -334,7 +343,7 @@ func (span *logSpan) cut(f *os.File, times logTimes, final bool) (*logPart, erro
 			part.end = true
 			return part, nil
 		}
-		tooLong := end-span.from > maxLogPageBytes
+		tooLong := end-span.from > MaxLogPageBytes
 		if len(part.entries) == span.lines || (tooLong && part.next > span.from) {
 			return part, nil
 		}

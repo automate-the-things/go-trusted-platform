@@ -153,6 +153,7 @@ func TestToolPermissionCatalog(t *testing.T) {
 		{"sdn_get_port_state", "sdn:read"},
 		{"sdn_set_port_state", "sdn:write"},
 		{"sdn_list_bridges", "sdn:read"},
+		{"sdn_get_topology", "sdn:read"},
 		{"sdn_create_bridge", "sdn:write"},
 		{"sdn_delete_bridge", "sdn:delete"},
 		{"sdn_add_port", "sdn:write"},
@@ -537,6 +538,18 @@ func TestAuthorizeTool_UnscopedPathDecidedByPEP(t *testing.T) {
 		}
 		if got, ok := PEPTenantFromContext(ctx); !ok || got != "tenant-1" {
 			t.Errorf("PEP tenant on ctx = %q/%v, want tenant-1", got, ok)
+		}
+		// The decision is for the permission the PEP was asked, and no other.
+		if got, ok := PEPTenantForScope(ctx, "device:power:write"); !ok || got != "tenant-1" {
+			t.Errorf("PEP tenant for the tool's permission = %q/%v, want tenant-1", got, ok)
+		}
+		for _, other := range []string{"sdn:read", "device:power", ""} {
+			if got, ok := PEPTenantForScope(ctx, other); ok || got != "" {
+				t.Errorf("PEP tenant for %q = %q/%v, want none", other, got, ok)
+			}
+		}
+		if got, ok := PEPTenantForScope(ContextWithPEPTenant(context.Background(), "tenant-1"), ""); ok || got != "" {
+			t.Errorf("PEP tenant of a decision that names no permission = %q/%v, want none", got, ok)
 		}
 		if pep.calls != 1 || pep.last == nil {
 			t.Fatalf("PEP calls = %d, want 1", pep.calls)

@@ -214,6 +214,7 @@ func TestRESTServer_SetSDNService_NilServiceAnswers503(t *testing.T) {
 // sdnRouteScopes is every route SetSDNService mounts, with a concrete path
 // and the scope the gRPC catalog gives its SDNService rpc.
 var sdnRouteScopes = []struct{ method, route, path, scope string }{
+	{http.MethodGet, "/api/v1/sdn/topology", "/api/v1/sdn/topology", "sdn:read"},                                                      // GetNetworkTopology
 	{http.MethodPost, "/api/v1/sdn/bridges", "/api/v1/sdn/bridges", "sdn:write"},                                                      // CreateBridge
 	{http.MethodGet, "/api/v1/sdn/bridges", "/api/v1/sdn/bridges", "sdn:read"},                                                        // ListBridges
 	{http.MethodGet, "/api/v1/sdn/bridges/{id}", "/api/v1/sdn/bridges/br0", "sdn:read"},                                               // GetBridge

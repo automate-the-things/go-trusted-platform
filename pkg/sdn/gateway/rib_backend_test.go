@@ -15,11 +15,16 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 )
 
@@ -66,4 +71,37 @@ func TestGateway_RouteOwnerFollowsTheRibService(t *testing.T) {
 	_, err = gw.RouteOwner()
 	require.ErrorAs(t, err, &inactive)
 	require.ErrorIs(t, owner.Register(rib.Tunnels), rib.ErrNotStarted)
+}
+
+// The record of the rib service is the configured file, and the restart time
+// of BGP is the one its peers are told.
+func TestGateway_RibKeepsItsRecordInTheConfiguredFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "record.json")
+	owner, err := buildRIB(&Gateway{config: &GatewayConfig{
+		Enabled: true,
+		Tunnels: []TunnelConfig{{Name: "gre1"}},
+		Transit: &TransitServiceConfig{Enabled: true},
+		BGP:     &bgp.BGPConfig{GracefulRestartTime: 90},
+		Host:    &HostRuntime{RIBRecord: path},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, owner.Start(context.Background()))
+	require.NoError(t, owner.Stop(context.Background()))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var record struct {
+		Entries map[rib.Producer]struct {
+			Phase        string `json:"phase"`
+			AnchorUsec   int64  `json:"anchor_usec"`
+			DeadlineUsec int64  `json:"deadline_usec"`
+		} `json:"entries"`
+	}
+	require.NoError(t, json.Unmarshal(data, &record))
+	require.Len(t, record.Entries, 2)
+	for producer, want := range map[rib.Producer]time.Duration{rib.BGP: 90 * time.Second, rib.Tunnels: rib.DefaultRestartTime} {
+		e := record.Entries[producer]
+		assert.Equal(t, "lost", e.Phase)
+		assert.Equal(t, want.Microseconds(), e.DeadlineUsec-e.AnchorUsec, producer)
+	}
 }

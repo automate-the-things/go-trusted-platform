@@ -194,10 +194,7 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 		return ctx, &quicwire.Response{Status: quicwire.StatusPermissionDenied, Payload: []byte(lookupErr.Error())}
 	}
 
-	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
-		return ctx, resp
-	}
-	return ctx, nil
+	return m.authorizeRequest(ctx, perm.Resource, perm.Action)
 }
 
 // AuthenticateRequest validates the token in a request.
@@ -315,11 +312,19 @@ func bindLegacyPrincipal(ctx context.Context, validator TokenValidator, token st
 // AuthorizeRequest checks if the authenticated user has permission for the operation.
 // This should be called after AuthenticateRequest.
 func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action string) *quicwire.Response {
+	_, resp := m.authorizeRequest(ctx, resource, action)
+	return resp
+}
+
+// authorizeRequest is AuthorizeRequest that also returns the context to
+// dispatch with: when a TenantAuthorizationChecker allowed the operation, it
+// carries that permission and the tenant it was decided in (PEPTenantForScope).
+func (m *AuthMiddleware) authorizeRequest(ctx context.Context, resource, action string) (context.Context, *quicwire.Response) {
 	// The explicit testing opt-out (WithQUICRequireAuth(false), the daemon's
 	// SkipIAMValidation) disables authentication and authorization together.
 	if !m.requireAuth && !m.peerAuthenticated {
 		if _, ok := AuthorizedContextFromContext(ctx); !ok && m.authzChecker == nil {
-			return nil
+			return ctx, nil
 		}
 	}
 
@@ -327,7 +332,7 @@ func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action 
 	// rather than allow it by default (#1988).
 	scope := scopeForOperation(resource, action)
 	if scope == "" {
-		return permissionDenied(resource, action)
+		return ctx, permissionDenied(resource, action)
 	}
 
 	// When the request was validated via the platform-token (claims) path, an
@@ -337,39 +342,49 @@ func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action 
 	legacy, _ := ctx.Value(legacyPrincipalKey{}).(bool)
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && !legacy {
 		if err := authCtx.RequireScope(scope); err != nil {
-			return permissionDenied(resource, action)
+			return ctx, permissionDenied(resource, action)
 		}
-		return nil
+		return ctx, nil
 	}
 
 	// No claims and no authorization checker: there is no decision point for
 	// this request, so it is refused rather than allowed by default (#1988).
 	if m.authzChecker == nil {
-		return permissionDenied(resource, action)
+		return ctx, permissionDenied(resource, action)
 	}
 
 	// Get token from context
 	token, ok := TokenFromContext(ctx)
 	if !ok {
-		return &quicwire.Response{
+		return ctx, &quicwire.Response{
 			Status:  quicwire.StatusUnauthorized,
 			Payload: []byte("no authenticated session"),
 		}
 	}
 
 	// Check permission
-	allowed, err := m.authzChecker.CheckPermission(ctx, token, resource, action)
+	var allowed bool
+	var err error
+	if checker, ok := m.authzChecker.(TenantAuthorizationChecker); ok {
+		var tenantID string
+		tenantID, allowed, err = checker.CheckTenantPermission(ctx, token, resource, action)
+		if err == nil && allowed && tenantID != "" {
+			ctx = contextWithPEPDecision(ctx, tenantID, scope)
+		}
+	} else {
+		allowed, err = m.authzChecker.CheckPermission(ctx, token, resource, action)
+	}
 	if err != nil {
-		return &quicwire.Response{
+		return ctx, &quicwire.Response{
 			Status:  quicwire.StatusInternalError,
 			Payload: []byte("authorization check failed: " + err.Error()),
 		}
 	}
 	if !allowed {
-		return permissionDenied(resource, action)
+		return ctx, permissionDenied(resource, action)
 	}
 
-	return nil
+	return ctx, nil
 }
 
 // permissionDenied is the PermissionDenied response for resource/action.

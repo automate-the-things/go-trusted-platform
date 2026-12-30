@@ -387,6 +387,7 @@ var opcodePermissions = map[byte]OpcodePermission{
 	quicwire.OpSDNListPolicies: sdnRead,
 	quicwire.OpSDNGetBridge:    sdnRead,
 	quicwire.OpSDNListBridges:  sdnRead,
+	quicwire.OpSDNGetTopology:  sdnRead,
 	quicwire.OpSDNGetMetrics:   sdnRead,
 	quicwire.OpSDNSetVLAN:      sdnWrite,
 	quicwire.OpSDNGetVLAN:      sdnRead,

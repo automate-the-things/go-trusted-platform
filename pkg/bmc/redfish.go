@@ -927,6 +927,7 @@ func (c *redfishClient) GetSystemInfo(ctx context.Context) (*SystemInfo, error) 
 		FirmwareVersion: fmt.Sprintf("CPU: %s (%d cores), RAM: %.0f GiB", sys.ProcessorSummary.Model, sys.ProcessorSummary.Count, sys.MemorySummary.TotalSystemMemoryGiB),
 		BIOSVersion:     sys.BiosVersion,
 		PowerState:      powerState,
+		Health:          redfishMachineHealth(sys.Status.Health),
 	}, nil
 }
 
@@ -1120,4 +1121,18 @@ func normalizeRedfishHealth(health string) string {
 		return "ok"
 	}
 	return strings.ToLower(health)
+}
+
+// redfishMachineHealth converts the Status.Health of a ComputerSystem to the
+// health of the machine. A controller that reports nothing, or a word outside
+// the Redfish health values, gives healthUnknown.
+func redfishMachineHealth(health string) string {
+	if health == "" {
+		return healthUnknown
+	}
+	status := normalizeRedfishHealth(health)
+	if _, known := healthSeverity[status]; !known {
+		return healthUnknown
+	}
+	return status
 }
