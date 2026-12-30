@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,7 +25,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/internal/quotatest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/podman"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -219,6 +223,90 @@ func TestRestart_ContainersKeepTheirQuota(t *testing.T) {
 	_, err = engine.Get(context.Background(), created.ID)
 	require.NoError(t, err)
 	require.NoError(t, engine.Remove(context.Background(), created.ID, true))
+	f.RequireTaken(t, quota.ResourceContainers, 0)
+}
+
+// storedBackend is the embedded runtime over the container storage in dir, as a
+// daemon that starts finds it.
+func storedBackend(t *testing.T, dir string) PodmanBackend {
+	t.Helper()
+	runtime := filepath.Join(dir, "oci-runtime")
+	require.NoError(t, os.WriteFile(runtime, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	config := podman.DefaultManagerConfig()
+	config.Runtime.Root, config.Runtime.RunRoot = filepath.Join(dir, "root"), filepath.Join(dir, "run")
+	config.Runtime.TmpDir, config.Runtime.StaticDir = filepath.Join(dir, "tmp"), filepath.Join(dir, "static")
+	config.Runtime.VolumePath, config.Runtime.ImageStorePath = filepath.Join(dir, "volumes"), filepath.Join(dir, "images")
+	config.Runtime.OCIRuntime = runtime
+	manager, err := podman.NewPodmanManager(config)
+	require.NoError(t, err)
+	backend := NewEmbeddedPodmanAdapter(manager)
+	require.NoError(t, backend.Connect(context.Background()))
+	return backend
+}
+
+// A daemon that starts has no container in memory. Those on disk are still
+// there, so their amounts stay taken until they are removed.
+func TestRestart_StoredContainersKeepTheirQuota(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+		quota.ResourceContainers: 1, quota.ResourceVCPUs: 1, quota.ResourceMemory: 64,
+	})
+	start := func(guard *computequota.Guard) *Orchestrator {
+		engine, err := NewOrchestrator(OrchestratorConfig{Logger: slog.Default()}, WithPodmanBackend(storedBackend(t, dir)))
+		require.NoError(t, err)
+		require.True(t, computequota.Install(engine, guard))
+		return engine
+	}
+	created, err := start(guard).Create(ctx, boundedSpec("first"))
+	require.NoError(t, err)
+
+	engine := start(store.Guard(t, quotatest.Caller))
+	store.Expire(t)
+	_, err = engine.Create(ctx, boundedSpec("second"))
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded), "the container is still there")
+	store.RequireTaken(t, quota.ResourceContainers, 1)
+
+	_, err = engine.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.NoError(t, engine.Remove(ctx, created.ID, true))
+	store.RequireTaken(t, quota.ResourceContainers, 0)
+	left, err := storedBackend(t, dir).ListContainers(ctx, true)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+func TestRestart_RemovesAnUnfinishedContainer(t *testing.T) {
+	ctx := context.Background()
+	f := newQuotaFixture(t, 1)
+	hold, err := f.engine.quotaGuard.Reserve(ctx, computequota.KindContainer, "lost", 1, 64, 0)
+	require.NoError(t, err)
+	lost, err := f.backend.CreateContainer(ctx, &PodmanContainerConfig{Name: "lost", Labels: quotaLabels(nil, hold.Ref())})
+	require.NoError(t, err)
+
+	engine := f.restarted(t)
+	f.Expire(t)
+	_, err = engine.Create(ctx, boundedSpec("next"))
+	require.NoError(t, err)
+	assert.NotContains(t, f.backend.containers, lost.ID, "nobody was given this container")
+	f.RequireTaken(t, quota.ResourceContainers, 1)
+}
+
+// A tenant can still delete an instance of the daemon that ran before, which
+// frees its amounts.
+func TestRestart_InstanceIsDeletedByItsID(t *testing.T) {
+	ctx := context.Background()
+	f := newQuotaFixture(t, 1)
+	created, err := f.Create(ctx, testProfile())
+	require.NoError(t, err)
+
+	engine, err := NewOrchestrator(OrchestratorConfig{Logger: slog.Default()}, WithPodmanBackend(f.backend))
+	require.NoError(t, err)
+	restarted, err := NewComputeOrchestrator(newTestComputeConfig(), logging.DefaultLogger(), WithComputeEngine(engine))
+	require.NoError(t, err)
+	require.True(t, computequota.Install(restarted, f.Guard(t, quotatest.Caller)))
+
+	require.NoError(t, restarted.Delete(ctx, created.ID))
+	assert.Empty(t, f.backend.containers)
 	f.RequireTaken(t, quota.ResourceContainers, 0)
 }
 

@@ -42,7 +42,7 @@ type records struct {
 	quota.QuotaStore
 	mu   sync.Mutex
 	down error
-	lost error // answers a change that was written
+	lost error             // answers a change that was written
 	kept map[string][]byte // encoded, so that no caller shares memory with it
 }
 
