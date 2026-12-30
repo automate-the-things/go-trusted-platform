@@ -18,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
@@ -121,6 +122,23 @@ func (h *SDNHandlers) ListBridges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := h.sdnService.ListBridges(r.Context(), req)
+	h.reply(w, r, resp, err)
+}
+
+// GetNetworkTopology handles GET /api/v1/sdn/topology; the query
+// (pagination.page, pagination.pageSize) or an optional body carries the
+// GetNetworkTopologyRequest pagination, and the query wins, as on the daemon.
+func (h *SDNHandlers) GetNetworkTopology(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, restapi.MaxTopologyRequestBytes)
+	req := &platformv1.GetNetworkTopologyRequest{}
+	if !h.decode(w, r, req) {
+		return
+	}
+	if err := restapi.DecodeQueryParams(r, req); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	resp, err := h.sdnService.GetNetworkTopology(r.Context(), req)
 	h.reply(w, r, resp, err)
 }
 

@@ -879,6 +879,12 @@ func registerComputeHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.ComputeService_AttestContainer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.AttestContainer(ctx, req.(*platformv1.AttestContainerRequest))
 	}
+	m[platformv1.ComputeService_ReadVMLogs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ReadVMLogs(ctx, req.(*platformv1.ReadVMLogsRequest))
+	}
+	m[platformv1.ComputeService_ReadContainerLogs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ReadContainerLogs(ctx, req.(*platformv1.ReadContainerLogsRequest))
+	}
 	// Note: AttachVMConsole, GetVMLogs, AttachContainer, GetContainerLogs
 	// are server-streaming and not supported by Invoke.
 }
