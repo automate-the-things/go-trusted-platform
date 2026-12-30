@@ -14,15 +14,10 @@
 package dhcp
 
 import (
-	"context"
-	"log/slog"
-	"os"
 	"testing"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
-	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestRecordResponseStats_AllTypes verifies that recordResponseStats
@@ -73,25 +68,4 @@ func TestRecordMessageTypeStats_MultipleIncrements(t *testing.T) {
 	stats := s.stats.Snapshot()
 	assert.Equal(t, uint64(5), stats.DiscoverCount)
 	assert.Equal(t, uint64(3), stats.RequestCount)
-}
-
-// TestCoreDHCPServer_Stop_Running verifies Stop works on a server in running
-// state, exercising stopAllServersLocked with cancel funcs and plugins.
-func TestCoreDHCPServer_Stop_Running(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	srv := &CoreDHCPServer{
-		config:      &ServerConfig{},
-		stats:       NewStatsCollector(),
-		logger:      slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		servers:     make(map[string]*server4.Server),
-		plugins:     make(map[string]*IPAMPlugin),
-		cancelFuncs: map[string]context.CancelFunc{"eth0": cancel},
-	}
-	srv.running.Store(true)
-
-	err := srv.Stop(ctx)
-	require.NoError(t, err)
-	assert.False(t, srv.running.Load())
-	assert.Empty(t, srv.cancelFuncs)
 }

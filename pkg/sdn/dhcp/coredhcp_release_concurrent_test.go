@@ -16,12 +16,98 @@ package dhcp
 import (
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestCoreDHCPServer_ReleaseLease_ConcurrentOperations tests concurrent
+// release operations on the server.
+func TestCoreDHCPServer_ReleaseLease_ConcurrentOperations(t *testing.T) {
+	cfg := testServerConfig()
+	allocator := newMockAllocator()
+
+	t.Run("handles concurrent releases of same lease with high concurrency", func(t *testing.T) {
+		// Run multiple iterations to increase chance of hitting race condition
+		for iteration := 0; iteration < 10; iteration++ {
+			srv, err := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()))
+			require.NoError(t, err)
+
+			mac, _ := net.ParseMAC("00:11:22:33:EE:01")
+			ip := netip.MustParseAddr("192.0.2.100")
+
+			// Add a lease
+			lease := &Lease{
+				IP:        ip,
+				MAC:       mac,
+				PoolID:    "test-pool",
+				State:     LeaseStateActive,
+				ExpiresAt: time.Now().Add(time.Hour),
+			}
+			err = srv.GetLeaseStore().Add(lease)
+			require.NoError(t, err)
+
+			// Try to release from many goroutines concurrently
+			var wg sync.WaitGroup
+			const numGoroutines = 50
+
+			for i := 0; i < numGoroutines; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					// Ignore errors - we expect some to fail due to race
+					_ = srv.ReleaseLease(mac)
+				}()
+			}
+
+			wg.Wait()
+
+			// Verify lease is gone
+			_, ok := srv.GetLease(mac)
+			assert.False(t, ok)
+		}
+	})
+
+	t.Run("handles release with nil MAC", func(t *testing.T) {
+		srv, err := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()))
+		require.NoError(t, err)
+
+		// nil MAC should return error
+		err = srv.ReleaseLease(nil)
+		assert.ErrorIs(t, err, ErrInvalidMAC)
+	})
+
+	t.Run("handles release after store is modified", func(t *testing.T) {
+		ls := NewLeaseStore()
+		srv, err := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()), WithCoreDHCPLeaseStore(ls))
+		require.NoError(t, err)
+
+		mac, _ := net.ParseMAC("00:11:22:33:BB:02")
+		ip := netip.MustParseAddr("192.0.2.101")
+
+		// Add a lease
+		lease := &Lease{
+			IP:        ip,
+			MAC:       mac,
+			PoolID:    "test-pool",
+			State:     LeaseStateActive,
+			ExpiresAt: time.Now().Add(time.Hour),
+		}
+		err = ls.Add(lease)
+		require.NoError(t, err)
+
+		// Release should succeed
+		err = srv.ReleaseLease(mac)
+		require.NoError(t, err)
+
+		// Verify lease is gone
+		_, ok := srv.GetLease(mac)
+		assert.False(t, ok)
+	})
+}
 
 // TestCoreDHCPServer_ReleaseLease_RaceConditionScenarios tests various
 // race condition scenarios in ReleaseLease.
