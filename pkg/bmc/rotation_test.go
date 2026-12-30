@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -219,11 +220,18 @@ func TestRotateOnce_HappyPath(t *testing.T) {
 	}
 }
 
-// The owner recorded with an account stays with it through a rotation and
-// through one that is rolled back.
+// The owner recorded with an account stays with it through a rotation,
+// through one that changed nothing and through one that did not finish.
 func TestRotateOnce_KeepsTheRecordedOwner(t *testing.T) {
 	const owner = "192.0.2.10:443"
-	for name, verifyErr := range map[string]error{"rotated": nil, "rolled back": errors.New("refused")} {
+	for name, tc := range map[string]struct {
+		applyErr, verifyErr error
+		want                error // the type of the error
+	}{
+		"rotated":         {},
+		"nothing changed": {applyErr: errors.New("refused"), want: ErrRotationReverted{}},
+		"not finished":    {verifyErr: errors.New("refused"), want: ErrCredentialUncertain{}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			store := NewMemoryStore()
 			t.Cleanup(store.DestroyAll)
@@ -233,13 +241,12 @@ func TestRotateOnce_KeepsTheRecordedOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			sf := &stageFactory{}
-			sf.add(&fakeUM{}, nil)
-			sf.add(&fakeUM{}, verifyErr)
-			sf.add(&fakeUM{}, nil)
+			sf.add(&fakeUM{}, tc.applyErr)
+			sf.add(&fakeUM{}, tc.verifyErr)
 			e := mustEngine(t, store, sf.factory(), nil)
 			err := e.RotateOnce(context.Background(), "bmc01", &Config{Address: "192.0.2.10", Port: 623, Protocol: ProtocolIPMI}, 2)
-			if reverted := errors.As(err, new(ErrRotationReverted)); reverted != (verifyErr != nil) || (err != nil && !reverted) {
-				t.Fatalf("RotateOnce: %v", err)
+			if reflect.TypeOf(err) != reflect.TypeOf(tc.want) {
+				t.Fatalf("RotateOnce = %v, want %T", err, tc.want)
 			}
 			got, err := store.Get(context.Background(), "bmc01")
 			if err != nil {
@@ -320,10 +327,8 @@ func TestRotateOnce_ApplyConnectFails(t *testing.T) {
 	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("p")))
 	sf := &stageFactory{}
 	sf.add(nil, errors.New("dial fail")) // apply session fails to open
-	sf.add(&fakeUM{}, nil)               // rollback session (opened with new creds — succeeds)
 	e := mustEngine(t, store, sf.factory(), nil)
 	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
-	// Rollback path triggers because apply errored.
 	var want ErrRotationReverted
 	if !errors.As(err, &want) {
 		t.Errorf("err = %v, want ErrRotationReverted", err)
@@ -334,11 +339,8 @@ func TestRotateOnce_ApplySetFails(t *testing.T) {
 	store := NewMemoryStore()
 	defer store.DestroyAll()
 	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("p")))
-	applyUM := &fakeUM{setErr: errors.New("bmc rejected")}
-	rollbackUM := &fakeUM{}
 	sf := &stageFactory{}
-	sf.add(applyUM, nil)
-	sf.add(rollbackUM, nil)
+	sf.add(&fakeUM{setErr: ErrCompletionCode{Code: 0xCC, Command: cmdSetUserPassword, NetFn: netFnApp}}, nil)
 	e := mustEngine(t, store, sf.factory(), nil)
 	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
 	var want ErrRotationReverted
@@ -347,87 +349,37 @@ func TestRotateOnce_ApplySetFails(t *testing.T) {
 	}
 }
 
-func TestRotateOnce_VerifyFails_RollbackSucceeds(t *testing.T) {
+// The read in the second session fails: the controller may hold either
+// password, so neither is set again and both stay stored.
+func TestRotateOnce_VerifyFails(t *testing.T) {
 	store := NewMemoryStore()
 	defer store.DestroyAll()
 	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("oldpw")))
 	applyUM := &fakeUM{}
 	verifyUM := &fakeUM{maxUsersErr: errors.New("auth denied with new pw")}
-	rollbackUM := &fakeUM{}
 	sf := &stageFactory{}
 	sf.add(applyUM, nil)
 	sf.add(verifyUM, nil)
-	sf.add(rollbackUM, nil)
 	e := mustEngine(t, store, sf.factory(), nil)
 	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
-	var want ErrRotationReverted
-	if !errors.As(err, &want) {
-		t.Errorf("err = %v, want ErrRotationReverted", err)
+	var want ErrCredentialUncertain
+	if !errors.As(err, &want) || !errors.As(err, new(ErrRotationVerify)) {
+		t.Errorf("err = %v, want ErrCredentialUncertain with ErrRotationVerify", err)
 	}
-	// Rollback session must have issued SetUserPassword with oldpw.
-	if string(rollbackUM.capturedPasswd) != "oldpw" {
-		t.Errorf("rollback set-pw = %q, want oldpw", rollbackUM.capturedPasswd)
+	if len(sf.opened) != 2 || applyUM.setCallCount != 1 || verifyUM.setCallCount != 0 {
+		t.Errorf("%d sessions, %d and %d password commands, want 2 sessions and 1 command",
+			len(sf.opened), applyUM.setCallCount, verifyUM.setCallCount)
 	}
-	// Store must reflect old password again.
-	got, _ := store.Get(context.Background(), "bmc")
-	if string(got.Password.Bytes()) != "oldpw" {
-		t.Errorf("store after rollback = %q, want oldpw", got.Password.Bytes())
+	if !applyUM.closeCalled || !verifyUM.closeCalled {
+		t.Error("sessions not closed")
 	}
-}
-
-func TestRotateOnce_VerifyFails_RollbackConnectFails(t *testing.T) {
-	store := NewMemoryStore()
-	defer store.DestroyAll()
-	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("oldpw")))
-	sf := &stageFactory{}
-	sf.add(&fakeUM{}, nil)                                 // apply ok
-	sf.add(&fakeUM{maxUsersErr: errors.New("authz")}, nil) // verify fails
-	sf.add(nil, errors.New("dial fail"))                   // rollback connect fails
-	e := mustEngine(t, store, sf.factory(), nil)
-	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
-	var want ErrRotationCatastrophic
-	if !errors.As(err, &want) {
-		t.Errorf("err = %v, want ErrRotationCatastrophic", err)
+	got, err := store.Get(context.Background(), "bmc")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Store should still hold new password (not rolled back).
-	got, _ := store.Get(context.Background(), "bmc")
-	if string(got.Password.Bytes()) == "oldpw" {
-		t.Error("store wrongly rolled back to oldpw in catastrophic path")
-	}
-}
-
-func TestRotateOnce_VerifyFails_RollbackSetFails(t *testing.T) {
-	store := NewMemoryStore()
-	defer store.DestroyAll()
-	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("oldpw")))
-	rollbackUM := &fakeUM{setErr: errors.New("bmc locked")}
-	sf := &stageFactory{}
-	sf.add(&fakeUM{}, nil)
-	sf.add(&fakeUM{maxUsersErr: errors.New("x")}, nil)
-	sf.add(rollbackUM, nil)
-	e := mustEngine(t, store, sf.factory(), nil)
-	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
-	var want ErrRotationCatastrophic
-	if !errors.As(err, &want) {
-		t.Errorf("err = %v, want ErrRotationCatastrophic", err)
-	}
-}
-
-func TestRotateOnce_RollbackStoreWriteFails(t *testing.T) {
-	store := NewMemoryStore()
-	_ = store.Put(context.Background(), "bmc", NewCredentials("u", []byte("oldpw")))
-	// Wrap with a store that fails Put on the SECOND call (the
-	// store-rollback write), but succeeds on the first (store-ahead).
-	failing := &eventualFailStore{CredentialStore: store, failAfter: 1, putErr: errors.New("disk")}
-	sf := &stageFactory{}
-	sf.add(&fakeUM{}, nil)
-	sf.add(&fakeUM{maxUsersErr: errors.New("x")}, nil)
-	sf.add(&fakeUM{}, nil) // rollback OK
-	e := mustEngine(t, failing, sf.factory(), nil)
-	err := e.RotateOnce(context.Background(), "bmc", &Config{Address: "x", Port: 1, Protocol: ProtocolIPMI}, 1)
-	var want ErrRotationStoreRollback
-	if !errors.As(err, &want) {
-		t.Errorf("err = %v, want ErrRotationStoreRollback", err)
+	defer got.Destroy()
+	if string(got.Password.Bytes()) != "oldpw" || got.Pending == nil || string(got.Pending.Bytes()) != "new" {
+		t.Error("the store does not hold both passwords")
 	}
 }
 
@@ -522,26 +474,6 @@ func (s *failPutStore) Put(ctx context.Context, name string, c *Credentials) err
 	return s.CredentialStore.Put(ctx, name, c)
 }
 
-// eventualFailStore fails Put calls after failAfter successful ones.
-type eventualFailStore struct {
-	CredentialStore
-	failAfter int
-	putErr    error
-	count     int
-	mu        sync.Mutex
-}
-
-func (s *eventualFailStore) Put(ctx context.Context, name string, c *Credentials) error {
-	s.mu.Lock()
-	s.count++
-	n := s.count
-	s.mu.Unlock()
-	if n > s.failAfter {
-		return s.putErr
-	}
-	return s.CredentialStore.Put(ctx, name, c)
-}
-
 // TestErrRotationMessages covers error stringification + Unwrap.
 func TestErrRotationMessages(t *testing.T) {
 	cases := []error{
@@ -552,8 +484,10 @@ func TestErrRotationMessages(t *testing.T) {
 		ErrRotationApply{Cause: errors.New("a")},
 		ErrRotationVerify{Cause: errors.New("v")},
 		ErrRotationReverted{Cause: errors.New("r")},
-		ErrRotationStoreRollback{Cause: errors.New("sr")},
-		ErrRotationCatastrophic{Name: "n", ApplyErr: errors.New("a"), RollbackE: errors.New("r")},
+		ErrRotationStoreCurrent{Cause: errors.New("sc")},
+		ErrRotationInProgress{Name: "n"},
+		ErrCredentialUncertain{Name: "n"},
+		ErrCredentialUncertain{Name: "n", Cause: errors.New("u")},
 	}
 	for _, e := range cases {
 		if e.Error() == "" {
@@ -569,7 +503,8 @@ func TestErrRotationMessages(t *testing.T) {
 		ErrRotationApply{Cause: inner},
 		ErrRotationVerify{Cause: inner},
 		ErrRotationReverted{Cause: inner},
-		ErrRotationStoreRollback{Cause: inner},
+		ErrRotationStoreCurrent{Cause: inner},
+		ErrCredentialUncertain{Cause: inner},
 	} {
 		if !errors.Is(e, inner) {
 			t.Errorf("%T does not unwrap to inner", e)
