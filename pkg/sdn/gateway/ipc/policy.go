@@ -38,7 +38,7 @@ import (
 // under the same admission: it removes only what a run of RemoveVPNPeer
 // calls on the plane it names could remove, so it grants the parser uid
 // nothing the per-peer verb does not already grant. PlatformUIDs admits platformd's uid to
-// GatewayServicesService (#660), the live load-balancer, NAT64 and perf
+// GatewayServicesService (#660), the live load-balancer, NAT64, perf and BGP
 // surface, and to nothing else.
 type Policy struct {
 	// ControlUIDs may call every method. Empty means uid 0 only.
@@ -169,6 +169,12 @@ var methodAdmissions = map[string]admission{
 	ipcv1.GatewayServicesService_PerfFlows_FullMethodName:      supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfDatapath_FullMethodName:   supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfConntrack_FullMethodName:  supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPStatus_FullMethodName:      supervisorOrPlatform,
+	ipcv1.GatewayServicesService_RoutingProcess_FullMethodName: supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPeers_FullMethodName:       supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPrefixes_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPAnnounce_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPWithdraw_FullMethodName:    supervisorOrPlatform,
 }
 
 // admits reports whether uid is in the list, treating an empty list as

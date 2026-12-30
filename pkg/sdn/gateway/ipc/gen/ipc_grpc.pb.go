@@ -605,6 +605,12 @@ const (
 	GatewayServicesService_PerfFlows_FullMethodName      = "/gatewayd.ipc.v1.GatewayServicesService/PerfFlows"
 	GatewayServicesService_PerfDatapath_FullMethodName   = "/gatewayd.ipc.v1.GatewayServicesService/PerfDatapath"
 	GatewayServicesService_PerfConntrack_FullMethodName  = "/gatewayd.ipc.v1.GatewayServicesService/PerfConntrack"
+	GatewayServicesService_BGPStatus_FullMethodName      = "/gatewayd.ipc.v1.GatewayServicesService/BGPStatus"
+	GatewayServicesService_BGPPeers_FullMethodName       = "/gatewayd.ipc.v1.GatewayServicesService/BGPPeers"
+	GatewayServicesService_BGPPrefixes_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPPrefixes"
+	GatewayServicesService_BGPAnnounce_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPAnnounce"
+	GatewayServicesService_BGPWithdraw_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPWithdraw"
+	GatewayServicesService_RoutingProcess_FullMethodName = "/gatewayd.ipc.v1.GatewayServicesService/RoutingProcess"
 )
 
 // GatewayServicesServiceClient is the client API for GatewayServicesService service.
@@ -612,7 +618,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -641,6 +648,24 @@ type GatewayServicesServiceClient interface {
 	PerfDatapath(ctx context.Context, in *PerfDatapathRequest, opts ...grpc.CallOption) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(ctx context.Context, in *PerfConntrackRequest, opts ...grpc.CallOption) (*PerfConntrackResponse, error)
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
+	BGPStatus(ctx context.Context, in *BGPStatusRequest, opts ...grpc.CallOption) (*BGPStatusResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error)
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error)
+	// BGPAnnounce originates a prefix from the speaker.
+	BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error)
+	// BGPWithdraw withdraws a prefix the speaker originates.
+	BGPWithdraw(ctx context.Context, in *BGPWithdrawRequest, opts ...grpc.CallOption) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error)
 }
 
 type gatewayServicesServiceClient struct {
@@ -751,12 +776,91 @@ func (c *gatewayServicesServiceClient) PerfConntrack(ctx context.Context, in *Pe
 	return out, nil
 }
 
+func (c *gatewayServicesServiceClient) BGPStatus(ctx context.Context, in *BGPStatusRequest, opts ...grpc.CallOption) (*BGPStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPStatusResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[0], GatewayServicesService_BGPPeers_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BGPPeersRequest, BGPPeersResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersClient = grpc.ServerStreamingClient[BGPPeersResponse]
+
+func (c *gatewayServicesServiceClient) BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[1], GatewayServicesService_BGPPrefixes_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BGPPrefixesRequest, BGPPrefixesResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesClient = grpc.ServerStreamingClient[BGPPrefixesResponse]
+
+func (c *gatewayServicesServiceClient) BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPAnnounceResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPAnnounce_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) BGPWithdraw(ctx context.Context, in *BGPWithdrawRequest, opts ...grpc.CallOption) (*BGPWithdrawResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPWithdrawResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPWithdraw_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingProcessResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_RoutingProcess_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GatewayServicesServiceServer is the server API for GatewayServicesService service.
 // All implementations must embed UnimplementedGatewayServicesServiceServer
 // for forward compatibility.
 //
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -785,6 +889,24 @@ type GatewayServicesServiceServer interface {
 	PerfDatapath(context.Context, *PerfDatapathRequest) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(context.Context, *PerfConntrackRequest) (*PerfConntrackResponse, error)
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
+	BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error
+	// BGPAnnounce originates a prefix from the speaker.
+	BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error)
+	// BGPWithdraw withdraws a prefix the speaker originates.
+	BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error)
 	mustEmbedUnimplementedGatewayServicesServiceServer()
 }
 
@@ -824,6 +946,24 @@ func (UnimplementedGatewayServicesServiceServer) PerfDatapath(context.Context, *
 }
 func (UnimplementedGatewayServicesServiceServer) PerfConntrack(context.Context, *PerfConntrackRequest) (*PerfConntrackResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PerfConntrack not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPStatus not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPeers not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPrefixes not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPAnnounce not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPWithdraw not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RoutingProcess not implemented")
 }
 func (UnimplementedGatewayServicesServiceServer) mustEmbedUnimplementedGatewayServicesServiceServer() {
 }
@@ -1027,6 +1167,100 @@ func _GatewayServicesService_PerfConntrack_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _GatewayServicesService_BGPStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPStatus(ctx, req.(*BGPStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_BGPPeers_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPeersRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(GatewayServicesServiceServer).BGPPeers(m, &grpc.GenericServerStream[BGPPeersRequest, BGPPeersResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersServer = grpc.ServerStreamingServer[BGPPeersResponse]
+
+func _GatewayServicesService_BGPPrefixes_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPrefixesRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(GatewayServicesServiceServer).BGPPrefixes(m, &grpc.GenericServerStream[BGPPrefixesRequest, BGPPrefixesResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesServer = grpc.ServerStreamingServer[BGPPrefixesResponse]
+
+func _GatewayServicesService_BGPAnnounce_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPAnnounceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPAnnounce(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPAnnounce_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPAnnounce(ctx, req.(*BGPAnnounceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_BGPWithdraw_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPWithdrawRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPWithdraw(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPWithdraw_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPWithdraw(ctx, req.(*BGPWithdrawRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_RoutingProcess_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutingProcessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_RoutingProcess_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, req.(*RoutingProcessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // GatewayServicesService_ServiceDesc is the grpc.ServiceDesc for GatewayServicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1074,8 +1308,35 @@ var GatewayServicesService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "PerfConntrack",
 			Handler:    _GatewayServicesService_PerfConntrack_Handler,
 		},
+		{
+			MethodName: "BGPStatus",
+			Handler:    _GatewayServicesService_BGPStatus_Handler,
+		},
+		{
+			MethodName: "BGPAnnounce",
+			Handler:    _GatewayServicesService_BGPAnnounce_Handler,
+		},
+		{
+			MethodName: "BGPWithdraw",
+			Handler:    _GatewayServicesService_BGPWithdraw_Handler,
+		},
+		{
+			MethodName: "RoutingProcess",
+			Handler:    _GatewayServicesService_RoutingProcess_Handler,
+		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "BGPPeers",
+			Handler:       _GatewayServicesService_BGPPeers_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "BGPPrefixes",
+			Handler:       _GatewayServicesService_BGPPrefixes_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "ipc.proto",
 }
 

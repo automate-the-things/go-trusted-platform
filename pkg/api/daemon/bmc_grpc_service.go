@@ -609,6 +609,7 @@ func (s *BMCGRPCService) GetSystemInfo(ctx context.Context, req *platformv1.BMCG
 		FirmwareVersion: info.FirmwareVersion,
 		BiosVersion:     info.BIOSVersion,
 		PowerState:      powerStateProto(info.PowerState),
+		Health:          info.Health,
 	}, nil
 }
 

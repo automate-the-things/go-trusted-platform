@@ -960,6 +960,8 @@ func newSupervisor(t *testing.T, tune func(*Config)) (*Supervisor, *fakeLauncher
 	}
 	clock.stopTimeout = cfg.StopTimeout
 	supervisor := New(cfg)
+	// The fake children listen in this process, whatever pid they report.
+	supervisor.claimSocket = func(path string, _ int) error { return claimSocket(path, os.Getpid()) }
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

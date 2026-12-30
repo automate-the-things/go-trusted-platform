@@ -16,8 +16,11 @@ package process
 import (
 	"log/slog"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 )
 
 // DefaultRuntimeDir holds the per-process control sockets.
@@ -45,7 +48,8 @@ type Settings struct {
 	// Enabled turns on the supervised process model. Off means the daemon
 	// runs every service in one process, as it did before #557.
 	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
-	// RuntimeDir holds the per-process control sockets.
+	// RuntimeDir holds the per-process control sockets. A relative path is
+	// taken from the supervisor's working directory.
 	RuntimeDir string `yaml:"runtime-dir" json:"runtime_dir" mapstructure:"runtime-dir"`
 	// User and Group are the account the parser classes drop to.
 	User  string `yaml:"user" json:"user" mapstructure:"user"`
@@ -69,9 +73,11 @@ type Settings struct {
 	// explicit 0 leaves the watchdog off; a negative interval is refused. A pointer, like
 	// CgroupParent, so absent and 0 are distinguishable.
 	WatchdogInterval *time.Duration `yaml:"watchdog-interval" json:"watchdog_interval" mapstructure:"watchdog-interval"`
-	// PlatformUIDs are the platformd accounts the datapath child admits to
-	// its live load-balancer, NAT64 and perf calls (#660). A root platformd
-	// needs no entry: root is a control uid already.
+	// PlatformUIDs are the platformd accounts admitted to gatewayd's live
+	// calls: load balancer, NAT64 and perf on the datapath child (#660), BGP
+	// on the routing child, and on supervisor.sock the BGP calls whose answer
+	// says whether the gateway has a bgp: section. A root platformd needs no
+	// entry: root is a control uid already.
 	PlatformUIDs []uint32 `yaml:"platform-uids" json:"platform_uids" mapstructure:"platform-uids"`
 }
 
@@ -95,6 +101,10 @@ func (s Settings) Config(inherited Inherited, logger *slog.Logger) (Config, erro
 	runtimeDir := s.RuntimeDir
 	if runtimeDir == "" {
 		runtimeDir = DefaultRuntimeDir
+	}
+	runtimeDir, err := settleRuntimeDir(runtimeDir)
+	if err != nil {
+		return Config{}, err
 	}
 	account := s.User
 	if account == "" {
@@ -132,6 +142,28 @@ func (s Settings) Config(inherited Inherited, logger *slog.Logger) (Config, erro
 		WatchdogInterval: watchdog,
 		Logger:           logger,
 	}, nil
+}
+
+// settleRuntimeDir returns dir as the absolute, clean path every socket is
+// bound under, a relative one taken from the working directory. The name the
+// supervisor's socket is bound to identifies the gateway
+// (ipc.DialSupervised), and two gateways may be given the same relative name.
+// A directory too long to hold the socket of every process is refused.
+func settleRuntimeDir(dir string) (string, error) {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return "", &ErrSocketDir{Path: dir, Op: "resolve", Cause: err}
+	}
+	sockets := []string{ipc.SupervisorSocket}
+	for _, def := range definitions {
+		sockets = append(sockets, def.Name+".sock", def.Name+".notify")
+	}
+	for _, name := range sockets {
+		if err := ipc.CheckSocketPath(filepath.Join(absolute, name)); err != nil {
+			return "", err
+		}
+	}
+	return absolute, nil
 }
 
 // lookupAccount resolves the service account's uid and gid. An explicit

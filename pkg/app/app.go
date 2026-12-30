@@ -813,11 +813,12 @@ type AppInitParams struct {
 	Env          string
 	EKCert       string
 	Initialize   bool
-	PlatformCA   int
-	PlatformDir  string
-	LogDir       string
-	Pin          []byte
-	SOPin        []byte
+	// PlatformCA overrides the selected-ca key when positive; 0 keeps it.
+	PlatformCA  int
+	PlatformDir string
+	LogDir      string
+	Pin         []byte
+	SOPin       []byte
 }
 
 func NewApp() *App {

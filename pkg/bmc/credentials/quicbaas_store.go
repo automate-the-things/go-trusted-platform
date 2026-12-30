@@ -95,6 +95,14 @@ func (s *QuicBaaSStore) Get(ctx context.Context, name string) (*bmc.Credentials,
 // already exists, a new version is created via RotateSecret. For new
 // credentials, StoreSecret is used to create the initial version.
 // After return, the marshaled bytes are scrubbed from memory.
+//
+// A pending password is written in the same record and the same request as
+// the current one, so no reader sees one without the other. The store takes
+// ownership of creds (and destroys them after the write) only when Put
+// returns nil.
+//
+// Put has no expected version to give: the secrets service offers no
+// conditional write, so the later of two writers wins.
 func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credentials) error {
 	if name == "" {
 		return bmc.ErrInvalidCredentials{Reason: "empty name"}
@@ -131,7 +139,11 @@ func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credent
 			})
 		}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	creds.Destroy()
+	return nil
 }
 
 // Create stores creds at bmc.CredentialPath(name) only when no account

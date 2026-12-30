@@ -72,7 +72,7 @@ paths.**
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
 | **Enable the Supermicro CGI backend automatically** | The CGI wire protocol was implemented against the SMCIPMITool manual and `httptest` fakes, not against firmware. Auto-mode selection of `smc-cgi` is gated behind `AllowCGIFallback` and returns `ErrAutoCertCGIGated` until an operator clears it. Explicitly pinning `backend: smc-cgi` bypasses the gate — the gate is against *silent* selection, not against use. |
 | **A `platformd` proxy for the SOL console** | SOL is a long-lived bidirectional byte stream; there is no request/response shape to proxy. `platformctl bmc console` is standalone-only and says so in its own doc comment. |
-| **One credential blob per BMC, overwritten on rotation** | `CredentialStore.Put` creates a *new version* rather than overwriting, and `History` returns ordered versions. Rotation without history means a failed rotation leaves you with no way to reconstruct which password the BMC actually has. |
+| **One credential blob per BMC, overwritten on rotation** | `CredentialStore.Put` creates a *new version* rather than overwriting, and `History` returns ordered versions. A rotation that overwrote the only password before the controller proved that it took the new one could leave the store without the password the controller has; the record therefore holds both until then (§4.4). |
 
 ## 3. Component boundaries
 
@@ -259,12 +259,31 @@ DNS was briefly unavailable.
 
 ### 4.4 Password rotation
 
-`RotationEngine.RotateOnce` is **store-ahead**: the new password is written to
-the credential store *before* it is applied to the BMC, so the store always
-reflects the best guess at real BMC state. Apply → verify with a fresh session →
-on failure, roll back and re-store the old password. The four failure outcomes
-are separate error types precisely because their operator response differs;
-see [engineering.md](engineering.md) §6.
+`RotationEngine.RotateOnce` works in **two phases**, so that the stored record
+holds the password the controller has whenever the daemon stops. One record
+holds the current password and, while a rotation is unfinished, a pending one:
+
+1. The new password is stored as pending beside the current one, in one write.
+2. It is set on the controller in a session opened with the current password.
+3. A second session signs in with the new password. Only that sign-in proves
+   that the controller took it: an acknowledged command does not.
+4. The new password becomes the current one and nothing is pending.
+
+| The rotation ends | The record | The outcome |
+|---|---|---|
+| before the controller can have taken the password: no session was opened, or it refused the command | current only | nothing changed; rotate again |
+| after the command was sent, without proof | current and pending | the credential is uncertain |
+| after the proof, with a failed store write | current and pending | the credential is uncertain |
+
+No rotation starts while a credential is uncertain: a third password would make
+the record wrong whichever of the two the controller holds. An answer that is
+not a definite refusal counts as no answer. The engine does not set the old
+password back, because that command can be lost in the same way.
+
+Rotations of one controller are kept apart within one process. Two processes
+that share one store are not: the secrets service has no conditional write, so
+the later of two writes wins. The error of each outcome is in
+[engineering.md](engineering.md) §6.
 
 ## 5. Trust boundaries
 

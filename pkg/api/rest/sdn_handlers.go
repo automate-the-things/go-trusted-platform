@@ -176,6 +176,10 @@ type NetworkZoneListResponse struct {
 // flow, VLAN and policy routes serve the platform.v1 SDNService in the proto
 // JSON mapping (#445), the shape the SDK's REST transport speaks; the zone
 // routes keep the REST zone document.
+// MaxTopologyRequestBytes bounds the body of a network topology request, which
+// holds a page and a sort order. Both REST listeners apply it.
+const MaxTopologyRequestBytes = 64 << 10
+
 type SDNHandlers struct {
 	// proto answers the SDNService routes; writeJSON and writeError answer
 	// the zone routes.
@@ -300,6 +304,7 @@ func (h *SDNHandlers) RegisterRoutes(router *mux.Router) {
 	// The routes are the SDK REST transport's SDNService table
 	// (sdk/go/transport/rest/sdn.go). A path variable is named after the
 	// request field it fills.
+	router.HandleFunc("/api/v1/sdn/topology", limitBody(MaxTopologyRequestBytes, sdnRPC(h, platformv1.SDNServiceServer.GetNetworkTopology))).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/bridges", sdnRPC(h, platformv1.SDNServiceServer.CreateBridge)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/bridges", sdnRPC(h, platformv1.SDNServiceServer.ListBridges)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/sdn/bridges/{id}", sdnRPC(h, platformv1.SDNServiceServer.GetBridge)).Methods(http.MethodGet)
