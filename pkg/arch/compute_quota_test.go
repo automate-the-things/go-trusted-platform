@@ -43,9 +43,15 @@ var computeBackends = []string{
 // noTenantCreates are the functions that make a machine no tenant's quota
 // counts, with the reason. A key is "file function".
 var noTenantCreates = map[string]string{
-	"pkg/compute/vm_receive.go defaultNewIncomingReceiver": "ReceiveIncoming takes the migrated machine's allocation before it calls it",
-	"pkg/diskimage/boot.go Boot":                           "boots a factory image on the build host",
-	"pkg/cli/commands/iso/host_seams.go newQEMUVM":         "boots an installer image on the operator's host",
+	"pkg/diskimage/boot.go Boot":                   "boots a factory image on the build host",
+	"pkg/cli/commands/iso/host_seams.go newQEMUVM": "boots an installer image on the operator's host",
+}
+
+// claimedByCallers are the functions that make a machine whose allocation their
+// callers take: each use of one, or of a variable of the package that holds it,
+// is judged like a create. A key is "file function".
+var claimedByCallers = map[string]bool{
+	"pkg/compute/vm_receive.go defaultNewIncomingReceiver": true,
 }
 
 var (
@@ -95,9 +101,9 @@ type computePackage struct {
 	types map[string]map[string]*ast.FuncDecl
 }
 
-// reservation returns where fn reserves from the quota on every path: the
-// first statement of its body, outside any branch or loop, that calls the
-// guard's Reserve or a function of the package that answers its hold, and
+// reservation returns where fn takes from the quota on every path: the first
+// statement of its body, outside any branch or loop, that calls the guard's
+// Reserve, or its Receive for a migrated machine, or a function of the package that answers its hold, and
 // whose error fn returns before it does anything else. It is token.NoPos when
 // fn has none.
 func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
@@ -108,7 +114,8 @@ func (p *computePackage) reservation(fn *ast.FuncDecl) token.Pos {
 		var exprs []ast.Expr
 		switch s := stmt.(type) {
 		case *ast.AssignStmt:
-			if !p.returnsError(lastName(s.Lhs[len(s.Lhs)-1]), fn.Body.List[i+1:]) {
+			errName := lastName(s.Lhs[len(s.Lhs)-1])
+			if !p.returnsError(errName, fn.Body.List[i+1:]) || deferOverwrites(fn.Body, errName) {
 				continue
 			}
 			exprs = s.Rhs
@@ -139,7 +146,7 @@ func (p *computePackage) returnsError(errName string, stmts []ast.Stmt) bool {
 		}
 		failure, last = branch.Body, branch.Body.List[len(branch.Body.List)-1]
 	}
-	if _, ok := last.(*ast.ReturnStmt); !ok || p.creates(failure, map[*ast.FuncDecl]bool{}) {
+	if _, ok := last.(*ast.ReturnStmt); !ok || overwrites(failure, errName) || p.creates(failure, map[*ast.FuncDecl]bool{}) {
 		return false
 	}
 	every := true
@@ -153,6 +160,61 @@ func (p *computePackage) returnsError(errName string, stmts []ast.Stmt) bool {
 		return true
 	})
 	return every
+}
+
+// overwrites reports whether node gives the variable another value that does
+// not come from its own, as "err = cleanUp()" does and "err = errors.Join(err,
+// cleanUp())" does not. A new variable of the same name counts as well, unless
+// it is local to a function literal.
+func overwrites(node ast.Node, variable string) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		isVariable := func(expr ast.Expr) bool {
+			id, ok := expr.(*ast.Ident)
+			return ok && id.Name == variable
+		}
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			found = found || assigns(n.Body, variable)
+			return false
+		case *ast.AssignStmt:
+			found = found || slices.ContainsFunc(n.Lhs, isVariable) && !slices.ContainsFunc(n.Rhs, func(value ast.Expr) bool { return names(value, variable) })
+		case *ast.RangeStmt:
+			found = found || isVariable(n.Key) || isVariable(n.Value)
+		case *ast.ValueSpec:
+			found = found || slices.ContainsFunc(n.Names, func(id *ast.Ident) bool { return id.Name == variable })
+		case *ast.UnaryExpr:
+			found = found || n.Op == token.AND && isVariable(n.X) // written through the pointer
+		}
+		return !found
+	})
+	return found
+}
+
+// assigns reports whether the body of a function literal gives the variable
+// around it a value that does not come from its own.
+func assigns(body *ast.BlockStmt, variable string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok && assign.Tok == token.ASSIGN {
+			found = found || overwrites(assign, variable)
+		}
+		return !found
+	})
+	return found
+}
+
+// deferOverwrites reports whether a deferred function of body overwrites the
+// variable, which hides the error a return gave a named result.
+func deferOverwrites(body *ast.BlockStmt, variable string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if deferred, ok := n.(*ast.DeferStmt); ok {
+			found = found || overwrites(deferred.Call, variable)
+		}
+		return !found
+	})
+	return found
 }
 
 // names reports whether expr uses the variable.
@@ -190,7 +252,7 @@ func (p *computePackage) creates(node ast.Node, seen map[*ast.FuncDecl]bool) boo
 
 func (p *computePackage) reserves(call *ast.CallExpr) bool {
 	name := lastName(call.Fun)
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && name == "Reserve" {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (name == "Reserve" || name == "Receive") {
 		return lastName(sel.X) == "quotaGuard"
 	}
 	return slices.ContainsFunc(p.funcs[name], func(fn *ast.FuncDecl) bool {
@@ -327,7 +389,7 @@ func unreservedCreates(fset *token.FileSet, files map[string]*ast.File) (finding
 				}
 				judged++
 				key := name + " " + owner
-				if noTenantCreates[key] != "" {
+				if noTenantCreates[key] != "" || claimedByCallers[key] {
 					exempt[key] = true
 					return true
 				}
@@ -346,7 +408,68 @@ func unreservedCreates(fset *token.FileSet, files map[string]*ast.File) (finding
 			})
 		}
 	}
+
+	for _, key := range slices.Sorted(maps.Keys(claimedByCallers)) {
+		file, maker, _ := strings.Cut(key, " ")
+		if pkg := packages[path.Dir(file)]; pkg != nil && exempt[key] {
+			for _, name := range slices.Sorted(maps.Keys(checked)) {
+				if path.Dir(name) == path.Dir(file) {
+					holders := append(holdersOf(checked, path.Dir(file), maker), maker)
+					uses, unclaimed := pkg.unclaimedUses(checked[name], holders)
+					judged += uses
+					for _, pos := range unclaimed {
+						findings = append(findings, fmt.Sprintf("%s: %s is used before the allocation of its machine is taken", fset.Position(pos), maker))
+					}
+				}
+			}
+		}
+	}
 	return findings, judged, exempt
+}
+
+// holdersOf returns the package-level variables of dir declared with the
+// function as their value.
+func holdersOf(files map[string]*ast.File, dir, function string) []string {
+	var holders []string
+	for name, file := range files {
+		if path.Dir(name) != dir {
+			continue
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if value, ok := spec.(*ast.ValueSpec); ok && len(value.Names) == 1 && len(value.Values) == 1 && lastName(value.Values[0]) == function {
+					holders = append(holders, value.Names[0].Name)
+				}
+			}
+		}
+	}
+	return holders
+}
+
+// unclaimedUses returns how often the functions of file use one of names, and
+// where they do so before they reserve.
+func (p *computePackage) unclaimedUses(file *ast.File, names []string) (uses int, unclaimed []token.Pos) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		reserved := p.reservation(fn)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && slices.Contains(names, id.Name) {
+				uses++
+				if !reserved.IsValid() || id.Pos() < reserved {
+					unclaimed = append(unclaimed, id.Pos())
+				}
+			}
+			return true
+		})
+	}
+	return uses, unclaimed
 }
 
 // TestCompute_CreatesOnlyThroughAReservation asserts that every create of a
@@ -368,6 +491,11 @@ func TestCompute_CreatesOnlyThroughAReservation(t *testing.T) {
 	for key := range noTenantCreates {
 		if !exempt[key] {
 			t.Errorf("noTenantCreates names %q, which creates nothing", key)
+		}
+	}
+	for key := range claimedByCallers {
+		if !exempt[key] {
+			t.Errorf("claimedByCallers names %q, which creates nothing", key)
 		}
 	}
 }
@@ -505,6 +633,118 @@ func (o *orch) launch() error {
 		return err
 	}
 	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation overwritten by the clean-up", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		err = o.cleanUp()
+		return nil, err
+	}
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation shadowed by the clean-up", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		if err := o.cleanUp(); err != nil { return nil, err }
+		return nil, err
+	}
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation written through a pointer", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		o.cleanUp(&err)
+		return nil, err
+	}
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation overwritten by a deferred clean-up", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (hold *computequota.Hold, err error) {
+	defer func() { err = o.cleanUp() }()
+	hold, err = o.quotaGuard.Reserve()
+	if err != nil { return nil, err }
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 1},
+		{"failed reservation joined with the clean-up", "pkg/compute/aws/a.go", `package aws
+func (o *orch) take() (*computequota.Hold, error) {
+	defer func() {
+		if err := o.close(); err != nil { o.logger.Warn(err) }
+	}()
+	hold, err := o.quotaGuard.Reserve()
+	if err != nil {
+		err = errors.Join(err, o.cleanUp())
+		return nil, err
+	}
+	return hold, nil
+}
+func (o *orch) launch() error {
+	hold, err := o.take()
+	if err != nil { return err }
+	return o.client.RunInstances()
+}`, 0},
+		{"receiver after the claim", "pkg/compute/vm_receive.go", `package compute
+var newIncomingReceiver = defaultNewIncomingReceiver
+func defaultNewIncomingReceiver() error { return qemu.NewVM() }
+func (o *orch) receiveHold() (*computequota.Hold, error) { return o.quotaGuard.Receive() }
+func (o *orch) ReceiveIncoming() error {
+	hold, err := o.receiveHold()
+	if err != nil { return err }
+	return newIncomingReceiver()
+}`, 0},
+		{"receiver without a claim", "pkg/compute/vm_receive.go", `package compute
+var newIncomingReceiver = defaultNewIncomingReceiver
+func defaultNewIncomingReceiver() error { return qemu.NewVM() }
+func (o *orch) receiveHold() (*computequota.Hold, error) { return o.quotaGuard.Receive() }
+func (o *orch) ReceiveIncoming() error {
+	return newIncomingReceiver()
+}`, 1},
+		{"receiver before the claim", "pkg/compute/vm_receive.go", `package compute
+var newIncomingReceiver = defaultNewIncomingReceiver
+func defaultNewIncomingReceiver() error { return qemu.NewVM() }
+func (o *orch) receiveHold() (*computequota.Hold, error) { return o.quotaGuard.Receive() }
+func (o *orch) ReceiveIncoming() error {
+	recv := newIncomingReceiver()
+	hold, err := o.receiveHold()
+	if err != nil { return err }
+	return recv
+}`, 1},
+		{"receiver made directly without a claim", "pkg/compute/vm_receive.go", `package compute
+var newIncomingReceiver = defaultNewIncomingReceiver
+func defaultNewIncomingReceiver() error { return qemu.NewVM() }
+func (o *orch) receiveHold() (*computequota.Hold, error) { return o.quotaGuard.Receive() }
+func (o *orch) ReceiveIncoming() error {
+	return defaultNewIncomingReceiver()
+}`, 1},
+		{"receiver after a claim whose failure is dropped", "pkg/compute/vm_receive.go", `package compute
+var newIncomingReceiver = defaultNewIncomingReceiver
+func defaultNewIncomingReceiver() error { return qemu.NewVM() }
+func (o *orch) receiveHold() (*computequota.Hold, error) { return o.quotaGuard.Receive() }
+func (o *orch) ReceiveIncoming() error {
+	hold, _ := o.receiveHold()
+	return newIncomingReceiver()
 }`, 1},
 		{"one failure path without the error", "pkg/compute/aws/a.go", `package aws
 func (o *orch) take() (*computequota.Hold, error) {
