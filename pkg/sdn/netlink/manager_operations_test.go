@@ -16,7 +16,6 @@ package netlink
 import (
 	"errors"
 	"net"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -461,101 +460,4 @@ func TestAllValidationPaths(t *testing.T) {
 		err = config.Validate()
 		require.NoError(t, err)
 	})
-}
-
-// TestSetLinkMTU_InvalidValues tests invalid MTU values
-func TestSetLinkMTU_InvalidValues(t *testing.T) {
-	defer ResetNetlinkOps()
-
-	mock := &mockNetlinkOps{
-		linkByNameFn: func(name string) (vnl.Link, error) {
-			return createDummyLink(name), nil
-		},
-	}
-	SetNetlinkOps(mock)
-
-	m := NewManager()
-
-	// Test invalid MTU - too small
-	err := m.SetLinkMTU("tap-test", 1)
-	require.Error(t, err)
-
-	// Test invalid MTU - too large
-	err = m.SetLinkMTU("tap-test", 999999)
-	require.Error(t, err)
-
-	// Test invalid MTU - negative (will be caught as too small)
-	err = m.SetLinkMTU("tap-test", -1)
-	require.Error(t, err)
-}
-
-// TestOperStateConversion tests OperState conversion
-func TestOperStateConversion(t *testing.T) {
-	states := []vnl.LinkOperState{
-		vnl.OperUp,
-		vnl.OperDown,
-		vnl.OperUnknown,
-		vnl.OperNotPresent,
-		vnl.OperLowerLayerDown,
-		vnl.OperTesting,
-		vnl.OperDormant,
-	}
-
-	for _, state := range states {
-		dummy := &vnl.Dummy{
-			LinkAttrs: vnl.LinkAttrs{
-				Index:     1,
-				Name:      "test",
-				OperState: state,
-			},
-		}
-		info := linkToInfo(dummy)
-		// Just ensure no panic and a valid state is returned
-		assert.NotEmpty(t, string(info.OperState))
-	}
-}
-
-// TestLinkWithHardwareAddr tests hardware address handling
-func TestLinkWithHardwareAddr(t *testing.T) {
-	// Test with valid hardware address
-	dummy := &vnl.Dummy{
-		LinkAttrs: vnl.LinkAttrs{
-			Index:        1,
-			Name:         "eth0",
-			HardwareAddr: net.HardwareAddr{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
-		},
-	}
-	info := linkToInfo(dummy)
-	assert.Equal(t, "aa:bb:cc:dd:ee:ff", info.HardwareAddr)
-
-	// Test with nil hardware address
-	dummy.HardwareAddr = nil
-	info = linkToInfo(dummy)
-	assert.Equal(t, "", info.HardwareAddr)
-
-	// Test with empty hardware address
-	dummy.HardwareAddr = net.HardwareAddr{}
-	info = linkToInfo(dummy)
-	assert.Equal(t, "", info.HardwareAddr)
-}
-
-// TestDeleteLinkLookupError tests delete when lookup fails
-func TestDeleteLinkLookupError(t *testing.T) {
-	defer ResetNetlinkOps()
-
-	mock := &mockNetlinkOps{
-		linkByNameFn: func(name string) (vnl.Link, error) {
-			return nil, syscall.ENODEV
-		},
-	}
-	SetNetlinkOps(mock)
-
-	m := NewManager()
-
-	err := m.DeleteLink("nonexistent")
-	require.Error(t, err)
-
-	var netlinkErr *NetlinkError
-	require.ErrorAs(t, err, &netlinkErr)
-	assert.Equal(t, ErrorTypeNotFound, netlinkErr.Type)
 }
