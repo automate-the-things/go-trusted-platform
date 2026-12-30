@@ -1647,7 +1647,7 @@ func deviceErrorStatus(err error) int {
 // =============================================================================
 
 // applyDevicePatch copies onto existing every field the update request set,
-// leaving the rest as stored.
+// leaving the rest as stored. The network port is the request's, set or not.
 func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.Serial != "" {
 		existing.Serial = patch.Serial
@@ -1679,10 +1679,9 @@ func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.SwitchPort != "" {
 		existing.SwitchPort = patch.SwitchPort
 	}
-	// The device service refuses a port other than the stored one.
-	if patch.NetworkPortID != "" {
-		existing.NetworkPortID = patch.NetworkPortID
-	}
+	// The request's value, also when empty: the device service then keeps the
+	// port the record holds when it writes, and it refuses any other.
+	existing.NetworkPortID = patch.NetworkPortID
 }
 
 // generateProfileID generates a deterministic profile ID from name.

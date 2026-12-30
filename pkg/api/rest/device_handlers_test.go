@@ -35,6 +35,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -2240,11 +2241,11 @@ func TestApplyDevicePatch(t *testing.T) {
 		}, existing)
 	})
 
-	t.Run("a named network port reaches the service, an absent one keeps the stored", func(t *testing.T) {
+	t.Run("the request's network port reaches the service, also when absent", func(t *testing.T) {
 		existing := stored()
 		existing.NetworkPortID = "tap-1"
 		applyDevicePatch(existing, &entities.Device{})
-		assert.Equal(t, "tap-1", existing.NetworkPortID)
+		assert.Empty(t, existing.NetworkPortID)
 		applyDevicePatch(existing, &entities.Device{NetworkPortID: "tap-9"})
 		assert.Equal(t, "tap-9", existing.NetworkPortID)
 	})
@@ -2254,6 +2255,68 @@ func TestApplyDevicePatch(t *testing.T) {
 		applyDevicePatch(existing, &entities.Device{ID: 99, State: entities.DeviceStateQuarantined})
 		assert.Equal(t, stored(), existing, "id and state are not patchable through PUT")
 	})
+}
+
+// rebindingDevices records a newer network port right after the handler's
+// read, as an activation between that read and the update does.
+type rebindingDevices struct {
+	*device.Service
+	port string
+}
+
+func (r *rebindingDevices) Get(ctx context.Context, id uint64) (*entities.Device, error) {
+	read, err := r.Service.Get(ctx, id)
+	if err != nil || r.port == "" {
+		return read, err
+	}
+	newer := *read
+	newer.NetworkPortID = r.port
+	r.port = ""
+	return read, r.Save(ctx, &newer)
+}
+
+// TestHandleUpdateDevice_NetworkPortRecordedMeanwhile: a PUT without a network
+// port passes when the port changes between the handler's read and its update;
+// the newer port stays and the reply shows it.
+func TestHandleUpdateDevice_NetworkPortRecordedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 7, Serial: "SN-7", Model: "old", NetworkPortID: "tap-1"}))
+	devices := &rebindingDevices{Service: service, port: "tap-2"}
+	_, router := setupDeviceTestHandlerWithInterfaces(devices, newMockProfileService())
+
+	rec := typedStatusCall(router, http.MethodPut, typedStatusDevicesPath+"/7", `{"model":"new"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body)
+	var reply DeviceResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+	assert.Equal(t, "tap-2", reply.NetworkPortID)
+	stored, err := service.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "new", stored.Model)
+	assert.Equal(t, "tap-2", stored.NetworkPortID)
+}
+
+// TestHandleRegisterDevice_BoundIdentity: a create onto a device with a network
+// port that names another serial is a bad request and changes nothing.
+func TestHandleRegisterDevice_BoundIdentity(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 7, Serial: "SN-7", NetworkPortID: "tap-1"}))
+	before, err := service.Get(ctx, 7)
+	require.NoError(t, err)
+	_, router := setupDeviceTestHandlerWithInterfaces(service, newMockProfileService())
+
+	rec := typedStatusCall(router, http.MethodPost, typedStatusDevicesPath, `{"id":7,"serial":"SN-8"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body)
+	after, err := service.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 func TestGenerateProfileID(t *testing.T) {
