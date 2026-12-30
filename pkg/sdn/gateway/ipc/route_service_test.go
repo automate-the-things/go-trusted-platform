@@ -50,6 +50,7 @@ type fakeRoutes struct {
 	rules      map[rib.Producer][]rib.Rule
 	syncTable  int
 	ended      []rib.Producer
+	lost       chan rib.Producer
 	err        error
 }
 
@@ -58,7 +59,13 @@ func newFakeRoutes() *fakeRoutes {
 		registered: map[rib.Producer]bool{},
 		routes:     map[rib.Producer]map[rib.RouteKey]rib.Route{rib.Tunnels: {}, rib.BGP: {}},
 		rules:      map[rib.Producer][]rib.Rule{},
+		lost:       make(chan rib.Producer, 8),
 	}
+}
+
+func (f *fakeRoutes) Lost(p rib.Producer) error {
+	f.lost <- p
+	return f.err
 }
 
 func (f *fakeRoutes) Register(p rib.Producer) error {
