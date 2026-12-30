@@ -23,12 +23,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 )
@@ -219,6 +221,9 @@ func setProtoParam(msg protoreflect.Message, field protoreflect.FieldDescriptor,
 		return ErrInvalidQueryParameter{Name: name, Value: strings.Join(values, ","), Reason: "given more than once"}
 	}
 	parse, ok := protoParamParsers[field.Kind()]
+	if field.Message() != nil && field.Message().FullName() == timestampName {
+		parse, ok = parseTimestampParam, true
+	}
 	if !ok {
 		return ErrInvalidQueryParameter{Name: name, Value: strings.Join(values, ","), Reason: "a " + field.Kind().String() + " field cannot be a URL parameter"}
 	}
@@ -263,6 +268,17 @@ var protoParamParsers = map[protoreflect.Kind]protoParamParser{
 	protoreflect.StringKind: parseStringParam,
 	protoreflect.EnumKind:   parseEnumParam,
 	protoreflect.Uint32Kind: parseUint32Param,
+}
+
+// timestampName is the message a time parameter (RFC 3339) sets.
+var timestampName = (*timestamppb.Timestamp)(nil).ProtoReflect().Descriptor().FullName()
+
+func parseTimestampParam(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return protoreflect.Value{}, false
+	}
+	return protoreflect.ValueOfMessage(timestamppb.New(at).ProtoReflect()), true
 }
 
 func parseBoolParam(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
