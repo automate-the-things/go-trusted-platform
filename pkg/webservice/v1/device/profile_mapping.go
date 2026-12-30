@@ -148,6 +148,7 @@ func profileToResponse(p *entities.DeviceProfile) *ProfileFullResponse {
 
 	resp := &ProfileFullResponse{
 		ID:            ID(p.ID),
+		TenantID:      p.TenantID,
 		Name:          p.Name,
 		Model:         p.Model,
 		Role:          string(p.Role),
