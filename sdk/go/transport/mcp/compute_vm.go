@@ -21,17 +21,20 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
 // mcpReplyWindows routes the methods whose reply may outlast the client's
 // timeout to the window the daemon holds that reply open for: a graceful
 // stop or reboot answers only once the guest has powered down
-// (docs/compute/api.md §2). Methods absent from this map use the client's
-// timeout.
+// (docs/compute/api.md §2), and a BMC address discovery only once the BMC
+// has answered for each of its interfaces (docs/bmc/api.md). Methods absent
+// from this map use the client's timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
-	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
-	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
+	platformv1.ComputeService_StopVM_FullMethodName:    stopVMReplyWindow,
+	platformv1.ComputeService_RebootVM_FullMethodName:  rebootVMReplyWindow,
+	platformv1.BMCService_DiscoverMACs_FullMethodName: discoverMACsReplyWindow,
 }
 
 // replyWindow is how long method's reply may take, or zero for the client's
@@ -60,6 +63,15 @@ func rebootVMReplyWindow(args interface{}) time.Duration {
 		return 0
 	}
 	return computesvc.StopReplyWindow(req.GetForce(), 0)
+}
+
+// discoverMACsReplyWindow is the same for every discovery: the request says
+// nothing of how many interfaces the BMC reports.
+func discoverMACsReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.BMCDiscoverMACsRequest); !ok {
+		return 0
+	}
+	return bmcsvc.DiscoverMACsReplyWindow
 }
 
 // vmLifecycleToolMap maps the ComputeService VM lifecycle methods to the
