@@ -888,6 +888,16 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddCTMark(mark, mask)
 
+		case "pkt_mark":
+			// A value bit outside the mask could never match, and an empty
+			// mask matches every packet: neither is what a flow was written
+			// to say.
+			mark, mask, err := parseValueMask(value, openflow.PktMarkBits)
+			if err != nil || mask == 0 || mark&^mask != 0 {
+				return &MessageError{Msg: fmt.Sprintf("invalid pkt_mark: %s", value)}
+			}
+			match.AddPktMark(uint32(mark), uint32(mask))
+
 		case "ct_nw_proto":
 			proto, err := strconv.ParseUint(value, 10, 8)
 			if err != nil {
@@ -1495,6 +1505,14 @@ func formatNXMMatchField(field openflow.OXMField) string {
 			}
 			return mark
 		}
+	case openflow.NXMFieldPktMark:
+		if len(field.Value) == openflow.PktMarkLength {
+			mark := fmt.Sprintf("pkt_mark=0x%x", openflow.ByteOrder.Uint32(field.Value))
+			if field.HasMask && len(field.Mask) == openflow.PktMarkLength {
+				mark += fmt.Sprintf("/0x%x", openflow.ByteOrder.Uint32(field.Mask))
+			}
+			return mark
+		}
 	case openflow.NXMFieldCTNwProto:
 		if len(field.Value) == openflow.CTNwProtoLength && !field.HasMask {
 			return fmt.Sprintf("ct_nw_proto=%d", field.Value[0])
@@ -1717,8 +1735,9 @@ func parseActions(actionsStr string) ([]openflow.Action, *uint8, error) {
 }
 
 // parseRegLoad parses "load:VALUE->DST[RANGE]" where DST is NXM_NX_REGn or
-// regN and RANGE is empty (the whole register), "k" (one bit) or "a..b".
-func parseRegLoad(spec string) (*openflow.ActionRegLoad, error) {
+// regN, or NXM_NX_PKT_MARK or pkt_mark, and RANGE is empty (the whole field),
+// "k" (one bit) or "a..b".
+func parseRegLoad(spec string) (openflow.Action, error) {
 	valueStr, dst, ok := strings.Cut(strings.TrimPrefix(spec, "load:"), "->")
 	if !ok {
 		return nil, &MessageError{Msg: fmt.Sprintf("invalid load (want load:VALUE->REG[RANGE]): %s", spec)}
@@ -1731,15 +1750,34 @@ func parseRegLoad(spec string) (*openflow.ActionRegLoad, error) {
 	if !ok || !strings.HasSuffix(rangeSpec, "]") {
 		return nil, &MessageError{Msg: fmt.Sprintf("invalid load destination: %s", dst)}
 	}
-	index, ok := regIndex(strings.ToLower(strings.TrimPrefix(name, "NXM_NX_")))
-	if !ok {
+	field := strings.ToLower(strings.TrimPrefix(name, "NXM_NX_"))
+	index, isRegister := regIndex(field)
+	if !isRegister && field != "pkt_mark" {
 		return nil, &MessageError{Msg: fmt.Sprintf("unsupported load destination: %s", name)}
 	}
-	offset, nbits, err := parseBitRange(strings.TrimSuffix(rangeSpec, "]"), openflow.NXRegBits)
+	width := openflow.NXRegBits
+	if !isRegister {
+		width = openflow.PktMarkBits
+	}
+	offset, nbits, err := parseBitRange(strings.TrimSuffix(rangeSpec, "]"), width)
 	if err != nil {
 		return nil, err
 	}
-	return openflow.NewActionRegLoad(index, offset, nbits, value)
+
+	// Each constructor's error is returned with a bare nil: its nil pointer
+	// in the interface would not compare equal to nil.
+	if !isRegister {
+		load, err := openflow.NewActionPktMarkLoad(offset, nbits, value)
+		if err != nil {
+			return nil, err
+		}
+		return load, nil
+	}
+	load, err := openflow.NewActionRegLoad(index, offset, nbits, value)
+	if err != nil {
+		return nil, err
+	}
+	return load, nil
 }
 
 // parseBitRange parses an NXM bit range: "" (all width bits), "k" or
