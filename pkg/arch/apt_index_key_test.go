@@ -13,7 +13,7 @@ import (
 )
 
 // aptRefreshKeyScript prints APT_REFRESH, the cache key of the devcontainer's
-// apt layer (Tenant Agent ruling 676, item 2).
+// apt layer.
 const aptRefreshKeyScript = "scripts/apt-refresh-key.sh"
 
 // inRelease is a Debian InRelease file trimmed to the fields the key reads:

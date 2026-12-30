@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # scripts/ci-go-integrity.sh: the module-integrity gate of Go on a
-# self-hosted pool (Tenant Agent ruling 869, pending InfoSec's review of
-# M-8). The pools fetch modules through the LAN proxy first, then
+# self-hosted pool. The pools fetch modules through the LAN proxy first, then
 # proxy.golang.org; integrity then rests on the checksum database, which
 # verifies every module whichever proxy serves it. Every pool step that runs
 # Go calls this first, so the step fails before any Go runs unless:

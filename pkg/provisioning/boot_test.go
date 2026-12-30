@@ -241,7 +241,7 @@ func TestBootChannelNonce_RefusesAnUnboundChannel(t *testing.T) {
 	}
 }
 
-// Owner ruling 369 d: a resumed TLS 1.3 session must yield its own exporter
+// A resumed TLS 1.3 session must yield its own exporter
 // value, or session resumption would have to be disabled on the boot
 // listeners. RFC 8446 section 7.5 derives the exporter from each
 // connection's own handshake, so resumption keeps a fresh nonce.

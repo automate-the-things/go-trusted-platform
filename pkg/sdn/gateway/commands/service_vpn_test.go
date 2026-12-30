@@ -307,7 +307,7 @@ func TestDatapathVPNPlanes_DisabledLeavesRefusal(t *testing.T) {
 
 func TestDatapathVPNPlanes_OnlyTheWireGuardRow(t *testing.T) {
 	// The datapath child is kernel-class too, but hosts no VPN plane: the
-	// hub belongs to the wireguard row alone (ruling 942).
+	// hub belongs to the wireguard row alone.
 	for _, name := range []string{"datapath", "routing"} {
 		t.Run(name, func(t *testing.T) {
 			def, err := process.DefinitionByName(name)
