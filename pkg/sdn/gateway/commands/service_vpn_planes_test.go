@@ -294,9 +294,8 @@ func TestBuildHostRuntime_OperatorDeclaredHubPortKept(t *testing.T) {
 	}
 }
 
-// Codex #2029 round 2 P1, Tenant Agent ruling 1028 Q2 (b): B2 is preparatory
-// wiring. With the production default (no withHubZoneEnforced), a fully
-// configured WireGuard hub refuses to start with ErrVPNHubZoneUnenforced and
+// Codex #2029 round 2 P1: B2 is preparatory wiring. With the
+// production default (no withHubZoneEnforced), a fully configured WireGuard hub refuses to start with ErrVPNHubZoneUnenforced and
 // builds no plane until destination-zone enforcement (#2093) lands.
 func TestVPNDataPlanes_ProductionDefaultRefusesTheHubUntilZoneEnforcement(t *testing.T) {
 	cfg, hubKey := wireGuardPlaneRun(t, []vpn.DataPlaneKind{vpn.DataPlaneWireGuard}, "kms://vpn/hub0", hubAddress, &stubSecrets{})
