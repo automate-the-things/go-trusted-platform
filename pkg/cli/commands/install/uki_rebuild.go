@@ -112,6 +112,11 @@ func runUKIRebuild(flags *cli.CommonFlags, cmdFlags *ukiRebuildFlags) error {
 		return nil
 	}
 
+	// An unset resign-mode means remote, as the installer defaults it.
+	if config.SecureBoot.ResignMode == "" {
+		config.SecureBoot.ResignMode = installer.SecureBootResignModeRemote
+	}
+
 	opts := []installer.UKIRebuildOption{}
 	if cmdFlags.espUKIPath != "" {
 		opts = append(opts, installer.WithESPUKIPath(cmdFlags.espUKIPath))

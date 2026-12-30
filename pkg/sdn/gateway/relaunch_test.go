@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -218,6 +219,74 @@ func heldDNAT(gw *gateway.Gateway) []string {
 		out = append(out, rule.Internal.String())
 	}
 	return out
+}
+
+// TestAppliedDesired_KeptSectionsReachTheNextGateway runs a datapath child's
+// gateway and its successor over one kept file, with no control plane beside
+// the second: it holds the VIP and the DNAT rule the first was given.
+func TestAppliedDesired_KeptSectionsReachTheNextGateway(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), gateway.DesiredConfigFile)
+	desired := &gwstate.DesiredConfig{
+		GatewayID: "relaunch-gw",
+		Version:   "rev-1",
+		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
+			{Address: "198.51.100.20", Port: 80, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.107", Port: 8080}}},
+		}},
+		NAT: &gwstate.DesiredNAT{
+			SNATInternalCIDR: "192.0.2.0/24",
+			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.5:22"}},
+		},
+		VPN: gateway.TwoLaptopVPNSection(),
+	}
+	start := func(hosted ...string) (*gateway.Gateway, *ipc.Client, *ipc.Server) {
+		config := relaunchGatewayConfig()
+		config.HostedServices = hosted
+		gw, err := gateway.NewGateway(config)
+		require.NoError(t, err)
+		require.NoError(t, gw.Start(ctx))
+		t.Cleanup(func() { assert.NoError(t, gw.Stop(context.Background())) })
+		dir, err := os.MkdirTemp("/tmp", "gwad")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+		uid := uint32(os.Getuid())
+		server := ipc.NewServer(gw, ipc.Policy{ControlUIDs: []uint32{uid}, DatapathUIDs: []uint32{uid}})
+		server.KeepDesired(path, gw.AppliedDesired, slog.New(slog.DiscardHandler))
+		require.NoError(t, server.Listen(filepath.Join(dir, "p.sock"), 0o600, -1))
+		served := make(chan error, 1)
+		go func() { served <- server.Serve() }()
+		t.Cleanup(func() {
+			server.Stop()
+			assert.NoError(t, <-served)
+		})
+		client, err := ipc.Dial(server.Addr())
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, client.Close()) })
+		return gw, client, server
+	}
+
+	first, client, _ := start(gateway.ServiceLoadBalancer, gateway.ServiceNAT)
+	assert.Nil(t, first.AppliedDesired())
+	_, err := client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Nil(t, first.AppliedDesired().VPN)
+
+	second, client, server := start(gateway.ServiceLoadBalancer, gateway.ServiceNAT)
+	require.NoError(t, server.RestoreDesired(ctx))
+	assert.Equal(t, []string{"198.51.100.20:80"}, heldVIPs(second))
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(second))
+	state, err := client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Equal(t, "rev-1", state.Version, "the control plane's document is applied over the kept sections")
+
+	// A section of a service that is not hosted was not applied.
+	natOnly, client, _ := start(gateway.ServiceNAT)
+	_, err = client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Nil(t, natOnly.AppliedDesired().LoadBalancer)
+	assert.Equal(t, desired.NAT, natOnly.AppliedDesired().NAT)
 }
 
 // newRelaunchSupervisor is a supervisor over launcher that relaunches a dead

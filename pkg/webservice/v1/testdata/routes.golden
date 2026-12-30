@@ -298,6 +298,8 @@ GET /api/v1/sdn/gateway/lb/status
 GET /api/v1/sdn/gateway/lb/vips
 GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}
 GET /api/v1/sdn/gateway/nat64/status
+GET /api/v1/sdn/gateway/overlay/vteps
+GET /api/v1/sdn/gateway/overlay/vteps/{vtep}
 GET /api/v1/sdn/gateway/perf/conntrack
 GET /api/v1/sdn/gateway/perf/datapath
 GET /api/v1/sdn/policies

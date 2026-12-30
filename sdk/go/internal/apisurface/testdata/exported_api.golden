@@ -984,6 +984,7 @@ sdk/go/services/bmc.StringToProvisioningState var = map[string]ProvisioningState
 sdk/go/services/bmc.SystemInfo type struct
 sdk/go/services/bmc.SystemInfo.BIOSVersion field string
 sdk/go/services/bmc.SystemInfo.FirmwareVersion field string
+sdk/go/services/bmc.SystemInfo.Health field string
 sdk/go/services/bmc.SystemInfo.Manufacturer field string
 sdk/go/services/bmc.SystemInfo.PowerState field PowerState
 sdk/go/services/bmc.SystemInfo.Product field string

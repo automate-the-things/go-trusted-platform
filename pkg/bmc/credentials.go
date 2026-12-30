@@ -36,6 +36,12 @@ type Credentials struct {
 	Username string
 	Password Secret
 
+	// Pending is the password a rotation has sent, or is about to send, to
+	// the controller and has not yet proven by a sign-in. It is nil when no
+	// rotation is unfinished. While it is set, the controller holds either
+	// Password or Pending, and the two are stored as one record.
+	Pending Secret
+
 	// Controller is the controller that owns the account, as HTTPSEndpoint
 	// writes it. It is set by whoever stores the account for a controller it
 	// knows. Empty means the owner was never recorded: an account name can
@@ -79,6 +85,9 @@ func (c *Credentials) Destroy() {
 		return
 	}
 	c.Password.Destroy()
+	if c.Pending != nil {
+		c.Pending.Destroy()
+	}
 }
 
 // IsAlive reports whether the credentials still hold unreleased
@@ -90,26 +99,41 @@ func (c *Credentials) IsAlive() bool {
 	return c.Password.IsAlive()
 }
 
-// checkHeld returns nil while c holds its password, and otherwise why it does
-// not: the lock error of a password that could not be put in locked memory, or
-// ErrSecretDestroyed.
+// checkHeld returns nil while c holds its password and its pending password,
+// if it has one, and otherwise why it does not: the lock error of a password
+// that could not be put in locked memory, or ErrSecretDestroyed.
 func (c *Credentials) checkHeld() error {
-	return c.Password.Open(func([]byte) error { return nil })
+	held := func([]byte) error { return nil }
+	if err := c.Password.Open(held); err != nil {
+		return err
+	}
+	if c.Pending == nil {
+		return nil
+	}
+	return c.Pending.Open(held)
 }
 
-// Clone returns an independent copy of c whose password lives in a
-// fresh locked buffer. The returned value has its own lifecycle;
+// Clone returns an independent copy of c whose passwords live in
+// fresh locked buffers. The returned value has its own lifecycle;
 // destroying the clone has no effect on the source.
 func (c *Credentials) Clone() *Credentials {
 	if c == nil || !c.IsAlive() {
 		return nil
 	}
-	pwBytes := append([]byte(nil), c.Password.Bytes()...)
-	return &Credentials{
+	clone := &Credentials{
 		Username:   c.Username,
-		Password:   NewSecret(pwBytes),
+		Password:   cloneSecret(c.Password),
 		Controller: c.Controller,
 	}
+	if c.Pending != nil {
+		clone.Pending = cloneSecret(c.Pending)
+	}
+	return clone
+}
+
+// cloneSecret copies s into its own locked buffer.
+func cloneSecret(s Secret) Secret {
+	return NewSecret(append([]byte(nil), s.Bytes()...))
 }
 
 // CredentialStore persists BMC credentials keyed by an opaque name
@@ -171,9 +195,11 @@ func NameFromCredentialPath(path string) string {
 // value. Stored inside a secret store as a JSON blob. The password is
 // a plaintext string here only for the marshaled byte slice's brief
 // lifetime; the marshaled bytes are zeroed after the store write.
+// A record without a pending field has no unfinished rotation.
 type credentialRecord struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
+	Pending    string `json:"pending,omitempty"`
 	Controller string `json:"controller,omitempty"`
 }
 
@@ -184,9 +210,22 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 	if creds == nil {
 		return nil, ErrInvalidCredentials{Reason: "nil credentials"}
 	}
+	rec := credentialRecord{Username: creds.Username, Controller: creds.Controller}
+	if creds.Pending != nil {
+		if creds.Pending.IsAlive() && creds.Pending.Size() == 0 {
+			// An empty value would read back as no pending password.
+			return nil, ErrInvalidCredentials{Reason: "empty pending password"}
+		}
+		if err := creds.Pending.Open(func(pw []byte) error {
+			rec.Pending = string(pw)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	var out []byte
 	err := creds.Password.Open(func(pw []byte) error {
-		rec := credentialRecord{Username: creds.Username, Password: string(pw), Controller: creds.Controller}
+		rec.Password = string(pw)
 		// #nosec G117 -- the secret in the marshaled struct is the point.
 		// This is the serialization format written into the secret store,
 		// not a log line or an API response; the store is what protects it.
@@ -221,11 +260,15 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 		Password:   NewSecret(pwBytes),
 		Controller: rec.Controller,
 	}
+	if rec.Pending != "" {
+		creds.Pending = NewSecretFromString(rec.Pending)
+	}
 	// Scrub the intermediate string backing via the []byte view.
 	// Go strings are immutable so we can only zero the copy we owned
 	// via []byte(rec.Password); that slice already became part of the
 	// memguard.MemoryEnclave and was wiped as "source" by memguard.New.
 	if err := creds.checkHeld(); err != nil {
+		creds.Destroy()
 		return nil, err
 	}
 	return creds, nil

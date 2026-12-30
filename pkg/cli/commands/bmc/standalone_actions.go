@@ -233,6 +233,7 @@ func runStandaloneSystemInfo(ctx context.Context, standalone *standaloneBMCFlags
 			BIOSVersion:  info.BIOSVersion,
 			BMCVersion:   info.FirmwareVersion,
 			PowerState:   string(info.PowerState),
+			Health:       info.Health,
 		}
 		done, err := emitStructured(getFlags, resp)
 		if err != nil || done {
@@ -245,6 +246,7 @@ func runStandaloneSystemInfo(ctx context.Context, standalone *standaloneBMCFlags
 		fmt.Fprintf(os.Stdout, "BIOS Version:  %s\n", resp.BIOSVersion)
 		fmt.Fprintf(os.Stdout, "BMC Version:   %s\n", resp.BMCVersion)
 		fmt.Fprintf(os.Stdout, "Power State:   %s\n", resp.PowerState)
+		fmt.Fprintf(os.Stdout, "Health:        %s\n", resp.Health)
 		return nil
 	})
 }
