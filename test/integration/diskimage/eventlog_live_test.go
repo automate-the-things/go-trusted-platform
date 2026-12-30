@@ -4,6 +4,7 @@ package diskimage
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
@@ -42,17 +43,90 @@ const (
 // password). The eventlog_live build tag keeps it out of the default
 // integration run (make integration-test-diskimage-eventlog sets it).
 func TestBootEventLogMatchesTheSignedManifest(t *testing.T) {
+	in, signed, roots, cred := eventLogInputs(t)
+	// The boot works on a copy, so hash the image itself first.
+	imageSHA256 := hashFile(t, in.image)
+
+	workDir := filepath.Join(t.TempDir(), "eventlog")
+	eventLog := bootForEventLog(t, firstBootTimeout, pkgdiskimage.BootOptions{
+		Image:         in.image,
+		Firmware:      in.uboot,
+		WorkDir:       workDir,
+		SerialLog:     filepath.Join(workDir, "boot.log"),
+		ConsoleSocket: filepath.Join(workDir, "console.sock"),
+	}, firstBootMilestones, cred)
+
+	if _, err := measure.CheckManifestEventLog(signed, imageSHA256, roots, time.Now(), eventLog); err != nil {
+		t.Fatalf("the boot's event log against %s: %v", pkgdiskimage.ManifestPath(in.image), err)
+	}
+}
+
+// TestBootEventLog_TwoStartsGiveOneRegister11 starts one image twice, the
+// second time from the disk and the TPM the first start left, and replays
+// both event logs. Register 11 has one value in every bank of the manifest:
+// systemd-stub measures the UKI's sections into it, and nothing that differs
+// between two starts. Each log must also give the signed manifest's values.
+// Inputs as for TestBootEventLogMatchesTheSignedManifest.
+func TestBootEventLog_TwoStartsGiveOneRegister11(t *testing.T) {
+	in, signed, roots, cred := eventLogInputs(t)
+	imageSHA256 := hashFile(t, in.image)
+
+	workDir := filepath.Join(t.TempDir(), "eventlog-twice")
+	starts := []struct {
+		name       string
+		image      string
+		inPlace    bool
+		timeout    time.Duration
+		milestones []string
+	}{
+		{"start1", in.image, false, firstBootTimeout, firstBootMilestones},
+		{"start2", filepath.Join(workDir, "disk.img"), true, secondBootTimeout, secondBootMilestones},
+	}
+	first := map[crypto.Hash][]byte{}
+	for i, start := range starts {
+		raw := bootForEventLog(t, start.timeout, pkgdiskimage.BootOptions{
+			Image:         start.image,
+			InPlace:       start.inPlace,
+			Firmware:      in.uboot,
+			WorkDir:       workDir,
+			SerialLog:     filepath.Join(workDir, start.name+".log"),
+			ConsoleSocket: filepath.Join(workDir, start.name+".sock"),
+		}, start.milestones, cred)
+
+		sm, err := measure.CheckManifestEventLog(signed, imageSHA256, roots, time.Now(), raw)
+		if err != nil {
+			t.Fatalf("%s: the event log against %s: %v", start.name, pkgdiskimage.ManifestPath(in.image), err)
+		}
+		events, err := measure.ParseEventLog(raw)
+		require.NoError(t, err)
+		for _, bank := range sm.Manifest.Banks {
+			pcrs, err := measure.ReplayEventLog(events, bank.Hash)
+			require.NoError(t, err)
+			got, extended := pcrs[11]
+			if !extended {
+				t.Fatalf("%s: the %v log extends nothing into register 11", start.name, bank.Hash)
+			}
+			t.Logf("%s: %v register 11 is %x", start.name, bank.Hash, got)
+			if i == 0 {
+				first[bank.Hash] = got
+				continue
+			}
+			require.Equalf(t, first[bank.Hash], got, "%v register 11 differs between two starts of one image", bank.Hash)
+		}
+	}
+}
+
+// eventLogInputs resolves what a live event log check needs: the suite's
+// inputs, the image's signed manifest, the roots its signature verifies to
+// and the console account. An unset or unreadable input fails the test.
+func eventLogInputs(t *testing.T) (inputs, []byte, *x509.CertPool, consoleCredentials) {
+	t.Helper()
 	in := requireInputs(t)
 	rootsPath, err := manifestRootsFromEnv(os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred := consoleCredentialsFromEnv(os.Getenv)
-
-	// The boot works on a copy, so hash the image itself first.
-	imageSHA256 := hashFile(t, in.image)
-	manifestPath := pkgdiskimage.ManifestPath(in.image)
-	signed, err := os.ReadFile(manifestPath)
+	signed, err := os.ReadFile(pkgdiskimage.ManifestPath(in.image))
 	require.NoError(t, err)
 	pem, err := os.ReadFile(rootsPath)
 	require.NoError(t, err)
@@ -60,24 +134,22 @@ func TestBootEventLogMatchesTheSignedManifest(t *testing.T) {
 	if !roots.AppendCertsFromPEM(pem) {
 		t.Fatalf("%s holds no PEM certificate", rootsPath)
 	}
+	return in, signed, roots, consoleCredentialsFromEnv(os.Getenv)
+}
 
-	workDir := filepath.Join(t.TempDir(), "eventlog")
-	serialLog := filepath.Join(workDir, "boot.log")
-	socket := filepath.Join(workDir, "console.sock")
+// bootForEventLog starts opts' image, waits for the last of milestones, logs
+// in at the console and returns the guest's event log. The VM and its
+// software TPM are stopped before it returns.
+func bootForEventLog(t *testing.T, timeout time.Duration, opts pkgdiskimage.BootOptions, milestones []string, cred consoleCredentials) []byte {
+	t.Helper()
+	opts.Logger = logging.DefaultLogger()
 
-	ctx, cancel := context.WithTimeout(context.Background(), firstBootTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	vmCtx, stopVM := context.WithCancel(ctx)
 	booted := make(chan error, 1)
 	go func() {
-		_, err := pkgdiskimage.Boot(vmCtx, pkgdiskimage.BootOptions{
-			Image:         in.image,
-			Firmware:      in.uboot,
-			WorkDir:       workDir,
-			SerialLog:     serialLog,
-			ConsoleSocket: socket,
-			Logger:        logging.DefaultLogger(),
-		})
+		_, err := pkgdiskimage.Boot(vmCtx, opts)
 		booted <- err
 	}()
 	// Stop the VM at the end and wait for Boot to tear down QEMU and swtpm;
@@ -88,13 +160,13 @@ func TestBootEventLogMatchesTheSignedManifest(t *testing.T) {
 		<-booted
 	}()
 
-	console, err := harness.DialConsole(ctx, socket)
+	console, err := harness.DialConsole(ctx, opts.ConsoleSocket)
 	require.NoError(t, err)
 	defer console.Close()
 
-	last := firstBootMilestones[len(firstBootMilestones)-1]
+	last := milestones[len(milestones)-1]
 	if _, err := console.Expect(ctx, last); err != nil {
-		t.Fatalf("waiting for %q: %v\n%s", last, err, harness.MissingMilestone(serialLog, firstBootMilestones))
+		t.Fatalf("waiting for %q: %v\n%s", last, err, harness.MissingMilestone(opts.SerialLog, milestones))
 	}
 	console.Discard()
 	require.NoError(t, loginAtConsole(ctx, console, cred, passwordPromptWait))
@@ -108,10 +180,7 @@ func TestBootEventLogMatchesTheSignedManifest(t *testing.T) {
 	}
 	eventLog, err := decodeEventLogCapture(captured)
 	require.NoError(t, err)
-
-	if _, err := measure.CheckManifestEventLog(signed, imageSHA256, roots, time.Now(), eventLog); err != nil {
-		t.Fatalf("the boot's event log against %s: %v", manifestPath, err)
-	}
+	return eventLog
 }
 
 // captureEventLog sends eventLogCommand until the guest answers with an
