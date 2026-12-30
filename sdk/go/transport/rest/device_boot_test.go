@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -94,25 +96,50 @@ func TestDecodeBootDelivery_WithoutNetworks(t *testing.T) {
 	}
 }
 
-// TestDecodeRewritten_RefusesNull: a JSON null carries no reply, so every
-// device decoder that rewrites its reply refuses it.
-func TestDecodeRewritten_RefusesNull(t *testing.T) {
-	decoders := map[string]func(raw []byte) error{
-		"boot delivery": func(raw []byte) error { return decodeBootDelivery(raw, &platformv1.BootDeliveryResponse{}) },
-		"device list":   func(raw []byte) error { return decodeDeviceList(raw, &platformv1.ListDevicesResponse{}) },
-		"profile list":  func(raw []byte) error { return decodeProfileList(raw, &platformv1.ListProfilesResponse{}) },
-		"activation":    func(raw []byte) error { return decodeActivation(raw, &platformv1.ActivateDeviceResponse{}) },
-		"profile":       func(raw []byte) error { _, err := decodeProfile(raw); return err },
+// TestDecodeBootDelivery_RefusesNull: a JSON null carries no delivery.
+func TestDecodeBootDelivery_RefusesNull(t *testing.T) {
+	for _, raw := range []string{"null", " null\n"} {
+		var failed ErrUnmarshalFailed
+		err := decodeBootDelivery([]byte(raw), &platformv1.BootDeliveryResponse{})
+		if !errors.As(err, &failed) || failed.Err == nil {
+			t.Errorf("boot delivery of %q: err = %v, want ErrUnmarshalFailed with a cause", raw, err)
+		}
+	}
+	if err := decodeBootDelivery([]byte(`{}`), &platformv1.BootDeliveryResponse{}); err != nil {
+		t.Errorf("boot delivery of {}: %v", err)
+	}
+}
+
+// TestDecodeRewritten_NullIsAnEmptyReply: the device list, the profile list,
+// the single profile and the activation decode a JSON null as they decode {}.
+func TestDecodeRewritten_NullIsAnEmptyReply(t *testing.T) {
+	decoders := map[string]func(raw []byte) (proto.Message, error){
+		"device list": func(raw []byte) (proto.Message, error) {
+			out := &platformv1.ListDevicesResponse{}
+			return out, decodeDeviceList(raw, out)
+		},
+		"profile list": func(raw []byte) (proto.Message, error) {
+			out := &platformv1.ListProfilesResponse{}
+			return out, decodeProfileList(raw, out)
+		},
+		"activation": func(raw []byte) (proto.Message, error) {
+			out := &platformv1.ActivateDeviceResponse{}
+			return out, decodeActivation(raw, out)
+		},
+		"profile": decodeProfile,
 	}
 	for name, decode := range decoders {
-		for _, raw := range []string{"null", " null\n"} {
-			var failed ErrUnmarshalFailed
-			if err := decode([]byte(raw)); !errors.As(err, &failed) || failed.Err == nil {
-				t.Errorf("%s of %q: err = %v, want ErrUnmarshalFailed with a cause", name, raw, err)
-			}
-		}
-		if err := decode([]byte(`{}`)); err != nil {
+		want, err := decode([]byte(`{}`))
+		if err != nil {
 			t.Errorf("%s of {}: %v", name, err)
+		}
+		for _, raw := range []string{"null", " null\n"} {
+			got, err := decode([]byte(raw))
+			if err != nil {
+				t.Errorf("%s of %q: %v", name, raw, err)
+			} else if !proto.Equal(got, want) {
+				t.Errorf("%s of %q = %v, want %v", name, raw, got, want)
+			}
 		}
 	}
 }

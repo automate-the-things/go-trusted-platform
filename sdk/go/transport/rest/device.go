@@ -321,11 +321,15 @@ func decodeActivation(raw []byte, reply interface{}) error {
 }
 
 // decodeBootDelivery decodes the boot delivery. The server names two fields
-// of a network useDHCP and staticIP, which protojson does not know.
+// of a network useDHCP and staticIP, which protojson does not know. A JSON
+// null is no delivery and is refused, as protojson refuses it.
 func decodeBootDelivery(raw []byte, reply interface{}) error {
 	out, ok := reply.(*platformv1.BootDeliveryResponse)
 	if !ok {
 		return ErrUnexpectedReplyType{Method: platformv1.DeviceService_BootDelivery_FullMethodName}
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return ErrUnmarshalFailed{Err: protojson.Unmarshal(raw, out)}
 	}
 	return decodeRewritten(raw, func(delivery map[string]any) error {
 		profile, _ := delivery["profile"].(map[string]any)
@@ -343,12 +347,8 @@ func decodeBootDelivery(raw []byte, reply interface{}) error {
 }
 
 // decodeRewritten decodes a JSON object, applies rewrite to it and decodes
-// the result into msg with protojson. A JSON null is no reply and is refused,
-// as protojson refuses it.
+// the result into msg with protojson. A JSON null decodes as an empty object.
 func decodeRewritten(raw []byte, rewrite func(map[string]any) error, msg proto.Message) error {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return ErrUnmarshalFailed{Err: protojson.Unmarshal(raw, msg)}
-	}
 	obj := map[string]any{}
 	if err := decodeObject(raw, &obj); err != nil {
 		return ErrUnmarshalFailed{Err: err}
