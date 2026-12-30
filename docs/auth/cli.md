@@ -55,6 +55,11 @@ The transport follows from the address, not from `--transport`: an address that
 ends in `.sock` uses the Unix socket, one that starts with `http://` or
 `https://` uses REST, and any other uses gRPC.
 
+Every transport needs TLS, the Unix socket included. The files come from the
+active context: `quicbaas_ca_cert`, `quicbaas_client_cert` and
+`quicbaas_client_key` for a **local** one, `ca_cert`, `client_cert` and
+`client_key` for a **remote** one. The CA alone is enough to connect.
+
 `auth` has no in-process path. The `credential` verbs contact no server (§4).
 The `admin` verbs call platformd over REST (§3b).
 
