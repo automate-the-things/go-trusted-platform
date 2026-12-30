@@ -414,6 +414,7 @@ Response `200 OK`:
 ```json
 {
   "id": "1",
+  "tenant_id": "acme",
   "name": "IoT Sensor Profile",
   "model": "IoT-Sensor-v1",
   "role": "iot",
@@ -444,6 +445,9 @@ Response `200 OK`:
 `pcr_baseline` is present once a baseline is recorded and is read-only: the
 request body has no such field
 ([api.md §3.6](api.md#36-the-profiles-pcr-baseline-is-read-only)).
+`tenant_id` is the tenant the profile belongs to. It is present when set and
+read-only: a request body that names a tenant has it ignored. A profile created
+from a template belongs to the caller's tenant.
 `tls_server_name` is present when set. `assigned_at` is
 `0001-01-01T00:00:00Z` until the profile is assigned.
 
