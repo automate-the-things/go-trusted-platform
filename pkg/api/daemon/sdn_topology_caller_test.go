@@ -296,9 +296,8 @@ func TestNetworkTopology_LegacyTokenKeepsItsTenant(t *testing.T) {
 // The IAM decision of a token without scopes is for the one permission that was
 // asked: a caller allowed sdn:delete gets no topology, one allowed sdn:read does.
 func TestGetNetworkTopology_DecisionForAnotherPermission(t *testing.T) {
-	tokens := legacyTokens{"system", "net-operator"}
-	for name, authorize := range map[string]func(t *testing.T, action string) context.Context{
-		"QUIC": func(t *testing.T, action string) context.Context {
+	for name, authorize := range map[string]func(t *testing.T, tokens legacyTokens, action string) context.Context{
+		"QUIC": func(t *testing.T, tokens legacyTokens, action string) context.Context {
 			var asked []*sdkiam.CheckRequest
 			guard := quic.NewAuthMiddleware(quic.WithQUICRequireAuth(true), quic.WithQUICTokenValidator(tokens),
 				quic.WithQUICAuthorizationChecker(&iamTokenAuthorizer{
@@ -312,7 +311,7 @@ func TestGetNetworkTopology_DecisionForAnotherPermission(t *testing.T) {
 			require.Nil(t, refused)
 			return ctx
 		},
-		"MCP": func(t *testing.T, action string) context.Context {
+		"MCP": func(t *testing.T, tokens legacyTokens, action string) context.Context {
 			var asked []*sdkiam.CheckRequest
 			checker := mcp.NewAuthorizationChecker(nil, tokens,
 				mcp.WithPEPClient(pepGrantingRole("net-operator", "sdn", action, &asked)))
@@ -324,13 +323,15 @@ func TestGetNetworkTopology_DecisionForAnotherPermission(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc := newTopologyParityService(t)
-			whole, err := svc.GetNetworkTopology(authorize(t, "read"), &platformv1.GetNetworkTopologyRequest{})
+			whole, err := svc.GetNetworkTopology(authorize(t, legacyTokens{"system", "net-operator"}, "read"), &platformv1.GetNetworkTopologyRequest{})
 			require.NoError(t, err)
 			assert.Len(t, whole.GetTopology().GetHosts(), 2)
 
-			refused, err := svc.GetNetworkTopology(authorize(t, "delete"), &platformv1.GetNetworkTopologyRequest{})
-			assert.Equal(t, codes.PermissionDenied, status.Code(err))
-			assert.Nil(t, refused)
+			for _, tenant := range []string{"system", "tenant-a"} {
+				refused, err := svc.GetNetworkTopology(authorize(t, legacyTokens{tenant, "net-operator"}, "delete"), &platformv1.GetNetworkTopologyRequest{})
+				assert.Equal(t, codes.PermissionDenied, status.Code(err), tenant)
+				assert.Nil(t, refused, tenant)
+			}
 		})
 	}
 }
