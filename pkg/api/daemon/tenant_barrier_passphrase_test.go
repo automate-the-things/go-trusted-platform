@@ -293,7 +293,7 @@ func assertNoSecret(t *testing.T, what, text, secret string) {
 		"plain":       secret,
 		"base64":      strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(secret)), "="),
 		"hex":         hex.EncodeToString([]byte(secret)),
-		"byte values": strings.Trim(fmt.Sprint([]byte(secret)), "[]"),
+		"byte values": strings.Trim(fmt.Sprintf("%d", []byte(secret)), "[]"),
 	} {
 		assert.False(t, strings.Contains(text, value), "the %s holds the passphrase (%s): %s", what, form, text)
 	}
