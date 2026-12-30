@@ -107,9 +107,10 @@ Field mapping on profiles, both directions:
 - a zero `assigned_at` in a reply (`0001-01-01T00:00:00Z`) is dropped rather
   than decoded as a timestamp.
 
-REST does not carry `tenant_id` or `bmc` on a profile: a REST reply leaves them
-out, and a REST write ignores them, so the stored values stay as they are
-(§3.6). gRPC, Unix, QUIC and embedded carry both. No transport accepts
+A REST reply carries the profile's `tenant_id` (absent when the profile was
+stored without one) and leaves `bmc` out. A REST write ignores both, so a body
+cannot choose a tenant and the stored values stay as they are (§3.6). gRPC,
+Unix, QUIC and embedded carry both. No transport accepts
 `pcr_baseline` on a write (§3.6).
 
 ## 2. Devices
