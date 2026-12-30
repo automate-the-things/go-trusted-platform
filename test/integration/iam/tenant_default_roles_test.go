@@ -40,7 +40,7 @@ const tenantOwnerRole = "admin"
 // TestIAMTenantDefaultRoles_OwnerMirrorSucceeds asserts the IAM operation the
 // registration mirror performs: creating an owner, a user holding the admin
 // role. In the caller's own tenant the default roles are there, so the owner is
-// accepted and appears in the tenant's IAM user list. In a tenant created
+// accepted and reads back by its ID with that role. In a tenant created
 // through the platform tenant API every administrator of the system tenant, the
 // local operator (CLI, Unix) included, gets the transport's cross-tenant
 // refusal: a tenant's users are administered from inside it (docs/iam/api.md
@@ -118,9 +118,16 @@ func isMCPPermissionDenied(err error) bool {
 	return errors.As(err, &mcpErr) && mcpErr.Code == mcpwire.PermissionDenied
 }
 
-// testOwnerMirrorSucceeds creates an admin-role user in tenantID, as the
-// registration mirror does, and expects to find it in the IAM user list.
+// testOwnerMirrorSucceeds creates an admin-role user in tenantID, the caller's
+// own tenant, as the registration mirror does, and reads it back by its ID: the
+// answer carries the ID, the address and the admin role it was created with. It
+// then asserts the tenant's IAM user list answers with at least one user. It
+// does not look for the new user there: the list is one page, the tenant is
+// shared by the whole harness and holds more users than a page, and the
+// harness's embedded IAM ignores the e-mail filter.
 func testOwnerMirrorSucceeds(t *testing.T, ctx context.Context, adapter IAMCommands, tenantID string) {
+	t.Helper()
+
 	email := GenerateTestEmail("owner-" + uuid.New().String()[:8])
 
 	created, err := adapter.CreateUser(ctx, CreateUserOptions{
@@ -132,6 +139,9 @@ func testOwnerMirrorSucceeds(t *testing.T, ctx context.Context, adapter IAMComma
 	if err != nil {
 		t.Fatalf("CreateUser with role %q in the caller's own tenant failed (default roles missing?): %v", tenantOwnerRole, err)
 	}
+	if created.User == nil || created.User.ID == "" {
+		t.Fatalf("creating user %s in tenant %s returned no user", email, tenantID)
+	}
 
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -141,19 +151,51 @@ func testOwnerMirrorSucceeds(t *testing.T, ctx context.Context, adapter IAMComma
 		}
 	})
 
-	listed, err := adapter.ListUsers(ctx, ListUsersOptions{TenantID: tenantID, Email: email, Limit: 100})
+	got, err := adapter.GetUser(ctx, GetUserOptions{TenantID: tenantID, UserID: created.User.ID})
+	if err != nil {
+		t.Fatalf("GetUser %s in tenant %s failed: %v", created.User.ID, tenantID, err)
+	}
+	if got.User == nil {
+		t.Fatalf("reading user %s in tenant %s returned no user", created.User.ID, tenantID)
+	}
+	if got.User.ID != created.User.ID {
+		t.Errorf("read user ID = %s, want %s", got.User.ID, created.User.ID)
+	}
+	if !strings.EqualFold(got.User.Email, email) {
+		t.Errorf("user %s has the address %s, want %s", got.User.ID, got.User.Email, email)
+	}
+	requireRoleNamed(t, ctx, adapter, tenantID, got.User, tenantOwnerRole)
+
+	listed, err := adapter.ListUsers(ctx, ListUsersOptions{TenantID: tenantID, Limit: 100})
 	if err != nil {
 		t.Fatalf("ListUsers failed: %v", err)
 	}
-	for _, user := range listed.Users {
-		if strings.EqualFold(user.Email, email) {
-			if user.ID != created.User.ID {
-				t.Errorf("listed user ID = %s, want %s", user.ID, created.User.ID)
-			}
+	if len(listed.Users) == 0 {
+		t.Fatalf("the IAM user list of tenant %s is empty, but it holds user %s", tenantID, created.User.ID)
+	}
+}
+
+// requireRoleNamed asserts user holds the role named name. A user answer
+// carries role IDs, which a create request may give by name, so each role is
+// read by its ID and compared by name.
+func requireRoleNamed(t *testing.T, ctx context.Context, adapter IAMCommands, tenantID string, user *User, name string) {
+	t.Helper()
+
+	held := make([]string, 0, len(user.Roles))
+	for _, roleID := range user.Roles {
+		got, err := adapter.GetRole(ctx, GetRoleOptions{TenantID: tenantID, RoleID: roleID})
+		if err != nil {
+			t.Fatalf("reading role %s of user %s in tenant %s: %v", roleID, user.ID, tenantID, err)
+		}
+		if got.Role == nil {
+			t.Fatalf("reading role %s in tenant %s returned no role", roleID, tenantID)
+		}
+		if got.Role.Name == name {
 			return
 		}
+		held = append(held, got.Role.Name)
 	}
-	t.Fatalf("user %s is missing from the IAM users of tenant %s (%d listed)", email, tenantID, len(listed.Users))
+	t.Fatalf("user %s in tenant %s holds the roles %q, want %q among them", user.ID, tenantID, held, name)
 }
 
 // createPlatformTenant creates a tenant through the platform tenant API -
