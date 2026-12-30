@@ -14,10 +14,291 @@
 package container
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 )
+
+// logServer serves a log in pages of two entries, as the daemon does: the
+// cursor names the entry to go on with. It streams the entries of stream.
+type logServer struct {
+	platformv1.UnimplementedComputeServiceServer
+
+	log     []*platformv1.LogEntry
+	stream  []*platformv1.LogEntry
+	goneAt  string // the cursor whose position is no longer kept
+	reads   []*platformv1.ReadContainerLogsRequest
+	follows []*platformv1.GetContainerLogsRequest
+}
+
+func (s *logServer) ReadContainerLogs(_ context.Context, req *platformv1.ReadContainerLogsRequest) (*platformv1.ReadLogsResponse, error) {
+	s.reads = append(s.reads, req)
+	from := 0
+	if req.GetCursor() != "" {
+		if req.GetCursor() == s.goneAt {
+			return nil, status.Error(codes.OutOfRange, "log position is gone: the oldest position left is o1")
+		}
+		var err error
+		if from, err = strconv.Atoi(req.GetCursor()); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+	to := min(from+2, len(s.log))
+	return &platformv1.ReadLogsResponse{Entries: s.log[from:to], NextCursor: strconv.Itoa(to), End: to == len(s.log)}, nil
+}
+
+func (s *logServer) GetContainerLogs(req *platformv1.GetContainerLogsRequest, stream grpc.ServerStreamingServer[platformv1.LogEntry]) error {
+	s.follows = append(s.follows, req)
+	for _, entry := range s.stream {
+		if err := stream.Send(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func logEntries(messages ...string) []*platformv1.LogEntry {
+	entries := make([]*platformv1.LogEntry, 0, len(messages))
+	for _, message := range messages {
+		entries = append(entries, &platformv1.LogEntry{Message: message, Source: "serial"})
+	}
+	return entries
+}
+
+// serveLogs serves srv on a Unix socket and gives the flags of a context that
+// uses it.
+func serveLogs(t *testing.T, srv *logServer, format cli.OutputFormat) *cli.CommonFlags {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lg")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+	sock := filepath.Join(dir, "s.sock")
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+
+	gs := grpc.NewServer()
+	platformv1.RegisterComputeServiceServer(gs, srv)
+	served := make(chan error, 1)
+	go func() { served <- gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		if err := <-served; !errors.Is(err, grpc.ErrServerStopped) {
+			assert.NoError(t, err)
+		}
+	})
+	return &cli.CommonFlags{
+		OutputFormat: format,
+		NoColor:      true,
+		GetContext: func() (*cli.Context, error) {
+			return &cli.Context{Name: "test", Type: cli.ContextTypeLocal, Local: &cli.LocalContext{SocketPath: sock}}, nil
+		},
+	}
+}
+
+// embeddedLogs gives the flags of a context whose platformd is in this
+// process, a transport without streams.
+func embeddedLogs(srv *logServer) *cli.CommonFlags {
+	return &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+		NoColor:      true,
+		GetContext: func() (*cli.Context, error) {
+			return &cli.Context{Name: "test", Type: cli.ContextTypeEmbedded}, nil
+		},
+		StartEmbedded: func(context.Context, *cli.Context) (cli.EmbeddedHost, error) {
+			return logHost{srv}, nil
+		},
+	}
+}
+
+type logHost struct{ srv *logServer }
+
+func (h logHost) Services() *embedded.ServiceRegistry {
+	return &embedded.ServiceRegistry{Compute: h.srv}
+}
+func (h logHost) Stop(context.Context) error { return nil }
+
+// runLogsCommand runs the logs command with args and gives what it printed.
+func runLogsCommand(t *testing.T, flags *cli.CommonFlags, args ...string) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	read := make(chan []byte, 1)
+	go func() {
+		data, readErr := io.ReadAll(r)
+		assert.NoError(t, readErr)
+		read <- data
+	}()
+
+	cmd := newLogsCommand(func() *cli.CommonFlags { return flags })
+	cmd.SetArgs(args)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	orig := os.Stdout
+	os.Stdout = w
+	runErr := cmd.Execute()
+	os.Stdout = orig
+
+	require.NoError(t, w.Close())
+	data := <-read
+	require.NoError(t, r.Close())
+	return string(data), runErr
+}
+
+func TestLogs_ReadsEveryPage(t *testing.T) {
+	const since, until = "2026-10-13T08:00:00Z", "2026-10-13T09:00:00.5Z"
+
+	t.Run("prints every page in order", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three", "four", "five")}
+		out, err := runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatTable), "w-1", "--since", since, "--until", until)
+		require.NoError(t, err)
+		assert.Equal(t, "one\ntwo\nthree\nfour\nfive\n", out)
+
+		require.Len(t, srv.reads, 3)
+		for i, cursor := range []string{"", "2", "4"} {
+			req := srv.reads[i]
+			assert.Equal(t, "w-1", req.GetId())
+			assert.Equal(t, cursor, req.GetCursor())
+			assert.Equal(t, uint32(5000), req.GetLines())
+			assert.Equal(t, since, req.GetSince().AsTime().Format(time.RFC3339Nano), "the range goes with every page")
+			assert.Equal(t, until, req.GetUntil().AsTime().Format(time.RFC3339Nano))
+		}
+		assert.Empty(t, srv.follows)
+	})
+
+	t.Run("needs no stream", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three")}
+		out, err := runLogsCommand(t, embeddedLogs(srv), "w-1")
+		require.NoError(t, err)
+		assert.Equal(t, "one\ntwo\nthree\n", out)
+	})
+
+	for tail, want := range map[string]string{"1": "five\n", "3": "three\nfour\nfive\n", "9": "one\ntwo\nthree\nfour\nfive\n"} {
+		t.Run("tail "+tail, func(t *testing.T) {
+			srv := &logServer{log: logEntries("one", "two", "three", "four", "five")}
+			out, err := runLogsCommand(t, embeddedLogs(srv), "w-1", "--tail", tail)
+			require.NoError(t, err)
+			assert.Equal(t, want, out)
+		})
+	}
+
+	t.Run("json", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three")}
+		out, err := runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatJSON), "w-1")
+		require.NoError(t, err)
+		var got struct {
+			Entries []struct {
+				Message string `json:"message"`
+			} `json:"entries"`
+			Count int `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &got))
+		assert.Equal(t, 3, got.Count)
+		require.Len(t, got.Entries, 3)
+		assert.Equal(t, "three", got.Entries[2].Message)
+	})
+
+	t.Run("a position that is gone fails", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three"), goneAt: "2"}
+		_, err := runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatTable), "w-1")
+		var opErr ErrContainerOperationFailed
+		require.ErrorAs(t, err, &opErr)
+		assert.Equal(t, "logs", opErr.Operation)
+		var gone *computesvc.ErrLogPositionGone
+		assert.ErrorAs(t, err, &gone)
+	})
+
+	for name, args := range map[string][]string{
+		"since": {"--since", "yesterday"},
+		"until": {"--until", "2026-10-13"},
+	} {
+		t.Run("refuses a wrong "+name, func(t *testing.T) {
+			srv := &logServer{}
+			_, err := runLogsCommand(t, embeddedLogs(srv), append([]string{"w-1"}, args...)...)
+			var flagErr ErrInvalidLogsFlag
+			require.ErrorAs(t, err, &flagErr)
+			assert.Equal(t, name, flagErr.Flag)
+			assert.Empty(t, srv.reads)
+		})
+	}
+}
+
+func TestLogs_FollowNeedsAStream(t *testing.T) {
+	t.Run("streams over the unix socket", func(t *testing.T) {
+		srv := &logServer{stream: logEntries("old", "new")}
+		out, err := runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatTable), "w-1", "--follow", "--tail", "7", "--since", "2026-10-13T08:00:00Z")
+		require.NoError(t, err)
+		assert.Equal(t, "old\nnew\n", out)
+		assert.Empty(t, srv.reads)
+		require.Len(t, srv.follows, 1)
+		assert.Equal(t, "w-1", srv.follows[0].GetId())
+		assert.True(t, srv.follows[0].GetFollow())
+		assert.Equal(t, uint32(7), srv.follows[0].GetTailLines())
+		assert.Equal(t, int64(1791878400), srv.follows[0].GetSince().GetSeconds())
+	})
+
+	t.Run("fails over a transport without streams", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one")}
+		out, err := runLogsCommand(t, embeddedLogs(srv), "w-1", "--follow")
+		assert.Equal(t, ErrFollowNeedsStream{Transport: "embedded"}, err)
+		assert.ErrorContains(t, err, "grpc and unix")
+		assert.Empty(t, out)
+		assert.Empty(t, srv.reads, "a page is no answer to --follow")
+	})
+
+	for protocol, streams := range map[platform.Protocol]bool{
+		platform.ProtocolGRPC:     true,
+		platform.ProtocolUnix:     true,
+		platform.ProtocolREST:     false,
+		platform.ProtocolQUIC:     false,
+		platform.ProtocolMCP:      false,
+		platform.ProtocolEmbedded: false,
+	} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			err := checkFollow(protocol)
+			if streams {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Equal(t, ErrFollowNeedsStream{Transport: protocol.String()}, err)
+		})
+	}
+
+	t.Run("refuses until", func(t *testing.T) {
+		_, err := runLogsCommand(t, embeddedLogs(&logServer{}), "w-1", "--follow", "--until", "2026-10-13T08:00:00Z")
+		var flagErr ErrInvalidLogsFlag
+		require.ErrorAs(t, err, &flagErr)
+		assert.Equal(t, "until", flagErr.Flag)
+	})
+}
+
+func TestLogs_ChoosesTheOutputs(t *testing.T) {
+	srv := &logServer{log: logEntries("one", "two", "three")}
+	_, err := runLogsCommand(t, embeddedLogs(srv), "w-1", "--stdout=false")
+	require.NoError(t, err)
+	require.Len(t, srv.reads, 2)
+	for _, req := range srv.reads {
+		assert.False(t, req.GetStdout())
+		assert.True(t, req.GetStderr(), "the outputs go with every page")
+	}
+}
 
 func TestNewLogsCommand(t *testing.T) {
 	getFlags := func() *cli.CommonFlags {
