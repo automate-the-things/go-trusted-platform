@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -480,14 +481,80 @@ func TestResizeDisk_LostReply(t *testing.T) {
 		orch, created, store := running(t, mon, &sizeGB)
 		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
 		store.RequireHeld(t, quota.ResourceDisk, 30)
-		mon.resizeErr, mon.portsErr = nil, nil
+		mon.resizeErr = nil
+		store.Expire(t)
 		require.ErrorAs(t, orch.ResizeDisk(ctx, created.ID, "", 25), new(computequota.ErrGrowthOpen))
 		assert.Len(t, mon.resizeSize, 1, "the disk is not changed meanwhile")
 
-		sizeGB = 30
+		sizeGB, mon.portsErr = 30, nil
 		require.NoError(t, orch.ResizeDisk(ctx, created.ID, "", 30))
 		store.RequireTaken(t, quota.ResourceDisk, 30)
 	})
+	// However long QEMU is silent, the growth is not returned: it may still
+	// come. The tenant is reconciled by its next create.
+	for name, ends := range map[string]func(orch *QEMUOrchestrator, id string, mon *fakeDiskMon) error{
+		"QEMU answers again": func(_ *QEMUOrchestrator, _ string, mon *fakeDiskMon) error {
+			mon.portsErr = nil
+			return nil
+		},
+		"QEMU has ended": func(orch *QEMUOrchestrator, id string, _ *fakeDiskMon) error {
+			return errors.Join(orch.lifecycle.SetState(id, StateStopping), orch.lifecycle.SetState(id, StateStopped))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sizeGB := 20
+			mon := &fakeDiskMon{resizeErr: lost, portsErr: lost}
+			orch, created, store := running(t, mon, &sizeGB)
+			require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", quotaDiskGB), lost)
+			store.Expire(t)
+			_, err := createQuotaVM(ctx, orch)
+			require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+			store.RequireHeld(t, quota.ResourceDisk, quotaDiskGB)
+
+			require.NoError(t, ends(orch, created.ID, mon))
+			_, err = createQuotaVM(ctx, orch)
+			require.ErrorAs(t, err, new(quota.ErrQuotaExceeded), "one VM is the limit")
+			store.RequireTaken(t, quota.ResourceDisk, 20)
+		})
+	}
+	t.Run("QEMU outlives the daemon", func(t *testing.T) {
+		sizeGB := 20
+		orch, created, store := running(t, &fakeDiskMon{resizeErr: lost, portsErr: lost}, &sizeGB)
+		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", quotaDiskGB), lost)
+		store.Expire(t)
+		restarted := quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+		original := qemuProcessRuns
+		t.Cleanup(func() { qemuProcessRuns = original })
+		runs := true
+		qemuProcessRuns = func(_ context.Context, workDir string) (bool, error) {
+			assert.Equal(t, filepath.Dir(created.Config.DiskPath), workDir)
+			return runs, nil
+		}
+		_, err := createQuotaVM(ctx, restarted)
+		require.Error(t, err)
+		store.RequireHeld(t, quota.ResourceDisk, quotaDiskGB)
+		runs = false
+		_, err = createQuotaVM(ctx, restarted)
+		require.Error(t, err)
+		store.RequireTaken(t, quota.ResourceDisk, 20)
+	})
+}
+
+// A QEMU process is found by the work directory of its VM.
+func TestQEMUProcessRuns(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "vm-one")
+	runs, err := defaultQEMUProcessRuns(context.Background(), workDir)
+	require.NoError(t, err)
+	assert.False(t, runs)
+
+	process := exec.Command("sh", "-c", "read -r _", "qemu-system", "file="+workDir+"/disk.qcow2")
+	stdin, err := process.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, process.Start())
+	t.Cleanup(func() { _ = stdin.Close(); _ = process.Wait() })
+	runs, err = defaultQEMUProcessRuns(context.Background(), workDir)
+	require.NoError(t, err)
+	assert.True(t, runs)
 }
 
 // The store does not take back the growth of a failed resize. It is returned

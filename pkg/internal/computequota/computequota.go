@@ -135,6 +135,10 @@ type Resources struct {
 	Discard func(ctx context.Context, id, ref string) error
 	// DiskGB is the virtual size of a disk image, for disks that can grow.
 	DiskGB func(ctx context.Context, path string) (int, error)
+	// DiskAtRest reports whether no earlier request can still change the disk
+	// image at path of the resource id. Without it a growth whose disk does not
+	// have its new size stays reserved.
+	DiskAtRest func(ctx context.Context, id, path string) bool
 }
 
 // localScope begins the scope of resources only their own node can look at.
@@ -659,13 +663,18 @@ func (g *Guard) decide(ctx context.Context, scope, tenantID string, held *quota.
 	case path == "":
 		return inUse
 	}
+	// Its size only tells that the disk did not grow when nothing changes it any
+	// more, which is asked first.
+	atRest := g.resources.DiskAtRest != nil && g.resources.DiskAtRest(ctx, id, path)
 	size, err := g.diskGB(ctx, path)
-	if err != nil {
+	switch {
+	case err != nil:
 		g.logger.Error(err, "quota reservation stays: its disk could not be looked at", "id", id)
 		return keep
-	}
-	if size >= sizeGB {
+	case size >= sizeGB:
 		return inUse
+	case !atRest:
+		return keep
 	}
 	return release
 }
