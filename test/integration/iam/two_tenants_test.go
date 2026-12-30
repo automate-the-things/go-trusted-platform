@@ -189,13 +189,7 @@ func createTenantUser(t *testing.T, ctx context.Context, admin IAMCommands, tena
 	}
 	user := *created.User
 	user.TenantID = tenantID
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := admin.DeleteUser(cleanupCtx, DeleteUserOptions{TenantID: tenantID, UserID: user.ID}); err != nil {
-			t.Logf("deleting user %s in tenant %s failed: %v", user.ID, tenantID, err)
-		}
-	})
+	deleteTenantUserAtEnd(t, admin, tenantID, user.ID)
 	return &user
 }
 
@@ -297,8 +291,13 @@ func requireAccountsRefused(t *testing.T, ctx context.Context, caller IAMCommand
 	return refusedEmail
 }
 
-// requireNoUser asserts admin, an administrator of tenantID, lists no user with
-// the address email in it.
+// requireNoUser asserts tenantID holds no user with the address email. The user
+// list alone cannot show that: it is one page, the system tenant holds more
+// users than a page, and the harness's embedded IAM ignores the e-mail filter.
+// An address is unique within a tenant, so admin, an administrator of tenantID,
+// creates a user with it, which succeeds only while no user has it. A second
+// create of the same user must be refused: that shows the first one would have
+// been refused too, had the address been taken.
 func requireNoUser(t *testing.T, ctx context.Context, admin IAMCommands, tenantID, email string) {
 	t.Helper()
 
@@ -311,4 +310,34 @@ func requireNoUser(t *testing.T, ctx context.Context, admin IAMCommands, tenantI
 			t.Fatalf("a refused create left user %s in tenant %s", email, tenantID)
 		}
 	}
+
+	claim := CreateUserOptions{TenantID: tenantID, Email: email, Name: "Address Claim"}
+	claimed, err := admin.CreateUser(ctx, claim)
+	if err != nil {
+		t.Fatalf("the address %s is not free in tenant %s after a refused create: %v", email, tenantID, err)
+	}
+	if claimed.User == nil || claimed.User.ID == "" {
+		t.Fatalf("creating user %s in tenant %s returned no user", email, tenantID)
+	}
+	deleteTenantUserAtEnd(t, admin, tenantID, claimed.User.ID)
+
+	if again, err := admin.CreateUser(ctx, claim); err == nil {
+		if again.User != nil {
+			deleteTenantUserAtEnd(t, admin, tenantID, again.User.ID)
+		}
+		t.Fatalf("tenant %s accepted the address %s twice, so a create does not show whether it is free", tenantID, email)
+	}
+}
+
+// deleteTenantUserAtEnd deletes a user of tenantID as admin when the test ends.
+func deleteTenantUserAtEnd(t *testing.T, admin IAMCommands, tenantID, userID string) {
+	t.Helper()
+
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := admin.DeleteUser(cleanupCtx, DeleteUserOptions{TenantID: tenantID, UserID: userID}); err != nil {
+			t.Logf("deleting user %s in tenant %s failed: %v", userID, tenantID, err)
+		}
+	})
 }
