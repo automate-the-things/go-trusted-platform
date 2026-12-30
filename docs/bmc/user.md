@@ -526,14 +526,20 @@ profile service wired". Check that the profile actually carries a `bmc:` block.
 Orchestrated provisioning is not wired in a stock daemon build. Use the
 mount-ISO / set-boot-device / reset sequence above, or the bootstrap workflow.
 
-**Password rotation left an error you have not seen before.**
-Rotation writes the new password to the store *before* the BMC, so the store is
-always the best guess at reality. "Rotation reverted" is the good outcome —
-both sides are back where they started, retry safely. "Rotation rollback
-succeeded on BMC but store write failed" means the BMC has the old password and
-the store has the new one; re-store the old. **"CATASTROPHIC rotation failure"
-is the only one needing a human**: verify by hand which password the BMC
-actually accepts before doing anything else.
+**An operation says that the credential is uncertain.**
+A password rotation did not finish, so the platform keeps the old and the new
+password. The next operation on that BMC signs in once with each, keeps the one
+that works and carries on; you do nothing. A BMC that cannot be reached changes
+nothing: the operation fails with the connection error and the next one tries
+again.
+
+If the BMC refuses both passwords, every operation on it answers `409`
+(`FailedPrecondition` on gRPC) and nothing signs in again, so the account is not
+locked out. The event stream shows an event with the source `bmc.credential` that
+names the machine and the state `refused`. Find out which password the BMC
+accepts, or set a new one at its console, then change the stored credential
+(`bmc/<address>`), or delete it to use the account in the device profile. No
+restart is needed. A restart of the daemon tries each stored password once more.
 
 **A command works standalone and fails through the daemon, or vice versa.**
 The two paths resolve credentials and TLS trust completely differently.
