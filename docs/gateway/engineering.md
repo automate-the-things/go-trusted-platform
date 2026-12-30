@@ -242,9 +242,10 @@ caller, and the gateway says so rather than treating either as a no-op.
 
 The five BGP verbs have one implementation, `GatewayService` in
 `pkg/api/daemon`, bound on every transport. `SetBGPSpeaker` has no production
-caller, so every verb answers the typed "not configured" error. Backing it
-needs the platformd→gatewayd link that [api.md](api.md) §5a leaves to a design
-decision. The bindings, validation and error mapping are in
+caller, so every verb answers the typed "not configured" error. gatewayd's
+`routing` process serves the same five verbs on its own socket
+([supervisor.md](supervisor.md) section (f)); platformd does not call them.
+The bindings, validation and error mapping are in
 [BGP API](../bgp/api.md).
 
 ## 3. Exported surface — the trusted reverse proxy
@@ -1783,6 +1784,20 @@ mode) the load balancer and NAT64 are absent, so they answer `Unavailable`,
 and perf is platformd's local OVS perf service. `Stop` and `ForceStop` close
 the client. `TestNew_ServesGatewayBackendsOverIPC` proves the production
 wiring against a real IPC server.
+
+**The routing service.** The `routing` child serves `BGPStatus`, `BGPPeers`,
+`BGPPrefixes`, `BGPAnnounce` and `BGPWithdraw` on `routing.sock`, and admits the
+uids in `process.platform-uids` to them. The supervisor serves
+`supervisor.sock`: whether the gateway has a `bgp:` section, and which `routing`
+child runs now. `ipc.DialRouting` and `ipc.DialSupervised` are the clients that
+check who listens on the two sockets. What each one refuses is in
+[supervisor.md](supervisor.md) section (f).
+
+**One runtime directory.** `Settings.Config` makes `process.runtime-dir`
+absolute and clean once, from the supervisor's working directory, so the
+children, their sockets and the supervisor's own socket use one directory. It
+refuses a directory whose socket paths do not fit in a Unix socket address
+(`ipc.ErrSocketPathTooLong`, at most 107 bytes).
 
 **Readable as the service account.** The child reads the gatewayd
 configuration — and, for the processes that build them, the `secret-store:`

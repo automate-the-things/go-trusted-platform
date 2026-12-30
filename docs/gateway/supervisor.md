@@ -1,6 +1,6 @@
 # Gateway services supervisor model
 
-> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-29
 > Part of the gateway feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 `gatewayd` is one build artifact that runs the network services as one OS
@@ -246,6 +246,47 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `RouteService` (on the `rib` socket only) | `Register`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `WatchInstalled` | The registered `datapath` process as `tunnels`, the registered `routing` process as `bgp` |
 | `RouteService` (on the `rib` socket only) | `ListRoutes` | The supervisor |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the supervisor's socket) | `BGPStatus`, `RoutingProcess` | The supervisor's user ID and the user IDs in `process.platform-uids` |
+
+The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
+speaker: its `BGPStatus` answer tells the caller whether the gateway has a
+`bgp:` section, whichever processes run. `RoutingProcess` returns the identity
+of the routing process that runs now: the pidfs inode of its pidfd, or zero.
+That socket serves no other method to any caller, because the kernel processes
+share the supervisor's user ID (`ipc.NewConfigurationServer`).
+
+The supervisor also takes ownership of `routing.sock` once the kernel confirms
+that the launched process listens on it, so another process of the parsers'
+account cannot stand in for the routing process. The client of that socket is
+`ipc.DialRouting`. On every connection it reads the listener's identity from the
+kernel and refuses a listener that `RoutingProcess` does not name at that
+moment. After a restart the next connection therefore reaches the new process
+and no earlier one. It also refuses a listener that runs under the supervisor's
+user ID, so a kernel process cannot stand in either.
+
+A kernel process could replace the name `supervisor.sock` itself, with a socket
+of its own or another gateway's. The client of that socket, `ipc.DialSupervised`,
+therefore accepts a listener only if the kernel reports that it bound exactly
+the path the client dials and holds `CAP_SETPCAP`, which every child gives up
+before it serves. The client must be able to see the supervisor's process ID.
+
+**The path is the identity of the gateway.** The kernel keeps the name a socket
+was bound to, also after the file is renamed, so the path tells two gateways
+apart:
+
+- The supervisor binds an absolute, clean path. It reads a relative
+  `process.runtime-dir` from its own working directory, once, when it reads the
+  configuration. It does not serve from a relative directory.
+- The client makes its own path absolute before it compares, and refuses a
+  listener whose bound name is not absolute.
+- A socket path longer than 107 bytes is refused with `ErrSocketPathTooLong`,
+  which names the path.
+- A path through a symbolic link is another name and is refused. Name the
+  directory in the same way on both sides.
+- Two gateways in different mount namespaces can have the same path. The path
+  does not tell them apart, so do not share a runtime directory's file system
+  between them.
 
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.

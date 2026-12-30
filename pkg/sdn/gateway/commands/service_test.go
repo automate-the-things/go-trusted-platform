@@ -332,7 +332,7 @@ func TestServicePolicy_OnlyTheDatapathProcessAdmitsTheServiceAccount(t *testing.
 	assert.Empty(t, kernel.PlatformUIDs)
 }
 
-func TestServicePolicy_OnlyTheDatapathProcessAdmitsPlatformd(t *testing.T) {
+func TestServicePolicy_OnlyTheDatapathAndRoutingProcessesAdmitPlatformd(t *testing.T) {
 	opts := serviceOptions{supervisorUID: 0, uid: 1001, gid: 1001}
 	settings := &process.Settings{PlatformUIDs: []uint32{2002}}
 	routing, err := process.DefinitionByName("routing")
@@ -340,8 +340,15 @@ func TestServicePolicy_OnlyTheDatapathProcessAdmitsPlatformd(t *testing.T) {
 	datapath, err := process.DefinitionByName("datapath")
 	require.NoError(t, err)
 
-	assert.Empty(t, servicePolicy(routing, opts, settings).PlatformUIDs,
+	proxy, err := process.DefinitionByName("proxy")
+	require.NoError(t, err)
+
+	assert.Empty(t, servicePolicy(proxy, opts, settings).PlatformUIDs,
 		"a parser hosts no live service platformd reads")
+	assert.Equal(t, []uint32{2002}, servicePolicy(routing, opts, settings).PlatformUIDs,
+		"the BGP verbs are answered by the routing process")
+	assert.Empty(t, servicePolicy(routing, opts, settings).DatapathUIDs,
+		"admitting platformd admits no parser")
 	assert.Equal(t, []uint32{2002}, servicePolicy(datapath, opts, settings).PlatformUIDs)
 }
 
@@ -422,7 +429,7 @@ func TestDatapathServices_TheDatapathChildServesTheGatewayAndPerf(t *testing.T) 
 		Runtime: &gateway.GatewayRuntime{OVS: constructOnlyOVS{}, Bridge: "br-test"}})
 	require.NoError(t, err)
 
-	services, err := datapathServices(datapath, gw)
+	services, err := liveServices(datapath, gw)
 	require.NoError(t, err)
 	assert.Same(t, gw, services.LoadBalancer)
 	assert.Same(t, gw, services.NAT64)
@@ -435,7 +442,7 @@ func TestDatapathServices_NoRuntimeOVSServesNoPerf(t *testing.T) {
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test", Runtime: &gateway.GatewayRuntime{}})
 	require.NoError(t, err)
 
-	services, err := datapathServices(datapath, gw)
+	services, err := liveServices(datapath, gw)
 	require.NoError(t, err)
 	assert.Same(t, gw, services.LoadBalancer)
 	assert.Nil(t, services.Perf, "perf without an OVS client must refuse, not panic")
@@ -449,11 +456,12 @@ func TestDatapathServices_TheRibChildServesItsRouteOwner(t *testing.T) {
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
 
-	services, err := datapathServices(def, gw)
+	services, err := liveServices(def, gw)
 	require.NoError(t, err)
 	assert.Nil(t, services.LoadBalancer)
 	assert.Nil(t, services.NAT64)
 	assert.Nil(t, services.Perf)
+	assert.Nil(t, services.BGP)
 	require.NotNil(t, services.Routes)
 	_, err = services.Routes()
 	var inactive *gateway.ErrServiceNotActive
@@ -461,15 +469,41 @@ func TestDatapathServices_TheRibChildServesItsRouteOwner(t *testing.T) {
 	assert.Equal(t, gateway.ServiceRIB, inactive.Service)
 }
 
-func TestDatapathServices_AParserServesNothing(t *testing.T) {
+func TestLiveServices_AParserServesNothing(t *testing.T) {
+	proxy, err := process.DefinitionByName("proxy")
+	require.NoError(t, err)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+
+	services, err := liveServices(proxy, gw)
+	require.NoError(t, err)
+	assert.Equal(t, ipc.Services{}, services)
+}
+
+func TestLiveServices_TheRoutingProcessServesOnlyBGP(t *testing.T) {
 	routing, err := process.DefinitionByName("routing")
 	require.NoError(t, err)
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
 
-	services, err := datapathServices(routing, gw)
+	services, err := liveServices(routing, gw)
 	require.NoError(t, err)
-	assert.Equal(t, ipc.Services{}, services)
+	assert.Equal(t, ipc.Services{BGP: gw}, services)
+}
+
+// Only the routing process answers about BGP.
+func TestLiveServices_NoKernelProcessServesBGP(t *testing.T) {
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+	for _, name := range []string{"datapath", "hostfw", "wireguard"} {
+		def, err := process.DefinitionByName(name)
+		require.NoError(t, err)
+		require.Equal(t, process.ClassKernel, def.Class, name)
+		services, err := liveServices(def, gw)
+		require.NoError(t, err)
+		assert.Nil(t, services.BGP, name)
+		assert.NotNil(t, services.LoadBalancer, name)
+	}
 }
 
 func TestCloseGatewayRuntime_NoRuntimeIsANoOp(t *testing.T) {
