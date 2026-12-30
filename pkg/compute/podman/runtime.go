@@ -137,6 +137,8 @@ type containerState struct {
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	Config     *ContainerConfig
+
+	createFinished atomic.Bool
 }
 
 // RuntimeOption configures a Runtime
@@ -320,7 +322,7 @@ func (r *Runtime) CreateContainer(ctx context.Context, config *ContainerConfig) 
 	}
 
 	// From here on the container also exists for a later process.
-	if err := saveContainer(state); err != nil {
+	if err := saveContainer(state, false); err != nil {
 		return nil, &RuntimeError{Operation: "write container record", Err: err}
 	}
 	created = true
@@ -342,12 +344,16 @@ type containerRecord struct {
 	ID        string           `json:"id"`
 	CreatedAt time.Time        `json:"created_at"`
 	Config    *ContainerConfig `json:"config"`
+	// CreateFinished is absent from the record until FinishCreate.
+	CreateFinished bool `json:"create_finished,omitempty"`
 }
 
 // saveContainer writes the container's record in one step. The record holds the
 // environment, which may carry secrets, so only its owner reads it.
-func saveContainer(state *containerState) error {
-	data, err := json.Marshal(containerRecord{ID: state.ID, CreatedAt: state.CreatedAt, Config: state.Config})
+func saveContainer(state *containerState, createFinished bool) error {
+	data, err := json.Marshal(containerRecord{
+		ID: state.ID, CreatedAt: state.CreatedAt, Config: state.Config, CreateFinished: createFinished,
+	})
 	if err != nil {
 		return err
 	}
@@ -357,6 +363,20 @@ func saveContainer(state *containerState) error {
 		return err
 	}
 	return os.Rename(partial, path)
+}
+
+// FinishCreate records that the caller has done everything a container needs
+// before it may be used. The record outlives the process.
+func (r *Runtime) FinishCreate(id string) error {
+	state, err := r.lookupContainer(id)
+	if err != nil {
+		return err
+	}
+	if err := saveContainer(state, true); err != nil {
+		return &RuntimeError{Operation: "write container record", Err: err}
+	}
+	state.createFinished.Store(true)
+	return nil
 }
 
 // loadContainers makes the containers of an earlier process known again. A
@@ -394,6 +414,7 @@ func (r *Runtime) loadContainers(ctx context.Context) error {
 			CreatedAt: record.CreatedAt,
 			Config:    record.Config,
 		}
+		state.createFinished.Store(record.CreateFinished)
 		r.refreshState(ctx, state)
 		r.containers.Store(state.ID, state)
 		r.containers.Store(state.Name, state)

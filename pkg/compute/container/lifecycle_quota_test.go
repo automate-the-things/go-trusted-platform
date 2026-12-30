@@ -291,6 +291,69 @@ func TestRestart_RemovesAnUnfinishedContainer(t *testing.T) {
 	f.RequireTaken(t, quota.ResourceContainers, 1)
 }
 
+// A daemon that stops while it creates a container leaves its bundle behind. The
+// next one neither shows nor starts it, whichever step came last, and removes it
+// once its reservations have expired. A finished container comes back.
+func TestRestart_UnfinishedContainerIsNeverStarted(t *testing.T) {
+	for name, committed := range map[string]bool{"before the measurement": false, "after the commit": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx, dir := context.Background(), t.TempDir()
+			store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+				quota.ResourceContainers: 2, quota.ResourceVCPUs: 100, quota.ResourceMemory: 100000,
+			})
+			start := func(guard *computequota.Guard) *ComputeOrchestrator {
+				engine, err := NewOrchestrator(OrchestratorConfig{Logger: slog.Default()}, WithPodmanBackend(storedBackend(t, dir)))
+				require.NoError(t, err)
+				daemon, err := NewComputeOrchestrator(newTestComputeConfig(), logging.DefaultLogger(), WithComputeEngine(engine))
+				require.NoError(t, err)
+				require.True(t, computequota.Install(daemon, guard))
+				return daemon
+			}
+			first := start(guard)
+			finished, err := first.Create(ctx, testProfile())
+			require.NoError(t, err)
+
+			hold, err := first.engine.quotaGuard.Reserve(ctx, computequota.KindContainer, "lost", 1, 64, 0)
+			require.NoError(t, err)
+			labels := map[string]string{profileNameLabel: "lost", profileIDLabel: "7"}
+			lost, err := first.engine.podman.CreateContainer(ctx, &PodmanContainerConfig{
+				Name: "lost", Image: "busybox:latest", Labels: quotaLabels(labels, hold.Ref()),
+			})
+			require.NoError(t, err)
+			if committed {
+				require.NoError(t, hold.Commit(ctx))
+			}
+
+			second := start(store.Guard(t, quotatest.Caller))
+			instances, err := second.List(ctx, nil)
+			require.NoError(t, err)
+			require.Len(t, instances, 1)
+			assert.Equal(t, finished.ID, instances[0].ID)
+			require.ErrorIs(t, second.Start(ctx, lost.ID), compute.ErrInstanceNotFound)
+			_, err = second.engine.Get(ctx, lost.ID)
+			require.ErrorIs(t, err, ErrContainerNotFound)
+			require.ErrorIs(t, second.engine.Start(ctx, lost.ID), ErrContainerNotFound)
+
+			store.Expire(t)
+			_, err = second.engine.Create(ctx, boundedSpec("next"))
+			require.NoError(t, err, "the amounts of the unfinished container were returned")
+			store.RequireTaken(t, quota.ResourceContainers, 2)
+			_, err = second.engine.podman.InspectContainer(ctx, lost.ID)
+			require.Error(t, err, "the bundle is gone")
+		})
+	}
+}
+
+// A create whose end cannot be recorded leaves nothing.
+func TestCreate_NotRecordedIsRolledBack(t *testing.T) {
+	f := newQuotaFixture(t, 1)
+	f.backend.finishError = errors.New("disk full")
+	_, err := f.Create(context.Background(), testProfile())
+	require.ErrorIs(t, err, f.backend.finishError)
+	assert.Empty(t, f.backend.containers)
+	f.RequireTaken(t, quota.ResourceContainers, 0)
+}
+
 // A tenant can still delete an instance of the daemon that ran before, which
 // frees its amounts.
 func TestRestart_InstanceIsDeletedByItsID(t *testing.T) {

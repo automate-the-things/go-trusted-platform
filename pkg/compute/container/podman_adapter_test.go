@@ -83,6 +83,8 @@ func (m *mockPodmanManager) StopContainer(ctx context.Context, id string, timeou
 	return m.stopErr
 }
 
+func (m *mockPodmanManager) FinishCreate(context.Context, string) error { return nil }
+
 func (m *mockPodmanManager) RemoveContainer(ctx context.Context, id string, force bool) error {
 	return m.removeErr
 }
