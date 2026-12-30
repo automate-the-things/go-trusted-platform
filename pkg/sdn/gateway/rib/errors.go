@@ -69,13 +69,6 @@ func (e *ErrKernel) Error() string {
 
 func (e *ErrKernel) Unwrap() error { return e.Cause }
 
-// ErrRibRunning: a deadline was enforced from outside while a rib runs.
-type ErrRibRunning struct{}
-
-func (e *ErrRibRunning) Error() string {
-	return "rib: retention record: rib is running and enforces the deadlines"
-}
-
 // ErrRetentionRecord: the retention record could not be read or written.
 type ErrRetentionRecord struct {
 	Path  string
@@ -84,20 +77,7 @@ type ErrRetentionRecord struct {
 }
 
 func (e *ErrRetentionRecord) Error() string {
-	return fmt.Sprintf("rib: retention record %s %q: %v", e.Op, e.Path, e.Cause)
+	return fmt.Sprintf("rib: retention record: %s %q: %v", e.Op, e.Path, e.Cause)
 }
 
 func (e *ErrRetentionRecord) Unwrap() error { return e.Cause }
-
-// ErrRetentionDelete: deleting a producer's routes or rules by protocol at
-// its deadline failed.
-type ErrRetentionDelete struct {
-	Producer string
-	Cause    error
-}
-
-func (e *ErrRetentionDelete) Error() string {
-	return fmt.Sprintf("rib: delete routes of producer %q at its deadline: %v", e.Producer, e.Cause)
-}
-
-func (e *ErrRetentionDelete) Unwrap() error { return e.Cause }
