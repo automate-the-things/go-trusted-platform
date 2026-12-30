@@ -46,7 +46,7 @@ platformctl luks <verb>                     REST / gRPC / Unix / QUIC / MCP call
         ▼                                                ▼
 sdk/go/services/luks  (Service)          pkg/api/daemon transport adapters
                                           luks_rest.go · luks_grpc_service.go
-                                          phase35_quic.go · mcp_phase35.go
+                                          ceremony_piv_luks_fido2_quic.go · mcp_ceremony_piv_luks_fido2.go
                                                          │
                                                          ▼
                                           pkg/api/daemon/luks_service.go
