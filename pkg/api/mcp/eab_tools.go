@@ -66,8 +66,9 @@ var ErrEABTenantIDRequired = errors.New("eab: tenant_id is required")
 // ListEABCredentialsRequest so both surfaces expose identical filtering.
 type EABListParams struct {
 	// TenantID scopes the listing to a tenant. The provider binds it to
-	// the caller: a caller bound to a tenant is refused another tenant's
-	// with PermissionDenied.
+	// the caller: empty means the caller's own tenant (the system tenant
+	// for the local operator), and another tenant is refused with
+	// PermissionDenied.
 	TenantID string
 	// ProfileID scopes the listing to a device profile. Zero means all
 	// profiles.
@@ -143,7 +144,7 @@ func (r *ToolRegistry) registerEABTools() {
 				},
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Tenant ID the credential belongs to",
+					"description": "Tenant ID the credential belongs to: the caller's own tenant, or the system tenant for the local operator; another tenant is refused",
 				},
 				"expires_in_seconds": map[string]interface{}{
 					"type":        "integer",
@@ -181,13 +182,13 @@ func (r *ToolRegistry) registerEABTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_eab_list_credentials",
-		Description: "List EAB credentials, optionally filtered by tenant, profile, status and active state",
+		Description: "List the EAB credentials of the caller's tenant, optionally filtered by profile, status and active state",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
+					"description": "Optional tenant ID; left out, the caller's own tenant is used, or the system tenant for the local operator; another tenant is refused",
 				},
 				"profile_id": map[string]interface{}{
 					"type":        []string{"integer", "string"},
@@ -262,13 +263,13 @@ func (r *ToolRegistry) registerEABTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_eab_cleanup_expired_credentials",
-		Description: "Delete all expired EAB credentials, optionally filtered by tenant",
+		Description: "Delete the expired EAB credentials of the caller's tenant",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
+					"description": "Optional tenant ID; left out, the caller's own tenant is used, or the system tenant for the local operator; another tenant is refused",
 				},
 			},
 		},
