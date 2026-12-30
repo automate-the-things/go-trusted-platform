@@ -25,6 +25,9 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 )
 
 const (
@@ -116,6 +119,60 @@ func (c *tenantSecretsClient) Store(ctx context.Context, req *quicbaas.StoreSecr
 	return c.SecretsClient.Store(ctx, req)
 }
 
+// Get reads a secret of the caller's tenant.
+func (c *tenantSecretsClient) Get(ctx context.Context, path string, opts ...quicbaas.SecretOption) (*secretsclient.Secret, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, path)
+	if err != nil {
+		return nil, err
+	}
+	return c.SecretsClient.Get(ctx, path, opts...)
+}
+
+// GetVersion reads one version of a secret of the caller's tenant.
+func (c *tenantSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.SecretID)
+	if err != nil {
+		return nil, err
+	}
+	return c.SecretsClient.GetVersion(ctx, req)
+}
+
+// ListVersions lists the versions of a secret of the caller's tenant.
+func (c *tenantSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, secretID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.SecretsClient.ListVersions(ctx, secretID)
+	if err != nil {
+		return nil, c.missing(ctx, secretID, err)
+	}
+	return resp, nil
+}
+
+// missing returns the error of a failed call on a named secret. QuicBaaS
+// answers some calls on a name that does not exist with an internal error;
+// those answer NotFound, as a name outside the caller's scope does.
+func (c *tenantSecretsClient) missing(ctx context.Context, name string, err error) error {
+	if errclass.Code(err) != codes.Internal {
+		return err
+	}
+	if _, getErr := c.SecretsClient.Get(ctx, name); getErr != nil && errclass.Code(getErr) == codes.NotFound {
+		return ErrTenantCallRefused{Code: codes.NotFound, Reason: "not found"}
+	}
+	return err
+}
+
+// GetRotationPolicy reads the rotation policy of a secret of the caller's
+// tenant.
+func (c *tenantSecretsClient) GetRotationPolicy(ctx context.Context, secretID string) (*secretsclient.RotationPolicy, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, secretID)
+	if err != nil {
+		return nil, err
+	}
+	return c.SecretsClient.GetRotationPolicy(ctx, secretID)
+}
+
 // listSecretPaths returns the sorted secret paths under prefix so offset
 // cursors page through a stable order.
 func (a *SecretsServerAdapter) listSecretPaths(ctx context.Context, prefix string) ([]string, error) {
@@ -150,7 +207,7 @@ func (a *SecretsServerAdapter) GetSecretsByPrefix(ctx context.Context, req *pb.G
 		if req.GetIncludeData() {
 			secret, getErr := a.client.Get(ctx, path)
 			if getErr != nil {
-				return nil, status.Errorf(codes.Internal, "get secret %q failed: %v", path, getErr)
+				return nil, status.Errorf(callErrorCode(getErr, codes.Internal), "get secret %q failed: %v", path, getErr)
 			}
 			raw, rawErr := secretRawData(path, secret.Data)
 			if rawErr != nil {

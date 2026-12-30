@@ -27,6 +27,9 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	baasservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
+	sdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -38,6 +41,49 @@ import (
 type secretsTransport struct {
 	name  string
 	store func(ctx context.Context, id string, data []byte) codes.Code
+	read  func(ctx context.Context, id string) ([]byte, codes.Code)
+	named []secretVerb
+}
+
+// secretVerb is a call that gives the name of one stored secret.
+type secretVerb struct {
+	name string
+	call func(ctx context.Context, id string) codes.Code
+}
+
+// serviceSecretsClient answers the calls the embedded SDK transport does not
+// serve with the secrets service itself, under the tenant the call is bound to.
+type serviceSecretsClient struct {
+	sdk.SecretsClient
+	service baasservice.SecretsService
+}
+
+func (c *serviceSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	resp, err := c.service.GetSecretVersion(ctx, &baasservice.GetSecretVersionRequest{SecretID: req.SecretID, Version: uint64(req.Version)})
+	if err != nil {
+		return nil, err
+	}
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: int(resp.Version.Version), Data: resp.Version.Data}, nil
+}
+
+func (c *serviceSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	resp, err := c.service.ListSecretVersions(ctx, &baasservice.ListSecretVersionsRequest{SecretID: secretID})
+	if err != nil {
+		return nil, err
+	}
+	out := &secretsclient.ListSecretVersionsResponse{}
+	for _, v := range resp.Versions {
+		out.Versions = append(out.Versions, secretsclient.SecretVersionInfo{SecretID: secretID, Version: int(v.Version)})
+	}
+	return out, nil
+}
+
+func (c *serviceSecretsClient) GetRotationPolicy(ctx context.Context, secretID string) (*secretsclient.RotationPolicy, error) {
+	resp, err := c.service.GetRotationPolicy(ctx, &baasservice.GetRotationPolicyRequest{SecretID: secretID})
+	if err != nil {
+		return nil, err
+	}
+	return &secretsclient.RotationPolicy{Enabled: resp.Policy.Enabled, Interval: resp.Policy.Interval}, nil
 }
 
 // secretsFixture is a started embedded QuicBaaS with the daemon's secret
@@ -60,7 +106,10 @@ func newSecretsFixture(t *testing.T) *secretsFixture {
 	service := factory.Client().Service().Secrets()
 	require.NotNil(t, service)
 
-	adapter := NewSecretsServerAdapter(factory.SDK().Security().Secrets(), slog.Default())
+	adapter := NewSecretsServerAdapter(&serviceSecretsClient{
+		SecretsClient: factory.SDK().Security().Secrets(),
+		service:       service,
+	}, slog.Default())
 	adapter.SetSystemTenant(callSystemTenant)
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
 	handler.SetSecretsService(adapter)
@@ -84,6 +133,24 @@ func grpcSecretsTransport(adapter *SecretsServerAdapter) secretsTransport {
 		store: func(ctx context.Context, id string, data []byte) codes.Code {
 			_, err := adapter.StoreSecret(ctx, &pb.StoreSecretRequest{SecretId: id, Data: data})
 			return status.Code(err)
+		},
+		read: func(ctx context.Context, id string) ([]byte, codes.Code) {
+			resp, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: id})
+			return resp.GetData(), status.Code(err)
+		},
+		named: []secretVerb{
+			{"get version", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: id, Version: 1})
+				return status.Code(err)
+			}},
+			{"list versions", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.ListSecretVersions(ctx, &pb.ListSecretVersionsRequest{SecretId: id})
+				return status.Code(err)
+			}},
+			{"get rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.GetRotationPolicy(ctx, &pb.GetRotationPolicyRequest{SecretId: id})
+				return status.Code(err)
+			}},
 		},
 	}
 }
@@ -110,12 +177,30 @@ func quicSecretsTransport(t *testing.T, handler *QUICServiceHandler) secretsTran
 			_, code := call(ctx, quicwire.SecretsSubStore, &SecretsStoreRequest{SecretID: id, Data: data})
 			return code
 		},
+		read: func(ctx context.Context, id string) ([]byte, codes.Code) {
+			resp, code := call(ctx, quicwire.SecretsSubGet, &SecretsGetRequest{SecretID: id})
+			if code != codes.OK {
+				return nil, code
+			}
+			var got SecretsGetResponse
+			require.NoError(t, quicwire.DecodePayload(resp.Payload, &got))
+			return got.Data, code
+		},
+		named: []secretVerb{
+			{"get version", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubGetVersion, &pb.GetSecretVersionRequest{SecretId: id, Version: 1})
+				return code
+			}},
+			{"list versions", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubListVersions, &pb.ListSecretVersionsRequest{SecretId: id})
+				return code
+			}},
+			{"get rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubGetRotationPolicy, &SecretsGetRotationPolicyRequest{SecretID: id})
+				return code
+			}},
+		},
 	}
-}
-
-// mcpCode is the class of a tool's error.
-func mcpCode(err error) codes.Code {
-	return callErrorCode(err, status.Code(err))
 }
 
 func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
@@ -123,7 +208,28 @@ func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
 		name: "MCP",
 		store: func(ctx context.Context, id string, data []byte) codes.Code {
 			_, err := provider.SecretStore(ctx, &mcp.SecretStoreRequest{SecretID: id, Data: data})
-			return mcpCode(err)
+			return errclass.Code(err)
+		},
+		read: func(ctx context.Context, id string) ([]byte, codes.Code) {
+			resp, err := provider.SecretGet(ctx, id, 0)
+			if err != nil {
+				return nil, errclass.Code(err)
+			}
+			return resp.(*baasservice.GetSecretResponse).Data, codes.OK
+		},
+		named: []secretVerb{
+			{"get version", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretGetVersion(ctx, id, 1)
+				return errclass.Code(err)
+			}},
+			{"list versions", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretListVersions(ctx, id, 0)
+				return errclass.Code(err)
+			}},
+			{"get rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretGetRotationPolicy(ctx, id)
+				return errclass.Code(err)
+			}},
 		},
 	}
 }
@@ -140,6 +246,74 @@ func (f *secretsFixture) stored(tenantID, id string) ([]byte, error) {
 		return nil, err
 	}
 	return resp.Data, nil
+}
+
+// put stores a secret with a rotation policy in the tenant's namespace.
+func (f *secretsFixture) put(t *testing.T, tenantID, id, data string) {
+	t.Helper()
+	ctx := bindTenant(context.Background(), tenantID)
+	_, err := f.service.StoreSecret(ctx, &baasservice.StoreSecretRequest{SecretID: id, Name: id, Data: []byte(data)})
+	require.NoError(t, err)
+	_, err = f.service.SetRotationPolicy(ctx, &baasservice.SetRotationPolicyRequest{
+		SecretID: id,
+		Policy:   &baasservice.SecretRotationPolicy{Enabled: true, Interval: time.Hour},
+	})
+	require.NoError(t, err)
+}
+
+// requireNotFound calls every verb that gives a name and checks that the
+// secret answers as one that does not exist.
+func (tr secretsTransport) requireNotFound(t *testing.T, ctx context.Context, id string) {
+	t.Helper()
+	_, code := tr.read(ctx, id)
+	assert.Equal(t, codes.NotFound, code, "get")
+	for _, verb := range tr.named {
+		assert.Equal(t, codes.NotFound, verb.call(ctx, id), verb.name)
+	}
+}
+
+func TestSecrets_OtherTenantsNameNotFound(t *testing.T) {
+	f := newSecretsFixture(t)
+	for _, tr := range f.transports {
+		t.Run(tr.name, func(t *testing.T) {
+			id := "shared/" + tr.name
+			f.put(t, "tenant-a", id, "of-a")
+
+			tr.requireNotFound(t, tr.caller("tenant-b"), id)
+			tr.requireNotFound(t, tr.caller("tenant-b"), "tenant/tenant-a/"+id)
+			tr.requireNotFound(t, tr.caller("tenant-b"), "../tenant-a/"+id)
+			tr.requireNotFound(t, tr.caller("tenant-b"), "missing/"+tr.name)
+
+			got, code := tr.read(tr.caller("tenant-a"), id)
+			require.Equal(t, codes.OK, code)
+			assert.Equal(t, "of-a", string(got))
+			for _, verb := range tr.named {
+				assert.Equal(t, codes.OK, verb.call(tr.caller("tenant-a"), id), verb.name)
+				assert.Equal(t, codes.PermissionDenied, verb.call(context.Background(), id), "%s without a tenant", verb.name)
+			}
+		})
+	}
+}
+
+func TestSecrets_SystemAdministratorNotFound(t *testing.T) {
+	f := newSecretsFixture(t)
+	for _, tr := range f.transports {
+		t.Run(tr.name, func(t *testing.T) {
+			id := "admin/" + tr.name
+			f.put(t, "tenant-a", id, "of-a")
+
+			for name, ctx := range map[string]context.Context{"administrator": tr.caller(callSystemTenant), "operator": operatorContext()} {
+				t.Run(name, func(t *testing.T) {
+					tr.requireNotFound(t, ctx, id)
+					tr.requireNotFound(t, ctx, "tenant/tenant-a/"+id)
+					tr.requireNotFound(t, ctx, "/tenant/tenant-a/"+id)
+				})
+			}
+			got, err := f.stored("tenant-a", id)
+			require.NoError(t, err)
+			assert.Equal(t, "of-a", string(got))
+		})
+	}
 }
 
 func TestSecrets_StoreHoldsTheCallersTenant(t *testing.T) {

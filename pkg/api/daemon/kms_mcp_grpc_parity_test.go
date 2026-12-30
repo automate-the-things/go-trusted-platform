@@ -765,7 +765,7 @@ func TestMCPKMSParity_DigestAndRewrap(t *testing.T) {
 
 func TestMCPKMSParity_Policies(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	tools := newParityMCP(newParityStore())
 	grpcStore := newParityStore()
 	keys := NewKMSServerAdapter(&parityKMSClient{store: grpcStore}, slog.Default())

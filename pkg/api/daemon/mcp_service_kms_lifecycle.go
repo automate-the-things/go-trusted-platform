@@ -323,6 +323,15 @@ func (p *MCPServiceProvider) secretCall(ctx context.Context, secretID string) (c
 	return tenantNameCall(ctx, p.systemTenant(), secretID)
 }
 
+// secretReadError answers a read that did not bind: a name outside the caller's
+// tenant is missing, and any other refusal keeps its own class.
+func secretReadError(operation string, err, missing error) error {
+	if callErrorCode(err, codes.NotFound) == codes.NotFound {
+		return missing
+	}
+	return ErrSecretsOperationFailed{Operation: operation, Cause: err}
+}
+
 // SecretStore stores a secret via the quicbaas secrets service.
 func (p *MCPServiceProvider) SecretStore(ctx context.Context, req *mcp.SecretStoreRequest) (interface{}, error) {
 	if p.secretsService == nil {
@@ -362,6 +371,10 @@ func (p *MCPServiceProvider) SecretGet(ctx context.Context, secretID string, ver
 		return nil, ErrKMSInvalidParameter{Parameter: "secret_id", Reason: "secret ID is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return nil, secretReadError("GetSecret", err, ErrSecretNotFound{SecretID: secretID})
+	}
 	resp, err := p.secretsService.GetSecret(ctx, &baasservice.GetSecretRequest{
 		SecretID: secretID,
 		Version:  version,
@@ -439,6 +452,10 @@ func (p *MCPServiceProvider) SecretGetRotationPolicy(ctx context.Context, secret
 		return nil, ErrKMSInvalidParameter{Parameter: "secret_id", Reason: "secret ID is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return nil, secretReadError("GetRotationPolicy", err, ErrSecretRotationPolicyNotFound{SecretID: secretID})
+	}
 	resp, err := p.secretsService.GetRotationPolicy(ctx, &baasservice.GetRotationPolicyRequest{SecretID: secretID})
 	if err != nil {
 		return nil, ErrSecretRotationPolicyNotFound{SecretID: secretID}
@@ -459,6 +476,10 @@ func (p *MCPServiceProvider) SecretGetVersion(ctx context.Context, secretID stri
 		return nil, ErrKMSInvalidParameter{Parameter: "version", Reason: "version is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return nil, secretReadError("GetSecretVersion", err, ErrSecretNotFound{SecretID: secretID})
+	}
 	resp, err := p.secretsService.GetSecretVersion(ctx, &baasservice.GetSecretVersionRequest{
 		SecretID: secretID,
 		Version:  version,
@@ -479,6 +500,10 @@ func (p *MCPServiceProvider) SecretListVersions(ctx context.Context, secretID st
 		return nil, ErrKMSInvalidParameter{Parameter: "secret_id", Reason: "secret ID is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return nil, secretReadError("ListSecretVersions", err, ErrSecretNotFound{SecretID: secretID})
+	}
 	resp, err := p.secretsService.ListSecretVersions(ctx, &baasservice.ListSecretVersionsRequest{
 		SecretID: secretID,
 		Limit:    limit,

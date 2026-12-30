@@ -37,7 +37,7 @@ import (
 // SDK's QUIC adapter for a caller holding scopes.
 func connectSecretsQUIC(t *testing.T, client quicbaas.SecretsClient, scopes ...string) pb.SecretsManagementClient {
 	t.Helper()
-	validator := &quicScopeValidator{scopes: scopes}
+	validator := &quicScopeValidator{scopes: scopes, tenant: "tenant-a"}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
 		WithQUICAuthMiddleware(quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator))))
 	require.NoError(t, err)

@@ -20,6 +20,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
+	"google.golang.org/grpc/codes"
 )
 
 // Secrets category (opcode 0xCE) handlers.
@@ -248,6 +249,15 @@ func (h *QUICServiceHandler) handleSecretsStore(ctx context.Context, payload []b
 	})
 }
 
+// secretReadStatus is the status of a failed read: a refused caller gets
+// StatusPermissionDenied, and any other failure reads as a missing secret.
+func secretReadStatus(err error) byte {
+	if errclass.Code(err) == codes.PermissionDenied {
+		return quicwire.StatusPermissionDenied
+	}
+	return quicwire.StatusNotFound
+}
+
 func (h *QUICServiceHandler) handleSecretsGet(ctx context.Context, payload []byte) *quicwire.Response {
 	var getReq SecretsGetRequest
 	if err := quicwire.DecodePayload(payload, &getReq); err != nil {
@@ -263,7 +273,7 @@ func (h *QUICServiceHandler) handleSecretsGet(ctx context.Context, payload []byt
 	})
 	if err != nil {
 		h.logger.Error(err, "failed to get secret", "secret_id", getReq.SecretID)
-		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "SecretsGet", Cause: err})
+		return h.errorResponse(secretReadStatus(err), ErrQUICOperationFailed{Op: "SecretsGet", Cause: err})
 	}
 
 	return h.encodeKMSExtendedResponse(&SecretsGetResponse{
@@ -373,7 +383,7 @@ func (h *QUICServiceHandler) handleSecretsGetRotationPolicy(ctx context.Context,
 	pbResp, err := h.secretsService.GetRotationPolicy(ctx, &pb.GetRotationPolicyRequest{SecretId: getReq.SecretID})
 	if err != nil {
 		h.logger.Error(err, "failed to get rotation policy", "secret_id", getReq.SecretID)
-		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "SecretsGetRotationPolicy", Cause: err})
+		return h.errorResponse(secretReadStatus(err), ErrQUICOperationFailed{Op: "SecretsGetRotationPolicy", Cause: err})
 	}
 
 	return h.encodeKMSExtendedResponse(&SecretsGetRotationPolicyResponse{
