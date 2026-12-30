@@ -23,7 +23,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
-// QUIC category handlers for Phase 3.5 services. Each handler:
+// QUIC category handlers for the ceremony, PIV, LUKS and FIDO2 services. Each
+// handler:
 //   1. Validates payload
 //   2. Decodes sub-request via quicwire.DecodePayload (MessagePack/JSON/CBOR)
 //   3. Delegates to the corresponding *Service business layer
