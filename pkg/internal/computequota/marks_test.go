@@ -85,3 +85,48 @@ func TestReconcile_CreateCommitsBesideTheDiscard(t *testing.T) {
 		store.requireUse(t, 0, 0, 10)
 	})
 }
+
+// While one migration attempt or its receiver has the allocation, no other one
+// takes it, and an attempt that ends withdraws only its own mark.
+func TestStartMove_OneAttemptAtATime(t *testing.T) {
+	store, from := newRecords(t), newProvider()
+	source := nodeGuard(t, store, from, "node-a")
+	hold := create(t, source, from, "one", "first")
+	receive := func(node string) (*Hold, error) {
+		return nodeGuard(t, store, newProvider(), node).Receive(asTenant(), "one", hold.Ref(), 1, 1, 10)
+	}
+
+	endFirst, err := hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	_, err = hold.StartMove(asTenant(), "one")
+	require.ErrorAs(t, err, new(ErrNotTransferable), "the first attempt runs")
+	_, err = receive("node-b")
+	require.NoError(t, err)
+	_, err = hold.StartMove(asTenant(), "one")
+	require.ErrorAs(t, err, new(ErrNotTransferable), "a receiver answers the first attempt")
+
+	endFirst()
+	endSecond, err := hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+	endFirst()
+	second, err := receive("node-c")
+	require.NoError(t, err, "the end of the first attempt leaves the second one's mark")
+	endFirst()
+	require.NoError(t, second.Adopt(asTenant(), "one"), "and the claim of its receiver")
+	endSecond()
+	hold.GiveBack(asTenant())
+	store.requireUse(t, 1, 10, 0)
+}
+
+// The store writes the mark of an attempt and its answer is lost: the attempt
+// is over, and the VM can be sent again.
+func TestStartMove_AnswerLost(t *testing.T) {
+	store, from := newRecords(t), newProvider()
+	hold := create(t, nodeGuard(t, store, from, "node-a"), from, "one", "first")
+	store.lost = errDown
+	_, err := hold.StartMove(asTenant(), "one")
+	require.ErrorIs(t, err, errDown)
+	store.lost = nil
+	_, err = hold.StartMove(asTenant(), "one")
+	require.NoError(t, err)
+}

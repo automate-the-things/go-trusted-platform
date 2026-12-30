@@ -35,10 +35,11 @@ const (
 	// markDeleting is followed by the token of the one delete that may remove
 	// the resource until the reservations expire.
 	markDeleting = "/deleting/"
-	// markMoving is followed by the ID of the VM its node is migrating.
+	// markMoving is followed by the token of the migration attempt and the ID
+	// of the VM: "<attempt>/<VM ID>".
 	markMoving = "/moving/"
 	// markReceiving is followed by the token of the one receiver that may take
-	// the allocation over.
+	// the allocation over, and the attempt it answers: "<receiver>/<attempt>".
 	markReceiving = "/receiving/"
 	// markDiscarding is followed by the token of the pass that removes what an
 	// unfinished create left. The create can no longer commit.
@@ -403,34 +404,44 @@ func (h *Hold) awaitDelete(ctx context.Context) error {
 }
 
 // StartMove records that the VM vmID leaves this node with its allocation. Only
-// then a receiver may take the allocation over. end withdraws it when the VM
-// stays; it changes nothing once a receiver has the allocation.
+// then a receiver may take the allocation over. An allocation that carries a
+// mark is refused, so one attempt at a time has it. end withdraws this attempt
+// when the VM stays; it changes nothing once a receiver has the allocation or
+// another attempt has started.
 func (h *Hold) StartMove(ctx context.Context, vmID string) (end func(), err error) {
 	if h == nil {
 		return func() {}, nil
 	}
+	// The end of an earlier attempt may still wait for the store.
+	h.guard.retryPending(ctx)
+	attempt := uuid.NewString()
+	withdraw := func() { h.guard.moved.Store(h.Ref(), homeward{purposeID: h.purpose.ID, attempt: attempt}) }
 	err = h.mark(ctx, "mark move", func(_ *quota.Record, held []*quota.Reservation) error {
 		if held = h.guard.own(held); len(held) == 0 {
 			return errNoAllocation{}
 		}
 		for _, r := range held {
-			if _, deleting := markOf(r.Purpose.Kind, markDeleting); deleting || !r.Committed {
-				return ErrNotTransferable{Reason: "it is being changed or deleted"}
+			if r.Purpose.Kind != kindOf(r.Purpose.Kind) || !r.Committed {
+				return ErrNotTransferable{Reason: "it is being changed, migrated or deleted"}
 			}
 		}
 		for _, r := range held {
-			r.Purpose.Kind = kindOf(r.Purpose.Kind) + markMoving + vmID
+			r.Purpose.Kind += markMoving + attempt + "/" + vmID
 		}
 		return nil
 	})
-	if errors.As(err, new(errNoAllocation)) {
+	switch {
+	case errors.As(err, new(errNoAllocation)):
 		return nil, ErrNotTransferable{Reason: err.Error()}
-	}
-	if err != nil {
+	case errors.As(err, new(ErrNotTransferable)):
+		return nil, err
+	case err != nil:
+		// The store may have written the mark and lost its answer.
+		withdraw()
 		return nil, err
 	}
 	return func() {
-		h.guard.moved.Store(h.Ref(), homeward{purposeID: h.purpose.ID})
+		withdraw()
 		h.guard.retryPending(ctx)
 	}, nil
 }
@@ -456,8 +467,11 @@ func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, d
 	token := uuid.NewString()
 	err = hold.mark(ctx, "receive allocation", func(_ *quota.Record, held []*quota.Reservation) error {
 		amounts := map[quota.ResourceType]int64{}
+		attempt := ""
 		for _, r := range held {
-			if moving, ok := markOf(r.Purpose.Kind, markMoving); !ok || moving != vmID || kindOf(r.Purpose.Kind) != KindVM || !r.Committed {
+			mark, ok := markOf(r.Purpose.Kind, markMoving)
+			var moving string
+			if attempt, moving, _ = strings.Cut(mark, "/"); !ok || moving != vmID || kindOf(r.Purpose.Kind) != KindVM || !r.Committed {
 				return ErrNotTransferable{Reason: "its node is not migrating this VM"}
 			}
 			amounts[r.Resource] += r.Amount
@@ -466,9 +480,10 @@ func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, d
 			amounts[quota.ResourceMemory] < int64(memoryMB) || amounts[quota.ResourceDisk] < int64(diskGB) {
 			return ErrNotTransferable{Reason: "it is smaller than the VM"}
 		}
+		hold.claim = token + "/" + attempt
 		for _, r := range held {
 			_, hold.source, _, _, _ = location(r.Purpose.ID)
-			r.Purpose.Kind = KindVM + markReceiving + token
+			r.Purpose.Kind = KindVM + markReceiving + hold.claim
 		}
 		return nil
 	})
@@ -478,7 +493,6 @@ func (g *Guard) Receive(ctx context.Context, vmID, ref string, cpus, memoryMB, d
 	if err != nil {
 		return nil, err
 	}
-	hold.claim = token
 	return hold, nil
 }
 
@@ -511,7 +525,7 @@ func (h *Hold) Adopt(ctx context.Context, id string) error {
 	h.adopted = place
 	err = h.mark(ctx, "adopt allocation", func(_ *quota.Record, held []*quota.Reservation) error {
 		for _, r := range held {
-			if token, _ := markOf(r.Purpose.Kind, markReceiving); token != h.claim {
+			if claim, _ := markOf(r.Purpose.Kind, markReceiving); claim != h.claim {
 				return ErrNotTransferable{Reason: "another receiver has it"}
 			}
 		}
@@ -538,21 +552,25 @@ func (h *Hold) Refuse(ctx context.Context) {
 }
 
 // homeward is a transfer that did not happen: the allocation goes back to the
-// purpose it had. claim is the token of the receiver that refused the VM, and
-// empty when the VM's own node withdraws the transfer.
-type homeward struct{ purposeID, claim, adopted string }
+// purpose it had. claim is that of the receiver that refused the VM. It is
+// empty when the VM's own node withdraws its migration attempt.
+type homeward struct{ purposeID, attempt, claim, adopted string }
 
-// apply writes the allocation back, unless another receiver has it since.
+// apply writes the allocation back, unless another attempt or another receiver
+// has it since.
 func (w homeward) apply(held []*quota.Reservation) {
 	for _, r := range held {
-		token, claimed := markOf(r.Purpose.Kind, markReceiving)
-		_, moving := markOf(r.Purpose.Kind, markMoving)
+		claim, claimed := markOf(r.Purpose.Kind, markReceiving)
+		moving, _ := markOf(r.Purpose.Kind, markMoving)
 		allocation, place, _, _, _ := location(r.Purpose.ID)
-		back := allocation+"@"+place == w.purposeID && (moving || claimed)
+		var back bool
 		if w.claim != "" {
 			// An Adopt whose answer was lost may have moved it here. The VM
 			// may also have come since with a later receiver, which keeps it.
-			back = (claimed && token == w.claim) || (w.adopted != "" && place == w.adopted)
+			back = (claimed && claim == w.claim) || (w.adopted != "" && place == w.adopted)
+		} else {
+			back = allocation+"@"+place == w.purposeID &&
+				(strings.HasPrefix(moving, w.attempt+"/") || strings.HasSuffix(claim, "/"+w.attempt))
 		}
 		if back {
 			r.Purpose = quota.Purpose{Kind: kindOf(r.Purpose.Kind), ID: w.purposeID}
