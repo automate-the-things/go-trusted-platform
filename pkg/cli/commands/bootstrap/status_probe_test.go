@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -193,4 +194,32 @@ func repeatByte(b byte, n int) string {
 		out[i] = b
 	}
 	return string(out)
+}
+
+func TestPruneToJSON_EdgeBodies(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "all whitespace", body: " \n\t ", want: ""},
+		{name: "array body", body: "  [1, 2, 3]\n", want: "[]"},
+		{name: "object body", body: `{"status":"ok"}`, want: "{}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, string(pruneToJSON([]byte(tt.body))))
+		})
+	}
+}
+
+func TestCheckNodeHealth_NilClientIsUnknown(t *testing.T) {
+	assert.Equal(t, "unknown", checkNodeHealth(context.Background(), nil, "192.0.2.1", []int{8443}))
+}
+
+func TestProbeNodeHealth_BadHostPortIsUnreachable(t *testing.T) {
+	// A control character makes the URL unparsable, so the request is never
+	// built and nothing is dialled.
+	got := probeNodeHealth(context.Background(), &http.Client{}, "bad\x7fhost:8443")
+	assert.Equal(t, "unreachable", got)
 }
