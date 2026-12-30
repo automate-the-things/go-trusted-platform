@@ -48,6 +48,7 @@ func TestCode(t *testing.T) {
 		{"DAO index miss", quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: "x"}, codes.NotFound},
 		{"datastore miss", datastore.ErrRecordNotFound, codes.NotFound},
 		{"store miss", sdkerrors.NewNotFound("kv.Delete", "no such key"), codes.NotFound},
+		{"network port not assignable", &device.WrappedError{Msg: "update", Err: device.ErrNetworkPortNotAssignable{NetworkPortID: "p"}}, codes.InvalidArgument},
 		{"taken serial", device.ErrDeviceSerialExists{Serial: "SN"}, codes.AlreadyExists},
 		{"store conflict", sdkerrors.NewAlreadyExists("kv.Put", "key is taken"), codes.AlreadyExists},
 		{"fault saying not found", errors.New("leader not found"), codes.Internal},

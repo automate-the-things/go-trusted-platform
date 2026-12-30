@@ -25,12 +25,14 @@ import (
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -383,6 +385,70 @@ func TestQuarantineObserverSevereViolationSuspendsDevice(t *testing.T) {
 	}
 	if saved.StateReason != "AK certificate revoked" {
 		t.Errorf("unexpected state reason: %q", saved.StateReason)
+	}
+}
+
+// portRecordingEngine records the ports it is asked to block.
+type portRecordingEngine struct {
+	noopPolicyEngine
+	blocked []string
+}
+
+func (e *portRecordingEngine) BlockPort(portID string) error {
+	e.blocked = append(e.blocked, portID)
+	return nil
+}
+
+// TestQuarantineAfterRefusedUpdateActsOnTheDevicesOwnPort: an update naming
+// another network port is refused, and a violation of the device afterwards
+// blocks the port its activation recorded.
+func TestQuarantineAfterRefusedUpdateActsOnTheDevicesOwnPort(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	if err := storage.Start(ctx); err != nil {
+		t.Fatalf("storage.Start: %v", err)
+	}
+	svc, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	if err != nil {
+		t.Fatalf("device.NewService: %v", err)
+	}
+	if err := svc.Save(ctx, &entities.Device{
+		ID: 55, Serial: "SN-55", State: entities.DeviceStateAttested, NetworkPortID: "tap55",
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	err = svc.Update(ctx, &entities.Device{ID: 55, NetworkPortID: "tap66"})
+	if want := (device.ErrNetworkPortNotAssignable{NetworkPortID: "tap66"}); err != want {
+		t.Errorf("Update: err = %v, want %v", err, want)
+	}
+
+	store := &deviceStateStoreAdapter{svc: svc}
+	engine := &portRecordingEngine{}
+	mgr, err := policy.NewQuarantineManager(policy.QuarantineManagerConfig{
+		PolicyEngine:     engine,
+		ResolvedZones:    zone.Defaults(),
+		DeviceStateStore: store,
+	})
+	if err != nil {
+		t.Fatalf("NewQuarantineManager: %v", err)
+	}
+	obs := &quarantineObserver{manager: mgr, deviceStore: store, logger: slog.Default()}
+	portID, ok := obs.resolvePortID(ctx, 55, "node-55")
+	if !ok {
+		t.Fatal("the device has no port")
+	}
+	if err := mgr.HandleViolation(ctx, &entities.ViolationEvent{
+		DeviceID:   55,
+		Severity:   entities.ViolationSeveritySevere,
+		Source:     entities.ViolationSourceAttestation,
+		Detail:     "AK certificate revoked",
+		OccurredAt: time.Now().UTC(),
+	}, portID); err != nil {
+		t.Fatalf("HandleViolation: %v", err)
+	}
+	if len(engine.blocked) != 1 || engine.blocked[0] != "tap55" {
+		t.Errorf("blocked ports = %v, want [tap55]", engine.blocked)
 	}
 }
 

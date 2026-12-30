@@ -18,12 +18,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 const testAttestCertPEM = "-----BEGIN CERTIFICATE-----\nenrolled-iak\n-----END CERTIFICATE-----\n"
@@ -53,6 +56,48 @@ func TestDeviceGRPCService_Conversions_CarryAttestCert(t *testing.T) {
 	pb := svc.deviceToPb(&entities.Device{ID: 1, AttestPub: "pub", AttestCert: testAttestCertPEM})
 	require.NotNil(t, pb)
 	assert.Equal(t, testAttestCertPEM, pb.GetAttestCert())
+}
+
+// TestDeviceTransports_NetworkPortIsNotAssignable: gRPC and QUIC answer an
+// invalid argument to a create or update that names another network port, and
+// the stored record keeps its own.
+func TestDeviceTransports_NetworkPortIsNotAssignable(t *testing.T) {
+	ctx := context.Background()
+	devices := newRealDeviceService(t)
+	require.NoError(t, devices.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1"}))
+	before, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+
+	svc := NewDeviceGRPCService(devices, newMockProfileService(), nil)
+	quic := newTestQUICServiceHandler(logging.DefaultLogger(),
+		WithQUICDeviceService(devices), WithQUICDeviceProfileService(newMockProfileService()))
+
+	create := &platformv1.CreateDeviceRequest{Device: &platformv1.Device{Serial: "SN-2", NetworkPortId: "tap-9"}}
+	update := &platformv1.UpdateDeviceRequest{Device: &platformv1.Device{Id: 1, Model: "new", NetworkPortId: "tap-9"}}
+
+	_, err = svc.CreateDevice(ctx, create)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err = %v", err)
+	_, err = svc.UpdateDevice(ctx, update)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err = %v", err)
+	assert.Equal(t, quicwire.StatusInvalidArgument,
+		quic.HandleRequest(ctx, encodeQUICRequest(t, quicwire.OpDeviceRegister, create)).Status)
+	assert.Equal(t, quicwire.StatusInvalidArgument,
+		quic.HandleRequest(ctx, encodeQUICRequest(t, quicwire.OpDeviceUpdate, update)).Status)
+
+	count, err := devices.Count(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count, "a refused create stores nothing")
+	after, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused update changes nothing")
+
+	update.Device.NetworkPortId = "tap-1"
+	_, err = svc.UpdateDevice(ctx, update)
+	require.NoError(t, err)
+	after, err = devices.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "new", after.Model)
+	assert.Equal(t, "tap-1", after.NetworkPortID)
 }
 
 // TestDeviceGRPCService_Conversions_EmptyAttestCert proves an absent

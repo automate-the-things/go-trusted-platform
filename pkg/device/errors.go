@@ -489,6 +489,19 @@ func (e ErrDeviceSerialExists) Error() string {
 	return fmt.Sprintf("device already exists with serial: %s", e.Serial)
 }
 
+// ErrNetworkPortNotAssignable is returned when a create names a network port,
+// or an update names one other than the port the record holds. Activation on
+// the SDN fabric is the only writer of the binding, because quarantine,
+// suspend and readmit act on the port it names.
+type ErrNetworkPortNotAssignable struct {
+	NetworkPortID string
+}
+
+// Error returns the error message.
+func (e ErrNetworkPortNotAssignable) Error() string {
+	return fmt.Sprintf("device network_port_id %q is not the port recorded at activation and cannot be set by a request", e.NetworkPortID)
+}
+
 // ErrDeviceRequestConflict reports a device request that sets the same field
 // flat and inside the {device:{...}} envelope to different values.
 type ErrDeviceRequestConflict struct {

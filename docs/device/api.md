@@ -159,6 +159,16 @@ unless the caller supplied them, whichever transport created it.
 — which gRPC, Unix and QUIC `0x30` share — `InvalidArgument` (`StatusInvalidArgument`
 on QUIC) with the text `device serial is required`.
 
+**`network_port_id` is recorded by activation, not by a caller.** It names the
+fabric port the device was activated on, and quarantine, disable and enable act
+on it. The device service holds the rule for every transport: a create that
+names a port is refused, and an update that names a port other than the stored
+one is refused and changes nothing. An update that omits the field, or names the
+stored port, keeps the stored one, so a client may send back a device it read. The
+refusal is `ErrNetworkPortNotAssignable`: `400` on both REST listeners,
+`InvalidArgument` on gRPC and Unix, `StatusInvalidArgument` on QUIC. The MCP
+device tools have no such argument.
+
 **The device carries two attestation-key fields, and only one is a trust
 anchor.** `attest_pub` is the bare attestation public key from the TCG CSR.
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued for that key
@@ -243,6 +253,7 @@ the same status and persists the same device on either listener:
 | No serial: `{}`, `{"serial":""}`, `{"device":{}}`, a name-only body | `400` — `ErrDeviceSerialRequired` |
 | Empty body, invalid JSON, a field of the wrong type, a negative id | `400` — `ErrDeviceRequestBody` |
 | A serial another device already carries | `409` — `ErrDeviceSerialExists` |
+| A `network_port_id` | `400` — `ErrNetworkPortNotAssignable` |
 
 **The serial is required.** It is the key enrollment and `RecordHeartbeat`
 match a TPM against (`pkg/device/service.go`), so a device created without one
@@ -451,6 +462,9 @@ Two consequences worth knowing before writing a client:
   `AttestCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial`,
   `LastHeartbeatAddr`, `PriorPortClass`, `IDevIDCert`) are restored, so
   a partial `PUT` cannot erase a device's TPM identity.
+- **`NetworkPortID` cannot be changed through this route.** A `PUT` that names a
+  port other than the stored one is `400` (`ErrNetworkPortNotAssignable`) and
+  changes nothing; only activation records a port.
 - **`TenantID` cannot be set through this route at all.** `device.Request` has
   no tenant field, so a device's tenant binding is not editable over REST; it
   is established at enrollment.
@@ -1482,7 +1496,7 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 
 | gRPC code | QUIC | REST | Device cause |
 |---|---|---|---|
-| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
+| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; `ErrNetworkPortNotAssignable` (a create that names a network port, or an update that names one other than the stored); an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
