@@ -25,6 +25,7 @@ import (
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -285,6 +286,13 @@ func (b *bufferedResponseWriter) flushTo(w http.ResponseWriter) {
 	}
 }
 
+// SetIDevIDChainHandler mounts GET /api/v1/idevid/chain, the path the SDK's
+// REST transport and the web service use, behind guard with the scope the gRPC
+// catalog gives GetIDevIDChain. The IDevID service takes the TPM lock itself.
+func (s *RESTServer) SetIDevIDChainHandler(guard *restapi.ScopeGuard) {
+	s.catalogGuardedAPI(guard).HandleFunc("/idevid/chain", s.handleIDevIDGetChain).Methods(http.MethodGet)
+}
+
 func (s *RESTServer) registerIDevIDRoutes() {
 	api := s.router.PathPrefix(restBasePath).Subrouter()
 	locked := s.withTPMLock
@@ -543,6 +551,21 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 	}
 
 	s.logger.Info("IDevID certificate installed")
+	s.writeJSON(w, http.StatusOK, resp)
+}
+
+// handleIDevIDGetChain handles GET /api/v1/idevid/chain. The body is the JSON
+// encoding of platformv1.GetIDevIDChainResponse.
+func (s *RESTServer) handleIDevIDGetChain(w http.ResponseWriter, r *http.Request) {
+	if s.idevidService == nil {
+		s.writeError(w, http.StatusServiceUnavailable, ErrIDevIDServiceNotConfigured{})
+		return
+	}
+	resp, err := s.idevidService.GetIDevIDChain(r.Context(), &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		s.writeError(w, idevidGRPCToHTTPStatus(err), err)
+		return
+	}
 	s.writeJSON(w, http.StatusOK, resp)
 }
 

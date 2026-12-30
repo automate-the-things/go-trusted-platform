@@ -74,7 +74,7 @@ func sdnRouteScope(method, route string) (string, error) {
 	return sdnScopeResource + ":" + action, nil
 }
 
-// catalogRouteRPCs maps each ceremony, PIV, LUKS, FIDO2, vTPM, proxy,
+// catalogRouteRPCs maps each ceremony, IDevID chain, PIV, LUKS, FIDO2, vTPM, proxy,
 // service-control (/api/v1/services), cluster and CA lifecycle route on the daemon
 // REST listener, as "METHOD route-template", to the gRPC method it serves. The
 // route needs the scope the gRPC catalog gives that method: several of these
@@ -88,6 +88,8 @@ var catalogRouteRPCs = map[string]string{
 	"POST /api/v1/ceremony/claim-share/begin":    "/platform.v1.CeremonyService/ClaimShareBegin",
 	"POST /api/v1/ceremony/claim-share/complete": "/platform.v1.CeremonyService/ClaimShareComplete",
 	"POST /api/v1/ceremony/sign-csr":             "/platform.v1.CeremonyService/SignCSR",
+
+	"GET /api/v1/idevid/chain": "/platform.v1.IDevIDService/GetIDevIDChain",
 
 	"GET /api/v1/piv/devices":                 "/platform.v1.PIVService/ListDevices",
 	"GET /api/v1/piv/devices/{device}/slots":  "/platform.v1.PIVService/ListSlots",
