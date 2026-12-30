@@ -326,6 +326,65 @@ func TestIsRejected(t *testing.T) {
 	assert.False(t, isRejected(context.DeadlineExceeded))
 }
 
+// The instance has been deleted and its name used again when a delayed delete
+// goes on: the delete names the numeric ID, so the later one stays.
+func TestDelete_LeavesALaterInstanceOfTheName(t *testing.T) {
+	ctx := context.Background()
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud, 1)
+	_, err := o.Create(ctx, profileOf("one"))
+	require.NoError(t, err)
+
+	remove := cloud.deleteInstance
+	cloud.deleteInstance = func(ctx context.Context, id string) error {
+		later := runningInstance("one")
+		later.Id = ptr(uint64(99))
+		cloud.vms["one"] = later
+		return remove(ctx, id)
+	}
+	require.NoError(t, o.Delete(ctx, "one"))
+	require.Contains(t, cloud.vms, "one")
+	assert.EqualValues(t, 99, cloud.vms["one"].GetId())
+	requireVMs(t, store, 0)
+}
+
+// An insert GCE accepted may outlast the reservation. While it is not done, the
+// instance that does not exist yet keeps its quota.
+func TestCreate_PendingInsertStaysTaken(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud, 1)
+	cloud.createErr = errUnreachable
+	_, err := o.Create(context.Background(), profileOf("one"))
+	require.ErrorIs(t, err, errUnreachable)
+	cloud.createErr = nil
+	store.Expire(t)
+
+	pending := true
+	cloud.pendingOperation = func(_ context.Context, name string) (bool, error) { return pending && name == "one", nil }
+	_, err = o.Create(context.Background(), profileOf("two"))
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+
+	pending = false
+	store.Expire(t)
+	_, err = o.Create(context.Background(), profileOf("two"))
+	require.NoError(t, err)
+	requireVMs(t, store, 1)
+}
+
+// What GCE accepts is visible before another node may decide the quota.
+func TestCreate_RequestEndsWithTheReservation(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, _ := newQuotaOrchestrator(t, cloud, 1)
+	insert, bounded := cloud.insertInstance, false
+	cloud.insertInstance = func(ctx context.Context, in *computepb.Instance) (*computepb.Instance, error) {
+		_, bounded = ctx.Deadline()
+		return insert(ctx, in)
+	}
+	_, err := o.Create(context.Background(), profileOf("one"))
+	require.NoError(t, err)
+	assert.True(t, bounded)
+}
+
 func TestDelete_FreesOnce(t *testing.T) {
 	cloud := newQuotaCloud()
 	o, store := newQuotaOrchestrator(t, cloud, 2)

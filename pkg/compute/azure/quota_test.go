@@ -377,6 +377,59 @@ func TestCreate_RepeatedRequestFindsItsOwnVM(t *testing.T) {
 	requireVMs(t, store, 0)
 }
 
+// The VM has been deleted and its name used again when a delayed delete goes on.
+func TestDelete_LeavesALaterVMOfTheName(t *testing.T) {
+	ctx := context.Background()
+	for name, looks := range map[string]int{"while it takes the lease": 2, "just before the request": 3} {
+		t.Run(name, func(t *testing.T) {
+			cloud := newQuotaCloud()
+			o, store := newQuotaOrchestrator(t, cloud, 1)
+			_, err := o.Create(ctx, profileOf("one"))
+			require.NoError(t, err)
+
+			read := cloud.getVM
+			cloud.getVM = func(ctx context.Context, name string) (*armcompute.VirtualMachine, error) {
+				if looks--; looks > 0 {
+					return read(ctx, name)
+				}
+				if looks == 0 {
+					cloud.vms[name] = managedVM(name)
+				}
+				return read(ctx, name)
+			}
+			require.NoError(t, restart(t, cloud, store).Delete(ctx, "one"))
+			require.Contains(t, cloud.vms, "one", "the later VM stays")
+			requireVMs(t, store, 0)
+		})
+	}
+}
+
+// Without its unique ID a VM cannot be told from a later one of its name.
+func TestDelete_WithoutAnIDRefused(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud, 1)
+	_, err := o.Create(context.Background(), profileOf("one"))
+	require.NoError(t, err)
+	cloud.vms["one"].Properties.VMID = nil
+	require.ErrorIs(t, o.Delete(context.Background(), "one"), errIDNotReported)
+	assert.Contains(t, cloud.vms, "one")
+	requireVMs(t, store, 1)
+}
+
+// What Azure accepts is visible before another node may decide the quota.
+func TestCreate_RequestEndsWithTheReservation(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, _ := newQuotaOrchestrator(t, cloud, 1)
+	create, bounded := cloud.createVM, false
+	cloud.createVM = func(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error) {
+		_, bounded = ctx.Deadline()
+		return create(ctx, name, params)
+	}
+	_, err := o.Create(context.Background(), profileOf("one"))
+	require.NoError(t, err)
+	assert.True(t, bounded)
+}
+
 func TestDelete_FreesOnce(t *testing.T) {
 	cloud := newQuotaCloud()
 	o, store := newQuotaOrchestrator(t, cloud, 2)
