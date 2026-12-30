@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
@@ -31,10 +32,12 @@ type toolReplyWindowFunc func(args map[string]interface{}) time.Duration
 // server's RequestTimeout: a stop waits up to the guest's power-down window
 // and a reboot waits that long and then starts the VM. Each gets the window
 // REST moves its reply deadline to, StopOptions.ReplyWindow
-// (docs/compute/api.md).
+// (docs/compute/api.md). A MAC address discovery asks the BMC for each
+// network interface in turn (docs/bmc/api.md).
 var toolReplyWindows = map[string]toolReplyWindowFunc{
-	"vm_stop":   vmStopReplyWindow,
-	"vm_reboot": vmRebootReplyWindow,
+	"vm_stop":                    vmStopReplyWindow,
+	"vm_reboot":                  vmRebootReplyWindow,
+	"platform_bmc_discover_macs": discoverMACsReplyWindow,
 }
 
 // vmStopReplyWindow is the window of the stop vm_stop asks for. Arguments
@@ -59,6 +62,15 @@ func vmRebootReplyWindow(args map[string]interface{}) time.Duration {
 		return 0
 	}
 	return compute.StopOptions{Force: req.GetForce()}.ReplyWindow()
+}
+
+// discoverMACsReplyWindow is the window of a MAC address discovery.
+// Arguments that do not decode get no window: the tool refuses them itself.
+func discoverMACsReplyWindow(args map[string]interface{}) time.Duration {
+	if err := decodeAppToolArgs(args, &platformv1.BMCDiscoverMACsRequest{}); err != nil {
+		return 0
+	}
+	return bmcsvc.DiscoverMACsReplyWindow
 }
 
 // callTimeout is how long a stdio request may run: the server's
