@@ -720,6 +720,7 @@ func TestRegistry_Stop_RetriesAFailedClose(t *testing.T) {
 
 	require.ErrorIs(t, registry.Stop(t.Context()), errClose)
 	assert.False(t, registry.IsClosed(), "one adapter is still open")
+	assert.ErrorIs(t, registry.Start(t.Context(), nil), ErrRegistryClosed{})
 	assert.Equal(t, map[string]int{"XKMS": 1, "CA": 1, "QuicBaaS": 1}, stopped)
 
 	require.NoError(t, registry.Stop(t.Context()))

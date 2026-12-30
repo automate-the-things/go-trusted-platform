@@ -67,7 +67,10 @@ type Registry struct {
 	// State management
 	started atomic.Bool
 	closed  atomic.Bool
-	mu      sync.RWMutex
+	// stopping is set by the first Stop: from then on the registry does not
+	// start, also when an adapter has yet to close.
+	stopping bool
+	mu       sync.RWMutex
 }
 
 // adapterStop closes one SDK adapter.
@@ -161,7 +164,7 @@ func (r *Registry) Start(ctx context.Context, params *StartParams) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.closed.Load() {
+	if r.stopping {
 		return ErrRegistryClosed{}
 	}
 	if r.started.Load() {
@@ -211,7 +214,8 @@ func (r *Registry) Start(ctx context.Context, params *StartParams) error {
 }
 
 // Stop shuts down all SDK adapters. The registry counts as closed once every
-// adapter has stopped: after an error the next Stop tries again.
+// adapter has stopped. After an error it is neither started nor closed, and
+// only another Stop, which tries again, is left to do.
 func (r *Registry) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -219,6 +223,8 @@ func (r *Registry) Stop(ctx context.Context) error {
 	if r.closed.Load() {
 		return nil
 	}
+	r.stopping = true
+	r.started.Store(false)
 
 	var errs []error
 	for _, adapter := range r.stops {
@@ -232,7 +238,6 @@ func (r *Registry) Stop(ctx context.Context) error {
 	}
 
 	r.closed.Store(true)
-	r.started.Store(false)
 	r.logger.Info("Platform registry stopped")
 	return nil
 }
