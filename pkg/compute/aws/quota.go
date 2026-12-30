@@ -46,7 +46,7 @@ func (o *AWSOrchestrator) bindQuota(guard *computequota.Guard) {
 }
 
 // scopeOfQuota names the instances the client can see: those of its account at
-// its endpoint in its region.
+// the endpoint in effect, in its region.
 func (o *AWSOrchestrator) scopeOfQuota(ctx context.Context) (string, error) {
 	if o.account == nil {
 		return "", errAccountUnknown
@@ -58,15 +58,25 @@ func (o *AWSOrchestrator) scopeOfQuota(ctx context.Context) (string, error) {
 	if account == "" {
 		return "", errAccountUnknown
 	}
-	return strings.Join([]string{"aws", account, url.QueryEscape(o.aws.Endpoint), o.aws.Region}, ":"), nil
+	return strings.Join([]string{"aws", account, url.QueryEscape(o.endpoint()), o.aws.Region}, ":"), nil
+}
+
+// endpoint is where the client sends its requests when that is not the
+// region's own endpoint. The SDK also reads it from its environment and its
+// configuration file, so a client that knows it is asked.
+func (o *AWSOrchestrator) endpoint() string {
+	if client, ok := o.client.(interface{ Options() ec2.Options }); ok {
+		return awssdk.ToString(client.Options().BaseEndpoint)
+	}
+	return o.aws.Endpoint
 }
 
 // accountOf returns the function that asks STS for the account of the
-// credentials. An endpoint that is not one of AWS, as of an emulator, serves
-// STS as well.
+// credentials. An EC2 endpoint that is not one of AWS, as of an emulator,
+// serves STS as well, unless the SDK is configured with one for STS.
 func accountOf(cfg awssdk.Config, endpoint string) func(ctx context.Context) (string, error) {
 	client := sts.NewFromConfig(cfg, func(o *sts.Options) {
-		if endpoint != "" && !isAWSEndpoint(endpoint) {
+		if o.BaseEndpoint == nil && endpoint != "" && !isAWSEndpoint(endpoint) {
 			o.BaseEndpoint = awssdk.String(endpoint)
 		}
 	})
