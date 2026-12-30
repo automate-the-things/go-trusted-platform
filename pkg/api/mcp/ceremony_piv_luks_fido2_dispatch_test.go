@@ -22,8 +22,8 @@ import (
 
 // phase35CombinedProvider embeds both mockServiceProvider (satisfies the full
 // ServiceProvider interface) and phase35StubProvider (satisfies
-// Phase35Provider). This lets the tool registry route Phase 3.5 tools through
-// the optional-interface path while still constructing cleanly.
+// Phase35Provider). This lets the tool registry route ceremony, PIV, LUKS
+// and FIDO2 tools through the optional-interface path while still constructing cleanly.
 //
 // Because both types implement different methods, there is no collision in
 // the method set.
@@ -39,8 +39,8 @@ var (
 )
 
 // TestToolRegistry_ExecuteTool_Phase35_RoutesToProvider verifies the central
-// ExecuteTool entry point correctly dispatches Phase 3.5 tools to the
-// provider when the ServiceProvider also satisfies Phase35Provider.
+// ExecuteTool entry point correctly dispatches ceremony, LUKS and FIDO2 tools
+// to the provider when the ServiceProvider also satisfies Phase35Provider.
 func TestToolRegistry_ExecuteTool_Phase35_RoutesToProvider(t *testing.T) {
 	stub := &phase35StubProvider{}
 	svc := &phase35CombinedProvider{
@@ -83,8 +83,8 @@ func TestToolRegistry_ExecuteTool_Phase35_RoutesToProvider(t *testing.T) {
 	}
 }
 
-// TestToolRegistry_ExecuteTool_Phase35_NoProvider verifies Phase 3.5 tools
-// return ErrPhase35NotConfigured when the ServiceProvider does not satisfy
+// TestToolRegistry_ExecuteTool_Phase35_NoProvider verifies ceremony,
+// PIV, LUKS and FIDO2 tools return ErrPhase35NotConfigured when the ServiceProvider does not satisfy
 // Phase35Provider.
 func TestToolRegistry_ExecuteTool_Phase35_NoProvider(t *testing.T) {
 	// Plain mockServiceProvider does NOT satisfy Phase35Provider.

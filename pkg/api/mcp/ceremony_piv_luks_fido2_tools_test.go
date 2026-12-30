@@ -22,8 +22,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
-// phase35ExpectedTools lists every Phase 3.5 tool name the registry must
-// expose. The test guards against accidental removal and the underscore
+// phase35ExpectedTools lists every ceremony, PIV, LUKS and FIDO2 tool name
+// the registry must expose. The test guards against accidental removal and the underscore
 // naming convention.
 var phase35ExpectedTools = []string{
 	"platform_ceremony_init",
@@ -75,7 +75,7 @@ func TestPhase35ToolsRegistered(t *testing.T) {
 }
 
 func TestPhase35_DispatchMapCoverage(t *testing.T) {
-	// Every registered Phase 3.5 tool must have a dispatch entry.
+	// Every registered ceremony, PIV, LUKS and FIDO2 tool must have a dispatch entry.
 	for _, name := range phase35ExpectedTools {
 		if _, ok := phase35ToolDispatch[name]; !ok {
 			t.Errorf("tool %q registered but missing from dispatch map", name)

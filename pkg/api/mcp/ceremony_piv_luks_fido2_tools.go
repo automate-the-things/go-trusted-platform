@@ -21,8 +21,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
-// ErrPhase35NotConfigured indicates the Phase 3.5 service tree is not wired
-// into the MCP tool registry.
+// ErrPhase35NotConfigured indicates the ceremony, PIV, LUKS and FIDO2
+// services are not wired into the MCP tool registry.
 var ErrPhase35NotConfigured = errors.New("phase35: service provider not configured")
 
 // Phase35Provider is the optional interface a ServiceProvider can satisfy to
@@ -79,7 +79,8 @@ func (r *ToolRegistry) phase35Provider() Phase35Provider {
 	return nil
 }
 
-// registerPhase35Tools registers all Phase 3.5 MCP tools.
+// registerPhase35Tools registers all ceremony, PIV, LUKS and FIDO2 MCP
+// tools.
 func (r *ToolRegistry) registerPhase35Tools() {
 	// Ceremony tools.
 	r.addTool(mcpwire.ToolDefinition{
@@ -420,8 +421,8 @@ func copyMap(m map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-// phase35ToolHandler dispatches a Phase 3.5 tool. Uses map-based dispatch per
-// project conventions to give O(1) routing.
+// phase35ToolHandler dispatches a ceremony, PIV, LUKS or FIDO2 tool. Uses
+// map-based dispatch per project conventions to give O(1) routing.
 type phase35ToolHandler func(*ToolRegistry, context.Context, map[string]interface{}) (interface{}, error)
 
 var phase35ToolDispatch = map[string]phase35ToolHandler{
@@ -460,8 +461,8 @@ var phase35ToolDispatch = map[string]phase35ToolHandler{
 	"platform_fido2_authenticate": (*ToolRegistry).executePhase35FIDO2Authenticate,
 }
 
-// dispatchPhase35Tool looks up a phase35 tool and runs it. Returns (result,
-// handled, err). If handled is false the caller should fall through.
+// dispatchPhase35Tool looks up a ceremony, PIV, LUKS or FIDO2 tool and runs
+// it. Returns (result, handled, err). If handled is false the caller should fall through.
 func (r *ToolRegistry) dispatchPhase35Tool(ctx context.Context, name string, args map[string]interface{}) (interface{}, bool, error) {
 	fn, ok := phase35ToolDispatch[name]
 	if !ok {
