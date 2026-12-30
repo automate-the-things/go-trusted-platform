@@ -45,7 +45,7 @@ var cliAddressFiles = []string{
 	"pkg/cli/commands/canonical_init_run_test.go",
 	"pkg/cli/commands/cluster/cluster_test.go",
 	"pkg/cli/commands/cluster/helpers_test.go",
-	"pkg/cli/commands/container/additional_coverage_test.go",
+	"pkg/cli/commands/container/list_test.go",
 	"pkg/cli/commands/diskimage/flat_dhcp_test.go",
 	"pkg/cli/commands/iam/coverage_964_test.go",
 	"pkg/cli/commands/iso/coverage_964_test.go",

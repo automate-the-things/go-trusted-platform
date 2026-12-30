@@ -164,3 +164,61 @@ func TestRunAttest_RefusalIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// Tests for newAttestCommand edge cases
+func TestNewAttestCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatTable,
+		}
+	}
+
+	cmd := newAttestCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on attest command")
+	}
+}
+
+func TestNewAttestCommand_FlagUsage(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newAttestCommand(getFlags)
+
+	expectedFlags := []string{"nonce", "pcrs"}
+
+	for _, flagName := range expectedFlags {
+		flag := cmd.Flags().Lookup(flagName)
+		if flag == nil {
+			t.Errorf("flag %q not found", flagName)
+			continue
+		}
+		if flag.Usage == "" {
+			t.Errorf("flag %q has no usage string", flagName)
+		}
+	}
+}
+
+// Test for runAttest with missing container ID validation
+func TestRunAttest_MissingContainerID(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	opts := &attestOptions{
+		nonce: "",
+		pcrs:  "",
+	}
+
+	err := runAttest(flags, "", opts)
+	if err == nil {
+		t.Error("expected error for missing container ID")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
+	}
+}

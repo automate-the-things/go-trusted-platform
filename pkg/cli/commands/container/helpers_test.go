@@ -118,3 +118,72 @@ func TestFormatBool(t *testing.T) {
 		t.Error("formatBool(false) should return No")
 	}
 }
+
+// Tests for additional helper functions
+func TestFormatBytes_EdgeCases(t *testing.T) {
+	tests := []struct {
+		bytes    uint64
+		expected string
+	}{
+		{0, "0 B"},
+		{1, "1 B"},
+		{1023, "1023 B"},
+		{1024, "1.00 KB"},
+		{1025, "1.00 KB"},
+		{1536, "1.50 KB"},
+	}
+
+	for _, tt := range tests {
+		result := formatBytes(tt.bytes)
+		if result != tt.expected {
+			t.Errorf("formatBytes(%d) = %q, want %q", tt.bytes, result, tt.expected)
+		}
+	}
+}
+
+func TestFormatDuration_EdgeCases(t *testing.T) {
+	tests := []struct {
+		seconds  uint32
+		expected string
+	}{
+		{0, "0s"},
+		{1, "1s"},
+		{59, "59s"},
+		{60, "1m0s"},
+		{61, "1m1s"},
+		{3599, "59m59s"},
+		{3600, "1h0m"},
+		{3601, "1h0m"},
+		{7199, "1h59m"},
+	}
+
+	for _, tt := range tests {
+		result := formatDuration(tt.seconds)
+		if result != tt.expected {
+			t.Errorf("formatDuration(%d) = %q, want %q", tt.seconds, result, tt.expected)
+		}
+	}
+}
+
+func TestTruncateID_EdgeCases(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"", ""},
+		{"a", "a"},
+		{"ab", "ab"},
+		{"abc", "abc"},
+		{"abcdefghijk", "abcdefghijk"},
+		{"abcdefghijkl", "abcdefghijkl"},
+		{"abcdefghijklm", "abcdefghijkl"},
+		{"abcdefghijklmnopqrstuvwxyz", "abcdefghijkl"},
+	}
+
+	for _, tt := range tests {
+		result := truncateID(tt.input)
+		if result != tt.expected {
+			t.Errorf("truncateID(%q) = %q, want %q", tt.input, result, tt.expected)
+		}
+	}
+}
