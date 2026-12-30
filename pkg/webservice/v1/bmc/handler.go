@@ -425,6 +425,12 @@ func (h *handler) DiscoverMACs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// No profile has the ID 0; gRPC refuses it the same way.
+	if profileID == 0 {
+		h.responseWriter.Error400(w, r, ErrInvalidProfileID{ID: "0"})
+		return
+	}
+
 	macs, err := h.bmcService.DiscoverMACs(r.Context(), profileID)
 	if err != nil {
 		h.writeBMCError(w, r, profileID, "discover macs", err)
