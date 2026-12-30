@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
@@ -388,6 +389,28 @@ func TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity(t *testing.T) {
 	assert.Empty(t, uidMode.VPNPeers)
 }
 
+// TestServicePolicy_OnlyRibAdmitsTheRouteProducers proves the rib socket
+// maps each producer's process to the producer it hosts, that no other
+// process admits one, and that uid mode, which cannot tell them apart,
+// admits none.
+func TestServicePolicy_OnlyRibAdmitsTheRouteProducers(t *testing.T) {
+	identity, err := ipc.NewIdentity(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = identity.Close() })
+	opts := serviceOptions{uid: 2001, gid: 2001}
+
+	for _, def := range process.Definitions() {
+		policy := withIdentity(servicePolicy(def, opts, nil), def, identity)
+		if def.Name != process.RIBProcess {
+			assert.Empty(t, policy.RouteProducers, def.Name)
+			continue
+		}
+		assert.Equal(t, map[string]rib.Producer{"datapath": rib.Tunnels, "routing": rib.BGP}, policy.RouteProducers)
+		assert.Empty(t, policy.VPNPeers, "a route producer is no VPN peer")
+		assert.Empty(t, withIdentity(servicePolicy(def, opts, nil), def, nil).RouteProducers)
+	}
+}
+
 // constructOnlyOVS satisfies the runtime OVS client for a test that only
 // constructs the perf service; any call on it panics.
 type constructOnlyOVS struct{ ovs.ClientInterface }
@@ -416,6 +439,26 @@ func TestDatapathServices_NoRuntimeOVSServesNoPerf(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, gw, services.LoadBalancer)
 	assert.Nil(t, services.Perf, "perf without an OVS client must refuse, not panic")
+}
+
+// TestDatapathServices_TheRibChildServesItsRouteOwner proves the rib child
+// serves routes and nothing else, and refuses until the owner runs.
+func TestDatapathServices_TheRibChildServesItsRouteOwner(t *testing.T) {
+	def, err := process.DefinitionByName(process.RIBProcess)
+	require.NoError(t, err)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+
+	services, err := datapathServices(def, gw)
+	require.NoError(t, err)
+	assert.Nil(t, services.LoadBalancer)
+	assert.Nil(t, services.NAT64)
+	assert.Nil(t, services.Perf)
+	require.NotNil(t, services.Routes)
+	_, err = services.Routes()
+	var inactive *gateway.ErrServiceNotActive
+	require.ErrorAs(t, err, &inactive)
+	assert.Equal(t, gateway.ServiceRIB, inactive.Service)
 }
 
 func TestDatapathServices_AParserServesNothing(t *testing.T) {
