@@ -169,11 +169,11 @@ The default for native units and for Pods is **one confidential VM per node, eac
 | Cost | one guest per node | one guest per unit, in memory and start time |
 | Kubernetes semantics | complete | node-level features (host paths, host access for DaemonSets) lost |
 
-On a node that is not confidential, two tenants may have their stores open at the same time; that is the default. A tenant that must be kept apart says so in its own signed placement policy, with `dedicated_node` (go-qrdb `serving-set-placement`), and takes one of these forms:
+On a node that is not confidential, two tenants may have their stores open and their units running at the same time; that is the default (go-quicbaas `unit-node-tenancy` for units). A tenant that must be kept apart says so in its own signed placement policy, with `dedicated_node` (go-qrdb `serving-set-placement`), and takes one of these forms:
 
 | Form | How it is asked for | What it keeps out |
 |---|---|---|
-| A node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores and keys, the system tenant's own included |
+| A standard node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores, keys and units, the system tenant's stores and keys included |
 | A container on that node | The same, with units of class `node`; the tenant's own go-quicbaas node may itself be a measured container (go-quicbaas `tenant-node-container`) | the same. The node's operator is not kept out |
 | A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | every other tenant, the host and its operator |
 | A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest, which says whether the host under it is `declared` or `verified` (`host-guest-linkage`) |
