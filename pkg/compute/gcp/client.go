@@ -31,11 +31,12 @@ import (
 // implementation so the seam exposes only settled values; unit tests provide a
 // fake that never touches the network or the Operation machinery.
 type gceAPI interface {
-	// InsertInstance creates an instance, waits for the operation to settle,
-	// and returns the freshly-read instance. Its error is a *rejectedError when
+	// InsertInstance creates an instance and returns once GCE has accepted the
+	// request; wait then waits for the operation to settle and returns the
+	// freshly-read instance. Its error is a *rejectedError when
 	// GCE did not accept the request; after any other error the instance may
 	// exist.
-	InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error)
+	InsertInstance(ctx context.Context, inst *computepb.Instance) (wait func(context.Context) (*computepb.Instance, error), err error)
 	StartInstance(ctx context.Context, name string) error
 	StopInstance(ctx context.Context, name string) error
 	// DeleteInstance deletes the instance with the numeric ID, or the name.
@@ -142,7 +143,7 @@ func newGCEClients(ctx context.Context, project, zone, credentialsFile string) (
 }
 
 // InsertInstance implements gceAPI.
-func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error) {
+func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instance) (func(context.Context) (*computepb.Instance, error), error) {
 	op, err := c.instances.Insert(ctx, &computepb.InsertInstanceRequest{
 		Project:          c.project,
 		Zone:             c.zone,
@@ -154,10 +155,12 @@ func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instanc
 		}
 		return nil, err
 	}
-	if err := op.Wait(ctx); err != nil {
-		return nil, err
-	}
-	return c.GetInstance(ctx, inst.GetName())
+	return func(ctx context.Context) (*computepb.Instance, error) {
+		if err := op.Wait(ctx); err != nil {
+			return nil, err
+		}
+		return c.GetInstance(ctx, inst.GetName())
+	}, nil
 }
 
 // StartInstance implements gceAPI.

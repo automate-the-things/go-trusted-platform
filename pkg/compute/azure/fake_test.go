@@ -45,14 +45,26 @@ type fakeARM struct {
 	createDisk     func(context.Context, string, armcompute.Disk) (*armcompute.Disk, error)
 	listSKUs       func(context.Context, string) ([]*armcompute.ResourceSKU, error)
 	imageDisks     func(context.Context, *armcompute.ImageReference) (imageDisks, error)
+	operation      func(ctx context.Context) error // the wait for an accepted create
 	closed         bool
 }
 
-func (f *fakeARM) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error) {
+func (f *fakeARM) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (func(context.Context) (*armcompute.VirtualMachine, error), error) {
+	made := &armcompute.VirtualMachine{Name: to.Ptr(name)}
 	if f.createVM != nil {
-		return f.createVM(ctx, name, params)
+		var err error
+		if made, err = f.createVM(ctx, name, params); err != nil {
+			return nil, err
+		}
 	}
-	return &armcompute.VirtualMachine{Name: to.Ptr(name)}, nil
+	return func(ctx context.Context) (*armcompute.VirtualMachine, error) {
+		if f.operation != nil {
+			if err := f.operation(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return made, nil
+	}, nil
 }
 
 func (f *fakeARM) StartVM(ctx context.Context, name string) error {

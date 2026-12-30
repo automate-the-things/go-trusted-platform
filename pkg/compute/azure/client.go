@@ -31,7 +31,9 @@ type vmAPI interface {
 	// CreateVM creates a VM and never changes an existing one. Its error is a
 	// *rejectedError when Azure did not accept the request; after any other
 	// error the VM may exist.
-	CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error)
+	// It returns once Azure has accepted the request; wait then waits for the
+	// VM.
+	CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (wait func(context.Context) (*armcompute.VirtualMachine, error), err error)
 	StartVM(ctx context.Context, name string) error
 	PowerOffVM(ctx context.Context, name string) error
 	DeallocateVM(ctx context.Context, name string) error
@@ -109,7 +111,7 @@ func newARMClients(subscriptionID, resourceGroup, tenantID string) (*armClients,
 }
 
 // CreateVM implements vmAPI.
-func (c *armClients) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (*armcompute.VirtualMachine, error) {
+func (c *armClients) CreateVM(ctx context.Context, name string, params armcompute.VirtualMachine) (func(context.Context) (*armcompute.VirtualMachine, error), error) {
 	poller, err := c.vms.BeginCreateOrUpdate(ctx, c.resourceGroup, name, params, &armcompute.VirtualMachinesClientBeginCreateOrUpdateOptions{
 		IfNoneMatch: to.Ptr("*"),
 	})
@@ -119,11 +121,13 @@ func (c *armClients) CreateVM(ctx context.Context, name string, params armcomput
 		}
 		return nil, err
 	}
-	resp, err := poller.PollUntilDone(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &resp.VirtualMachine, nil
+	return func(ctx context.Context) (*armcompute.VirtualMachine, error) {
+		resp, err := poller.PollUntilDone(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &resp.VirtualMachine, nil
+	}, nil
 }
 
 // StartVM implements vmAPI.

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -481,6 +482,34 @@ func TestCreate_RequestEndsWithTheReservation(t *testing.T) {
 	_, err := o.Create(context.Background(), profileOf("one"))
 	require.NoError(t, err)
 	assert.True(t, bounded)
+}
+
+// Only the request is bounded: a create Azure works on for longer than a
+// reservation stands succeeds, and stays charged meanwhile.
+func TestCreate_AcceptedMayTakeLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cloud := newQuotaCloud()
+		o, store := newQuotaOrchestrator(t, cloud, 1)
+		elsewhere := restart(t, cloud, store)
+		cloud.operation = func(ctx context.Context) error {
+			for range 20 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Minute):
+				}
+				for _, r := range store.Record(t).Reservations {
+					assert.True(t, r.ExpiresAt.After(time.Now()))
+				}
+				_, err := elsewhere.Create(context.Background(), profileOf("two"))
+				assert.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+			}
+			return nil
+		}
+		_, err := o.Create(context.Background(), profileOf("one"))
+		require.NoError(t, err)
+		requireVMs(t, store, 1)
+	})
 }
 
 func TestDelete_FreesOnce(t *testing.T) {

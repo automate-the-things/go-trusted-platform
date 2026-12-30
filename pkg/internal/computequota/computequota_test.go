@@ -18,6 +18,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -446,6 +447,51 @@ func TestSending_EndsBeforeTheReservations(t *testing.T) {
 	for _, r := range record.Reservations {
 		assert.False(t, until.After(r.ExpiresAt.Add(-leaseMargin)))
 	}
+}
+
+// A create the provider works on for longer than a reservation stands stays
+// charged, although no lookup shows its resource yet and the store misses some
+// of the extensions.
+func TestAccepted_TheReservationsStand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, p := newRecords(t), newProvider()
+		hold, err := cloudGuard(t, store, p).Reserve(asTenant(), KindVM, "one", 1, 1, 10)
+		require.NoError(t, err)
+		elsewhere := cloudGuard(t, store, p)
+
+		_, err = Accepted(asTenant(), hold, func(ctx context.Context) (struct{}, error) {
+			_, bounded := ctx.Deadline()
+			assert.False(t, bounded, "only the request is bounded")
+			for minute := range 20 {
+				time.Sleep(time.Minute)
+				store.setDown(nil)
+				elsewhere.reconcile(asTenant(), testTenant)
+				store.requireUse(t, 0, 0, 10)
+				store.setDown(map[bool]error{true: errDown}[minute%4 == 2])
+			}
+			return struct{}{}, nil
+		})
+		require.NoError(t, err)
+		store.setDown(nil)
+		p.set("one", hold.Ref(), "")
+		require.NoError(t, hold.Commit(asTenant()))
+		store.requireUse(t, 1, 10, 0)
+	})
+}
+
+// The wait's error is the caller's, and nothing extends the reservations after
+// it.
+func TestAccepted_EndsWithTheOperation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, p := newRecords(t), newProvider()
+		hold, err := cloudGuard(t, store, p).Reserve(asTenant(), KindVM, "one", 1, 1, 10)
+		require.NoError(t, err)
+		_, err = Accepted(asTenant(), hold, func(context.Context) (struct{}, error) { return struct{}{}, errDown })
+		require.ErrorIs(t, err, errDown)
+		time.Sleep(6 * time.Minute)
+		cloudGuard(t, store, p).reconcile(asTenant(), testTenant)
+		store.requireUse(t, 0, 0, 0)
+	})
 }
 
 const testDisk = "/vm/one/disk.qcow2"

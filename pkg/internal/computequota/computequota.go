@@ -51,6 +51,14 @@ const (
 // request that caused it is already cancelled.
 const settleTimeout = 30 * time.Second
 
+// extendEvery and extendBy keep the reservations of a create standing while its
+// provider works on it. A request ends leaseMargin before its reservations do,
+// so more than one extension can fail before they expire.
+const (
+	extendEvery = 30 * time.Second
+	extendBy    = 5 * time.Minute
+)
+
 // undoTimeout bounds the removal of what a failed create may have left at a
 // provider.
 const undoTimeout = 5 * time.Minute
@@ -317,7 +325,8 @@ func (h *Hold) take(ctx context.Context, resource quota.ResourceType, amount int
 
 // Sending bounds the requests of a create to its provider: they end while the
 // reservations still stand, so what was accepted is visible to a lookup before
-// another node may decide the allocation.
+// another node may decide the allocation. The wait for what the provider has
+// accepted is not bounded by it: see Accepted.
 func (h *Hold) Sending(ctx context.Context) (context.Context, context.CancelFunc) {
 	if h == nil {
 		return context.WithCancel(ctx)
@@ -328,6 +337,60 @@ func (h *Hold) Sending(ctx context.Context) (context.Context, context.CancelFunc
 		return context.WithCancel(ctx)
 	}
 	return context.WithDeadline(ctx, h.expires.Add(-leaseMargin))
+}
+
+// Accepted waits for the operation with which the provider accepted a create.
+// It may take longer than a reservation stands, so the hold's reservations are
+// extended until wait returns.
+func Accepted[T any](ctx context.Context, h *Hold, wait func(context.Context) (T, error)) (T, error) {
+	if h == nil {
+		return wait(ctx)
+	}
+	extending, stop := context.WithCancel(context.WithoutCancel(ctx))
+	var extender sync.WaitGroup
+	extender.Go(func() {
+		again := time.NewTicker(extendEvery)
+		defer again.Stop()
+		for {
+			select {
+			case <-extending.Done():
+				return
+			case <-again.C:
+				h.extend(extending)
+			}
+		}
+	})
+	defer extender.Wait()
+	defer stop()
+	return wait(ctx)
+}
+
+// extend has the reservations stand for extendBy from now. When the store does
+// not take that, the next turn tries again.
+func (h *Hold) extend(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, settleTimeout)
+	defer cancel()
+	until := time.Now().Add(extendBy)
+	err := h.guard.change(ctx, h.tenantID, func(record *quota.Record) bool {
+		changed := false
+		for _, r := range allocationOf(record, h.id) {
+			if !r.Committed && r.Purpose == h.purpose && r.ExpiresAt.Before(until) {
+				r.ExpiresAt, changed = until, true
+			}
+		}
+		return changed
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			h.guard.logger.Error(err, "the reservations of a running create are not extended yet", "id", h.resource)
+		}
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.expires.Before(until) {
+		h.expires = until
+	}
 }
 
 // Commit makes the reserved amounts use, all of them in one write. After an
