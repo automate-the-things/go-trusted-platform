@@ -16,10 +16,10 @@ package compute
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -118,10 +118,10 @@ func TestCreateVM_FailureGivesBack(t *testing.T) {
 		assert.Empty(t, orch.instances)
 		requireVMsTaken(t, store, 0)
 	})
-	t.Run("the store fails at the second commit", func(t *testing.T) {
+	t.Run("the store fails at the commit", func(t *testing.T) {
 		orch, store := newQuotaVMOrchestrator(t, 1)
-		// Four reservations, then the first commit.
-		store.FailUpdate = map[int]error{6: refused}
+		// Four reservations, then the one write that commits them all.
+		store.FailUpdate = map[int]error{5: refused}
 		_, err := createQuotaVM(context.Background(), orch)
 		require.ErrorAs(t, err, new(quota.ErrStoreFailed))
 		assert.Empty(t, orch.instances)
@@ -232,6 +232,7 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, hold.Commit(ctx))
 	source.instances["vm1"].hold = hold
+	source.instances["vm1"].instance.Config.Memory = 1024
 
 	_, err = migrateOnFakeClock(t, source, MigrateOptions{})
 	require.NoError(t, err)
@@ -259,11 +260,12 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 
 // movedVM has the VM vm1, with the metadata of its client, sent from a source
 // under a guard that has its allocation. The destination has a guard of its
-// own over the same store.
-func movedVM(t *testing.T, sourceMetadata map[string]string) (destination *QEMUOrchestrator, spec MigrationSpec, store *quotatest.Store) {
+// own over the same store. again has the source give the move up and send the VM
+// a second time.
+func movedVM(t *testing.T) (destination *QEMUOrchestrator, spec MigrationSpec, store *quotatest.Store, again func()) {
 	t.Helper()
 	ctx := context.Background()
-	source, coord, _, _ := migrateTestOrchestrator(t, false)
+	source, coord, _, session := migrateTestOrchestrator(t, false)
 	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
 		quota.ResourceVMs: 1, quota.ResourceVCPUs: 2, quota.ResourceMemory: 2048, quota.ResourceDisk: 20,
 	})
@@ -272,26 +274,36 @@ func movedVM(t *testing.T, sourceMetadata map[string]string) (destination *QEMUO
 	require.NoError(t, err)
 	require.NoError(t, hold.Commit(ctx))
 	source.instances["vm1"].hold = hold
-	source.instances["vm1"].instance.Config.Metadata = sourceMetadata
 
 	// The move is still under way when the destination answers.
-	release := make(chan struct{})
-	prepared := make(chan struct{})
-	coord.prepareHook = func() { close(prepared); <-release }
-	ended := make(chan error, 1)
-	go func() {
-		_, err := source.MigrateVM(ctx, "vm1", "dest.example:10443", MigrateOptions{})
-		ended <- err
-	}()
-	<-prepared
+	var release chan struct{}
+	var ended chan error
+	send := func() {
+		release, ended = make(chan struct{}), make(chan error, 1)
+		prepared := make(chan struct{})
+		coord.prepareHook = func() { close(prepared); <-release }
+		go func() {
+			_, err := source.MigrateVM(ctx, "vm1", "dest.example:10443", MigrateOptions{})
+			ended <- err
+		}()
+		<-prepared
+	}
+	send()
 	t.Cleanup(func() { close(release); <-ended })
+	again = func() {
+		session.failAt, session.failErr = "SetParameters", errors.New("destination refused")
+		close(release)
+		require.ErrorIs(t, <-ended, ErrMigrationFailed)
+		session.failAt = ""
+		send()
+	}
 
 	destination = newOpsOrchestrator(t)
 	require.True(t, computequota.Install(destination, store.Guard(t, computequota.CallerTenant("platform"))))
 	destination.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
 	spec = coord.spec
 	spec.Arch = destination.config.Arch
-	return destination, spec, store
+	return destination, spec, store, again
 }
 
 func TestReceiveIncoming_NoReceiverWithoutTheVMsAllocation(t *testing.T) {
@@ -309,7 +321,7 @@ func TestReceiveIncoming_NoReceiverWithoutTheVMsAllocation(t *testing.T) {
 		"no authenticated caller": {context.Background(), func(*InstanceConfig) {}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			destination, spec, store := movedVM(t, nil)
+			destination, spec, store, _ := movedVM(t)
 			launched := false
 			swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) {
 				launched = true
@@ -336,7 +348,7 @@ func TestMigrateVM_ClientNamesNoAllocation(t *testing.T) {
 // for the store to have the VM at the destination.
 func TestFinalizeIncoming_StoreDownIsNotAcknowledged(t *testing.T) {
 	owner := computequota.WithCaller(context.Background(), quotatest.Tenant)
-	destination, spec, store := movedVM(t, nil)
+	destination, spec, store, again := movedVM(t)
 	recv := &fakeIncomingReceiver{port: 5001, vm: startReceivedVM(t, destination)}
 	swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) { return recv, nil })
 	handle, err := destination.ReceiveIncoming(owner, spec)
@@ -351,10 +363,9 @@ func TestFinalizeIncoming_StoreDownIsNotAcknowledged(t *testing.T) {
 	store.FailUpdate = nil
 
 	// The VM stays the source's, with its amounts, and can be sent again.
-	require.Eventually(t, func() bool {
-		_, err = destination.ReceiveIncoming(owner, spec)
-		return err == nil
-	}, 10*time.Second, 10*time.Millisecond, "%v", err)
+	again()
+	_, err = destination.ReceiveIncoming(owner, spec)
+	require.NoError(t, err)
 	store.RequireTaken(t, quota.ResourceVMs, 1)
 }
 
@@ -388,6 +399,115 @@ func TestResizeDisk_TakesTheGrowth(t *testing.T) {
 
 	require.NoError(t, orch.Delete(ctx, created.ID))
 	requireVMsTaken(t, store, 0)
+}
+
+// imageOf makes the disk image of the VM, whose size qemu-img gives as sizeGB.
+func imageOf(t *testing.T, vm *Instance, sizeGB *int) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(vm.Config.DiskPath, nil, 0o600))
+	original := qemuImgInfo
+	t.Cleanup(func() { qemuImgInfo = original })
+	qemuImgInfo = func(context.Context, string) ([]byte, error) {
+		return fmt.Appendf(nil, `{"virtual-size":%d}`, int64(*sizeGB)<<30), nil
+	}
+}
+
+// QEMU's reply to a resize is lost: the image tells whether it has grown, once
+// QEMU can no longer be at it.
+func TestResizeDisk_LostReply(t *testing.T) {
+	ctx := context.Background()
+	lost := errors.New("connection lost")
+	running := func(t *testing.T, mon *fakeDiskMon, sizeGB *int) (*QEMUOrchestrator, *Instance, *quotatest.Store) {
+		installDiskSeams(t, mon, nil)
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		created, err := createQuotaVM(ctx, orch)
+		require.NoError(t, err)
+		imageOf(t, created, sizeGB)
+		require.NoError(t, orch.lifecycle.SetState(created.ID, StateStarting))
+		require.NoError(t, orch.lifecycle.SetState(created.ID, StateRunning))
+		return orch, created, store
+	}
+	for name, sizeGB := range map[string]int{"the image has grown": 30, "the image has not grown": 20} {
+		t.Run(name, func(t *testing.T) {
+			orch, created, store := running(t, &fakeDiskMon{resizeErr: lost}, &sizeGB)
+			require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
+			store.RequireTaken(t, quota.ResourceDisk, int64(sizeGB))
+		})
+	}
+	t.Run("qemu-img fails once the image has grown", func(t *testing.T) {
+		sizeGB := 30
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		created, err := createQuotaVM(ctx, orch)
+		require.NoError(t, err)
+		imageOf(t, created, &sizeGB)
+		installDiskSeams(t, &fakeDiskMon{}, lost)
+		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
+		store.RequireTaken(t, quota.ResourceDisk, 30)
+	})
+	t.Run("QEMU does not answer", func(t *testing.T) {
+		sizeGB := 20
+		mon := &fakeDiskMon{resizeErr: lost, portsErr: lost}
+		orch, created, store := running(t, mon, &sizeGB)
+		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
+		store.RequireHeld(t, quota.ResourceDisk, 30)
+		mon.resizeErr, mon.portsErr = nil, nil
+		require.ErrorAs(t, orch.ResizeDisk(ctx, created.ID, "", 25), new(computequota.ErrGrowthOpen))
+		assert.Len(t, mon.resizeSize, 1, "the disk is not changed meanwhile")
+
+		sizeGB = 30
+		require.NoError(t, orch.ResizeDisk(ctx, created.ID, "", 30))
+		store.RequireTaken(t, quota.ResourceDisk, 30)
+	})
+}
+
+// The store does not take back the growth of a failed resize. It is returned
+// later, not charged.
+func TestResizeDisk_FailedWhileTheStoreIsDown(t *testing.T) {
+	ctx := context.Background()
+	for name, restart := range map[string]bool{"at the next resize": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			sizeGB, refused := 20, errors.New("no space")
+			orch, store := newQuotaVMOrchestrator(t, 2)
+			created, err := createQuotaVM(ctx, orch)
+			require.NoError(t, err)
+			imageOf(t, created, &sizeGB)
+			installDiskSeams(t, &fakeDiskMon{}, refused)
+			store.FailAfter(t, 1, errors.New("down"))
+			require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), refused)
+			store.FailUpdate = nil
+			store.RequireHeld(t, quota.ResourceDisk, 30)
+
+			if !restart {
+				installDiskSeams(t, &fakeDiskMon{}, nil)
+				require.NoError(t, orch.ResizeDisk(ctx, created.ID, "", 25))
+				store.RequireTaken(t, quota.ResourceDisk, 25)
+				return
+			}
+			restarted := quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+			store.Expire(t)
+			_, err = createQuotaVM(ctx, restarted)
+			require.NoError(t, err)
+			requireVMsTaken(t, store, 2)
+		})
+	}
+}
+
+// The work directory of a create that never finished is no VM: it is removed
+// and what it reserved is returned.
+func TestRestart_RemovesAnUnfinishedVM(t *testing.T) {
+	ctx := context.Background()
+	orch, store := newQuotaVMOrchestrator(t, 1)
+	_, err := orch.quotaGuard.Reserve(ctx, computequota.KindVM, "vm-lost", 2, 1024, 20)
+	require.NoError(t, err)
+	left := filepath.Join(orch.config.WorkDir, "vm-lost")
+	require.NoError(t, os.MkdirAll(left, 0o700))
+
+	restarted := quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+	store.Expire(t)
+	_, err = createQuotaVM(ctx, restarted)
+	require.NoError(t, err)
+	assert.NoDirExists(t, left)
+	requireVMsTaken(t, store, 1)
 }
 
 func TestAttachDisk_TakesTheNewImage(t *testing.T) {
