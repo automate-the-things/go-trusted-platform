@@ -23,6 +23,9 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
@@ -267,7 +270,21 @@ func (r *ToolRegistry) executeDNSListZones(ctx context.Context, args map[string]
 
 // Device tool execution handlers
 
+// checkNetworkPortArgument refuses a supplied network_port_id that is not a
+// string. The device service decides about strings, so a value it would never
+// see must not pass as an omitted one.
+func checkNetworkPortArgument(args map[string]interface{}) error {
+	value, supplied := args["network_port_id"]
+	if _, ok := value.(string); supplied && !ok {
+		return status.Error(codes.InvalidArgument, "network_port_id must be a string")
+	}
+	return nil
+}
+
 func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 	req := &DeviceRegisterRequest{
 		Serial:     getString(args, "serial"),
 		Model:      getString(args, "model"),
@@ -352,6 +369,9 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	if deviceID == "" {
 		return nil, ErrDeviceIDRequired
 	}
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 
 	updates := make(map[string]interface{}, len(deviceUpdateFields))
 	for _, field := range deviceUpdateFields {
@@ -371,8 +391,9 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 }
 
 // deviceUpdateFields are the device_update arguments handed to the device
-// service. It refuses a network_port_id other than the stored one. The identity and enrollment set (ek_cert, attest_pub, attest_cert,
-// signing_pub) is server-owned on update — docs/device/api.md §3.3.
+// service. It refuses a network_port_id other than the stored one. The identity
+// and enrollment set (ek_cert, attest_pub, attest_cert, signing_pub) is
+// server-owned on update — docs/device/api.md §3.3.
 var deviceUpdateFields = []string{"model", "serial", "network_port_id"}
 
 func (r *ToolRegistry) executeDeviceAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
