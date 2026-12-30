@@ -27,6 +27,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -48,6 +49,8 @@ type IDevIDGRPCService struct {
 	// caSource, when set, answers the CA per call (the shared CAHolder), so
 	// a CA InitCA brings up issues LDevIDs without a restart.
 	caSource func() quicbaasca.CACertificateAuthority
+	// platformDir is where the issuers of the IDevID certificate are kept.
+	platformDir string
 }
 
 // NewIDevIDGRPCService creates a new IDevID gRPC service instance.
@@ -437,7 +440,9 @@ func (s *IDevIDGRPCService) CreateIAKCSR(ctx context.Context, req *platformv1.Cr
 // Certificate Operations
 // =============================================================================
 
-// InstallIDevIDCertificate installs an IDevID certificate.
+// InstallIDevIDCertificate installs an IDevID certificate and keeps the
+// issuers that follow it in the request. A certificate that is not in the
+// chain of the device certificate refuses the whole install.
 func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *platformv1.InstallIDevIDCertificateRequest) (*platformv1.InstallIDevIDCertificateResponse, error) {
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
@@ -454,7 +459,7 @@ func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *p
 	}
 
 	// Parse PEM certificate
-	block, _ := pem.Decode(certPEM)
+	block, rest := pem.Decode(certPEM)
 	if block == nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid certificate PEM format")
 	}
@@ -464,10 +469,24 @@ func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *p
 		return nil, status.Error(codes.InvalidArgument, "invalid certificate: "+err.Error())
 	}
 
+	issuers, err := parseIDevIDIssuers(rest)
+	if err != nil {
+		return nil, err
+	}
+	keptChain, err := s.stageIDevIDChain(cert, issuers)
+	if err != nil {
+		return nil, err
+	}
+	defer keptChain.Discard()
+
 	// Install using TPM2
 	if err := s.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
 		s.logger.Error(err, "Failed to install IDevID certificate")
 		return nil, s.mapTPM2Error(err, "install IDevID certificate")
+	}
+	if err := keptChain.Commit(); err != nil {
+		s.logger.Error(err, "IDevID certificate installed without its issuers")
+		return nil, status.Error(codes.Internal, "IDevID certificate installed, but its issuers are not kept: "+err.Error())
 	}
 
 	s.logger.Info("IDevID certificate installed", "subject", cert.Subject.CommonName)
@@ -581,6 +600,10 @@ func (s *IDevIDGRPCService) DeleteIDevIDCertificate(ctx context.Context, req *pl
 	if err := s.tpm2Service.DeleteIDevIDCertificate(); err != nil {
 		s.logger.Error(err, "Failed to delete IDevID certificate")
 		return nil, s.mapTPM2Error(err, "delete IDevID certificate")
+	}
+	if err := app.RemoveIDevIDChain(s.platformDir); err != nil {
+		s.logger.Error(err, "IDevID certificate deleted, its issuers remain")
+		return nil, status.Error(codes.Internal, "IDevID certificate deleted, but its issuers remain: "+err.Error())
 	}
 
 	s.logger.Info("IDevID certificate deleted")
