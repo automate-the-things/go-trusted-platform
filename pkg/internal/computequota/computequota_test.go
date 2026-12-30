@@ -192,6 +192,8 @@ func (p *provider) once(hook *func()) func() {
 }
 
 func (p *provider) delete(ctx context.Context, g *Guard, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	return g.Delete(ctx, KindVM, id,
 		func(ctx context.Context) (Observed, error) {
 			p.mu.Lock()
@@ -579,6 +581,11 @@ func TestReceive_RefusedGoesHome(t *testing.T) {
 	store.setDown(nil)
 	next, err := target.Reserve(asTenant(), KindVM, "next", 1, 1, 0)
 	require.NoError(t, err)
+	record, err := store.GetRecord(context.Background(), testTenant)
+	require.NoError(t, err)
+	for _, r := range record.Reservations {
+		assert.Equal(t, KindVM, r.Purpose.Kind, "no transfer is left open")
+	}
 	next.GiveBack(asTenant())
 	store.requireUse(t, 1, 10, 0)
 	hold.GiveBack(asTenant())
