@@ -378,9 +378,12 @@ func newTopologyLab(t *testing.T) *topologyLab {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 
+	store := quicbaas.NewMockStorage()
+	require.NoError(t, store.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, store.Stop(context.Background())) })
 	lab := &topologyLab{
 		ctx:     ctx,
-		records: cluster.NewTopologyDAO(quicbaas.NewMockStorage(), logging.DefaultLogger()),
+		records: cluster.NewTopologyDAO(store, logging.DefaultLogger()),
 	}
 	addresses := [2]netip.Addr{netip.MustParseAddr("198.18.41.1"), netip.MustParseAddr("198.18.41.2")}
 	for i := range lab.hosts {
