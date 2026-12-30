@@ -104,6 +104,18 @@ with the platform's PK/KEK/db **preseeded into the binary**: with
 cannot be the root of trust for its own verification. A Secure Boot key set
 therefore implies a U-Boot build, cached by the digests of its inputs.
 
+U-Boot can start a second image once. `EFI/TRUSTED_PLATFORM/bootcount`, the file
+of U-Boot's boot counter, says whether the next start is for
+`EFI/Linux/trusted-platform-next.efi`. U-Boot counts that start in the file
+before it loads the image, so any reset after it brings the default image back,
+also when the staged image is missing, refused or hangs until a power cycle.
+Both images pass the same db check. The installer writes the file with nothing
+armed, and `pkg/bootonce` (`NewUBoot`) arms and disarms it; no command or service
+calls it yet. The bytes and the boot command are in
+[the U-Boot builder's README](../../build/docker/uboot-builder/README.md#one-start-of-a-staged-image).
+Only the SD card is counted: a Pi that starts from USB or NVMe always starts the
+default image.
+
 The certificates U-Boot preseeds come from `iso.ResolveSecureBootMaterial`,
 which reads the platform config's `secure-boot` references: a `kms://`
 reference is fetched from the control plane's CA through the operator's
@@ -133,7 +145,7 @@ An MBR partition table, because that is what the Pi firmware reads:
 
 | Partition | Content |
 |---|---|
-| `p1` FAT32, the EFI system partition | U-Boot as `kernel8.img`, `config.txt`, the firmware blobs (`start*.elf`, `fixup*.dat`, `bootcode.bin`) from the `raspberrypi-bootloader` packages, every supported board DTB from `linux-rpi`, `overlays/tpm-soft-spi.dtbo` and `overlays/disable-bt.dtbo`, `EFI/BOOT/BOOTAA64.EFI` (the UKI), `tpm2/installer.luks`, `EFI/TRUSTED_PLATFORM/PROVISIONED`; `ubootefi.var` is written by U-Boot at runtime |
+| `p1` FAT32, the EFI system partition | U-Boot as `kernel8.img`, `config.txt`, the firmware blobs (`start*.elf`, `fixup*.dat`, `bootcode.bin`) from the `raspberrypi-bootloader` packages, every supported board DTB from `linux-rpi`, `overlays/tpm-soft-spi.dtbo` and `overlays/disable-bt.dtbo`, `EFI/BOOT/BOOTAA64.EFI` (the UKI), `tpm2/installer.luks`, `EFI/TRUSTED_PLATFORM/PROVISIONED`, `EFI/TRUSTED_PLATFORM/bootcount`; `ubootefi.var` is written by U-Boot at runtime |
 | `p2` LUKS2 | the root, with LVM inside, exactly as the ISO lays it out |
 
 All board device trees are staged, so one image boots any supported model;
@@ -255,7 +267,7 @@ platformctl diskimage create --target rpi --model rpi4
   │    platformctl-static diskimage assemble --platform-config /media/cdrom/configs/installer.yaml
   │      ├─ sparse image → LOOP_CTL_GET_FREE, mknod /dev/loopN if missing, losetup --partscan
   │      ├─ installer.Install with Target=image, Boot.Firmware=uboot, Disk.Device=/dev/loopN
-  │      │    copies /media/cdrom/boot-firmware onto the ESP root, writes the PROVISIONED sentinel
+  │      │    copies /media/cdrom/boot-firmware onto the ESP root, writes the PROVISIONED sentinel and the boot count file
   │      └─ sync, losetup --detach
   ├─ measureImage         the predicted PCR banks, when Secure Boot is on
   └─ publishManifest      the signed measurement manifest, when a manifest key is named
@@ -302,6 +314,9 @@ What persists: the image, the staged media directory, the U-Boot output
    else, so every boot logs "Cannot persist EFI variables without system
    partition". The chain depends on no persisted variable — PK/KEK/db are
    compiled in and the UKI is found by path.
+6. **The boot count file is not protected.** Anyone with the card can arm it and
+   can write the staged image. U-Boot still refuses an image that db does not
+   accept, and PCR 4 records which one it started.
 
 ## 7. What this feature deliberately does not do
 

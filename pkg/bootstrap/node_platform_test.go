@@ -211,7 +211,10 @@ func TestNodePlatform_Rejections(t *testing.T) {
 		"generic with model":   {func(n *NodeConfig) { n.Platform = ""; n.Serial = "" }, "model"},
 		"generic with serial":  {func(n *NodeConfig) { n.Platform = ""; n.Model = "" }, "serial"},
 		"generic boot model":   {func(n *NodeConfig) { n.Platform = ""; n.Model = ""; n.Serial = ""; n.BootModel = BootModelSD }, "boot_model"},
-		"generic NBD root":     {func(n *NodeConfig) { n.Platform = ""; n.Model = ""; n.Serial = ""; n.BootModel = BootModelDisklessNBD }, "boot_model"},
+		"generic aarch64 NBD root": {func(n *NodeConfig) {
+			n.Platform, n.Model, n.Serial = "", "", ""
+			n.Architecture, n.BootModel = ArchitectureAArch64, BootModelDisklessNBD
+		}, "boot_model"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -224,6 +227,94 @@ func TestNodePlatform_Rejections(t *testing.T) {
 			assert.Equal(t, "pi1", platformErr.Hostname)
 			assert.Contains(t, platformErr.Error(), tc.field)
 		})
+	}
+}
+
+// genericNBDWorker is a generic worker whose root is an NBD export.
+func genericNBDWorker(architecture string) NodeConfig {
+	return NodeConfig{Hostname: "nbd1", Role: RoleWorker, MACs: []string{"aa:bb:cc:dd:ee:11"}, Architecture: architecture, BootModel: BootModelDisklessNBD}
+}
+
+func TestNodePlatform_GenericDisklessNBD(t *testing.T) {
+	for _, architecture := range []string{"", ArchitectureX86_64} {
+		cfg := configWith(genericNBDWorker(architecture))
+		cfg.Deployer.NetbootMediaDir = netbootBuild(t, false, false, container.MediaSetX86_64)
+		require.NoError(t, cfg.Validate(), "architecture %q: the set's installer installs the root, so the set needs no diskless root", architecture)
+
+		infos := toDiscoveredNodeInfos([]DiscoveredNode{{NodeConfig: cfg.Nodes[1], DiscoveredMACs: cfg.Nodes[1].MACs}})
+		assert.Equal(t, BootModelDisklessNBD, infos[0].BootModel, "the container learns the boot model")
+		assert.Equal(t, "x86_64", infos[0].Architecture)
+	}
+
+	cfg := configWith(genericNBDWorker(ArchitectureAArch64))
+	var platformErr ErrInvalidNodePlatform
+	require.ErrorAs(t, cfg.Validate(), &platformErr, "a generic aarch64 node")
+	assert.Equal(t, "nbd1", platformErr.Hostname)
+	assert.Equal(t, "boot_model", platformErr.Field)
+	assert.Equal(t, BootModelDisklessNBD, platformErr.Value)
+	assert.Contains(t, platformErr.Reason, "needs architecture x86_64")
+	assert.Contains(t, platformErr.Reason, "this node is aarch64")
+}
+
+// A diskless-nbd node takes its NBD boot parameters from the boot server, so
+// it boots over the network: named or by default, and never by virtual media.
+func TestNodePlatform_DisklessNBDNeedsNetworkBoot(t *testing.T) {
+	validate := func(bootMethod string) error {
+		node := genericNBDWorker("")
+		node.BMCAddress = "192.0.2.21"
+		node.BootMethod = bootMethod
+		cfg := configWith(node)
+		cfg.Deployer.NetbootMediaDir = netbootBuild(t, false, false, container.MediaSetX86_64)
+		return cfg.Validate()
+	}
+	require.NoError(t, validate(BootMethodPXE))
+	require.NoError(t, validate(""), "a node that names no boot method boots over the network")
+	unnamed := genericNBDWorker("")
+	assert.Equal(t, BootMethodPXE, unnamed.EffectiveBootMethod())
+
+	var platformErr ErrInvalidNodePlatform
+	require.ErrorAs(t, validate(BootMethodVirtualMedia), &platformErr)
+	assert.Equal(t, "nbd1", platformErr.Hostname)
+	assert.Equal(t, "boot_model", platformErr.Field)
+	assert.Equal(t, BootModelDisklessNBD, platformErr.Value)
+	assert.Contains(t, platformErr.Reason, "virtual-media cannot hand the node its NBD boot parameters")
+
+	for _, model := range []string{"", BootModelDiskless} {
+		node := NodeConfig{Hostname: "other", BootModel: model, BootMethod: BootMethodVirtualMedia}
+		assert.NoError(t, node.validatePlatform(), "boot model %q: only diskless-nbd is refused", model)
+	}
+}
+
+// In a FIPS process no diskless-nbd node passes: an aarch64 one for its
+// architecture, an x86_64 one because the build has no tunnel for its root.
+func TestNodePlatform_FIPSDisklessNBDNeedsX86_64(t *testing.T) {
+	t.Cleanup(fipsmode.SetForTesting(func() bool { return true }))
+
+	pi := piWorker()
+	pi.BootModel = BootModelDisklessNBD
+	for name, tc := range map[string]struct {
+		node    NodeConfig
+		missing string
+		not     string
+	}{
+		"raspberry pi":    {pi, "needs architecture x86_64", "tunnel"},
+		"generic aarch64": {genericNBDWorker(ArchitectureAArch64), "needs architecture x86_64", "tunnel"},
+		"generic default": {genericNBDWorker(""), "no approved tunnel", "architecture"},
+		"generic x86_64":  {genericNBDWorker(ArchitectureX86_64), "no approved tunnel", "architecture"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var platformErr ErrInvalidNodePlatform
+			require.ErrorAs(t, tc.node.validatePlatform(), &platformErr)
+			assert.Equal(t, tc.node.Hostname, platformErr.Hostname)
+			assert.Equal(t, "boot_model", platformErr.Field)
+			assert.Contains(t, platformErr.Reason, "FIPS build")
+			assert.Contains(t, platformErr.Reason, tc.missing)
+			assert.NotContains(t, platformErr.Reason, tc.not)
+		})
+	}
+
+	for _, node := range []NodeConfig{piWorker(), {Hostname: "disk"}, {Hostname: "ram", BootModel: BootModelDiskless}} {
+		assert.NoError(t, node.validatePlatform(), "%s: only diskless-nbd depends on the FIPS mode", node.Hostname)
 	}
 }
 

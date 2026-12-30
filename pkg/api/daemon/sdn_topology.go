@@ -15,22 +15,30 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -155,21 +163,79 @@ func (src topologySource) everyHost(ctx context.Context, self topology.Host) ([]
 // grant is not verified. It does not say why.
 var errWholeTopologyDenied = status.Error(codes.PermissionDenied, "the topology of every tenant needs sdn:read in the system tenant")
 
+// topologyScope is the scope GetNetworkTopology needs on every transport.
+const topologyScope = "sdn:read"
+
+// topologyCaller is callerTenant for the topology. A token without scopes has
+// no grant on the context, only the tenant in which the IAM policy enforcement
+// point allowed it one permission: decided reports a caller it allowed
+// sdn:read. A caller it allowed another permission is not bound.
+func topologyCaller(ctx context.Context) (tenantID string, bound, decided bool) {
+	if tenantID, bound = callerTenant(ctx); bound {
+		return tenantID, true, false
+	}
+	for _, pepTenant := range []func(context.Context, string) (string, bool){quic.PEPTenantForScope, mcp.PEPTenantForScope} {
+		if tenantID, ok := pepTenant(ctx, topologyScope); ok {
+			return tenantID, true, true
+		}
+	}
+	return "", false, false
+}
+
 // authorizeWhole admits a caller of the system tenant, systemTenantID, to the
-// topology of every tenant. The gRPC interceptor has checked the scope of a
-// token. It checks no permission of a client certificate, so the certificate's
-// stored user is decided here as on QUIC, by CheckPeerPermission. A user or a
+// topology of every tenant. A token needs the scope sdn:read: the gRPC
+// interceptor and the daemon's REST guard have checked it, and it is required
+// here of a QUIC, MCP or web caller. The grant of a client certificate is a
+// wildcard that says nothing of its user, so on every transport the
+// certificate's stored user is decided by CheckPeerPermission. A user or a
 // grant that cannot be read is a refusal.
 func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID string) error {
 	if grant, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		if leaf, ok := restCertificate(ctx); ok {
+			return src.authorizeCertificate(ctx, systemTenantID, leafUserMatcher(leaf, grant.Subject))
+		}
 		return nil
 	}
-	identity := IdentityFromContext(ctx)
-	if identity == nil || identity.ID == "" || src.peers == nil {
+	if grant, ok := quic.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		if token, _ := quic.TokenFromContext(ctx); token == "" {
+			return src.authorizeCertificate(ctx, systemTenantID,
+				leafUserMatcher(verifiedLeaf(quic.ConnectionTLS(ctx)), grant.Subject))
+		}
+		return requireTopologyScope(grant)
+	}
+	if grant, ok := mcp.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		if mcp.TokenFromContext(ctx) == "" {
+			state, _, _ := channelbind.ConnectionTLS(ctx)
+			return src.authorizeCertificate(ctx, systemTenantID, leafUserMatcher(verifiedLeaf(state), grant.Subject))
+		}
+		return requireTopologyScope(grant)
+	}
+	if identity := IdentityFromContext(ctx); identity != nil {
+		return src.authorizeCertificate(ctx, systemTenantID,
+			subjectUserMatcher(identity.ID, identity.Name, certificateSubjectIsEmail(identity)))
+	}
+	if grant, ok := webiam.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		return requireTopologyScope(grant)
+	}
+	return errWholeTopologyDenied
+}
+
+// requireTopologyScope refuses a token's grant without sdn:read.
+func requireTopologyScope(grant *platformtoken.AuthorizedContext) error {
+	if grant.RequireScope(topologyScope) != nil {
 		return errWholeTopologyDenied
 	}
-	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID,
-		certificateUserMatcher(identity.ID, certificateSubjectIsEmail(identity)))
+	return nil
+}
+
+// authorizeCertificate admits a client certificate whose stored user in the
+// system tenant has sdn:read. match finds that user; nil is a certificate that
+// names none, and a refusal.
+func (src topologySource) authorizeCertificate(ctx context.Context, systemTenantID string, match func(*sdkiam.User) bool) error {
+	if match == nil || src.peers == nil {
+		return errWholeTopologyDenied
+	}
+	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID, match)
 	if !ok {
 		return errWholeTopologyDenied
 	}
@@ -183,6 +249,34 @@ func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID str
 		return errWholeTopologyDenied
 	}
 	return nil
+}
+
+// verifiedLeaf is the client certificate the connection verified, or nil.
+func verifiedLeaf(state *tls.ConnectionState) *x509.Certificate {
+	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return state.VerifiedChains[0][0]
+}
+
+// leafUserMatcher is subjectUserMatcher for the certificate leaf; it is nil
+// without one.
+func leafUserMatcher(leaf *x509.Certificate, subject string) func(*sdkiam.User) bool {
+	if leaf == nil {
+		return nil
+	}
+	return subjectUserMatcher(subject, leaf.Subject.CommonName, slices.Contains(leaf.EmailAddresses, subject))
+}
+
+// subjectUserMatcher matches the stored user a certificate's subject names: by
+// email when it is an email of the certificate, by username when it is its
+// common name. The mTLS adapter also takes a subject from the serial number or
+// a DNS name. Those name no user, so the matcher is nil.
+func subjectUserMatcher(subject, commonName string, isEmail bool) func(*sdkiam.User) bool {
+	if subject == "" || (!isEmail && subject != commonName) {
+		return nil
+	}
+	return certificateUserMatcher(subject, isEmail)
 }
 
 // setTopologySource sets what GetNetworkTopology reads beside the switch.
@@ -234,7 +328,7 @@ var topologyHostOrder = pageOrder[topology.Host]{
 // gets its own part; the host's own operator and a caller of the system tenant
 // with sdn:read get the whole.
 func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
-	caller, bound := callerTenant(ctx)
+	caller, bound, decided := topologyCaller(ctx)
 	if !bound {
 		if err := admitUnboundCaller(ctx); err != nil {
 			return nil, err
@@ -247,7 +341,7 @@ func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.Get
 	if client == nil {
 		return nil, errOVSUnavailable
 	}
-	if bound && tenant.IsSystemTenant(s.systemTenantID, caller) {
+	if bound && !decided && tenant.IsSystemTenant(s.systemTenantID, caller) {
 		if err := src.authorizeWhole(ctx, caller); err != nil {
 			return nil, err
 		}

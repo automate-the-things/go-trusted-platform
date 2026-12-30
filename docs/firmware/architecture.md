@@ -86,7 +86,7 @@ recoverable by deleting a file, a corrupt live variable store is a service call.
 | Live-firmware (efivarfs) enrollment, status read, verify-before-enforce gate | `pkg/uefi/efivars_enroll.go`, `efivars_status.go` | this repo |
 | Raw runtime EFI variable read/write/delete/list; `TRUSTED_PLATFORM` marker | `pkg/uefi/firmware/efivars.go`, `trusted_platform.go` | this repo |
 | Load options: the content of a `Boot####` variable, encoded and decoded | `pkg/uefi/bootentry.go` | this repo |
-| Starting a staged image once, by the firmware's own means | `pkg/bootonce/bootonce.go`, `uefi.go` | this repo |
+| Starting a staged image once, by the firmware's own means | `pkg/bootonce/bootonce.go`, `uefi.go`, `uboot.go` | this repo |
 | PK/KEK/DB generation, key paths, remote DB signer, module-signing key | `pkg/secureboot/keychain.go`, `kms_signer.go`, `modulekey.go` | this repo (**keys live in go-xkms**, see below) |
 | UKI construction (Go PE patcher and objcopy) and parsing | `pkg/uki/builder.go`, `builder_objcopy.go`, `parser.go`, `pe.go` | this repo |
 | Authenticode PE/COFF signing, verification, certificate extraction | `pkg/authenticode/authenticode.go`, `pe.go` | this repo |
@@ -198,8 +198,9 @@ work, minus the writes.
 `pkg/bootonce` makes the firmware start a staged image once and leaves the
 default image as it is, so any reset after that start brings the default back.
 `bootonce.Firmware` has three operations: `Arm`, `Disarm` and `StartedOnce`. The
-package has one implementation, for UEFI, and no caller yet: `platformd` does
-not arm a start.
+package has an implementation for UEFI, described here, and one for U-Boot's boot
+count file ([factory-image](../factory-image/architecture.md)). It has no caller
+yet: `platformd` does not arm a start.
 
 ```
 Arm          write Boot####  "Trusted Platform (next)", not in BootOrder
@@ -226,7 +227,9 @@ Disarm       delete BootNext if it names that entry, then the entry
 
 `bootonce.Select` takes the first mechanism the node has. With none it returns
 `ErrBootOnceUnsupported`; it never falls back to starting the default entry. The
-UEFI mechanism is present when efivarfs is available and `BootCurrent` is set.
+UEFI mechanism is present when efivarfs is available and `BootCurrent` is set. The
+U-Boot mechanism is present when the boot count file is. U-Boot offers EFI
+variables too, so on a U-Boot board the caller names that mechanism first.
 
 ### 5.5 What is persisted where
 

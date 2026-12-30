@@ -755,6 +755,8 @@ func (r *ToolRegistry) registerSDNTools() {
 		},
 	})
 
+	r.registerSDNTopologyTool()
+
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "sdn_create_bridge",
 		Description: "Create an OVS bridge",
@@ -1487,6 +1489,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeSDNSetPortState(ctx, args)
 	case "sdn_list_bridges":
 		return r.executeSDNListBridges(ctx, args)
+	case sdnTopologyTool:
+		return r.executeSDNGetTopology(ctx, args)
 	case "sdn_create_bridge":
 		return r.executeSDNCreateBridge(ctx, args)
 	case "sdn_delete_bridge":

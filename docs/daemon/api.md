@@ -357,7 +357,8 @@ routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 | `0x55` | `OpMessagingCategory` | Messaging through the composed go-quicbaas SDK; sub-opcodes `MessagingSub*` `0x01`–`0x08`, scopes `messaging:read`/`messaging:write`/`messaging:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api.md](../objectstorage/api.md)) |
 | `0x61` | `OpDNSCategory` | DNS sub-operations ([`docs/dns/api.md`](../dns/api.md)) |
-| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned and refused as unclassified |
+| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65` and `0x68` are unassigned and refused as unclassified |
+| `0x6A` | `OpSDNGetTopology` | The network topology of every host (`SDNService.GetNetworkTopology`), scope `sdn:read`; the other SDN opcodes fill `0x40`–`0x4F` |
 | `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
 | `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony) |
@@ -587,8 +588,17 @@ to start when either mount fails (`ErrTransportConstructionFailed`).
 **The daemon REST SDN routes check the RPC's scope.** `SetSDNService`
 (`pkg/api/daemon/rest_sdn.go`) mounts the SDN handlers (`pkg/api/rest/sdn_handlers.go`,
 absolute `/api/v1/sdn` paths) on a matcher-less subrouter behind the REST scope
-guard: bridges, ports, flows, VLANs, policies and zones. Each route needs the
-`sdn` scope the gRPC catalog gives its `SDNService` rpc:
+guard: bridges, ports, flows, VLANs, policies, zones and the network topology
+(`GET /api/v1/sdn/topology`; `OpSDNGetTopology` on QUIC and `sdn_get_topology`
+on MCP). A tenant's caller gets only its own part of the topology. A caller of
+the system tenant gets every tenant's: a token by the scope `sdn:read`, or, when
+it carries no scopes, by the IAM policy decision in its tenant; a client
+certificate only when its stored IAM user has `sdn:read`, on every transport.
+The page is `?pagination.page=2&pagination.pageSize=50`, or the same fields in a
+JSON body of at most 64 KiB; the query wins. The web service serves the same
+route, with the same query, to any authenticated caller with `sdn:read`, while
+its other SDN routes need the admin role. Each route needs the `sdn` scope the
+gRPC catalog gives its `SDNService` rpc:
 
 | Routes | Scope |
 |--------|-------|
