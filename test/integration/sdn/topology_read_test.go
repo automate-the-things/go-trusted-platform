@@ -20,11 +20,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -45,6 +47,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testenv"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 const (
@@ -73,10 +77,30 @@ const (
 	topoStale = 91 * time.Second
 )
 
+// topoWholeRefusal is the daemon's answer to a caller of the system tenant
+// whose sdn:read is not verified.
+const topoWholeRefusal = "rpc error: code = PermissionDenied desc = " +
+	"the topology of every tenant needs sdn:read in the system tenant"
+
+// topoRefusals is how each transport of the devcontainer refuses the whole
+// topology: what its adapter's error starts with. Each ends with
+// topoWholeRefusal, which is all that gRPC says. The devcontainer issues no
+// platform token, so on these the caller is the admin certificate, and no
+// sdn:read is verified for it. The other two, Unix and the command, reach the
+// daemon's local socket as the host's operator.
+var topoRefusals = map[string]string{
+	"gRPC": topoWholeRefusal,
+	"REST": fmt.Sprintf("REST API error (status %d): ", http.StatusForbidden),
+	"QUIC": fmt.Sprintf("QUIC error (0x%02x): ", quicwire.StatusPermissionDenied),
+	"MCP":  fmt.Sprintf("MCP error (%d): ", mcpwire.PermissionDenied),
+}
+
 // TestSDNTopologyMultiProtocol builds two bridges joined by a patch pair, one
 // with an instance's port, on the daemon's switch and reads them over every
-// transport and with the command: each gives the same hosts, bridges, ports
-// and links.
+// transport and with the command. The host's operator gets the same hosts,
+// bridges, ports and links over the local socket and with the command, and a
+// caller with sdn:read gets them from the service on the same switch. A caller
+// without it is refused in the same words on gRPC, REST, QUIC and MCP.
 func TestSDNTopologyMultiProtocol(t *testing.T) {
 	requireOVS(t)
 
@@ -94,7 +118,7 @@ func TestSDNTopologyMultiProtocol(t *testing.T) {
 		"add-port", outer, toInner, "--", "set", "Interface", toInner, "type=patch", "options:peer="+toOuter)
 	addInstancePort(t, "", inner, instance, "vm-1", topoTenantA)
 
-	reader := NewSDNGRPCAdapter()
+	reader := NewSDNUnixAdapter()
 	ctx := setupZoneAdapter(t, reader)
 	var want *platformv1.NetworkTopology
 	var readErr error
@@ -136,12 +160,48 @@ func TestSDNTopologyMultiProtocol(t *testing.T) {
 		t.Run(adapter.Name(), func(t *testing.T) {
 			ctx := setupZoneAdapter(t, adapter)
 			topo, err := adapter.GetNetworkTopology(ctx)
+			if refusal, refused := topoRefusals[adapter.Name()]; refused {
+				require.Error(t, err)
+				assert.Nil(t, topo)
+				assert.True(t, strings.HasPrefix(err.Error(), refusal), "%q starts with %q", err, refusal)
+				assert.True(t, strings.HasSuffix(err.Error(), topoWholeRefusal), "%q ends with %q", err, topoWholeRefusal)
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, topo)
 			got := partOfBridges(topo, inner, outer)
 			assert.True(t, proto.Equal(want, got), "want %s\ngot  %s", protojson.Format(want), protojson.Format(got))
 		})
 	}
+
+	t.Run("CallerWithScope", func(t *testing.T) {
+		client, err := ovs.NewClient(ovsdbSocketPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, client.Close()) })
+		require.NoError(t, client.Connect(ctx))
+		svc, err := daemon.NewSDNService(ovsdbSocketPath, daemon.WithOVSClient(client),
+			daemon.WithSDNSystemTenant(topoSystemTenant))
+		require.NoError(t, err)
+		resp, err := svc.GetNetworkTopology(
+			grpcapi.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{
+				Subject: "reader", TenantID: topoSystemTenant, Scopes: []string{"sdn:read"}}),
+			&platformv1.GetNetworkTopologyRequest{})
+		require.NoError(t, err)
+
+		got := partOfBridges(resp.GetTopology(), inner, outer)
+		require.Len(t, got.Hosts, 1)
+		// This service is in no cluster and names the host by its hostname;
+		// the daemon may name it by its node id.
+		own := got.Hosts[0].Id
+		got.Hosts[0].Id, got.Hosts[0].Name = host.Id, host.Name
+		for _, l := range got.Links {
+			for _, end := range []*platformv1.TopologyLinkEnd{l.A, l.B} {
+				require.Equal(t, own, end.GetHostId())
+				end.HostId = host.Id
+			}
+		}
+		assert.True(t, proto.Equal(want, got), "want %s\ngot  %s", protojson.Format(want), protojson.Format(got))
+	})
 }
 
 // partOfBridges is what topo has of the named bridges, without the time each
