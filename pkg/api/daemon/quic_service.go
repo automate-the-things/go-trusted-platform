@@ -656,9 +656,13 @@ func (h *QUICServiceHandler) HandleRequest(ctx context.Context, req *quicwire.Re
 	// ranges) in payload[0]; handleVMServiceOperation routes each to its
 	// handler. 0x60 and 0x61 are the object storage and DNS categories
 	// above. 0x66/0x67 are attestation manifest list/delete (below);
-	// 0x62-0x65, 0x68 and 0x6A are unassigned.
+	// 0x6A is the SDN topology (below); 0x62-0x65 and 0x68 are unassigned.
 	case req.Opcode == quicwire.OpVMExtendedCategory:
 		return h.handleVMServiceOperation(ctx, req)
+
+	// SDN topology (0x6A), outside the full SDN range 0x40-0x4F.
+	case req.Opcode == quicwire.OpSDNGetTopology:
+		return h.handleSDNOperation(ctx, req)
 
 	// Attestation manifest list/delete (0x66, 0x67; #1686, ruling 931).
 	case req.Opcode == quicwire.OpAttestListManifests || req.Opcode == quicwire.OpAttestDeleteManifest:

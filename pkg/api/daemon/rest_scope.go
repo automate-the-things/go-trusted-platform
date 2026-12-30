@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"net/http"
 	"strings"
 
@@ -288,6 +289,12 @@ func (a restScopeAuthorization) authorize(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), restCallerKey{}, caller)
 		ctx = grpcapi.ContextWithAuthorizedContext(ctx, caller)
+		// The guard authenticates a request without a bearer token by its
+		// client certificate; a service that decides the certificate's user
+		// must not take its wildcard grant for a token's.
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			ctx = context.WithValue(ctx, restCertificateKey{}, verifiedLeaf(r.TLS))
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -303,4 +310,15 @@ type restCallerKey struct{}
 func restCaller(r *http.Request) (*platformtoken.AuthorizedContext, bool) {
 	caller, ok := r.Context().Value(restCallerKey{}).(*platformtoken.AuthorizedContext)
 	return caller, ok && caller != nil
+}
+
+// restCertificateKey is the request context key of the client certificate
+// that authenticated a caller without a bearer token.
+type restCertificateKey struct{}
+
+// restCertificate returns the client certificate that authenticated the REST
+// caller; ok is false for a caller with a bearer token.
+func restCertificate(ctx context.Context) (leaf *x509.Certificate, ok bool) {
+	leaf, ok = ctx.Value(restCertificateKey{}).(*x509.Certificate)
+	return leaf, ok
 }

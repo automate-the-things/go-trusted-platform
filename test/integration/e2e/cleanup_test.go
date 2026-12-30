@@ -42,18 +42,25 @@ func TestCleanupToleratesUnbuiltVMs(t *testing.T) {
 	require.NotPanics(t, func() { Cleanup(t, infra) })
 }
 
-// TestTPMStateUnderTempDir starts the TPMs of both VMs with the real swtpm:
-// their state and sockets are under the temporary directory, outside the
-// workspace a host's AppArmor profile can refuse swtpm (#3806), they outlive
-// the subtest that starts them, and nothing is left when the run ends.
-func TestTPMStateUnderTempDir(t *testing.T) {
-	temp, err := filepath.Abs(os.TempDir())
+// TestTPMStateOutsideWorkspace starts the TPMs of both VMs with the real
+// swtpm: their state and sockets are under the run's TPM directory, outside
+// the workspace a host's AppArmor profile can refuse swtpm (#3806), they
+// outlive the subtest that starts them, and nothing is left when the run ends.
+// The TPM directory need not be under TMPDIR: socktest.Dir keeps it short.
+func TestTPMStateOutsideWorkspace(t *testing.T) {
+	workspace, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(workspace, "go.mod"), "the workspace is the module's root")
+	workspace, err = filepath.EvalSymlinks(workspace)
 	require.NoError(t, err)
 
 	var tpmDir string
 	ran := t.Run("run", func(t *testing.T) {
 		infra := newTestInfrastructure(t, DefaultTestConfig())
 		tpmDir = infra.TPMDir
+		resolved, err := filepath.EvalSymlinks(tpmDir)
+		require.NoError(t, err)
+		require.False(t, isUnder(resolved, workspace), "%s is in the workspace %s", resolved, workspace)
 		t.Cleanup(func() {
 			cleanupVM(t, infra.Logger, "server", nil, infra.ServerTPM)
 			cleanupVM(t, infra.Logger, "client", nil, infra.ClientTPM)
@@ -72,12 +79,17 @@ func TestTPMStateUnderTempDir(t *testing.T) {
 			require.NoError(t, waitForSocket(t, tpm.SocketPath(), 30*time.Second))
 			assert.True(t, tpm.IsInitialized())
 			for _, path := range []string{tpm.StateDir(), tpm.SocketPath()} {
-				assert.True(t, strings.HasPrefix(path, temp+string(os.PathSeparator)), "%s is not under %s", path, temp)
+				assert.True(t, isUnder(path, tpmDir), "%s is not under %s", path, tpmDir)
 			}
 		}
 	})
 	require.True(t, ran, "the run failed")
 	assert.NoDirExists(t, tpmDir, "the TPM state must be removed after the run")
+}
+
+// isUnder reports whether path is dir or is below it.
+func isUnder(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
 }
 
 // TestCleanupToleratesNilInfrastructure covers SetupTestInfrastructure

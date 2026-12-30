@@ -1593,10 +1593,13 @@ integration-test-ca-quicbaas-adapter: build-devcontainer
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
 	@docker run --rm --privileged \
 		--name go-trusted-platform-ca-quicbaas-adapter-test \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):/workspace \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=0 \
 		$(DEVCONTAINER_IMAGE) \
 		go test -v $(TEST_BUILD_TAGS_ARG) -count=1 -parallel 1 -timeout 10m ./pkg/store/datastore/...
@@ -2113,6 +2116,10 @@ GO_MODULE_CACHE := $(if $(GO_CMD),$(shell go env GOMODCACHE),$(or $(GOMODCACHE),
 # The source tree is mounted at BOTH paths on purpose: -w is the
 # $(SOURCES_BASE) path, while the runner script is invoked by its
 # /workspace path. Collapsing them breaks one or the other.
+#
+# /tmp has a size and temporary files go to the anonymous volume /var/tmp:
+# files in a tmpfs count as the container's memory (#4353). compose.yaml's
+# integration service does the same.
 define run-integration-suite
 	@echo "Running $(1) integration tests in the development container..."
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
@@ -2121,12 +2128,15 @@ define run-integration-suite
 		--memory $(IT_MEMORY) --memory-swap $(IT_MEMORY) \
 		$(if $(CI_CGROUP_PARENT),--cgroup-parent $(CI_CGROUP_PARENT)) \
 		--device /dev/net/tun:/dev/net/tun \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):$(SOURCES_BASE)/go-trusted-platform \
 		-v $(PWD):/workspace \
 		-v $(GO_MODULE_CACHE):/go/pkg/mod \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w $(SOURCES_BASE)/go-trusted-platform \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=1 \
 		-e GOTOOLCHAIN=auto \
 		-e GOWORK=off \
@@ -4360,7 +4370,7 @@ IPSEC_SUITE_ENV := --init \
 	-e IPSEC_VM_KERNEL=/workspace/$(IPSEC_WORK_DIR)/vm/Image \
 	-e IPSEC_VM_INITRD=/workspace/$(IPSEC_WORK_DIR)/vm/initrd.gz \
 	-e IPSEC_TEST_ARM64=/workspace/$(IPSEC_WORK_DIR)/ipsec-arm64.test \
-	-e IPSEC_WORK_DIR=/tmp/ipsec-integration
+	-e IPSEC_WORK_DIR=/var/tmp/ipsec-integration
 
 .PHONY: ipsec-peer-rootfs
 ## ipsec-peer-rootfs: Export the ipsec suite's Alpine peer root filesystems (amd64, arm64) with the strongSwan apks installed

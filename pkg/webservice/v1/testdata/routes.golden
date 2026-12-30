@@ -123,6 +123,7 @@ GET /api/v1/cache/stats
 GET /api/v1/capabilities
 GET /api/v1/compute/containers
 GET /api/v1/compute/containers/{id}
+GET /api/v1/compute/containers/{id}/logs
 GET /api/v1/compute/containers/{id}/metrics
 GET /api/v1/compute/images
 GET /api/v1/compute/images/
@@ -130,6 +131,7 @@ GET /api/v1/compute/images/status
 GET /api/v1/compute/images/{repository:.+}
 GET /api/v1/compute/vms
 GET /api/v1/compute/vms/{id}
+GET /api/v1/compute/vms/{id}/logs
 GET /api/v1/compute/vms/{id}/metrics
 GET /api/v1/compute/vms/{id}/snapshots
 GET /api/v1/compute/vms/{id}/snapshots/{snapshotId}
@@ -301,6 +303,7 @@ GET /api/v1/sdn/gateway/perf/conntrack
 GET /api/v1/sdn/gateway/perf/datapath
 GET /api/v1/sdn/policies
 GET /api/v1/sdn/policies/{id}
+GET /api/v1/sdn/topology
 GET /api/v1/sdn/vlans
 GET /api/v1/sdn/zones
 GET /api/v1/switches/{switch}/ports

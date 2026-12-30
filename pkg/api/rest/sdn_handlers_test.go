@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -33,6 +34,10 @@ type recordingSDN struct {
 func (s *recordingSDN) record(rpc string, req proto.Message) error {
 	s.rpc, s.req = rpc, req
 	return s.err
+}
+
+func (s *recordingSDN) GetNetworkTopology(_ context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	return &platformv1.GetNetworkTopologyResponse{}, s.record("GetNetworkTopology", req)
 }
 
 func (s *recordingSDN) CreateBridge(_ context.Context, req *platformv1.CreateBridgeRequest) (*platformv1.CreateBridgeResponse, error) {
@@ -159,6 +164,8 @@ type sdnRoute struct {
 // sdnRoutes is the daemon's SDNService route table, as the SDK's REST
 // transport (sdk/go/transport/rest/sdn.go) addresses it.
 var sdnRoutes = []sdnRoute{
+	{http.MethodGet, "/api/v1/sdn/topology", `{"pagination":{"page":2,"pageSize":10}}`, "GetNetworkTopology",
+		&platformv1.GetNetworkTopologyRequest{Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}}},
 	{http.MethodPost, "/api/v1/sdn/bridges", `{"config":{"name":"br0","mtu":9000}}`, "CreateBridge",
 		&platformv1.CreateBridgeRequest{Config: &platformv1.BridgeConfig{Name: "br0", Mtu: 9000}}},
 	{http.MethodGet, "/api/v1/sdn/bridges", "", "ListBridges", &platformv1.ListBridgesRequest{}},
@@ -222,6 +229,17 @@ func TestSDNHandlers_RoutesDecodeTheProtoRequest(t *testing.T) {
 			assert.True(t, proto.Equal(route.want, svc.req), "got %v", svc.req)
 		})
 	}
+}
+
+// A topology request over the body limit is refused after limit bytes of it
+// are read, and the service is not called.
+func TestSDNHandlers_TopologyBodyLimit(t *testing.T) {
+	t.Parallel()
+	svc := &recordingSDN{}
+	rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/topology", strings.Repeat(" ", MaxTopologyRequestBytes)+"{}")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "too large")
+	assert.Empty(t, svc.rpc)
 }
 
 func TestSDNHandlers_ResponseIsProtoJSON(t *testing.T) {
@@ -442,15 +460,13 @@ func TestSDNHandlers_NilServiceAnswers503(t *testing.T) {
 	}
 }
 
-// The old daemon-only routes are gone: the SDK never addressed them and no
-// RPC backs the topology view.
+// The old daemon-only routes are gone: the SDK never addressed them.
 func TestSDNHandlers_RetiredRoutesAreNotServed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/v1/sdn/topology"},
 		{http.MethodDelete, "/api/v1/sdn/flows/flow-1"},
 		{http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
 		{http.MethodDelete, "/api/v1/sdn/bridges/br0/flows/flow-1"},

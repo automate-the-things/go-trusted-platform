@@ -23,12 +23,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 )
@@ -107,7 +109,11 @@ func protoRPCStatus[Svc any, Req any, PReq interface {
 		if !out.decodeProto(w, r, req) {
 			return
 		}
-		params := r.URL.Query()
+		params, err := queryParams(r)
+		if err != nil {
+			out.writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		for name, value := range mux.Vars(r) {
 			params.Set(name, value)
 		}
@@ -131,6 +137,37 @@ func protoRPCStatus[Svc any, Req any, PReq interface {
 // =============================================================================
 // URL Parameters
 // =============================================================================
+
+// DecodeQueryParams sets the fields of msg that the query string of r names,
+// by the rules of the daemon's own routes: a web service route that calls it
+// reads a query as the daemon does.
+func DecodeQueryParams(r *http.Request, msg proto.Message) error {
+	params, err := queryParams(r)
+	if err != nil {
+		return err
+	}
+	return decodeProtoParams(params, msg.ProtoReflect())
+}
+
+// queryParams parses the query string of r. One that does not parse is an
+// error: r.URL.Query drops the parameters it cannot read, so the request
+// would be served as if they were not given.
+func queryParams(r *http.Request) (url.Values, error) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, ErrInvalidQueryParameter{Name: "query string", Value: r.URL.RawQuery, Reason: err.Error()}
+	}
+	return params, nil
+}
+
+// limitBody serves next with a request body of at most limit bytes; reading
+// past it fails, so the decoder answers 400 and holds no more than limit.
+func limitBody(limit int64, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next(w, r)
+	}
+}
 
 // decodeProtoParams sets the request fields that URL parameters name. A
 // parameter is a field's proto name or JSON name (num_bytes or numBytes); a
@@ -184,6 +221,9 @@ func setProtoParam(msg protoreflect.Message, field protoreflect.FieldDescriptor,
 		return ErrInvalidQueryParameter{Name: name, Value: strings.Join(values, ","), Reason: "given more than once"}
 	}
 	parse, ok := protoParamParsers[field.Kind()]
+	if field.Message() != nil && field.Message().FullName() == timestampName {
+		parse, ok = parseTimestampParam, true
+	}
 	if !ok {
 		return ErrInvalidQueryParameter{Name: name, Value: strings.Join(values, ","), Reason: "a " + field.Kind().String() + " field cannot be a URL parameter"}
 	}
@@ -228,6 +268,17 @@ var protoParamParsers = map[protoreflect.Kind]protoParamParser{
 	protoreflect.StringKind: parseStringParam,
 	protoreflect.EnumKind:   parseEnumParam,
 	protoreflect.Uint32Kind: parseUint32Param,
+}
+
+// timestampName is the message a time parameter (RFC 3339) sets.
+var timestampName = (*timestamppb.Timestamp)(nil).ProtoReflect().Descriptor().FullName()
+
+func parseTimestampParam(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return protoreflect.Value{}, false
+	}
+	return protoreflect.ValueOfMessage(timestamppb.New(at).ProtoReflect()), true
 }
 
 func parseBoolParam(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
