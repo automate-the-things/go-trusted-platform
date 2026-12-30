@@ -191,6 +191,19 @@ func TestBMCReplies_DecodeTheServerShapes(t *testing.T) {
 	}
 }
 
+func TestBMCDiscoverMACs_ReadsTheProfileRoute(t *testing.T) {
+	var call bmcUsersCall
+	a := bmcUsersServer(t, &call, http.StatusOK, `{"code":200,"success":true,"payload":{"macs":["00:25:90:aa:bb:01"]}}`)
+
+	if err := a.Connection().Invoke(context.Background(), platformv1.BMCService_DiscoverMACs_FullMethodName,
+		&platformv1.BMCDiscoverMACsRequest{ProfileId: 42}, &platformv1.BMCDiscoverMACsResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if call.method != http.MethodGet || call.path != "/api/v1/bmc/42/macs" {
+		t.Errorf("request = %s %s, want GET /api/v1/bmc/42/macs", call.method, call.path)
+	}
+}
+
 func TestBMCProvisionStatus_EveryStageKeepsItsStateAndTimes(t *testing.T) {
 	for stage, want := range map[string]platformv1.BMCProvisioningStatus{
 		"pending":      platformv1.BMCProvisioningStatus_BMC_PROVISIONING_STATUS_PENDING,
