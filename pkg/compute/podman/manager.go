@@ -173,6 +173,13 @@ func (m *podmanManager) Initialize(ctx context.Context) error {
 	m.runtime = runtime
 	m.initialized.Store(true)
 
+	// The containers of an earlier process count against MaxContainers too.
+	loaded, err := m.ListContainers(ctx, true)
+	if err != nil {
+		return err
+	}
+	m.containerCount.Store(int64(len(loaded)))
+
 	m.logger.Info("embedded container runtime initialized")
 	return nil
 }

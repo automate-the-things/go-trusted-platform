@@ -98,8 +98,9 @@ type QEMUOrchestrator struct {
 	// Nil means through sysfs. Overridable seam for tests.
 	openGPUConfig func(path string) (pciConfigSpace, error)
 
-	// quotaGuard reserves each VM from its tenant's quota: see SetQuotaGuard.
+	// quotaGuard reserves each VM from its tenant's quota: see bindQuota.
 	quotaGuard *computequota.Guard
+	quotaSlot  computequota.Slot
 
 	// netMonitorFor returns a running VM's monitor for interface management.
 	// Overridable seam for tests; defaults to defaultNetMonitorFor.
@@ -143,6 +144,10 @@ type qemuInstance struct {
 	// chargedGB is what hold takes for each disk image, by path, once an image
 	// was made or grown after the create.
 	chargedGB map[string]int
+
+	// growths are the disks, by path, whose last growth is not settled with
+	// the quota yet.
+	growths map[string]openGrowth
 
 	// ports are the host ports of the running machine's interfaces beside
 	// the management interface.
@@ -202,6 +207,7 @@ func NewQEMUOrchestrator(config *OrchestratorConfig, logger *logging.Logger) (*Q
 		tpmProvider:    vtpm.NewTPMProvider(logger),
 		launchRegister: newMemoryLaunchRegister(),
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
 	o.snapshotOpsFor = o.defaultSnapshotOps
 	o.vtpmDeviceFor = o.defaultVTPMDevice
 	o.emulatorFor = o.defaultEmulator
@@ -969,8 +975,16 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		}
 	}
 
+	// The quota store knows of the delete before anything is removed, so the
+	// amounts are returned also when this node does not come back.
+	keepQuota, err := qemuInst.hold.StartDelete(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Update state to deleting
 	if err := o.lifecycle.SetState(instanceID, StateDeleting); err != nil {
+		keepQuota()
 		return err
 	}
 	qemuInst.instance.State = StateDeleting
@@ -1028,6 +1042,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	o.mu.Unlock()
 
 	// The VM is gone: its tenant gets the amounts back.
+	if removeErr != nil {
+		keepQuota()
+	}
 	o.endHold(ctx, instanceID, qemuInst.hold, removeErr)
 
 	o.logger.Infof("Deleted VM instance: %s", instanceID)

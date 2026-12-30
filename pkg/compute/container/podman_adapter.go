@@ -31,6 +31,9 @@ const defaultStopTimeoutSeconds = 10
 // podman's --cpus uses.
 const cpuQuotaPeriodMicroseconds = 100000
 
+// minCPUQuotaMicroseconds is the smallest CFS quota the kernel accepts.
+const minCPUQuotaMicroseconds = 1000
+
 // EmbeddedPodmanAdapter adapts the embedded podman.PodmanManager to
 // the PodmanBackend interface used by the Container Orchestrator.
 // This provides a bridge between the embedded OCI runtime and the
@@ -336,6 +339,11 @@ func backendResources(r ResourceConfig) (*podman.ResourceLimits, error) {
 		limits.CPUs = cpus
 		limits.CPUPeriod = cpuQuotaPeriodMicroseconds
 		limits.CPUQuota = int64(cpus * cpuQuotaPeriodMicroseconds)
+		if cpus > 0 && limits.CPUQuota < minCPUQuotaMicroseconds {
+			// The kernel takes no such quota, and the runtime reads zero as
+			// no limit at all.
+			return nil, &ResourceValueError{Field: "cpu_limit", Value: r.CPULimit}
+		}
 	}
 
 	return limits, nil

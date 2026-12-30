@@ -265,6 +265,9 @@ type trackedReceiver struct {
 	// spec is the migration the receiver was prepared for; a committed
 	// receiver is adopted as an instance from it.
 	spec MigrationSpec
+	// hold is what the VM takes of its tenant's quota: the allocation it
+	// brought, or one of this host's caller.
+	hold *computequota.Hold
 	// endLifetime stops the receiver's lifetime watch once it is finalized
 	// or reaped.
 	endLifetime context.CancelFunc
@@ -345,7 +348,6 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 		config.Interfaces = cloneInterfaces(config.Interfaces)
 		config.Metadata = maps.Clone(config.Metadata)
 	}
-	quotaRef := config.Metadata[computequota.RefKey]
 	delete(config.Metadata, computequota.RefKey)
 	if qcfg := vm.GetConfig(); qcfg != nil {
 		config.WorkDir = qcfg.WorkDir
@@ -453,14 +455,9 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 		}
 		o.recordExit(instanceID, qemuInst)
 	}()
-	hold, err := o.quotaGuard.HoldOf(computequota.KindVM, filepath.Base(config.WorkDir), quotaRef)
-	if err != nil {
-		o.logger.Warnf("Received VM %s counts against no quota: %v", instanceID, err)
-	}
-	qemuInst.hold = hold
+	qemuInst.hold = tr.hold
 	o.instances[instanceID] = qemuInst
 	o.mu.Unlock()
-	hold.Adopt(context.Background())
 
 	if hook := receiverAdoptedHook; hook != nil {
 		hook(instanceID)
@@ -490,6 +487,8 @@ func (o *QEMUOrchestrator) releaseReceiver(receiverID string, tr *trackedReceive
 	if tr.cancel != nil {
 		defer tr.cancel()
 	}
+	// The VM is not kept here: its allocation is the source's again.
+	defer tr.hold.Refuse(context.Background())
 	if err := tr.recv.Abort(context.Background()); err != nil {
 		o.logger.Errorf("Failed to abort migration receiver %s (%s): %v", receiverID, reason, err)
 		return
@@ -652,8 +651,15 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "resolve receiver hostname", Err: err}}
 	}
 
+	// Nothing is made for the VM before its tenant's quota has it.
+	hold, err := o.receiveHold(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+
 	credsDir, cleanup, err := serverTLS.MaterializeServerCreds(ctx, hostname)
 	if err != nil {
+		hold.Refuse(ctx)
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "materialize server migration TLS creds", Err: err}}
 	}
 
@@ -672,6 +678,7 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	if err != nil {
 		cancel()
 		cleanup()
+		hold.Refuse(ctx)
 		return nil, &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "launch migration receiver", Err: err}}
 	}
 
@@ -680,7 +687,7 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	// FinalizeIncoming or Close takes it first.
 	receiverID := generateInstanceID()
 	ended, endLifetime := context.WithCancel(context.Background())
-	reg.put(receiverID, &trackedReceiver{recv: recv, cleanup: cleanup, spec: spec, endLifetime: endLifetime, cancel: cancel})
+	reg.put(receiverID, &trackedReceiver{recv: recv, cleanup: cleanup, spec: spec, hold: hold, endLifetime: endLifetime, cancel: cancel})
 	go o.watchReceiverLifetime(ended.Done(), receiverID, receiverLifetime)
 
 	// A caller that went away before the reply never gets the receiver token,
@@ -698,6 +705,32 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	}, nil
 }
 
+// receiveHold takes what the arriving VM needs: the allocation it brings, when
+// that covers the receiver's machine, else from the caller's tenant.
+func (o *QEMUOrchestrator) receiveHold(ctx context.Context, spec MigrationSpec) (*computequota.Hold, error) {
+	if o.quotaGuard == nil {
+		return nil, nil
+	}
+	memory, cpus, diskSize := receiverSize(o, spec)
+	diskGB, err := diskSizeGB(diskSize)
+	if err != nil {
+		return nil, err
+	}
+	return o.quotaGuard.Receive(ctx, spec.InstanceID, spec.Config.Metadata[computequota.RefKey], cpus, memory, diskGB)
+}
+
+// adoptHold makes the received VM's allocation the one of its work directory.
+func (o *QEMUOrchestrator) adoptHold(ctx context.Context, tr *trackedReceiver) error {
+	if tr.hold == nil {
+		return nil
+	}
+	vm := tr.recv.VM()
+	if vm == nil || vm.GetConfig() == nil {
+		return &MessageError{Msg: "received VM has no work directory"}
+	}
+	return tr.hold.Adopt(ctx, filepath.Base(vm.GetConfig().WorkDir))
+}
+
 // FinalizeIncoming commits or aborts a prepared receiver and always releases its
 // TLS credential material.
 func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID string, commit bool) error {
@@ -709,6 +742,13 @@ func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID stri
 		return ErrReceiverNotFound
 	}
 	if commit {
+		// The source retires its copy on success, so the quota store has this
+		// host as the allocation's place first, before the guest runs here.
+		if err := o.adoptHold(ctx, tr); err != nil {
+			o.logger.Errorf("Migration receiver %s could not take over its quota allocation: %v", receiverID, err)
+			o.releaseReceiver(receiverID, tr, "quota allocation not taken over")
+			return &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "take over the VM's quota allocation", Err: err}}
+		}
 		// The receiver stays owned by this call until adoption succeeds: a
 		// failed or expired Commit, or a failed adoption, aborts it so its
 		// QEMU process (started without the request context) is killed and
@@ -750,6 +790,7 @@ func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID stri
 		tr.endLifetime()
 	}
 	o.removeReceiverWorkDir(receiverID, tr.recv)
+	tr.hold.Refuse(ctx)
 	o.logger.Infof("Aborted migration receiver %s", receiverID)
 	return nil
 }
@@ -934,24 +975,28 @@ func receiverDisk(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (stri
 	return disk, false, nil
 }
 
+// receiverSize is the memory, vCPUs and disk the receiver for spec gets.
+func receiverSize(o *QEMUOrchestrator, spec MigrationSpec) (memory, cpus int, diskSize string) {
+	memory, cpus, diskSize = spec.Config.Memory, spec.Config.CPUs, spec.Config.DiskSize
+	if diskSize == "" {
+		diskSize = o.config.DefaultDiskSize
+	}
+	if memory <= 0 {
+		memory = o.config.DefaultMemory
+	}
+	if cpus <= 0 {
+		cpus = o.config.DefaultCPUs
+	}
+	return memory, cpus, diskSize
+}
+
 // receiverQEMUConfig builds the receiving QEMU's machine config for spec in
 // workDir, and reports whether its disk must be created. The receiver is
 // adopted as a managed instance, so it carries the same serial transcript and
 // console socket as one Create launches: StreamVMLogs and AttachConsole find
 // them under the instance's WorkDir (serialLogPath, consoleSocketPath).
 func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string) (*qemu.Config, bool, error) {
-	diskSize := spec.Config.DiskSize
-	if diskSize == "" {
-		diskSize = o.config.DefaultDiskSize
-	}
-	memory := spec.Config.Memory
-	if memory <= 0 {
-		memory = o.config.DefaultMemory
-	}
-	cpus := spec.Config.CPUs
-	if cpus <= 0 {
-		cpus = o.config.DefaultCPUs
-	}
+	memory, cpus, diskSize := receiverSize(o, spec)
 	networkMode := spec.Config.NetworkMode
 	if networkMode == "" {
 		networkMode = "bridge"

@@ -102,13 +102,17 @@ func (e ErrAmountUnknown) GRPCStatus() *status.Status {
 
 // IsRefusal reports whether err refuses a create for its tenant's quota: the
 // limit is reached, the quota could not be read or written, the caller has no
-// tenant, or the amounts are unknown.
+// tenant, or the amounts are unknown. It also reports the refusals of a delete,
+// a disk's growth and a migration.
 func IsRefusal(err error) bool {
 	return errors.As(err, new(quota.ErrQuotaExceeded)) ||
 		errors.As(err, new(quota.ErrStoreFailed)) ||
 		errors.As(err, new(quota.ErrRecordConflict)) ||
 		errors.As(err, new(ErrNoTenant)) ||
-		errors.As(err, new(ErrAmountUnknown))
+		errors.As(err, new(ErrAmountUnknown)) ||
+		errors.As(err, new(ErrNotTransferable)) ||
+		errors.As(err, new(ErrDeleteRunning)) ||
+		errors.As(err, new(ErrGrowthOpen))
 }
 
 // Lookup reports whether the resource with the ID exists and belongs to the
@@ -463,11 +467,11 @@ func (g *Guard) HoldOf(kind, id, ref string) (*Hold, error) {
 func (g *Guard) retryPending(ctx context.Context) {
 	ctx, cancel := settleContext(ctx)
 	defer cancel()
-	g.settleAll(ctx, &g.moved, func(record *quota.Record, held []*quota.Reservation, back any) {
+	g.settleAll(ctx, &g.moved, func(_ *quota.Record, held []*quota.Reservation, back any) {
 		back.(homeward).apply(g.known(), held)
 	})
 	g.settleAll(ctx, &g.gone, func(record *quota.Record, held []*quota.Reservation, _ any) {
-		giveBack(record, held)
+		giveBack(record, g.own(held))
 	})
 }
 
@@ -489,6 +493,20 @@ func (g *Guard) settleAll(ctx context.Context, pending *sync.Map, settle func(re
 		}
 		pending.Delete(key)
 		return true
+	})
+}
+
+// own are the reservations for a resource in the guard's scope. An allocation
+// that moved to another node with its VM is that node's to change, also while
+// this one still has a copy of the VM. A guard without a scope owns all.
+func (g *Guard) own(held []*quota.Reservation) []*quota.Reservation {
+	scope := g.known()
+	if scope == "" {
+		return held
+	}
+	return slices.DeleteFunc(slices.Clone(held), func(r *quota.Reservation) bool {
+		_, place, _, _, _ := location(r.Purpose.ID)
+		return !strings.HasPrefix(place, scope+"/")
 	})
 }
 
