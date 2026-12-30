@@ -180,6 +180,58 @@ func (c *tenantSecretsClient) missing(ctx context.Context, name string, err erro
 	return err
 }
 
+// Rotate writes a new version of a secret of the caller's tenant.
+func (c *tenantSecretsClient) Rotate(ctx context.Context, req *secretsclient.RotateSecretRequest) (*secretsclient.RotateSecretResponse, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.SecretID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.SecretsClient.Rotate(ctx, req)
+	if err != nil {
+		return nil, c.missing(ctx, req.SecretID, err)
+	}
+	return resp, nil
+}
+
+// Rollback writes an earlier version of a secret of the caller's tenant as its
+// newest.
+func (c *tenantSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.SecretID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.SecretsClient.Rollback(ctx, req)
+	if err != nil {
+		return nil, c.missing(ctx, req.SecretID, err)
+	}
+	return resp, nil
+}
+
+// UpdateStatus sets the status of a secret of the caller's tenant.
+func (c *tenantSecretsClient) UpdateStatus(ctx context.Context, req *secretsclient.UpdateSecretStatusRequest) error {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.SecretID)
+	if err != nil {
+		return err
+	}
+	if err := c.SecretsClient.UpdateStatus(ctx, req); err != nil {
+		return c.missing(ctx, req.SecretID, err)
+	}
+	return nil
+}
+
+// SetRotationPolicy sets the rotation policy of a secret of the caller's
+// tenant.
+func (c *tenantSecretsClient) SetRotationPolicy(ctx context.Context, req *secretsclient.SetRotationPolicyRequest) error {
+	ctx, err := tenantNameCall(ctx, c.systemTenant, req.SecretID)
+	if err != nil {
+		return err
+	}
+	if err := c.SecretsClient.SetRotationPolicy(ctx, req); err != nil {
+		return c.missing(ctx, req.SecretID, err)
+	}
+	return nil
+}
+
 // GetRotationPolicy reads the rotation policy of a secret of the caller's
 // tenant.
 func (c *tenantSecretsClient) GetRotationPolicy(ctx context.Context, secretID string) (*secretsclient.RotationPolicy, error) {

@@ -16,6 +16,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -79,6 +80,35 @@ func (c *serviceSecretsClient) ListVersions(ctx context.Context, secretID string
 		out.Versions = append(out.Versions, secretsclient.SecretVersionInfo{SecretID: secretID, Version: int(v.Version)})
 	}
 	return out, nil
+}
+
+func (c *serviceSecretsClient) Rotate(ctx context.Context, req *secretsclient.RotateSecretRequest) (*secretsclient.RotateSecretResponse, error) {
+	resp, err := c.service.RotateSecret(ctx, &baasservice.RotateSecretRequest{SecretID: req.SecretID, NewData: req.NewData, Metadata: req.Metadata})
+	if err != nil {
+		return nil, err
+	}
+	return &secretsclient.RotateSecretResponse{SecretID: req.SecretID, OldVersion: int(resp.OldVersion), NewVersion: int(resp.NewVersion)}, nil
+}
+
+func (c *serviceSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	resp, err := c.service.RollbackSecret(ctx, &baasservice.RollbackSecretRequest{SecretID: req.SecretID, TargetVersion: uint64(req.TargetVersion)})
+	if err != nil {
+		return nil, err
+	}
+	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: int(resp.NewVersion)}, nil
+}
+
+func (c *serviceSecretsClient) UpdateStatus(ctx context.Context, req *secretsclient.UpdateSecretStatusRequest) error {
+	_, err := c.service.UpdateSecretStatus(ctx, &baasservice.UpdateSecretStatusRequest{SecretID: req.SecretID, Status: baasservice.SecretStatus(req.Status)})
+	return err
+}
+
+func (c *serviceSecretsClient) SetRotationPolicy(ctx context.Context, req *secretsclient.SetRotationPolicyRequest) error {
+	_, err := c.service.SetRotationPolicy(ctx, &baasservice.SetRotationPolicyRequest{
+		SecretID: req.SecretID,
+		Policy:   &baasservice.SecretRotationPolicy{Enabled: req.Policy.Enabled, Interval: req.Policy.Interval},
+	})
+	return err
 }
 
 func (c *serviceSecretsClient) GetRotationPolicy(ctx context.Context, secretID string) (*secretsclient.RotationPolicy, error) {
@@ -166,6 +196,23 @@ func grpcSecretsTransport(adapter *SecretsServerAdapter) secretsTransport {
 				_, err := adapter.GetRotationPolicy(ctx, &pb.GetRotationPolicyRequest{SecretId: id})
 				return status.Code(err)
 			}},
+			{"set rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.SetRotationPolicy(ctx, &pb.SetRotationPolicyRequest{
+					SecretId: id, Policy: &pb.SecretRotationPolicy{Enabled: true, IntervalSeconds: 7200}})
+				return status.Code(err)
+			}},
+			{"rotate", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: id, NewData: []byte("rotated")})
+				return status.Code(err)
+			}},
+			{"rollback", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.RollbackSecret(ctx, &pb.RollbackSecretRequest{SecretId: id, TargetVersion: 1})
+				return status.Code(err)
+			}},
+			{"update status", func(ctx context.Context, id string) codes.Code {
+				_, err := adapter.UpdateSecretStatus(ctx, &pb.UpdateSecretStatusRequest{SecretId: id, Status: pb.SecretStatus_SECRET_STATUS_ENABLED})
+				return status.Code(err)
+			}},
 		},
 	}
 }
@@ -223,6 +270,23 @@ func quicSecretsTransport(t *testing.T, handler *QUICServiceHandler) secretsTran
 				_, code := call(ctx, quicwire.SecretsSubGetRotationPolicy, &SecretsGetRotationPolicyRequest{SecretID: id})
 				return code
 			}},
+			{"set rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubSetRotationPolicy, &SecretsSetRotationPolicyRequest{
+					SecretID: id, Policy: &SecretsRotationPolicyPayload{Enabled: true, IntervalSeconds: 7200}})
+				return code
+			}},
+			{"rotate", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubRotate, &pb.RotateSecretRequest{SecretId: id, NewData: []byte("rotated")})
+				return code
+			}},
+			{"rollback", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubRollback, &pb.RollbackSecretRequest{SecretId: id, TargetVersion: 1})
+				return code
+			}},
+			{"update status", func(ctx context.Context, id string) codes.Code {
+				_, code := call(ctx, quicwire.SecretsSubUpdateStatus, &pb.UpdateSecretStatusRequest{SecretId: id, Status: pb.SecretStatus_SECRET_STATUS_ENABLED})
+				return code
+			}},
 		},
 	}
 }
@@ -270,6 +334,22 @@ func mcpSecretsTransport(provider *MCPServiceProvider) secretsTransport {
 			}},
 			{"get rotation policy", func(ctx context.Context, id string) codes.Code {
 				_, err := provider.SecretGetRotationPolicy(ctx, id)
+				return errclass.Code(err)
+			}},
+			{"set rotation policy", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretSetRotationPolicy(ctx, &mcp.SecretSetRotationPolicyRequest{SecretID: id, Enabled: true, IntervalSeconds: 7200})
+				return errclass.Code(err)
+			}},
+			{"rotate", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretRotate(ctx, &mcp.SecretRotateRequest{SecretID: id, NewData: []byte("rotated")})
+				return errclass.Code(err)
+			}},
+			{"rollback", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretRollback(ctx, id, 1)
+				return errclass.Code(err)
+			}},
+			{"update status", func(ctx context.Context, id string) codes.Code {
+				_, err := provider.SecretUpdateStatus(ctx, id, "enabled")
 				return errclass.Code(err)
 			}},
 		},
@@ -337,7 +417,7 @@ func TestSecrets_OtherTenantsNameNotFound(t *testing.T) {
 
 			got, code := tr.read(tr.caller("tenant-a"), id)
 			require.Equal(t, codes.OK, code)
-			assert.Equal(t, "of-a", string(got))
+			assert.Equal(t, "of-a", string(got), "another tenant's calls change nothing")
 			for _, verb := range tr.named {
 				assert.Equal(t, codes.OK, verb.call(tr.caller("tenant-a"), id), verb.name)
 				assert.Equal(t, codes.PermissionDenied, verb.call(context.Background(), id), "%s without a tenant", verb.name)
@@ -348,6 +428,9 @@ func TestSecrets_OtherTenantsNameNotFound(t *testing.T) {
 
 func TestSecrets_ListHoldsTheCallersOnly(t *testing.T) {
 	f := newSecretsFixture(t)
+	for i := range 120 {
+		f.put(t, "tenant-d", fmt.Sprintf("aaa/%03d", i), "d")
+	}
 	f.put(t, "tenant-a", "app/a1", "a1")
 	f.put(t, "tenant-a", "app/a2", "a2")
 	f.put(t, "tenant-b", "app/b1", "b1")

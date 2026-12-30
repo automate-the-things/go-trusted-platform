@@ -456,6 +456,10 @@ func (p *MCPServiceProvider) SecretSetRotationPolicy(ctx context.Context, req *m
 		return nil, ErrKMSInvalidParameter{Parameter: "secret_id", Reason: "secret ID is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, req.SecretID)
+	if err != nil {
+		return nil, ErrSecretsOperationFailed{Operation: "SetRotationPolicy", Cause: err}
+	}
 	resp, err := p.secretsService.SetRotationPolicy(ctx, &baasservice.SetRotationPolicyRequest{
 		SecretID: req.SecretID,
 		Policy: &baasservice.SecretRotationPolicy{
@@ -556,6 +560,10 @@ func (p *MCPServiceProvider) SecretRotate(ctx context.Context, req *mcp.SecretRo
 		return nil, ErrKMSInvalidParameter{Parameter: "new_data", Reason: "new secret data is required"}
 	}
 
+	ctx, err := p.secretCall(ctx, req.SecretID)
+	if err != nil {
+		return nil, ErrSecretsOperationFailed{Operation: "RotateSecret", Cause: err}
+	}
 	resp, err := p.secretsService.RotateSecret(ctx, &baasservice.RotateSecretRequest{
 		SecretID: req.SecretID,
 		NewData:  req.NewData,
@@ -619,6 +627,10 @@ func (p *MCPServiceProvider) SecretUpdateStatus(ctx context.Context, secretID, s
 		return nil, ErrKMSInvalidParameter{Parameter: "status", Reason: "status must be enabled, disabled or deleted"}
 	}
 
+	ctx, err := p.secretCall(ctx, secretID)
+	if err != nil {
+		return nil, ErrSecretsOperationFailed{Operation: "UpdateSecretStatus", Cause: err}
+	}
 	resp, err := p.secretsService.UpdateSecretStatus(ctx, &baasservice.UpdateSecretStatusRequest{
 		SecretID: secretID,
 		Status:   secretStatus,

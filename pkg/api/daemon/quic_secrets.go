@@ -361,7 +361,7 @@ func (h *QUICServiceHandler) handleSecretsSetRotationPolicy(ctx context.Context,
 	})
 	if err != nil {
 		h.logger.Error(err, "failed to set rotation policy", "secret_id", setReq.SecretID)
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SecretsSetRotationPolicy", Cause: err})
+		return h.errorResponse(errclass.QUICStatus(err), ErrQUICOperationFailed{Op: "SecretsSetRotationPolicy", Cause: err})
 	}
 
 	return h.encodeKMSExtendedResponse(&SecretsSetRotationPolicyResponse{
