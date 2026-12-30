@@ -24,58 +24,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWithBridgeShard(t *testing.T) {
+// TestFlowDAO_List_CorruptData verifies that corrupt flow data is skipped.
+func TestFlowDAO_List_CorruptData(t *testing.T) {
 	mock := quicbaas.NewMockStorage()
 	require.NoError(t, mock.Start(context.Background()))
 	defer mock.Stop(context.Background())
 
 	logger := logging.DefaultLogger()
-	dao := NewBridgeDAO(mock, logger,
-		WithBridgeRequestTimeout(5*time.Second),
-		WithBridgeShard(42),
-	)
-	assert.NotNil(t, dao)
-	assert.Equal(t, uint64(42), dao.shardID)
+	dao := NewFlowDAO(mock, logger, WithFlowRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNFlow", 1, []byte("invalid-json"))
+
+	ctx := context.Background()
+	flows, err := dao.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, flows)
 }
 
-func TestWithFlowShard(t *testing.T) {
+// TestFlowDAO_ListByBridge_CorruptData verifies corrupt entries are skipped.
+func TestFlowDAO_ListByBridge_CorruptData(t *testing.T) {
 	mock := quicbaas.NewMockStorage()
 	require.NoError(t, mock.Start(context.Background()))
 	defer mock.Stop(context.Background())
 
 	logger := logging.DefaultLogger()
-	dao := NewFlowDAO(mock, logger,
-		WithFlowRequestTimeout(5*time.Second),
-		WithFlowShard(99),
-	)
-	assert.NotNil(t, dao)
-	assert.Equal(t, uint64(99), dao.shardID)
+	dao := NewFlowDAO(mock, logger, WithFlowRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNFlow", 1, []byte("bad"))
+
+	ctx := context.Background()
+	flows, err := dao.ListByBridge(ctx, "br-1")
+	require.NoError(t, err)
+	assert.Empty(t, flows)
 }
 
-func TestWithPortShard(t *testing.T) {
+// TestFlowDAO_ListByBridgeAndTable_CorruptData verifies corrupt entries are skipped.
+func TestFlowDAO_ListByBridgeAndTable_CorruptData(t *testing.T) {
 	mock := quicbaas.NewMockStorage()
 	require.NoError(t, mock.Start(context.Background()))
 	defer mock.Stop(context.Background())
 
 	logger := logging.DefaultLogger()
-	dao := NewPortDAO(mock, logger,
-		WithPortRequestTimeout(5*time.Second),
-		WithPortShard(7),
-	)
-	assert.NotNil(t, dao)
-	assert.Equal(t, uint64(7), dao.shardID)
-}
+	dao := NewFlowDAO(mock, logger, WithFlowRequestTimeout(5*time.Second))
 
-func TestWithVLANShard(t *testing.T) {
-	mock := quicbaas.NewMockStorage()
-	require.NoError(t, mock.Start(context.Background()))
-	defer mock.Stop(context.Background())
+	mock.SetData("SDNFlow", 1, []byte("bad"))
 
-	logger := logging.DefaultLogger()
-	dao := NewVLANDAO(mock, logger,
-		WithVLANRequestTimeout(5*time.Second),
-		WithVLANShard(55),
-	)
-	assert.NotNil(t, dao)
-	assert.Equal(t, uint64(55), dao.shardID)
+	ctx := context.Background()
+	flows, err := dao.ListByBridgeAndTable(ctx, "br-1", 0)
+	require.NoError(t, err)
+	assert.Empty(t, flows)
 }

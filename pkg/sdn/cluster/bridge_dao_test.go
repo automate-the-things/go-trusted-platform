@@ -599,3 +599,71 @@ func TestBridgeDAO_ListByNode_StorageError(t *testing.T) {
 	var opErr ErrOperationFailed
 	assert.ErrorAs(t, err, &opErr)
 }
+
+// TestBridgeDAO_List_CorruptData verifies that corrupt data in storage
+// is skipped with a warning rather than causing the entire list to fail.
+func TestBridgeDAO_List_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewBridgeDAO(mock, logger, WithBridgeRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNBridge", 1, []byte("not-json"))
+
+	ctx := context.Background()
+	bridges, err := dao.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, bridges)
+}
+
+// TestBridgeDAO_ListByNode_CorruptData verifies corrupt entries are skipped
+// when listing bridges by node.
+func TestBridgeDAO_ListByNode_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewBridgeDAO(mock, logger, WithBridgeRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNBridge", 1, []byte("corrupt"))
+
+	ctx := context.Background()
+	bridges, err := dao.ListByNode(ctx, 42)
+	require.NoError(t, err)
+	assert.Empty(t, bridges)
+}
+
+// TestBridgeDAO_ListByNode_NoMatch verifies filtering works correctly.
+func TestBridgeDAO_ListByNode_NoMatch(t *testing.T) {
+	dao, mock := setupMockBridgeDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	bridge := &BridgeState{
+		ID:     "br-1",
+		Name:   "bridge1",
+		NodeID: 1,
+	}
+	require.NoError(t, dao.Create(ctx, bridge))
+
+	bridges, err := dao.ListByNode(ctx, 999)
+	require.NoError(t, err)
+	assert.Empty(t, bridges)
+}
+
+func TestWithBridgeShard(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewBridgeDAO(mock, logger,
+		WithBridgeRequestTimeout(5*time.Second),
+		WithBridgeShard(42),
+	)
+	assert.NotNil(t, dao)
+	assert.Equal(t, uint64(42), dao.shardID)
+}
