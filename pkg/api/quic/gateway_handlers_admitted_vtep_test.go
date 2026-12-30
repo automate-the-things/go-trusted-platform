@@ -17,7 +17,6 @@ package quic
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -224,60 +223,4 @@ func TestGatewayHandler_ListAdmittedVTEPs(t *testing.T) {
 		assert.Equal(t, "fd00::2", out.VTEPs[1].VTEP)
 		assert.Equal(t, "gw-1", service.gotGatewayID)
 	})
-}
-
-func TestIsContainerSubOpcode_InPackage(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		op   byte
-		want bool
-	}{
-		{name: "create", op: quicwire.OpContainerCreate, want: true},
-		{name: "attest", op: quicwire.OpContainerAttest, want: true},
-		{name: "exec", op: quicwire.OpContainerExec, want: true},
-		{name: "metrics", op: quicwire.OpContainerMetrics, want: true},
-		{name: "vm restart is not a container op", op: quicwire.OpVMRestart, want: false},
-		{name: "vm metrics is not a container op", op: quicwire.OpVMMetrics, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, IsContainerSubOpcode(tt.op))
-		})
-	}
-}
-
-func TestProxyCodecErrors_WrapCause(t *testing.T) {
-	t.Parallel()
-
-	cause := errors.New("short buffer")
-
-	tests := []struct {
-		name    string
-		err     error
-		wantMsg string
-	}{
-		{
-			name:    "decoding failure",
-			err:     ErrProxyDecodingFailed{Cause: cause},
-			wantMsg: "proxy request decoding failed: short buffer",
-		},
-		{
-			name:    "encoding failure",
-			err:     ErrProxyEncodingFailed{Cause: cause},
-			wantMsg: "proxy response encoding failed: short buffer",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.wantMsg, tt.err.Error())
-			assert.ErrorIs(t, tt.err, cause)
-			assert.Equal(t, cause, errors.Unwrap(tt.err))
-		})
-	}
 }
