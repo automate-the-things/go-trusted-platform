@@ -185,6 +185,11 @@ same on every transport:
 - Profile `0` gives `InvalidArgument` (REST `400`), and a caller outside the
   system tenant gives `PermissionDenied` (REST `403`).
 
+A discovery may take up to 15 minutes, because the controller is asked for each
+interface in turn. The REST route and the MCP stdio server hold the reply open
+that long, and the Go SDK waits that long for it over REST and MCP. A shorter
+deadline of the caller ends the call.
+
 `platformctl bmc mac` refuses a `--profile-id` that is not a whole number from
 1 before it sends a request. It calls the verb through the daemon, or in
 process with `--bmc-host`; `platformctl bootstrap discover` calls
