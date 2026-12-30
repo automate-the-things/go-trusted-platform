@@ -280,6 +280,53 @@ func CleanupTestWorkDir(t *testing.T, dir string) {
 	}
 }
 
+// SubtestWorkDir creates the directory name below parent for the subtest t
+// alone and removes it when t ends, whether t passes or fails, so its images
+// do not stay on the disk until the suite ends. Put nothing in it that a later
+// subtest reads.
+func SubtestWorkDir(t *testing.T, parent, name string) string {
+	t.Helper()
+	dir := filepath.Join(parent, name)
+	// Registered first, so a partly created directory goes too.
+	t.Cleanup(func() { CleanupTestWorkDir(t, dir) })
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("Failed to create subtest work directory: %v", err)
+	}
+	return dir
+}
+
+// createdImagePattern matches the image `iso create` writes to the current
+// directory when it gets no --output, and the files it writes beside it.
+const createdImagePattern = "trusted-*.iso*"
+
+// RemoveCreatedImages removes, when t ends, the images `iso create` wrote to
+// the current directory during t. An image that was there before t stays.
+func RemoveCreatedImages(t *testing.T) {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Failed to read the current directory: %v", err)
+	}
+	images := func() []string {
+		found, err := filepath.Glob(filepath.Join(cwd, createdImagePattern))
+		if err != nil {
+			t.Logf("Warning: Failed to list the created images in %s: %v", cwd, err)
+		}
+		return found
+	}
+	before := make(map[string]bool)
+	for _, path := range images() {
+		before[path] = true
+	}
+	t.Cleanup(func() {
+		for _, path := range images() {
+			if !before[path] {
+				CleanupTestWorkDir(t, path)
+			}
+		}
+	})
+}
+
 // FileExists checks if a file exists.
 func FileExists(path string) bool {
 	info, err := os.Stat(path)

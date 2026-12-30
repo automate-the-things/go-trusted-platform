@@ -87,6 +87,26 @@ sdn:
 | ike-rate | uint32 | 20 | IKE packets per second per source address on UDP 500/4500 |
 | ike-burst | uint32 | 2 × ike-rate | At least ike-rate |
 | underlay-slaac | bool | false | Also pass ICMPv6 router solicitation and advertisement on an IPv6 fabric, for an underlay addressed by SLAAC. Neighbour discovery and MLD always pass; redirects never do |
+| single-port.server | string | none | Limits IPsec to one TCP port of one server, for a host whose interface also carries other traffic. The address the port is served on: `local-address` on the server, one of `static-peers` on a client. Set together with `single-port.port`; see [one-port form](architecture.md#one-port-form) |
+| single-port.port | int | none | The TCP port of `single-port.server`, 1–65535. Every host of the connection states the same server and port |
+
+With `single-port` set, the fabric interface need not be dedicated: only the
+server's port is held to IPsec, and the `enabled` and `fabric-interface` rows
+apply to that port alone. A client of an export at 198.18.20.30 sets these
+beside its certificate, CRL and token keys:
+
+```yaml
+sdn:
+  overlay:
+    ipsec:
+      enabled: true
+      fabric-interface: eth0
+      local-address: 198.18.20.11
+      static-peers: [198.18.20.30]
+      single-port:
+        server: 198.18.20.30
+        port: 10809
+```
 
 The section, its defaults and its validation live in `pkg/sdn/ipsec/config`,
 which imports only the standard library, so `pkg/sdn` and everything that

@@ -30,6 +30,18 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md) | Kubernetes client credential plugins: the fields the platform uses, a description and not a copy | `client.authentication.k8s.io/v1`, Kubernetes 1.36 | `pkg/cli/commands/kube/execcredential.go` (request and answer); the command is planned, row `kubernetes-credential-plugin` |
 
+## Network address translation
+
+[nat/README.md](nat/README.md) gives what updates each document and its errata.
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [nat/rfc4787.txt](nat/rfc4787.txt) | Network Address Translation (NAT) Behavioral Requirements for Unicast UDP | RFC 4787, January 2007 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc5382.txt](nat/rfc5382.txt) | NAT Behavioral Requirements for TCP | RFC 5382, October 2008 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc5508.txt](nat/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508, April 2009 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc6888.txt](nat/rfc6888.txt) | Common Requirements for Carrier-Grade NATs (CGNs) | RFC 6888, April 2013 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc7857.txt](nat/rfc7857.txt) | Updates to Network Address Translation (NAT) Behavioral Requirements | RFC 7857, April 2016 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.
