@@ -201,6 +201,21 @@ func TestCleanup_VPNReportsARefusedWithdrawal(t *testing.T) {
 	assert.Equal(t, []vpn.LeaseID{"lease-1"}, plane.peers())
 }
 
+// An answer that refuses the withdrawal is no confirmation. The plane here
+// cannot remove its peers in one call, which the wireguard process answers
+// with a refusal.
+func TestCleanup_VPNReportsAPlaneThatRefuses(t *testing.T) {
+	dir := shortSocketDir(t)
+	startWireGuardIn(t, dir, &fakeVPNPlane{}, nil)
+
+	err := newCleanupRun().clean(t, "vpn", dir)
+	var refused *ErrVPNWithdrawalRefused
+	require.ErrorAs(t, err, &refused)
+	assert.NotEmpty(t, refused.Reason)
+	assert.ErrorContains(t, err, "of the masque plane")
+	assert.NotContains(t, err.Error(), "of the wireguard plane", "a plane the process does not host holds no peer")
+}
+
 // With the wireguard process down, the hub interface tells whether a peer
 // can be left.
 func TestCleanup_VPNWithoutTheWireguardProcess(t *testing.T) {
