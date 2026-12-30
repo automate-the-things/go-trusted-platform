@@ -567,7 +567,36 @@ fails or ends (`ErrLinkWatchEnded`) or a move fails. The caller runs it
 again after a wait, and its first move catches up on any change it missed.
 The nftables filter needs no such watch: it matches the interface by name.
 
-Both need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
+#### One-port form
+
+`single-port` limits the connections and both floor layers to one TCP port of
+one server. The host whose `local-address` is `single-port.server` is the
+server, and every other host is a client of it. Without `single-port`, the
+connections carry all traffic between the VTEPs and the floor is the one
+above.
+
+| Part | Server | Client |
+|------|--------|--------|
+| Traffic selectors, local / remote | `dynamic[6/<port>]` / `dynamic[6]` | `dynamic[6]` / `dynamic[6/<port>]` |
+| XFRM blocks | TCP from and to the port at `local-address`, and from the port out of the fabric | TCP to and from the port of the server, and to it out of the fabric |
+| nftables, inbound | TCP to the port, on any address, dropped unless an SA decrypted it | TCP from the port of the server dropped unless an SA decrypted it |
+| nftables, outbound | TCP from the port, on any address, dropped unless routed into an SA | TCP to the port of the server dropped unless routed into an SA |
+
+The rest of the interface passes unchanged, routed traffic included, so it
+needs no link ICMPv6 exemption. Two things beside the port are judged:
+
+- IKE keeps its rate per source. Inbound UDP to 500 or 4500 that is over the
+  rate, or from another source port, is dropped.
+- An evicted peer loses ESP, IKE and the port. Its other traffic passes.
+
+The server matches the port at every address, IPv4 and IPv6, so a listener
+bound to all of them does not answer in cleartext on another one. The port is
+served by a process on the server host itself. `fabric_fwd` holds a port that
+is routed on under the same number to the same rules. It matches the number
+after destination NAT, so a mapping to another port of a container is outside
+the floor: do not publish the port that way.
+
+Both floor layers need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
 and `NewBlockPolicy` takes a network namespace, so either can be pinned
 to a namespace.
 
@@ -575,7 +604,10 @@ The ipsec integration suite applies both to a node in a network namespace
 and checks them on a real kernel ([../engineering.md](../engineering.md),
 §9.3). It covers three things: no cleartext path, and no routed ESP, in any
 direction for each layer alone and for both, eviction ahead of the ESP and
-IKE accepts, and a full `ike_meter` that refuses new sources.
+IKE accepts, and a full `ike_meter` that refuses new sources. For the
+one-port form it checks two hosts running charon: the port is dark before the
+connection and after charon stops, crosses only inside ESP in between, and
+another port answers all along.
 
 ### Timers
 
