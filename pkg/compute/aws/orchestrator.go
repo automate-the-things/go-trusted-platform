@@ -113,18 +113,12 @@ type AWSOrchestrator struct {
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 
+	// account names the AWS account of the client's credentials.
+	account func(ctx context.Context) (string, error)
+
 	// quotaGuard reserves every create from its tenant's quota.
 	quotaGuard *computequota.Guard
-}
-
-// SetQuotaGuard makes every create reserve through guard. Set it once, before
-// the orchestrator handles requests.
-func (o *AWSOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
-	guard.Bind("aws:"+o.aws.Region, func(ctx context.Context, _, ref string) (bool, error) {
-		inst, err := o.instanceOfQuota(ctx, ref)
-		return inst != nil, err
-	})
-	o.quotaGuard = guard
+	quotaSlot  computequota.Slot
 }
 
 // New constructs an AWSOrchestrator with a live EC2 client built from the
@@ -172,7 +166,9 @@ func New(ctx context.Context, cfg *compute.OrchestratorConfig, deps *compute.Dep
 	}
 
 	client := ec2.NewFromConfig(loaded, clientOpts...)
-	return newOrchestrator(cfg, logger, client), nil
+	o := newOrchestrator(cfg, logger, client)
+	o.account = accountOf(loaded, cfg.AWS.Endpoint)
+	return o, nil
 }
 
 // newOrchestrator wires an orchestrator around a supplied ec2API. It is the
@@ -181,7 +177,7 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	return &AWSOrchestrator{
+	o := &AWSOrchestrator{
 		config:       cfg,
 		aws:          cfg.AWS,
 		logger:       logger,
@@ -190,6 +186,8 @@ func newOrchestrator(cfg *compute.OrchestratorConfig, logger *logging.Logger, cl
 		pollInterval: defaultPollInterval,
 		pollTimeout:  defaultPollTimeout,
 	}
+	computequota.Register(o, &o.quotaSlot, o.bindQuota)
+	return o
 }
 
 // validateAWSConfig enforces the minimum fields required to launch a
@@ -226,7 +224,7 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 	}
 
 	name := profile.Name
-	hold, err := o.reserveQuota(ctx, name)
+	hold, volumes, err := o.reserveQuota(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +268,13 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		}}
 	}
 
-	out, err := o.client.RunInstances(ctx, runInput)
+	if hold != nil {
+		runInput.BlockDeviceMappings = reservedVolumes(volumes)
+	}
+
+	sending, cancel := hold.Sending(ctx)
+	defer cancel()
+	out, err := o.client.RunInstances(sending, runInput)
 	if err != nil {
 		if isRejected(err) {
 			hold.GiveBack(ctx)
@@ -286,7 +290,8 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 
 	inst := out.Instances[0]
 	if err := hold.Commit(ctx); err != nil {
-		cleanup := context.WithoutCancel(ctx)
+		cleanup, cancel := hold.Sending(context.WithoutCancel(ctx))
+		defer cancel()
 		gone, termErr := o.terminate(cleanup, awssdk.ToString(inst.InstanceId))
 		if termErr != nil {
 			o.logger.Error(termErr, "failed to terminate the instance of a failed create", "id", awssdk.ToString(inst.InstanceId))
@@ -367,15 +372,15 @@ func (o *AWSOrchestrator) Delete(ctx context.Context, instanceID string) error {
 		return compute.ErrInvalidInstanceID
 	}
 	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
-		func() (string, error) {
+		func(ctx context.Context) (computequota.Observed, error) {
 			inst, err := o.describeInstance(ctx, instanceID)
 			if err != nil {
-				return "", err
+				return computequota.Observed{}, err
 			}
-			return tagValue(inst.Tags, quotaTagKey), nil
+			return computequota.Observed{Ref: tagValue(inst.Tags, quotaTagKey), Generation: awssdk.ToString(inst.InstanceId)}, nil
 		},
 		func(err error) bool { return errors.Is(err, compute.ErrInstanceNotFound) },
-		func() (bool, error) { return o.terminate(ctx, instanceID) })
+		o.terminate)
 	if err != nil {
 		return err
 	}

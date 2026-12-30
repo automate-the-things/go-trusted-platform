@@ -36,9 +36,45 @@ type imageDisks struct {
 	dataGB map[int32]int32 // by logical unit number
 }
 
+// bindQuota makes every create reserve through guard.
+func (o *AzureOrchestrator) bindQuota(guard *computequota.Guard) {
+	guard.Bind(computequota.Resources{Scope: o.scopeOfQuota, Exists: o.holdsQuota})
+	o.quotaGuard = guard
+}
+
 // scopeOfQuota names the resource group the VMs live in.
-func (o *AzureOrchestrator) scopeOfQuota() string {
-	return "azure:" + o.azure.SubscriptionID + "/" + o.azure.ResourceGroup
+func (o *AzureOrchestrator) scopeOfQuota(context.Context) (string, error) {
+	return "azure:" + o.azure.SubscriptionID + "/" + o.azure.ResourceGroup, nil
+}
+
+// generationOf is the unique ID Azure gives a VM. A later VM of the same name
+// has another one.
+func generationOf(azVM *armcompute.VirtualMachine) string {
+	if azVM == nil || azVM.Properties == nil {
+		return ""
+	}
+	return derefStr(azVM.Properties.VMID)
+}
+
+// removeGeneration deletes the VM with the name if it still is the observed
+// generation, and reports whether that generation is gone. Azure deletes by name
+// only and takes no condition, so the caller holds the lease of the delete: no
+// other delete then frees the name between the look and the request.
+func (o *AzureOrchestrator) removeGeneration(ctx context.Context, name, generation string) (gone bool, err error) {
+	azVM, err := o.describeVM(ctx, name)
+	if errors.Is(err, compute.ErrInstanceNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if generationOf(azVM) != generation {
+		return true, nil
+	}
+	if err := o.client.DeleteVM(ctx, name); err != nil {
+		return false, &APIError{Op: "DeleteVM", Err: err}
+	}
+	return true, nil
 }
 
 // holdsQuota reports whether the VM exists and carries the quota reference.
@@ -160,7 +196,10 @@ func (o *AzureOrchestrator) createFailed(ctx context.Context, hold *computequota
 // the VM when there is one.
 func (o *AzureOrchestrator) undoCreate(ctx context.Context, hold *computequota.Hold, name string) {
 	hold.Undo(ctx, func(ctx context.Context) (bool, error) {
-		err := o.client.DeleteVM(ctx, name)
-		return err == nil, err
+		azVM, err := o.describeVM(ctx, name)
+		if err != nil || tagValue(azVM.Tags, quotaTagKey) != hold.Ref() {
+			return false, err
+		}
+		return o.removeGeneration(ctx, name, generationOf(azVM))
 	})
 }

@@ -2646,7 +2646,11 @@ func (m *MCPServiceProvider) ContainerCreate(ctx context.Context, name string, i
 	}
 
 	attestOnCreate, _ := config["attest_on_create"].(bool)
-	creation, err := createContainer(ctx, m.computeOrchestrator, name, image, containerToolLimits(config), attestOnCreate)
+	limits, err := containerToolLimits(config)
+	if err != nil {
+		return nil, err
+	}
+	creation, err := createContainer(ctx, m.computeOrchestrator, name, image, limits, attestOnCreate)
 	if errors.As(err, new(ErrContainerAttestNotSupported)) {
 		return nil, err
 	}

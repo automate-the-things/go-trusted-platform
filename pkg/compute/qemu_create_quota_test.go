@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +57,7 @@ func quotaVMOrchestratorIn(t *testing.T, dir string, guard *computequota.Guard) 
 	config.WorkDir = dir
 	orch, _, err := newFakeHostOrchestratorWith(t, config, logging.DefaultLogger(), &fakeHost{})
 	require.NoError(t, err)
-	orch.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(orch, guard))
 	return orch
 }
 
@@ -128,7 +129,7 @@ func TestCreateVM_FailureGivesBack(t *testing.T) {
 	})
 	t.Run("the caller has no tenant", func(t *testing.T) {
 		orch, store := newQuotaVMOrchestrator(t, 1)
-		orch.SetQuotaGuard(store.Guard(t, computequota.CallerTenant("platform")))
+		require.True(t, computequota.Install(orch, store.Guard(t, computequota.CallerTenant("platform"))))
 		_, err := createQuotaVM(context.Background(), orch)
 		require.ErrorAs(t, err, new(computequota.ErrNoTenant))
 		assert.Empty(t, orch.instances)
@@ -165,9 +166,15 @@ func TestDeleteVM_StoreDownIsMadeGood(t *testing.T) {
 			require.NoError(t, err)
 
 			store.Unavailable = errors.New("down")
-			require.NoError(t, orch.Delete(ctx, created.ID))
+			require.ErrorAs(t, orch.Delete(ctx, created.ID), new(quota.ErrStoreFailed))
+			assert.DirExists(t, filepath.Join(orch.config.WorkDir, created.ID), "the store has no record of the delete, so nothing is removed")
 			store.Unavailable = nil
 			requireVMsTaken(t, store, 1)
+
+			store.FailAfter(t, 1, errors.New("down"))
+			require.NoError(t, orch.Delete(ctx, created.ID))
+			store.FailUpdate = nil
+			store.RequireHeld(t, quota.ResourceVMs, 1)
 
 			if restart {
 				orch = quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
@@ -220,7 +227,7 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
 		quota.ResourceVMs: 1, quota.ResourceVCPUs: 2, quota.ResourceMemory: 1024, quota.ResourceDisk: 20,
 	})
-	source.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(source, guard))
 	hold, err := guard.Reserve(ctx, computequota.KindVM, "vm1", 2, 1024, 20)
 	require.NoError(t, err)
 	require.NoError(t, hold.Commit(ctx))
@@ -231,7 +238,7 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 	requireVMsTaken(t, store, 1)
 
 	destination := newOpsOrchestrator(t)
-	destination.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	require.True(t, computequota.Install(destination, store.Guard(t, quotatest.Caller)))
 	commitReceivedGuest(t, destination, coord.spec)
 	requireVMsTaken(t, store, 1)
 	received, err := destination.Get(ctx, "vm1")
@@ -248,6 +255,105 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 	require.NoError(t, destination.Stop(ctx, "vm1"))
 	require.NoError(t, destination.Delete(ctx, "vm1"))
 	requireVMsTaken(t, store, 0)
+}
+
+// movedVM has the VM vm1, with the metadata of its client, sent from a source
+// under a guard that has its allocation. The destination has a guard of its
+// own over the same store.
+func movedVM(t *testing.T, sourceMetadata map[string]string) (destination *QEMUOrchestrator, spec MigrationSpec, store *quotatest.Store) {
+	t.Helper()
+	ctx := context.Background()
+	source, coord, _, _ := migrateTestOrchestrator(t, false)
+	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+		quota.ResourceVMs: 1, quota.ResourceVCPUs: 2, quota.ResourceMemory: 2048, quota.ResourceDisk: 20,
+	})
+	require.True(t, computequota.Install(source, guard))
+	hold, err := guard.Reserve(ctx, computequota.KindVM, "vm1", 2, 2048, 20)
+	require.NoError(t, err)
+	require.NoError(t, hold.Commit(ctx))
+	source.instances["vm1"].hold = hold
+	source.instances["vm1"].instance.Config.Metadata = sourceMetadata
+
+	// The move is still under way when the destination answers.
+	release := make(chan struct{})
+	prepared := make(chan struct{})
+	coord.prepareHook = func() { close(prepared); <-release }
+	ended := make(chan error, 1)
+	go func() {
+		_, err := source.MigrateVM(ctx, "vm1", "dest.example:10443", MigrateOptions{})
+		ended <- err
+	}()
+	<-prepared
+	t.Cleanup(func() { close(release); <-ended })
+
+	destination = newOpsOrchestrator(t)
+	require.True(t, computequota.Install(destination, store.Guard(t, computequota.CallerTenant("platform"))))
+	destination.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
+	spec = coord.spec
+	spec.Arch = destination.config.Arch
+	return destination, spec, store
+}
+
+func TestReceiveIncoming_NoReceiverWithoutTheVMsAllocation(t *testing.T) {
+	owner := computequota.WithCaller(context.Background(), quotatest.Tenant)
+	for name, tc := range map[string]struct {
+		ctx    context.Context
+		change func(*InstanceConfig)
+	}{
+		"no reference":           {owner, func(c *InstanceConfig) { delete(c.Metadata, computequota.RefKey) }},
+		"an unknown reference":   {owner, func(c *InstanceConfig) { c.Metadata[computequota.RefKey] = "00000000-0000-4000-8000-000000000000 tenant=" + quotatest.Tenant }},
+		"a larger VM":            {owner, func(c *InstanceConfig) { c.Memory = 4096 }},
+		"another tenant's":       {computequota.WithCaller(context.Background(), "tenant-b"), func(*InstanceConfig) {}},
+		"no authenticated caller": {context.Background(), func(*InstanceConfig) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			destination, spec, store := movedVM(t, nil)
+			launched := false
+			swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) {
+				launched = true
+				return &fakeIncomingReceiver{port: 5001}, nil
+			})
+			tc.change(spec.Config)
+			_, err := destination.ReceiveIncoming(tc.ctx, spec)
+			require.ErrorAs(t, err, new(computequota.ErrNotTransferable))
+			assert.False(t, launched, "a refused VM gets no receiver")
+			store.RequireTaken(t, quota.ResourceVMs, 1)
+		})
+	}
+}
+
+func TestMigrateVM_ClientNamesNoAllocation(t *testing.T) {
+	source, coord, _, _ := migrateTestOrchestrator(t, false)
+	source.instances["vm1"].instance.Config.Metadata = map[string]string{computequota.RefKey: "00000000-0000-4000-8000-000000000000 tenant=tenant-b", "tier": "front"}
+	_, err := migrateOnFakeClock(t, source, MigrateOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"tier": "front"}, coord.spec.Config.Metadata)
+}
+
+// The source drops its copy once the finalize is acknowledged, so that waits
+// for the store to have the VM at the destination.
+func TestFinalizeIncoming_StoreDownIsNotAcknowledged(t *testing.T) {
+	owner := computequota.WithCaller(context.Background(), quotatest.Tenant)
+	destination, spec, store := movedVM(t, nil)
+	recv := &fakeIncomingReceiver{port: 5001, vm: startReceivedVM(t, destination)}
+	swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) { return recv, nil })
+	handle, err := destination.ReceiveIncoming(owner, spec)
+	require.NoError(t, err)
+
+	store.FailAfter(t, 0, errors.New("down"))
+	require.ErrorIs(t, destination.FinalizeIncoming(owner, handle.ReceiverID, true), ErrMigrationReceiveFailed)
+	assert.False(t, recv.committed, "the guest does not run in two places")
+	assert.True(t, recv.aborted)
+	_, err = destination.Get(owner, "vm1")
+	require.Error(t, err)
+	store.FailUpdate = nil
+
+	// The VM stays the source's, with its amounts, and can be sent again.
+	require.Eventually(t, func() bool {
+		_, err = destination.ReceiveIncoming(owner, spec)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond, "%v", err)
+	store.RequireTaken(t, quota.ResourceVMs, 1)
 }
 
 func TestResizeDisk_TakesTheGrowth(t *testing.T) {

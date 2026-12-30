@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/spf13/viper"
@@ -1081,7 +1082,7 @@ func commitReceivedGuest(t *testing.T, orch *QEMUOrchestrator, spec MigrationSpe
 		return recv, nil
 	})
 	spec.Arch = orch.config.Arch
-	handle, err := orch.ReceiveIncoming(context.Background(), spec)
+	handle, err := orch.ReceiveIncoming(computequota.WithOperator(context.Background()), spec)
 	require.NoError(t, err)
 	require.NoError(t, orch.FinalizeIncoming(context.Background(), handle.ReceiverID, true))
 	return recv

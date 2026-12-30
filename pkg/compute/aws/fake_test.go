@@ -198,6 +198,7 @@ func newTestOrchestrator(t *testing.T, client ec2API) *AWSOrchestrator {
 		},
 	}
 	o := newOrchestrator(cfg, logging.DefaultLogger(), client)
+	o.account = func(context.Context) (string, error) { return "123456789012", nil }
 	o.pollInterval = time.Millisecond
 	o.pollTimeout = 2 * time.Second
 	return o

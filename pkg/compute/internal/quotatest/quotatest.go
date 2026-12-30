@@ -83,6 +83,18 @@ func (s *Store) Guard(t *testing.T, tenantOf func(context.Context) (string, erro
 	return computequota.New(computequota.Quotas{Enforcer: enforcer, Records: s}, tenantOf, logger)
 }
 
+// FailAfter lets the next n changes through and answers err to those after
+// them, until FailUpdate is set to nil.
+func (s *Store) FailAfter(t *testing.T, n int, err error) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.FailUpdate = map[int]error{}
+	for i := range 100 {
+		s.FailUpdate[s.updates+n+1+i] = err
+	}
+}
+
 // Expire makes every reservation in the store older than its time-to-live.
 func (s *Store) Expire(t *testing.T) {
 	t.Helper()

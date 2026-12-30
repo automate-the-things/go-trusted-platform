@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +85,7 @@ func newQuotaCloud() *quotaCloud {
 			return nil, &rejectedError{err: &azcore.ResponseError{StatusCode: http.StatusPreconditionFailed}}
 		}
 		created := managedVM(name)
+		created.Properties.VMID = to.Ptr(name + "-" + strconv.Itoa(c.creates))
 		created.Tags = params.Tags
 		created.Properties.StorageProfile = params.Properties.StorageProfile
 		c.vms[name] = created
@@ -155,7 +157,7 @@ func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud, maxVMs int64) (*Azure
 		quota.ResourceVMs: maxVMs, quota.ResourceVCPUs: 4, quota.ResourceMemory: 16384, quota.ResourceDisk: 100,
 	})
 	o := newTestOrchestrator(t, cloud)
-	o.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(o, guard))
 	return o, store
 }
 
@@ -164,7 +166,7 @@ func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud, maxVMs int64) (*Azure
 func restart(t *testing.T, cloud *quotaCloud, store *quotatest.Store) *AzureOrchestrator {
 	t.Helper()
 	o := newTestOrchestrator(t, cloud)
-	o.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	require.True(t, computequota.Install(o, store.Guard(t, quotatest.Caller)))
 	return o
 }
 

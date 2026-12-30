@@ -43,7 +43,7 @@ func newQuotaFixture(t *testing.T, maxContainers int64) *quotaFixture {
 		quota.ResourceMemory:     100000,
 	})
 	orchestrator, backend := newTestComputeOrchestrator(t, newTestComputeConfig(), false)
-	orchestrator.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(orchestrator, guard))
 	return &quotaFixture{ComputeOrchestrator: orchestrator, Store: store, backend: backend}
 }
 
@@ -73,12 +73,14 @@ func TestCreate_ReservesDeclaredLimits(t *testing.T) {
 	f.RequireTaken(t, quota.ResourceVCPUs, 0)
 	f.RequireTaken(t, quota.ResourceMemory, 0)
 
-	for _, limit := range []string{"NaN", "+Inf", "1e30"} {
+	// The runtime would take the last two for no limit at all.
+	for _, limit := range []string{"NaN", "+Inf", "1e30", "0.000001", "0.00999"} {
 		spec.Resources.CPULimit = limit
 		_, err = f.engine.Create(context.Background(), spec)
 		require.ErrorAs(t, err, new(*ResourceValueError), limit)
 	}
 	f.RequireTaken(t, quota.ResourceContainers, 0)
+	assert.Equal(t, 1, f.backend.createCalled, "a refused limit creates nothing")
 }
 
 func TestCreate_FailureGivesBack(t *testing.T) {
@@ -123,7 +125,7 @@ func (f *quotaFixture) restarted(t *testing.T) *Orchestrator {
 	t.Helper()
 	engine, err := NewOrchestrator(OrchestratorConfig{Logger: slog.Default()}, WithPodmanBackend(f.backend))
 	require.NoError(t, err)
-	engine.SetQuotaGuard(f.Guard(t, quotatest.Caller))
+	require.True(t, computequota.Install(engine, f.Guard(t, quotatest.Caller)))
 	return engine
 }
 
@@ -182,9 +184,15 @@ func TestRemove_StoreDownIsMadeGood(t *testing.T) {
 			require.NoError(t, err)
 
 			f.Unavailable = errors.New("down")
-			require.NoError(t, engine.Remove(context.Background(), created.ID, true))
+			require.ErrorAs(t, engine.Remove(context.Background(), created.ID, true), new(quota.ErrStoreFailed))
+			assert.Zero(t, f.backend.removeCalled, "the store has no record of the delete, so nothing is removed")
 			f.Unavailable = nil
 			f.RequireTaken(t, quota.ResourceContainers, 1)
+
+			f.FailAfter(t, 1, errors.New("down"))
+			require.NoError(t, engine.Remove(context.Background(), created.ID, true))
+			f.FailUpdate = nil
+			f.RequireHeld(t, quota.ResourceContainers, 1)
 
 			if restart {
 				engine = f.restarted(t)

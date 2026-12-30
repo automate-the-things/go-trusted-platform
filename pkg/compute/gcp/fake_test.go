@@ -48,6 +48,7 @@ type fakeGCE struct {
 	detachDisk         func(context.Context, string, string) error
 	getMachineType     func(context.Context, string) (*computepb.MachineType, error)
 	getImage           func(ctx context.Context, project, family, name string) (*computepb.Image, error)
+	pendingOperation   func(context.Context, string) (bool, error)
 	closed             bool
 }
 
@@ -77,6 +78,13 @@ func (f *fakeGCE) DeleteInstance(ctx context.Context, name string) error {
 		return f.deleteInstance(ctx, name)
 	}
 	return nil
+}
+
+func (f *fakeGCE) HasPendingOperation(ctx context.Context, name string) (bool, error) {
+	if f.pendingOperation != nil {
+		return f.pendingOperation(ctx, name)
+	}
+	return false, nil
 }
 
 func (f *fakeGCE) GetInstance(ctx context.Context, name string) (*computepb.Instance, error) {
@@ -189,6 +197,7 @@ func runningInstance(name string) *computepb.Instance {
 	boot := true
 	return &computepb.Instance{
 		Name:        ptr(name),
+		Id:          ptr(uint64(4711)),
 		Status:      ptr(statusRunning),
 		Zone:        ptr("projects/proj-1/zones/us-central1-a"),
 		MachineType: ptr("projects/proj-1/zones/us-central1-a/machineTypes/n2-standard-2"),

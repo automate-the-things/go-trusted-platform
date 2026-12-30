@@ -218,17 +218,16 @@ func (errComputeWithoutQuota) Error() string {
 // orchestrator is set, with the quotas the tenant manager uses, so there is one
 // count.
 func guardCompute(logger *logging.Logger, cfg *daemon.Config, quotas computequota.Quotas) error {
-	guarded, ok := cfg.ComputeOrchestrator.(computequota.Guarded)
-	if !ok {
-		if cfg.ComputeOrchestrator == nil {
-			return nil
-		}
-		return ErrServeStartup{Phase: "compute quota wiring", Cause: errComputeWithoutQuota{}}
+	if cfg.ComputeOrchestrator == nil {
+		return nil
 	}
 	platformTenant := cfg.PlatformTenantID
 	if platformTenant == "" {
 		platformTenant = unnamedPlatformTenant
 	}
-	guarded.SetQuotaGuard(computequota.New(quotas, computequota.CallerTenant(platformTenant), logger))
+	guard := computequota.New(quotas, computequota.CallerTenant(platformTenant), logger)
+	if !computequota.Install(cfg.ComputeOrchestrator, guard) {
+		return ErrServeStartup{Phase: "compute quota wiring", Cause: errComputeWithoutQuota{}}
+	}
 	return nil
 }

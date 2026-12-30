@@ -18,6 +18,8 @@ import (
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -218,7 +220,11 @@ func buildContainerCreateArgs(args interface{}) (map[string]interface{}, error) 
 	if len(config.GetPorts()) > 0 {
 		arguments["ports"] = containerPortArgs(config.GetPorts())
 	}
-	if resources := containerResourceArgs(config.GetResources()); len(resources) > 0 {
+	resources, err := containerResourceArgs(config.GetResources())
+	if err != nil {
+		return nil, err
+	}
+	if len(resources) > 0 {
 		arguments["resources"] = resources
 	}
 	if request.GetAttestOnCreate() {
@@ -256,8 +262,15 @@ func containerPortArgs(mappings []*platformv1.PortMapping) []interface{} {
 }
 
 // containerResourceArgs maps resource limits to the tool's resources object:
-// a CPU count and a memory size in mebibytes ("512M").
-func containerResourceArgs(limits *platformv1.ResourceLimits) map[string]interface{} {
+// a CPU count and a memory size in mebibytes ("512M"). A limit the container
+// runtime does not enforce gets the refusal the gRPC service answers.
+func containerResourceArgs(limits *platformv1.ResourceLimits) (map[string]interface{}, error) {
+	if limits.GetMaxDiskGb() != 0 {
+		return nil, errContainerLimit("max_disk_gb")
+	}
+	if limits.GetMaxInstances() != 0 {
+		return nil, errContainerLimit("max_instances")
+	}
 	resources := make(map[string]interface{}, 2)
 	if limits.GetMaxCpus() > 0 {
 		resources["cpu_limit"] = strconv.FormatUint(uint64(limits.GetMaxCpus()), 10)
@@ -265,5 +278,9 @@ func containerResourceArgs(limits *platformv1.ResourceLimits) map[string]interfa
 	if limits.GetMaxMemoryMb() > 0 {
 		resources["memory_limit"] = strconv.FormatUint(limits.GetMaxMemoryMb(), 10) + "M"
 	}
-	return resources
+	return resources, nil
+}
+
+func errContainerLimit(limit string) error {
+	return status.Error(codes.InvalidArgument, "container resource limit "+limit+" is not supported")
 }

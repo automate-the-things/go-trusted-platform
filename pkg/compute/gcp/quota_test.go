@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -66,6 +67,7 @@ func newQuotaCloud() *quotaCloud {
 			return nil, c.createErr
 		}
 		created := runningInstance(in.GetName())
+		created.Id = ptr(uint64(c.creates))
 		created.Description = in.Description
 		created.Disks = in.Disks
 		c.vms[in.GetName()] = created
@@ -91,7 +93,7 @@ func newQuotaCloud() *quotaCloud {
 		}
 		return nil, &googleapi.Error{Code: http.StatusNotFound}
 	}
-	c.deleteInstance = func(_ context.Context, name string) error {
+	c.deleteInstance = func(_ context.Context, id string) error {
 		if c.waitForReaders {
 			c.readers.Wait()
 		}
@@ -100,11 +102,13 @@ func newQuotaCloud() *quotaCloud {
 		if c.deleteErr != nil {
 			return c.deleteErr
 		}
-		if c.vms[name] == nil {
-			return &googleapi.Error{Code: http.StatusNotFound}
+		for name, vm := range c.vms {
+			if id == name || id == strconv.FormatUint(vm.GetId(), 10) {
+				delete(c.vms, name)
+				return nil
+			}
 		}
-		delete(c.vms, name)
-		return nil
+		return &googleapi.Error{Code: http.StatusNotFound}
 	}
 	return c
 }
@@ -130,7 +134,7 @@ func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud, maxVMs int64) (*GCPOr
 		quota.ResourceVMs: maxVMs, quota.ResourceVCPUs: 4, quota.ResourceMemory: 16384, quota.ResourceDisk: 100,
 	})
 	o := newTestOrchestrator(t, cloud)
-	o.SetQuotaGuard(guard)
+	require.True(t, computequota.Install(o, guard))
 	return o, store
 }
 
@@ -139,7 +143,7 @@ func newQuotaOrchestrator(t *testing.T, cloud *quotaCloud, maxVMs int64) (*GCPOr
 func restart(t *testing.T, cloud *quotaCloud, store *quotatest.Store) *GCPOrchestrator {
 	t.Helper()
 	o := newTestOrchestrator(t, cloud)
-	o.SetQuotaGuard(store.Guard(t, quotatest.Caller))
+	require.True(t, computequota.Install(o, store.Guard(t, quotatest.Caller)))
 	return o
 }
 
