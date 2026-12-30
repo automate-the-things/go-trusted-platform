@@ -164,6 +164,7 @@ type BMCServicer interface {
 
 	GetSensors(ctx context.Context, profileID uint64) ([]bmc.SensorReading, error)
 	GetSystemInfo(ctx context.Context, profileID uint64) (*bmc.SystemInfo, error)
+	DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error)
 
 	GetWebCertificate(ctx context.Context, profileID uint64) (*bmc.CertificateInfo, error)
 	ReplaceWebCertificate(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error
@@ -611,6 +612,22 @@ func (s *BMCGRPCService) GetSystemInfo(ctx context.Context, req *platformv1.BMCG
 		PowerState:      powerStateProto(info.PowerState),
 		Health:          info.Health,
 	}, nil
+}
+
+// DiscoverMACs returns the MAC addresses the BMC reports for its machine, the
+// primary first.
+func (s *BMCGRPCService) DiscoverMACs(ctx context.Context, req *platformv1.BMCDiscoverMACsRequest) (*platformv1.BMCDiscoverMACsResponse, error) {
+	if s.service == nil {
+		return nil, bmcNotConfigured(ErrBMCServiceNotConfigured{})
+	}
+	if req.GetProfileId() == 0 {
+		return nil, status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
+	}
+	macs, err := s.service.DiscoverMACs(ctx, req.GetProfileId())
+	if err != nil {
+		return nil, s.toGRPCError("discover_macs", err)
+	}
+	return &platformv1.BMCDiscoverMACsResponse{Macs: macs}, nil
 }
 
 // =============================================================================
@@ -1066,6 +1083,16 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var unsupported bmc.ErrUnsupportedOperation
 	if errors.As(err, &unsupported) {
 		return status.Error(codes.Unimplemented, unsupported.Error())
+	}
+	// A controller with no way to report addresses is refused the same way on
+	// every transport; a machine that reports none is not found.
+	var macsUnsupported bmc.ErrMACDiscoveryUnsupported
+	if errors.As(err, &macsUnsupported) {
+		return status.Error(codes.Unimplemented, macsUnsupported.Error())
+	}
+	var macNotFound bmc.ErrMACNotFound
+	if errors.As(err, &macNotFound) {
+		return status.Error(codes.NotFound, macNotFound.Error())
 	}
 	var connFailed bmc.ErrConnectionFailed
 	if errors.As(err, &connFailed) {
