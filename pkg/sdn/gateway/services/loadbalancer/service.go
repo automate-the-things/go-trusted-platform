@@ -378,7 +378,9 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 // one VIP only, so the connections of two VIPs stay apart.
 func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 	proto := ipProtocols[vip.Protocol]
-	match := fmt.Sprintf("dl_type=0x0800,nw_proto=%d,nw_dst=%s,tp_dst=%d", proto, vip.Address, vip.Port)
+	family := familyOf(vip.Address)
+	match := fmt.Sprintf("dl_type=%s,nw_proto=%d,%s=%s,tp_dst=%d",
+		family.ethType, proto, family.destination, vip.Address, vip.Port)
 	rules := []zoneflows.FlowRule{
 		{
 			Table:    int(modes.TableCTGate),
@@ -395,15 +397,18 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		},
 	}
 	for _, prefix := range s.cfg.HairpinPrefixes {
-		source := fmt.Sprintf("reg1=0x%x/0x%x,dl_type=0x0800,nw_src=%s",
-			vipMark(groupID)<<vipMarkShift, vipMarkMask, prefix.Masked())
+		if familyOf(prefix.Addr()) != family {
+			continue
+		}
+		source := fmt.Sprintf("reg1=0x%x/0x%x,dl_type=%s,%s=%s",
+			vipMark(groupID)<<vipMarkShift, vipMarkMask, family.ethType, family.source, prefix.Masked())
 		rules = append(rules,
 			zoneflows.FlowRule{
 				Table:    int(modes.TableLBHairpin),
 				Priority: prioLBHairpin,
 				Match:    "ct_state=+new+trk," + source,
 				Actions: fmt.Sprintf("ct(commit,zone=%d,nat(src=%s),table=%d)",
-					s.hairpinZone, vip.Address, modes.TableMACLearning),
+					s.hairpinZone, natAddress(vip.Address), modes.TableMACLearning),
 			},
 			zoneflows.FlowRule{
 				Table:    int(modes.TableLBHairpin),
@@ -414,7 +419,8 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		)
 	}
 	for _, b := range vip.Backends {
-		source := fmt.Sprintf("dl_type=0x0800,nw_proto=%d,nw_src=%s,tp_src=%d", proto, b.Address, b.Port)
+		source := fmt.Sprintf("dl_type=%s,nw_proto=%d,%s=%s,tp_src=%d",
+			family.ethType, proto, family.source, b.Address, b.Port)
 		rules = append(rules,
 			zoneflows.FlowRule{
 				Table:    int(modes.TableCTGate),

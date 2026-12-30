@@ -105,7 +105,7 @@ func (s *OverlayService) ListVTEPs(ctx context.Context, req *platformv1.ListVTEP
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -151,7 +151,7 @@ func (s *OverlayService) GetVTEP(ctx context.Context, req *platformv1.GetVTEPReq
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -210,7 +210,7 @@ func (s *OverlayService) CreateVNI(ctx context.Context, req *platformv1.CreateVN
 	defer s.mu.Unlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -262,7 +262,7 @@ func (s *OverlayService) DeleteVNI(ctx context.Context, req *platformv1.DeleteVN
 	defer s.mu.Unlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -287,7 +287,7 @@ func (s *OverlayService) ListVNIs(ctx context.Context, req *platformv1.ListVNIsR
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -313,7 +313,7 @@ func (s *OverlayService) ListTunnels(ctx context.Context, req *platformv1.ListTu
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -348,7 +348,7 @@ func (s *OverlayService) GetTunnelStats(ctx context.Context, req *platformv1.Get
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -397,7 +397,7 @@ func (s *OverlayService) ListRemoteMACs(ctx context.Context, req *platformv1.Lis
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -441,7 +441,7 @@ func (s *OverlayService) ForgetMAC(ctx context.Context, req *platformv1.ForgetMA
 	defer s.mu.Unlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	if !s.controller.IsRunning() {
@@ -466,7 +466,7 @@ func (s *OverlayService) GetOverlayStatus(ctx context.Context, req *platformv1.G
 	defer s.mu.RUnlock()
 
 	if s.controller == nil {
-		return nil, status.Error(codes.Unavailable, "overlay controller not configured")
+		return nil, serviceNotConfigured("overlay", "overlay controller not configured")
 	}
 
 	state := s.controller.GetState()

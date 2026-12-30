@@ -155,7 +155,8 @@ platformctl auth factor list --user alice
 Output is tab-separated with a header row:
 `ID  TYPE  USER  TENANT  ENROLLED  REVOKED`. Timestamps are RFC 3339; an
 un-revoked factor shows `-`. With no enrolments it prints
-`(no enrolled factors)`.
+`(no enrolled factors)`. `--output json` and `--output yaml` print the list with
+its `total`; `add` and `rotate` print the new enrollment in those formats.
 
 ### `auth factor add`
 

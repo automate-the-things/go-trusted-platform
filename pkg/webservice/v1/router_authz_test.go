@@ -363,7 +363,9 @@ func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.
 	if registry.gatewayService == nil {
 		registry.gatewayService = &stubGatewayServer{}
 	}
-	registry.gatewayStore = &stubGatewayStore{}
+	if registry.gatewayStore == nil {
+		registry.gatewayStore = &stubGatewayStore{}
+	}
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts
@@ -1630,15 +1632,18 @@ var gatewayLBProbes = []struct {
 	{"lb set backends", http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends", "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends"},
 	{"lb status", http.MethodGet, "/api/v1/sdn/gateway/lb/status", "GET /api/v1/sdn/gateway/lb/status"},
 	{"nat64 status", http.MethodGet, "/api/v1/sdn/gateway/nat64/status", "GET /api/v1/sdn/gateway/nat64/status"},
+	{"perf flows", http.MethodPost, "/api/v1/sdn/gateway/perf/flows", "POST /api/v1/sdn/gateway/perf/flows"},
 	{"perf datapath", http.MethodGet, "/api/v1/sdn/gateway/perf/datapath", "GET /api/v1/sdn/gateway/perf/datapath"},
 	{"perf conntrack", http.MethodGet, "/api/v1/sdn/gateway/perf/conntrack", "GET /api/v1/sdn/gateway/perf/conntrack"},
 }
 
 // TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers: each route
 // registers, so the refusals below are not vacuous, and an anonymous caller
-// is refused authentication.
+// is refused authentication with a valid request, which never reaches the
+// backend.
 func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
-	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
+	gw := &countingGatewayServer{}
+	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}, gatewayService: gw})
 
 	registered := map[string]bool{}
 	for _, route := range testutil.WalkRoutes(t, router) {
@@ -1647,7 +1652,8 @@ func TestGatewayLBRoutes_AreRegisteredAndRejectAnonymousCallers(t *testing.T) {
 	for _, tc := range gatewayLBProbes {
 		require.True(t, registered[tc.route], "%s did not register", tc.route)
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))
+			assert.Equal(t, http.StatusUnauthorized, serveGatewayProbe(router, tc.method, tc.path))
+			assert.Zero(t, gw.calls.Load(), "an anonymous caller reached the backend")
 		})
 	}
 }
@@ -1672,7 +1678,9 @@ func TestGatewayLBRoutes_RejectAuthenticatedCallersWithoutTheAdminRole(t *testin
 // holds admin inside their own tenant and must not read or change the
 // shared gateway's load balancer, NAT64 or datapath.
 func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	gw := &countingGatewayServer{}
 	router := newGatedTestRouter(t, &testHandlerRegistry{
+		gatewayService: gw,
 		// Every sdn scope, so the refusal comes from the tenant guard.
 		tokenHandler: &scopedSessionAuth{
 			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
@@ -1682,8 +1690,9 @@ func TestGatewayLBRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
 
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+			assert.Equal(t, http.StatusForbidden, serveGatewayProbe(router, tc.method, tc.path),
 				"an admin of tenant-a reached the shared gateway")
+			assert.Zero(t, gw.calls.Load(), "an admin of tenant-a reached the backend")
 		})
 	}
 }
@@ -1718,6 +1727,7 @@ var gatewayLBProbeRPCs = map[string]string{
 	"lb set backends": "SetVIPBackends",
 	"lb status":       "GetLBStatus",
 	"nat64 status":    "GetNAT64Status",
+	"perf flows":      "GetPerfFlows",
 	"perf datapath":   "GetPerfDatapath",
 	"perf conntrack":  "GetPerfConntrack",
 }
@@ -1727,9 +1737,9 @@ var gatewayLBProbeRPCs = map[string]string{
 type countingGatewayServer struct {
 	platformv1.UnimplementedGatewayServiceServer
 	calls atomic.Int32
-	// absent names the backend ("lb", "nat64" or "perf") that answers
-	// SERVICE_NOT_CONFIGURED, as the daemon does for a backend this node
-	// lacks.
+	// absent names the backends ("lb", "nat64", "perf", "gateway" or "bgp",
+	// separated by commas) that answer SERVICE_NOT_CONFIGURED, as the daemon
+	// does for a backend this node lacks.
 	absent string
 	// unreachable answers every call with a plain Unavailable, as the daemon
 	// does while the datapath child behind it is down.
@@ -1743,7 +1753,7 @@ func (c *countingGatewayServer) answer(ctx context.Context, backend string) erro
 	if c.unreachable.Load() || ctx.Err() != nil {
 		return status.Error(codes.Unavailable, backend+" unreachable")
 	}
-	if backend == c.absent {
+	if slices.Contains(strings.Split(c.absent, ","), backend) {
 		st, err := status.New(codes.Unavailable, backend+" not configured on this node").WithDetails(&errdetails.ErrorInfo{
 			Reason:   response.ReasonServiceNotConfigured,
 			Domain:   response.ErrorInfoDomain,
@@ -1785,12 +1795,24 @@ func (c *countingGatewayServer) GetNAT64Status(ctx context.Context, _ *platformv
 	return nil, c.answer(ctx, "nat64")
 }
 
+func (c *countingGatewayServer) GetPerfFlows(ctx context.Context, _ *platformv1.GetPerfFlowsRequest) (*platformv1.GetPerfFlowsResponse, error) {
+	return nil, c.answer(ctx, "perf")
+}
+
 func (c *countingGatewayServer) GetPerfDatapath(ctx context.Context, _ *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
 	return nil, c.answer(ctx, "perf")
 }
 
 func (c *countingGatewayServer) GetPerfConntrack(ctx context.Context, _ *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
 	return nil, c.answer(ctx, "perf")
+}
+
+func (c *countingGatewayServer) GetGatewayStatus(ctx context.Context, _ *platformv1.GetGatewayStatusRequest) (*platformv1.GetGatewayStatusResponse, error) {
+	return nil, c.answer(ctx, "gateway")
+}
+
+func (c *countingGatewayServer) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPStatusRequest) (*platformv1.GetBGPStatusResponse, error) {
+	return nil, c.answer(ctx, "bgp")
 }
 
 // gatewayScopedAdmin is the real router with a system tenant admin holding
@@ -1816,8 +1838,16 @@ func gatewayScopedSession(t *testing.T, gateway platformv1.GatewayServiceServer,
 const gatewayProbeBody = `{"address":"192.0.2.10","port":443,"protocol":"tcp",` +
 	`"backends":[{"address":"192.0.2.20","port":8080,"weight":1}]}`
 
+// perfFlowsProbeBody is a valid flow measurement, whose route refuses the
+// fields of a VIP.
+const perfFlowsProbeBody = `{"count":10,"batch":true,"bridge":"br-int"}`
+
 func serveGatewayProbe(router *mux.Router, method, path string) int {
-	req := httptest.NewRequest(method, path, strings.NewReader(gatewayProbeBody))
+	body := gatewayProbeBody
+	if strings.HasSuffix(path, "/perf/flows") {
+		body = perfFlowsProbeBody
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	return serve(router, req)
 }
@@ -1925,7 +1955,7 @@ func TestGatewayLBRoutes_AbsentBackendIsNotConfigured(t *testing.T) {
 // TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild: the datapath child
 // may start after the router is built. While it is unreachable every route
 // stays enabled, for a transient failure is not a missing backend; once it
-// answers that it runs without perf, both perf routes are disabled.
+// answers that it runs without perf, every perf route is disabled.
 func TestGatewayLBRoutes_CapabilitiesFollowTheDatapathChild(t *testing.T) {
 	gw := &countingGatewayServer{absent: "perf"}
 	gw.unreachable.Store(true)

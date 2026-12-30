@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"time"
@@ -98,13 +97,8 @@ func runProvisionStatus(ctx context.Context, flags *bmcFlags, getFlags func() *c
 		UpdatedAt:   run.UpdatedAt,
 	}
 
-	if commonFlags := getFlags(); commonFlags != nil {
-		switch commonFlags.OutputFormat {
-		case cli.OutputFormatJSON:
-			return json.NewEncoder(os.Stdout).Encode(resp)
-		case cli.OutputFormatYAML:
-			return cli.NewPrinter(cli.OutputFormatYAML, commonFlags.NoColor).Print(resp)
-		}
+	if commonFlags := getFlags(); wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:      %s\nProvision ID: %s\nStatus:       %s\n",

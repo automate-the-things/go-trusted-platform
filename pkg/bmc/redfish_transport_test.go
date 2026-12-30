@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -140,5 +141,78 @@ func TestRedfishTransport_RedirectedReadFollowed(t *testing.T) {
 	}
 	if sys.PowerState == "" {
 		t.Fatal("redirected GET decoded no system resource")
+	}
+}
+
+// A read redirected to another port of the same host is not followed: the
+// controller there gets no request, so it gets no account.
+func TestRedfishClient_ReadRedirectedToAnotherPort(t *testing.T) {
+	var requests, accounts atomic.Int64
+	otherHost, otherPort, other := startTLSHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			accounts.Add(1)
+		}
+		writeJSON(w, redfishSystem{PowerState: "On"})
+	}))
+	t.Cleanup(other.Close)
+	host, port, own := startTLSHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fmt.Sprintf("https://%s:%d%s", otherHost, otherPort, r.URL.Path), http.StatusFound)
+	}))
+	t.Cleanup(own.Close)
+	if host != otherHost {
+		t.Fatalf("hosts %s and %s differ, want one host", host, otherHost)
+	}
+	c, err := newRedfishClient(&Config{
+		Address:  host,
+		Port:     port,
+		Username: "admin",
+		Password: "password",
+		Protocol: ProtocolRedfish,
+		TLS:      tlsProviderTrusting(own, other),
+	}, slog.Default())
+	if err != nil {
+		t.Fatalf("newRedfishClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	if status, err := c.PowerStatus(context.Background()); err == nil {
+		t.Errorf("PowerStatus = %v, want an error", status)
+	}
+	var system redfishSystem
+	_, err = c.transport.doJSON(context.Background(), http.MethodGet, redirectMovedPath, nil, &system)
+	var refused ErrRedfishRequest
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusFound {
+		t.Errorf("redirected GET = %v, want ErrRedfishRequest with status 302", err)
+	}
+	if requests.Load() != 0 || accounts.Load() != 0 {
+		t.Errorf("the other port got %d requests, %d with the account; want 0 and 0", requests.Load(), accounts.Load())
+	}
+}
+
+func TestSameOriginRedirect(t *testing.T) {
+	first := httptest.NewRequest(http.MethodGet, "https://bmc.example.test/redfish/v1/", nil)
+	for _, tc := range []struct {
+		target string
+		want   error
+	}{
+		{"https://bmc.example.test/redfish/v1", nil},
+		{"https://BMC.example.test:443/redfish/v1", nil},
+		{"https://bmc.example.test:8443/redfish/v1", http.ErrUseLastResponse},
+		{"http://bmc.example.test/redfish/v1", http.ErrUseLastResponse},
+		{"http://bmc.example.test:443/redfish/v1", http.ErrUseLastResponse},
+		{"https://other.example.test/redfish/v1", http.ErrUseLastResponse},
+	} {
+		next := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		if err := SameOriginRedirect(next, []*http.Request{first}); !errors.Is(err, tc.want) {
+			t.Errorf("redirect to %s = %v, want %v", tc.target, err, tc.want)
+		}
+	}
+	via := make([]*http.Request, 10)
+	for i := range via {
+		via[i] = first
+	}
+	if err := SameOriginRedirect(first, via); err == nil || errors.Is(err, http.ErrUseLastResponse) {
+		t.Errorf("eleventh request = %v, want the redirect limit's error", err)
 	}
 }

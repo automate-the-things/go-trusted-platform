@@ -25,7 +25,7 @@ import (
 // FIDO2 service errors.
 
 // ErrFIDO2NotConfigured indicates the FIDO2 backend is not wired.
-var ErrFIDO2NotConfigured = errors.New("fido2: backend not configured")
+var ErrFIDO2NotConfigured error = ErrServiceNotConfigured{Service: "fido2", Detail: "fido2: backend not configured"}
 
 // ErrFIDO2DeviceRequired indicates the device id argument was empty.
 var ErrFIDO2DeviceRequired = errors.New("fido2: device id is required")

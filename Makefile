@@ -713,13 +713,15 @@ COVERAGE_THRESHOLD          ?= 80
 #   G115: integer overflow - false positives on type conversions with bounds checks
 #   G304: file path from variable - required for config-driven file operations
 #   G401: MD5/SHA1 - required for certificate thumbprints, PKCS standards
+#   G402 is never excluded (docs/SPEC.md tls13-only): annotate the line instead,
+#         // #nosec G402 -- <reason>
 #   G407: hardcoded nonce - false positive, nonces are random not hardcoded
 #   G505: crypto/sha1 import - required for PKCS standards, WebAuthn
 # How many packages gosec analyzes at once. Each worker type-checks its
 # package, so memory grows with it; CI's make security step passes 2 to keep
 # the stage under its 16g container limit (#1178).
 GOSEC_CONCURRENCY           ?= 4
-GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G402,G407,G505,G702,G703,G704
+GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G407,G505,G702,G703,G704
 
 # Text colors
 RED=\033[0;31m
@@ -1266,7 +1268,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1379,6 +1381,14 @@ test-nokubernetes:
 # once (shard 0).
 test-kube-reader:
 	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+.PHONY: test-kube-csi
+## test-kube-csi: Unit tests of the nested kubernetes module with the kubernetes tag (SPEC row kubernetes-csi)
+#
+# The CSI driver's code carries the tag, so test-kube-reader never compiles it.
+# `make test` runs both once (shard 0).
+test-kube-csi:
+	cd kubernetes && $(GOBIN)/go test -count=1 -tags kubernetes ./...
 
 ## build-kube-reader: Build the live-cluster reader plugin next to platformctl
 build-kube-reader:
@@ -1981,6 +1991,11 @@ integration-test-compute-vm: build-devcontainer
 .PHONY: integration-test-compute-vm-power
 integration-test-compute-vm-power: build-devcontainer
 	$(call run-integration-suite,compute-vm-power)
+
+## integration-test-conformance: Run the provider conformance suite (test/integration/conformance) in devcontainer
+.PHONY: integration-test-conformance
+integration-test-conformance: build-devcontainer
+	$(call run-integration-suite,conformance)
 
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
@@ -4195,6 +4210,36 @@ virt-kernel-verify:
 virt-kernel-clean:
 	$(MAKE) -C build/docker/virt-kernel-builder clean OUTPUT_DIR=$(abspath $(VIRT_KERNEL_OUTPUT_DIR))
 
+# The guest firmware of the confidential node: edk2 at a pinned commit with the
+# platform's own description, which starts one verified image and nothing else
+# (build/docker/guest-firmware-builder/README.md).
+GUEST_FIRMWARE_OUTPUT_DIR ?= build/docker/guest-firmware-builder/output
+
+.PHONY: guest-firmware-build
+## guest-firmware-build: Build the confidential node's guest firmware (cached by its inputs' digests)
+guest-firmware-build:
+	$(MAKE) -C build/docker/guest-firmware-builder build OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+
+.PHONY: guest-firmware-verify
+## guest-firmware-verify: Recompute the SHA256SUMS of the built guest firmware
+guest-firmware-verify:
+	$(MAKE) -C build/docker/guest-firmware-builder verify OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+
+# The measurement of the firmware is a reference value, so two builds of the same
+# inputs must be the same file. The second one always compiles: rebuild never
+# takes an output that is up to date.
+.PHONY: guest-firmware-compare
+## guest-firmware-compare: Build the guest firmware a second time and fail if the two files differ
+guest-firmware-compare: guest-firmware-build
+	$(MAKE) -C build/docker/guest-firmware-builder rebuild OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))/second
+	cmp $(GUEST_FIRMWARE_OUTPUT_DIR)/GUEST_SEV.fd $(GUEST_FIRMWARE_OUTPUT_DIR)/second/GUEST_SEV.fd
+
+.PHONY: guest-firmware-clean
+## guest-firmware-clean: Remove the built guest firmware
+guest-firmware-clean:
+	$(MAKE) -C build/docker/guest-firmware-builder clean OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+	$(MAKE) -C build/docker/guest-firmware-builder clean OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))/second
+
 # The platform-required kernel options (build/docker/kernel-config) checked
 # against the Alpine kernels the platform ships but does not build: linux-lts
 # on x86_64 and aarch64, linux-rpi on aarch64. Built in or module both count;
@@ -4547,16 +4592,17 @@ DISKIMAGE_UBOOT_RPI  := $(UBOOT_OUTPUT_DIR)/rpi_arm64/u-boot.bin
 DISKIMAGE_SUITE_ENV := -e DISKIMAGE_IMAGE=/workspace/$(DISKIMAGE_QEMU_IMG) \
 	-e DISKIMAGE_RPI_IMAGE=/workspace/$(DISKIMAGE_OUTPUT) \
 	-e DISKIMAGE_UBOOT=/workspace/$(DISKIMAGE_UBOOT_QEMU) \
+	-e DISKIMAGE_GUEST_FIRMWARE=/workspace/$(GUEST_FIRMWARE_OUTPUT_DIR)/GUEST_SEV.fd \
 	-e DISKIMAGE_WORK_DIR=/workspace/work/diskimage-integration
 
 .PHONY: integration-test-diskimage
 ## integration-test-diskimage: Boot the factory image under QEMU aarch64 + swtpm in the devcontainer (builds the images first; 30-60 min under TCG)
-integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
+integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
 
 .PHONY: integration-test-diskimage-only
-## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
-integration-test-diskimage-only: build-devcontainer
+## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild; the guest firmware is built if its output is missing or old)
+integration-test-diskimage-only: build-devcontainer guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
 
 # The live event log checks' inputs: each -e passes the caller's variable
@@ -4578,7 +4624,7 @@ endif
 .PHONY: integration-test-diskimage-eventlog
 ## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
 integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
-integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64

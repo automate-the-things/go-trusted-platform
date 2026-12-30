@@ -1150,6 +1150,8 @@ func TestComputeGRPCService_GetContainer(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
+		// The fake creates VMs; the lookup answers only containers.
+		svc.orchestrator.(*grpcMockOrchestrator).instances[createResp.Container.Id].Type = compute.ComputeTypeContainer
 
 		resp, err := svc.GetContainer(ctx, &platformv1.GetContainerRequest{
 			Id: createResp.Container.Id,

@@ -15,13 +15,12 @@
 // public-surface-stability, docs/plans/2993.md slice 1).
 //
 // docs/public-surface/surfaces.yaml lists every public surface with its
-// version, its level (preview or stable), the package that owns it and the
-// guard that fails the build on an incompatible change. These tests keep
-// that list true:
+// version, the package that owns it and the guard that fails the build on an
+// incompatible change. These tests keep that list true:
 //
-//   - every entry has a version, a level and a listed guard, and a version
-//     read from code (a constant, a module path, a proto package) equals the
-//     version the list states;
+//   - every entry has a version and a listed guard and states no level, and a
+//     version read from code (a constant, a module path, a proto package)
+//     equals the version the list states;
 //   - every guard test in the repository (a test whose doc comment carries
 //     the line "Public surface guard: <id>") is listed, and every guard the
 //     list says is built is such a test;
@@ -68,9 +67,6 @@ const publicSurfaceGuardMarker = "Public surface guard:"
 // release itself (platformctl's commands and output).
 const versionRelease = "release"
 
-// publicSurfaceLevels are the two levels a surface may have.
-var publicSurfaceLevels = map[string]bool{"preview": true, "stable": true}
-
 // guardMarkerLine matches one doc-comment line naming a guard id.
 var guardMarkerLine = regexp.MustCompile(`^Public surface guard: ([a-z0-9][a-z0-9-]*)\.?$`)
 
@@ -93,7 +89,6 @@ type surfaceEntry struct {
 	Description   string `yaml:"description"`
 	Version       string `yaml:"version"`
 	VersionSource string `yaml:"version_source"`
-	Level         string `yaml:"level"`
 	Owner         string `yaml:"owner"`
 	Guard         string `yaml:"guard"`
 }
@@ -112,6 +107,9 @@ type internalEntry struct {
 
 // loadSurfaceList parses the list, refusing an unknown key.
 func loadSurfaceList(data []byte) (surfaceList, error) {
+	if err := refuseSurfaceLevels(data); err != nil {
+		return surfaceList{}, err
+	}
 	var list surfaceList
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -119,6 +117,27 @@ func loadSurfaceList(data []byte) (surfaceList, error) {
 		return surfaceList{}, fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
 	}
 	return list, nil
+}
+
+// refuseSurfaceLevels names each surface whose entry carries the key level.
+// Every public surface is stable, so an entry has no level to state.
+func refuseSurfaceLevels(data []byte) error {
+	var list struct {
+		Surfaces []struct {
+			Name string         `yaml:"name"`
+			Keys map[string]any `yaml:",inline"`
+		} `yaml:"surfaces"`
+	}
+	if err := yaml.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
+	}
+	var problems []error
+	for _, s := range list.Surfaces {
+		if _, ok := s.Keys["level"]; ok {
+			problems = append(problems, fmt.Errorf("%s: surface %q has the key level: every public surface is stable, so an entry states none", publicSurfaceListPath, s.Name))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func readSurfaceList(t *testing.T, root string) surfaceList {
@@ -636,9 +655,6 @@ func validateSurfaceList(root string, list surfaceList) []string {
 		names[s.Name] = true
 		if strings.TrimSpace(s.Description) == "" {
 			add("surface %q has no description", s.Name)
-		}
-		if !publicSurfaceLevels[s.Level] {
-			add("surface %q has level %q (preview or stable)", s.Name, s.Level)
 		}
 		if s.Owner == "" {
 			add("surface %q names no owner package", s.Name)
@@ -1302,7 +1318,7 @@ func reportProblems(t *testing.T, problems []string) {
 	}
 }
 
-func TestPublicSurface_EveryEntryHasVersionLevelGuard(t *testing.T) {
+func TestPublicSurface_EveryEntryHasVersionAndGuard(t *testing.T) {
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	reportProblems(t, validateSurfaceList(root, list))
@@ -1406,10 +1422,10 @@ func fixtureList() surfaceList {
 	return surfaceList{
 		Frozen: &frozen,
 		Surfaces: []surfaceEntry{
-			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Level: "stable", Owner: "pkg/store", Guard: "blob-golden"},
-			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Level: "stable", Owner: "sdk/go", Guard: "later"},
-			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Level: "preview", Owner: "proto", Guard: "later"},
-			{Name: "cli", Description: "d", Version: versionRelease, Level: "stable", Owner: "pkg/store", Guard: "later"},
+			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Owner: "pkg/store", Guard: "blob-golden"},
+			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Owner: "sdk/go", Guard: "later"},
+			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Owner: "proto", Guard: "later"},
+			{Name: "cli", Description: "d", Version: versionRelease, Owner: "pkg/store", Guard: "later"},
 		},
 		Guards: []guardEntry{
 			{ID: "blob-golden", Status: "built", Test: "pkg/store.TestBlob_Golden"},
@@ -1457,6 +1473,33 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	}
 }
 
+// TestPublicSurface_LevelFieldRefused: every listed surface is stable, so an
+// entry that carries the key level is refused by the surface's name, whatever
+// the level is and however the entry comes by it.
+func TestPublicSurface_LevelFieldRefused(t *testing.T) {
+	const list = "frozen: false\nsurfaces:\n  - name: other\n    version: v1\n  - name: blob-store\n    version: \"3\"\n"
+	if _, err := loadSurfaceList([]byte(list)); err != nil {
+		t.Fatalf("a list with no level: %v", err)
+	}
+	for name, field := range map[string]string{
+		"stable":    "    level: stable\n",
+		"preview":   "    level: preview\n",
+		"unknown":   "    level: beta\n",
+		"empty":     "    level: \"\"\n",
+		"no value":  "    level:\n",
+		"a mapping": "    level: {after: v2}\n",
+		"merged":    "    <<: {level: preview}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadSurfaceList([]byte(list + field))
+			if err == nil {
+				t.Fatal("an entry with a level was accepted")
+			}
+			requireProblem(t, []string{err.Error()}, `surface "blob-store" has the key level`)
+		})
+	}
+}
+
 func TestPublicSurface_EntryRefusals(t *testing.T) {
 	root := fixtureTree(t)
 	cases := []struct {
@@ -1469,8 +1512,6 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 		{"no guard", func(l *surfaceList) { l.Surfaces[0].Guard = "" }, "names no guard"},
 		{"unlisted guard", func(l *surfaceList) { l.Surfaces[0].Guard = "nope" }, "not in the guards list"},
 		{"no version", func(l *surfaceList) { l.Surfaces[0].Version = "" }, "has no version"},
-		{"bad level", func(l *surfaceList) { l.Surfaces[0].Level = "beta" }, "level \"beta\""},
-		{"no level", func(l *surfaceList) { l.Surfaces[0].Level = "" }, "level \"\""},
 		{"no description", func(l *surfaceList) { l.Surfaces[0].Description = "" }, "no description"},
 		{"missing owner", func(l *surfaceList) { l.Surfaces[0].Owner = "pkg/gone" }, "not a directory"},
 		{"duplicate name", func(l *surfaceList) { l.Surfaces[1].Name = "blob-store" }, "listed twice"},

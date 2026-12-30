@@ -131,6 +131,26 @@ func TestParseMatchString_Conntrack(t *testing.T) {
 		assert.Equal(t, wantBytes, gotBytes)
 	})
 
+	t.Run("original destination", func(t *testing.T) {
+		for spec, header := range map[string][]byte{
+			"ct_nw_dst=198.51.100.10":  {0x00, 0x01, 121 << 1, 4, 198, 51, 100, 10},
+			"ct_ipv6_dst=2001:db8::10": {0x00, 0x01, 123 << 1, 16, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10},
+		} {
+			match := openflow.NewMatch()
+			require.NoError(t, parseMatchString(match, spec))
+			assert.Equal(t, spec, formatMatchString(match))
+			data, err := match.MarshalBinary()
+			require.NoError(t, err)
+			assert.Equal(t, header, data[4:4+len(header)], spec)
+		}
+		for _, spec := range []string{
+			"ct_nw_dst=2001:db8::10", "ct_nw_dst=bogus", "ct_ipv6_dst=198.51.100.10",
+			"ct_ipv6_dst=::ffff:198.51.100.10", "ct_ipv6_dst=fe80::1%eth0",
+		} {
+			require.Error(t, parseMatchString(openflow.NewMatch(), spec), spec)
+		}
+	})
+
 	t.Run("invalid ct_state", func(t *testing.T) {
 		err := parseMatchString(openflow.NewMatch(), "ct_state=bogus")
 		require.Error(t, err)
@@ -517,7 +537,10 @@ func TestParseNATAction_Errors(t *testing.T) {
 		{name: "no direction", spec: "nat(1.2.3.4)"},
 		{name: "empty value", spec: "nat(src=)"},
 		{name: "bad direction", spec: "nat(both=1.2.3.4)"},
-		{name: "ipv6 src", spec: "nat(src=2001:db8::1)"},
+		{name: "ipv4-mapped src", spec: "nat(src=::ffff:192.0.2.1)"},
+		{name: "unclosed bracket", spec: "nat(dst=[2001:db8::1)"},
+		{name: "bracketed ipv4", spec: "nat(dst=[192.0.2.1]:80)"},
+		{name: "text after the bracket", spec: "nat(dst=[2001:db8::1]80)"},
 		{name: "bad src range max", spec: "nat(src=1.2.3.4-bogus)"},
 		{name: "bad src port range", spec: "nat(src=1.2.3.4:a-b)"},
 		{name: "bad src port range max", spec: "nat(src=1.2.3.4:1-b)"},
@@ -540,6 +563,31 @@ func TestParseNATAction_SinglePort(t *testing.T) {
 	assert.Equal(t, uint16(4000), nat.ProtoMin)
 	assert.Equal(t, uint16(4000), nat.ProtoMax)
 	assert.Equal(t, openflow.NXNATFSrc, nat.Flags&openflow.NXNATFSrc)
+}
+
+// TestParseNATAction_IPv6 tests the IPv6 forms, bracketed when they carry a
+// port.
+func TestParseNATAction_IPv6(t *testing.T) {
+	low, high := netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::9")
+	for spec, want := range map[string]*openflow.ActionNAT{
+		"nat(src=2001:db8::1)":                            openflow.NewActionNATSrc(low, netip.Addr{}, 0, 0),
+		"nat(src=[2001:db8::1])":                          openflow.NewActionNATSrc(low, netip.Addr{}, 0, 0),
+		"nat(src=2001:db8::1-2001:db8::9)":                openflow.NewActionNATSrc(low, high, 0, 0),
+		"nat(src=[2001:db8::1]-[2001:db8::9]:1024-65535)": openflow.NewActionNATSrc(low, high, 1024, 65535),
+		"nat(dst=[2001:db8::1]:80)":                       openflow.NewActionNATDst(low, 80),
+	} {
+		got, err := parseNATAction(spec)
+		require.NoError(t, err, spec)
+		assert.Equal(t, want, got, spec)
+	}
+}
+
+// TestValidateFlowMod_Encodes tests that a flow that parses but has no
+// encoding is refused.
+func TestValidateFlowMod_Encodes(t *testing.T) {
+	require.NoError(t, ValidateFlowMod(&FlowMod{Match: "dl_type=0x86dd", Actions: "ct(commit,nat(dst=[2001:db8::1]:80))"}))
+	err := ValidateFlowMod(&FlowMod{Match: "dl_type=0x0800", Actions: "ct(commit,nat(src=192.0.2.1-2001:db8::1))"})
+	require.ErrorIs(t, err, openflow.ErrInvalidAction)
 }
 
 // TestParseActions_InvalidComposite tests error propagation through the

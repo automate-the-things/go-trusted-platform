@@ -1,6 +1,6 @@
 # Confidential tier: threat model
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. This page is the threat model of every guest the platform launches in a confidential class: a confidential node (`confidential-node`) and a unit of isolation class `confidential-vm` (`plugin-unit-isolation`). The product's own threat model is [security/threat-model.md](../security/threat-model.md); it covers the platform as an operator deploys it and does not assume a hostile host.
@@ -17,7 +17,7 @@ The rule of this tier: **the host and the hypervisor are assumed compromised.** 
 Nothing else is admitted as a node.
 
 - Plain SEV and SEV-ES are **not** confidential classes. They have no memory integrity: the hypervisor can remap and replay guest pages, and attestation is at launch only, delivered to the launcher. A guest on one is in the measured-boot tier. It may be said that its memory is encrypted against a passive reader of host memory; it may not be said that it is protected from the hypervisor or the operator, that it has integrity, or that it gives runtime evidence.
-- A guest with a host vTPM (`vtpm`) is in the measured-boot tier. Its manifest carries the host's layers, because the host is in its trusted base, and it never satisfies a policy that asks for a confidential class.
+- A guest with a host vTPM (`vtpm`) is in the measured-boot tier. Its manifest names the host's own (`host-guest-linkage`), because the host is in its trusted base, and it never satisfies a policy that asks for a confidential class.
 
 ## 2. Trusted base of the confidential tier
 
@@ -82,6 +82,7 @@ Every way the host reaches the guest is a row. "Today" is the code on main for a
 | C14 | Node agent | Runs on the host for containers | Runs inside the guest and is measured. A host-side agent has only the launch and delete verbs for the class | `confidential-node`, `confidential-device-model` | None known |
 | C15 | Interrupt and exception injection | Not considered | Restricted or alternate injection is requested where the processor and the host offer it; the appraised guest policy and the TCB floor require the firmware that mitigates the published attacks | `sev-snp`, `tdx`, go-xkms `confidential-vm-appraisal` | §5 |
 | C16 | Host identity and placement | Stated by the host | What the host says of itself is information about a confidential guest, never part of its trust | `host-guest-linkage` | None known |
+| C17 | Firmware configuration channel (`fw_cfg`) | The ACPI tables, the memory map and the processor count come from the host unmeasured | **Measured:** the hashes of the kernel, the initrd and the command line, and the first state of each processor. **Checked by the guest:** the image against those hashes and its signature; every memory page, which the processor refuses when the host has not assigned it to this guest. Of all other files the firmware starts none. The full list of what it reads is in the [builder's README](../../build/docker/guest-firmware-builder/README.md#what-the-firmware-takes-from-the-host) | `measured-direct-boot` | The ACPI tables are neither measured nor checked. They hold code (AML) that the guest kernel interprets and that can name any address, so a hostile host can reach guest memory through it. Open until the guest kernel keeps AML off private memory or the tables are measured (§9). A wrong map or count denies service |
 
 ## 5. Limits stated for every confidential guest
 
@@ -132,6 +133,7 @@ Re-read each line before a slice depends on it. "Confirmed" is a primary source;
 
 - The field layout of the SNP report, and the exact first kernel for the report interface's service attributes.
 - Whether each cloud offers a provider vTPM on its SEV-SNP instances.
+- How far the guest kernel lets AML from the host's ACPI tables reach private memory (C17). No row yet requires the guest kernel to refuse it.
 - No SEV-SNP or TDX guest has been launched by the platform. The throughput of LUKS2 inside a guest and the boot time of the SVSM path are not measured.
 
 ## 10. Related

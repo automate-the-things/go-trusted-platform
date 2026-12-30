@@ -40,6 +40,7 @@ Its capabilities are **independently enabled service sections**
 | `ServiceTunnels` | `tunnels` | Tunnel management |
 | `ServiceProxy` | `proxy` | The trusted authenticating reverse proxy |
 | `ServiceHostFW` | `hostfw` | The nftables host packet filter |
+| `ServiceRIB` | `rib` | The owner of the kernel routes that `tunnels` and `transit` produce; enabled with either |
 | `ServiceFHRP` | `fhrp` | First-hop redundancy (VRRPv3) |
 | `ServiceManagementVPN` | `management-vpn` | The attested remote-access VPN ([../vpn/](../vpn/)) |
 | `ServiceVPNWireGuard` | `vpn-wireguard` | The kernel side of the management VPN's WireGuard plane |
@@ -126,6 +127,7 @@ packet path and the section shape are in
 | Pipeline ownership | `pkg/sdn/gateway/pipeline.go` | The base pipeline's `CookiePipeline` and `ErrPipelineOwned` when another gateway holds the bridge |
 | Firewall, NAT, load balancer, NAT64, perf | `pkg/sdn/gateway/services/{firewall,loadbalancer,nat64,perf}` | NAT is `firewall.NewNAT` |
 | Host packet filter | `pkg/sdn/gateway/services/hostfw/` | |
+| Route owner | `pkg/sdn/gateway/rib/` | The kernel routes and rules of the route producers, by protocol number and administrative distance |
 | Management VPN admission | `pkg/sdn/gateway/services/vpn/` | |
 | Anycast origination | `pkg/sdn/gateway/anycast/`, `anycast_service.go` | Originates the `anycast:` prefix through the transit speaker |
 | Process model | `pkg/sdn/gateway/process/` | Process classes and the supervisor; see [supervisor.md](supervisor.md) |
@@ -322,6 +324,7 @@ constructor of a `backedService` (`Start`, `Stop`, `Active`, `Healthy`).
 | `nat64` | `services/nat64`, the Jool instance and its pipeline gate | refused when the kernel module is not loadable |
 | `load-balancer` | `services/loadbalancer` | — |
 | `hostfw` | `services/hostfw` with the listener inventory `HostRuntime` carries | — |
+| none: `rib` runs with `tunnels` or `transit` | `pkg/sdn/gateway/rib` route owner for the producers the configuration enables | no service sends its routes to it yet ([supervisor.md](supervisor.md), section (d)) |
 | `fhrp` | `pkg/sdn/fhrp` VRRPv3 speaker over `HostRuntime.FHRPTransport` / `FHRPProgrammer` (raw sockets and netlink when nil) | — |
 | `tunnels` | `pkg/sdn/tunnel` manager, every configured tunnel ensured, rolled back on the first failure; `ipsec` and `wireguard` keys resolved through `HostRuntime.SecretResolver` | — |
 | `transit` (or a `bgp` section) | `pkg/sdn/bgp` speaker with secrets resolved through `HostRuntime.SecretResolver`, every configured neighbour added | the speaker is in [docs/sdn/bgp/](../sdn/bgp/architecture.md) |
@@ -358,7 +361,7 @@ names a reference fails closed rather than running unauthenticated.
 ## The supervisor seam: a section can be a handler for a child process
 
 `gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
-process model in full: the ten processes, their privileges, the restart policy
+process model in full: the eleven processes, their privileges, the restart policy
 and the IPC.
 
 The same registration walk has a third mode. When `GatewayConfig.Supervisor` is

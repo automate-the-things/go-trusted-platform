@@ -275,6 +275,25 @@ func TestServiceProbeTargetsExcludesUDP(t *testing.T) {
 	}
 }
 
+// TestProber_DialsAnIPv6Backend: the probe targets of an IPv6 VIP are dialed
+// with the address in brackets, and only the backend that answers stays
+// healthy.
+func TestProber_DialsAnIPv6Backend(t *testing.T) {
+	deps, _, _, _ := testDeps(ipv6.vip())
+	svc := startService(t, deps)
+	h := newProberHarness(1, 1, svc.probeTargets())
+	h.setReachable("[2001:db8:18:1::5]:8443", true)
+
+	h.prober.probeAll(context.Background())
+	if got := h.transitionCount(); got != 1 {
+		t.Fatalf("transitions = %d, want the unreachable backend's only", got)
+	}
+	target, healthy := h.lastTransition()
+	if healthy || target.backend != netip.MustParseAddrPort("[2001:db8:18:1::6]:8443") {
+		t.Errorf("transition = %v healthy=%v, want [2001:db8:18:1::6]:8443 unhealthy", target.backend, healthy)
+	}
+}
+
 // TestServiceProbeTransitionRebuildsGroup exercises the full path from a
 // probe transition callback into the select group rebuild.
 func TestServiceProbeTransitionRebuildsGroup(t *testing.T) {

@@ -11,11 +11,50 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package admission decides which sign-ups become tenants of the platform and
-// what a payment changes for them.
+// Package admission decides which sign-ups become tenants of the platform. It
+// holds the sign-up plans and what each allows a tenant, and what a payment
+// changes for them.
 package admission
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
+
+// ErrUnknownPlan is returned when a plan ID names no plan of the catalogue.
+type ErrUnknownPlan struct {
+	PlanID string
+}
+
+func (e ErrUnknownPlan) Error() string {
+	return fmt.Sprintf("unknown plan: %q", e.PlanID)
+}
+
+// ErrPlanWithoutID is returned when a catalogue holds a plan under an empty ID.
+type ErrPlanWithoutID struct{}
+
+func (e ErrPlanWithoutID) Error() string {
+	return "plan without an ID"
+}
+
+// ErrPlanWithoutGraceTime is returned when a plan sets no grace time above zero.
+type ErrPlanWithoutGraceTime struct {
+	PlanID string
+}
+
+func (e ErrPlanWithoutGraceTime) Error() string {
+	return fmt.Sprintf("plan without a grace time: %q", e.PlanID)
+}
+
+// ErrInvalidKeepingTime is returned when a plan sets a keeping time below zero.
+type ErrInvalidKeepingTime struct {
+	PlanID      string
+	KeepingTime time.Duration
+}
+
+func (e ErrInvalidKeepingTime) Error() string {
+	return fmt.Sprintf("invalid keeping time of plan %q: %s", e.PlanID, e.KeepingTime)
+}
 
 // ErrNoPaymentProvider is returned when an Asker is built without a provider.
 type ErrNoPaymentProvider struct{}
