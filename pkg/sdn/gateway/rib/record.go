@@ -9,7 +9,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package process
+package rib
 
 // The retention record of docs/gateway/supervisor.md (d), "Retention across
 // rib failure": one entry per configured route producer, kept by the
@@ -290,7 +290,7 @@ func (r *RetentionRecord) ApplyProducerReport(rep ProducerReport) error {
 	defer r.mu.Unlock()
 	p, ok := r.producers[rep.Producer]
 	if !ok {
-		return &ErrUnknownProducer{Producer: rep.Producer}
+		return &ErrUnknownProducer{Producer: Producer(rep.Producer)}
 	}
 	e, ok := r.entries[rep.Producer]
 	if !ok {
@@ -326,7 +326,7 @@ func (r *RetentionRecord) ApplyProducerReport(rep ProducerReport) error {
 		// record is live again under the reporting rib's watch.
 		e.Invalid, e.Unverifiable = nil, nil
 	default:
-		return &ErrNotifyMalformed{Line: "X_PRODUCER=" + rep.Producer, Reason: "unknown event " + string(rep.Event)}
+		return fmt.Errorf("rib: unknown event %q of producer %q", rep.Event, rep.Producer)
 	}
 	return r.persistLocked()
 }
@@ -338,7 +338,7 @@ func (r *RetentionRecord) PlannedStop(name string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.producers[name]; !ok {
-		return &ErrUnknownProducer{Producer: name}
+		return &ErrUnknownProducer{Producer: Producer(name)}
 	}
 	r.entries[name] = &RetentionEntry{Phase: PhaseInSync}
 	return r.persistLocked()
@@ -512,7 +512,7 @@ func (r *RetentionRecord) loseLocked(name string, e *RetentionEntry, l time.Dura
 
 func (r *RetentionRecord) entryLocked(name string) (*RetentionEntry, error) {
 	if _, ok := r.producers[name]; !ok {
-		return nil, &ErrUnknownProducer{Producer: name}
+		return nil, &ErrUnknownProducer{Producer: Producer(name)}
 	}
 	e, ok := r.entries[name]
 	if !ok {
@@ -571,7 +571,7 @@ func (r *RetentionRecord) persistLocked() error {
 
 func checkFamily(family string) error {
 	if family != "inet" && family != "inet6" {
-		return &ErrNotifyMalformed{Line: family, Reason: "family must be inet or inet6"}
+		return fmt.Errorf("rib: family %q is not inet or inet6", family)
 	}
 	return nil
 }
@@ -594,27 +594,4 @@ func sortedTrue(m map[string]bool) []string {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-// parseProducerReport parses the value of an X_PRODUCER= assignment:
-// <name> <dropped|registered|synced> <boottime-usec>.
-func parseProducerReport(value string) (ProducerReport, error) {
-	fields := strings.Split(value, " ")
-	if len(fields) != 3 || fields[0] == "" {
-		return ProducerReport{}, errors.New("X_PRODUCER must be <name> <dropped|registered|synced> <boottime-usec>")
-	}
-	ev := ProducerEvent(fields[1])
-	switch ev {
-	case ProducerDropped, ProducerRegistered, ProducerSynced:
-	default:
-		return ProducerReport{}, fmt.Errorf("X_PRODUCER event %q is not dropped, registered or synced", fields[1])
-	}
-	if fields[2] == "" || fields[2][0] < '0' || fields[2][0] > '9' {
-		return ProducerReport{}, errors.New("X_PRODUCER time must be a non-negative decimal")
-	}
-	usec, err := strconv.ParseInt(fields[2], 10, 64)
-	if err != nil {
-		return ProducerReport{}, errors.New("X_PRODUCER time must be a non-negative decimal")
-	}
-	return ProducerReport{Producer: fields[0], Event: ev, At: time.Duration(usec) * time.Microsecond}, nil
 }
