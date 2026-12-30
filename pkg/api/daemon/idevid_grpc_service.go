@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
 	"google.golang.org/grpc/codes"
@@ -51,6 +52,8 @@ type IDevIDGRPCService struct {
 	caSource func() quicbaasca.CACertificateAuthority
 	// platformDir is where the issuers of the IDevID certificate are kept.
 	platformDir string
+	// anchor holds the roots an IDevID chain is checked against.
+	anchor *trust.Anchor
 }
 
 // NewIDevIDGRPCService creates a new IDevID gRPC service instance.
