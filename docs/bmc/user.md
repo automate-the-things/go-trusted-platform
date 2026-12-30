@@ -528,8 +528,8 @@ mount-ISO / set-boot-device / reset sequence above, or the bootstrap workflow.
 
 **An operation says that the credential is uncertain.**
 A password rotation did not finish, so the platform keeps the old and the new
-password. The next operation on that BMC signs in once with each, keeps the one
-that works and carries on; you do nothing. A BMC that cannot be reached changes
+password. The next operation on that BMC tries the old one and, if that is refused,
+the new one, keeps the one that works and carries on; you do nothing. A BMC that cannot be reached changes
 nothing: the operation fails with the connection error and the next one tries
 again.
 

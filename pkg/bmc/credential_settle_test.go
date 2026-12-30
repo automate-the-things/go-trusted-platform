@@ -28,7 +28,6 @@ import (
 )
 
 const (
-	settleName       = "192.0.2.10"
 	settleController = "192.0.2.10:443"
 	settleProfile    = uint64(7)
 	settleCurrentPW  = "the_current_password"
@@ -53,14 +52,18 @@ type settleBench struct {
 	errs    []error // the answer of the sign-in with this index, when set
 }
 
+// newSettleBench makes t a parallel test: the simulator leaves the first
+// message of a sign-in unanswered, so each sign-in waits for its timeout. The
+// record is named after the test, because one name is settled once at a time.
 func newSettleBench(t *testing.T, controllerPassword string) *settleBench {
 	t.Helper()
+	t.Parallel()
 	store := bmc.NewMemoryStore()
 	t.Cleanup(store.DestroyAll)
 	creds := bmc.NewCredentialsFromStrings("admin", settleCurrentPW)
 	creds.Pending = bmc.NewSecretFromString(settlePendingPW)
 	creds.Controller = settleController
-	if err := store.Put(context.Background(), settleName, creds); err != nil {
+	if err := store.Put(context.Background(), t.Name(), creds); err != nil {
 		t.Fatal(err)
 	}
 	sim := startSim(t, "admin", controllerPassword)
@@ -115,7 +118,7 @@ func (b *settleBench) settler() *bmc.CredentialSettler {
 
 // settle runs one contact and returns the password it may use.
 func (b *settleBench) settle(s *bmc.CredentialSettler) (string, error) {
-	creds, err := s.Settle(context.Background(), settleProfile, settleName, b.cfg)
+	creds, err := s.Settle(context.Background(), settleProfile, b.t.Name(), b.cfg)
 	if err != nil {
 		if creds != nil {
 			b.t.Error("Settle returned credentials with an error")
@@ -143,7 +146,7 @@ func (b *settleBench) wantSignIns(want ...string) {
 
 func (b *settleBench) wantRecord(current, pending string) {
 	b.t.Helper()
-	c, err := b.Get(context.Background(), settleName)
+	c, err := b.Get(context.Background(), b.t.Name())
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -164,7 +167,7 @@ func (b *settleBench) wantEvents(states ...bmc.CredentialState) {
 	b.t.Helper()
 	var want []bmc.CredentialEvent
 	for _, state := range states {
-		want = append(want, bmc.CredentialEvent{Name: settleName, Address: b.cfg.Address, ProfileID: settleProfile, State: state})
+		want = append(want, bmc.CredentialEvent{Name: b.t.Name(), Address: b.cfg.Address, ProfileID: settleProfile, State: state})
 	}
 	if !slices.Equal(b.events, want) {
 		b.t.Errorf("events = %+v, want %+v", b.events, want)
@@ -174,7 +177,7 @@ func (b *settleBench) wantEvents(states ...bmc.CredentialState) {
 func wantBothRefused(t *testing.T, err error) {
 	t.Helper()
 	var uncertain bmc.ErrCredentialUncertain
-	if !errors.As(err, &uncertain) || uncertain.Name != settleName || !errors.As(err, new(bmc.ErrPasswordsRefused)) {
+	if !errors.As(err, &uncertain) || uncertain.Name != t.Name() || !errors.As(err, new(bmc.ErrPasswordsRefused)) {
 		t.Fatalf("Settle = %v, want ErrCredentialUncertain with ErrPasswordsRefused", err)
 	}
 	if !uncertain.BMCCallerPrecondition() {
@@ -239,7 +242,7 @@ func TestSettle_NeitherIsTriedOnce(t *testing.T) {
 	creds := bmc.NewCredentialsFromStrings("admin", settleCurrentPW)
 	creds.Pending = bmc.NewSecretFromString(settleOtherPW)
 	creds.Controller = settleController
-	if err := b.Put(context.Background(), settleName, creds); err != nil {
+	if err := b.Put(context.Background(), b.t.Name(), creds); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := b.settle(s); err != nil || got != settleOtherPW {
@@ -249,8 +252,8 @@ func TestSettle_NeitherIsTriedOnce(t *testing.T) {
 
 func TestSettle_UnreachableUsesNoAttempt(t *testing.T) {
 	undecided := map[string]error{
-		"no answer":           bmc.ErrConnectionFailed{Address: settleName, Cause: bmc.ErrUDPRecv{Cause: errors.New("i/o timeout")}},
-		"no session free":     bmc.ErrConnectionFailed{Address: settleName, Cause: bmc.ErrRAKPAuthFailed{Stage: "open session", Code: 0x01}},
+		"no answer":           bmc.ErrConnectionFailed{Address: settleController, Cause: bmc.ErrUDPRecv{Cause: errors.New("i/o timeout")}},
+		"no session free":     bmc.ErrConnectionFailed{Address: settleController, Cause: bmc.ErrRAKPAuthFailed{Stage: "open session", Code: 0x01}},
 		"other session":       bmc.ErrRAKPAuthFailed{Stage: "RAKP message 2", Reason: "client session ID mismatch"},
 		"redfish not reached": bmc.ErrRedfishRequest{Method: http.MethodGet, Cause: errors.New("no route")},
 		"redfish busy":        bmc.ErrRedfishRequest{Method: http.MethodGet, StatusCode: http.StatusServiceUnavailable},
@@ -291,12 +294,14 @@ func TestSettle_UnreachableUsesNoAttempt(t *testing.T) {
 
 func TestSettle_RedfishRefusals(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		b := newSettleBench(t, settleCurrentPW)
-		refusal := bmc.ErrRedfishRequest{Method: http.MethodGet, StatusCode: status, Message: "refused " + settleCurrentPW}
-		b.errs = []error{refusal, refusal}
-		_, err := b.settle(b.settler())
-		wantBothRefused(t, err)
-		b.wantSignIns(settleCurrentPW, settlePendingPW)
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			b := newSettleBench(t, settleCurrentPW)
+			refusal := bmc.ErrRedfishRequest{Method: http.MethodGet, StatusCode: status, Message: "refused " + settleCurrentPW}
+			b.errs = []error{refusal, refusal}
+			_, err := b.settle(b.settler())
+			wantBothRefused(t, err)
+			b.wantSignIns(settleCurrentPW, settlePendingPW)
+		})
 	}
 }
 
@@ -383,7 +388,7 @@ func TestSettle_WaitingContactCanBeCancelled(t *testing.T) {
 	<-entered
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.Settle(ctx, settleProfile, settleName, b.cfg); !errors.Is(err, context.Canceled) {
+	if _, err := s.Settle(ctx, settleProfile, b.t.Name(), b.cfg); !errors.Is(err, context.Canceled) {
 		t.Errorf("waiting Settle = %v, want context.Canceled", err)
 	}
 	// A rotation does not start while the credential is being settled.
@@ -391,7 +396,7 @@ func TestSettle_WaitingContactCanBeCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.RotateOnce(context.Background(), settleName, b.cfg, 2); !errors.As(err, new(bmc.ErrRotationInProgress)) {
+	if err := engine.RotateOnce(context.Background(), b.t.Name(), b.cfg, 2); !errors.As(err, new(bmc.ErrRotationInProgress)) {
 		t.Errorf("RotateOnce = %v, want ErrRotationInProgress", err)
 	}
 	close(release)
@@ -424,7 +429,7 @@ func TestSettle_RefusesBadArguments(t *testing.T) {
 	}
 	b := newSettleBench(t, settleCurrentPW)
 	s := b.settler()
-	if _, err := s.Settle(context.Background(), settleProfile, settleName, nil); !errors.As(err, new(bmc.ErrNilConfig)) {
+	if _, err := s.Settle(context.Background(), settleProfile, b.t.Name(), nil); !errors.As(err, new(bmc.ErrNilConfig)) {
 		t.Errorf("Settle without a config = %v", err)
 	}
 	if _, err := s.Settle(context.Background(), settleProfile, "unknown", b.cfg); !errors.As(err, new(bmc.ErrCredentialsNotFound)) {

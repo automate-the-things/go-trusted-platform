@@ -46,8 +46,11 @@ type uncertainMachine struct {
 	log      *bytes.Buffer
 }
 
+// newUncertainMachine makes t a parallel test: the simulator leaves the first
+// message of a sign-in unanswered, so each sign-in waits for its timeout.
 func newUncertainMachine(t *testing.T, controllerPassword string) *uncertainMachine {
 	t.Helper()
+	t.Parallel()
 	sim, err := rmcpsim.New(rmcpsim.Options{Addr: "127.0.0.1:0", Username: credFixtureStoredUser, Password: controllerPassword})
 	if err != nil {
 		t.Fatal(err)
