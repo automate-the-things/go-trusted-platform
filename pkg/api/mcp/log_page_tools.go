@@ -49,7 +49,7 @@ type ContainerLogTail struct {
 func logPageProperties(own map[string]interface{}) map[string]interface{} {
 	properties := map[string]interface{}{
 		"since":  map[string]interface{}{"type": "string", "description": "Only entries at or after this time (RFC 3339)"},
-		"until":  map[string]interface{}{"type": "string", "description": "Only entries before this time (RFC 3339)"},
+		"until":  map[string]interface{}{"type": "string", "description": "Only entries at or before this time (RFC 3339)"},
 		"lines":  map[string]interface{}{"type": "integer", "description": "Most entries in the page, 1 to 5000 (0 = 500)"},
 		"cursor": map[string]interface{}{"type": "string", "description": "next_cursor of the page before; empty starts at the oldest entry"},
 	}
