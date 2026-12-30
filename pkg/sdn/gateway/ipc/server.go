@@ -89,6 +89,7 @@ type Server struct {
 	ipcv1.UnimplementedDatapathServiceServer
 	ipcv1.UnimplementedVPNPlaneServiceServer
 	ipcv1.UnimplementedGatewayServicesServiceServer
+	ipcv1.UnimplementedRouteServiceServer
 
 	node     Node
 	policy   Policy
@@ -130,11 +131,16 @@ func NewServer(node Node, policy Policy) *Server {
 			peercred.UnixCredentialsUnaryInterceptorRequired(),
 			policy.unaryInterceptor(),
 		),
+		grpc.ChainStreamInterceptor(
+			peercred.UnixCredentialsStreamInterceptorRequired(),
+			policy.streamInterceptor(),
+		),
 	)
 	ipcv1.RegisterProcessControlServiceServer(s.grpc, s)
 	ipcv1.RegisterDatapathServiceServer(s.grpc, s)
 	ipcv1.RegisterVPNPlaneServiceServer(s.grpc, s)
 	ipcv1.RegisterGatewayServicesServiceServer(s.grpc, s)
+	ipcv1.RegisterRouteServiceServer(s.grpc, s)
 	return s
 }
 

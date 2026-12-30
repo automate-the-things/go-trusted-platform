@@ -363,3 +363,129 @@ func TestDaemonRESTGenerateKeyMetadata(t *testing.T) {
 		t.Errorf("metadata %s claims the requested owner, which the SDK cannot record", got)
 	}
 }
+
+// TestGenerateKeyMetadataStoreFailure fails the metadata store after the KMS
+// made the key: the generate fails with the store's error and no key of that
+// name exists afterwards, on the gRPC service, the platform backend and the
+// daemon REST route.
+func TestGenerateKeyMetadataStoreFailure(t *testing.T) {
+	t.Parallel()
+	const keyID = "store-failure-kek"
+	generates := map[string]func(ctx context.Context, client *platformMockKMSClient) error{
+		"gRPC": func(ctx context.Context, client *platformMockKMSClient) error {
+			_, err := NewKMSServerAdapter(client, slog.Default()).GenerateKey(ctx, &pb.GenerateKeyRequest{
+				KeySpec:     &pb.KeySpec{Algorithm: pb.KeyAlgorithm_KEY_ALG_AES_256_GCM},
+				Name:        keyID,
+				Description: "never stored",
+				Tags:        map[string]string{"team": "security"},
+				Owner:       "requested-owner",
+			})
+			return err
+		},
+		"platform": func(ctx context.Context, client *platformMockKMSClient) error {
+			_, err := newTestPlatformKMSBackend(client, &platformMockCryptoClient{}).GenerateKey(ctx, &grpcapi.KMSGenerateKeyRequest{
+				KeySpec: &grpcapi.KMSKeySpec{Algorithm: int32(platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256)},
+				Name:    keyID,
+				Tags:    map[string]string{"team": "security"},
+			})
+			return err
+		},
+	}
+	// storeFails makes the metadata update fail and cancels the request, as a
+	// caller that gave up would, so the cleanup must not depend on it.
+	storeFails := func(client *platformMockKMSClient, cancel context.CancelFunc) {
+		client.updateKeyMetadataFn = func(context.Context, *kms.UpdateKeyMetadataRequest) (*kms.KeyMetadataResponse, error) {
+			cancel()
+			return nil, sdkerrors.NewUnavailable("kms.UpdateKeyMetadata", "metadata store down")
+		}
+		deleteKey := client.deleteKeyFn
+		client.deleteKeyFn = func(ctx context.Context, id string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return deleteKey(ctx, id)
+		}
+	}
+
+	for name, generate := range generates {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var updates int
+			client := newRecordingKMSClient(&updates)
+			storeFails(client, cancel)
+
+			err := generate(ctx, client)
+			if !errors.As(err, new(ErrKMSGeneratedKeyMetadata)) || status.Code(err) != codes.Unavailable {
+				t.Fatalf("err = %v (code %v), want ErrKMSGeneratedKeyMetadata, Unavailable", err, status.Code(err))
+			}
+			if !strings.Contains(err.Error(), "the key was deleted") {
+				t.Errorf("err = %v, want it to say that the key was deleted", err)
+			}
+			if _, err := client.GetKeyMetadata(context.Background(), keyID); !sdkerrors.IsNotFound(err) {
+				t.Errorf("lookup after the failed generate = %v, want not found", err)
+			}
+		})
+	}
+
+	t.Run("REST", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var updates int
+		client := newRecordingKMSClient(&updates)
+		storeFails(client, cancel)
+		router := mux.NewRouter()
+		restapi.NewKMSHandlers(NewPlatformKMSRESTFacade(newTestPlatformKMSBackend(client, &platformMockCryptoClient{})), slog.Default()).RegisterRoutes(router)
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/kms/keys", strings.NewReader(
+			`{"name":"`+keyID+`","description":"never stored","key_spec":{"algorithm":"AES-256-GCM","usage":["ENCRYPT"]}}`)).WithContext(ctx))
+		if rec.Code < http.StatusInternalServerError {
+			t.Fatalf("generate = %d: %s, want a server error", rec.Code, rec.Body)
+		}
+		if _, err := client.GetKeyMetadata(context.Background(), keyID); !sdkerrors.IsNotFound(err) {
+			t.Errorf("lookup after the failed generate = %v, want not found", err)
+		}
+	})
+
+	t.Run("an update that returns no metadata is a failure too", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		var updates int
+		client := newRecordingKMSClient(&updates)
+		client.updateKeyMetadataFn = func(context.Context, *kms.UpdateKeyMetadataRequest) (*kms.KeyMetadataResponse, error) {
+			return nil, nil
+		}
+
+		err := generates["gRPC"](ctx, client)
+		if !errors.As(err, new(ErrKMSNilMetadata)) || status.Code(err) != codes.Internal {
+			t.Fatalf("err = %v (code %v), want ErrKMSNilMetadata, Internal", err, status.Code(err))
+		}
+		if _, err := client.GetKeyMetadata(ctx, keyID); !sdkerrors.IsNotFound(err) {
+			t.Errorf("lookup after the failed generate = %v, want not found", err)
+		}
+	})
+
+	t.Run("a key that cannot be deleted is named in the error", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var updates int
+		client := newRecordingKMSClient(&updates)
+		storeFails(client, cancel)
+
+		_, err := NewKMSServerAdapter(client, slog.Default()).GenerateKey(ctx, &pb.GenerateKeyRequest{
+			KeySpec:     &pb.KeySpec{Algorithm: pb.KeyAlgorithm_KEY_ALG_AES_256_GCM, DeletionProtection: true},
+			Name:        keyID,
+			Description: "never stored",
+		})
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("err = %v (code %v), want the metadata store's Unavailable", err, status.Code(err))
+		}
+		if !strings.Contains(err.Error(), "the key still exists") || !strings.Contains(err.Error(), "deletion-protected") {
+			t.Errorf("err = %v, want it to say that the key still exists and why", err)
+		}
+	})
+}
