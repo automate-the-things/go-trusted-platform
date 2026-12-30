@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -1092,10 +1093,18 @@ func TestDiscoverMACs(t *testing.T) {
 			}
 
 			router := newTestRouter("GET", "/bmc/{profileID}/macs", h.DiscoverMACs)
-			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest("GET", tc.path, nil))
 
 			if rw.lastStatus != tc.wantStatus {
 				t.Errorf("status = %d, want %d", rw.lastStatus, tc.wantStatus)
+			}
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+			want := `{"macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`
+			if got := strings.TrimSpace(rec.Body.String()); got != want {
+				t.Errorf("reply = %s, want %s", got, want)
 			}
 		})
 	}
