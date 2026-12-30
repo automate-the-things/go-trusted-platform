@@ -81,6 +81,7 @@ func TestDeviceMCP_RecordVerbs(t *testing.T) {
 	checkCall(0, "device_register", map[string]interface{}{
 		"serial": "SN-1", "model": "r640", "ek_cert": "ek-cert", "attest_pub": "attest-pub",
 		"attest_cert": "attest-cert", "signing_pub": "signing-pub", "hash_algo_id": float64(11),
+		"network_port_id": "tap0",
 	})
 	if !created.GetStatus().GetSuccess() {
 		t.Errorf("create status = %v, want success", created.GetStatus())
@@ -92,7 +93,7 @@ func TestDeviceMCP_RecordVerbs(t *testing.T) {
 
 	updated, err := c.UpdateDevice(ctx, &platformv1.UpdateDeviceRequest{Device: want})
 	check("update", updated.GetDevice(), err)
-	checkCall(2, "device_update", map[string]interface{}{"device_id": "9", "serial": "SN-1", "model": "r640"})
+	checkCall(2, "device_update", map[string]interface{}{"device_id": "9", "serial": "SN-1", "model": "r640", "network_port_id": "tap0"})
 	if !updated.GetStatus().GetSuccess() {
 		t.Errorf("update status = %v, want success", updated.GetStatus())
 	}

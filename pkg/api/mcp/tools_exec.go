@@ -275,6 +275,8 @@ func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[strin
 		AttestPub:  getString(args, "attest_pub"),
 		AttestCert: getString(args, "attest_cert"),
 		SigningPub: getString(args, "signing_pub"),
+
+		NetworkPortID: getString(args, "network_port_id"),
 	}
 	if req.Serial == "" {
 		return nil, ErrDeviceSerialRequired
@@ -368,10 +370,10 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	return marshalResult(device)
 }
 
-// deviceUpdateFields are the device_update arguments a caller may change.
-// The identity and enrollment set (ek_cert, attest_pub, attest_cert,
+// deviceUpdateFields are the device_update arguments handed to the device
+// service. It refuses a network_port_id other than the stored one. The identity and enrollment set (ek_cert, attest_pub, attest_cert,
 // signing_pub) is server-owned on update — docs/device/api.md §3.3.
-var deviceUpdateFields = []string{"model", "serial"}
+var deviceUpdateFields = []string{"model", "serial", "network_port_id"}
 
 func (r *ToolRegistry) executeDeviceAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	deviceID := getString(args, "device_id")

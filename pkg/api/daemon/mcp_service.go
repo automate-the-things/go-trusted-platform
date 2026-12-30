@@ -830,9 +830,11 @@ func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.D
 		AttestCert: req.AttestCert,
 		SigningPub: req.SigningPub,
 		HashAlgoId: req.HashAlgoID,
+
+		NetworkPortID: req.NetworkPortID,
 	}
 	if err := svc.Create(ctx, dev); err != nil {
-		return nil, err
+		return nil, deviceStatusError(err)
 	}
 	return dev, nil
 }
@@ -932,6 +934,9 @@ func (p *MCPServiceProvider) DeviceUpdate(ctx context.Context, deviceID string, 
 	if serial, ok := updates["serial"].(string); ok {
 		dev.Serial = serial
 	}
+	// The caller's value, also when absent, and not the one read above: Update
+	// keeps the port the record holds when it writes, and refuses another one.
+	dev.NetworkPortID, _ = updates["network_port_id"].(string)
 	return deviceStatusError(p.deviceService.Update(ctx, dev))
 }
 

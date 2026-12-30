@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -98,6 +99,88 @@ func TestDeviceTransports_NetworkPortIsNotAssignable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new", after.Model)
 	assert.Equal(t, "tap-1", after.NetworkPortID)
+}
+
+// TestDeviceTransports_BoundIdentityIsNotReplaced: gRPC and QUIC answer an
+// invalid argument to a create onto a device with a network port that names
+// another serial, and the stored record stays as it was.
+func TestDeviceTransports_BoundIdentityIsNotReplaced(t *testing.T) {
+	ctx := context.Background()
+	devices := newRealDeviceService(t)
+	require.NoError(t, devices.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", EKCert: "ek-1", NetworkPortID: "tap-1"}))
+	before, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+
+	create := &platformv1.CreateDeviceRequest{Device: &platformv1.Device{Id: 1, Serial: "SN-2"}}
+	_, err = NewDeviceGRPCService(devices, newMockProfileService(), nil).CreateDevice(ctx, create)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err = %v", err)
+	quic := newTestQUICServiceHandler(logging.DefaultLogger(),
+		WithQUICDeviceService(devices), WithQUICDeviceProfileService(newMockProfileService()))
+	assert.Equal(t, quicwire.StatusInvalidArgument,
+		quic.HandleRequest(ctx, encodeQUICRequest(t, quicwire.OpDeviceRegister, create)).Status)
+
+	after, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+// rebindingDevices records a newer network port right after a read, as an
+// activation between a handler's read and its update does.
+type rebindingDevices struct {
+	*device.Service
+	port string
+}
+
+func (r *rebindingDevices) Get(ctx context.Context, id uint64) (*entities.Device, error) {
+	read, err := r.Service.Get(ctx, id)
+	if err != nil || r.port == "" {
+		return read, err
+	}
+	newer := *read
+	newer.NetworkPortID = r.port
+	r.port = ""
+	return read, r.Save(ctx, &newer)
+}
+
+// TestDeviceMCPTools_NetworkPort drives the device tools over the production
+// device service: a register or an update that names another port is refused
+// and changes nothing, and an update that names none keeps the newest.
+func TestDeviceMCPTools_NetworkPort(t *testing.T) {
+	ctx := context.Background()
+	devices := &rebindingDevices{Service: newRealDeviceService(t)}
+	require.NoError(t, devices.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1"}))
+	tools := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{DeviceService: devices}), logging.DefaultLogger())
+	before, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+
+	for _, refused := range []struct {
+		tool string
+		args map[string]interface{}
+	}{
+		{"device_register", map[string]interface{}{"serial": "SN-2", "network_port_id": "tap-9"}},
+		{"device_update", map[string]interface{}{"device_id": "1", "model": "new", "network_port_id": "tap-9"}},
+		{"device_update", map[string]interface{}{"device_id": "1", "model": "new", "serial": "SN-2"}},
+	} {
+		_, err := tools.ExecuteTool(ctx, refused.tool, refused.args)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%s %v: err = %v", refused.tool, refused.args, err)
+	}
+	count, err := devices.Count(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count, "a refused register stores nothing")
+	after, err := devices.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused update changes nothing")
+
+	_, err = tools.ExecuteTool(ctx, "device_update", map[string]interface{}{"device_id": "1", "model": "new", "network_port_id": "tap-1"})
+	require.NoError(t, err)
+
+	devices.port = "tap-2"
+	_, err = tools.ExecuteTool(ctx, "device_update", map[string]interface{}{"device_id": "1", "model": "newer"})
+	require.NoError(t, err)
+	after, err = devices.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "newer", after.Model)
+	assert.Equal(t, "tap-2", after.NetworkPortID)
 }
 
 // TestDeviceGRPCService_Conversions_EmptyAttestCert proves an absent

@@ -107,6 +107,10 @@ type DeviceRegisterRequest struct {
 	AttestCert string `json:"attest_cert,omitempty"`
 	SigningPub string `json:"signing_pub,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+
+	// NetworkPortID is recorded by activation: the device service refuses a
+	// registration that names one.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // IAMCreateUserRequest represents a user creation request for MCP.
