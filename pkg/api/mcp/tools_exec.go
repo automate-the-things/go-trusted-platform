@@ -1602,7 +1602,7 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 	follow := false
 	stdout := true
 	stderr := true
-	tail := "100"
+	tail := strconv.Itoa(defaultLogTail)
 	timestamps := false
 
 	if _, ok := args["stdout"]; ok {
@@ -1618,11 +1618,24 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 		timestamps = getBool(args, "timestamps")
 	}
 
+	paged, err := logPageAsked(args, "tail")
+	if err != nil {
+		return nil, err
+	}
+	if paged {
+		return r.readContainerLogPage(ctx, id, stdout, stderr, args)
+	}
+
 	logs, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"logs": logs}, nil
+	result, err := encodeLogPage(logs.Page)
+	if err != nil {
+		return nil, err
+	}
+	result["logs"] = logs.Text
+	return result, nil
 }
 
 func (r *ToolRegistry) executeContainerAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {

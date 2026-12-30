@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"slices"
@@ -2792,47 +2791,50 @@ func (m *MCPServiceProvider) ContainerList(ctx context.Context, all bool, filter
 	return result, nil
 }
 
-// ContainerLogs retrieves container logs. The MCP tool response model is a
-// single string, so logs are returned as a snapshot; the follow flag is
-// ignored (streaming is available on the gRPC and REST transports).
-func (m *MCPServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+// ContainerLogs returns the last lines of a container's log and the cursor
+// after them. It reads the log through ReadContainerLogs, page by page. An
+// empty tail and "all" give every line. The follow flag is ignored: a log is
+// followed over gRPC.
+func (m *MCPServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*mcp.ContainerLogTail, error) {
 	if m.computeOrchestrator == nil {
-		return "", ErrContainerServiceNotAvailable{}
+		return nil, ErrContainerServiceNotAvailable{}
 	}
 
 	if id == "" {
-		return "", ErrContainerInvalidParameter{Parameter: "id", Reason: "container ID is required"}
+		return nil, ErrContainerInvalidParameter{Parameter: "id", Reason: "container ID is required"}
 	}
 
-	streamer, ok := m.computeOrchestrator.(containerLogStreamer)
-	if !ok {
-		return "", ErrContainerLogsNotSupported{}
+	if _, ok := m.computeOrchestrator.(containerLogReader); !ok {
+		return nil, ErrContainerLogsNotSupported{}
 	}
 
-	opts := computecontainer.LogOptions{
-		Stdout:     stdout,
-		Stderr:     stderr,
-		Tail:       tail,
-		Timestamps: timestamps,
-	}
-	if !opts.Stdout && !opts.Stderr {
-		opts.Stdout = true
-		opts.Stderr = true
+	lines := allLogEntries
+	if tail != "" && tail != "all" {
+		n, err := strconv.Atoi(tail)
+		if err != nil || n < 0 {
+			return nil, ErrContainerInvalidParameter{Parameter: "tail", Reason: "tail is a number of lines or all"}
+		}
+		lines = n
 	}
 
-	reader, err := streamer.Logs(ctx, id, opts)
+	server := m.ComputeServiceServer()
+	page, err := lastLogEntries(lines, func(cursor string) (*platformv1.ReadLogsResponse, error) {
+		return server.ReadContainerLogs(ctx, &platformv1.ReadContainerLogsRequest{
+			Id: id, Lines: maxLogLines, Cursor: cursor, Stdout: stdout, Stderr: stderr,
+		})
+	})
 	if err != nil {
-		m.logger.Error("failed to get container logs", "container_id", id, "error", err)
-		return "", classifyComputeErr(ErrContainerOperationFailed{Operation: "logs", Cause: err}, containerLogsErrToStatus)
-	}
-	defer reader.Close()
-
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return "", ErrContainerOperationFailed{Operation: "logs", Cause: err}
+		return nil, classifyComputeErr(ErrContainerOperationFailed{Operation: "logs", Cause: err}, func(error) error { return err })
 	}
 
-	return string(data), nil
+	var text strings.Builder
+	for _, e := range page.GetEntries() {
+		if timestamps && e.GetTimestamp() != nil {
+			text.WriteString(e.GetTimestamp().AsTime().Format(time.RFC3339Nano) + " ")
+		}
+		text.WriteString(e.GetMessage() + "\n")
+	}
+	return &mcp.ContainerLogTail{Text: text.String(), Page: page}, nil
 }
 
 // ContainerAttest performs quote-based TPM attestation for a container. It

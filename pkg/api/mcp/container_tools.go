@@ -308,10 +308,10 @@ func (r *ToolRegistry) registerContainerTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "container_logs",
-		Description: "Get logs from a container",
+		Description: "Read a container's log: one page from the oldest line with since, until, lines or cursor, else the last lines (tail), then also as one string (logs). Answers entries, next_cursor (the cursor of the next call) and end (true when no more lines are there now)",
 		InputSchema: map[string]interface{}{
 			"type": "object",
-			"properties": map[string]interface{}{
+			"properties": logPageProperties(map[string]interface{}{
 				"id": map[string]interface{}{
 					"type":        "string",
 					"description": "Container ID or name",
@@ -328,15 +328,15 @@ func (r *ToolRegistry) registerContainerTools() {
 				},
 				"tail": map[string]interface{}{
 					"type":        "string",
-					"description": "Number of lines from the end (e.g., '100' or 'all')",
+					"description": "Number of lines from the end (e.g., '100' or 'all'). Not with since, until, lines or cursor",
 					"default":     "100",
 				},
 				"timestamps": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Include timestamps in output",
+					"description": "Start each line of logs with its time, where the time is known",
 					"default":     false,
 				},
-			},
+			}),
 			"required": []string{"id"},
 		},
 	})

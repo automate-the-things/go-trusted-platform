@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -80,6 +81,24 @@ func (m *richCapableMockOrchestrator) Logs(ctx context.Context, id string, opts 
 		return m.logsFunc(ctx, id, opts)
 	}
 	return io.NopCloser(strings.NewReader("container log line\n")), nil
+}
+
+// ReadLogs gives the whole of Logs as one page.
+func (m *richCapableMockOrchestrator) ReadLogs(ctx context.Context, id string, req container.LogPageRequest) (*compute.VMLogPage, error) {
+	reader, err := m.Logs(ctx, id, container.LogOptions{Stdout: req.Stdout, Stderr: req.Stderr})
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	page := &compute.VMLogPage{NextCursor: "end", End: true}
+	for line := range strings.Lines(string(data)) {
+		page.Entries = append(page.Entries, compute.LogEntry{Message: strings.TrimSuffix(line, "\n"), Source: "stdout"})
+	}
+	return page, nil
 }
 
 func (m *richCapableMockOrchestrator) Attest(ctx context.Context, id string) (*container.AttestationReport, error) {
@@ -325,7 +344,9 @@ func TestMCPServiceProvider_ContainerLogs(t *testing.T) {
 		logs, err := provider.ContainerLogs(ctx, "container-1", false, true, true, "", false)
 
 		require.NoError(t, err)
-		assert.Equal(t, "container log line\n", logs)
+		assert.Equal(t, "container log line\n", logs.Text)
+		assert.Equal(t, []string{"container log line"}, logMessages(logs.Page.GetEntries()))
+		assert.True(t, logs.Page.GetEnd())
 		assert.Equal(t, 1, orchestrator.logsCalls)
 	})
 
