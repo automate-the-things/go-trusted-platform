@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -68,8 +69,10 @@ func (g tenantGRPCAdapter) Setup(context.Context) error {
 // TestSecretsTwoTenants_MultiProtocol asserts that a secret name belongs to
 // the tenant of the caller that stored it: on gRPC, QUIC and MCP two tenants
 // keep different values under one name, neither lists nor reads the other's,
-// and a delete removes the caller's own. The REST secret routes admit the
-// system tenant only and refuse the other caller.
+// and a delete removes the caller's own. platformd serves no REST secret
+// route, so REST gives neither tenant's secrets.
+//
+// Whoever adds those routes (#997) runs testTwoTenants over REST here.
 func TestSecretsTwoTenants_MultiProtocol(t *testing.T) {
 	foreignQUIC := NewQUICAdapter()
 	foreignQUIC.tlsConfig = helpers.TenantQUICTLSConfig()
@@ -96,11 +99,9 @@ func TestSecretsTwoTenants_MultiProtocol(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), adapterBudget)
 		defer cancel()
 
-		system := NewRESTAdapter()
-		setUpAdapter(t, ctx, system)
-		foreign := NewRESTAdapterWithConfig(system.baseURL, helpers.NewTenantHTTPClient(30*time.Second))
-		t.Cleanup(func() { assert.NoError(t, foreign.Teardown(), "REST teardown") })
-		testForeignTenantRefusedOnREST(t, ctx, system, foreign)
+		store := NewGRPCAdapter()
+		setUpAdapter(t, ctx, store)
+		testNoSecretsOnREST(t, ctx, store)
 	})
 }
 
@@ -172,23 +173,65 @@ func testTwoTenants(t *testing.T, ctx context.Context, pair tenantPair) {
 	AssertSecretDataMatches(t, pair.system, ctx, shared, systemData)
 }
 
-func testForeignTenantRefusedOnREST(t *testing.T, ctx context.Context, system, foreign SecretsCommands) {
+// restBaseURL is the REST listener RESTAdapter.Setup dials. The subtest does
+// not call Setup: it probes a route that platformd does not serve.
+func restBaseURL() string {
+	if override := os.Getenv("PLATFORM_API_URL"); override != "" {
+		return helpers.RESTBaseURL(override)
+	}
+	return helpers.RESTBaseURL(GetServiceEndpoints().PlatformAPI)
+}
+
+// testNoSecretsOnREST stores a secret through store, the system tenant's gRPC
+// adapter, and requires that no REST secret call of either tenant finds a route.
+func testNoSecretsOnREST(t *testing.T, ctx context.Context, store SecretsCommands) {
 	name := GenerateUniqueSecretName("two-tenants-rest")
 	data := []byte("the system tenant's value")
-	storeForTest(t, ctx, system, name, data)
+	storeForTest(t, ctx, store, name, data)
 
-	_, err := foreign.Get(ctx, name)
-	requireSecretCode(t, codes.PermissionDenied, err, "get")
-	_, err = foreign.List(ctx, ListOptions{Limit: tenantListLimit})
-	requireSecretCode(t, codes.PermissionDenied, err, "list")
-	_, err = foreign.Store(ctx, StoreOptions{Name: name, Data: []byte("the other tenant's value")})
-	requireSecretCode(t, codes.PermissionDenied, err, "store")
-	_, err = foreign.Rotate(ctx, name, []byte("the other tenant's value"))
-	requireSecretCode(t, codes.PermissionDenied, err, "rotate")
-	_, err = foreign.Delete(ctx, name, true)
-	requireSecretCode(t, codes.PermissionDenied, err, "delete")
+	callers := []struct {
+		name   string
+		client *http.Client
+	}{
+		{"system tenant", helpers.NewHTTPClient(30 * time.Second)},
+		{"other tenant", helpers.NewTenantHTTPClient(30 * time.Second)},
+	}
+	for _, caller := range callers {
+		rest := NewRESTAdapterWithConfig(restBaseURL(), caller.client)
+		t.Cleanup(func() { assert.NoError(t, rest.Teardown(), "REST teardown") })
 
-	AssertSecretDataMatches(t, system, ctx, name, data)
+		// The listener takes the credential and serves the KMS key routes, so
+		// a 404 below is a missing route. No tenant guard covers this one.
+		body, code, err := rest.doRequest(ctx, http.MethodGet, "/api/v1/kms/status", nil)
+		require.NoError(t, err, "KMS status as the %s", caller.name)
+		require.Equal(t, http.StatusOK, code, "KMS status as the %s: %s", caller.name, body)
+
+		value := []byte("a value sent over REST")
+		verbs := []struct {
+			name string
+			call func() error
+		}{
+			{"store", func() error { _, err := rest.Store(ctx, StoreOptions{Name: name, Data: value}); return err }},
+			{"get", func() error { _, err := rest.Get(ctx, name); return err }},
+			{"list", func() error { _, err := rest.List(ctx, ListOptions{Limit: tenantListLimit}); return err }},
+			{"list by prefix", func() error { _, err := rest.Prefix(ctx, name, false); return err }},
+			{"rotate", func() error { _, err := rest.Rotate(ctx, name, value); return err }},
+			{"versions", func() error { _, err := rest.Versions(ctx, name); return err }},
+			{"version", func() error { _, err := rest.Version(ctx, name, 1); return err }},
+			{"rollback", func() error { _, err := rest.Rollback(ctx, name, 1); return err }},
+			{"status", func() error { _, err := rest.Status(ctx, name, false); return err }},
+			{"get policy", func() error { _, err := rest.Policy(ctx, name); return err }},
+			{"set policy", func() error { _, err := rest.PolicySet(ctx, name, PolicySetOptions{Enabled: true}); return err }},
+			{"delete", func() error { _, err := rest.Delete(ctx, name, true); return err }},
+		}
+		for _, verb := range verbs {
+			var refusal ErrRESTAPIError
+			require.ErrorAs(t, verb.call(), &refusal, "%s as the %s", verb.name, caller.name)
+			require.Equal(t, http.StatusNotFound, refusal.StatusCode, "%s as the %s: %v", verb.name, caller.name, refusal)
+		}
+	}
+
+	AssertSecretDataMatches(t, store, ctx, name, data)
 }
 
 // listedSecretNames returns the name of every secret cmd's caller lists.
