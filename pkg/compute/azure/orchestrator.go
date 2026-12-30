@@ -259,13 +259,9 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 		return nil, o.createFailed(ctx, hold, name, err)
 	}
 	if err := hold.Commit(ctx); err != nil {
-		cleanup, cancel := hold.Sending(context.WithoutCancel(ctx))
-		defer cancel()
-		_, delErr := o.removeGeneration(cleanup, name, generationOf(azVM))
-		if delErr != nil {
-			o.logger.Error(delErr, "failed to delete the VM of a failed create", "id", name)
-		}
-		hold.End(cleanup, delErr == nil)
+		// Azure deletes by name: only the holder of the lease of the delete may
+		// do that, as for every other delete.
+		o.undoCreate(ctx, hold, name)
 		return nil, err
 	}
 	instance := o.toInstance(azVM, powerStateStarting)

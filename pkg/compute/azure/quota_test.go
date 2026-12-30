@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -402,6 +403,58 @@ func TestDelete_LeavesALaterVMOfTheName(t *testing.T) {
 			requireVMs(t, store, 0)
 		})
 	}
+}
+
+// The roll-back of a create whose commit failed has looked at its VM and is
+// about to delete the name. Until it has, no other delete can free the name for
+// a new VM, which the roll-back would remove.
+func TestCreate_RollBackLeavesALaterVMOfTheName(t *testing.T) {
+	ctx := context.Background()
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud, 2)
+	other := restart(t, cloud, store)
+	store.RefuseUsage = errUnreachable
+
+	remove, first := cloud.deleteVM, true
+	var later *armcompute.VirtualMachine
+	cloud.deleteVM = func(ctx context.Context, name string) error {
+		if !first {
+			return remove(ctx, name)
+		}
+		first = false
+		store.RefuseUsage = nil
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		assert.ErrorAs(t, other.Delete(short, name), new(computequota.ErrDeleteRunning))
+		if _, err := other.Create(ctx, profileOf(name)); err == nil {
+			later = cloud.vms[name]
+		}
+		return remove(ctx, name)
+	}
+	_, err := o.Create(ctx, profileOf("one"))
+	require.ErrorIs(t, err, errUnreachable)
+	if later != nil {
+		require.Same(t, later, cloud.vms["one"], "the later VM stays")
+	}
+	assert.Empty(t, cloud.vms, "the VM of the failed create is deleted")
+	requireVMs(t, store, 0)
+}
+
+// Another node returned the allocation before the commit: nothing counts the
+// VM, so it does not stay.
+func TestCreate_RollBackWithoutAnAllocation(t *testing.T) {
+	cloud := newQuotaCloud()
+	o, store := newQuotaOrchestrator(t, cloud, 1)
+	cloud.created = func() {
+		hold, err := store.Guard(t, quotatest.Caller).HoldOf(computequota.KindVM, "one", tagValue(cloud.vms["one"].Tags, quotaTagKey))
+		if assert.NoError(t, err) {
+			hold.GiveBack(context.Background())
+		}
+	}
+	_, err := o.Create(context.Background(), profileOf("one"))
+	require.Error(t, err)
+	assert.Empty(t, cloud.vms)
+	requireVMs(t, store, 0)
 }
 
 // Without its unique ID a VM cannot be told from a later one of its name.
