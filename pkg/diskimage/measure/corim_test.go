@@ -61,6 +61,7 @@ func TestEncodeManifestShape(t *testing.T) {
 	m := testManifest(t)
 	data, err := EncodeManifest(Manifest{TagID: m.TagID, Model: m.Model, Banks: []Bank{{Hash: crypto.SHA256, PCRs: map[int][]byte{
 		0: bytes.Repeat([]byte{0}, 32), 4: bytes.Repeat([]byte{4}, 32), 7: bytes.Repeat([]byte{7}, 32), 9: bytes.Repeat([]byte{9}, 32),
+		11: bytes.Repeat([]byte{11}, 32),
 	}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +96,8 @@ func TestEncodeManifestShape(t *testing.T) {
 		`{0: 0, 1: {2: [[1, h'` + hexOf(0) + `']]}}, ` +
 		`{0: 4, 1: {2: [[1, h'` + hexOf(4) + `']]}}, ` +
 		`{0: 7, 1: {2: [[1, h'` + hexOf(7) + `']]}}, ` +
-		`{0: 9, 1: {2: [[1, h'` + hexOf(9) + `']]}}]]]}}`
+		`{0: 9, 1: {2: [[1, h'` + hexOf(9) + `']]}}, ` +
+		`{0: 11, 1: {2: [[1, h'` + hexOf(11) + `']]}}]]]}}`
 	if diag != want {
 		t.Fatalf("CoMID\n got %s\nwant %s", diag, want)
 	}
@@ -133,6 +135,7 @@ func TestEncodeManifestRefusesAnIncompleteManifest(t *testing.T) {
 		{"no model", func(m *Manifest) { m.Model = "" }, "no model"},
 		{"no bank", func(m *Manifest) { m.Banks = nil }, "no PCR bank"},
 		{"a bank without PCR 7", func(m *Manifest) { delete(m.Banks[1].PCRs, 7) }, "the SHA-384 bank has no PCR 7"},
+		{"a bank without PCR 11", func(m *Manifest) { delete(m.Banks[0].PCRs, 11) }, "the SHA-256 bank has no PCR 11"},
 		{"a runtime PCR", func(m *Manifest) { m.Banks[0].PCRs[10] = make([]byte, 32) }, "PCR 10, which the image does not determine"},
 		{"a short digest", func(m *Manifest) { m.Banks[0].PCRs[4] = make([]byte, 20) }, "PCR 4 is 20 bytes"},
 		{"a bank twice", func(m *Manifest) { m.Banks[1] = m.Banks[0] }, "the SHA-256 bank appears twice"},
