@@ -106,6 +106,11 @@ func (a *EmbeddedPodmanAdapter) StopContainer(ctx context.Context, id string, ti
 	return a.manager.StopContainer(ctx, id, timeout)
 }
 
+// FinishCreate records durably that the container's create is complete.
+func (a *EmbeddedPodmanAdapter) FinishCreate(ctx context.Context, id string) error {
+	return a.manager.FinishCreate(ctx, id)
+}
+
 // RemoveContainer removes a container.
 func (a *EmbeddedPodmanAdapter) RemoveContainer(ctx context.Context, id string, force bool) error {
 	return a.manager.RemoveContainer(ctx, id, force)
@@ -187,6 +192,7 @@ func convertToPodmanContainer(c *podman.Container) *PodmanContainer {
 		PID:         c.PID,
 		Command:     c.Command,
 		NetworkMode: c.NetworkMode,
+		Unfinished:  !c.CreateFinished,
 	}
 	if c.StartedAt != nil {
 		pc.StartedAt = c.StartedAt

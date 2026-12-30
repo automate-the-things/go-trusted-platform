@@ -527,7 +527,8 @@ func (o *ComputeOrchestrator) Create(ctx context.Context, profile *entities.Devi
 }
 
 // restoreInstances makes the containers of an earlier process instances again,
-// so that their tenants can still stop and delete them.
+// so that their tenants can still stop and delete them. What an unfinished
+// create left does not come back: the engine does not list it.
 func (o *ComputeOrchestrator) restoreInstances() {
 	if o.engine.podman == nil {
 		return

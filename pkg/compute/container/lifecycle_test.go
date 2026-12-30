@@ -32,6 +32,7 @@ type MockPodmanBackend struct {
 	images       map[string]*PodmanImage
 	pullError    error
 	createError  error
+	finishError  error
 	startError   error
 	stopError    error
 	removeError  error
@@ -142,10 +143,28 @@ func (m *MockPodmanBackend) CreateContainer(ctx context.Context, config *PodmanC
 		State:     "created",
 		CreatedAt: time.Now(),
 		Labels:    config.Labels,
+
+		Unfinished: true,
 	}
 	m.containers[id] = container
 	m.containers[config.Name] = container
 	return container, nil
+}
+
+func (m *MockPodmanBackend) FinishCreate(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.finishError != nil {
+		return m.finishError
+	}
+	created, ok := m.containers[id]
+	if !ok {
+		return errors.New("container not found")
+	}
+	finished := *created
+	finished.Unfinished = false
+	m.containers[id], m.containers[finished.Name] = &finished, &finished
+	return nil
 }
 
 func (m *MockPodmanBackend) StartContainer(ctx context.Context, id string) error {
