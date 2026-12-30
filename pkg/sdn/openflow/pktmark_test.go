@@ -32,11 +32,8 @@ func TestPktMark_GoldenBytes(t *testing.T) {
 			value, mask uint32
 			golden      string
 		}{
-			// pkt_mark=0x12c
 			{"exact", 0x12c, 0xffffffff, "000142040000012c"},
-			// pkt_mark=0x10000/0x10000
 			{"masked", 0x10000, 0x10000, "000143080001000000010000"},
-			// pkt_mark=0
 			{"zero", 0, 0xffffffff, "0001420400000000"},
 		}
 		for _, tt := range tests {
