@@ -161,12 +161,24 @@ type lbBackendServer struct {
 	lastRemote string
 }
 
-// startLBBackend starts an identifying echo server inside the namespace.
+// startLBBackend starts an identifying echo server inside the namespace. It
+// stops when t ends: a server that a subtest starts does not outlive it.
 func startLBBackend(t *testing.T, ns, addr, id string) *lbBackendServer {
 	t.Helper()
 
-	listener, err := nsListen(ns, addr)
+	srv, err := serveLBBackend(ns, addr, id)
 	require.NoError(t, err, "listen in %s on %s", ns, addr)
+	t.Cleanup(srv.Stop)
+	return srv
+}
+
+// serveLBBackend starts an identifying echo server inside the namespace. The
+// caller stops it.
+func serveLBBackend(ns, addr, id string) (*lbBackendServer, error) {
+	listener, err := nsListen(ns, addr)
+	if err != nil {
+		return nil, err
+	}
 
 	srv := &lbBackendServer{id: id, listener: listener}
 	srv.wg.Add(1)
@@ -193,9 +205,7 @@ func startLBBackend(t *testing.T, ns, addr, id string) *lbBackendServer {
 			}(conn)
 		}
 	}()
-
-	t.Cleanup(srv.Stop)
-	return srv
+	return srv, nil
 }
 
 // Stop closes the listener and waits for connection goroutines.

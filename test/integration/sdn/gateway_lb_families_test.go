@@ -119,16 +119,17 @@ type gwLBUDPServer struct {
 	lastRemote string
 }
 
-// startGWLBUDPServer starts an identifying UDP server inside the namespace.
-func startGWLBUDPServer(t *testing.T, ns, addr, id string) *gwLBUDPServer {
-	t.Helper()
-
+// serveGWLBUDP starts an identifying UDP server inside the namespace. The
+// caller stops it.
+func serveGWLBUDP(ns, addr, id string) (*gwLBUDPServer, error) {
 	srv := &gwLBUDPServer{done: make(chan struct{})}
-	require.NoError(t, inNetns(ns, func() error {
+	if err := inNetns(ns, func() error {
 		var listenErr error
 		srv.conn, listenErr = net.ListenPacket("udp", addr)
 		return listenErr
-	}), "listen in %s on %s", ns, addr)
+	}); err != nil {
+		return nil, err
+	}
 
 	go func() {
 		defer close(srv.done)
@@ -146,8 +147,7 @@ func startGWLBUDPServer(t *testing.T, ns, addr, id string) *gwLBUDPServer {
 			}
 		}
 	}()
-	t.Cleanup(srv.Stop)
-	return srv
+	return srv, nil
 }
 
 // Stop closes the socket and waits for the server to end.
@@ -254,13 +254,13 @@ func TestGatewayLoadBalancer_AnswersOnBothFamilies(t *testing.T) {
 	services := []struct {
 		protocol       string
 		port, backPort uint16
-		start          func(t *testing.T, ns, addr string) gwLBServer
+		serve          func(ns, addr string) (gwLBServer, error)
 	}{
-		{"tcp", gwLBTCPPort, gwLBTCPBackPort, func(t *testing.T, ns, addr string) gwLBServer {
-			return startLBBackend(t, ns, addr, ns)
+		{"tcp", gwLBTCPPort, gwLBTCPBackPort, func(ns, addr string) (gwLBServer, error) {
+			return serveLBBackend(ns, addr, ns)
 		}},
-		{"udp", gwLBUDPPort, gwLBUDPBackPort, func(t *testing.T, ns, addr string) gwLBServer {
-			return startGWLBUDPServer(t, ns, addr, ns)
+		{"udp", gwLBUDPPort, gwLBUDPBackPort, func(ns, addr string) (gwLBServer, error) {
+			return serveGWLBUDP(ns, addr, ns)
 		}},
 	}
 
@@ -269,12 +269,19 @@ func TestGatewayLoadBalancer_AnswersOnBothFamilies(t *testing.T) {
 	serverKey := func(fam gwLBFamily, protocol, ns string) string {
 		return fam.name + "/" + protocol + "/" + ns
 	}
+	// startFamily starts the family's servers. They run until stopFamily or
+	// the end of the whole test, also when a subtest starts them: the next
+	// subtest needs them.
+	stopAtTestEnd := t.Cleanup
 	startFamily := func(t *testing.T, fam gwLBFamily) {
 		t.Helper()
 		for _, service := range services {
 			for i, ns := range gwLBBackendNS {
-				servers[serverKey(fam, service.protocol, ns)] =
-					service.start(t, ns, hostPort(fam.backends[i], int(service.backPort)))
+				addr := hostPort(fam.backends[i], int(service.backPort))
+				srv, err := service.serve(ns, addr)
+				require.NoError(t, err, "serve %s in %s on %s", service.protocol, ns, addr)
+				stopAtTestEnd(srv.Stop)
+				servers[serverKey(fam, service.protocol, ns)] = srv
 			}
 		}
 	}
