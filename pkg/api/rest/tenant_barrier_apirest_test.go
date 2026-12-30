@@ -122,6 +122,35 @@ func TestTenantBarrierAPIRest_ManagerErrors(t *testing.T) {
 	}
 }
 
+// The passphrase of an init reaches the manager byte for byte, one the manager
+// misses is a bad request, and a body that cannot be decoded is refused by a
+// fixed reason that repeats no part of it.
+func TestTenantBarrierAPIRest_InitPassphrase(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+	router := newBarrierTestRouter(mgr)
+
+	passphrase := []byte("p\x00ss\xffphrase")
+	barrierAction(t, router, "tenant-123", "init", InitTenantBarrierRequest{Passphrase: passphrase})
+	assert.Equal(t, passphrase, mgr.lastInitPassphrase)
+
+	refused := func(body string) string {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant-123/barrier/init", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tenantSystemToken)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		var errResp ErrorResponse
+		decodeResponse(t, rr.Body, &errResp)
+		return errResp.Error
+	}
+	assert.Equal(t, refused(`{"passphrase":`), refused("hunter2"), "the reason does not depend on the body")
+
+	required := tenant.ErrBarrierPassphraseRequired{TenantID: "tenant-123"}
+	mgr.initBarrierErr = required
+	assert.Contains(t, refused(`{}`), required.Error())
+}
+
 func TestTenantBarrierAPIRest_InvalidBody(t *testing.T) {
 	for _, action := range []string{"init", "unseal"} {
 		t.Run(action, func(t *testing.T) {

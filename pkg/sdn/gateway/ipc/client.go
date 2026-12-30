@@ -41,6 +41,7 @@ type Client struct {
 	datapath ipcv1.DatapathServiceClient
 	vpnPlane ipcv1.VPNPlaneServiceClient
 	services ipcv1.GatewayServicesServiceClient
+	routes   ipcv1.RouteServiceClient
 }
 
 // Reconnect backoff for the child's socket. gRPC's default backoff starts at
@@ -91,6 +92,7 @@ func Dial(path string) (*Client, error) {
 		datapath: ipcv1.NewDatapathServiceClient(conn),
 		vpnPlane: ipcv1.NewVPNPlaneServiceClient(conn),
 		services: ipcv1.NewGatewayServicesServiceClient(conn),
+		routes:   ipcv1.NewRouteServiceClient(conn),
 	}, nil
 }
 

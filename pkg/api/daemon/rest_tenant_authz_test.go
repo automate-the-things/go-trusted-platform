@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,8 +70,10 @@ var restTenantRoutes = map[string]restTenantRoute{
 	"tenant_rotate_dek": {method: http.MethodPost, path: "/api/v1/tenants/{subject}/dek/rotate", body: func(string) interface{} {
 		return restapi.RotateDEKRequest{Background: true}
 	}},
-	"tenant_get_dek_status":          {method: http.MethodGet, path: "/api/v1/tenants/{subject}/dek/status"},
-	"platform_tenant_barrier_init":   {method: http.MethodPost, path: "/api/v1/tenants/{subject}/barrier/init"},
+	"tenant_get_dek_status": {method: http.MethodGet, path: "/api/v1/tenants/{subject}/dek/status"},
+	"platform_tenant_barrier_init": {method: http.MethodPost, path: "/api/v1/tenants/{subject}/barrier/init", body: func(string) interface{} {
+		return restapi.InitTenantBarrierRequest{Passphrase: []byte(parityPassphrase)}
+	}},
 	"platform_tenant_barrier_seal":   {method: http.MethodPost, path: "/api/v1/tenants/{subject}/barrier/seal"},
 	"platform_tenant_barrier_status": {method: http.MethodGet, path: "/api/v1/tenants/{subject}/barrier/status"},
 	"platform_tenant_barrier_unseal": {method: http.MethodPost, path: "/api/v1/tenants/{subject}/barrier/unseal", body: func(string) interface{} {
@@ -105,15 +106,14 @@ func (h *tenantParityHarness) restRouter(t *testing.T) http.Handler {
 	cfg.RESTListenAddr = "127.0.0.1:0"
 	svc, err := NewService(cfg)
 	require.NoError(t, err)
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	s, err := NewRESTServer(cfg, svc, quiet)
+	s, err := NewRESTServer(cfg, svc, h.logger)
 	require.NoError(t, err)
 
 	tokens := make(parityTokens, len(parityTenantNames))
 	for label := range parityTenantNames {
 		tokens[label] = &platformtoken.AuthorizedContext{Subject: label, TenantID: h.id(label), Scopes: []string{"*:*"}}
 	}
-	s.SetTenantHandlers(h.manager, restapi.NewScopeGuard(tokens, nil, quiet), h.id(paritySystemTenant))
+	s.SetTenantHandlers(h.manager, restapi.NewScopeGuard(tokens, nil, h.logger), h.id(paritySystemTenant))
 	return s.Router()
 }
 

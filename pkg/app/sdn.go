@@ -120,6 +120,12 @@ func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
 }
 
+// SetIPAMAllocator sets the allocator IPAMAllocator returns, which the daemon
+// serves on every transport. The SDN start calls it once the pools are seeded.
+func (app *App) SetIPAMAllocator(allocator ipam.Allocator) {
+	app.ipamAllocator = allocator
+}
+
 // startSDN runs initSDN for App.Init. SDN may not be available during
 // early boot or on non-controller nodes, so a runtime failure is logged and
 // deferred; an IPAM backend name platformd does not build (for example
@@ -799,7 +805,7 @@ func (app *App) initIPAMPools(ctx context.Context) error {
 		return err
 	}
 
-	app.ipamAllocator = allocator
+	app.SetIPAMAllocator(allocator)
 	return nil
 }
 
