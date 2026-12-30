@@ -5448,6 +5448,7 @@ sdk/go/services/sdn.Client.FlushFlows method (*Client) func(context.Context, str
 sdk/go/services/sdn.Client.FlushFlowsDomain method (*Client) func(context.Context, string, FlowTable) (uint32, error)
 sdk/go/services/sdn.Client.GetBridge method (*Client) func(context.Context, string) (*platformv1.Bridge, error)
 sdk/go/services/sdn.Client.GetFlowStats method (*Client) func(context.Context, string, string) (*platformv1.FlowStats, error)
+sdk/go/services/sdn.Client.GetNetworkTopology method (*Client) func(context.Context, *platformv1.PaginationRequest) (*platformv1.NetworkTopology, error)
 sdk/go/services/sdn.Client.GetPolicy method (*Client) func(context.Context, string) (*platformv1.Policy, error)
 sdk/go/services/sdn.Client.GetPort method (*Client) func(context.Context, string, string) (*platformv1.Port, error)
 sdk/go/services/sdn.Client.GetPortStats method (*Client) func(context.Context, string, string) (*platformv1.PortStats, error)
@@ -5549,6 +5550,10 @@ sdk/go/services/sdn.ErrGetFlowStatsFailed.Cause field error
 sdk/go/services/sdn.ErrGetFlowStatsFailed.Error method (*ErrGetFlowStatsFailed) func() string
 sdk/go/services/sdn.ErrGetFlowStatsFailed.FlowID field string
 sdk/go/services/sdn.ErrGetFlowStatsFailed.Unwrap method (*ErrGetFlowStatsFailed) func() error
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed type struct
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Cause field error
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Error method (*ErrGetNetworkTopologyFailed) func() string
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Unwrap method (*ErrGetNetworkTopologyFailed) func() error
 sdk/go/services/sdn.ErrGetPolicyFailed type struct
 sdk/go/services/sdn.ErrGetPolicyFailed.Cause field error
 sdk/go/services/sdn.ErrGetPolicyFailed.Error method (*ErrGetPolicyFailed) func() string
@@ -5593,6 +5598,8 @@ sdk/go/services/sdn.ErrListVLANsFailed.BridgeID field string
 sdk/go/services/sdn.ErrListVLANsFailed.Cause field error
 sdk/go/services/sdn.ErrListVLANsFailed.Error method (*ErrListVLANsFailed) func() string
 sdk/go/services/sdn.ErrListVLANsFailed.Unwrap method (*ErrListVLANsFailed) func() error
+sdk/go/services/sdn.ErrNoNetworkTopology type struct
+sdk/go/services/sdn.ErrNoNetworkTopology.Error method (*ErrNoNetworkTopology) func() string
 sdk/go/services/sdn.ErrRevokePortAuthFailed type struct
 sdk/go/services/sdn.ErrRevokePortAuthFailed.BridgeID field string
 sdk/go/services/sdn.ErrRevokePortAuthFailed.Cause field error
@@ -8179,6 +8186,7 @@ sdk/go/wire/quicwire.OpSDNGetMetrics const byte = 0x4C
 sdk/go/wire/quicwire.OpSDNGetPolicy const byte = 0x48
 sdk/go/wire/quicwire.OpSDNGetPort const byte = 0x4F
 sdk/go/wire/quicwire.OpSDNGetPortState const byte = 0x40
+sdk/go/wire/quicwire.OpSDNGetTopology const byte = 0x6A
 sdk/go/wire/quicwire.OpSDNGetVLAN const byte = 0x4E
 sdk/go/wire/quicwire.OpSDNListBridges const byte = 0x4B
 sdk/go/wire/quicwire.OpSDNListFlows const byte = 0x46

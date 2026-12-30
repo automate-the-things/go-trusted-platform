@@ -1024,6 +1024,14 @@ func (o *ComputeOrchestrator) Logs(ctx context.Context, instanceID string, opts 
 	return o.engine.Logs(ctx, instanceID, opts)
 }
 
+// ReadLogs returns one page of a container's log.
+func (o *ComputeOrchestrator) ReadLogs(ctx context.Context, instanceID string, req LogPageRequest) (*compute.VMLogPage, error) {
+	if _, err := o.loadManaged(instanceID); err != nil {
+		return nil, err
+	}
+	return o.engine.ReadLogs(ctx, instanceID, req)
+}
+
 // Attest performs quote-based TPM attestation for a container instance.
 func (o *ComputeOrchestrator) Attest(ctx context.Context, instanceID string) (*AttestationReport, error) {
 	if _, err := o.loadManaged(instanceID); err != nil {

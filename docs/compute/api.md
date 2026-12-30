@@ -562,7 +562,7 @@ A verb's failure keeps its class: a missing id or VM config is
 `StatusInvalidArgument`, an unknown VM or snapshot `StatusNotFound`, and a VM
 in the wrong state `StatusFailedPrecondition`.
 
-The top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned; `0x66`/`0x67`
+The top-level bytes `0x62`–`0x65` and `0x68` are unassigned; `0x66`/`0x67`
 are the attestation manifest list/delete opcodes, `0x61` is the DNS category,
 and `0x60` is object storage's category. `0x60`–`0x65` are VM verbs only as
 sub-opcodes under `0x69`. The container sub-opcodes (§4) are answered under
