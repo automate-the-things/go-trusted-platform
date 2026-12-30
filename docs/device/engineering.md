@@ -142,8 +142,10 @@ assertion.
    **`DeviceService.Create` is the create verb, and it assigns the ID.** A
    caller creating a device has no ID to supply — that is what creation
    means — so `Save` is the wrong validator for it. `Create` mints through
-   `NewID()` when the incoming ID is zero, then takes the ordinary `Save`
-   path. It defaults `State` to `registered` and both timestamps. A
+   `NewID()` when the incoming ID is zero, then writes the record as `Save`
+   does. A `NetworkPortID` in the request is refused
+   (`ErrNetworkPortNotAssignable`), and a create that names a stored device's
+   ID keeps the port recorded for it. It defaults `State` to `registered` and both timestamps. A
    serial another device holds is refused (`ErrDeviceSerialExists`);
    `createLock` is held across the check and the save. `Create` does not check
    an empty serial: `DecodeCreateRequest` and the gRPC handler refuse one
@@ -223,7 +225,9 @@ assertion.
    change `TenantID`.
 
    Merging does not freeze a field — a caller sending a new value still wins,
-   which is what keeps `Model` and `Serial` editable. A new serial that another
+   which is what keeps `Model` and `Serial` editable. `NetworkPortID` is the
+   exception: activation records it through `Save`, and an update naming any
+   other port is `ErrNetworkPortNotAssignable` with the record unchanged. A new serial that another
    device holds is `ErrDeviceSerialExists`. Clearing one of these is
    deliberately not expressible through `Update`; `Save` is the unrestricted
    server-owned write path, and `ClearAttestCert` is the one method that
@@ -325,6 +329,7 @@ The service errors are listed here; the attestation-certificate
 | `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity |
 | `ErrDeviceSerialRequired{}` | struct | `DecodeCreateRequest` (REST) or gRPC `CreateDevice` with no serial; not from `Service.Create` |
 | `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
+| `ErrNetworkPortNotAssignable{NetworkPortID}` | struct | Create with a network port, or `Update` with one other than the stored |
 | `ErrDeviceRequired{}` | struct | `FindProfileForDevice` given a nil device |
 | `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule |
 | `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |

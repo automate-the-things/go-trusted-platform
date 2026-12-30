@@ -957,6 +957,73 @@ func TestService_Update_PreservesNetworkPortID(t *testing.T) {
 	assert.Equal(t, "Eth1/3", stored.SwitchPort)
 }
 
+// TestService_Create_RefusesANetworkPort: no activation has confirmed a port
+// for a device that is being created, so nothing is written.
+func TestService_Create_RefusesANetworkPort(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	err = service.Create(ctx, &entities.Device{Serial: "SN-PORT", NetworkPortID: "tap-9"})
+	assert.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
+	assert.Contains(t, err.Error(), `network_port_id "tap-9"`)
+
+	count, err := service.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
+// TestService_Create_KeepsTheStoredNetworkPort: a create that names the id of
+// a stored device leaves the binding activation recorded.
+func TestService_Create_KeepsTheStoredNetworkPort(t *testing.T) {
+	ds, storage := testServiceDatastoreWithMock(t)
+	service, err := NewService(ds)
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 402, Serial: "SN-402", NetworkPortID: "tap-402"}))
+
+	created := &entities.Device{ID: 402, Serial: "SN-402-B"}
+	require.NoError(t, service.Create(ctx, created))
+	assert.Equal(t, "tap-402", created.NetworkPortID)
+	stored, err := service.Get(ctx, 402)
+	require.NoError(t, err)
+	assert.Equal(t, "tap-402", stored.NetworkPortID)
+
+	storage.GetError = errors.New("storage read failed")
+	require.Error(t, service.Create(ctx, &entities.Device{ID: 402}),
+		"a create that cannot read the binding must not overwrite it")
+	storage.GetError = nil
+	stored, err = service.Get(ctx, 402)
+	require.NoError(t, err)
+	assert.Equal(t, "tap-402", stored.NetworkPortID)
+}
+
+// TestService_Update_NetworkPort: the stored port is accepted, any other is
+// refused with the whole record unchanged, also when none is stored.
+func TestService_Update_NetworkPort(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1"}))
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 2, Serial: "SN-2", Model: "old"}))
+
+	for _, id := range []uint64{1, 2} {
+		before, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		err = service.Update(ctx, &entities.Device{ID: id, Model: "new", NetworkPortID: "tap-9"})
+		assert.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
+		after, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	}
+
+	require.NoError(t, service.Update(ctx, &entities.Device{ID: 1, Model: "new", NetworkPortID: "tap-1"}))
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "new", stored.Model)
+	assert.Equal(t, "tap-1", stored.NetworkPortID)
+}
+
 // TestIsLookupMiss classifies the DAO's typed not-found errors as
 // misses and everything else as storage faults.
 func TestIsLookupMiss(t *testing.T) {

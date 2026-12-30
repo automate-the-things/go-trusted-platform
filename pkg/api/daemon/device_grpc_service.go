@@ -1112,8 +1112,9 @@ func deviceStatusError(err error) error {
 		diceDeviceID     entities.ErrInvalidDICEDeviceID
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
 		deviceClass      entities.ErrInvalidDeviceClass
+		networkPort      device.ErrNetworkPortNotAssignable
 	)
-	if errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
+	if errors.As(err, &networkPort) || errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
 		errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||

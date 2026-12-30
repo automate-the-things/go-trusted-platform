@@ -95,12 +95,20 @@ func NewService(ds *Datastore) (*Service, error) {
 // is what the REST create handler has always done and what an operator
 // restoring a known record needs. Create is therefore an upsert on that
 // path exactly as Save is; it is not a claim that the ID is unused.
+//
+// The network port binding is the exception: a create that names one is
+// ErrNetworkPortNotAssignable, since no activation has confirmed it, and a
+// create onto a record that has one keeps it.
 func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if device == nil {
 		return ErrNilDevice
 	}
+	if device.NetworkPortID != "" {
+		return ErrNetworkPortNotAssignable{NetworkPortID: device.NetworkPortID}
+	}
 
-	if device.ID == 0 {
+	callerID := device.ID != 0
+	if !callerID {
 		device.ID = NewID()
 	}
 	// A created device starts registered with both timestamps set, whichever
@@ -121,7 +129,23 @@ func (s *Service) Create(ctx context.Context, device *entities.Device) error {
 	if err := s.refuseTakenSerial(ctx, device.Serial); err != nil {
 		return err
 	}
-	return s.Save(ctx, device)
+
+	lock := s.writeLock(device.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if callerID {
+		existing, err := s.deviceDAO.Get(ctx, device.ID)
+		if err != nil && !isLookupMiss(err) {
+			return &WrappedError{Msg: "failed to check device network port", Err: err}
+		}
+		if err == nil && existing != nil {
+			device.NetworkPortID = existing.NetworkPortID
+		}
+	}
+	if err := s.deviceDAO.Save(ctx, device); err != nil {
+		return &WrappedError{Msg: "failed to save device", Err: err}
+	}
+	return nil
 }
 
 // refuseTakenSerial fails with ErrDeviceSerialExists when another device
@@ -211,6 +235,11 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if err != nil {
 		return &WrappedError{Msg: "failed to get device for update", Err: err}
 	}
+	// Quarantine, suspend and readmit act on the stored port, so only
+	// activation changes it, through Save.
+	if device.NetworkPortID != "" && device.NetworkPortID != existing.NetworkPortID {
+		return ErrNetworkPortNotAssignable{NetworkPortID: device.NetworkPortID}
+	}
 	// A new serial must not be one another device holds; the device's own
 	// serial is not "taken".
 	if device.Serial != "" && device.Serial != existing.Serial {
@@ -232,11 +261,10 @@ func (s *Service) Update(ctx context.Context, device *entities.Device) error {
 	if device.Hostname == "" {
 		device.Hostname = existing.Hostname
 	}
-	if device.NetworkPortID == "" {
-		// Clearing this would make the quarantine observer treat an
-		// SDN-activated device as never-activated and skip enforcement.
-		device.NetworkPortID = existing.NetworkPortID
-	}
+	// Clearing the port binding would make the quarantine observer treat an
+	// SDN-activated device as never-activated and skip enforcement; another
+	// port was refused above.
+	device.NetworkPortID = existing.NetworkPortID
 	if device.SwitchName == "" {
 		device.SwitchName = existing.SwitchName
 	}
