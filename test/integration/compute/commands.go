@@ -93,8 +93,8 @@ type MigrationCommands interface {
 	FinalizeMigration(ctx context.Context, receiverID string, commit bool) error
 }
 
-// AttestCommands defines the VM attestation verbs. Every API transport
-// implements it; the CLI adapter does not.
+// AttestCommands defines the VM attestation verbs. Every API transport and
+// the CLI adapter implement it.
 type AttestCommands interface {
 	// Name returns the adapter name.
 	Name() string

@@ -380,6 +380,61 @@ produces the same human text. Treat its output as human-only.
 
 ---
 
+## Machine-readable output
+
+### `secure-boot enroll`
+
+The global `-o json` or `-o yaml`, or `PLATFORMCTL_OUTPUT`, selects the format.
+Both formats carry the same fields under the same names. No field is ever left
+out. The object is printed only when all gates of §2.2 pass and, with
+`--commit`, the writes succeed. Otherwise the verb exits 1 and prints no such
+object.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dry_run` | boolean | `true` without `--commit`: nothing was written |
+| `efivars_dir` | string | The efivarfs directory that was used (`--efivars`) |
+| `uki_path` | string | The signed UKI that was checked (`--uki`) |
+| `uki_verified` | boolean | The UKI is signed by the DB certificate. Always `true`, because a UKI that fails this check ends the verb with an error |
+| `pk_subject` | string | Subject name of the PK certificate |
+| `kek_subject` | string | Subject name of the KEK certificate |
+| `db_subject` | string | Subject name of the DB certificate |
+| `enrolled` | boolean | `true` when the variables were written; `false` on a dry run |
+| `enroll_order` | array of strings | The order of the writes, always `db`, `KEK`, `PK`. A dry run shows it too |
+| `post_setup_mode` | boolean | Setup Mode as read back after the writes. Always `false` on a dry run, where nothing is read back |
+| `post_secure_boot` | boolean | Secure Boot state as read back after the writes. Always `false` on a dry run |
+| `post_pk_present` | boolean | Whether a PK was found after the writes. Always `false` on a dry run |
+
+Read the three `post_` fields only when `enrolled` is `true`. On a dry run they
+say nothing about the firmware; use `secure-boot status` for that.
+
+```json
+{
+  "dry_run": true,
+  "efivars_dir": "/sys/firmware/efi/efivars",
+  "uki_path": "/boot/efi/EFI/BOOT/BOOTX64.EFI",
+  "uki_verified": true,
+  "pk_subject": "CN=Example Platform Key,O=Example",
+  "kek_subject": "CN=Example Key Exchange Key,O=Example",
+  "db_subject": "CN=Example Signature Database Key,O=Example",
+  "enrolled": false,
+  "enroll_order": [
+    "db",
+    "KEK",
+    "PK"
+  ],
+  "post_setup_mode": false,
+  "post_secure_boot": false,
+  "post_pk_present": false
+}
+```
+
+`secure-boot enforce` prints `already_enforced` (boolean) and puts the object
+above under `enroll`. It leaves `enroll` out when Secure Boot was already
+enforced.
+
+---
+
 ## 7. Exit codes and output
 
 All verbs follow the `platformctl` convention: `0` on success, non-zero on

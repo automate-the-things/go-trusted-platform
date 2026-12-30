@@ -54,7 +54,9 @@ Both serving paths therefore walk the requested path from the deepest segment
 up, looking for a sibling `__placeholder__/index.html`
 (`findPlaceholderFallback` for the embedded FS, `findPlaceholderFallbackFS` for
 disk), and serve that so the client component can hydrate and read the real ID
-out of the URL.
+out of the URL. At each segment they first keep the segments after it, so
+`devices/bmc/7/users` finds `devices/bmc/__placeholder__/users/index.html`,
+and only then drop them and try `devices/bmc/__placeholder__/index.html`.
 
 Without this, a request for a detail page would fall through to `/index.html`
 and the browser would show the start page instead.
@@ -74,8 +76,8 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 |---|---|
 | **A separately deployed frontend service** | Two artifacts, two TLS identities, a real CORS boundary, and an install path that cannot be a single ISO. |
 | **Server-side rendering** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. A static export needs no runtime. |
-| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEB` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
-| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEB=1` gives it. Both modes exist because both deployments exist. |
+| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEBUI` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
+| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEBUI=1` gives it. Both modes exist because both deployments exist. |
 | **Serving the SPA shell for every miss** | REST clients would receive HTML for a mistyped endpoint. §2.2. |
 | **Serving `/index.html` for unmatched dynamic routes** | The browser would show the start page instead of the detail page. §2.1. |
 | **Mounting the OCI distribution API under `/api/v1`** | The distribution specification mandates `/v2/` at the host root; under `/api/v1` a `docker pull` against the registry fails. It is registered on the root router before the API subrouter. |
@@ -136,8 +138,8 @@ its own.
               │                    │                    │
               ▼                    ▼                    ▼
    pkg/webserver/embed/dist   public_html/     public_html.tar.gz
-   (make build WITH_WEB=1,    (copied by the   (platformctl iso
-    tag platform_web)          operator)        create --webui)
+   (make build WITH_WEBUI=1,  (copied by the   (platformctl iso
+    tag webui)                 operator)        create --webui)
               │                    │                    │
               ▼                    ▼                    ▼
    compiled into the binary   served from disk   installed to
@@ -147,6 +149,10 @@ its own.
 `make swagger` and `make swagger-ui` write the OpenAPI document and the Swagger
 UI to `public_html/swagger/`. The embed path does not include them.
 
+A build with the `webui` tag and no `dist/index.html` does not compile, so a
+binary with the tag always has a console to serve. A build without the tag
+serves from disk.
+
 ### 5.2 A request arriving at the web server
 
 1. **Listener.** Plain HTTP on `port` (a redirect to the TLS port);
@@ -154,7 +160,10 @@ UI to `public_html/swagger/`. The embed path does not include them.
    same port number**. ALPN is `["h3", "h2", "http/1.1"]`; every response
    of the TLS listeners carries `Alt-Svc: h3=":<tls-port>"; ma=86400`. Each TCP listener is capped at
    `max-connections` when set (always on the `edge` and `provisioning`
-   surfaces). **Residual risk:**
+   surfaces, where the default is 4096). Those two surfaces also limit request
+   headers to 64 KiB unless `max-header-bytes` says otherwise. On every surface
+   `read-timeout`, `write-timeout` and `idle-timeout` default to 5, 30 and 120
+   seconds. **Residual risk:**
    the cap counts TCP connections only; QUIC connections over UDP are not
    counted (quic-go exposes no server-side connection cap), so both
    surfaces bound each HTTP/3 connection to 100 streams instead, and the
@@ -186,6 +195,9 @@ UI to `public_html/swagger/`. The embed path does not include them.
      compute, for example) answer `503` and are listed as unconfigured at
      `/api/v1/platform/service-registry`. The others (WebAuthn, ACME and TPM,
      for example) mount no route, and a request gets the JSON `404`.
+     `/api/v1/capabilities` lists what the mounted route table offers.
+     The `/api/v1/quicbaas/...` routes are placeholders with no backend behind
+     them, and that list reports them as blocked on integration.
    - Everything else — the global static handler for `home` / `index`.
 
    **`surface: edge`** mounts none of that. A public edge listener
@@ -199,7 +211,7 @@ UI to `public_html/swagger/`. The embed path does not include them.
    unknown `surface` value refuses to start (`ErrUnknownSurface`).
 
    **`surface: provisioning`** mounts only the unauthenticated
-   boot-time `GET /api/v1/devices/config` and the plaintext redirect. Every
+   boot-time `GET /api/v1/platform/devices/config` and the plaintext redirect. Every
    other path gets the unknown-route `404`, and no other surface mounts that
    route. Its address is its trust boundary. Startup refuses the listener
    unless `bind-host` is an IP literal inside the provisioning zone that
@@ -273,13 +285,18 @@ workload admission, attestation evidence, proxy authz
 ([`docs/proxy/`](../proxy/)) — and **is not in this server's request path**.
 
 The locally minted JWT, issued by a WebAuthn login, is the alternative for
-deployments with no broker.
+deployments with no broker. With `jwt.platform-token.enabled` the server
+registers no WebAuthn login, because the broker validator would refuse the token
+that the login returns.
 
 ### 6.3 Session lifetime
 
 A locally minted token is valid for `webservices[].jwt.expiration` **minutes**,
 default **60** (`pkg/webservice/v1/jwt/service.go`). `/api/v1/login/refresh`
-exchanges a valid token for a new one.
+exchanges a valid token for a new one when the token names a platform user (the
+`uid` claim). A session from a WebAuthn login carries no `uid`, so the refresh
+answers `401` and the client logs in again
+([`docs/auth/architecture.md`](../auth/architecture.md)).
 
 ### 6.4 The rest
 
@@ -297,7 +314,7 @@ exchanges a valid token for a new one.
    the configured root; on the embedded path the FS is a `fs.Sub` of the
    compiled `dist/`. Directories outside the root are not reachable through
    either path.
-5. **The embedded bundle is part of the binary.** With `WITH_WEB=1` a
+5. **The embedded bundle is part of the binary.** With `WITH_WEBUI=1` a
    measurement of the binary covers the UI. Serving from `public_html` on disk
    leaves the UI outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing

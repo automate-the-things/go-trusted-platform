@@ -113,8 +113,11 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 			assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
 			continue
 		}
+		if def.Class == ClassKernel && def.Name == RIBProcess {
+			continue // TestClassTable_RibHoldsNetAdminAlone
+		}
 		if def.Class == ClassKernel {
-			assert.Equal(t, "datapath", def.Name, "datapath, wireguard and hostfw are the only kernel-class processes")
+			assert.Equal(t, "datapath", def.Name, "datapath, wireguard, hostfw and rib are the only kernel-class processes")
 			assert.False(t, def.Unprivileged, "datapath programs the kernel and cannot drop to the service account")
 			assert.ElementsMatch(t, []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW}, def.Capabilities)
 			continue
@@ -195,7 +198,7 @@ func TestClassTable_OnlyTheKernelClassKeepsNetAdmin(t *testing.T) {
 		assert.NotZerof(t, def.MemoryMax, "process %q needs a memory limit", def.Name)
 		assert.NotEmptyf(t, def.CPUMax, "process %q needs a cpu limit", def.Name)
 	}
-	assert.Equal(t, 3, kernel, "three processes program the kernel: datapath, wireguard and hostfw")
+	assert.Equal(t, 4, kernel, "four processes program the kernel: datapath, wireguard, hostfw and rib")
 }
 
 func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
@@ -450,6 +453,9 @@ type fakeChild struct {
 	// seq numbers the launch, so each child has its own identity even
 	// where every child reports one pid.
 	seq uint64
+	// listening is closed once the child has bound its socket, the point
+	// from which a real child may send READY=1.
+	listening chan struct{}
 }
 
 func (c *fakeChild) PID() int { return c.pid }
@@ -652,7 +658,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	node.mu.Lock()
 	node.server = server
 	node.mu.Unlock()
-	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq}
+	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq, listening: make(chan struct{})}
 	serve := func() {
 		if err := server.Serve(); err != nil {
 			l.t.Errorf("child %s serve: %v", spec.Definition.Name, err)
@@ -662,6 +668,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		if err := server.Listen(socket, 0o600, -1); err != nil {
 			return nil, err
 		}
+		close(child.listening)
 		go serve()
 	} else {
 		// The child is running but listens only once the test opens the
@@ -672,6 +679,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 				l.t.Errorf("child %s late listen: %v", spec.Definition.Name, err)
 				return
 			}
+			close(child.listening)
 			serve()
 		}()
 	}
@@ -952,6 +960,8 @@ func newSupervisor(t *testing.T, tune func(*Config)) (*Supervisor, *fakeLauncher
 	}
 	clock.stopTimeout = cfg.StopTimeout
 	supervisor := New(cfg)
+	// The fake children listen in this process, whatever pid they report.
+	supervisor.claimSocket = func(path string, _ int) error { return claimSocket(path, os.Getpid()) }
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1417,7 +1427,13 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 			close(listen)
 		}
 	}()
-	// The poll never fires on its own: only READY=1 can wake the wait.
+	// The polls after the wake take their real length, and only they move the
+	// clock: gRPC dials the socket again after a reconnect delay of up to
+	// 200ms of real time, so collapsed polls would run ReadyTimeout out
+	// before that dial (#4226).
+	clock.startTimer = func(fire func()) { time.AfterFunc(readyPollInterval, fire) }
+	clock.pollTimeOnly()
+	// The first poll never fires on its own: only READY=1 can wake the wait.
 	held := clock.holdDelay(readyPollInterval)
 	released := false
 	defer func() {
@@ -1431,8 +1447,14 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 	go func() { result <- supervisor.StartService(ctx, gateway.ServiceLoadBalancer) }()
 	held.awaitEntered(t, ctx)
 
+	// A child sends READY=1 only once it has bound its socket.
 	close(listen)
 	listened = true
+	select {
+	case <-launcher.lastChild().listening:
+	case <-ctx.Done():
+		t.Fatal("the child never bound its socket")
+	}
 	t.Setenv(NotifySocketEnv, launcher.lastSpec(t).NotifySocket)
 	require.NoError(t, Notify("READY=1"))
 	select {
@@ -3247,6 +3269,29 @@ func TestSupervisor_PushesSetPeersBeforeReadiness(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond, "the reaped vpn child's registration is withdrawn")
 }
 
+// TestSupervisor_RegistersTheRouteProducersWithRib proves the rib child is
+// given the identity of each live producer's process and of no other
+// process, so a hostfw child has no name there to be admitted by.
+func TestSupervisor_RegistersTheRouteProducersWithRib(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceRIB))
+	ribChild := launcher.lastChild()
+	want := map[string]peercred.PidfdIdentity{}
+	for process, service := range map[string]string{
+		"datapath": gateway.ServiceTunnels, "routing": gateway.ServiceTransit, "": gateway.ServiceHostFW,
+	} {
+		require.NoError(t, supervisor.StartService(ctx, service))
+		if process != "" {
+			want[process] = launcher.lastChild().Identity()
+		}
+	}
+	require.Eventually(t, func() bool {
+		peers, set := ribChild.server.Peers()
+		return set && reflect.DeepEqual(peers, want)
+	}, 5*time.Second, 5*time.Millisecond, "the rib child admits the producers' processes alone")
+}
+
 func TestRelaunch_AVPNRelaunchWhoseServiceFailsToStartIsRetried(t *testing.T) {
 	// The vpn child relaunched after a wireguard crash answers its socket,
 	// but its start failed (it could not fetch its lease projection during
@@ -3767,23 +3812,32 @@ func TestSupervisor_OnChildExitFailureIsRetriedEachBackoff(t *testing.T) {
 	// tick; here the relaunch fails twice too, so three ticks pass.
 	supervisor, launcher, rec := newHookedSupervisor(t, 3, func(c *Config) { c.RestartBudget = 10 })
 	ctx := testContext(t)
-	child := startWireGuard(t, ctx, supervisor, launcher)
 
+	// Health is read inside each retried hook call: the child is down and
+	// the previous call's error is still in health there. The test clock
+	// ends a backoff in about a millisecond, so a poll from this goroutine
+	// can miss every backoff.
 	var sawInHealth atomic.Bool
-	launcher.mu.Lock()
-	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
-	launcher.failCount = 2
-	launcher.mu.Unlock()
-	health := func() {
+	rec.mu.Lock()
+	rec.onCall = func(call int) {
+		if call < 2 {
+			return
+		}
 		var hookErr *ErrExitHook
 		if errors.As(supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), &hookErr) {
 			sawInHealth.Store(true)
 		}
 	}
+	rec.mu.Unlock()
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	launcher.mu.Lock()
+	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
+	launcher.failCount = 2
+	launcher.mu.Unlock()
 
 	child.exit(errors.New("signal: killed"))
 	require.Eventually(t, func() bool {
-		health()
 		return rec.callCount() >= 4
 	}, 20*time.Second, time.Millisecond, "the failed hook is called again on each backoff tick")
 	require.Eventually(t, func() bool {

@@ -474,6 +474,30 @@ func TestGRPCMethodPermissions_AttestationIsAWrite(t *testing.T) {
 	}
 }
 
+// TestMethodPermissions_NetworkTopology pins that reading the network
+// topology needs sdn:read and nothing more.
+func TestMethodPermissions_NetworkTopology(t *testing.T) {
+	if got := ScopeForMethod(platformv1.SDNService_GetNetworkTopology_FullMethodName); got != "sdn:read" {
+		t.Errorf("ScopeForMethod(GetNetworkTopology) = %q, want sdn:read", got)
+	}
+}
+
+// TestMethodPermissions_ReadLogs pins that a page of a log needs the scope
+// the stream of the same log needs, and nothing more.
+func TestMethodPermissions_ReadLogs(t *testing.T) {
+	for _, tt := range []struct{ read, stream, want string }{
+		{platformv1.ComputeService_ReadVMLogs_FullMethodName, platformv1.ComputeService_GetVMLogs_FullMethodName, "vm:read"},
+		{platformv1.ComputeService_ReadContainerLogs_FullMethodName, platformv1.ComputeService_GetContainerLogs_FullMethodName, "container:read"},
+	} {
+		if got := ScopeForMethod(tt.read); got != tt.want {
+			t.Errorf("ScopeForMethod(%q) = %q, want %q", tt.read, got, tt.want)
+		}
+		if got := ScopeForMethod(tt.stream); got != tt.want {
+			t.Errorf("ScopeForMethod(%q) = %q, want %q", tt.stream, got, tt.want)
+		}
+	}
+}
+
 // =============================================================================
 // Interceptor-level scope enforcement (the Stage 5 gap closure)
 // =============================================================================

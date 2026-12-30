@@ -1,6 +1,6 @@
 # Gateway services supervisor model
 
-> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: `pkg/sdn/gateway/process/`, `pkg/sdn/gateway/ipc/`, `pkg/sdn/gateway/commands/`, `cmd/gatewayd` · Last verified: 2026-12-29
 > Part of the gateway feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 `gatewayd` is one build artifact that runs the network services as one OS
@@ -11,13 +11,15 @@ implemented".
 
 ## Current state
 
-`gatewayd serve` is the supervisor. It launches one child per process class,
-each child runs `gatewayd service run <process>`, and the supervisor talks to
-each child over a Unix socket in the runtime directory. With
-`process.enabled: false` the services run inside the `serve` process.
+With `process.enabled: true`, `gatewayd serve` is the supervisor. It launches
+one child per process class, each child runs `gatewayd service run <process>`,
+and the supervisor talks to each child over a Unix socket in the runtime
+directory. The default is `process.enabled: false`: the services run inside the
+`serve` process.
 
-On a node installed from the platform image, OpenRC supervises `gatewayd serve`
-itself. First boot writes the init script (`gatewaydOpenRCScript`), which runs
+On a node installed from the platform image whose configuration enables the
+gateway role, OpenRC supervises `gatewayd serve` itself. First boot writes the
+init script (`gatewaydOpenRCScript`), which runs
 `serve --config /etc/gatewayd/config.yaml` after `platformd`. `platformd` does
 not start, watch or restart `gatewayd`.
 
@@ -39,13 +41,14 @@ Nothing in the platform installs the links.
 
 ## (b) One OS process per service
 
-`Definitions` in `pkg/sdn/gateway/process` holds the ten process classes. The
-supervisor runs all ten.
+`Definitions` in `pkg/sdn/gateway/process` holds the eleven process classes. The
+supervisor launches a process only when at least one of its services is enabled.
 
 | Process | Services | Class | Capabilities | Address families | Memory | CPU |
 |---|---|---|---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | kernel | `CAP_NET_ADMIN`, `CAP_NET_RAW` | Unix, IPv4, IPv6, netlink, packet | 512 MiB | 2 cores |
 | `hostfw` | `hostfw` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
+| `rib` | `rib` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
 | `wireguard` | `vpn-wireguard` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
 | `routing` | `transit` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 512 MiB | 1 core |
 | `proxy` | `proxy` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 1 GiB | 2 cores |
@@ -62,6 +65,8 @@ runs as the unprivileged service user (`process.user`, `gatewayd` by default).
 - `nat64` is in `datapath` because `platformd` reaches the translator only on
   the `datapath` socket (`gateway.datapath-socket`).
 - `tunnels` is in `datapath` because an `fhrp` group may name a tunnel interface.
+- `rib` has no configuration section. It is enabled when `tunnels` or `transit`
+  is.
 - `datapath` opens packet sockets because `fhrp` sends gratuitous ARP.
 - `datapath` and `vpn` take a section of the desired state from the supervisor
   (`ReconcilesDesired`). The other processes read their configuration file.
@@ -125,9 +130,11 @@ children. It runs in the `gatewayd serve` process.
   `exhausted` (`ProcessState`).
 - A relaunched child gets the last desired state again (`restoreDesired`).
 - When `wireguard` exits, the supervisor deletes the WireGuard hub interface
-  (`childExitHook`), and tries again until that succeeds.
+  (`childExitHook`), and tries again until that succeeds. A `wireguard` child
+  that starts also deletes a hub left behind, before it reads its configuration.
 - When `vpn` is given up, the supervisor withdraws the peers it had installed
-  (`withdrawFollowerPeers`).
+  (`withdrawFollowerPeers`), and tries again until that succeeds or `vpn` is
+  started again.
 - The parent-death signal of every child is `SIGKILL`, so no child outlives its
   supervisor.
 
@@ -135,34 +142,85 @@ children. It runs in the `gatewayd serve` process.
 `<runtime-dir>/<process>.notify`, with mode `0660`. It reads the sender from the
 kernel's credentials message and drops a datagram that the child itself did not
 send. `ParseNotify` accepts `READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1` and
-`ERRNO=`. It also parses `X_PRODUCER=`, which no process sends or acts on. The
-child sends `READY=1` once its services have started. The supervisor then
-confirms the state with a `Status` call.
+`ERRNO=`. The child sends `READY=1` once its services have started.
+
+The answer to a `Status` call decides whether a child is up. The supervisor
+repeats the call until the service is active, the child reports a start error or
+`process.ready-timeout` passes; `READY=1` only makes it ask at once. A child
+whose services fail to start sends no `READY=1`. It keeps its control socket open
+so that the supervisor can read the start error.
 
 **Watchdog.** `process.watchdog-interval` sets the interval for every process;
-0 turns it off. `wireguard` has its own interval of 10 seconds. The child sends
-`WATCHDOG=1` at half the interval. A child that misses the interval is stopped
-with `ErrWatchdogMissed` and restarted as after a crash.
+0 turns it off, and a negative value or one below 1 microsecond is refused.
+`wireguard` has its own interval of 10 seconds. The child sends `WATCHDOG=1` at
+half the interval. A child that misses the interval is stopped with
+`ErrWatchdogMissed` and restarted as after a crash.
 
 The `process:` keys and their defaults are in [user.md](user.md).
 
 ## (d) The zebra-role process
 
-Not implemented: one process that owns the kernel routing state, so that a BGP
-crash withdraws no route. There is no `rib` process and no RPC that adds, syncs,
-withdraws or watches routes.
+The `rib` process (`pkg/sdn/gateway/rib`) owns the kernel routes and rules that
+other gateway processes produce. A producer hands its routes over with
+`RouteService`, and `rib` writes them. It parses nothing from the network.
 
-The `tunnels` service in `datapath` writes the kernel routes of the uplinks and
-tunnels (`UplinkManager` in `pkg/sdn/gateway/tunnel`). The BGP speaker in
-`pkg/sdn/bgp` writes no kernel route.
+| Producer | Process | Kernel protocol number | Administrative distance |
+|---|---|---|---|
+| `tunnels` | `datapath` | 240 | 1 |
+| `bgp` | `routing` | 241 | 20 for a route of an external peer, 200 for one of an internal peer |
+
+- For each table and prefix `rib` installs the route with the lowest distance.
+  The distance is the metric of the kernel route. When that route is withdrawn,
+  `rib` installs the next one.
+- When `rib` starts, it adopts the kernel routes and rules that carry a
+  producer's protocol number. It removes those of a producer that the
+  configuration does not enable.
+- `rib` never replaces or deletes a route with another protocol number. When such
+  a route has the same table, prefix and metric, the producer's route is not
+  installed, and the answer to the producer and `ListRoutes` give the reason.
+- `Register` opens the session of a producer and marks the routes `rib` holds for
+  it as stale. `EndOfSync` removes the ones the producer has not sent again.
+- When `rib` stops, its routes stay in the kernel.
+
+Not implemented: no process sends its routes to `rib` yet. The `tunnels` service
+in `datapath` still writes the kernel routes of the uplinks and tunnels itself
+(`UplinkManager` in `pkg/sdn/tunnel`), and the BGP speaker in `pkg/sdn/bgp`
+writes no kernel route. `WatchInstalled`, the stream of installed routes, is in
+the contract and answers `Unimplemented`.
 
 ### Retention across `rib` failure
 
-Not implemented as a running feature. `RetentionRecord` in
-`pkg/sdn/gateway/process` is the persisted record a supervisor would keep of each
-route producer: whether it is in sync, lost or registered, and the deadline after
-which its routes are deleted. No production code loads the record or enforces its
-deadlines.
+`rib` keeps the routes of a producer that is not in sync until a deadline. The
+routes stay in the kernel, marked stale, and `rib` removes those that are still
+stale when the deadline passes.
+
+| State of the producer | Deadline |
+|---|---|
+| In sync: it ended its sync | None |
+| Lost: its session ended without a planned stop, or `rib` started | The restart time after the loss: `gateway.bgp.graceful-restart-time` for `bgp`, 120 seconds for `tunnels` |
+| Registered: it registered again and has not ended its sync | 420 seconds after the registration |
+
+- A producer that registers in time and ends its sync keeps the routes it sent
+  again. A producer that is lost while it is registered has a new restart time.
+- A planned stop of a producer removes its routes at once.
+- Before `rib` does anything else at a start, it counts every enabled producer
+  that was in sync, or that it has no entry for, as lost at that time. An entry
+  that is lost or registered keeps its deadline, so a restart of `rib` extends
+  none.
+- While `rib` is down, the routes stay. It removes those whose deadline has
+  passed at its next start.
+- The deadlines are times of the boot clock, which counts suspended time and
+  does not follow the wall clock.
+- `rib` writes the record to `rib-record.json` in the runtime directory on every
+  change. A `gatewayd` that runs every service itself writes it in its data
+  directory. A record that does not decode counts every producer as lost at that
+  start. `rib` does not start when it cannot read or write the record.
+- A route or rule that the kernel does not delete, and a record that is not
+  written later on, are tried again every 10 seconds.
+
+Not implemented: `rib` is not told that the connection of a producer ended or
+that its stop is planned. Until a producer sends its routes to `rib`, only a
+start of `rib` begins a deadline.
 
 ## (e) BGP graceful restart per RFC 4724
 
@@ -172,7 +230,7 @@ The BGP speaker advertises the graceful restart capability by default
 configuration, on each peer and for each address family of the peer.
 
 Not implemented: retaining the kernel routes of the speaker while it restarts.
-That needs the route owner of section (d).
+The speaker does not send its routes to the `rib` process of section (d) yet.
 
 ## (f) The IPC seam over the platform local transport
 
@@ -185,7 +243,50 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `ProcessControlService` | `Status`, `Snapshot`, `SetPeers` | The supervisor |
 | `DatapathService` | `ApplyDesired` | The supervisor |
 | `VPNPlaneService` (on the `wireguard` socket only) | `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer` | The supervisor and the registered `vpn` process |
+| `RouteService` (on the `rib` socket only) | `Register`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `WatchInstalled` | The registered `datapath` process as `tunnels`, the registered `routing` process as `bgp` |
+| `RouteService` (on the `rib` socket only) | `ListRoutes` | The supervisor |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the supervisor's socket) | `BGPStatus`, `RoutingProcess` | The supervisor's user ID and the user IDs in `process.platform-uids` |
+
+The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
+speaker: its `BGPStatus` answer tells the caller whether the gateway has a
+`bgp:` section, whichever processes run. `RoutingProcess` returns the identity
+of the routing process that runs now: the pidfs inode of its pidfd, or zero.
+That socket serves no other method to any caller, because the kernel processes
+share the supervisor's user ID (`ipc.NewConfigurationServer`).
+
+The supervisor also takes ownership of `routing.sock` once the kernel confirms
+that the launched process listens on it, so another process of the parsers'
+account cannot stand in for the routing process. The client of that socket is
+`ipc.DialRouting`. On every connection it reads the listener's identity from the
+kernel and refuses a listener that `RoutingProcess` does not name at that
+moment. After a restart the next connection therefore reaches the new process
+and no earlier one. It also refuses a listener that runs under the supervisor's
+user ID, so a kernel process cannot stand in either.
+
+A kernel process could replace the name `supervisor.sock` itself, with a socket
+of its own or another gateway's. The client of that socket, `ipc.DialSupervised`,
+therefore accepts a listener only if the kernel reports that it bound exactly
+the path the client dials and holds `CAP_SETPCAP`, which every child gives up
+before it serves. The client must be able to see the supervisor's process ID.
+
+**The path is the identity of the gateway.** The kernel keeps the name a socket
+was bound to, also after the file is renamed, so the path tells two gateways
+apart:
+
+- The supervisor binds an absolute, clean path. It reads a relative
+  `process.runtime-dir` from its own working directory, once, when it reads the
+  configuration. It does not serve from a relative directory.
+- The client makes its own path absolute before it compares, and refuses a
+  listener whose bound name is not absolute.
+- A socket path longer than 107 bytes is refused with `ErrSocketPathTooLong`,
+  which names the path.
+- A path through a symbolic link is another name and is refused. Name the
+  directory in the same way on both sides.
+- Two gateways in different mount namespaces can have the same path. The path
+  does not tell them apart, so do not share a runtime directory's file system
+  between them.
 
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.
@@ -198,7 +299,11 @@ process itself, not by its user ID or process number:
   so (`ErrParentChanged`).
 - The supervisor registers the peers of each child with `SetPeers`, before the
   first `Status` call and again after every launch and exit. A call replaces the
-  whole set. A malformed set is refused whole with `ErrInvalidPeers`.
+  whole set. A malformed set is refused whole with `ErrInvalidPeers`. `Admits` in
+  the process class names the peers: `vpn` for `wireguard`, `datapath` and
+  `routing` for `rib`.
+- `rib` takes the producer from the identity of the connection, never from the
+  request. The supervisor cannot act as a producer.
 - The server binds a connection at accept to the pidfd of the caller, compared
   by its pidfs inode. It closes the connection when that process exits or its
   registration changes.
@@ -212,4 +317,4 @@ its caller, `platformd`, is not a child of the supervisor.
 
 - The move of the process classes to node-agent units, described under
   [Current state](#current-state).
-- The route owner of section (d) and the route retention of sections (d) and (e).
+- The producers of section (d), and with them the route retention of section (e).

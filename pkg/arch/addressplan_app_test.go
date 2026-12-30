@@ -36,7 +36,7 @@ var appFixtureExemptions = map[string]string{
 }
 
 // numericPrivateAddressFindings returns one "name:line: addr" finding per RFC
-// 1918 address that the Go source data builds from four integer literals, which
+// 1918 address that the Go source data builds from integer literals, which
 // privateAddressFindings cannot see: net.IPv4(a, b, c, d), a net.IP or [4]byte
 // literal, and a []byte literal given to net.IP or netip.AddrFromSlice. Any
 // other []byte literal is plain data, not an address.
@@ -47,8 +47,8 @@ func numericPrivateAddressFindings(name, data string) ([]string, error) {
 		return nil, err
 	}
 	var findings []string
-	check := func(at token.Pos, octets []ast.Expr) {
-		addr, ok := literalIPv4(octets)
+	check := func(at token.Pos, typ ast.Expr, octets []ast.Expr) {
+		addr, ok := literalIPv4(typ, octets)
 		if !ok {
 			return
 		}
@@ -64,18 +64,18 @@ func numericPrivateAddressFindings(name, data string) ([]string, error) {
 		case *ast.CallExpr:
 			switch calledName(n.Fun) {
 			case "IPv4":
-				check(n.Pos(), n.Args)
+				check(n.Pos(), nil, n.Args)
 			case "IP", "AddrFromSlice":
 				if len(n.Args) != 1 {
 					break
 				}
 				if lit, ok := n.Args[0].(*ast.CompositeLit); ok && isByteArray(lit.Type, false) {
-					check(lit.Pos(), lit.Elts)
+					check(lit.Pos(), lit.Type, lit.Elts)
 				}
 			}
 		case *ast.CompositeLit:
 			if isAddressType(n.Type) {
-				check(n.Pos(), n.Elts)
+				check(n.Pos(), n.Type, n.Elts)
 			}
 			// The elements of a slice, array or map literal may leave out
 			// their type: [][4]byte{{a, b, c, d}}.
@@ -94,7 +94,7 @@ func numericPrivateAddressFindings(name, data string) ([]string, error) {
 					elt = kv.Value
 				}
 				if lit, ok := elt.(*ast.CompositeLit); ok && lit.Type == nil {
-					check(lit.Pos(), lit.Elts)
+					check(lit.Pos(), elem, lit.Elts)
 				}
 			}
 		}
@@ -103,25 +103,44 @@ func numericPrivateAddressFindings(name, data string) ([]string, error) {
 	return findings, nil
 }
 
-// literalIPv4 returns the address that four integer literals spell, in any
-// base Go accepts.
-func literalIPv4(octets []ast.Expr) (netip.Addr, bool) {
+// literalIPv4 returns the address that the integer literals octets spell, in
+// any base Go accepts, as elements of a literal of type typ (nil for call
+// arguments). As in Go, a key sets the position of its element, an element
+// without a key follows the one before it, and a position left out is zero.
+func literalIPv4(typ ast.Expr, octets []ast.Expr) (netip.Addr, bool) {
 	var quad [4]byte
-	if len(octets) != len(quad) {
-		return netip.Addr{}, false
+	var next, size uint64
+	if array, ok := typ.(*ast.ArrayType); ok {
+		// A slice or a [...] array has no length literal: its last
+		// position alone sets its size.
+		size, _ = literalUint(array.Len)
 	}
-	for i, octet := range octets {
-		lit, ok := octet.(*ast.BasicLit)
-		if !ok || lit.Kind != token.INT {
+	for _, octet := range octets {
+		if kv, ok := octet.(*ast.KeyValueExpr); ok {
+			if next, ok = literalUint(kv.Key); !ok {
+				return netip.Addr{}, false
+			}
+			octet = kv.Value
+		}
+		value, ok := literalUint(octet)
+		if !ok || value > 0xff || next >= uint64(len(quad)) {
 			return netip.Addr{}, false
 		}
-		value, err := strconv.ParseUint(lit.Value, 0, 8)
-		if err != nil {
-			return netip.Addr{}, false
-		}
-		quad[i] = byte(value)
+		quad[next] = byte(value)
+		next++
+		size = max(size, next)
 	}
-	return netip.AddrFrom4(quad), true
+	return netip.AddrFrom4(quad), size == uint64(len(quad))
+}
+
+// literalUint returns the value of an integer literal.
+func literalUint(expr ast.Expr) (uint64, bool) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.INT {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(lit.Value, 0, 32)
+	return value, err == nil
 }
 
 // calledName returns the last name of a possibly package-qualified name, so
@@ -249,6 +268,30 @@ func TestNumericPrivateAddressFindings(t *testing.T) {
 		}
 	}
 	private := netip.AddrFrom4([4]byte{10, 4, 6, 2}).String()
+	for _, octets := range []string{
+		"0: 10, 1: 4, 2: 6, 3: 2",
+		"3: 2, 1: 4, 0: 10, 2: 6",
+		"2: 6, 2, 0: 10, 4",
+		"0x0: 10, 4, 0b10: 6, 2",
+	} {
+		for _, form := range []string{
+			"net.IP{%s}",
+			"net.IP([]byte{%s})",
+			"netip.AddrFrom4([4]byte{%s})",
+			"netip.AddrFrom4([...]byte{%s})",
+			"[][4]byte{{%s}}",
+			"[]net.IP{1: {%s}}",
+		} {
+			expr := fmt.Sprintf(form, octets)
+			require.Equal(t, []string{"x_test.go:3: " + private}, scan(expr), expr)
+		}
+	}
+	sparse := netip.AddrFrom4([4]byte{10, 0, 0, 2}).String()
+	require.Equal(t, []string{"x_test.go:3: " + sparse}, scan("net.IP{3: 2, 0: 10}"))
+	network := netip.AddrFrom4([4]byte{10, 0, 0, 0}).String()
+	require.Equal(t, []string{"x_test.go:3: " + network}, scan("[4]byte{0: 10}"))
+	require.Equal(t, []string{"x_test.go:3: " + network}, scan("[][4]byte{{10}}"))
+
 	require.Equal(t, []string{"x_test.go:3: " + private}, scan("net.IPv4(10, 4, 6, 2)"))
 
 	for _, expr := range []string{
@@ -259,6 +302,12 @@ func TestNumericPrivateAddressFindings(t *testing.T) {
 		"netip.AddrFrom4([4]byte{192, 0, 2, 10})",
 		"send([]byte{10, 4, 6, 2})",
 		"date(10, 19, 12, 0)",
+		"[4]byte{3: 10, 2: 4, 1: 6, 0: 2}",
+		"[4]byte{first: 10, 4, 6, 2}",
+		"[4]byte{0: 10, 1: 4, 2: 6, 3: host}",
+		"net.IP{0: 10}",
+		"net.IP{0: 10, 4: 1}",
+		"[8]byte{0: 10, 1: 4, 2: 6, 3: 2}",
 	} {
 		require.Empty(t, scan(expr), expr)
 	}

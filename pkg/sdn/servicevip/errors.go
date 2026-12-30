@@ -27,6 +27,18 @@ var (
 	// for. A flow without that match would apply to every tenant.
 	ErrUnknownVRF = errors.New("servicevip: unknown VRF")
 
+	// ErrZone is returned for a VRF without two different conntrack zones.
+	// Zone 0 is the one every other user of the switch shares.
+	ErrZone = errors.New("servicevip: unusable conntrack zones")
+
+	// ErrNoSourcePort is returned for a service that has every port a
+	// connection of an endpoint to itself could be given as its source.
+	ErrNoSourcePort = errors.New("servicevip: no free source port")
+
 	// ErrKind is returned for a service kind the package does not know.
 	ErrKind = errors.New("servicevip: unknown service kind")
+
+	// ErrTooManyEndpoints is returned for a service whose ready instances
+	// do not fit the one OpenFlow message that installs a select group.
+	ErrTooManyEndpoints = errors.New("servicevip: too many endpoints")
 )

@@ -15,6 +15,7 @@ package netlink
 
 import (
 	"net"
+	"os"
 	"sync"
 	"syscall"
 
@@ -24,6 +25,10 @@ import (
 // Manager provides thread-safe network link management operations
 type Manager struct {
 	mu sync.RWMutex
+
+	// held has the open queues of each TAP device made here that does not
+	// persist. The kernel removes such a device with its last descriptor.
+	held map[string][]*os.File
 }
 
 // NewManager creates a new network link manager
@@ -148,6 +153,7 @@ func (m *Manager) DeleteLink(name string) error {
 	link, err := getOps().LinkByName(name)
 	if err != nil {
 		if isNotFoundError(err) {
+			m.closeHeld(name)
 			return ErrNotFound(name)
 		}
 		return ErrDeleteFailed(name, err)
@@ -159,6 +165,7 @@ func (m *Manager) DeleteLink(name string) error {
 		}
 		return ErrDeleteFailed(name, err)
 	}
+	m.closeHeld(name)
 
 	return nil
 }

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +43,9 @@ import (
 type mockLBGatewayService struct {
 	platformv1.UnimplementedGatewayServiceServer
 
-	calls int
+	// calls is atomic: a server runs its handlers concurrently, and
+	// net/http sends a GET again when the server drops the connection.
+	calls atomic.Int64
 
 	addVIPFunc      func(ctx context.Context, req *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error)
 	listVIPsFunc    func(ctx context.Context, req *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error)
@@ -58,7 +61,7 @@ type mockLBGatewayService struct {
 var errMockUnimplemented = status.Error(codes.Unimplemented, "not implemented")
 
 func (m *mockLBGatewayService) AddVIP(ctx context.Context, req *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.addVIPFunc != nil {
 		return m.addVIPFunc(ctx, req)
 	}
@@ -66,7 +69,7 @@ func (m *mockLBGatewayService) AddVIP(ctx context.Context, req *platformv1.AddVI
 }
 
 func (m *mockLBGatewayService) ListVIPs(ctx context.Context, req *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.listVIPsFunc != nil {
 		return m.listVIPsFunc(ctx, req)
 	}
@@ -74,7 +77,7 @@ func (m *mockLBGatewayService) ListVIPs(ctx context.Context, req *platformv1.Lis
 }
 
 func (m *mockLBGatewayService) GetVIP(ctx context.Context, req *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.getVIPFunc != nil {
 		return m.getVIPFunc(ctx, req)
 	}
@@ -82,7 +85,7 @@ func (m *mockLBGatewayService) GetVIP(ctx context.Context, req *platformv1.GetVI
 }
 
 func (m *mockLBGatewayService) RemoveVIP(ctx context.Context, req *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.removeVIPFunc != nil {
 		return m.removeVIPFunc(ctx, req)
 	}
@@ -90,7 +93,7 @@ func (m *mockLBGatewayService) RemoveVIP(ctx context.Context, req *platformv1.Re
 }
 
 func (m *mockLBGatewayService) SetVIPBackends(ctx context.Context, req *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.setBackendsFunc != nil {
 		return m.setBackendsFunc(ctx, req)
 	}
@@ -98,7 +101,7 @@ func (m *mockLBGatewayService) SetVIPBackends(ctx context.Context, req *platform
 }
 
 func (m *mockLBGatewayService) GetLBStatus(ctx context.Context, req *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.lbStatusFunc != nil {
 		return m.lbStatusFunc(ctx, req)
 	}
@@ -106,7 +109,7 @@ func (m *mockLBGatewayService) GetLBStatus(ctx context.Context, req *platformv1.
 }
 
 func (m *mockLBGatewayService) GetNAT64Status(ctx context.Context, req *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.nat64Func != nil {
 		return m.nat64Func(ctx, req)
 	}
@@ -114,7 +117,7 @@ func (m *mockLBGatewayService) GetNAT64Status(ctx context.Context, req *platform
 }
 
 func (m *mockLBGatewayService) GetPerfDatapath(ctx context.Context, req *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.datapathFunc != nil {
 		return m.datapathFunc(ctx, req)
 	}
@@ -122,7 +125,7 @@ func (m *mockLBGatewayService) GetPerfDatapath(ctx context.Context, req *platfor
 }
 
 func (m *mockLBGatewayService) GetPerfConntrack(ctx context.Context, req *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.conntrackFunc != nil {
 		return m.conntrackFunc(ctx, req)
 	}
@@ -399,8 +402,8 @@ func TestLBRouter_RefusesBadPort(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 			}
-			if svc.calls != 0 {
-				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls)
+			if svc.calls.Load() != 0 {
+				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls.Load())
 			}
 		})
 	}
@@ -422,7 +425,7 @@ func TestLBRouter_RefusesOversizedBody(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", rec.Code)
 			}
-			if svc.calls != 0 {
+			if svc.calls.Load() != 0 {
 				t.Fatalf("an oversized body reached the backend")
 			}
 		})
@@ -462,12 +465,12 @@ func TestLBRouter_RefusesDataAfterTheBody(t *testing.T) {
 				if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
 					t.Fatalf("status = %d, want refused = %v (body=%s)", rec.Code, tc.refused, rec.Body.String())
 				}
-				wantCalls := 1
+				wantCalls := int64(1)
 				if tc.refused {
 					wantCalls = 0
 				}
-				if svc.calls != wantCalls {
-					t.Fatalf("backend called %d times, want %d", svc.calls, wantCalls)
+				if svc.calls.Load() != wantCalls {
+					t.Fatalf("backend called %d times, want %d", svc.calls.Load(), wantCalls)
 				}
 			})
 		}
@@ -549,7 +552,7 @@ func TestLBRouter_NoTenantGuardFailsClosed(t *testing.T) {
 			t.Fatalf("%s %s = %d, want 403 with no tenant guard", rt.method, rt.path, rec.Code)
 		}
 	}
-	if svc.calls != 0 {
-		t.Fatalf("backend called %d times with no tenant guard", svc.calls)
+	if svc.calls.Load() != 0 {
+		t.Fatalf("backend called %d times with no tenant guard", svc.calls.Load())
 	}
 }

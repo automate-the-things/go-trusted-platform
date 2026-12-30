@@ -31,6 +31,9 @@ make integration-test
 make devcontainer-shell
 
 # Shell with OVS pre-started for network testing
+make devcontainer-shell-full
+
+# Shell with /dev/net/tun, OVS not started
 make integration-test-sdn-shell
 
 # Show help
@@ -40,12 +43,12 @@ make devcontainer-help
 ### Testing
 
 ```bash
-# Unit tests (fast, no container needed)
+# Unit tests (no container needed)
 make test
 
 # SDN/OVS tests
-make integration-test-sdn              # Basic
-make integration-test-sdn-full         # With OVS auto-start
+make integration-test-sdn              # Through the suite runner, with swtpm and platformd
+make integration-test-sdn-full         # OVS only, stress tests included
 make integration-test-device-profile   # Device profile transitions
 
 # vTPM tests
@@ -83,8 +86,8 @@ make devcontainer-compose-down
 # Remove dev container image
 make devcontainer-clean
 
-# Remove all volumes
-docker volume prune
+# Remove the compose containers, networks and volumes
+make devcontainer-compose-down
 ```
 
 ## Requirements
@@ -94,7 +97,8 @@ docker volume prune
 - Docker with privileged container support
 - `/dev/net/tun` for networking tests
 - `/dev/kvm` for hardware-accelerated VMs (optional but recommended)
-- At least 4GB RAM allocated to Docker
+- Memory for the suites: the suite runner's containers are limited to 16GB;
+  set `IT_MEMORY` to change the limit
 - At least 20GB disk space for container images and volumes
 
 ### Kernel Modules
@@ -128,11 +132,11 @@ docker run --rm --privileged \
   trusted-platform-dev:latest \
   bash -c "modprobe tun && echo OK"
 
-# Manually start OVS
+# Manually start OVS and stay in a shell
 docker run --rm -it --privileged \
   --device /dev/net/tun \
   trusted-platform-dev:latest \
-  ovs-start
+  ovs-shell
 ```
 
 ### Tests Timeout
@@ -152,19 +156,15 @@ go test -v -timeout=30m ...
 docker system prune -a
 docker volume prune
 
-# Clean Go caches in volumes
-docker volume rm \
-  devcontainer_go-mod-cache \
-  devcontainer_go-build-cache
+# Remove the compose stack's Go build cache (stop the stack first)
+docker volume rm devcontainer_trusted-platform-go-build-cache
 ```
 
 ## What Gets Tested
 
 ### Unit Tests (`make test`)
-- Fast, in-memory tests
-- No external dependencies
+- The packages under `pkg/`, `cmd/` and `internal/`
 - No container required
-- Should complete in < 30 seconds
 
 ### Integration Tests SDN (`make integration-test-sdn-full`)
 - OVS bridge creation and management
@@ -176,13 +176,16 @@ docker volume rm \
 - Device profile state transitions
 
 ### Integration Tests vTPM (`make integration-test-vtpm`)
-- Software TPM initialization
+- Software TPM start, stop and PCR banks
 - QEMU VM boot with vTPM
-- TPM attestation flows
-- Sealed secret management
-- Device provisioning
+- vTPM bundles and templates through the CLI and every API
+- Seal and unseal, PCR read and extend, quotes
 
 ### Integration Tests E2E (`make integration-test-e2e`)
+Without `INTEGRATION_TEST_SERVER_ISO` and `INTEGRATION_TEST_CLIENT_ISO` the suite
+checks the infrastructure only. With them, and with
+`INTEGRATION_TEST_SERVER_BOOT_MARKER` and `INTEGRATION_TEST_CLIENT_ENROLL_MARKER`,
+it covers:
 - Full provisioning-to-production workflow
 - VM creation with QEMU
 - Network transitions (provisioning -> production)
@@ -205,12 +208,15 @@ sudo usermod -a -G kvm $USER
 
 ### Cache Go Modules
 
-Docker compose automatically creates persistent volumes for Go caches. If running containers manually, mount cache directories:
+The image carries the Go modules in `/gomodcache`, so nothing is downloaded.
+Rebuild the image after a change to `go.mod`.
+
+Docker compose keeps the Go build cache in a named volume. If you run containers
+manually, mount a volume on the image's build cache directory:
 
 ```bash
 docker run --rm -it \
-  -v go-mod-cache:/go/pkg/mod \
-  -v go-build-cache:/root/.cache/go-build \
+  -v go-build-cache:/gocache \
   trusted-platform-dev:latest
 ```
 
@@ -223,19 +229,21 @@ go test -parallel=4 ./...
 
 ### Incremental Builds
 
-The devcontainer uses multi-stage builds. To rebuild only changed layers:
+The devcontainer uses a multi-stage build, and Docker reuses the layers that did
+not change. Build through `make`: it passes the Go base image and the build
+secret, which a plain `docker build` lacks.
 ```bash
-docker build --target=<stage-name> ...
+make build-devcontainer
 ```
 
 ## Integration with IDEs
 
 ### VS Code
 
-Use the `.devcontainer/devcontainer.json` configuration (if present) or manually:
+The repository has no `devcontainer.json`. Attach to a running container:
 
-1. Install "Remote - Containers" extension
-2. Open command palette: "Remote-Containers: Attach to Running Container"
+1. Install the "Dev Containers" extension
+2. Open command palette: "Dev Containers: Attach to Running Container"
 3. Select the `trusted-platform-devcontainer` container (`make devcontainer-compose-up`)
 
 ### JetBrains GoLand
@@ -260,9 +268,7 @@ jobs:
     steps:
     - uses: actions/checkout@v3
 
-    - name: Build Dev Container
-      run: make build-devcontainer
-
+    # Builds its own image; make build-devcontainer is not needed first
     - name: Run Integration Tests
       run: make integration-test
 ```
@@ -275,7 +281,6 @@ integration-tests:
   services:
     - docker:dind
   script:
-    - make build-devcontainer
     - make integration-test
   only:
     - merge_requests

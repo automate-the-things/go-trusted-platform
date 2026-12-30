@@ -592,7 +592,7 @@ func (e *ErrPlaintextExposure) Error() string {
 }
 
 // Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with platform_web tag), serves from
+// If the web frontend is embedded (built with the webui tag), serves from
 // the embedded filesystem. Otherwise, serves from the filesystem.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	// Check if we should use embedded filesystem
@@ -1437,7 +1437,7 @@ func (server *WebServerV1) buildRoutes() {
 		muxRouter.PathPrefix("/").HandlerFunc(server.misdirectedUnlessServed())
 	case v1.SurfaceProvisioning:
 		// The provisioning listener carries the unauthenticated boot-time
-		// GET /api/v1/devices/config and nothing else (#177). Every other
+		// GET /api/v1/platform/devices/config and nothing else (#177). Every other
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.

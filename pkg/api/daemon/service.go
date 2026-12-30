@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
@@ -395,11 +396,12 @@ func (s *Service) GetVersion(ctx context.Context, req *platformv1.GetVersionRequ
 	s.mu.RUnlock()
 
 	return &platformv1.GetVersionResponse{
-		Version:    appVersion.Version,
-		BuildTime:  appVersion.BuildDate,
-		GitCommit:  appVersion.GitHash,
-		GoVersion:  runtime.Version(),
-		Components: components,
+		Version:     appVersion.Version,
+		BuildTime:   appVersion.BuildDate,
+		GitCommit:   appVersion.GitHash,
+		GoVersion:   runtime.Version(),
+		Components:  components,
+		WireVersion: wireversion.WireVersion,
 	}, nil
 }
 
@@ -450,17 +452,19 @@ func (s *Service) shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 	}
 	s.mu.RUnlock()
 
-	var errors []string
+	var failures []string
 	for _, name := range serviceNames {
-		if err := s.stopService(shutdownCtx, name, !graceful, uint32(timeout.Seconds())); err != nil {
-			errors = append(errors, name+": "+err.Error())
+		err := s.stopService(shutdownCtx, name, !graceful, uint32(timeout.Seconds()))
+		if err == nil || errors.As(err, new(ErrServiceNotRunning)) {
+			continue // a service that is already stopped needs no stop
 		}
+		failures = append(failures, name+": "+err.Error())
 	}
 
 	// Call shutdown handler if set
 	if s.shutdownFn != nil {
 		if err := s.shutdownFn(); err != nil && graceful {
-			errors = append(errors, "shutdown handler: "+err.Error())
+			failures = append(failures, "shutdown handler: "+err.Error())
 		}
 	}
 
@@ -471,12 +475,12 @@ func (s *Service) shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 		Message: "shutdown completed successfully",
 	}
 
-	if len(errors) > 0 {
+	if len(failures) > 0 {
 		shutdownStatus.Success = false
 		shutdownStatus.Message = "shutdown completed with errors"
 		shutdownStatus.Error = &platformv1.ErrorDetail{
 			Code:    platformv1.ErrorCode_ERROR_CODE_INTERNAL,
-			Message: "errors occurred during shutdown: " + formatErrors(errors),
+			Message: "errors occurred during shutdown: " + formatErrors(failures),
 		}
 	}
 
@@ -824,6 +828,9 @@ func (s *Service) StreamEvents(req *platformv1.StreamEventsRequest, stream platf
 		case <-stream.Context().Done():
 			return nil
 		case event := <-eventCh:
+			if !eventRequested(req, event) {
+				continue
+			}
 			if err := stream.Send(event); err != nil {
 				return err
 			}

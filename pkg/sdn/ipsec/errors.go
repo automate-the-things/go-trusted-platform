@@ -75,7 +75,38 @@ var (
 	// ErrNoVTEPAdmission is returned when a route names a VTEP on a node
 	// that has no VTEP admitter: its peers are the static peers alone.
 	ErrNoVTEPAdmission = errors.New("ipsec: no VTEP admitter; only static peers are admitted")
+	// ErrUnknownCarrier is returned for a carrier other than the Carrier
+	// constants.
+	ErrUnknownCarrier = errors.New("ipsec: unknown tunnel carrier")
+	// ErrInvalidEndpoints is returned when a tunnel's two endpoints are not
+	// two different unicast addresses of the family its carrier runs over.
+	ErrInvalidEndpoints = errors.New("ipsec: tunnel endpoints are not two unicast addresses of the carrier's family")
+	// ErrTunnelNotProtected is returned when Session names a tunnel that
+	// Protect did not take, or that Release gave up.
+	ErrTunnelNotProtected = errors.New("ipsec: tunnel is not protected")
+	// ErrNoChildSA is returned when charon holds no installed CHILD_SA for
+	// a tunnel: its carrier is blocked.
+	ErrNoChildSA = errors.New("ipsec: no installed CHILD_SA")
 )
+
+// TunnelError reports an operation on the relay tunnel between two
+// endpoints that failed.
+type TunnelError struct {
+	// Local and Remote are the tunnel's endpoints.
+	Local, Remote netip.Addr
+	// Op is the step: "protect", "release", "session".
+	Op string
+	// Err is the cause.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *TunnelError) Error() string {
+	return "ipsec: " + e.Op + " tunnel " + e.Local.String() + " to " + e.Remote.String() + ": " + e.Err.Error()
+}
+
+// Unwrap implements errors.Unwrap.
+func (e *TunnelError) Unwrap() error { return e.Err }
 
 // FloorError reports a fail-closed floor that could not be installed. The
 // node must not send on the fabric without it.

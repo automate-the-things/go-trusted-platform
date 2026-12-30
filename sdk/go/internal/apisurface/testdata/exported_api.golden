@@ -3,12 +3,21 @@
 # "<package path in the repository>.<name> <kind> <signature>". Written by
 # make update-public-surface; never edit it by hand. A change of this file is
 # a change of the SDK's public API: review it.
+sdk/go.Capability type struct
+sdk/go.Capability.Enabled field bool
+sdk/go.Capability.Kind field string
+sdk/go.Capability.Op field string
+sdk/go.Capability.Reason field string
+sdk/go.Capability.Service field string
+sdk/go.CapabilityKindRoute const = "route"
+sdk/go.CapabilityKindService const = "service"
 sdk/go.Client type interface
 sdk/go.Client.Attestation method func() platformv1.AttestationServiceClient
 sdk/go.Client.BMC method func() platformv1.BMCServiceClient
 sdk/go.Client.Barrier method func() platformv1.BarrierServiceClient
 sdk/go.Client.CA method func() platformv1.CAServiceClient
 sdk/go.Client.Cache method func() platformv1.CacheServiceClient
+sdk/go.Client.Capabilities method func(context.Context) ([]Capability, error)
 sdk/go.Client.Ceremony method func() platformv1.CeremonyServiceClient
 sdk/go.Client.Close method func() error
 sdk/go.Client.Cluster method func() platformv1.ClusterServiceClient
@@ -56,6 +65,9 @@ sdk/go.DefaultQUICPort const = "9444"
 sdk/go.DefaultRESTPort const = "8443"
 sdk/go.DefaultTimeout const = 5 * time.Second
 sdk/go.DefaultUnixSocket const = "/run/platformd.sock"
+sdk/go.ErrCapabilitiesUnsupported type struct
+sdk/go.ErrCapabilitiesUnsupported.Error method (ErrCapabilitiesUnsupported) func() string
+sdk/go.ErrCapabilitiesUnsupported.Protocol field Protocol
 sdk/go.ErrCloseFailed type struct
 sdk/go.ErrCloseFailed.Err field error
 sdk/go.ErrCloseFailed.Error method (ErrCloseFailed) func() string
@@ -83,6 +95,7 @@ sdk/go.ErrInvalidOptions.Error method (ErrInvalidOptions) func() string
 sdk/go.ErrInvalidOptions.Field field string
 sdk/go.ErrInvalidOptions.Reason field string
 sdk/go.ErrNilOptions var = errors.New("options cannot be nil")
+sdk/go.ErrNoCapabilitiesList var = errors.New("the server returned no capabilities list")
 sdk/go.ErrNotConnected var = errors.New("client is not connected")
 sdk/go.ErrProtocolNotImplemented type struct
 sdk/go.ErrProtocolNotImplemented.Error method (ErrProtocolNotImplemented) func() string
@@ -319,6 +332,68 @@ sdk/go/auth.WithServerName func(string) MTLSOption
 sdk/go/auth.WithTLSFromCA func([]byte) NoneOption
 sdk/go/auth.WithToken func(string) TokenOption
 sdk/go/auth.WithTokenTLSConfig func(*tls.Config) TokenOption
+sdk/go/conformance/provider.Check type struct
+sdk/go/conformance/provider.Check.Description field string
+sdk/go/conformance/provider.Check.Name field string
+sdk/go/conformance/provider.Check.Run field CheckFunc
+sdk/go/conformance/provider.CheckComponents const = "component-health"
+sdk/go/conformance/provider.CheckContractNumber const = "contract-number"
+sdk/go/conformance/provider.CheckFunc type func(ctx context.Context, node *Node) (string, error)
+sdk/go/conformance/provider.CheckNodeAnswers const = "node-answers"
+sdk/go/conformance/provider.CheckNodeHealth const = "node-health"
+sdk/go/conformance/provider.ContractNumberError type struct
+sdk/go/conformance/provider.ContractNumberError.Error method (*ContractNumberError) func() string
+sdk/go/conformance/provider.ContractNumberError.Got field uint32
+sdk/go/conformance/provider.ContractNumberError.Want field uint32
+sdk/go/conformance/provider.DefaultCheckTimeout const = 30 * time.Second
+sdk/go/conformance/provider.ErrCheckPanicked var = errors.New("the check panicked")
+sdk/go/conformance/provider.ErrCheckTimeout var = errors.New("the check ran past its time")
+sdk/go/conformance/provider.ErrInvalidCheck var = errors.New("provider: invalid check")
+sdk/go/conformance/provider.ErrUnreachable var = errors.New("the node cannot be reached")
+sdk/go/conformance/provider.HostingServices var = []string{...}
+sdk/go/conformance/provider.NewSuite func() *Suite
+sdk/go/conformance/provider.NoQuestionError type struct
+sdk/go/conformance/provider.NoQuestionError.Error method (*NoQuestionError) func() string
+sdk/go/conformance/provider.NoQuestionError.Service field string
+sdk/go/conformance/provider.Node type struct
+sdk/go/conformance/provider.Node.Client field platform.Client
+sdk/go/conformance/provider.Node.Transport field string
+sdk/go/conformance/provider.PlatformChecks func() []Check
+sdk/go/conformance/provider.Report type struct
+sdk/go/conformance/provider.Report.Failed field int
+sdk/go/conformance/provider.Report.Passed field bool
+sdk/go/conformance/provider.Report.PassedChecks field int
+sdk/go/conformance/provider.Report.Results field []Result
+sdk/go/conformance/provider.Report.Skipped field int
+sdk/go/conformance/provider.Result type struct
+sdk/go/conformance/provider.Result.Check field string
+sdk/go/conformance/provider.Result.Description field string
+sdk/go/conformance/provider.Result.Reason field string
+sdk/go/conformance/provider.Result.Status field Status
+sdk/go/conformance/provider.Result.Transport field string
+sdk/go/conformance/provider.SDKTarget func(platform.Protocol, ...platform.Option) Target
+sdk/go/conformance/provider.ServiceMissingError type struct
+sdk/go/conformance/provider.ServiceMissingError.Err field error
+sdk/go/conformance/provider.ServiceMissingError.Error method (*ServiceMissingError) func() string
+sdk/go/conformance/provider.ServiceMissingError.Service field string
+sdk/go/conformance/provider.ServiceMissingError.Unwrap method (*ServiceMissingError) func() error
+sdk/go/conformance/provider.Skip func(string) error
+sdk/go/conformance/provider.Status type string
+sdk/go/conformance/provider.StatusFailed const Status = "failed"
+sdk/go/conformance/provider.StatusPassed const Status = "passed"
+sdk/go/conformance/provider.StatusSkipped const Status = "skipped"
+sdk/go/conformance/provider.Suite type struct
+sdk/go/conformance/provider.Suite.Add method (*Suite) func(...Check) error
+sdk/go/conformance/provider.Suite.CheckTimeout field time.Duration
+sdk/go/conformance/provider.Suite.Run method (*Suite) func(context.Context, ...Target) *Report
+sdk/go/conformance/provider.Target type struct
+sdk/go/conformance/provider.Target.Open field func(ctx context.Context) (*Node, error)
+sdk/go/conformance/provider.Target.Transport field string
+sdk/go/conformance/provider.UnhealthyError type struct
+sdk/go/conformance/provider.UnhealthyError.Components field []string
+sdk/go/conformance/provider.UnhealthyError.Error method (*UnhealthyError) func() string
+sdk/go/conformance/provider.UnhealthyError.Status field string
+sdk/go/conformance/provider.WireVersion const uint32 = 1
 sdk/go/plugin/unit.AddressError type struct
 sdk/go/plugin/unit.AddressError.Addr field string
 sdk/go/plugin/unit.AddressError.Error method (*AddressError) func() string
@@ -909,6 +984,7 @@ sdk/go/services/bmc.StringToProvisioningState var = map[string]ProvisioningState
 sdk/go/services/bmc.SystemInfo type struct
 sdk/go/services/bmc.SystemInfo.BIOSVersion field string
 sdk/go/services/bmc.SystemInfo.FirmwareVersion field string
+sdk/go/services/bmc.SystemInfo.Health field string
 sdk/go/services/bmc.SystemInfo.Manufacturer field string
 sdk/go/services/bmc.SystemInfo.PowerState field PowerState
 sdk/go/services/bmc.SystemInfo.Product field string
@@ -2247,6 +2323,7 @@ sdk/go/services/daemon.VersionInfo.Components field map[string]string
 sdk/go/services/daemon.VersionInfo.GitCommit field string
 sdk/go/services/daemon.VersionInfo.GoVersion field string
 sdk/go/services/daemon.VersionInfo.Version field string
+sdk/go/services/daemon.VersionInfo.WireVersion field uint32
 sdk/go/services/daemon.VersionInfoFromProto func(*platformv1.GetVersionResponse) *VersionInfo
 sdk/go/services/db.Client type struct
 sdk/go/services/db.Client.DumpEntityTypes method (*Client) func(context.Context, *DumpParams, func(*DumpEntry) error) error
@@ -2288,7 +2365,6 @@ sdk/go/services/device.Client type struct
 sdk/go/services/device.Client.Activate method (*Client) func(context.Context, string, string) (*platformv1.ActivateDeviceResponse, error)
 sdk/go/services/device.Client.AssignProfile method (*Client) func(context.Context, uint64, string, string, string) (*platformv1.DeviceProfile, error)
 sdk/go/services/device.Client.AssignProfileToRegisteredDevice method (*Client) func(context.Context, uint64, uint64, string, string, string) (*platformv1.DeviceProfile, error)
-sdk/go/services/device.Client.AttestDevice method (*Client) func(context.Context, uint64, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.AttestDeviceWithChallenge method (*Client) func(context.Context, uint64, string, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.BootCertificate method (*Client) func(context.Context, string, BootProofFunc) (*platformv1.BootCertificateResponse, error)
 sdk/go/services/device.Client.BootDelivery method (*Client) func(context.Context, BootProofFunc) (*platformv1.BootDeliveryResponse, error)
@@ -5373,6 +5449,7 @@ sdk/go/services/sdn.Client.FlushFlows method (*Client) func(context.Context, str
 sdk/go/services/sdn.Client.FlushFlowsDomain method (*Client) func(context.Context, string, FlowTable) (uint32, error)
 sdk/go/services/sdn.Client.GetBridge method (*Client) func(context.Context, string) (*platformv1.Bridge, error)
 sdk/go/services/sdn.Client.GetFlowStats method (*Client) func(context.Context, string, string) (*platformv1.FlowStats, error)
+sdk/go/services/sdn.Client.GetNetworkTopology method (*Client) func(context.Context, *platformv1.PaginationRequest) (*platformv1.NetworkTopology, error)
 sdk/go/services/sdn.Client.GetPolicy method (*Client) func(context.Context, string) (*platformv1.Policy, error)
 sdk/go/services/sdn.Client.GetPort method (*Client) func(context.Context, string, string) (*platformv1.Port, error)
 sdk/go/services/sdn.Client.GetPortStats method (*Client) func(context.Context, string, string) (*platformv1.PortStats, error)
@@ -5474,6 +5551,10 @@ sdk/go/services/sdn.ErrGetFlowStatsFailed.Cause field error
 sdk/go/services/sdn.ErrGetFlowStatsFailed.Error method (*ErrGetFlowStatsFailed) func() string
 sdk/go/services/sdn.ErrGetFlowStatsFailed.FlowID field string
 sdk/go/services/sdn.ErrGetFlowStatsFailed.Unwrap method (*ErrGetFlowStatsFailed) func() error
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed type struct
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Cause field error
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Error method (*ErrGetNetworkTopologyFailed) func() string
+sdk/go/services/sdn.ErrGetNetworkTopologyFailed.Unwrap method (*ErrGetNetworkTopologyFailed) func() error
 sdk/go/services/sdn.ErrGetPolicyFailed type struct
 sdk/go/services/sdn.ErrGetPolicyFailed.Cause field error
 sdk/go/services/sdn.ErrGetPolicyFailed.Error method (*ErrGetPolicyFailed) func() string
@@ -5518,6 +5599,8 @@ sdk/go/services/sdn.ErrListVLANsFailed.BridgeID field string
 sdk/go/services/sdn.ErrListVLANsFailed.Cause field error
 sdk/go/services/sdn.ErrListVLANsFailed.Error method (*ErrListVLANsFailed) func() string
 sdk/go/services/sdn.ErrListVLANsFailed.Unwrap method (*ErrListVLANsFailed) func() error
+sdk/go/services/sdn.ErrNoNetworkTopology type struct
+sdk/go/services/sdn.ErrNoNetworkTopology.Error method (*ErrNoNetworkTopology) func() string
 sdk/go/services/sdn.ErrRevokePortAuthFailed type struct
 sdk/go/services/sdn.ErrRevokePortAuthFailed.BridgeID field string
 sdk/go/services/sdn.ErrRevokePortAuthFailed.Cause field error
@@ -5734,7 +5817,7 @@ sdk/go/services/tenant.Client.GetDomain method (*Client) func(context.Context, s
 sdk/go/services/tenant.Client.GetQuotas method (*Client) func(context.Context, string) (*platformv1.GetQuotasResponse, error)
 sdk/go/services/tenant.Client.GetTenantBarrierStatus method (*Client) func(context.Context, string) (*platformv1.TenantBarrierStatus, error)
 sdk/go/services/tenant.Client.GetUsage method (*Client) func(context.Context, string) (*platformv1.TenantUsage, error)
-sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, int32, int32) error
+sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, []byte, int32, int32) error
 sdk/go/services/tenant.Client.List method (*Client) func(context.Context, int32, int32, *platformv1.LabelSelector) ([]*platformv1.Tenant, int32, error)
 sdk/go/services/tenant.Client.ListDomain method (*Client) func(context.Context, int32, int32) ([]*Tenant, int32, error)
 sdk/go/services/tenant.Client.Resume method (*Client) func(context.Context, string) error
@@ -5754,6 +5837,7 @@ sdk/go/services/tenant.ComputeQuota.MaxVMs field int64
 sdk/go/services/tenant.CreateParams type struct
 sdk/go/services/tenant.CreateParams.ComputeQuota field *ComputeQuota
 sdk/go/services/tenant.CreateParams.DisplayName field string
+sdk/go/services/tenant.CreateParams.IsolationClass field IsolationClass
 sdk/go/services/tenant.CreateParams.Name field string
 sdk/go/services/tenant.CreateParams.NetworkQuota field *NetworkQuota
 sdk/go/services/tenant.CreateParams.StorageQuota field *StorageQuota
@@ -6811,6 +6895,8 @@ sdk/go/transport.ErrChannelUnbound.Unwrap method (*ErrChannelUnbound) func() err
 sdk/go/transport.ExportChannelBinding func(*tls.ConnectionState) ([]byte, error)
 sdk/go/transport.ExportFunc type func(state *tls.ConnectionState) ([]byte, error)
 sdk/go/transport.IsTimeout func(error) bool
+sdk/go/transport.RESTRequester type interface
+sdk/go/transport.RESTRequester.DoRequest method func(context.Context, string, string, interface{}, interface{}) error
 sdk/go/transport.WithChannelBinding func(BindFunc) grpc.CallOption
 sdk/go/transport.WithExportedChannelBinding func(ExportFunc, BindFunc) grpc.CallOption
 sdk/go/transport/embedded.Adapter type struct
@@ -8101,6 +8187,7 @@ sdk/go/wire/quicwire.OpSDNGetMetrics const byte = 0x4C
 sdk/go/wire/quicwire.OpSDNGetPolicy const byte = 0x48
 sdk/go/wire/quicwire.OpSDNGetPort const byte = 0x4F
 sdk/go/wire/quicwire.OpSDNGetPortState const byte = 0x40
+sdk/go/wire/quicwire.OpSDNGetTopology const byte = 0x6A
 sdk/go/wire/quicwire.OpSDNGetVLAN const byte = 0x4E
 sdk/go/wire/quicwire.OpSDNListBridges const byte = 0x4B
 sdk/go/wire/quicwire.OpSDNListFlows const byte = 0x46

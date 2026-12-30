@@ -272,11 +272,12 @@ on the container's config server, which the installer reads before it falls
 back to the config baked into the media.
 
 - **`pxe` with board management** — one-shot PXE boot override, power cycle if
-  already on, wait for the install log, switch to persistent disk boot, power on
-  from the post-install poweroff, wait for health.
+  already on, wait for the install log, set the lasting boot device (the
+  disk, or the network for a node without one), power on from the post-install
+  poweroff, wait for health.
 - **`virtual-media`** — stage the ISO on the deployer host, mount it over SMB on
-  the BMC, one-shot CD boot, power reset, wait for the install log, unmount, disk
-  boot, power on, wait for health. Retries when the node is observed booting from
+  the BMC, one-shot CD boot, power reset, wait for the install log, unmount, set
+  the lasting boot device as above, power on, wait for health. Retries when the node is observed booting from
   disk instead of the ISO.
 - **No board management** — publish per-MAC config, then *observe only*. The node
   reaches the installer on its own boot order and self-boots the installed OS.
@@ -405,11 +406,11 @@ EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
 `ek_first_use: true`, and config delivery pins the first EK the node presents
 ([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
 Only that route decides which EK a profile trusts: the provisioning client's
-`POST /api/v1/devices/templates/{id}/create-profile` refuses `ek_cert`
+`POST /api/v1/platform/devices/templates/{id}/create-profile` refuses `ek_cert`
 (`ErrEKCertNotAccepted`) and never sets `ek_first_use`.
 
 The node reads its profile's config back at boot with
-`GET /api/v1/devices/config?mac=…` (or `?serial=…`). The route is
+`GET /api/v1/platform/devices/config?mac=…` (or `?serial=…`). The route is
 unauthenticated by design, because its caller is a machine that is still
 booting and holds no credential, so the boundary is where it is served:
 

@@ -129,6 +129,29 @@ func TestResolveSourceDateEpoch(t *testing.T) {
 	}
 }
 
+// TestX86IPXEFile: only the default path may be absent; a path the operator
+// names is passed on, so the build fails on it instead of leaving x86-64
+// nodes with the unsigned download.
+func TestX86IPXEFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	logger := newLogger(false, false)
+	if got := x86IPXEFile(DefaultX86IPXE, logger); got != "" {
+		t.Errorf("absent default = %q, want none", got)
+	}
+	if got := x86IPXEFile("missing/ipxe.efi", logger); got != "missing/ipxe.efi" {
+		t.Errorf("absent named file = %q, want it passed on", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(DefaultX86IPXE), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(DefaultX86IPXE, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := x86IPXEFile(DefaultX86IPXE, logger); got != DefaultX86IPXE {
+		t.Errorf("built default = %q, want %q", got, DefaultX86IPXE)
+	}
+}
+
 func TestHTTPBootConfig(t *testing.T) {
 	off, err := (&netbootFlags{sourceDateEpoch: -1}).httpBootConfig()
 	if err != nil || off != nil {

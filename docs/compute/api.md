@@ -369,6 +369,12 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | VM metrics | `GET /api/v1/compute/vms/{id}/metrics` | `GetVMMetrics` | `OpVMMetrics` (`0xCC`) | `vm_metrics` | ✅ |
 | VM logs | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `vm_logs` | ✅ |
 
+`AttachDisk` takes a disk image. A directory, or a FAT-folder name, is
+InvalidArgument (`ErrSharedFolderRefused`): no guest gets a folder of its host,
+and the message names a share mounted from inside the guest instead.
+`PrepareMigration` answers InvalidArgument for an unknown network mode and for
+a malformed MAC address.
+
 The five snapshot sub-opcodes carry the RPC's request message
 (`CreateSnapshotRequest`, `ListSnapshotsRequest`, `GetSnapshotRequest`,
 `DeleteSnapshotRequest`, `RestoreSnapshotRequest`) and are answered by the same
@@ -556,7 +562,7 @@ A verb's failure keeps its class: a missing id or VM config is
 `StatusInvalidArgument`, an unknown VM or snapshot `StatusNotFound`, and a VM
 in the wrong state `StatusFailedPrecondition`.
 
-The top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned; `0x66`/`0x67`
+The top-level bytes `0x62`–`0x65` and `0x68` are unassigned; `0x66`/`0x67`
 are the attestation manifest list/delete opcodes, `0x61` is the DNS category,
 and `0x60` is object storage's category. `0x60`–`0x65` are VM verbs only as
 sub-opcodes under `0x69`. The container sub-opcodes (§4) are answered under

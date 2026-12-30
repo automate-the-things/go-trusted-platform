@@ -755,6 +755,8 @@ func (r *ToolRegistry) registerSDNTools() {
 		},
 	})
 
+	r.registerSDNTopologyTool()
+
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "sdn_create_bridge",
 		Description: "Create an OVS bridge",
@@ -1213,22 +1215,31 @@ func (r *ToolRegistry) registerCATools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "ca_list",
-		Description: "List certificates issued by the Certificate Authority",
+		Description: "List one page of the CA's certificates: the root, the intermediate, then the issued ones",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
+				"page": map[string]interface{}{
+					"type":        "integer",
+					"description": "Page number, from 1",
+					"default":     1,
+				},
 				"limit": map[string]interface{}{
 					"type":        "integer",
-					"description": "Maximum number of certificates to return",
+					"description": "Certificates per page, at most 1000",
 					"default":     50,
-				},
-				"cursor": map[string]interface{}{
-					"type":        "string",
-					"description": "Pagination cursor for fetching next page",
 				},
 				"status": map[string]interface{}{
 					"type":        "string",
-					"description": "Filter by certificate status (VALID, EXPIRED, REVOKED)",
+					"description": "Filter by certificate status (VALID, EXPIRED, REVOKED, PENDING)",
+				},
+				"type": map[string]interface{}{
+					"type":        "string",
+					"description": "Filter by certificate type (SERVER, CLIENT, CA, CODE_SIGNING, EMAIL)",
+				},
+				"issuer": map[string]interface{}{
+					"type":        "string",
+					"description": "Filter by the issuer's common name",
 				},
 			},
 		},
@@ -1478,6 +1489,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeSDNSetPortState(ctx, args)
 	case "sdn_list_bridges":
 		return r.executeSDNListBridges(ctx, args)
+	case sdnTopologyTool:
+		return r.executeSDNGetTopology(ctx, args)
 	case "sdn_create_bridge":
 		return r.executeSDNCreateBridge(ctx, args)
 	case "sdn_delete_bridge":

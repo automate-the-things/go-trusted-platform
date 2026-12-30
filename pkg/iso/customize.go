@@ -4843,7 +4843,7 @@ kcarg() {
     fi
 }
 
-` + platformdStaticCIDRShell + platformdNetworkUpShell + platformdBootModelShell + platformdRunInitrdShell + platformdDisklessRootShell + `
+` + platformdStaticCIDRShell + platformdNetworkUpShell + platformdBootModelShell + platformdRunInitrdShell + platformdConfidentialRootShell + platformdDisklessRootShell + `
 # Check for completion marker to prevent re-execution in initqueue loop
 if [ -f /tmp/platformd-unlock-done ]; then
     return 0
@@ -4851,6 +4851,13 @@ fi
 
 # Check for failure marker to prevent infinite loops
 if [ -f /tmp/platformd-unlock-failed ]; then
+    return 0
+fi
+
+# A confidential guest (platform_boot_model=confidential) comes first: no
+# later step, which may use a network or unlock a disk, runs for it.
+if platformd_boots_confidential /proc/cmdline /etc/kernel/cmdline; then
+    platformd_confidential_root
     return 0
 fi
 

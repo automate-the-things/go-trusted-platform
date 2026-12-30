@@ -275,7 +275,7 @@ platformctl device profile find-config --mac 00:25:90:ff:aa:02
 ```
 
 A machine that boots from the network fetches
-`GET /api/v1/devices/config?mac=…` (or `?serial=…`) and gets the config back as
+`GET /api/v1/platform/devices/config?mac=…` (or `?serial=…`) and gets the config back as
 YAML. **That lookup uses the match rules only**: the MAC prefix, then the serial
 prefix, then every rule. It does not look at the profile's EK serial or exact
 MAC, so give a profile that must be found this way a match rule. Ask that

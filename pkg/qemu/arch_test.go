@@ -85,16 +85,17 @@ func (f archFixture) x86Tail(ovmf string) []string {
 }
 
 func (f archFixture) commonTail(tpmDevice, serial string) []string {
-	return []string{
+	return concat([]string{
 		"-chardev", "socket,id=chrtpm,path=" + f.path("tpm.sock"),
 		"-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
 		"-device", tpmDevice + ",tpmdev=tpm0",
 		"-object", "rng-random,filename=/dev/urandom,id=rng0",
 		"-device", "virtio-rng-pci,rng=rng0",
+	}, wantRootPorts(), []string{
 		"-qmp", "unix:" + f.path("qmp.sock") + ",server,wait=off",
 		"-serial", serial,
 		"-nographic",
-	}
+	})
 }
 
 func concat(parts ...[]string) []string {

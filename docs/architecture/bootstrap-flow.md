@@ -5,7 +5,7 @@
 
 Master reference for how `platformctl bootstrap run` produces a working
 Trusted Platform deployment — from BMC discovery through
-virtual-media install to `platformd` serving requests.
+the network or virtual-media install to `platformd` serving requests.
 
 **Audience:** operators deploying real hardware, and developers modifying
 `pkg/bootstrap/`, `pkg/iso/`, `pkg/ipxe/`, or `pkg/cli/commands/iso/`.
@@ -180,8 +180,9 @@ installer's own defaults.
     └─────────────────────────────────────┘
 ```
 
-A missing config does not stop the installation. An installation that fails
-stops in the installer and does not reboot.
+A missing config does not stop the installation. When the
+installation fails, the installer uploads its log and powers the node off. The
+node does not reboot.
 
 **Hostname resolution runs independently** (even when PRIO 2 wins the
 config race):
@@ -189,9 +190,12 @@ config race):
 ```
 PRIO -1: GET /config/mac/<mac>/hostname   (deployment container)
 PRIO  0: platform_hostname=X kernel cmdline
-PRIO  1: installer.yaml's os.hostname key
+PRIO  1: os.hostname in the installer.yaml baked into the ISO
 PRIO  2: Alpine live-env `hostname` command (fallback)
 ```
+
+When the result is empty or a placeholder such as `localhost` or `alpine`, the
+installer uses `trusted-platform`.
 
 Having hostname as a separate fetch lets a **shared ISO** serve CP
 and GW installs simultaneously: each node gets its role's full config
@@ -311,7 +315,16 @@ Teardown is skipped when the control-plane health check fails, so the
 container stays available. With `boot_node: true` under `deployer` the
 container also stays, and keeps serving boot files.
 
-Phases 3 and 5 boot a node through virtual media like this:
+Phase 1 runs only when `bootstrap.yaml` has a `switch` section. In phases 3
+and 5 the nodes of a phase install at the same time, and a node with
+`skip_install: true` is not installed.
+
+`boot_method` on a node is `pxe` (the default) or `virtual-media`. `role` is
+`control-plane`, `gateway` or `worker`; this page calls a `worker` a compute
+node.
+
+With `pxe` the node boots from the container over the network, and no ISO is
+mounted. With `virtual-media` phases 3 and 5 boot a node like this:
 
 ```
 Operator machine              Deployment container         Target node / BMC
@@ -342,12 +355,16 @@ Operator machine              Deployment container         Target node / BMC
       │───────────────────────────────────────────────────────────▶│
 ```
 
+When no install log arrives within 15 minutes, a virtual-media boot is tried
+again, up to three attempts in all.
+
 The per-MAC files are `/config/mac/<mac>/installer.yaml` and
 `/config/mac/<mac>/hostname`. Gateway and compute nodes also get
 `ca-bundle.pem` and `bootstrap-spki-pin`. The install log goes to
 `/installs/mac/<mac>/install.log`.
 
-The node also uploads `/installs/<hostname>/registration.json`. When the file
+The node also uploads `registration.json` below `/installs/<hostname>/` and
+`/installs/mac/<mac>/`. When the file
 gives an address, the poll goes to that address. The file is not proof of
 health: only an HTTPS 200 from the node is.
 
@@ -382,10 +399,11 @@ nodes:                              /config/mac/aa-bb-cc-11-22-33/
                                       hostname        ("edge-01")
 ```
 
-At install, `autoinstall.sh` enumerates every NIC on the target node,
-tries each MAC against the config server, and the first MAC that
-matches wins. Multi-NIC hosts get their role's config regardless of
-which interface the live environment enumerates as `eth0`.
+At install, `autoinstall.sh` goes through the interfaces whose name starts
+with `eth` or `en`, tries each MAC against the config server, and the first
+MAC that matches wins. The MAC that matches need not belong to the interface
+that carries the request. When `eth0` has no IPv4 address, the installer first
+runs DHCP on it.
 
 ---
 
@@ -398,11 +416,20 @@ which interface the live environment enumerates as `eth0`.
 platform_config=http://<deployer>:8080/config/mac
 ```
 
+With `--config-server` it also adds `bootstrap_strategy`, `bootstrap_dns`,
+`bootstrap_noise_key` and `bootstrap_spki_pin`, each only when the build sets
+it.
+
 At install time, `autoinstall.sh` appends the MAC and file name:
 
 ```
 http://<deployer>:8080/config/mac/<mac-dashed>/installer.yaml
 ```
+
+When that request gives no config, it tries the older query form
+`http://<deployer>:8080/config/mac?mac=<mac-colons>` before it goes on to the
+next interface. An empty body, or one that starts with `<`, counts as no
+config.
 
 The hostname is read from `/config/mac/<mac-dashed>/hostname` on the host
 that `platform_debug_sink` names. Without that parameter the installer tries

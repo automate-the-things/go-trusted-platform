@@ -66,7 +66,7 @@ type profileRequest struct {
 
 // profileResponse is the JSON payload returned after creating a device
 // profile. Its fields and JSON tags are the subset of the profile shape
-// listed by GET /api/v1/devices/profiles that the seeder consumes.
+// listed by GET /api/v1/platform/devices/profiles that the seeder consumes.
 //
 // A previous version of this comment said the full ProfileFullResponse could
 // not be reused "because pkg/webservice/v1/device imports this package". That
@@ -149,7 +149,7 @@ func NewDeviceTemplateHandlers(
 	}
 }
 
-// HandleUploadTemplate handles POST /api/v1/devices/templates.
+// HandleUploadTemplate handles POST /api/v1/platform/devices/templates.
 // It accepts the seeder's templateRequest format, generates a deterministic
 // template ID from the role name, persists the template, and returns the ID.
 func (h *DeviceTemplateHandlers) HandleUploadTemplate(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +193,7 @@ func (h *DeviceTemplateHandlers) HandleUploadTemplate(w http.ResponseWriter, r *
 	})
 }
 
-// HandleCreateProfile handles POST /api/v1/devices/templates/{id}/create-profile.
+// HandleCreateProfile handles POST /api/v1/platform/devices/templates/{id}/create-profile.
 // It accepts the seeder's profileRequest format, converts the template to a
 // profile with optional overrides, saves the profile, and returns 201 Created
 // with the profile (id as a JSON string) in the standard response envelope.
@@ -319,7 +319,7 @@ func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *h
 	h.responseWriter.Success201(w, r, profileToResponse(profile))
 }
 
-// HandleGetConfig handles GET /api/v1/devices/config.
+// HandleGetConfig handles GET /api/v1/platform/devices/config.
 // It looks up a device profile by MAC address or serial number and returns
 // the profile's Config field as raw YAML. The response is NOT wrapped in the
 // standard JSON envelope because the installer reads it as a plain YAML file.

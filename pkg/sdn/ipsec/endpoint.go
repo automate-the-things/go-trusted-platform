@@ -16,7 +16,10 @@ package ipsec
 import (
 	"cmp"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // endpointPair is the two addresses a connection runs between. Two pairs
@@ -91,18 +94,50 @@ func (p profile) connPair(name string) (endpointPair, bool) {
 	return pair, true
 }
 
+// childSettings are the parameters of a connection's CHILD_SA. Zero values
+// leave the choice to charon.
+type childSettings struct {
+	replayWindow uint32
+	rekeyTime    time.Duration
+	// protocols are the IP protocols the CHILD_SA carries, in order and
+	// each once. Empty means every packet between the pair.
+	protocols []uint8
+}
+
+// equal reports whether s and o make the same CHILD_SA.
+func (s childSettings) equal(o childSettings) bool {
+	return s.replayWindow == o.replayWindow && s.rekeyTime == o.rekeyTime && slices.Equal(s.protocols, o.protocols)
+}
+
+// selectors renders the traffic selectors, which are the same for both
+// ends: the ends' own addresses, for every protocol or for protocols alone.
+func (s childSettings) selectors() []string {
+	if len(s.protocols) == 0 {
+		return []string{"dynamic"}
+	}
+	out := make([]string, 0, len(s.protocols))
+	for _, proto := range s.protocols {
+		out = append(out, "dynamic["+strconv.Itoa(int(proto))+"]")
+	}
+	return out
+}
+
 // children renders the one CHILD_SA of a connection: transport mode, for
-// every packet between the pair. When it closes or its peer goes quiet it
-// falls back to the trap, never to cleartext.
-func (p profile) children(replayWindow uint32) map[string]ChildSA {
-	return map[string]ChildSA{p.child: {
+// the packets between the pair that s selects. When it closes or its peer
+// goes quiet it falls back to the trap, never to cleartext.
+func (p profile) children(s childSettings) map[string]ChildSA {
+	child := ChildSA{
 		Mode:         "transport",
 		StartAction:  p.startAction,
 		DPDAction:    "trap",
 		CloseAction:  "trap",
 		ESPProposals: []string{espProposal},
-		ReplayWindow: replayWindow,
-		LocalTS:      []string{"dynamic"},
-		RemoteTS:     []string{"dynamic"},
-	}}
+		ReplayWindow: s.replayWindow,
+		LocalTS:      s.selectors(),
+		RemoteTS:     s.selectors(),
+	}
+	if s.rekeyTime > 0 {
+		child.RekeyTime = seconds(s.rekeyTime)
+	}
+	return map[string]ChildSA{p.child: child}
 }
