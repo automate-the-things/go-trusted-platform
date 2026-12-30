@@ -267,7 +267,7 @@ live in the trusted-platform-console repository. The page, view and spec columns
 name files there; none of them is in this repository.
 
 One row per gRPC operation (`Service.Rpc`) declared in
-`pkg/api/grpc/proto/*.proto`: 531 operations in 36 services.
+`pkg/api/grpc/proto/*.proto`: 532 operations in 36 services.
 [Console calls checked against the server](#console-calls-checked-against-the-server) goes the other way: it checks every call the
 console makes against the routes the server registers.
 
@@ -359,6 +359,7 @@ console makes against the routes the server registers.
 | `BMCService.SetUserPrivilege` | `PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.EnableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.DisableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DiscoverMACs` | `GET /api/v1/bmc/{profileID:[0-9]+}/macs` | - | - | - | missing |
 
 ### CAService (`ca.proto`)
 
@@ -1030,7 +1031,7 @@ bodies.
 |---|---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
-| BMCService | 25 | 25 | 0 | 0 | 0 | 0 | 0 |
+| BMCService | 26 | 25 | 0 | 1 | 0 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 | 0 |
@@ -1064,7 +1065,7 @@ bodies.
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 | 0 |
-| **Total** | **531** | **324** | **54** | **59** | **53** | **39** | **2** |
+| **Total** | **532** | **324** | **54** | **60** | **53** | **39** | **2** |
 
 ### Proposed slices
 
@@ -1074,7 +1075,7 @@ need a spec, or the write added to a read-only page). An area split over two ite
 lists them all under its first item.
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: none open.
-2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: none open.
+2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 1 missing: DiscoverMACs.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: see item 2.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 missing: GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 missing: Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
