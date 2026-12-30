@@ -263,6 +263,7 @@ func TestDeviceReplies_RejectMalformedPayloads(t *testing.T) {
 // digests and a zero assigned_at.
 const profileFullResponseJSON = `{
 	"id": "18446744073709551615",
+	"tenant_id": "acme",
 	"name": "edge-node",
 	"role": "gateway",
 	"networks": {"admitted": {"vlan": 100, "auth_method": "802.1x", "dhcp": true}},
@@ -281,6 +282,7 @@ func TestDecodeProfile_TranslatesTheWebserviceShape(t *testing.T) {
 	profile := msg.(*platformv1.DeviceProfile)
 
 	require.Equal(t, uint64(18446744073709551615), profile.GetId())
+	require.Equal(t, "acme", profile.GetTenantId())
 	require.Equal(t, platformv1.DeviceRole_DEVICE_ROLE_GATEWAY, profile.GetRole())
 	require.Equal(t, platformv1.AuthMethod_AUTH_METHOD_802_1X, profile.GetNetworks()["admitted"].GetAuthMethod())
 	require.JSONEq(t, `{"hostname":"edge-1"}`, string(profile.GetConfig()))
@@ -306,6 +308,7 @@ func TestProfileReplies_NestTheBareProfile(t *testing.T) {
 	resp := &platformv1.UpdateProfileResponse{}
 	require.NoError(t, decode([]byte(profileFullResponseJSON), resp))
 	require.Equal(t, "edge-node", resp.GetProfile().GetName())
+	require.Equal(t, "acme", resp.GetProfile().GetTenantId())
 	require.True(t, resp.GetStatus().GetSuccess())
 
 	// A reply without a status field takes the profile alone.
@@ -359,6 +362,7 @@ func TestDecodeProfileList_TranslatesEveryProfile(t *testing.T) {
 	err := decodeProfileList([]byte(`{"profiles":[`+profileFullResponseJSON+`],"pagination":{"total":1}}`), out)
 	require.NoError(t, err)
 	require.Len(t, out.GetProfiles(), 1)
+	require.Equal(t, "acme", out.GetProfiles()[0].GetTenantId())
 	require.Equal(t, platformv1.DeviceRole_DEVICE_ROLE_GATEWAY, out.GetProfiles()[0].GetRole())
 	require.Equal(t, uint64(1), out.GetPagination().GetTotalItems())
 }

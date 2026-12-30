@@ -227,12 +227,13 @@ func decodeTemplate(operation string, payload []byte) (*entities.DeviceTemplate,
 }
 
 // profileEntity maps the daemon's ProfileFullResponse onto the entity the
-// suite asserts on. The response carries no tenant or BMC block, and its PCR
+// suite asserts on. The response carries no BMC block, and its PCR
 // baseline is a read-only hex rendering the suite never compares, so those
 // entity fields stay zero.
 func profileEntity(p *wsdevice.ProfileFullResponse) *entities.DeviceProfile {
 	profile := &entities.DeviceProfile{
 		ID:                    p.ID.Uint64(),
+		TenantID:              p.TenantID,
 		Name:                  p.Name,
 		Model:                 p.Model,
 		Role:                  entities.DeviceRole(p.Role),
