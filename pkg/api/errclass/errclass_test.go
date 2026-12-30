@@ -151,6 +151,7 @@ func TestQUICStatus(t *testing.T) {
 		{codes.AlreadyExists, quicwire.StatusAlreadyExists},
 		{codes.Aborted, quicwire.StatusAlreadyExists},
 		{codes.FailedPrecondition, quicwire.StatusFailedPrecondition},
+		{codes.OutOfRange, quicwire.StatusOutOfRange},
 		{codes.ResourceExhausted, quicwire.StatusResourceExhausted},
 		{codes.Unimplemented, quicwire.StatusNotImplemented},
 		{codes.Unavailable, quicwire.StatusUnavailable},

@@ -468,10 +468,13 @@ func TestQUICComputeExtendedCategory_ContainerSubOpcodes(t *testing.T) {
 		assert.True(t, attestResp.Verified)
 	})
 
-	t.Run("routes container logs sub-opcode to container handler", func(t *testing.T) {
+	t.Run("routes container logs sub-opcode to the compute service", func(t *testing.T) {
 		handler, orchestrator := newHandlerWithContainers(t)
+		svc, backend := newContainerLogService(t)
+		backend.stdout = "container log line\n"
+		handler.SetComputeGRPCService(svc)
 
-		inner, err := quicwire.EncodePayload(&quic.ContainerLogsRequest{ID: "container-1", Stdout: true, Stderr: true})
+		inner, err := quicwire.EncodePayload(&platformv1.ReadContainerLogsRequest{Id: "container-1", Stdout: true, Stderr: true})
 		require.NoError(t, err)
 
 		resp := handler.HandleRequest(ctx, &quicwire.Request{
@@ -481,11 +484,11 @@ func TestQUICComputeExtendedCategory_ContainerSubOpcodes(t *testing.T) {
 
 		require.NotNil(t, resp)
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
-		assert.Equal(t, 1, orchestrator.logsCalls)
+		assert.Zero(t, orchestrator.logsCalls, "the container handler has no log reader of its own")
 
-		var logsResp quic.ContainerLogsResponse
+		var logsResp platformv1.ReadLogsResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &logsResp))
-		assert.Equal(t, "container log line\n", string(logsResp.Logs))
+		assert.Equal(t, []string{"container log line"}, logMessages(logsResp.GetEntries()))
 	})
 
 	t.Run("returns unavailable when container handler missing", func(t *testing.T) {
