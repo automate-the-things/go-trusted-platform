@@ -93,7 +93,7 @@ func provisioningConfig(t *testing.T, plan *netplan.Plan) *v1.Config {
 // listener's side of #177: the boot-time config fetch answers there.
 func TestProvisioningSurface_AnswersTheConfigRoute(t *testing.T) {
 	server := newSurfaceServer(t, provisioningConfig(t, testPlan(t)), provisioningRegistryFor(t))
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	rec := get(server.router, "192.0.2.1", "/api/v1/platform/devices/config?mac="+bootMAC)
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -106,7 +106,7 @@ func TestProvisioningSurface_AnswersTheConfigRoute(t *testing.T) {
 // the platform later cannot appear on the provisioning VLAN.
 func TestProvisioningSurface_RouteSetIsTheConfigRouteAlone(t *testing.T) {
 	server := newSurfaceServer(t, provisioningConfig(t, testPlan(t)), provisioningRegistryFor(t))
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	for _, tmpl := range walk(t, server.router) {
 		allowed := tmpl == "/api/v1/platform/devices/config" || tmpl == "/api/v1" || tmpl == "/"
@@ -148,10 +148,12 @@ func TestProvisioningSurface_LimitsAreTheEdgeDefaults(t *testing.T) {
 }
 
 func TestErrProvisioningSurfaceEmpty_NamesTheListener(t *testing.T) {
-	// buildRoutes FatalErrors with this when RegisterProvisioningRoutes
-	// mounts nothing; that refusal is TestRegisterProvisioningRoutes_
-	// NoProfileServiceMountsNothing in package v1.
-	assert.Contains(t, (&ErrProvisioningSurfaceEmpty{Name: "prov-vlan"}).Error(), "prov-vlan")
+	cfg := provisioningConfig(t, testPlan(t))
+	cfg.Name = "prov-vlan"
+	server := newSurfaceServer(t, cfg, &provisioningRegistry{})
+	var refused *ErrProvisioningSurfaceEmpty
+	require.ErrorAs(t, server.Run(), &refused, "Run returns the refusal before it binds")
+	assert.Contains(t, refused.Error(), "prov-vlan")
 }
 
 func TestValidateProvisioningSurface_Accepts(t *testing.T) {

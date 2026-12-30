@@ -215,7 +215,7 @@ func (m *MockOVSClientInterface) AddPort(ctx context.Context, bridgeName, portNa
 	return port, nil
 }
 
-func (m *MockOVSClientInterface) AddPortWithType(ctx context.Context, bridgeName, portName, _ string) (*ovs.Port, error) {
+func (m *MockOVSClientInterface) AddPortWithType(ctx context.Context, bridgeName, portName, _ string, _ map[string]string) (*ovs.Port, error) {
 	return m.AddPort(ctx, bridgeName, portName)
 }
 
@@ -226,6 +226,20 @@ func (m *MockOVSClientInterface) DeletePort(ctx context.Context, bridgeName, por
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.ports, portName)
+	return nil
+}
+
+func (m *MockOVSClientInterface) DeletePortByUUID(_ context.Context, _, portUUID string) error {
+	if m.deletePortErr != nil {
+		return m.deletePortErr
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, port := range m.ports {
+		if port.UUID == portUUID {
+			delete(m.ports, name)
+		}
+	}
 	return nil
 }
 
@@ -1019,7 +1033,7 @@ func TestHandleSDNDeletePort_Success(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	deleteReq := &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "eth0"}
 
@@ -1038,6 +1052,33 @@ func TestHandleSDNDeletePort_Success(t *testing.T) {
 	err = quicwire.DecodePayload(resp.Payload, &deleteResp)
 	require.NoError(t, err)
 	assert.True(t, deleteResp.GetStatus().GetSuccess())
+}
+
+// TestHandleSDNDeletePort_Status pins that a missing port and an unavailable
+// switch reach a QUIC client as what they are.
+func TestHandleSDNDeletePort_Status(t *testing.T) {
+	for name, tc := range map[string]struct {
+		port string
+		err  error
+		want byte
+	}{
+		"missing port":       {port: "eth9", want: quicwire.StatusNotFound},
+		"switch unavailable": {port: "eth0", err: ovs.ErrConnectionClosed, want: quicwire.StatusUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSDN := NewMockOVSClientInterface()
+			mockSDN.deletePortErr = tc.err
+			sdnSvc := newTestSDNServiceWithMock(t, mockSDN)
+			seedBridge(t, sdnSvc, "br0")
+			seedPort(t, sdnSvc, "br0", "eth0")
+			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICSDNService(sdnSvc))
+
+			payload, err := quicwire.EncodePayload(&platformv1.DeletePortRequest{BridgeId: "br0", PortId: tc.port})
+			require.NoError(t, err)
+			resp := handler.handleSDNDeletePort(operatorContext(), &quicwire.Request{Opcode: quicwire.OpSDNDeletePort, Payload: payload})
+			assert.Equal(t, tc.want, resp.Status)
+		})
+	}
 }
 
 func TestHandleSDNDeletePort_MissingFields(t *testing.T) {
@@ -1240,7 +1281,7 @@ func TestHandleSDNSetPortState_Success(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "up"}
 
@@ -1268,7 +1309,7 @@ func TestHandleSDNSetPortState_IngressPolicing(t *testing.T) {
 			WithQUICSDNService(newSetPortStateTestService(mockClient)))
 		payload, err := quicwire.EncodePayload(setReq)
 		require.NoError(t, err)
-		resp := handler.handleSDNSetPortState(context.Background(),
+		resp := handler.handleSDNSetPortState(operatorContext(),
 			&quicwire.Request{Opcode: quicwire.OpSDNSetPortState, Payload: payload})
 		return mockClient, resp
 	}
@@ -1323,7 +1364,7 @@ func TestHandleSDNSetPortState_AnyStateWithoutPolicyEngine(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "any_state_value"}
 

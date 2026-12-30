@@ -167,19 +167,21 @@ var errWholeTopologyDenied = status.Error(codes.PermissionDenied, "the topology 
 const topologyScope = "sdn:read"
 
 // topologyCaller is callerTenant for the topology. A token without scopes has
-// no grant on the context, only the tenant in which the IAM policy enforcement
+// no scopes to check, only the tenant in which the IAM policy enforcement
 // point allowed it one permission: decided reports a caller it allowed
-// sdn:read. A caller it allowed another permission is not bound.
+// sdn:read, and is read first because callerTenant names such a caller too. An
+// MCP caller it allowed another permission is not bound.
 func topologyCaller(ctx context.Context) (tenantID string, bound, decided bool) {
-	if tenantID, bound = callerTenant(ctx); bound {
-		return tenantID, true, false
-	}
 	for _, pepTenant := range []func(context.Context, string) (string, bool){quic.PEPTenantForScope, mcp.PEPTenantForScope} {
 		if tenantID, ok := pepTenant(ctx, topologyScope); ok {
 			return tenantID, true, true
 		}
 	}
-	return "", false, false
+	if _, other := mcp.PEPTenantFromContext(ctx); other {
+		return "", false, false
+	}
+	tenantID, bound = callerTenant(ctx)
+	return tenantID, bound, false
 }
 
 // authorizeWhole admits a caller of the system tenant, systemTenantID, to the
