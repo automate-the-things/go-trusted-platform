@@ -192,6 +192,27 @@ func authorizeIAMTenant(ctx context.Context, requested string) error {
 	return nil
 }
 
+// authorizeIAMAccounts decides a request on a tenant's users, roles, policies
+// or invitations, on every transport: they are administered from inside the
+// tenant they belong to, so the request may name only the tenant the caller
+// acts in. A bound caller acts in its own tenant, a caller of the system
+// tenant included. The local operator (admitUnboundCaller) acts in the system
+// tenant, systemTenantID, and is refused where none is configured. The refusal
+// is codes.PermissionDenied with ErrIAMTenantForbidden.
+func authorizeIAMAccounts(ctx context.Context, systemTenantID, requested string) error {
+	caller, bound := callerTenant(ctx)
+	if !bound {
+		if err := admitUnboundCaller(ctx); err != nil {
+			return err
+		}
+		caller = systemTenantID
+	}
+	if err := iamTenantDecision(caller, requested); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
+}
+
 // iamTenantDecision is the own-tenant rule every transport applies to a
 // bound caller: the request may name only the caller's tenant. gRPC, QUIC
 // and MCP reach it through authorizeIAMTenant; REST calls it directly with

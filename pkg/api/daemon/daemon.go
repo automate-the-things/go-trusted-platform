@@ -1003,6 +1003,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// SetService is called the service returns Unimplemented per the
 	// legacy stub.
 	invitationService := NewInvitationGRPCService(logger, nil)
+	invitationService.SetSystemTenant(config.PlatformTenantID)
 	if grpcServer != nil {
 		platformv1.RegisterInvitationServiceServer(grpcServer, invitationService)
 	}
