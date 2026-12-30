@@ -19,7 +19,7 @@ switched on:
 
 `overlay`, `edge`, `transit`, `bgp`, `anycast`, `firewall`, `dhcp`, `pxe`,
 `load-balancer`, `nat`, `nat64`, `tunnels`, `fhrp`, `hostfw`, `proxy`,
-`management_vpn`
+`inspection`, `management_vpn`
 
 Note the spelling: **`load-balancer` has a hyphen and `management_vpn` has an
 underscore**. The other names are single words. `proxy:` is a top-level section;
@@ -166,8 +166,10 @@ section is enabled: the client certificate is how the control plane knows which
 gateway is reporting.
 
 An enabled section reports **active** only while its backend is running.
-Every section above has a backend except `management_vpn`, which needs a VPN
-runtime that `gatewayd` does not supply ([../vpn/user.md](../vpn/user.md)).
+Every section above has a backend except two that `gatewayd` does not supply
+one for, so it does not start with either enabled: `management_vpn`
+([../vpn/user.md](../vpn/user.md)) and `inspection`
+([../gateway-inspection/](../gateway-inspection/)).
 
 - A section whose backend cannot run stops the daemon with
   `gateway service "<name>" is enabled but cannot run: <reason>`.
@@ -429,11 +431,13 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 |---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
+| `rib` | The kernel routes of `tunnels` and `transit`; it starts with either one, and neither sends its routes to it yet | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
 | `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
 | `dhcp`, `pxe` | One section each | service account | `CAP_NET_BIND_SERVICE` |
 | `edge` | `edge` | service account | none |
+| `inspection` | `inspection` | service account | none |
 | `vpn` | The management VPN | service account | none |
 
 Because `vpn` holds no capability, its admission listener needs a port of 1024
@@ -966,7 +970,9 @@ platformctl sdn gateway perf conntrack --zone 12
 
 `perf flows` writes to the bridge: it installs `--count` throwaway flows into
 table 250, times the install and deletes them again, so it needs `sdn:write`.
-The flows sit above every pipeline table and never match traffic.
+The flows sit above every pipeline table and never match traffic. Each flow
+expires by itself 60 seconds after its install: if the delete fails, the command
+reports an error and the switch removes the flows that are left.
 
 `perf flows` with and without `--batch` measure different things — batched
 installation behind one barrier versus one flow at a time. Do not compare the two

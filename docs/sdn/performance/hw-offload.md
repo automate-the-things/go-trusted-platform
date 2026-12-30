@@ -1,6 +1,6 @@
 # OVS Hardware Offload (tc-flower)
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > OVS hardware flow offload and the `sdn.ovs.hw-offload` key.
 
 Hardware flow offload moves established OVS datapath flows out of the
@@ -26,7 +26,8 @@ Both driver families are included in the platform's installer/initrd
 driver set (`mlx5_core`, `bnxt_en` in the initramfs module injection, the
 PXE `modules=` cmdline, the installed system's `/etc/modules`, and the
 dracut `--add-drivers` list), and the ISO prefetch ships
-`linux-firmware-mellanox` plus `linux-firmware-bnx2`/`-bnx2x`.
+`linux-firmware-mellanox` plus `linux-firmware-bnx2`/`-bnx2x`, except in a
+FIPS build, which uses its own kernel.
 ConnectX and NetXtreme-E datapath firmware runs from on-board flash;
 the packages cover devlink/mlxfw flashing and the legacy bnx2/bnx2x
 runtime blobs.
@@ -106,7 +107,8 @@ startup.
    Setting the key to `false`, or removing it, does not clear a value already
    written. Clear it with
    `ovs-vsctl remove Open_vSwitch . other_config hw-offload` and restart
-   ovs-vswitchd.
+   ovs-vswitchd. The same holds for `tc-policy`: removing the key leaves the
+   value in `other_config`.
 
 `tc-policy` needs `hw-offload: true` (`ErrTCPolicyWithoutHWOffload`); any value
 but these is refused (`ErrInvalidTCPolicy`):
@@ -152,6 +154,9 @@ tc -s filter show dev <representor> ingress
 
 A flow marked `offloaded:yes, dp:tc` in `dump-flows` output is running in
 hardware.
+
+`platformctl sdn gateway perf datapath` reports the number of offloaded flows,
+the `hw-offload` value and the bridge datapath type in one call.
 
 ## Performance numbers
 

@@ -119,7 +119,11 @@ make isos
 * [YubiHSM](https://www.yubico.com/products/hardware-security-module/)
 * Other PKCS #11 HSM
 
-> For FIPS compliance, a FIPS certified token is required.
+> A FIPS deployment needs a token that has its own FIPS 140 validation.
+
+`make build WITH_FIPS=1` builds the FIPS binaries. Built on the Go Cryptographic
+Module v1.26.0, NIST certificate 5581, run in its approved mode. See
+[FIPS mode](docs/fips/user.md).
 
 ### Supported operating systems
 

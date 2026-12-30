@@ -146,6 +146,91 @@ func (e ErrInvalidPolicySpec) Error() string {
 	return fmt.Sprintf("invalid policy spec: %s", e.Reason)
 }
 
+// ErrMissingSubjectID is returned when a subject ID is required but not provided
+type ErrMissingSubjectID struct{}
+
+func (e ErrMissingSubjectID) Error() string {
+	return "subject ID is required"
+}
+
+// ErrMissingAction is returned when an action is required but not provided
+type ErrMissingAction struct{}
+
+func (e ErrMissingAction) Error() string {
+	return "action is required"
+}
+
+// ErrMissingResource is returned when a resource is required but not provided
+type ErrMissingResource struct{}
+
+func (e ErrMissingResource) Error() string {
+	return "resource is required"
+}
+
+// ErrInvalidKeyValue is returned when an entry of a flag's list is not
+// key=value
+type ErrInvalidKeyValue struct {
+	Flag  string
+	Value string
+}
+
+func (e ErrInvalidKeyValue) Error() string {
+	return fmt.Sprintf("%s: %q is not key=value", e.Flag, e.Value)
+}
+
+// ErrMissingTokenFile is returned when no token file is named
+type ErrMissingTokenFile struct{}
+
+func (e ErrMissingTokenFile) Error() string {
+	return "token file is required (--token-file FILE, or - for standard input)"
+}
+
+// ErrTokenFileRead is returned when the token cannot be read. It names
+// neither the file nor its content: a token given in place of a file name
+// must not reach the message.
+type ErrTokenFileRead struct {
+	Err error
+}
+
+func (e *ErrTokenFileRead) Error() string {
+	return "failed to read the token file: " + e.Err.Error()
+}
+
+func (e *ErrTokenFileRead) Unwrap() error {
+	return e.Err
+}
+
+// ErrEmptyToken is returned when the token file or standard input holds no
+// token
+type ErrEmptyToken struct{}
+
+func (e ErrEmptyToken) Error() string {
+	return "the token file is empty"
+}
+
+// ErrTokenTooLarge is returned when the token file or standard input holds
+// more than a token can be
+type ErrTokenTooLarge struct {
+	MaxBytes int
+}
+
+func (e ErrTokenTooLarge) Error() string {
+	return fmt.Sprintf("the token file is larger than %d bytes", e.MaxBytes)
+}
+
+// ErrTokenInvalid is returned when the server rejects a token. Reason is the
+// server's class of the rejection, for example "expired".
+type ErrTokenInvalid struct {
+	Reason string
+}
+
+func (e ErrTokenInvalid) Error() string {
+	if e.Reason == "" {
+		return "the token is not valid: the server gave no reason"
+	}
+	return "the token is not valid: " + e.Reason
+}
+
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap
 // another error.

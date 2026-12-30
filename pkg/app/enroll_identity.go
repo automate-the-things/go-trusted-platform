@@ -14,10 +14,17 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
@@ -32,6 +39,13 @@ var _ installer.IdentityEnroller = (*App)(nil)
 
 // enrollmentTimeout bounds one ACME device enrollment.
 const enrollmentTimeout = 5 * time.Minute
+
+const (
+	// preferredIPMacro asks for the host's preferred IPv4 address.
+	preferredIPMacro = "${PREFERRED_IP}"
+	// enrollmentIPSetting is the setting enrollmentAddress reads.
+	enrollmentIPSetting = "acme.client.enrollment.ip"
+)
 
 // enrolledIdentity is what ACME device enrollment issued: the IAK and IDevID
 // certificates and the chain of the CA that issued them.
@@ -72,6 +86,34 @@ func (app *App) enrollmentReady() error {
 	return nil
 }
 
+// ekCertRequestFunc requests an EK certificate by endorse-01. It is the
+// go-quicbaas SDK client's RequestEndorsementKeyCertificate unless a test
+// replaces it.
+type ekCertRequestFunc func(ctx context.Context, config *trustedca.ACMEEnrollmentConfig) (*x509.Certificate, error)
+
+// enrollmentAddress returns the address an enrollment request carries: the
+// configured one, with ${PREFERRED_IP} replaced by the host's preferred IPv4
+// address, because the ACME client takes plain addresses only. A host that has
+// none gets ErrNoPreferredIPv4. The caller has checked that the enrollment
+// configuration is present.
+func (app *App) enrollmentAddress() (string, error) {
+	address := app.ACMEConfig.Client.Enrollment.IPAddress
+	if address != preferredIPMacro {
+		return address, nil
+	}
+	preferred := app.preferredIPv4
+	if preferred == nil {
+		preferred = util.PreferredIPv4
+	}
+	ip := preferred()
+	if ip == nil {
+		return "", ErrNoPreferredIPv4{Setting: enrollmentIPSetting}
+	}
+	address = ip.String()
+	app.Logger.Info("Resolved PREFERRED_IP for ACME enrollment", "ip", address)
+	return address, nil
+}
+
 // EnrollIdentity enrols the device with the OEM Enterprise / Privacy CA over
 // ACME (enroll-01 or endorse-01, as acme.client.enrollment.challenge selects)
 // through the go-quicbaas SDK client, stores the issued IAK and IDevID
@@ -80,6 +122,12 @@ func (app *App) enrollmentReady() error {
 // installer's IdentityEnroller for a diskless-nbd install.
 func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 	if err := app.enrollmentReady(); err != nil {
+		return nil, err
+	}
+	// Resolved before the ACME client is built: building it registers an
+	// account with the server.
+	enrollmentIP, err := app.enrollmentAddress()
+	if err != nil {
 		return nil, err
 	}
 	enroll := app.enrollDevice
@@ -95,14 +143,6 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 	enrollCtx, cancelEnroll := context.WithTimeout(ctx, enrollmentTimeout)
 	defer cancelEnroll()
 
-	// Resolve ${PREFERRED_IP} macro before passing to go-trusted-ca
-	// go-trusted-ca accepts plain IP addresses
-	enrollmentIP := app.ACMEConfig.Client.Enrollment.IPAddress
-	if enrollmentIP == "${PREFERRED_IP}" {
-		enrollmentIP = util.PreferredIPv4().String()
-		app.Logger.Info("Resolved PREFERRED_IP for ACME enrollment", "ip", enrollmentIP)
-	}
-
 	enrollConfig := &trustedca.ACMEEnrollmentConfig{
 		Challenge:  app.ACMEConfig.Client.Enrollment.Challenge,
 		IPAddress:  enrollmentIP,
@@ -112,6 +152,18 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 	enrolled, err := enroll(enrollCtx, enrollConfig)
 	if err != nil {
 		return nil, err
+	}
+
+	// Checked and staged before anything is stored: an enrollment whose
+	// chain holds a certificate that is not in the IDevID's own chain is
+	// refused whole.
+	keptChain := &StagedIDevIDChain{}
+	if enrolled.idevid != nil {
+		keptChain, err = StageIDevIDChain(app.PlatformDir, enrolled.idevid, enrolled.chain)
+		if err != nil {
+			return nil, err
+		}
+		defer keptChain.Discard()
 	}
 
 	// Persist the CA that issued this device's identity, BEFORE the
@@ -176,6 +228,9 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		if err := app.TPM.ProvisionIDevIDCert(enrolled.idevid); err != nil {
 			return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 		}
+		if err := keptChain.Commit(); err != nil {
+			return nil, err
+		}
 		fmt.Println("IDevID Certificate:")
 		fmt.Println(localcertstore.ToString(enrolled.idevid))
 
@@ -193,4 +248,198 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		}
 	}
 	return enrolled.idevid, nil
+}
+
+const (
+	// idevidChainDir is the directory under the platform directory that holds
+	// the kept issuers of the device's IDevID certificate.
+	idevidChainDir = "identity"
+	// idevidChainFile is the record in idevidChainDir.
+	idevidChainFile = "idevid-chain.pem"
+)
+
+// ErrForeignChainCertificate refuses a certificate that was supplied with the
+// device's IDevID certificate and is not on the path from it to its root.
+type ErrForeignChainCertificate struct {
+	// Subject is the subject of the refused certificate.
+	Subject string
+	// Serial is the serial number of the refused certificate, in hex.
+	Serial string
+	// Device is the subject of the device certificate.
+	Device string
+}
+
+// Error implements the error interface.
+func (e ErrForeignChainCertificate) Error() string {
+	return fmt.Sprintf("app: certificate %q (serial %s) is not in the chain of the device certificate %q",
+		e.Subject, e.Serial, e.Device)
+}
+
+// ErrIDevIDChainDirMissing refuses to keep the issuers of an IDevID
+// certificate when no platform directory is known to keep them in.
+type ErrIDevIDChainDirMissing struct{}
+
+// Error implements the error interface.
+func (ErrIDevIDChainDirMissing) Error() string {
+	return "app: the issuers of the IDevID certificate cannot be kept: no platform directory is configured"
+}
+
+// IDevIDChainPath is the file under platformDir that keeps the issuers of the
+// device's IDevID certificate.
+func IDevIDChainPath(platformDir string) string {
+	return filepath.Join(platformDir, idevidChainDir, idevidChainFile)
+}
+
+// orderIDevIDIssuers returns the supplied certificates as the path from the
+// device certificate towards its root: its issuer first, each certificate
+// signed by the next. Repeats, and copies of the device certificate, are
+// dropped. A certificate that is not on that path is refused with
+// ErrForeignChainCertificate. The path may end before the root, and a root on
+// it is kept like any other certificate: being kept is no statement of trust,
+// and neither is it a check of validity periods.
+func orderIDevIDIssuers(device *x509.Certificate, supplied []*x509.Certificate) ([]*x509.Certificate, error) {
+	rest := make([]*x509.Certificate, 0, len(supplied))
+	for _, cert := range supplied {
+		if !cert.Equal(device) && !slices.ContainsFunc(rest, cert.Equal) {
+			rest = append(rest, cert)
+		}
+	}
+	var path []*x509.Certificate
+	for current := device; !bytes.Equal(current.RawIssuer, current.RawSubject); {
+		next := slices.IndexFunc(rest, func(candidate *x509.Certificate) bool {
+			return bytes.Equal(candidate.RawSubject, current.RawIssuer) &&
+				current.CheckSignatureFrom(candidate) == nil
+		})
+		if next < 0 {
+			break
+		}
+		current = rest[next]
+		path = append(path, current)
+		rest = slices.Delete(rest, next, next+1)
+	}
+	if len(rest) > 0 {
+		return nil, ErrForeignChainCertificate{
+			Subject: rest[0].Subject.String(),
+			Serial:  rest[0].SerialNumber.Text(16),
+			Device:  device.Subject.String(),
+		}
+	}
+	return path, nil
+}
+
+// StagedIDevIDChain is a checked set of issuers, written next to the kept
+// record and not yet in its place. Commit puts it there once the device
+// certificate is stored; Discard drops it.
+type StagedIDevIDChain struct {
+	path string // the record; empty without a platform directory
+	temp string // the staged file; empty when there is nothing to keep
+}
+
+// StageIDevIDChain checks that every supplied certificate is on the path from
+// the device certificate to its root and writes them to a temporary file, so
+// that a refusal or a full disk is known before the device certificate is
+// stored. The record is the device certificate followed by its issuers in
+// order: a reader tells from the first certificate whether the record belongs
+// to the installed one.
+func StageIDevIDChain(platformDir string, device *x509.Certificate, supplied []*x509.Certificate) (*StagedIDevIDChain, error) {
+	issuers, err := orderIDevIDIssuers(device, supplied)
+	if err != nil {
+		return nil, err
+	}
+	if platformDir == "" {
+		if len(issuers) > 0 {
+			return nil, ErrIDevIDChainDirMissing{}
+		}
+		return &StagedIDevIDChain{}, nil
+	}
+	staged := &StagedIDevIDChain{path: IDevIDChainPath(platformDir)}
+	if len(issuers) == 0 {
+		return staged, nil
+	}
+	var record bytes.Buffer
+	for _, cert := range append([]*x509.Certificate{device}, issuers...) {
+		if err := pem.Encode(&record, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}); err != nil {
+			return nil, &WrappedError{Msg: "failed to encode the IDevID certificate chain", Err: err}
+		}
+	}
+	if err := staged.write(record.Bytes()); err != nil {
+		staged.Discard()
+		return nil, &WrappedError{Msg: "failed to write the IDevID certificate chain", Err: err}
+	}
+	return staged, nil
+}
+
+// write stores the record, synced, in a temporary file in its directory.
+func (c *StagedIDevIDChain) write(record []byte) error {
+	dir := filepath.Dir(c.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, "."+idevidChainFile+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	c.temp = file.Name()
+	_, err = file.Write(record)
+	if err == nil {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
+}
+
+// Commit renames the staged file over the kept record. With nothing staged it
+// removes the record of the certificate that was installed before.
+func (c *StagedIDevIDChain) Commit() error {
+	if c.path == "" {
+		return nil
+	}
+	if c.temp == "" {
+		return removeIDevIDChainRecord(c.path)
+	}
+	if err := os.Rename(c.temp, c.path); err != nil {
+		return &WrappedError{Msg: "failed to keep the IDevID certificate chain", Err: err}
+	}
+	c.temp = ""
+	return syncIDevIDChainDir(c.path)
+}
+
+// Discard removes the staged file. After Commit it does nothing.
+func (c *StagedIDevIDChain) Discard() {
+	if c.temp != "" {
+		_ = os.Remove(c.temp)
+		c.temp = ""
+	}
+}
+
+// RemoveIDevIDChain removes the kept issuers of the IDevID certificate. No
+// record, or no platform directory, is no error.
+func RemoveIDevIDChain(platformDir string) error {
+	if platformDir == "" {
+		return nil
+	}
+	return removeIDevIDChainRecord(IDevIDChainPath(platformDir))
+}
+
+func removeIDevIDChainRecord(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return &WrappedError{Msg: "failed to remove the kept IDevID certificate chain", Err: err}
+	}
+	return syncIDevIDChainDir(path)
+}
+
+// syncIDevIDChainDir makes a rename or a removal in the record's directory
+// survive a power loss.
+func syncIDevIDChainDir(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close())
+	}
+	if err != nil {
+		return &WrappedError{Msg: "failed to sync the directory of the IDevID certificate chain", Err: err}
+	}
+	return nil
 }

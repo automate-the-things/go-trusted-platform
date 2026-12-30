@@ -1,6 +1,6 @@
 # Android and GrapheneOS
 
-> **Status: NORMATIVE** · Scope: planned Android support, GrapheneOS first; not implemented · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: planned Android support, GrapheneOS first; not implemented · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This is a design statement for the `android-ota` row of

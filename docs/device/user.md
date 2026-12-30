@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -31,8 +31,12 @@ exists because a machine presented its keys at enrollment.
    context, or pass `--server` and `--transport`.
 2. **The device's EK certificate**, if you want cryptographic identity binding.
    You can get it from the machine's TPM vendor, from an already-enrolled
-   device record, or from a vTPM bundle. Without it you fall back to matching
-   on EK serial or MAC — which works, and is weaker.
+   device record, or from a vTPM bundle. By default config delivery refuses a
+   profile without a certificate, even when its EK serial or MAC matches. Set
+   `provisioning.require-ek: false` to accept the serial or MAC match alone,
+   which is weaker ([config delivery](../provisioning/config-delivery.md)). A
+   profile the bootstrap creates for a node with no known EK is the exception:
+   it carries `ek_first_use`, and the first EK the node presents is stored on it.
 3. **Decide your network names up front.** Profiles reference network phases by
    name. The defaults are `provisioning` (enrollment), `admitted`
    (post-enrollment: the port carries the zones of the device's role) and
@@ -271,7 +275,7 @@ platformctl device profile find-config --mac 00:25:90:ff:aa:02
 ```
 
 A machine that boots from the network fetches
-`GET /api/v1/devices/config?mac=…` (or `?serial=…`) and gets the config back as
+`GET /api/v1/platform/devices/config?mac=…` (or `?serial=…`) and gets the config back as
 YAML. **That lookup uses the match rules only**: the MAC prefix, then the serial
 prefix, then every rule. It does not look at the profile's EK serial or exact
 MAC, so give a profile that must be found this way a match rule. Ask that
@@ -286,8 +290,11 @@ it**: a webservice with `surface: provisioning`, bound to an address in the
 provisioning VLAN. Every other listener answers it with a 404. See
 [`docs/web/user.md`](../web/user.md) to configure that listener.
 
-If nothing matches, you get an error, **not a default profile**. A machine with
-no record gets nothing — that is the point.
+If nothing matches, there is **no default profile**. `find-config`, `match` and
+the boot fetch answer with an error. Config delivery
+(`POST /api/v1/provisioning/config`) opens a pending session instead, and the
+machine gets a config only when an operator fulfils that session
+([provisioning](../provisioning/api.md)).
 
 Match rules are **OR across fields**: a profile with both a MAC prefix and a
 serial prefix matches if *either* one matches. If two profiles could match the
@@ -326,7 +333,9 @@ A device moves through a fixed set of states, and the transitions are enforced:
   before you revoke.
 
 Quarantine and suspension record where the device came from (`prior_state`,
-`prior_zone`) so remediation puts it back where it was rather than guessing.
+`prior_zone`, `prior_port_class`). Remediation puts the port back where it was
+and records the device `attested`. With no recorded zone or port class the
+device stays quarantined rather than being admitted to a guess.
 
 **Most transitions are driven by the platform.** Quarantine and suspension
 come from the SDN quarantine loop reacting to a violation, and the restore
@@ -350,7 +359,7 @@ platformctl device enable 42
 - **Enable does not put the machine back in service.** It re-admits the port
   to the quarantine zone, records the device `quarantined` and asks the
   attestation collector to quote it now. Only a passing verdict restores the
-  state and network placement it had before it was disabled. A machine that
+  network placement it had before and records it `attested`. A machine that
   fails attestation stays quarantined. The response's
   `reattestation_requested: false` means no collector took the request, and
   the machine waits for the next scheduled attestation cycle.
@@ -367,6 +376,68 @@ The control plane refuses rather than record a state nothing enforces:
 
 Each refusal is a `409` on REST and `FAILED_PRECONDITION` on gRPC and the Unix
 socket. Nothing is recorded and the port is not touched.
+
+---
+
+## The keys of a profile file
+
+You do not need a profile file to run a machine: the control plane keeps
+profiles in its own store. `platformctl device profile` has no flag that takes a
+whole profile file; its `--config-file` takes the platform config of the
+machine. To set the networks of a stored profile, use the API, where the names
+have underscores (`enrollment_network`): see [api.md](api.md) §3.5.
+
+One command reads a profile from a YAML file: the two-VM test
+`platformctl iso test client-server`
+([`docs/installer/cli.md`](../installer/cli.md) §3.2). It takes one file for
+each VM:
+
+```bash
+sudo platformctl iso test client-server --use-ovs --dynamic-network \
+    --server-profile server.yaml \
+    --client-profile client.yaml
+```
+
+The files take effect only with `--dynamic-network`, and `--user-network`
+ignores them. The command uses these keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enrollment-network` | string | `provisioning` | Client file: the entry of `networks` the client VM starts in |
+| `post-enrollment-network` | string | `admitted` | Server file: the entry of `networks` the server VM runs in |
+| `networks.<name>.vlan` | integer | none: the port gets no VLAN | VLAN ID of the VM's port. Used only with `--use-ovs` |
+| `networks.<name>.static_ip` | string | none | Address of the VM, without a prefix length |
+| `networks.<name>.gateway` | string | the gateway of the built-in test network | Gateway of the test network. The client file's value counts only without a server file |
+| `networks.<name>.dhcp_pool.network` | string (CIDR) | none | Subnet of the test network |
+| `networks.<name>.dhcp_pool.range_start` | string | none | Address of the VM when `static_ip` is not set |
+| `networks.<name>.subnet` | string (CIDR) | none | Older form: the subnet when `dhcp_pool.network` is not set; its first address is the VM's when neither `static_ip` nor `range_start` is set |
+
+The keys directly under the profile use hyphens; the keys inside a network use
+underscores. A key the command does not know is ignored without a warning, so
+check the spelling.
+
+```yaml
+# server.yaml
+post-enrollment-network: servers
+networks:
+  servers:
+    vlan: 200
+    static_ip: 192.0.2.10
+    gateway: 192.0.2.1
+    dhcp_pool:
+      network: 192.0.2.0/24
+```
+
+- **The named entry must exist.** A server file without its post-enrollment
+  network, or a client file without its enrollment network, stops the command
+  with `missing network configuration for phase`.
+- **Each entry needs an address.** Set `static_ip`, `dhcp_pool.range_start` or
+  `subnet`. With only `static_ip`, the subnet is the `/24` around it (`/64` for
+  IPv6).
+- **All addresses must lie in one subnet.** It comes from the server file, or
+  from the client file when there is no server file. The command refuses a
+  gateway, server or client address outside it, so give both files, and a
+  `gateway` in the server file, when you change the subnet.
 
 ---
 
@@ -403,8 +474,9 @@ registry
 (`GET /api/v1/platform/service-registry`).
 
 **Activation returned success but the switch port did not move.**
-Activation admits the device in the SDN and answers with the VLAN it belongs
-in. It does not reconfigure a physical switch port. Set that port with the
+Activation is a lookup: it finds the device by serial, matches a profile and
+answers with the VLAN of the profile's post-enrollment network. It moves no
+port and does not change the device record. Set a physical switch port with the
 switch commands ([`docs/switch/`](../switch/)).
 
 **`device boot certificate` or `device boot delivery` fails at once with "channel binding unavailable" or "diskless boot needs a TLS 1.3 connection".**
@@ -432,9 +504,10 @@ what exists ([cli.md](cli.md) §3.0a).
 ## Two things to be careful about
 
 **A profile can contain a BMC password.** A profile's BMC settings carry a
-username and password for IPMI or Redfish. Anyone who can read a profile in
-full can read that credential. Config snapshots redact it; a raw profile read
-does not. Scope `device:read` accordingly.
+username and password for IPMI or Redfish. A profile read over gRPC, the Unix
+socket or QUIC returns that credential in clear; the REST profile response does
+not carry the BMC settings. Config snapshots redact it. Scope `device:read`
+accordingly.
 
 **Profile lookup is a full scan.** Every find-by-MAC, find-by-serial and
 match iterates every stored profile. This is fine at operator scale and it is

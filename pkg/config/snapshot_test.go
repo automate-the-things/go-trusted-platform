@@ -135,6 +135,9 @@ func TestLoadConfigTree_RedactsTypedContainers(t *testing.T) {
 		{"slice of interface-keyed maps", []map[interface{}]interface{}{{"password": secret}}, "box.items[0].password"},
 		{"slice of typed maps", []map[string]string{{"password": secret}}, "box.items[0].password"},
 		{"nested slices", [][]map[string]interface{}{{{"password": secret}}}, "box.items[0][0].password"},
+		{"array of maps", [1]map[string]string{{"password": secret}}, "box.items[0].password"},
+		{"slice of arrays of maps", [][1]map[string]string{{{"password": secret}}}, "box.items[0][0].password"},
+		{"array of interfaces", [1]interface{}{map[string]string{"password": secret}}, "box.items[0].password"},
 		{"interface-keyed map", map[interface{}]interface{}{"password": secret, 7: "x"}, "box.items.password"},
 		{"string map", map[string]string{"password": secret}, "box.items.password"},
 		{"map of string slices", map[string][]string{"password": {secret}}, "box.items.password"},
@@ -164,15 +167,20 @@ func TestDeepCopyValue_SharesNothing(t *testing.T) {
 	ints, raw, strs := []int{1, 2}, []byte("ab"), []string{"a"}
 	typed := map[string]string{"k": "v"}
 	maps := []map[string]interface{}{{"k": []int{1}}}
+	arrays := [][1]map[string]string{{{"k": "v"}}}
 
 	deepCopyValue(ints).([]int)[0] = 9
 	deepCopyValue(raw).([]byte)[0] = 'z'
 	deepCopyValue(strs).([]string)[0] = "z"
 	deepCopyValue(typed).(map[string]interface{})["k"] = "z"
 	deepCopyValue(maps).([]interface{})[0].(map[string]interface{})["k"].([]int)[0] = 9
+	deepCopyValue(arrays).([]interface{})[0].([]interface{})[0].(map[string]interface{})["k"] = "z"
 
 	if ints[0] != 1 || raw[0] != 'a' || strs[0] != "a" || typed["k"] != "v" || maps[0]["k"].([]int)[0] != 1 {
 		t.Errorf("changing the copy changed the source: %v %s %v %v %v", ints, raw, strs, typed, maps)
+	}
+	if arrays[0][0]["k"] != "v" {
+		t.Errorf("changing the copy changed the source: %v", arrays)
 	}
 }
 
@@ -191,6 +199,8 @@ func TestDeepCopyValue_KeepsNilAndEmpty(t *testing.T) {
 		{map[string]interface{}{}, map[string]interface{}{}},
 		{map[interface{}]interface{}(nil), map[string]interface{}(nil)},
 		{map[string]string{}, map[string]interface{}{}},
+		{[2]int{1, 2}, [2]int{1, 2}},
+		{[1]map[string]string{}, []interface{}{map[string]interface{}(nil)}},
 	} {
 		if got := deepCopyValue(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("deepCopyValue(%#v) = %#v, want %#v", tc.in, got, tc.want)

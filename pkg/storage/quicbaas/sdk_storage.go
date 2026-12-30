@@ -73,6 +73,10 @@ func (s *SDKStorage) IsClosed() bool {
 
 // Put stores a key-value pair using the SDK's KV client.
 func (s *SDKStorage) Put(ctx context.Context, entityType string, id uint64, data []byte, shardID uint64) error {
+	return s.put(ctx, entityType, id, data, shardID, service.ConsistencyLevelLinearizable)
+}
+
+func (s *SDKStorage) put(ctx context.Context, entityType string, id uint64, data []byte, shardID uint64, level service.ConsistencyLevel) error {
 	if !s.IsStarted() {
 		return ErrStorageNotStarted{}
 	}
@@ -82,7 +86,7 @@ func (s *SDKStorage) Put(ctx context.Context, entityType string, id uint64, data
 		ID:          id,
 		Data:        data,
 		ShardID:     shardID,
-		Consistency: service.ConsistencyLevelLinearizable,
+		Consistency: level,
 	}
 
 	_, err := s.sdk.KV().Put(ctx, req)
@@ -91,6 +95,10 @@ func (s *SDKStorage) Put(ctx context.Context, entityType string, id uint64, data
 
 // Get retrieves a value by entity type and ID using the SDK's KV client.
 func (s *SDKStorage) Get(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	return s.get(ctx, entityType, id, shardID, service.ConsistencyLevelLinearizable)
+}
+
+func (s *SDKStorage) get(ctx context.Context, entityType string, id uint64, shardID uint64, level service.ConsistencyLevel) ([]byte, bool, error) {
 	if !s.IsStarted() {
 		return nil, false, ErrStorageNotStarted{}
 	}
@@ -99,16 +107,16 @@ func (s *SDKStorage) Get(ctx context.Context, entityType string, id uint64, shar
 		EntityType:  entityType,
 		ID:          id,
 		ShardID:     shardID,
-		Consistency: service.ConsistencyLevelLinearizable,
+		Consistency: level,
 	}
 
 	resp, err := s.sdk.KV().Get(ctx, req)
 	if err != nil {
 		// QuicBaaS returns an error (not Found=false) for missing keys.
 		// Convert to the Storage interface convention: found=false, no error.
-		// Check both typed errors and string patterns since errors may be
-		// wrapped through multiple transport layers.
-		if IsNotFound(err) || isNotFoundString(err) {
+		// The error's type decides, never its text: every transport types a
+		// miss, and a fault may say "not found" too ("leader not found").
+		if IsNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -119,6 +127,10 @@ func (s *SDKStorage) Get(ctx context.Context, entityType string, id uint64, shar
 
 // Delete removes an entity using the SDK's KV client.
 func (s *SDKStorage) Delete(ctx context.Context, entityType string, id uint64, shardID uint64) error {
+	return s.delete(ctx, entityType, id, shardID, service.ConsistencyLevelLinearizable)
+}
+
+func (s *SDKStorage) delete(ctx context.Context, entityType string, id uint64, shardID uint64, level service.ConsistencyLevel) error {
 	if !s.IsStarted() {
 		return ErrStorageNotStarted{}
 	}
@@ -127,7 +139,7 @@ func (s *SDKStorage) Delete(ctx context.Context, entityType string, id uint64, s
 		EntityType:  entityType,
 		ID:          id,
 		ShardID:     shardID,
-		Consistency: service.ConsistencyLevelLinearizable,
+		Consistency: level,
 	}
 
 	_, err := s.sdk.KV().Delete(ctx, req)
@@ -190,8 +202,8 @@ func (s *SDKStorage) SDK() quicbaas.Client {
 }
 
 // isNotFoundString checks if an error message indicates a not-found condition.
-// This is a fallback for errors wrapped through multiple transport layers
-// where typed error matching via errors.As may not work.
+// Only the embedded guarded release uses it, where deleting an absent key is
+// no error. A read must not: it would report a storage fault as a miss.
 func isNotFoundString(err error) bool {
 	if err == nil {
 		return false
@@ -200,5 +212,34 @@ func isNotFoundString(err error) bool {
 	return strings.Contains(msg, "not found") || strings.Contains(msg, "not_found")
 }
 
-// Ensure SDKStorage implements Storage interface at compile time.
-var _ Storage = (*SDKStorage)(nil)
+// consistentStorage is an SDKStorage whose Put, Get and Delete ask for level
+// instead of linearizable consistency. A strict lookup (entityLookup) stays
+// linearizable, because a stale replica cannot confirm a miss; List and Query
+// name no level. It shares the SDKStorage's lifecycle: stopping that one stops
+// this one.
+type consistentStorage struct {
+	*SDKStorage
+	level service.ConsistencyLevel
+}
+
+// Put stores a key-value pair at the storage's consistency level.
+func (s consistentStorage) Put(ctx context.Context, entityType string, id uint64, data []byte, shardID uint64) error {
+	return s.put(ctx, entityType, id, data, shardID, s.level)
+}
+
+// Get retrieves a value at the storage's consistency level.
+func (s consistentStorage) Get(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	return s.get(ctx, entityType, id, shardID, s.level)
+}
+
+// Delete removes an entity at the storage's consistency level.
+func (s consistentStorage) Delete(ctx context.Context, entityType string, id uint64, shardID uint64) error {
+	return s.delete(ctx, entityType, id, shardID, s.level)
+}
+
+// Ensure the SDK storages implement the Storage interface at compile time.
+var (
+	_ Storage      = (*SDKStorage)(nil)
+	_ Storage      = consistentStorage{}
+	_ entityLookup = consistentStorage{}
+)

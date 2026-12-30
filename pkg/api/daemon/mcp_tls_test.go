@@ -186,6 +186,68 @@ func TestNewServerTLSConfig_MTLSRequiresClientCert(t *testing.T) {
 	assert.Len(t, tlsConfig.Certificates, 1)
 }
 
+// TestNewServerTLSConfig_MTLSResumesNoSession reconnects with one session
+// cache over the configuration REST, MCP and gRPC serve. The control, the same
+// configuration with tickets on, resumes; the daemon's own never does.
+func TestNewServerTLSConfig_MTLSResumesNoSession(t *testing.T) {
+	pki := newGatePKI(t)
+	config := DefaultConfig()
+	config.EnableMTLS = true
+	config.MTLSClientCAPool = pki.pool
+
+	for _, transport := range []string{transportREST, transportMCP, transportGRPCTCP} {
+		t.Run(transport, func(t *testing.T) {
+			tlsConfig, err := newServerTLSConfig(config, transport, pki.server)
+			require.NoError(t, err)
+			assert.True(t, tlsConfig.SessionTicketsDisabled)
+
+			control := tlsConfig.Clone()
+			control.SessionTicketsDisabled = false
+			assert.True(t, secondConnectionResumes(t, control, pki), "control: a listener with tickets on must resume")
+			assert.False(t, secondConnectionResumes(t, tlsConfig, pki), "a listener that checks client certificates resumed a session")
+		})
+	}
+}
+
+// secondConnectionResumes connects twice to a listener serving tlsConfig, as
+// one client that keeps its session tickets, and reports whether the second
+// connection resumed the first one's session.
+func secondConnectionResumes(t *testing.T, tlsConfig *tls.Config, pki gatePKI) bool {
+	t.Helper()
+	lis, err := tls.Listen("tcp", "127.0.0.1:0", tlsConfig)
+	require.NoError(t, err)
+	defer lis.Close()
+	go func() {
+		for {
+			conn, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			// The first write completes the handshake, tickets included.
+			_, _ = conn.Write([]byte("x"))
+			_ = conn.Close()
+		}
+	}()
+
+	client := &tls.Config{
+		RootCAs:            pki.pool,
+		Certificates:       []tls.Certificate{pki.client},
+		MinVersion:         tls.VersionTLS13,
+		ClientSessionCache: tls.NewLRUClientSessionCache(1),
+	}
+	connect := func() bool {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", lis.Addr().String(), client)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err = conn.Read(make([]byte, 1))
+		require.NoError(t, err)
+		return conn.ConnectionState().DidResume
+	}
+	require.False(t, connect(), "the first connection resumed a session")
+	return connect()
+}
+
 func TestNewServerTLSConfig_MTLSWithoutClientCAFailsClosed(t *testing.T) {
 	config := DefaultConfig()
 	config.EnableMTLS = true

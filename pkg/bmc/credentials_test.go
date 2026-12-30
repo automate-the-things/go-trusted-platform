@@ -377,6 +377,26 @@ func TestMemoryStore_History_EmptyName(t *testing.T) {
 	}
 }
 
+func TestMarshalCredentials_KeepsTheRecordedOwner(t *testing.T) {
+	for _, owner := range []string{"192.0.2.10:443", ""} {
+		creds := NewCredentialsFromStrings("admin", "password")
+		creds.Controller = owner
+		t.Cleanup(creds.Destroy)
+		b, err := MarshalCredentials(creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := UnmarshalCredentials(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(got.Destroy)
+		if got.Controller != owner {
+			t.Errorf("owner = %q, want %q", got.Controller, owner)
+		}
+	}
+}
+
 func TestCredentials_Clone(t *testing.T) {
 	c := NewCredentials("alice", []byte("secret"))
 	defer c.Destroy()

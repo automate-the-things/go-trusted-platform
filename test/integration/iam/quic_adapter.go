@@ -26,6 +26,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -136,19 +137,30 @@ func (a *QUICAdapter) send(ctx context.Context, opcode byte, encoded []byte) ([]
 	if err != nil {
 		return nil, &QUICAdapterError{Operation: quicwire.OpcodeToString(opcode), Message: "failed to open stream: " + err.Error()}
 	}
+	return a.exchange(stream, opcode, encoded)
+}
+
+// exchange writes one request on stream, closes its write side and returns the
+// OK response payload. The server reads one frame, answers and stops reading,
+// so Close can fail on a request the server has answered: the answer decides
+// whether the request succeeded, and the Close error is reported only when no
+// answer can be read.
+func (a *QUICAdapter) exchange(stream io.ReadWriteCloser, opcode byte, encoded []byte) ([]byte, error) {
 	defer stream.Close()
 
 	req := &quicwire.Request{Opcode: opcode, Token: a.token, Payload: encoded}
 	if err := quicwire.WriteRequest(stream, req); err != nil {
 		return nil, &QUICAdapterError{Operation: quicwire.OpcodeToString(opcode), Message: "failed to write request: " + err.Error()}
 	}
-	if err := stream.Close(); err != nil {
-		return nil, &QUICAdapterError{Operation: quicwire.OpcodeToString(opcode), Message: "failed to close write: " + err.Error()}
-	}
+	closeErr := stream.Close()
 
 	resp, err := quicwire.ReadResponse(stream)
 	if err != nil {
-		return nil, &QUICAdapterError{Operation: quicwire.OpcodeToString(opcode), Message: "failed to read response: " + err.Error()}
+		msg := "failed to read response: " + err.Error()
+		if closeErr != nil {
+			msg += "; failed to close write: " + closeErr.Error()
+		}
+		return nil, &QUICAdapterError{Operation: quicwire.OpcodeToString(opcode), Message: msg}
 	}
 	if resp.Status != quicwire.StatusOK {
 		msg := string(resp.Payload)

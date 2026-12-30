@@ -14,7 +14,8 @@
 | Orchestration | `orchestrator.go`, `provider.go`, `provider_vm.go`, `lifecycle.go` |
 | Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
-| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_log_read.go`, `qemu_log_times.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| VM command line and QMP monitor | `pkg/qemu/`: `config.go`, `arch.go`, `qemu.go`, `monitor.go`, `monitor_blockdev.go`, `monitor_netdev.go` |
 | GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
 | VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
 | Containers | `container/`, `podman/` |
@@ -175,8 +176,9 @@ different concepts, one key name.
    applied or refused with InvalidArgument naming it, before anything is
    created ([api.md §2](api.md#2-vm-lifecycle)); a failed `start` deletes the
    VM it created.
-4. **A guest with a vTPM cannot migrate.** `MigrateVM` refuses it with
-   `ErrMigrationVTPMUnsupported`, live or cold.
+4. **A guest with a vTPM cannot migrate.** `MigrateVM` refuses it, live
+   or cold, before it contacts the destination
+   ([Error semantics](#error-semantics)).
 5. **Migration is two-phase.** `PrepareMigration` and `FinalizeMigration` exist
    alongside `MigrateVM` precisely so a migration can be staged and confirmed;
    `vm_receive.go` is the receiving side. The receiver binds
@@ -249,6 +251,66 @@ different concepts, one key name.
    takes the scheme from the IAK's key attributes (`vm.QuoteSignatureAlgorithm`),
    because the evidence type is the SDK's `orchestration.ContainerAttestation`
    and the verifier owns the IAK that signed it.
+11. **Every VM starts with eight PCIe root ports.** A PCIe root bus takes no
+   hot-plugged device, and a port cannot be added to a running VM, so
+   `buildQEMUCommand` gives both architectures `rp1` to `rp8`
+   (`qemu.RootPortCount`).
+   - **One device per port.** Each hot-plugged disk and each entry of
+     `qemu.Config.Interfaces` takes one. The first network interface, the
+     boot disk and the other devices of the VM stay on the root bus. The ports
+     follow them on the command line, so their PCI addresses do not move.
+   - **A ninth device is refused** with `qemu.ErrNoRootPort`, which gives the
+     number of ports. `AttachDisk` returns it under `ErrInvalidState`
+     (`FAILED_PRECONDITION`) before it creates an image or a block node.
+   - **QEMU says which ports are taken** (`Monitor.RootPortsInUse`). The
+     orchestrator's disk list is not enough: a detached disk leaves the list
+     when QEMU accepts the removal, but holds its port until the guest lets go.
+   - **Cost on the host**, measured with QEMU 10.0 without KVM and with 512 MiB
+     of guest memory: about 1.4 MiB of QEMU memory and 25 ms of start time on
+     x86_64, and about 0.7 MiB and 10 ms on aarch64.
+12. **A hot-plugged interface has no link until it is given one.**
+   `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
+   the device with the link down; `SetLink` raises it. If QEMU refuses the
+   device, the back end is removed again.
+   - **A secondary interface has no open port before its verdict.** The
+     orchestrator sets `HoldDown` on every interface but the management one,
+     in `qemu.NetworkInterface` and in the `qemu.OVSConfig` of its port. The
+     order is: create the TAP device, leave it down, put it on the bridge,
+     start QEMU or hot-plug the device. `VM.Start` raises the TAP of the
+     management interface and of no held one; a migration receiver raises
+     none. A restart opens new ports by the same steps. Only the step that has
+     the verdict raises the TAP; until it exists, a secondary interface
+     carries no frame. After a start the orchestrator takes each held TAP down
+     once more and fails the start if it cannot, then takes the links down.
+   - **The first interface is the management interface.** A VM with network
+     mode `none` has no interface, so `AttachInterface` refuses it with
+     `InterfaceModeError`, which names the mode and matches `ErrInvalidState`
+     (`FAILED_PRECONDITION`).
+   - **`qemu.Config.RaiseLink` is the one place that raises a link** for
+     `VM.Start`. Tests replace it, so none of them changes a link of the host
+     they run on.
+   - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
+     device back and removes the back end only when QEMU reports the device
+     gone. If the caller's context ends first it returns
+     `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
+     repeated.
+   - **A port that could not be removed is not forgotten.** The orchestrator
+     drops its record of a port only when the bridge port and the TAP device
+     are both gone. `DetachInterface` returns the error and keeps the
+     interface as detaching, and the abort of a migration receiver returns it
+     and keeps the receiver. The next call does what is left; what an earlier
+     call removed is no error. If the VM has exited in between, a detach or the
+     next start removes the port.
+   - **A monitor connection has one event reader.** The log stream and every
+     removal share it. It runs until the connection closes, because the QMP
+     library stops answering commands when an event finds no reader.
+13. **An instance's lock comes before the orchestrator's.** Code that holds
+   `qemuInstance.mu` can take `QEMUOrchestrator.mu`, as `DetachNetwork` does.
+   No code takes an instance's lock while it holds the orchestrator's. `List`
+   and `Close` copy the instances under the orchestrator's lock, release it and
+   then lock one instance after the other. `Delete` takes the orchestrator's
+   lock only to remove the entries of the instance. So a slow guest or a slow
+   port holds up its own instance and no other one.
 
 ## 6. Streaming operations are transport-limited
 
@@ -264,6 +326,9 @@ The QUIC layer's own comment records the consequence: *"interactive console and
 log-follow remain streaming-only and daemon-native"*
 (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). A console session is not available over
 REST or MCP, and will not be — it is not a gap to close by adding a route.
+
+A VM's log can be read in pages inside the package: `VMLogReader.ReadVMLogs`
+([§8](#8-observability)). No RPC or route serves it yet.
 
 ## 7. Test strategy
 
@@ -284,6 +349,27 @@ Cloud integration tests need both `cloud_integration` and the provider tag.
 `GetVMMetrics` and `GetContainerMetrics` are unary; `GetVMLogs` and
 `GetContainerLogs` stream. `qemu_metrics.go` and `qemu_logs.go` are the QEMU-side
 implementations.
+
+**A VM's log is its serial transcript**, `serial.log` in the instance's work
+directory. `StreamVMLogs` and `ReadVMLogs` use one reader, so both give the same
+lines with the same times:
+
+- **Times.** The transcript holds none. While the VM runs, the orchestrator looks
+  at it once a second and records how far it has grown in `serial.log.times`. A
+  line's time is that of the first record that covers the whole line, so it is
+  the same in every read. Lines written while nothing follows the transcript get
+  the time of the next look. The follow of a VM received by migration begins with
+  the first read of its log.
+- **Runs.** Each start empties the transcript and begins a new run.
+- **Pages.** A page holds 500 lines unless the request names 1 to 5,000, and ends
+  at 1 MiB with a whole line. A single longer line is a page of its own. A page
+  with fewer lines is not the last one: `End` says so.
+- **Cursor.** It names the run and a position. A cursor of an earlier run, or
+  past the end, is a `LogPositionGoneError` that carries the oldest cursor still
+  valid. One that is not at the start of a line is `ErrInvalidLogRequest`.
+- **Unfinished lines.** A line without its end is held back until the end arrives
+  or the VM stops.
+- **`Since` and `Until`** compare with the line's time.
 
 VM attestation results are observable through the attestation feature's event
 surface, not through compute.
@@ -1412,7 +1498,7 @@ Both modes need:
 - a running guest (`ErrInstanceNotRunning` otherwise);
 - a guest without a TPM. A VM has one by default, so create a VM that is to
   migrate with `platformctl compute create --tpm=false`. A guest with a vTPM is
-  refused with `ErrMigrationVTPMUnsupported`;
+  refused ([Error semantics](#error-semantics));
 - the same guest architecture on both hosts;
 - a certificate from the same platform CA on both daemons.
 
@@ -1489,6 +1575,16 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first
+}
+
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
@@ -1554,6 +1650,11 @@ machine or the reverse, so a destination of another architecture refuses the
 spec before it issues credentials or starts a receiver. An empty `arch` is
 `x86_64`, the guest a configuration without an arch builds.
 
+The guest keeps the address of its management interface. The destination takes
+it from the first entry of `spec.interfaces`, and from `spec.mac_address` when
+the source sends no list. If both are there and differ, it refuses the spec
+before it issues credentials.
+
 If a step fails before the stream starts, the source calls
 `FinalizeMigration{commit=false}`. If the stream fails, the source first rolls
 back (cancels the migration and resumes a cold-paused guest) and then makes the
@@ -1600,7 +1701,9 @@ needs one ([Configuration](#4-configuration)).
 | Empty destination or VM id | `INVALID_ARGUMENT` |
 | Unknown VM | `NOT_FOUND` |
 | VM not running | `FAILED_PRECONDITION` |
-| Guest has a vTPM | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is not appraised or no appraiser is wired (`ErrMigrationDestinationNotAppraised`) | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is appraised at a lower class than the source (`ErrMigrationDestinationClassLower`) | `FAILED_PRECONDITION` |
+| Guest has a vTPM, and the destination is appraised at an equal or higher class: the TPM state cannot be moved yet (`ErrMigrationVTPMUnsupported`) | `FAILED_PRECONDITION` |
 | Live migration without shared storage, or with the disk outside its work directory | `FAILED_PRECONDITION` |
 | Migration coordinator or TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Orchestrator does not support VM migration | `FAILED_PRECONDITION` |
@@ -1611,6 +1714,7 @@ needs one ([Configuration](#4-configuration)).
 | Condition | gRPC status |
 |-----------|-------------|
 | Missing spec or receiver id | `INVALID_ARGUMENT` |
+| An interface list this host would not have made, or `mac_address` differs from it (`ErrInvalidInterface`) | `INVALID_ARGUMENT` |
 | Unknown receiver on finalize | `NOT_FOUND` |
 | TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Live migration without shared storage | `FAILED_PRECONDITION` |
@@ -1649,18 +1753,19 @@ guest exits.
 `Create` sources the swtpm in `provisionVTPM` (`pkg/compute/qemu.go`):
 
 - **vTPM generator configured**: the VM gets the device profile's `pkg/vtpm`
-  bundle, looked up or generated on first use, with a CA-issued EK. State lives
-  in `{bundle StoragePath}/tpm/` and the socket is the bundle's `SocketPath`.
+  bundle, looked up or generated on first use, with a CA-issued EK when the vTPM
+  service has a CA. State lives in `{bundle StoragePath}/tpm/` and the socket is
+  the bundle's `SocketPath`.
   `platformd` configures the generator when its vTPM service exists.
-- **No generator**: the VM gets an anonymous swtpm in `{workDir}/tpm/` with no
-  EK identity, and a warning is logged. A VM that uses Secure Boot, or a profile
-  that carries `EKCert` or `EKSerial`, fails with `ErrVTPMIdentityRequired`
-  instead.
+- **No generator**: `Create` fails with `ErrVTPMIdentityRequired` before it
+  allocates anything: no process, no work directory and no lifecycle record.
+  There is no swtpm without a bundle. A VM created with its TPM disabled needs
+  no generator.
 
 #### Lifecycle Flow
 
 ```
-Create VM → open or generate the TPM state
+Create VM → look up or generate the vTPM bundle → open its swtpm
                 ↓
 Start VM → start swtpm → wait for the socket → start QEMU
                 ↓
@@ -1668,7 +1773,7 @@ VM running → swtpm running
                 ↓
 VM exits → stop swtpm → record the exit
                 ↓
-Delete VM → stop swtpm → remove the VM's work directory
+Delete VM → stop swtpm → remove the VM's work directory (the bundle is kept)
 ```
 
 ### Configuration and Lifecycle
@@ -1681,12 +1786,12 @@ Delete VM → stop swtpm → remove the VM's work directory
 | PCR banks | SHA-256 |
 | Mode | QEMU mode: `--ctrl type=unixio` |
 | Log level | 20 |
-| State directory | `{workDir}/tpm/` (anonymous) or `{bundle StoragePath}/tpm/` |
-| Socket path | `{workDir}/tpm/swtpm.sock` (anonymous) or the bundle's `SocketPath` |
+| State directory | `{bundle StoragePath}/tpm/` |
+| Socket path | The bundle's `SocketPath` |
 
 #### Creation
 
-- Creates the TPM state directory
+- Looks up the device profile's vTPM bundle, or generates it
 - Runs `swtpm_setup` if the state is not initialized; existing state is reused
 
 #### Startup
@@ -1703,8 +1808,8 @@ Delete VM → stop swtpm → remove the VM's work directory
 #### Deletion
 
 - Stops swtpm if it still runs
-- Removes the VM's work directory, and with it the state of an anonymous swtpm
-- Leaves a vTPM bundle in place; its state belongs to the device profile
+- Removes the VM's work directory
+- Keeps the vTPM bundle and its TPM state, which belong to the device profile
 
 ### Usage
 
@@ -1715,12 +1820,18 @@ Delete VM → stop swtpm → remove the VM's work directory
 config := DefaultOrchestratorConfig(ComputeTypeVM)
 orch, err := NewQEMUOrchestrator(config, logger)
 
+// A VM with a TPM needs a vTPM generator; ca issues the EK certificates
+service, err := vtpm.NewService(vtpmConfig, logger, ca)
+generator, err := vtpm.NewGenerator(nil, service, logger)
+orch.SetVTPMGenerator(generator)
+
 // Create a VM; it gets a TPM
 profile := &entities.DeviceProfile{
+    ID:   1,
     Name: "my-vm",
 }
 instance, err := orch.Create(ctx, profile)
-// The TPM state is initialized
+// The profile's vTPM bundle is generated on first use
 
 // Start the VM; swtpm starts first
 err = orch.Start(ctx, instance.ID)
@@ -1729,7 +1840,7 @@ err = orch.Start(ctx, instance.ID)
 // Stop the VM; swtpm stops when it exits
 err = orch.Stop(ctx, instance.ID)
 
-// Delete the VM; an anonymous swtpm's state goes with it
+// Delete the VM; the vTPM bundle is kept
 err = orch.Delete(ctx, instance.ID)
 ```
 
@@ -1753,23 +1864,20 @@ which the daemon sets from a CreateVM request carrying `tpm.enabled: false`
 (`platformctl compute create --tpm=false`). `CreateWithSpec` sets
 `TPMEnabled: !spec.DisableTPM` and, when it is enabled, provisions the TPM
 before it returns; plain `Create` is `CreateWithSpec` with an empty `VMSpec`,
-so it always gets a TPM. `Start` launches swtpm whenever the
-instance holds one, so setting `instance.Config.TPMEnabled = false` after
+so it always asks for a TPM and is refused without a vTPM generator. `Start`
+launches swtpm whenever the instance holds one, so setting `instance.Config.TPMEnabled = false` after
 `Create` has no effect.
 
 ### Implementation Details
 
-#### createSWTPM Helper
+#### provisionVTPM
 
-```go
-func (o *QEMUOrchestrator) createSWTPM(ctx context.Context, instanceID, workDir string) (tpmEmulator, error)
-```
+`provisionVTPM` (`pkg/compute/qemu.go`) gives an instance its swtpm:
+1. Looks up the profile's bundle, or generates it
+2. Opens an swtpm on the bundle's state with QEMU mode enabled
 
-Creates and initializes the anonymous swtpm instance:
-1. Creates the `{workDir}/tpm/` directory
-2. Configures swtpm with QEMU mode enabled
-3. Initializes the TPM state using `swtpm_setup`, unless it is already initialized
-4. Returns the configured swtpm instance
+`CreateWithSpec` refuses a TPM VM without a vTPM generator
+(`requireVTPMGenerator`) before it gets this far.
 
 #### Start Sequence
 
@@ -1800,12 +1908,8 @@ A failure of swtpm, its socket, QEMU or the monitor sets the instance to
 with in-memory fakes through the orchestrator's `emulatorFor` and
 `createDisk` seams, so the tests need none of the binaries and never skip:
 
-- `TestQEMUOrchestrator_SWTPM_Create`: TPM state, socket metadata, disk, Delete
 - `TestQEMUOrchestrator_SWTPM_DeleteStopsRunningSWTPM`: Delete stops swtpm
-- `TestQEMUOrchestrator_SWTPM_CreateHelper`: state reuse without re-initializing
-- `TestQEMUOrchestrator_SWTPM_CreateHelperErrors`: open, setup and directory failures
-- `TestQEMUOrchestrator_SWTPM_MultipleInstances`: one socket and state directory per VM
-- `TestQEMUOrchestrator_SWTPM_StatePermissions`: permissions of the state directory
+- `TestQEMUOrchestrator_SWTPM_MultipleInstances`: one socket and state directory per profile
 - `TestQEMUOrchestrator_SWTPM_CleanupOnError`: no instance kept after a failure
 - `TestQEMUOrchestrator_SWTPM_Bundle`: a VM boots against its profile's vTPM bundle
 
@@ -1816,8 +1920,8 @@ make test-pkg PKG=./pkg/compute/ TESTFLAGS=-run=TestQEMUOrchestrator_SWTPM
 #### Integration Tests
 
 `test/integration/vtpm/qemu_swtpm_test.go` creates and deletes a VM with
-the real swtpm_setup, qemu-img and OVMF firmware. It runs in the
-devcontainer, and a missing binary fails it:
+a vTPM generator and the real swtpm_setup, qemu-img and OVMF firmware. It runs
+in the devcontainer, and a missing binary fails it:
 
 ```bash
 make integration-test-vtpm
@@ -1869,7 +1973,7 @@ This creates a TPM 2.0 device at `/dev/tpm0` inside the guest VM.
 The state directory contains:
 - `tpm2-00.permall` - permanent state
 - `.lock` - lock file
-- `swtpm.sock` - Unix socket of an anonymous swtpm, present while swtpm runs
+- `swtpm.sock` - Unix socket, present while swtpm runs
 - `swtpm.log` - swtpm log, always beside the socket
 
 `swtpm_setup` writes to a private `.swtpm-init-*` directory beside the state
@@ -1891,7 +1995,7 @@ shorter compute work directory. swtpm never uses the system temporary directory.
 
 ### Security Considerations
 
-- Each vTPM bundle, and each anonymous swtpm, has its own state directory and socket
+- Each vTPM bundle has its own state directory and socket
 - The state directory has mode 0700; the state files and the log have mode 0600
 - `pkg/swtpm` refuses a state path that is a symbolic link or that the process
   does not own (`ErrNotOwned`)
@@ -1922,6 +2026,86 @@ shorter compute work directory. swtpm never uses the system temporary directory.
 - [QEMU TPM Documentation](https://qemu.readthedocs.io/en/latest/specs/tpm.html)
 
 ---
+
+### Settings in the platform configuration
+
+`platformd` reads these keys from the `compute:` section of its configuration
+file. Write each key as the table spells it: `platformd` ignores an unknown key
+in this section without an error. [Configuration](#4-configuration) explains the
+spelling.
+
+These keys select the provider and the place for the files of local VMs:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.provider` | string | `local-container` | The provider that runs the workloads: `local-container`, `local-qemu`, `aws`, `gcp` or `azure`. |
+| `compute.workdir` | string | `/var/lib/platformd/compute` | The directory where the `local-qemu` provider keeps its files. Each VM has a directory below it, named after the instance ID. The other providers do not use it. |
+
+Only the `local-qemu` provider uses these keys:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.arch` | string | the host's architecture | Guest architecture: `x86_64` or `aarch64`. |
+| `compute.qemubinary` | string | per `arch` | The QEMU system emulator. |
+| `compute.ovmfcode` | string | per `arch` | The UEFI firmware code image. |
+| `compute.ovmfcodesecure` | string | per `arch` | The UEFI firmware code image of a Secure Boot VM. |
+| `compute.ovmfvars` | string | per `arch` | The template for the UEFI variables. Each VM gets its own copy. |
+| `compute.networkbridge` | string | `br-int` | The bridge that the primary network interface of every VM attaches to. |
+| `compute.enablekvm` | boolean | `false` | Runs guests with KVM when the guest architecture is the host's and the KVM device can be opened. Otherwise QEMU emulates the CPU. |
+| `compute.defaultmemory` | integer | `512` | Memory of a new VM in MB, when the request names none. |
+| `compute.defaultcpus` | integer | `1` | Virtual CPUs of a new VM, when the request names none. |
+| `compute.migration_listen_address` | string | `0.0.0.0:0` | The `IP:port` where the receiver of a migration listens. Port 0 takes a free port for each receiver. |
+| `compute.shared_storage.enabled` | boolean | `false` | Declares that the hosts share the VM disks. Live migration is refused without it. |
+| `compute.shared_storage.mount_path` | string | none | The directory where the shared storage is mounted. The receiver of a live migration opens a disk only below it. |
+
+[Configuration](#4-configuration) lists the firmware defaults of each
+architecture. [VM migration](#vm-migration) explains the last three keys.
+
+The cloud providers read the keys below. Each needs a binary built with its tag
+([Cloud providers are compiled out by default](#3-cloud-providers-are-compiled-out-by-default)).
+A key marked "required" has no default, and the provider does not start without
+it. [cloud-providers.md](cloud-providers.md#configuration) has an example.
+
+AWS (build tag `awscompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.aws.region` | string | required | The region where instances are launched. |
+| `compute.aws.ami_id` | string | required | The image to launch. It must be registered with `TpmSupport=v2.0` and boot with UEFI. |
+| `compute.aws.instance_type` | string | required | A Nitro instance type that supports NitroTPM. |
+| `compute.aws.access_key_id` | string | none | A static access key ID. It is used only together with `secret_access_key`; otherwise the AWS default credential chain applies. |
+| `compute.aws.secret_access_key` | string | none | The secret of the static access key. |
+| `compute.aws.session_token` | string | none | The session token of temporary credentials. It is used only with the static access key. |
+| `compute.aws.endpoint` | string | the region's endpoint | Another EC2 API endpoint. |
+| `compute.aws.subnet_id` | string | the AWS default subnet | The subnet of new instances. |
+| `compute.aws.security_group_ids` | list of strings | none | The security groups of new instances. |
+| `compute.aws.key_name` | string | none | The EC2 key pair for SSH access. |
+| `compute.aws.iam_instance_profile` | string | none | The name of the instance profile of new instances. |
+| `compute.aws.root_volume_size_gib` | integer | the size in the image | The size in GiB of the volume `/dev/xvda`. It is the root volume only when the image names its root device `/dev/xvda`. |
+| `compute.aws.skip_nitro_tpm_assertion` | boolean | `false` | `true` skips the check that the image supports NitroTPM. The guest may then have no TPM, so do not rely on its attestation. |
+
+Google Cloud (build tag `gcpcompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.gcp.project_id` | string | required | The project where instances are created. |
+| `compute.gcp.zone` | string | required | The Compute Engine zone. It is not a network zone of the platform. |
+| `compute.gcp.machine_type` | string | required | The machine type of new instances. |
+| `compute.gcp.source_image` | string | required | The boot image. It must support Shielded VM. |
+| `compute.gcp.network` | string | the project's default network | The VPC network of new instances. |
+| `compute.gcp.subnetwork` | string | none | The subnet of new instances. |
+| `compute.gcp.credentials_file` | string | none | The path of a service account key file. Without it, the application default credentials apply. |
+
+Azure (build tag `azurecompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.azure.subscription_id` | string | required | The subscription that holds the VMs. |
+| `compute.azure.resource_group` | string | required | The resource group where VMs are created. |
+| `compute.azure.location` | string | required | The Azure region. |
+| `compute.azure.vm_size` | string | required | The VM size. It must support Trusted Launch. |
+| `compute.azure.image_reference` | string | required | The source image, as `publisher:offer:sku:version` or as a resource ID. |
+| `compute.azure.tenant_id` | string | none | The tenant that the default Azure credential chain signs in to. |
 
 ## 10. Related
 

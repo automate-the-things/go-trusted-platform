@@ -17,6 +17,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -190,12 +191,7 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 	inst.mu.Lock()
 	cfg := inst.instance.Config
 	tpmSocket := inst.instance.Metadata["tpm_socket"]
-	// The receiver does not restore swtpm state, so a vTPM guest would arrive
-	// without its TPM: refuse it before the destination is contacted.
-	if (cfg != nil && cfg.TPMEnabled) || tpmSocket != "" {
-		inst.mu.Unlock()
-		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
-	}
+	hasVTPM := (cfg != nil && cfg.TPMEnabled) || tpmSocket != ""
 	// A live receiver opens <work dir>/<instance id>/disk.qcow2 only; a guest
 	// whose disk lives elsewhere (e.g. a cold-migrated incoming-* image) would
 	// pair its RAM with the wrong or a missing image.
@@ -206,14 +202,39 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 			return nil, &SentinelCauseError{Sentinel: ErrLiveMigrationDiskLayout, Cause: &MessageError{Msg: "the guest disk is not " + shared}}
 		}
 	}
+	// The destination is told the interfaces once, so they do not change while
+	// the guest moves, and one its guest still holds is waited for first.
+	if cfg != nil {
+		if i := slices.IndexFunc(cfg.Interfaces, func(n InstanceInterface) bool { return n.State == InterfaceDetaching }); i >= 0 {
+			id := cfg.Interfaces[i].ID
+			inst.mu.Unlock()
+			return nil, &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: "network interface " + id + " is being detached"}}
+		}
+	}
 	spec := MigrationSpec{
 		InstanceID: instanceID,
 		VMName:     inst.instance.Name,
 		Mode:       mode,
 		Arch:       o.config.Arch.OrDefault(),
-		Config:     inst.instance.Config,
+		Config:     cloneInstance(inst.instance).Config,
 	}
+	inst.migrations++
 	inst.mu.Unlock()
+	defer func() {
+		inst.mu.Lock()
+		inst.migrations--
+		inst.mu.Unlock()
+	}()
+
+	// A vTPM guest moves only to a host appraised at an equal or higher class.
+	// The receiver does not restore swtpm state, so even then the guest would
+	// arrive without its TPM: refuse it before the destination is contacted.
+	if hasVTPM {
+		if err := o.appraiseVTPMDestination(ctx, destination, &spec); err != nil {
+			return nil, err
+		}
+		return nil, &SentinelCauseError{Sentinel: ErrMigrationVTPMUnsupported, Cause: &MessageError{Msg: "the guest has a vTPM"}}
+	}
 
 	// Ask the destination daemon to launch a receiver and hand back the target.
 	endpoint, err := coordinator.PrepareIncoming(ctx, destination, spec)

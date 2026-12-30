@@ -2215,10 +2215,45 @@ func TestRestorePublicAddressRecords_EquivalentOwnerSpellings(t *testing.T) {
 	}
 }
 
+// A configured zone is not written over a stored one that cannot be decoded.
+func TestProcessZone_KeepsUnreadableStoredZone(t *testing.T) {
+	origConfig := Configuration
+	defer func() { Configuration = origConfig }()
+	Configuration = &Config{Logger: logging.DefaultLogger()}
+
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	defer func() { assert.NoError(t, storage.Stop(ctx)) }()
+
+	const name = "example.com."
+	id := util.NewID([]byte(name))
+	stored := []byte(`{"name":"example.com.","ttl":`)
+	require.NoError(t, storage.Put(ctx, "Zone", id, stored, 0))
+	storage.QueryError = errors.New("no index")
+
+	err := processZone(entities.Zone{Name: name, TTL: 3600},
+		quicbaas.NewZoneDAO(storage, logging.DefaultLogger()), "public")
+
+	var zoneErr *ZoneError
+	require.ErrorAs(t, err, &zoneErr)
+	assert.Equal(t, "look up", zoneErr.Op)
+	var unreadable quicbaas.ErrDeserializationFailed
+	assert.ErrorAs(t, err, &unreadable)
+
+	kept, found, err := storage.Get(ctx, "Zone", id, 0)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, stored, kept)
+}
+
 func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 	origConfig := Configuration
 	defer func() { Configuration = origConfig }()
 	Configuration = &Config{Logger: logging.DefaultLogger()}
+
+	// A failed read, although its text says "not found".
+	errShardNotFound := errors.New("shard not found")
 
 	cases := map[string]struct {
 		breakDAO func(*mocks.MockZoneDAO)
@@ -2231,6 +2266,13 @@ func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 			},
 			op:    "look up",
 			cause: mocks.ErrMockGet,
+		},
+		"lookup whose text says not found": {
+			breakDAO: func(m *mocks.MockZoneDAO) {
+				m.GetByNameFunc = func(context.Context, string) (*entities.Zone, error) { return nil, errShardNotFound }
+			},
+			op:    "look up",
+			cause: errShardNotFound,
 		},
 		"save": {
 			breakDAO: func(m *mocks.MockZoneDAO) {

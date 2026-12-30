@@ -57,13 +57,17 @@ type Perf interface {
 	Conntrack(ctx context.Context, zone int) (perf.ConntrackResult, error)
 }
 
-// Services are what GatewayServicesService reaches. A nil member is a
-// service the process does not host: its calls refuse with
-// gateway.ErrServiceNotActive.
+// Services are what GatewayServicesService and RouteService reach. A nil
+// member is a service the process does not host: its calls refuse with
+// gateway.ErrServiceNotActive, NotConfigured set.
 type Services struct {
 	LoadBalancer LoadBalancer
 	NAT64        NAT64
 	Perf         Perf
+	// Routes returns the route owner RouteService drives. It is a function
+	// because the server listens before the owner has started; until then it
+	// returns an error. Nil in every process but `rib`.
+	Routes func() (RouteOwner, error)
 }
 
 // nat64Health is nat64.Health on the wire: LastError, an error, travels as
@@ -114,9 +118,9 @@ func (w nat64Health) health() nat64.Health {
 	return h
 }
 
-// SetServices installs the services GatewayServicesService reaches. Only
-// the kernel-class datapath child hosts them; every other process answers
-// with gateway.ErrServiceNotActive.
+// SetServices installs the services GatewayServicesService and RouteService
+// reach. A call for one the process does not host is refused with
+// gateway.ErrServiceNotActive.
 func (s *Server) SetServices(services Services) {
 	s.services.Store(&services)
 }
@@ -130,7 +134,7 @@ func (s *Server) loadServices() Services {
 
 // notHosted is the refusal for a service the process does not host.
 func notHosted(service string) *ipcv1.ServiceRefusal {
-	return refusalFor(&gateway.ErrServiceNotActive{Service: service})
+	return refusalFor(&gateway.ErrServiceNotActive{Service: service, NotConfigured: true})
 }
 
 // encodeResult is a service call's JSON result, or the refusal it returned.

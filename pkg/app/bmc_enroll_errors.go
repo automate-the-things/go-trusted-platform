@@ -16,6 +16,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
@@ -26,6 +27,42 @@ type ErrBMCEnrollNoTrustResolver struct{}
 
 func (e ErrBMCEnrollNoTrustResolver) Error() string {
 	return "app: BMC enrollment requires a trust resolver; call BootstrapTrust or configure trust.bmc before enrolling"
+}
+
+// bmcTrustResolverError is returned when a trust configuration is present and
+// the trust resolver cannot be built from it. It also matches
+// ErrBMCEnrollNoTrustResolver.
+type bmcTrustResolverError struct {
+	cause error
+}
+
+func (e bmcTrustResolverError) Error() string {
+	return fmt.Sprintf("app: BMC operation refused: the trust configuration cannot be used: %v", e.cause)
+}
+
+func (e bmcTrustResolverError) Unwrap() []error {
+	return []error{ErrBMCEnrollNoTrustResolver{}, e.cause}
+}
+
+// bmcDNSRegisterError is returned when the dns-register step fails. It also
+// matches ErrBMCEnrollCredStore, the type this step returned before it had an
+// error of its own.
+type bmcDNSRegisterError struct {
+	deviceID uint64
+	host     string
+	cause    error
+}
+
+func (e bmcDNSRegisterError) Error() string {
+	msg := fmt.Sprintf("app: BMC enrollment (device %d): DNS registration of %q failed: %v", e.deviceID, e.host, e.cause)
+	if net.ParseIP(e.host) == nil {
+		msg += "; the BMC is configured by host name and an address record needs its IP address: configure the IP address or disable dns-register"
+	}
+	return msg
+}
+
+func (e bmcDNSRegisterError) Unwrap() error {
+	return ErrBMCEnrollCredStore{DeviceID: e.deviceID, Cause: e.cause}
 }
 
 // ErrBMCEnrollFactoryCert is returned when the enrollment ceremony cannot

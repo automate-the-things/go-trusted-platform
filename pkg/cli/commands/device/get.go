@@ -82,6 +82,9 @@ func runGet(flags *cli.CommonFlags, idStr string) error {
 	if err != nil {
 		return ErrGetDeviceFailed{ID: id, Reason: err.Error()}
 	}
+	if d == nil {
+		return ErrDeviceNotFound{ID: id}
+	}
 
 	detail := toDeviceDetail(d)
 

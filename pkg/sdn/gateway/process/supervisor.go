@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -199,12 +200,13 @@ type identifiedChild interface {
 }
 
 // peersOfLocked returns the services proc admits by registered identity:
-// the live processes that follow it, by their children's pidfs identity.
+// the live processes its definition admits, by their children's pidfs
+// identity.
 // s.mu must be held.
 func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
 	peers := make(map[string]peercred.PidfdIdentity)
 	for _, other := range s.processes {
-		if other.def.Follows != proc.def.Name || other.child == nil {
+		if other.child == nil || !slices.Contains(proc.def.Admits, other.def.Name) {
 			continue
 		}
 		ic, ok := other.child.(identifiedChild)
@@ -441,9 +443,8 @@ func (s *Supervisor) StartService(ctx context.Context, service string) error {
 		proc.desired = s.desired
 	}
 	// Claim the launch, or leave it to whoever holds the claim. A caller
-	// that does not launch still waits for the service below: the readiness
-	// poll already tolerates a process mid-launch, so it is the natural
-	// second caller.
+	// that does not launch waits for that launch to have a child, and then
+	// for its service like the claimant.
 	claimed := proc.child == nil && !proc.launching
 	var pending *withdrawal
 	// replacing records a claim over a child that went down unrequested
@@ -506,12 +507,42 @@ func (s *Supervisor) StartService(ctx context.Context, service string) error {
 			s.relaunchFollowers(ctx, proc)
 		}
 		s.relaunchPendingFollower(ctx, proc)
+	} else if err := s.awaitLaunch(ctx, proc); err != nil {
+		s.releaseFailedStart(ctx, proc, service)
+		return err
 	}
 	if err := s.awaitService(ctx, proc, service); err != nil {
 		s.releaseFailedStart(ctx, proc, service)
 		return err
 	}
 	return nil
+}
+
+// awaitLaunch waits, for a caller that joined a launch another caller has
+// claimed, until that launch has published its child or ended. ReadyTimeout
+// bounds how long a launched child has to answer, so it must not run while
+// there is no child yet: the claimant's own wait starts after its launch, and
+// a joining caller whose wait started before it would fail on a slow launch
+// that then succeeds. Nor is proc.failure this launch's outcome before then:
+// it is the reason the previous child went down.
+//
+// The wait has no deadline of its own: the claimant always releases its
+// claim, and ctx ends the wait of a caller that will not wait that long. It
+// must not be called by the claimant, whose claim it waits on.
+func (s *Supervisor) awaitLaunch(ctx context.Context, proc *supervised) error {
+	for {
+		s.mu.Lock()
+		inFlight := proc.launching && proc.child == nil
+		s.mu.Unlock()
+		if !inFlight {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.cfg.Clock.After(readyPollInterval):
+		}
+	}
 }
 
 // releaseFailedStart undoes a StartService that could not bring its service

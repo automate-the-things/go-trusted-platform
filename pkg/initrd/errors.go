@@ -79,6 +79,17 @@ func (e *SentinelCauseError) Unwrap() []error {
 	return []error{e.Sentinel, e.Cause}
 }
 
+// TPMUnavailableError reports a recovery operation that needs the TPM on a
+// platform where no TPM opened.
+type TPMUnavailableError struct {
+	Operation string
+}
+
+// Error implements the error interface.
+func (e *TPMUnavailableError) Error() string {
+	return e.Operation + ": no TPM available"
+}
+
 // ResealNoSlotError reports that the volume configuration has no TPM-PCR key
 // slot, so the recovery reseal has nothing to reseal.
 type ResealNoSlotError struct {
@@ -102,4 +113,68 @@ type ResealStoreError struct {
 func (e *ResealStoreError) Error() string {
 	return fmt.Sprintf("reseal refused for TPM-PCR slot(s) %v: the resealed data cannot be stored, "+
 		"the initrd has no writer for %s and %s", e.Slots, pcrPublicFile, pcrPrivateFile)
+}
+
+// The steps of ACMEIdentityClient.EnrollIdentity, as IdentityEnrollError
+// names them.
+const (
+	IdentityEnrollStepSettings    = "check the enrollment settings"
+	IdentityEnrollStepOrder       = "order the IDevID certificate"
+	IdentityEnrollStepStoreIAK    = "store the IAK certificate"
+	IdentityEnrollStepStoreIDevID = "store the IDevID certificate"
+)
+
+// IdentityEnrollError reports the step at which a node in its initrd failed
+// to enroll.
+type IdentityEnrollError struct {
+	Step string
+	Err  error
+}
+
+// Error implements the error interface.
+func (e *IdentityEnrollError) Error() string {
+	return e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the wrapped cause.
+func (e *IdentityEnrollError) Unwrap() error {
+	return e.Err
+}
+
+// RootDiskMissingError reports that no disk with the serial number of one part
+// of the root appeared in time.
+type RootDiskMissingError struct {
+	Serial string
+}
+
+// Error implements the error interface.
+func (e *RootDiskMissingError) Error() string {
+	return "confidential root: no disk with serial number " + e.Serial
+}
+
+// RootDiskAmbiguousError reports two disks with the serial number of one part
+// of the root.
+type RootDiskAmbiguousError struct {
+	Serial string
+	Disks  [2]string
+}
+
+// Error implements the error interface.
+func (e *RootDiskAmbiguousError) Error() string {
+	return "confidential root: " + e.Disks[0] + " and " + e.Disks[1] + " both have serial number " + e.Serial
+}
+
+// RootDiskSizeError reports a root disk whose size is not the one the kernel
+// command line states.
+type RootDiskSizeError struct {
+	Serial string
+	Disk   string
+	Want   int64
+	Got    int64
+}
+
+// Error implements the error interface.
+func (e *RootDiskSizeError) Error() string {
+	return fmt.Sprintf("confidential root: disk %s (serial number %s) has %d bytes, the kernel command line states %d",
+		e.Disk, e.Serial, e.Got, e.Want)
 }
