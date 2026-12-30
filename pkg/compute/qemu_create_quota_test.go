@@ -458,20 +458,23 @@ func TestResizeDisk_LostReply(t *testing.T) {
 		require.NoError(t, orch.lifecycle.SetState(created.ID, StateRunning))
 		return orch, created, store
 	}
-	for name, sizeGB := range map[string]int{"the image has grown": 30, "the image has not grown": 20} {
+	for name, after := range map[string]int{"the image has grown": 30, "the image has not grown": 20} {
 		t.Run(name, func(t *testing.T) {
-			orch, created, store := running(t, &fakeDiskMon{resizeErr: lost}, &sizeGB)
+			sizeGB := 20
+			mon := &fakeDiskMon{resizeErr: lost, resized: func() { sizeGB = after }}
+			orch, created, store := running(t, mon, &sizeGB)
 			require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
-			store.RequireTaken(t, quota.ResourceDisk, int64(sizeGB))
+			store.RequireTaken(t, quota.ResourceDisk, int64(after))
 		})
 	}
 	t.Run("qemu-img fails once the image has grown", func(t *testing.T) {
-		sizeGB := 30
+		sizeGB := 20
 		orch, store := newQuotaVMOrchestrator(t, 1)
 		created, err := createQuotaVM(ctx, orch)
 		require.NoError(t, err)
 		imageOf(t, created, &sizeGB)
 		installDiskSeams(t, &fakeDiskMon{}, lost)
+		execQemuImg = func(context.Context, ...string) error { sizeGB = 30; return lost }
 		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), lost)
 		store.RequireTaken(t, quota.ResourceDisk, 30)
 	})
@@ -557,6 +560,40 @@ func TestQEMUProcessRuns(t *testing.T) {
 	assert.True(t, runs)
 }
 
+// A disk that already had the size of a failed resize did not grow by it.
+func TestResizeDisk_AlreadyLarger(t *testing.T) {
+	ctx := context.Background()
+	failed := errors.New("no space")
+	for name, online := range map[string]bool{"stopped": false, "running": true} {
+		t.Run(name, func(t *testing.T) {
+			sizeGB := 40
+			orch, store := newQuotaVMOrchestrator(t, 1)
+			created, err := createQuotaVM(ctx, orch)
+			require.NoError(t, err)
+			imageOf(t, created, &sizeGB)
+			installDiskSeams(t, &fakeDiskMon{resizeErr: failed}, failed)
+			if online {
+				require.NoError(t, orch.lifecycle.SetState(created.ID, StateStarting))
+				require.NoError(t, orch.lifecycle.SetState(created.ID, StateRunning))
+			}
+			require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), failed)
+			store.RequireTaken(t, quota.ResourceDisk, 20)
+		})
+	}
+	t.Run("its size is not readable", func(t *testing.T) {
+		sizeGB := 20
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		created, err := createQuotaVM(ctx, orch)
+		require.NoError(t, err)
+		imageOf(t, created, &sizeGB)
+		resizes := installDiskSeams(t, &fakeDiskMon{}, nil)
+		qemuImgInfo = func(context.Context, string) ([]byte, error) { return nil, failed }
+		require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), failed)
+		assert.Empty(t, *resizes, "what it grows by could not be told")
+		store.RequireTaken(t, quota.ResourceDisk, 20)
+	})
+}
+
 // The store does not take back the growth of a failed resize. It is returned
 // later, not charged.
 func TestResizeDisk_FailedWhileTheStoreIsDown(t *testing.T) {
@@ -611,6 +648,9 @@ func TestAttachDisk_TakesTheNewImage(t *testing.T) {
 	ctx := context.Background()
 	mon := &fakeDiskMon{}
 	installDiskSeams(t, mon, nil)
+	info := qemuImgInfo
+	t.Cleanup(func() { qemuImgInfo = info })
+	qemuImgInfo = func(context.Context, string) ([]byte, error) { return []byte(`{"virtual-size":10737418240}`), nil }
 	var imageErr error
 	execQemuImg = func(_ context.Context, args ...string) error {
 		if imageErr != nil {
