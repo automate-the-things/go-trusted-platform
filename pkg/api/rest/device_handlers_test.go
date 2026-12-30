@@ -2240,6 +2240,15 @@ func TestApplyDevicePatch(t *testing.T) {
 		}, existing)
 	})
 
+	t.Run("a named network port reaches the service, an absent one keeps the stored", func(t *testing.T) {
+		existing := stored()
+		existing.NetworkPortID = "tap-1"
+		applyDevicePatch(existing, &entities.Device{})
+		assert.Equal(t, "tap-1", existing.NetworkPortID)
+		applyDevicePatch(existing, &entities.Device{NetworkPortID: "tap-9"})
+		assert.Equal(t, "tap-9", existing.NetworkPortID)
+	})
+
 	t.Run("an empty request changes nothing", func(t *testing.T) {
 		existing := stored()
 		applyDevicePatch(existing, &entities.Device{ID: 99, State: entities.DeviceStateQuarantined})

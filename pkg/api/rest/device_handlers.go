@@ -197,6 +197,10 @@ type DeviceResponse struct {
 	EKCert     string `json:"ek_cert,omitempty"`
 	EventLog   []byte `json:"event_log,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+	Hostname   string `json:"hostname,omitempty"`
+
+	// NetworkPortID is the network port the device is attached to.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // DeviceListResponse represents a list of devices.
@@ -1492,6 +1496,9 @@ func (h *DeviceHandlers) deviceToResponse(d *entities.Device) DeviceResponse {
 		EKCert:     d.EKCert,
 		EventLog:   d.EventLog,
 		HashAlgoID: d.HashAlgoId,
+		Hostname:   d.Hostname,
+
+		NetworkPortID: d.NetworkPortID,
 	}
 }
 
@@ -1671,6 +1678,10 @@ func applyDevicePatch(existing, patch *entities.Device) {
 	}
 	if patch.SwitchPort != "" {
 		existing.SwitchPort = patch.SwitchPort
+	}
+	// The device service refuses a port other than the stored one.
+	if patch.NetworkPortID != "" {
+		existing.NetworkPortID = patch.NetworkPortID
 	}
 }
 
