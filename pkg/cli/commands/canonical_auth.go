@@ -100,7 +100,9 @@ func defaultAuthClientFactory(_ context.Context, flags *cli.CommonFlags) (authsv
 // from the active context's TLS files: a local context's quicbaas_ca_cert,
 // quicbaas_client_cert and quicbaas_client_key, or a remote context's ca_cert,
 // client_cert and client_key. A CA alone verifies the server and presents no
-// client certificate. No file at all is ErrQuicBaaSTLSNotConfigured.
+// client certificate. No file at all is ErrQuicBaaSTLSNotConfigured. A remote
+// context's server_name is the name the server certificate must carry; without
+// it, that name comes from the dialled address.
 func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
 	if flags == nil || flags.GetContext == nil {
 		return nil, platform.ErrQuicBaaSTLSNotConfigured{}
@@ -110,17 +112,19 @@ func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
 		return nil, err
 	}
 
-	var caFile, certFile, keyFile string
+	var caFile, certFile, keyFile, serverName string
 	switch {
 	case ctx.Type == cli.ContextTypeLocal && ctx.Local != nil:
 		caFile, certFile, keyFile = ctx.Local.QuicBaaSCACert, ctx.Local.QuicBaaSClientCert, ctx.Local.QuicBaaSClientKey
 	case ctx.Type == cli.ContextTypeRemote && ctx.Remote != nil:
 		caFile, certFile, keyFile = ctx.Remote.CACert, ctx.Remote.ClientCert, ctx.Remote.ClientKey
+		serverName = ctx.Remote.ServerName
 	}
 
 	if certFile != "" || keyFile != "" {
 		provider, err := sdkauth.NewMTLSProvider(
-			sdkauth.WithCAFile(caFile), sdkauth.WithCertFile(certFile), sdkauth.WithKeyFile(keyFile))
+			sdkauth.WithCAFile(caFile), sdkauth.WithCertFile(certFile), sdkauth.WithKeyFile(keyFile),
+			sdkauth.WithServerName(serverName))
 		if err != nil {
 			return nil, err
 		}
@@ -138,7 +142,7 @@ func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, cli.ErrTLSCACertInvalid{Path: caFile}
 	}
-	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}, nil
+	return &tls.Config{RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS13}, nil
 }
 
 // resolveQuicBaaSAddress determines the quicbaas SDK address from the
