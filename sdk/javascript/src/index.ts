@@ -693,6 +693,10 @@ export type {
   ContainerMetrics,
   Container,
   LogEntry,
+  LogPageEntry,
+  ReadVMLogsRequest,
+  ReadContainerLogsRequest,
+  ReadLogsResponse,
   CreateVMRequest,
   StartVMRequest,
   StopVMRequest,
@@ -751,6 +755,7 @@ export type {
   AttestContainerRequest,
   AttestContainerResponse,
 } from './types/compute.js';
+export { oldestLogPosition } from './services/compute-service.js';
 
 // IAM types
 export type {
