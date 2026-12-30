@@ -246,6 +246,21 @@ platformctl bmc system-info --bmc-host bmc.example.com --bmc-user admin \
 On IPMI, sensors come from SDR repository parsing and system info from FRU
 data; on Redfish, from the Thermal/Power and System resources.
 
+The `Health` line of `system-info`, and `health` in its JSON output, is the
+health of the machine:
+
+| Value | Meaning |
+|---|---|
+| `ok` | The controller reports no problem |
+| `warning` | A part needs attention |
+| `critical` | A part has failed or is outside its critical limits |
+| `unknown` | The controller reports no health, or the sensors could not be read |
+
+On Redfish it is `Status.Health` of the System resource. On IPMI it is the
+worst status among the sensors, so the verb reads every sensor and takes longer
+on a slow controller. A sensor that returns no valid reading, such as that of an
+empty slot, does not count. A failed sensor read does not fail the verb.
+
 ---
 
 ## 7. `platformctl bmc provision`

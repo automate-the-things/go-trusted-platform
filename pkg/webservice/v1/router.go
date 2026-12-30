@@ -807,7 +807,8 @@ func (v1Router *Router) eabRoutes() {
 }
 
 // gatewayRoutes mounts the gateway's operator routes under /gateway and
-// /sdn/gateway/ipam and the routes gatewayd calls with its certificate.
+// /sdn/gateway/{ipam,overlay} and the routes gatewayd calls with its
+// certificate.
 //
 // The gateway, its telemetry and its address pools belong to the deployment,
 // not to one tenant. Every operator route needs the admin role, then the
@@ -841,6 +842,19 @@ func (v1Router *Router) gatewayRoutes() {
 			v1Router.logger,
 			server,
 			v1Router.responseWriter))
+
+		// Before sdnRoutes for the same reason as the IPAM routes. The
+		// telemetry store is wired after this router is built, so each
+		// capabilities listing asks the service whether it has one.
+		vteps := mountOperator(restgateway.NewVTEPRouter(
+			v1Router.logger,
+			server,
+			v1Router.responseWriter))
+		if v1Router.serviceRegistry != nil {
+			v1Router.serviceRegistry.recordBackendCheck(gatewayTelemetryService, func(ctx context.Context) bool {
+				return isServiceNotConfigured(errOf(server.ListGatewaySnapshots(ctx, &platformv1.ListGatewaySnapshotsRequest{})))
+			}, vteps...)
+		}
 
 		v1Router.gatewayStatusRoutes(server)
 	} else {
@@ -883,26 +897,27 @@ type gatewayOperatorMountable interface {
 
 // gatewayOperatorMount returns the function that mounts a gateway router's
 // operator routes behind the admin gate with the system tenant guard and the
-// scope authorizer.
-func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) {
+// scope authorizer, and returns the routes it mounted.
+func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) []*mux.Route {
 	_, guard, err := v1Router.authorization()
 	if err != nil {
 		v1Router.logger.Error(err,
 			"Gateway operator routes not registered: the RBAC guard could not be built")
-		return func(gatewayOperatorMountable) {}
+		return func(gatewayOperatorMountable) []*mux.Route { return nil }
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
 	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
-	return func(r gatewayOperatorMountable) {
+	return func(r gatewayOperatorMountable) []*mux.Route {
 		r.SetSystemTenantGuard(systemTenant)
 		if hasScopes {
 			r.SetScopeAuthorizer(scoped)
 		}
 		group := v1Router.gated(common.ROLE_ADMIN)
-		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		mounted := slices.Collect(maps.Keys(recordNewRoutes(group, func() { r.RegisterRoutes(group) })))
 		if !hasScopes && v1Router.serviceRegistry != nil {
-			v1Router.serviceRegistry.recordUnavailable("platform-token", slices.Collect(maps.Keys(routes))...)
+			v1Router.serviceRegistry.recordUnavailable("platform-token", mounted...)
 		}
+		return mounted
 	}
 }
 
@@ -1055,6 +1070,8 @@ const (
 	gatewayPerfService  = "gateway-perf"
 	gatewayService      = "gateway"
 	gatewayBGPService   = "gateway-bgp"
+	// gatewayTelemetryService is the store of the reports gateways push.
+	gatewayTelemetryService = "gateway-telemetry"
 )
 
 // errOf drops the response of an RPC whose error alone is wanted.

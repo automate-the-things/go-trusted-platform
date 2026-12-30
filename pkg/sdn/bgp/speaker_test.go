@@ -1252,6 +1252,27 @@ func TestWatchEvent(t *testing.T) {
 	<-eventCh
 }
 
+// TestPeerUptime: GoBGP reports when the session was established, and
+// PeerInfo.Uptime is the time since then.
+func TestPeerUptime(t *testing.T) {
+	speaker := &Speaker{}
+	at := func(ts *timestamppb.Timestamp) time.Duration {
+		return speaker.peerToPeerInfo(&api.Peer{
+			Conf:   &api.PeerConf{NeighborAddress: "198.51.100.2"},
+			Timers: &api.Timers{State: &api.TimersState{Uptime: ts}},
+		}).Uptime
+	}
+	if got := at(timestamppb.New(time.Now().Add(-90 * time.Minute))); got < 90*time.Minute || got > 91*time.Minute {
+		t.Errorf("established 90 minutes ago: uptime %v", got)
+	}
+	if got := at(timestamppb.New(time.Unix(0, 0))); got != 0 {
+		t.Errorf("never established: uptime %v, want 0", got)
+	}
+	if got := at(timestamppb.New(time.Now().Add(time.Hour))); got != 0 {
+		t.Errorf("a clock set back: uptime %v, want 0", got)
+	}
+}
+
 // TestGetServerInfo tests getting server information.
 func TestGetServerInfo(t *testing.T) {
 	ctx := context.Background()

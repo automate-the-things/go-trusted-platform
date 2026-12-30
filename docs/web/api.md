@@ -562,8 +562,8 @@ returns an error and the view has no operation to offer.
 | `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | - | - | - | missing |
 | `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/state/{id}` | - | - | - | missing |
 | `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/state` | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | - | - | - | missing |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /api/v1/sdn/gateway/overlay/vteps` | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /api/v1/gateway/bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
@@ -938,6 +938,14 @@ returns an error and the view has no operation to offer.
 | `TenantService.UnsealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/unseal` | - | - | - | missing |
 | `TenantService.SealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/seal` | - | - | - | missing |
 | `TenantService.GetTenantBarrierStatus` | `GET /api/v1/tenants/{id}/barrier` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
+
+The body of `InitTenantBarrier` carries the operator's passphrase in
+`passphrase`, base64 of its bytes; a request without one, or with a `threshold`
+or `shares` that is not 0, is answered `400`. `UnsealTenantBarrier` takes the
+same bytes in `key`, base64 too. In `sdk/javascript`,
+`initBarrier(id, { passphrase })` takes the passphrase as typed and encodes it;
+`unsealBarrier(id, { key })` takes base64. The SDK's request logger redacts both
+bodies.
 
 ### TPMService (`tpm.proto`)
 

@@ -1015,6 +1015,26 @@ func TestBuildHostRuntimeRejectsBadListenerAddress(t *testing.T) {
 	}
 }
 
+// The rib record is beside the control sockets. A gatewayd that runs every
+// service itself uses its data directory, and without one keeps no file.
+func TestBuildHostRuntimePlacesTheRIBRecord(t *testing.T) {
+	const dataDir = "/var/lib/gatewayd"
+	for want, cfg := range map[string]*ServeConfig{
+		"/run/gatewayd/rib-record.json":     {DataDir: dataDir, Process: &process.Settings{Enabled: true}},
+		"/run/other/rib-record.json":        {DataDir: dataDir, Process: &process.Settings{Enabled: true, RuntimeDir: "/run/other"}},
+		"/var/lib/gatewayd/rib-record.json": {DataDir: dataDir, Process: &process.Settings{}},
+		"":                                  {},
+	} {
+		host, err := buildHostRuntime(cfg, nil, testLogger())
+		if err != nil {
+			t.Fatalf("buildHostRuntime: %v", err)
+		}
+		if host.RIBRecord != want {
+			t.Fatalf("RIBRecord = %q, want %q", host.RIBRecord, want)
+		}
+	}
+}
+
 func TestBuildHostRuntimeWithoutProxy(t *testing.T) {
 	for name, cfg := range map[string]*ServeConfig{
 		"nil proxy":      {},

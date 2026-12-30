@@ -170,6 +170,10 @@ type HostRuntime struct {
 	// the pairs recorded there. Empty means no record, so the sweep removes
 	// nothing a predecessor left.
 	IPsecInventory string
+	// RIBRecord is where the rib service keeps its retention record, so a
+	// restart extends no deadline (rib.Config.RecordPath). Empty keeps the
+	// record in memory.
+	RIBRecord string
 	// NAT64Driver programs the kernel translator; nil drives the real jool
 	// tool, which needs the module the packaging installs (#601).
 	NAT64Driver nat64.Driver

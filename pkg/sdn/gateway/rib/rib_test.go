@@ -153,9 +153,19 @@ func hold(protocol, metric int, gateway string) [3]string {
 	return [3]string{netlink.RouteProtocol(protocol).String(), itoa(metric), gateway}
 }
 
+// configOf configures the producers with the default bounds and a record that
+// lives in memory.
+func configOf(producers ...Producer) Config {
+	var cfg Config
+	for _, p := range producers {
+		cfg.Producers = append(cfg.Producers, ProducerConfig{Producer: p})
+	}
+	return cfg
+}
+
 func started(t *testing.T, nl *fakeNetlink, configured ...Producer) *RIB {
 	t.Helper()
-	r, err := newRIB(configured, nl, nil)
+	r, err := newRIB(configOf(configured...), nl, &fakeClock{})
 	require.NoError(t, err)
 	require.NoError(t, r.Start())
 	for _, p := range configured {
@@ -346,7 +356,7 @@ func TestRib_CloseLeavesTheRoutesAndRefuses(t *testing.T) {
 }
 
 func TestRib_RefusesBeforeStartAndRegister(t *testing.T) {
-	r, err := newRIB([]Producer{BGP}, &fakeNetlink{}, nil)
+	r, err := newRIB(configOf(BGP), &fakeNetlink{}, &fakeClock{})
 	require.NoError(t, err)
 	require.ErrorIs(t, r.Register(BGP), ErrNotStarted)
 	_, err = r.ListRoutes()
@@ -361,16 +371,16 @@ func TestRib_RefusesBeforeStartAndRegister(t *testing.T) {
 
 	var unknown *ErrUnknownProducer
 	require.ErrorAs(t, r.Register(Tunnels), &unknown)
-	_, err = newRIB([]Producer{"ospf"}, &fakeNetlink{}, nil)
+	_, err = newRIB(configOf("ospf"), &fakeNetlink{}, &fakeClock{})
 	require.ErrorAs(t, err, &unknown)
 }
 
 func TestRib_KernelFailures(t *testing.T) {
 	failure := errors.New("no buffer")
-	r, err := newRIB([]Producer{BGP}, &fakeNetlink{listErr: failure}, nil)
+	r, err := newRIB(configOf(BGP), &fakeNetlink{listErr: failure}, &fakeClock{})
 	require.NoError(t, err)
 	require.ErrorIs(t, r.Start(), failure)
-	r, err = newRIB([]Producer{BGP}, &fakeNetlink{interrupted: dumpAttempts}, nil)
+	r, err = newRIB(configOf(BGP), &fakeNetlink{interrupted: dumpAttempts}, &fakeClock{})
 	require.NoError(t, err)
 	require.ErrorIs(t, r.Start(), netlink.ErrDumpInterrupted)
 

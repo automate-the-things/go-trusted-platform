@@ -412,8 +412,14 @@ func TestDeviceKeys_AlgorithmIsReadFromTheKey(t *testing.T) {
 
 	t.Run("REST", func(t *testing.T) {
 		server := createTestRESTServer(t, nil)
-		server.SetTPM2Service(newAreaIDevIDTestTPM(area))
+		tpm := newAreaIDevIDTestTPM(area)
+		server.SetTPM2Service(tpm)
 		for _, tt := range deviceKeyRESTCalls {
+			// A held IAK is refused, so the generate calls run on a TPM without one.
+			tpm.iakAttributesErr = nil
+			if tt.method == http.MethodPost {
+				tpm.iakAttributesErr = errors.New("IAK not found")
+			}
 			rr := executeRESTRequest(t, server, tt.method, tt.path, tt.body)
 			require.Equal(t, http.StatusOK, rr.Code, "%s: %s", tt.name, rr.Body)
 
@@ -471,11 +477,17 @@ func TestDeviceKeys_UnsupportedPublicArea(t *testing.T) {
 
 	t.Run("REST", func(t *testing.T) {
 		server := createTestRESTServer(t, nil)
-		server.SetTPM2Service(newAreaIDevIDTestTPM(area))
+		tpm := newAreaIDevIDTestTPM(area)
+		server.SetTPM2Service(tpm)
 		var log bytes.Buffer
 		server.logger = slog.New(slog.NewTextHandler(&log, nil))
 
 		for _, tt := range deviceKeyRESTCalls {
+			// A held IAK is refused, so the generate calls run on a TPM without one.
+			tpm.iakAttributesErr = nil
+			if tt.method == http.MethodPost {
+				tpm.iakAttributesErr = errors.New("IAK not found")
+			}
 			log.Reset()
 			rr := executeRESTRequest(t, server, tt.method, tt.path, tt.body)
 			require.Equal(t, http.StatusOK, rr.Code, "%s: %s", tt.name, rr.Body)

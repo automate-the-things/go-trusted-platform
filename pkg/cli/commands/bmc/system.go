@@ -35,7 +35,7 @@ func newSystemInfoCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Query system information from a server's Baseboard Management Controller.
 
 Returns manufacturer, model, serial number, BIOS version, BMC version,
-and power state.
+power state, and overall health status.
 
 Examples:
   platformctl bmc system-info \
@@ -89,6 +89,7 @@ func runSystemInfo(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 		BIOSVersion:  info.BIOSVersion,
 		BMCVersion:   info.FirmwareVersion,
 		PowerState:   string(info.PowerState),
+		Health:       info.Health,
 	}
 
 	commonFlags := getFlags()
@@ -103,5 +104,6 @@ func runSystemInfo(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	fmt.Fprintf(os.Stdout, "BIOS Version:  %s\n", resp.BIOSVersion)
 	fmt.Fprintf(os.Stdout, "BMC Version:   %s\n", resp.BMCVersion)
 	fmt.Fprintf(os.Stdout, "Power State:   %s\n", resp.PowerState)
+	fmt.Fprintf(os.Stdout, "Health:        %s\n", resp.Health)
 	return nil
 }
