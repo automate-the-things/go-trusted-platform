@@ -28,8 +28,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
-// Phase35Services bundles the four Phase 3.5 service pointers the MCP
-// provider needs to satisfy mcp.Phase35Provider. Fields may be nil, in which
+// Phase35Services bundles the ceremony, PIV, LUKS and FIDO2 service
+// pointers the MCP provider needs to satisfy mcp.Phase35Provider. Fields may be nil, in which
 // case the corresponding provider methods return the service-level
 // ErrXxxNotConfigured sentinel.
 type Phase35Services struct {
@@ -39,8 +39,8 @@ type Phase35Services struct {
 	FIDO2    *FIDO2Service
 }
 
-// phase35State holds the Phase 3.5 services behind a mutex so daemon startup
-// can wire them in post-construction without racing with MCP tool dispatch.
+// phase35State holds the ceremony, PIV, LUKS and FIDO2 services behind a mutex
+// so daemon startup can wire them in post-construction without racing with MCP tool dispatch.
 type phase35State struct {
 	mu       sync.RWMutex
 	services Phase35Services
@@ -65,8 +65,8 @@ func (p *MCPServiceProvider) SetPhase35Services(svcs Phase35Services) {
 	p.phase35.replace(svcs)
 }
 
-// Phase35Services returns a snapshot of the currently wired Phase 3.5
-// services. It is intended for introspection and tests.
+// Phase35Services returns a snapshot of the currently wired ceremony,
+// PIV, LUKS and FIDO2 services. It is intended for introspection and tests.
 func (p *MCPServiceProvider) Phase35Services() Phase35Services {
 	return p.phase35.snapshot()
 }
@@ -809,5 +809,5 @@ func decodePayload(encoded string) ([]byte, error) {
 
 // Compile-time interface compliance check: MCPServiceProvider must implement
 // the mcp.Phase35Provider optional interface so the MCP tool dispatcher can
-// type-assert and route Phase 3.5 calls to the daemon service layer.
+// type-assert and route ceremony, PIV, LUKS and FIDO2 calls to the daemon service layer.
 var _ mcp.Phase35Provider = (*MCPServiceProvider)(nil)

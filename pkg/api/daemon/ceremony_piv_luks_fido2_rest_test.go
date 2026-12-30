@@ -248,7 +248,7 @@ func TestRESTServer_SetFIDO2Service_Nil(t *testing.T) {
 }
 
 // =============================================================================
-// Error-translation covers Phase 3.5 not-configured → 503
+// Error-translation covers PIV, LUKS and FIDO2 not-configured → 503
 // =============================================================================
 
 func TestRESTServer_Phase35Errors_MapTo503(t *testing.T) {
