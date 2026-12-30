@@ -7,10 +7,10 @@
 # every guard test in the repository is listed here; every format version
 # constant in pkg/ and sdk/go/ is a listed surface or an internal entry.
 
-# frozen is false until the platform's version 1 release-candidate freeze.
-# Until then any surface may change with no compatibility or migration code,
-# and each change is a reviewed diff of its guard's golden file. The owner
-# sets it to true with the version 1 release candidate.
+# frozen is false until the production release of the platform's version 1.
+# Until then any surface may change, in a release candidate too, with no
+# compatibility or migration code, and each change is a reviewed diff of its
+# guard's golden file. The owner sets it to true with that release.
 frozen: false
 
 surfaces:
@@ -176,7 +176,10 @@ guards:
     status: built
     test: pkg/arch.TestPublicNames_EachKindMatchesItsFile
 
-# Format version constants that never leave one release: both the writer and
-# the reader ship in the same release, so a change needs no guard. Each entry
-# gives the reason.
-internal: []
+# Version constants that are no surface of their own. Either the format never
+# leaves one release: both the writer and the reader ship in the same release,
+# so a change needs no guard. Or the constant restates the version of a surface
+# listed above, and a test holds the two equal. Each entry gives the reason.
+internal:
+  - symbol: sdk/go/conformance/provider.WireVersion
+    reason: Restates the version of the surface grpc-wire-version for the provider suite, which cannot import pkg/api/wireversion from the SDK's module. pkg/api/wireversion/sdk_test.go holds the two equal.

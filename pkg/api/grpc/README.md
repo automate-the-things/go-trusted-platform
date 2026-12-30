@@ -258,14 +258,14 @@ for {
 
 ## API Versioning
 
-The API uses semantic versioning with the package version `platform.v1`. Breaking changes will result in a new package version (e.g., `platform.v2`).
+The API uses semantic versioning with the package version `platform.v1`. From the production release of version 1 a breaking change means a new package version (e.g., `platform.v2`), as [docs/public-surface/README.md](../../../docs/public-surface/README.md) states.
 
 ### Backward Compatibility
 
 When making changes:
 - Add new fields instead of modifying existing ones
 - Mark deprecated fields with comments
-- Maintain support for deprecated fields for at least 2 major versions
+- From the production release of version 1, keep a deprecated field until the next major version and through at least two minor releases, as [docs/public-surface/README.md](../../../docs/public-surface/README.md) states
 - Use reserved field numbers for removed fields
 
 Example (a made-up message, not one of the API):

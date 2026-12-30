@@ -490,7 +490,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `os.lockdown` / `os.lockdown-mode` | bool / `integrity`\|`confidentiality` | `true` / `confidentiality` |
 | `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go`), which nothing reads; no upgrade seal is created either way (§5) |
 | `os.enable-fido2` | bool | `false` |
-| `os.kernel-modules` | []string | — (needed on bare metal for `igb`, `ixgbe`, …) |
+| `os.kernel-modules` | []string | — (added to the modules every node loads, §8) |
 | `os.ima.*` | `IMAConfig` | policy `tcb`\|`appraise_tcb`\|`secure_boot`\|`critical_data`; appraise `off`\|`log`\|`enforce`\|`fix` |
 | `secure-boot.enabled` / `.enforce` | bool | — |
 | `secure-boot.resign-mode` | `remote` \| `local` | `remote` (applied by `Validate`) |
@@ -673,6 +673,22 @@ VICI socket exists after every boot. Both generated platformd scripts start
 `after charon`, and platformd runs as root, the socket's default owner
 ([sdn engineering](../sdn/engineering.md) §9.6).
 
+An installed node loads the modules its `/etc/modules` names at boot.
+`configureKernelModules` (`pkg/installer/alpine.go`) appends, each once, those
+of `os.kernel-modules` and `defaultKernelModules`, and `EnableServices` puts
+OpenRC's `modules` service, which reads the file, in the boot runlevel:
+
+| Module | Why every node loads it |
+|---|---|
+| `igb`, `ixgbe`, `e1000e`, `i40e`, `mlx5_core`, `bnxt_en` | The network drivers of common servers, modules in Alpine's kernels |
+| `fuse` | `/dev/fuse`, through which the mount client serves a share of files. A module in Alpine's kernels |
+
+`fuse` is built into the platform's own kernels (`CONFIG_FUSE_FS=y`,
+`build/docker/kernel-config/platform-required.config`). The line is no error
+there: the kernel's module tree carries `modules.builtin`, which names it, so
+`modprobe` succeeds and loads nothing. The service runs `modprobe -q` and does
+not fail on a name the kernel lacks, such as a network driver that is not built.
+
 `os.services` (`OSConfig.Services`) names more services for the default
 runlevel. They are appended after that list, under the same init-script rule.
 The factory-image target sets it from `InstallerOverrides.ExtraServices`; the
@@ -841,6 +857,19 @@ Neither the enrollment client nor the device configuration fetcher's
 control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
 the enroll-01 step refuses (`no enrollment client is configured`) and the
 attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
+
+`ACMEIdentityClient` (`nbd_overlay_acme.go`) is the enrollment client for a
+node in its initrd. It needs the node's TPM, which must hold its EK
+certificate, the control plane's `https` address, the CA bundle and the node's
+own address; it uses no datastore and writes no file. While the TPM holds an
+IDevID certificate that is valid and is for its IDevID key, the client returns
+that one and sends nothing. Otherwise it makes an ACME account key in memory,
+orders with `enroll-01`, answers the challenge on the node's address at port
+8080, and gives the IAK and IDevID certificates to the TPM, in place of ones
+that have ended. The CA bundle is its only source of trust: an address that is
+not `https`, or a bundle with no certificate in it, is refused before any
+connection, and a server the bundle does not verify is refused in the TLS
+handshake. A failure is an `IdentityEnrollError`, which names the step.
 
 ### The installer target `nbd`
 

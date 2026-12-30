@@ -295,6 +295,80 @@ func testVIP() VIP {
 	}
 }
 
+// family is one IP version of the suites. A test writes its addresses in IPv4
+// and gets them in the version it runs for, so both versions meet the same
+// assertions.
+type family struct {
+	v6 bool
+
+	// ethType, src and dst are the match names the flows must have.
+	ethType, src, dst string
+}
+
+var (
+	ipv4 = family{ethType: "0x0800", src: "nw_src", dst: "nw_dst"}
+	ipv6 = family{v6: true, ethType: "0x86dd", src: "ipv6_src", dst: "ipv6_dst"}
+)
+
+// perFamily runs a test for each IP version.
+func perFamily(t *testing.T, test func(*testing.T, family)) {
+	t.Helper()
+	t.Run("ipv4", func(t *testing.T) { test(t, ipv4) })
+	t.Run("ipv6", func(t *testing.T) { test(t, ipv6) })
+}
+
+// other returns the other IP version.
+func (f family) other() family {
+	if f.v6 {
+		return ipv4
+	}
+	return ipv6
+}
+
+// addr maps an IPv4 address: a.b.c.d is 2001:db8:b:c::d in IPv6.
+func (f family) addr(v4 string) netip.Addr {
+	addr := netip.MustParseAddr(v4)
+	if !f.v6 {
+		return addr
+	}
+	o := addr.As4()
+	return netip.MustParseAddr(fmt.Sprintf("2001:db8:%d:%d::%d", o[1], o[2], o[3]))
+}
+
+func (f family) addrPort(v4 string) netip.AddrPort {
+	ap := netip.MustParseAddrPort(v4)
+	return netip.AddrPortFrom(f.addr(ap.Addr().String()), ap.Port())
+}
+
+// prefix maps an IPv4 /24 to an IPv6 /64.
+func (f family) prefix(v4 string) netip.Prefix {
+	prefix := netip.MustParsePrefix(v4)
+	if !f.v6 {
+		return prefix
+	}
+	return netip.PrefixFrom(f.addr(prefix.Addr().String()), 64)
+}
+
+// natText is an address as a nat() argument has it.
+func (f family) natText(v4 string) string {
+	if f.v6 {
+		return "[" + f.addr(v4).String() + "]"
+	}
+	return v4
+}
+
+// mapped returns a VIP written in IPv4 in the family's version.
+func (f family) mapped(v VIP) VIP {
+	v.Address = f.addr(v.Address.String())
+	for i := range v.Backends {
+		v.Backends[i].Address = f.addr(v.Backends[i].Address.String())
+	}
+	return v
+}
+
+func (f family) vip() VIP       { return f.mapped(testVIP()) }
+func (f family) secondVIP() VIP { return f.mapped(secondVIP()) }
+
 // testDeps builds a full fake dependency set with one configured VIP.
 func testDeps(vips ...VIP) (Deps, *fakeController, *fakeOVS, *fakeGroups) {
 	ovsClient := &fakeOVS{}
@@ -387,8 +461,10 @@ func TestNewAppliesDefaults(t *testing.T) {
 	}
 }
 
-func TestStartInstallsPipeline(t *testing.T) {
-	deps, controller, _, groups := testDeps(testVIP())
+func TestStartInstallsPipeline(t *testing.T) { perFamily(t, testStartInstallsPipeline) }
+
+func testStartInstallsPipeline(t *testing.T, f family) {
+	deps, controller, _, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
 	rules := controller.allRules()
@@ -402,7 +478,7 @@ func TestStartInstallsPipeline(t *testing.T) {
 	var haveDivert, haveDispatch, haveMissT26 bool
 	for _, r := range rules {
 		if r.Table == 20 && r.Priority == prioLBDivert &&
-			strings.Contains(r.Match, "nw_dst=198.19.100.10") && strings.Contains(r.Match, "tp_dst=443") {
+			strings.Contains(r.Match, "dl_type="+f.ethType+",nw_proto=6,"+f.dst+"="+f.addr("198.19.100.10").String()+",") && strings.Contains(r.Match, "tp_dst=443") {
 			haveDivert = true
 			if !strings.Contains(r.Actions, "ct(table=26,zone=") || !strings.HasSuffix(r.Actions, ",nat)") {
 				t.Errorf("divert actions = %q", r.Actions)
@@ -431,10 +507,10 @@ func TestStartInstallsPipeline(t *testing.T) {
 		t.Errorf("missing pipeline flows: divert=%v dispatch=%v missT26=%v",
 			haveDivert, haveDispatch, haveMissT26)
 	}
-	assertReplyPath(t, svc, rules, testVIP())
+	assertReplyPath(t, f, svc, rules, f.vip())
 
 	// One select group with one bucket per backend.
-	status, err := svc.GetVIP(ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"))
+	status, err := svc.GetVIP(ProtocolTCP, f.addrPort("198.19.100.10:443"))
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
 	}
@@ -449,7 +525,9 @@ func TestStartInstallsPipeline(t *testing.T) {
 	}
 }
 
-func TestStartErrors(t *testing.T) {
+func TestStartErrors(t *testing.T) { perFamily(t, testStartErrors) }
+
+func testStartErrors(t *testing.T, f family) {
 	t.Run("already started", func(t *testing.T) {
 		deps, _, _, _ := testDeps()
 		svc := startService(t, deps)
@@ -472,7 +550,7 @@ func TestStartErrors(t *testing.T) {
 	})
 
 	t.Run("group add failure", func(t *testing.T) {
-		deps, _, _, groups := testDeps(testVIP())
+		deps, _, _, groups := testDeps(f.vip())
 		groups.addErr = errors.New("group rejected")
 		svc, err := New(deps)
 		if err != nil {
@@ -485,7 +563,7 @@ func TestStartErrors(t *testing.T) {
 	})
 
 	t.Run("flow install failure", func(t *testing.T) {
-		deps, controller, _, _ := testDeps(testVIP())
+		deps, controller, _, _ := testDeps(f.vip())
 		controller.installErr = errors.New("switch rejected")
 		svc, err := New(deps)
 		if err != nil {
@@ -498,7 +576,7 @@ func TestStartErrors(t *testing.T) {
 	})
 
 	t.Run("sweep failure", func(t *testing.T) {
-		deps, _, ovsClient, _ := testDeps(testVIP())
+		deps, _, ovsClient, _ := testDeps(f.vip())
 		statsErr := errors.New("flow stats unavailable")
 		ovsClient.statsErr = statsErr
 		svc, err := New(deps)
@@ -525,7 +603,11 @@ func TestStartErrors(t *testing.T) {
 // (a VIP deleted meanwhile) while re-stamping the ones it keeps, and
 // leave another service's flows alone.
 func TestStartSweepsAPreviousProcessFlows(t *testing.T) {
-	deps, controller, ovsClient, _ := testDeps(testVIP(), secondVIP())
+	perFamily(t, testStartSweepsAPreviousProcessFlows)
+}
+
+func testStartSweepsAPreviousProcessFlows(t *testing.T, f family) {
+	deps, controller, ovsClient, _ := testDeps(f.vip(), f.secondVIP())
 	previous, err := New(deps)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -541,7 +623,7 @@ func TestStartSweepsAPreviousProcessFlows(t *testing.T) {
 	// second VIP, on the same bridge and group table.
 	next := deps
 	next.Allocator = ct.NewZoneAllocator(nil)
-	next.Config.VIPs = []VIP{testVIP()}
+	next.Config.VIPs = []VIP{f.vip()}
 	svc, err := New(next)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -577,7 +659,7 @@ func TestStartSweepsAPreviousProcessFlows(t *testing.T) {
 		if cookieOf(flow.Cookie) != current {
 			t.Errorf("flow %+v kept a previous generation", flow)
 		}
-		if strings.Contains(flow.Match, "198.19.100.11") || strings.Contains(flow.Actions, "198.19.100.11") {
+		if strings.Contains(flow.Match, f.addr("198.19.100.11").String()) || strings.Contains(flow.Actions, f.addr("198.19.100.11").String()) {
 			t.Errorf("the removed VIP's flow %+v survived the restart", flow)
 		}
 	}
@@ -593,7 +675,11 @@ func TestStartSweepsAPreviousProcessFlows(t *testing.T) {
 }
 
 func TestStartRecoversExistingGroupsAndPrunesStale(t *testing.T) {
-	deps, _, _, groups := testDeps(testVIP())
+	perFamily(t, testStartRecoversExistingGroupsAndPrunesStale)
+}
+
+func testStartRecoversExistingGroupsAndPrunesStale(t *testing.T, f family) {
+	deps, _, _, groups := testDeps(f.vip())
 
 	// Compute the deterministic ID the VIP will claim so the fake can
 	// pre-populate it (simulating a daemon restart) plus one stale group.
@@ -601,7 +687,7 @@ func TestStartRecoversExistingGroupsAndPrunesStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	claimedID, err := probe.groupIDFor(testVIP().key())
+	claimedID, err := probe.groupIDFor(f.vip().key())
 	if err != nil {
 		t.Fatalf("groupIDFor: %v", err)
 	}
@@ -635,11 +721,13 @@ func TestStartRecoversExistingGroupsAndPrunesStale(t *testing.T) {
 	}
 }
 
-func TestStopTearsDownPipeline(t *testing.T) {
-	deps, _, ovsClient, groups := testDeps(testVIP())
+func TestStopTearsDownPipeline(t *testing.T) { perFamily(t, testStopTearsDownPipeline) }
+
+func testStopTearsDownPipeline(t *testing.T, f family) {
+	deps, _, ovsClient, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
-	status, err := svc.GetVIP(ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"))
+	status, err := svc.GetVIP(ProtocolTCP, f.addrPort("198.19.100.10:443"))
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
 	}
@@ -689,11 +777,13 @@ func TestStopErrors(t *testing.T) {
 	})
 }
 
-func TestAddAndRemoveVIP(t *testing.T) {
+func TestAddAndRemoveVIP(t *testing.T) { perFamily(t, testAddAndRemoveVIP) }
+
+func testAddAndRemoveVIP(t *testing.T, f family) {
 	deps, _, ovsClient, groups := testDeps()
 	svc := startService(t, deps)
 
-	vip := testVIP()
+	vip := f.vip()
 	if err := svc.AddVIP(context.Background(), vip); err != nil {
 		t.Fatalf("AddVIP: %v", err)
 	}
@@ -709,7 +799,7 @@ func TestAddAndRemoveVIP(t *testing.T) {
 		t.Errorf("effective algorithm = %q", vips[0].VIP.Algorithm)
 	}
 
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 	if err := svc.RemoveVIP(context.Background(), ProtocolTCP, addr); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
@@ -737,26 +827,28 @@ func TestAddAndRemoveVIP(t *testing.T) {
 	}
 }
 
-func TestAddVIPValidation(t *testing.T) {
+func TestAddVIPValidation(t *testing.T) { perFamily(t, testAddVIPValidation) }
+
+func testAddVIPValidation(t *testing.T, f family) {
 	deps, _, _, _ := testDeps()
 	svc := startService(t, deps)
 
-	bad := testVIP()
+	bad := f.vip()
 	bad.Protocol = "sctp"
 	if err := svc.AddVIP(context.Background(), bad); !errors.Is(err, ErrInvalidProtocol) {
 		t.Fatalf("AddVIP = %v, want ErrInvalidProtocol", err)
 	}
 
-	leastConn := testVIP()
+	leastConn := f.vip()
 	leastConn.Algorithm = "least-conn"
 	if err := svc.AddVIP(context.Background(), leastConn); !errors.Is(err, ErrAlgorithmUnsupported) {
 		t.Fatalf("AddVIP = %v, want ErrAlgorithmUnsupported", err)
 	}
 
-	tooMany := testVIP()
+	tooMany := f.vip()
 	for i := 0; i < 20; i++ {
 		tooMany.Backends = append(tooMany.Backends, Backend{
-			Address: netip.MustParseAddr(fmt.Sprintf("198.18.3.%d", i+1)), Port: 80,
+			Address: f.addr(fmt.Sprintf("198.18.3.%d", i+1)), Port: 80,
 		})
 	}
 	if err := svc.AddVIP(context.Background(), tooMany); !errors.Is(err, ErrTooManyBackends) {
@@ -764,25 +856,27 @@ func TestAddVIPValidation(t *testing.T) {
 	}
 }
 
-func TestVIPOperationsRequireStart(t *testing.T) {
+func TestVIPOperationsRequireStart(t *testing.T) { perFamily(t, testVIPOperationsRequireStart) }
+
+func testVIPOperationsRequireStart(t *testing.T, f family) {
 	deps, _, _, _ := testDeps()
 	svc, err := New(deps)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 
-	if err := svc.AddVIP(ctx, testVIP()); !errors.Is(err, ErrNotStarted) {
+	if err := svc.AddVIP(ctx, f.vip()); !errors.Is(err, ErrNotStarted) {
 		t.Errorf("AddVIP = %v", err)
 	}
 	if err := svc.RemoveVIP(ctx, ProtocolTCP, addr); !errors.Is(err, ErrNotStarted) {
 		t.Errorf("RemoveVIP = %v", err)
 	}
-	if err := svc.SetBackends(ctx, ProtocolTCP, addr, testVIP().Backends); !errors.Is(err, ErrNotStarted) {
+	if err := svc.SetBackends(ctx, ProtocolTCP, addr, f.vip().Backends); !errors.Is(err, ErrNotStarted) {
 		t.Errorf("SetBackends = %v", err)
 	}
-	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, netip.MustParseAddrPort("198.18.1.5:8443"), false); !errors.Is(err, ErrNotStarted) {
+	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, f.addrPort("198.18.1.5:8443"), false); !errors.Is(err, ErrNotStarted) {
 		t.Errorf("SetBackendHealth = %v", err)
 	}
 	if err := svc.Reconcile(ctx); !errors.Is(err, ErrNotStarted) {
@@ -790,11 +884,13 @@ func TestVIPOperationsRequireStart(t *testing.T) {
 	}
 }
 
-func TestSetBackendHealthRebuildsGroup(t *testing.T) {
-	deps, _, _, groups := testDeps(testVIP())
+func TestSetBackendHealthRebuildsGroup(t *testing.T) { perFamily(t, testSetBackendHealthRebuildsGroup) }
+
+func testSetBackendHealthRebuildsGroup(t *testing.T, f family) {
+	deps, _, _, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 	status, err := svc.GetVIP(ProtocolTCP, addr)
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
@@ -802,7 +898,7 @@ func TestSetBackendHealthRebuildsGroup(t *testing.T) {
 	ctx := context.Background()
 
 	// Demote one backend: one bucket remains.
-	b1 := netip.MustParseAddrPort("198.18.1.5:8443")
+	b1 := f.addrPort("198.18.1.5:8443")
 	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, b1, false); err != nil {
 		t.Fatalf("SetBackendHealth: %v", err)
 	}
@@ -811,7 +907,7 @@ func TestSetBackendHealthRebuildsGroup(t *testing.T) {
 	}
 
 	// Demote the second: zero buckets — fail closed for new connections.
-	b2 := netip.MustParseAddrPort("198.18.1.6:8443")
+	b2 := f.addrPort("198.18.1.6:8443")
 	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, b2, false); err != nil {
 		t.Fatalf("SetBackendHealth: %v", err)
 	}
@@ -854,23 +950,25 @@ func TestSetBackendHealthRebuildsGroup(t *testing.T) {
 	}
 }
 
-func TestSetBackendHealthErrors(t *testing.T) {
-	deps, _, _, groups := testDeps(testVIP())
+func TestSetBackendHealthErrors(t *testing.T) { perFamily(t, testSetBackendHealthErrors) }
+
+func testSetBackendHealthErrors(t *testing.T, f family) {
+	deps, _, _, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 
-	if err := svc.SetBackendHealth(ctx, ProtocolTCP, netip.MustParseAddrPort("198.19.9.9:1"), netip.MustParseAddrPort("198.18.1.5:8443"), false); !errors.Is(err, ErrVIPNotFound) {
+	if err := svc.SetBackendHealth(ctx, ProtocolTCP, f.addrPort("198.19.9.9:1"), f.addrPort("198.18.1.5:8443"), false); !errors.Is(err, ErrVIPNotFound) {
 		t.Errorf("unknown VIP = %v, want ErrVIPNotFound", err)
 	}
-	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, netip.MustParseAddrPort("198.19.9.9:1"), false); !errors.Is(err, ErrBackendNotFound) {
+	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, f.addrPort("198.19.9.9:1"), false); !errors.Is(err, ErrBackendNotFound) {
 		t.Errorf("unknown backend = %v, want ErrBackendNotFound", err)
 	}
 
 	// Group modify failure rolls the health flip back.
 	groups.modErr = errors.New("of down")
-	b1 := netip.MustParseAddrPort("198.18.1.5:8443")
+	b1 := f.addrPort("198.18.1.5:8443")
 	var opErr *OpError
 	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, b1, false); !errors.As(err, &opErr) || opErr.Op != "group-modify" {
 		t.Fatalf("SetBackendHealth = %v, want group-modify OpError", err)
@@ -887,23 +985,25 @@ func TestSetBackendHealthErrors(t *testing.T) {
 	}
 }
 
-func TestSetBackends(t *testing.T) {
-	deps, _, _, groups := testDeps(testVIP())
+func TestSetBackends(t *testing.T) { perFamily(t, testSetBackends) }
+
+func testSetBackends(t *testing.T, f family) {
+	deps, _, _, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 
 	// Mark an existing backend unhealthy so we can verify health survives
 	// the backend-set replacement.
-	b1 := netip.MustParseAddrPort("198.18.1.5:8443")
+	b1 := f.addrPort("198.18.1.5:8443")
 	if err := svc.SetBackendHealth(ctx, ProtocolTCP, addr, b1, false); err != nil {
 		t.Fatalf("SetBackendHealth: %v", err)
 	}
 
 	replacement := []Backend{
-		{Address: netip.MustParseAddr("198.18.1.5"), Port: 8443},
-		{Address: netip.MustParseAddr("198.18.1.7"), Port: 9000, Weight: 3},
+		{Address: f.addr("198.18.1.5"), Port: 8443},
+		{Address: f.addr("198.18.1.7"), Port: 9000, Weight: 3},
 	}
 	if err := svc.SetBackends(ctx, ProtocolTCP, addr, replacement); err != nil {
 		t.Fatalf("SetBackends: %v", err)
@@ -937,14 +1037,14 @@ func TestSetBackends(t *testing.T) {
 	if err := svc.SetBackends(ctx, ProtocolTCP, addr, nil); !errors.Is(err, ErrNoBackends) {
 		t.Errorf("SetBackends(nil) = %v, want ErrNoBackends", err)
 	}
-	if err := svc.SetBackends(ctx, ProtocolTCP, netip.MustParseAddrPort("198.19.9.9:1"), replacement); !errors.Is(err, ErrVIPNotFound) {
+	if err := svc.SetBackends(ctx, ProtocolTCP, f.addrPort("198.19.9.9:1"), replacement); !errors.Is(err, ErrVIPNotFound) {
 		t.Errorf("SetBackends unknown VIP = %v, want ErrVIPNotFound", err)
 	}
 
 	// Group failures roll the replacement back.
 	groups.modErr = errors.New("of down")
 	var opErr *OpError
-	if err := svc.SetBackends(ctx, ProtocolTCP, addr, testVIP().Backends); !errors.As(err, &opErr) || opErr.Op != "group-modify" {
+	if err := svc.SetBackends(ctx, ProtocolTCP, addr, f.vip().Backends); !errors.As(err, &opErr) || opErr.Op != "group-modify" {
 		t.Fatalf("SetBackends = %v, want group-modify OpError", err)
 	}
 	groups.modErr = nil
@@ -958,7 +1058,11 @@ func TestSetBackends(t *testing.T) {
 }
 
 func TestReconcileReinstallsFlowsAndGroups(t *testing.T) {
-	deps, controller, _, groups := testDeps(testVIP())
+	perFamily(t, testReconcileReinstallsFlowsAndGroups)
+}
+
+func testReconcileReinstallsFlowsAndGroups(t *testing.T, f family) {
+	deps, controller, _, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 
 	controller.mu.Lock()
@@ -990,8 +1094,10 @@ func TestReconcileReinstallsFlowsAndGroups(t *testing.T) {
 	}
 }
 
-func TestHealthSnapshot(t *testing.T) {
-	deps, _, _, _ := testDeps(testVIP())
+func TestHealthSnapshot(t *testing.T) { perFamily(t, testHealthSnapshot) }
+
+func testHealthSnapshot(t *testing.T, f family) {
+	deps, _, _, _ := testDeps(f.vip())
 	svc := startService(t, deps)
 
 	h := svc.Health()
@@ -999,8 +1105,8 @@ func TestHealthSnapshot(t *testing.T) {
 		t.Errorf("Health = %+v", h)
 	}
 
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
-	if err := svc.SetBackendHealth(context.Background(), ProtocolTCP, addr, netip.MustParseAddrPort("198.18.1.5:8443"), false); err != nil {
+	addr := f.addrPort("198.19.100.10:443")
+	if err := svc.SetBackendHealth(context.Background(), ProtocolTCP, addr, f.addrPort("198.18.1.5:8443"), false); err != nil {
 		t.Fatalf("SetBackendHealth: %v", err)
 	}
 	h = svc.Health()
@@ -1013,13 +1119,17 @@ func TestHealthSnapshot(t *testing.T) {
 }
 
 func TestGroupIDDeterminismAndCollisionProbing(t *testing.T) {
+	perFamily(t, testGroupIDDeterminismAndCollisionProbing)
+}
+
+func testGroupIDDeterminismAndCollisionProbing(t *testing.T, f family) {
 	deps, _, _, _ := testDeps()
 	svc, err := New(deps)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	key := testVIP().key()
+	key := f.vip().key()
 	id1, err := svc.groupIDFor(key)
 	if err != nil {
 		t.Fatalf("groupIDFor: %v", err)
@@ -1034,7 +1144,7 @@ func TestGroupIDDeterminismAndCollisionProbing(t *testing.T) {
 
 	// Occupy the deterministic slot with another VIP: probing yields the
 	// next free ID.
-	svc.vips[vipKey{proto: "tcp", addr: netip.MustParseAddr("198.18.0.99"), port: 1}] = &vipState{groupID: id1}
+	svc.vips[vipKey{proto: "tcp", addr: f.addr("198.18.0.99"), port: 1}] = &vipState{groupID: id1}
 	id3, err := svc.groupIDFor(key)
 	if err != nil {
 		t.Fatalf("groupIDFor: %v", err)
@@ -1070,7 +1180,9 @@ func TestGroupIDDeterminismAndCollisionProbing(t *testing.T) {
 //	c6120105                  198.18.1.5
 //	1f90                      port 8080
 //	0000                      pad to 8
-func TestBucketActionEncoding(t *testing.T) {
+func TestBucketActionEncoding(t *testing.T) { perFamily(t, testBucketActionEncoding) }
+
+func testBucketActionEncoding(t *testing.T, f family) {
 	svc, err := New(func() Deps { d, _, _, _ := testDeps(); return d }())
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -1078,13 +1190,13 @@ func TestBucketActionEncoding(t *testing.T) {
 
 	state := &vipState{
 		vip: VIP{
-			Address:  netip.MustParseAddr("198.19.100.10"),
+			Address:  f.addr("198.19.100.10"),
 			Port:     443,
 			Protocol: ProtocolTCP,
-			Backends: []Backend{{Address: netip.MustParseAddr("198.18.1.5"), Port: 8080}},
+			Backends: []Backend{{Address: f.addr("198.18.1.5"), Port: 8080}},
 		},
 		groupID: GroupIDBase,
-		healthy: map[netip.AddrPort]bool{netip.MustParseAddrPort("198.18.1.5:8080"): true},
+		healthy: map[netip.AddrPort]bool{f.addrPort("198.18.1.5:8080"): true},
 	}
 
 	svc.connectionZone = 42
@@ -1108,10 +1220,60 @@ func TestBucketActionEncoding(t *testing.T) {
 	}
 	// ct(commit,zone=42,nat(dst=198.18.1.5:8080),table=28): the bucket
 	// recirculates into the hairpin stage, not straight to table 30.
-	const golden = "ffff0030000023200023000100000000002a1c0000000000" +
+	golden := "ffff0030000023200023000100000000002a1c0000000000" +
 		"ffff0018000023200024000000020011c61201051f900000"
+	if f.v6 {
+		// ct(commit,zone=42,nat(dst=[2001:db8:18:1::5]:8080),table=28): 64
+		// bytes, whose NAT action is 40 long and has range_present =
+		// IPv6_MIN | PROTO_MIN, 16 address bytes, the port and 6 of padding.
+		golden = "ffff0040000023200023000100000000002a1c0000000000" +
+			"ffff002800002320002400000002001420010db80018000100000000000000051f90000000000000"
+	}
 	if got := hex.EncodeToString(data); got != golden {
 		t.Errorf("bucket action bytes:\n got  %s\n want %s", got, golden)
+	}
+}
+
+// TestIPv4PipelineIsPinned holds the flows, the zone key and the group ID of
+// an IPv4 VIP to the values a running gateway has on its bridge.
+func TestIPv4PipelineIsPinned(t *testing.T) {
+	deps, controller, _, _ := testDeps(testVIP())
+	deps.Config.HairpinPrefixes = []netip.Prefix{netip.MustParsePrefix("198.18.1.0/24")}
+	svc := startService(t, deps)
+	status, err := svc.GetVIP(ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"))
+	if err != nil {
+		t.Fatalf("GetVIP: %v", err)
+	}
+	if got, want := status.GroupID, uint32(0x4c420011); got != want {
+		t.Errorf("group ID = 0x%x, want 0x%x", got, want)
+	}
+	if got, want := testVIP().key().String(), "tcp/198.19.100.10:443"; got != want {
+		t.Errorf("zone key = %q, want %q", got, want)
+	}
+	var got []string
+	for _, r := range controller.allRules() {
+		got = append(got, fmt.Sprintf("table=%d,priority=%d,%s actions=%s", r.Table, r.Priority, r.Match, r.Actions))
+	}
+	want := []string{
+		"table=20,priority=250,dl_type=0x0800,nw_proto=6,nw_dst=198.19.100.10,tp_dst=443 actions=load:0x11->NXM_NX_REG1[16..31],ct(table=26,zone=38478,nat)",
+		"table=26,priority=200,ct_state=+new+trk,dl_type=0x0800,nw_proto=6,nw_dst=198.19.100.10,tp_dst=443 actions=group:1279393809",
+		"table=28,priority=200,ct_state=+new+trk,reg1=0x110000/0xffff0000,dl_type=0x0800,nw_src=198.18.1.0/24 actions=ct(commit,zone=46007,nat(src=198.19.100.10),table=30)",
+		"table=28,priority=200,ct_state=+est+trk,reg1=0x110000/0xffff0000,dl_type=0x0800,nw_src=198.18.1.0/24 actions=ct(zone=46007,nat,table=30)",
+		"table=20,priority=260,reg1=0/0x1,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.5,tp_src=8443 actions=load:1->NXM_NX_REG1[0],ct(table=29,zone=46007,nat)",
+		"table=29,priority=200,ct_zone=46007,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.5,tp_src=8443 actions=ct(table=29,zone=38478,nat)",
+		"table=20,priority=260,reg1=0/0x1,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.6,tp_src=8443 actions=load:1->NXM_NX_REG1[0],ct(table=29,zone=46007,nat)",
+		"table=29,priority=200,ct_zone=46007,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.6,tp_src=8443 actions=ct(table=29,zone=38478,nat)",
+		"table=26,priority=400,ct_state=+inv+trk actions=drop",
+		"table=26,priority=300,ct_state=+est+trk actions=goto_table:28",
+		"table=26,priority=300,ct_state=+rel+trk actions=goto_table:28",
+		"table=26,priority=0, actions=drop",
+		"table=28,priority=0, actions=goto_table:30",
+		"table=29,priority=100,ct_state=+est+rpl+trk actions=goto_table:30",
+		"table=29,priority=0, actions=resubmit(,20)",
+		"table=10,priority=3, actions=goto_table:20",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("flows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -1129,7 +1291,7 @@ func rulesIn(rules []zoneflows.FlowRule, table, priority int) []zoneflows.FlowRu
 // assertReplyPath checks the #718 half of a VIP's pipeline. Without the
 // reply divert a backend's reply never meets the VIP's conntrack zone and
 // reaches the client from the backend's address, which the client drops.
-func assertReplyPath(t *testing.T, svc *Service, rules []zoneflows.FlowRule, vip VIP) {
+func assertReplyPath(t *testing.T, f family, svc *Service, rules []zoneflows.FlowRule, vip VIP) {
 	t.Helper()
 	status, err := svc.GetVIP(vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port))
 	if err != nil {
@@ -1149,7 +1311,7 @@ func assertReplyPath(t *testing.T, svc *Service, rules []zoneflows.FlowRule, vip
 			len(diverts), len(undnat), len(vip.Backends))
 	}
 	for i, b := range vip.Backends {
-		source := fmt.Sprintf("dl_type=0x0800,nw_proto=6,nw_src=%s,tp_src=%d", b.Address, b.Port)
+		source := fmt.Sprintf("dl_type=%s,nw_proto=6,%s=%s,tp_src=%d", f.ethType, f.src, b.Address, b.Port)
 		if want := "reg1=0/0x1," + source; diverts[i].Match != want {
 			t.Errorf("reply divert match = %q, want %q", diverts[i].Match, want)
 		}
@@ -1192,13 +1354,17 @@ func assertReplyPath(t *testing.T, svc *Service, rules []zoneflows.FlowRule, vip
 // connection from a hairpin prefix is source-NATed to the VIP in the shared
 // hairpin zone, committed on its first packet and applied to the rest.
 func TestHairpinPrefixesSourceNATToTheVIP(t *testing.T) {
-	deps, controller, _, _ := testDeps(testVIP())
+	perFamily(t, testHairpinPrefixesSourceNATToTheVIP)
+}
+
+func testHairpinPrefixesSourceNATToTheVIP(t *testing.T, f family) {
+	deps, controller, _, _ := testDeps(f.vip())
 	deps.Config.HairpinPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("198.18.1.0/24"),
-		netip.MustParsePrefix("203.0.113.9/24"), // installed masked
+		f.prefix("198.18.1.0/24"),
+		f.prefix("203.0.113.9/24"), // installed masked
 	}
 	svc := startService(t, deps)
-	status, err := svc.GetVIP(ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"))
+	status, err := svc.GetVIP(ProtocolTCP, f.addrPort("198.19.100.10:443"))
 	if err != nil {
 		t.Fatalf("GetVIP: %v", err)
 	}
@@ -1207,13 +1373,13 @@ func TestHairpinPrefixesSourceNATToTheVIP(t *testing.T) {
 	if len(hairpin) != 4 {
 		t.Fatalf("hairpin flows = %d, want a commit and an established flow per prefix", len(hairpin))
 	}
-	for i, src := range []string{"198.18.1.0/24", "203.0.113.0/24"} {
-		source := fmt.Sprintf("reg1=0x%x/0xffff0000,dl_type=0x0800,nw_src=%s", status.GroupID<<16, src)
+	for i, src := range []netip.Prefix{f.prefix("198.18.1.0/24"), f.prefix("203.0.113.0/24")} {
+		source := fmt.Sprintf("reg1=0x%x/0xffff0000,dl_type=%s,%s=%s", status.GroupID<<16, f.ethType, f.src, src)
 		commit, est := hairpin[2*i], hairpin[2*i+1]
 		if commit.Match != "ct_state=+new+trk,"+source {
 			t.Errorf("hairpin commit match = %q", commit.Match)
 		}
-		if want := fmt.Sprintf("ct(commit,zone=%d,nat(src=198.19.100.10),table=30)", svc.hairpinZone); commit.Actions != want {
+		if want := fmt.Sprintf("ct(commit,zone=%d,nat(src=%s),table=30)", svc.hairpinZone, f.natText("198.19.100.10")); commit.Actions != want {
 			t.Errorf("hairpin commit actions = %q, want %q", commit.Actions, want)
 		}
 		if est.Match != "ct_state=+est+trk,"+source {
@@ -1225,8 +1391,110 @@ func TestHairpinPrefixesSourceNATToTheVIP(t *testing.T) {
 	}
 }
 
-func TestNoHairpinPrefixesNoSourceNAT(t *testing.T) {
-	deps, controller, _, _ := testDeps(testVIP())
+// TestHairpinPrefixes_OnlyTheVIPsFamily: the prefixes of both versions stand
+// in one list, and a VIP gets the source NAT flows of its own version's.
+func TestHairpinPrefixes_OnlyTheVIPsFamily(t *testing.T) {
+	deps, controller, _, _ := testDeps(ipv4.vip(), ipv6.vip())
+	deps.Config.HairpinPrefixes = []netip.Prefix{ipv6.prefix("198.18.1.0/24"), ipv4.prefix("198.18.1.0/24")}
+	svc := startService(t, deps)
+	hairpin := rulesIn(controller.allRules(), int(modes.TableLBHairpin), prioLBHairpin)
+	if len(hairpin) != 4 {
+		t.Fatalf("hairpin flows = %+v, want a commit and an established flow per VIP", hairpin)
+	}
+	for _, f := range []family{ipv4, ipv6} {
+		status, err := svc.GetVIP(ProtocolTCP, f.addrPort("198.19.100.10:443"))
+		if err != nil {
+			t.Fatalf("GetVIP: %v", err)
+		}
+		source := fmt.Sprintf("reg1=0x%x/0xffff0000,dl_type=%s,%s=%s", status.GroupID<<16, f.ethType, f.src, f.prefix("198.18.1.0/24"))
+		var states []string
+		for _, r := range hairpin {
+			if state, ok := strings.CutSuffix(r.Match, source); ok {
+				states = append(states, state)
+			}
+		}
+		if got := strings.Join(states, " "); got != "ct_state=+new+trk, ct_state=+est+trk," {
+			t.Errorf("source NAT flows of %s = %q in %+v", status.VIP.Address, got, hairpin)
+		}
+	}
+}
+
+// TestBothFamiliesOfOneService: a service with both versions is two VIPs of
+// one port. They share the zones and nothing else, so one goes without the
+// other.
+func TestBothFamiliesOfOneService(t *testing.T) {
+	deps, _, ovsClient, groups := testDeps(ipv4.vip(), ipv6.vip())
+	svc := startService(t, deps)
+	v4, err := svc.GetVIP(ProtocolTCP, ipv4.addrPort("198.19.100.10:443"))
+	if err != nil {
+		t.Fatalf("GetVIP: %v", err)
+	}
+	v6, err := svc.GetVIP(ProtocolTCP, ipv6.addrPort("198.19.100.10:443"))
+	if err != nil {
+		t.Fatalf("GetVIP: %v", err)
+	}
+	if v4.GroupID == v6.GroupID || v4.CTZone != v6.CTZone {
+		t.Errorf("groups 0x%x and 0x%x, zones %d and %d; want two groups and one zone", v4.GroupID, v6.GroupID, v4.CTZone, v6.CTZone)
+	}
+	flowsOf := func(f family) int {
+		n := 0
+		for _, flow := range ovsClient.flowsUnder(CookieLoadBalancer) {
+			if strings.Contains(flow.Match, "dl_type="+f.ethType) {
+				n++
+			}
+		}
+		return n
+	}
+	// A divert, a dispatch and two reply flows for each of two backends.
+	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != 6 || b != 6 {
+		t.Errorf("flows = %d IPv4 and %d IPv6, want 6 each", a, b)
+	}
+
+	if err := svc.RemoveVIP(context.Background(), ProtocolTCP, ipv4.addrPort("198.19.100.10:443")); err != nil {
+		t.Fatalf("RemoveVIP: %v", err)
+	}
+	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != 0 || b != 6 {
+		t.Errorf("flows after the IPv4 VIP went = %d IPv4 and %d IPv6, want 0 and 6", a, b)
+	}
+	if got := groups.bucketCount(v6.GroupID); got != 2 {
+		t.Errorf("buckets of the IPv6 VIP = %d, want 2", got)
+	}
+	if got := groups.bucketCount(v4.GroupID); got != -1 {
+		t.Errorf("the IPv4 VIP's group is still there with %d buckets", got)
+	}
+}
+
+// TestSetBackends_OtherFamilyChangesNothing: the refusal comes before a flow
+// or a group is touched.
+func TestSetBackends_OtherFamilyChangesNothing(t *testing.T) {
+	perFamily(t, func(t *testing.T, f family) {
+		deps, controller, ovsClient, groups := testDeps(f.vip())
+		svc := startService(t, deps)
+		addr := f.addrPort("198.19.100.10:443")
+		calls, modifies := controller.calls, groups.modifies
+
+		mixed := append(f.vip().Backends, Backend{Address: f.other().addr("198.18.1.7"), Port: 8443})
+		if err := svc.SetBackends(context.Background(), ProtocolTCP, addr, mixed); !errors.Is(err, ErrBackendFamily) {
+			t.Fatalf("SetBackends = %v, want ErrBackendFamily", err)
+		}
+		if controller.calls != calls || groups.modifies != modifies || len(ovsClient.strictDeletes) != 0 {
+			t.Errorf("a refused set programmed the switch: %d installs, %d group changes, %d deletes",
+				controller.calls-calls, groups.modifies-modifies, len(ovsClient.strictDeletes))
+		}
+		status, err := svc.GetVIP(ProtocolTCP, addr)
+		if err != nil {
+			t.Fatalf("GetVIP: %v", err)
+		}
+		if len(status.Backends) != 2 {
+			t.Errorf("backends = %+v, want the two it had", status.Backends)
+		}
+	})
+}
+
+func TestNoHairpinPrefixesNoSourceNAT(t *testing.T) { perFamily(t, testNoHairpinPrefixesNoSourceNAT) }
+
+func testNoHairpinPrefixesNoSourceNAT(t *testing.T, f family) {
+	deps, controller, _, _ := testDeps(f.vip())
 	startService(t, deps)
 	if got := rulesIn(controller.allRules(), int(modes.TableLBHairpin), prioLBHairpin); len(got) != 0 {
 		t.Errorf("hairpin flows without hairpin prefixes: %+v", got)
@@ -1236,10 +1504,12 @@ func TestNoHairpinPrefixesNoSourceNAT(t *testing.T) {
 // TestVIPsShareOneConnectionZone pins that the connections of every VIP are
 // in one conntrack zone: an ICMP error names no VIP, so the zone to look its
 // connection up in has to be known without one.
-func TestVIPsShareOneConnectionZone(t *testing.T) {
-	deps, controller, _, groups := testDeps(testVIP(), secondVIP())
+func TestVIPsShareOneConnectionZone(t *testing.T) { perFamily(t, testVIPsShareOneConnectionZone) }
+
+func testVIPsShareOneConnectionZone(t *testing.T, f family) {
+	deps, controller, _, groups := testDeps(f.vip(), f.secondVIP())
 	svc := startService(t, deps)
-	third := secondVIP()
+	third := f.secondVIP()
 	third.Protocol = ProtocolUDP
 	if err := svc.AddVIP(context.Background(), third); err != nil {
 		t.Fatalf("AddVIP: %v", err)
@@ -1314,14 +1584,22 @@ func TestVIPsShareOneConnectionZone(t *testing.T) {
 // group ID into the upper half of register 1 and leaves the reply mark, bit
 // 0, alone; the hairpin flows of the VIP match that half and no other bit.
 func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
-	deps, controller, _, _ := testDeps(testVIP(), secondVIP())
-	deps.Config.HairpinPrefixes = []netip.Prefix{netip.MustParsePrefix("198.18.1.0/24")}
+	perFamily(t, testHairpinFlowsNameTheVIPByItsMark)
+}
+
+func testHairpinFlowsNameTheVIPByItsMark(t *testing.T, f family) {
+	deps, controller, _, _ := testDeps(f.vip(), f.secondVIP())
+	deps.Config.HairpinPrefixes = []netip.Prefix{f.prefix("198.18.1.0/24")}
 	svc := startService(t, deps)
 	rules := controller.allRules()
 
 	marks := make(map[uint32]string)
 	for _, status := range svc.ListVIPs() {
 		address := status.VIP.Address.String()
+		natArgument := address
+		if f.v6 {
+			natArgument = "[" + address + "]"
+		}
 		mark := status.GroupID & 0xffff
 		if other, taken := marks[mark]; taken {
 			t.Fatalf("VIPs %s and %s share the mark 0x%x", other, address, mark)
@@ -1330,7 +1608,7 @@ func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
 
 		diverts := 0
 		for _, r := range rulesIn(rules, int(modes.TableCTGate), prioLBDivert) {
-			if !strings.Contains(r.Match, "nw_dst="+address+",") {
+			if !strings.Contains(r.Match, f.dst+"="+address+",") {
 				continue
 			}
 			diverts++
@@ -1347,11 +1625,11 @@ func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
 			if strings.Contains(r.Match, "ct_zone") {
 				t.Errorf("hairpin match %q names a zone every VIP shares", r.Match)
 			}
-			if !strings.Contains(r.Actions, "nat(src="+address+")") {
+			if !strings.Contains(r.Actions, "nat(src="+natArgument+")") {
 				continue
 			}
 			sourceNATs++
-			if want := fmt.Sprintf("ct_state=+new+trk,reg1=0x%x/0xffff0000,dl_type=0x0800,nw_src=198.18.1.0/24", mark<<16); r.Match != want {
+			if want := fmt.Sprintf("ct_state=+new+trk,reg1=0x%x/0xffff0000,dl_type=%s,%s=%s", mark<<16, f.ethType, f.src, f.prefix("198.18.1.0/24")); r.Match != want {
 				t.Errorf("hairpin commit match of %s = %q, want %q", address, r.Match, want)
 			}
 		}
@@ -1361,7 +1639,7 @@ func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
 	}
 
 	// Two VIPs whose keys hash to one slot still get marks of their own.
-	key := testVIP().key()
+	key := f.vip().key()
 	first, err := svc.groupIDFor(key)
 	if err != nil {
 		t.Fatalf("groupIDFor: %v", err)
@@ -1380,11 +1658,13 @@ func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
 // VIP, and the allocator restores them from the bridge. A successful Start
 // gives them back and leaves other owners' zones alone; a failed one leaves
 // them for the next.
-func TestStart_ReleasesZonesNoVIPUses(t *testing.T) {
+func TestStart_ReleasesZonesNoVIPUses(t *testing.T) { perFamily(t, testStart_ReleasesZonesNoVIPUses) }
+
+func testStart_ReleasesZonesNoVIPUses(t *testing.T, f family) {
 	ctx := context.Background()
-	deps, controller, _, _ := testDeps(testVIP())
+	deps, controller, _, _ := testDeps(f.vip())
 	for _, zone := range []struct{ owner, key string }{
-		{AllocatorOwnerLB, testVIP().key().String()},
+		{AllocatorOwnerLB, f.vip().key().String()},
 		{AllocatorOwnerLB, "udp/198.19.100.99:53"},
 		{AllocatorOwnerLB, hairpinZoneKey},
 		{"nat", "gateway"},
@@ -1452,6 +1732,10 @@ var errPersistRefused = errors.New("persist refused")
 // TestStartGivesBackZonesWhenOneIsRefused fails each zone step of Start in
 // turn: the two allocations, and the release of an earlier version's zone.
 func TestStartGivesBackZonesWhenOneIsRefused(t *testing.T) {
+	perFamily(t, testStartGivesBackZonesWhenOneIsRefused)
+}
+
+func testStartGivesBackZonesWhenOneIsRefused(t *testing.T, f family) {
 	for _, tt := range []struct {
 		name   string
 		failOn int
@@ -1463,7 +1747,7 @@ func TestStartGivesBackZonesWhenOneIsRefused(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			deps, _, ovsClient, groups := testDeps(testVIP())
+			deps, _, ovsClient, groups := testDeps(f.vip())
 			deps.Allocator = ct.NewZoneAllocator(&failingPersister{failOn: tt.failOn})
 			if err := deps.Allocator.Restore(ctx); err != nil {
 				t.Fatalf("Restore: %v", err)
@@ -1495,8 +1779,10 @@ func TestStartGivesBackZonesWhenOneIsRefused(t *testing.T) {
 	}
 }
 
-func TestHairpinZoneLifecycle(t *testing.T) {
-	deps, _, _, _ := testDeps(testVIP())
+func TestHairpinZoneLifecycle(t *testing.T) { perFamily(t, testHairpinZoneLifecycle) }
+
+func testHairpinZoneLifecycle(t *testing.T, f family) {
+	deps, _, _, _ := testDeps(f.vip())
 	svc := startService(t, deps)
 	zone := svc.hairpinZone
 	if err := svc.Stop(context.Background()); err != nil {
@@ -1522,7 +1808,11 @@ func (refusingPersister) Save(context.Context, map[string]uint16) error {
 func (refusingPersister) Load(context.Context) (map[string]uint16, error) { return nil, nil }
 
 func TestStartFailsWhenTheHairpinZoneCannotBeAllocated(t *testing.T) {
-	deps, controller, _, groups := testDeps(testVIP())
+	perFamily(t, testStartFailsWhenTheHairpinZoneCannotBeAllocated)
+}
+
+func testStartFailsWhenTheHairpinZoneCannotBeAllocated(t *testing.T, f family) {
+	deps, controller, _, groups := testDeps(f.vip())
 	deps.Allocator = ct.NewZoneAllocator(refusingPersister{})
 	svc, err := New(deps)
 	if err != nil {
@@ -1540,12 +1830,16 @@ func TestStartFailsWhenTheHairpinZoneCannotBeAllocated(t *testing.T) {
 // TestBackendServesOneVIPPerProtocol pins the constraint the reply divert
 // imposes: a backend endpoint's replies belong to exactly one VIP.
 func TestBackendServesOneVIPPerProtocol(t *testing.T) {
-	deps, _, _, _ := testDeps(testVIP())
+	perFamily(t, testBackendServesOneVIPPerProtocol)
+}
+
+func testBackendServesOneVIPPerProtocol(t *testing.T, f family) {
+	deps, _, _, _ := testDeps(f.vip())
 	svc := startService(t, deps)
 	ctx := context.Background()
 
-	shared := testVIP()
-	shared.Address = netip.MustParseAddr("198.19.100.11")
+	shared := f.vip()
+	shared.Address = f.addr("198.19.100.11")
 	if err := svc.AddVIP(ctx, shared); !errors.Is(err, ErrBackendInUse) {
 		t.Errorf("AddVIP sharing a backend = %v, want ErrBackendInUse", err)
 	}
@@ -1557,17 +1851,17 @@ func TestBackendServesOneVIPPerProtocol(t *testing.T) {
 	}
 
 	other := VIP{
-		Address: netip.MustParseAddr("198.19.100.12"), Port: 80, Protocol: ProtocolTCP,
-		Backends: []Backend{{Address: netip.MustParseAddr("198.18.2.1"), Port: 80}},
+		Address: f.addr("198.19.100.12"), Port: 80, Protocol: ProtocolTCP,
+		Backends: []Backend{{Address: f.addr("198.18.2.1"), Port: 80}},
 	}
 	if err := svc.AddVIP(ctx, other); err != nil {
 		t.Fatalf("AddVIP: %v", err)
 	}
-	if err := svc.SetBackends(ctx, ProtocolTCP, netip.AddrPortFrom(other.Address, other.Port), testVIP().Backends); !errors.Is(err, ErrBackendInUse) {
+	if err := svc.SetBackends(ctx, ProtocolTCP, netip.AddrPortFrom(other.Address, other.Port), f.vip().Backends); !errors.Is(err, ErrBackendInUse) {
 		t.Errorf("SetBackends onto another VIP's backend = %v, want ErrBackendInUse", err)
 	}
 	// A VIP may of course keep its own backends.
-	if err := svc.SetBackends(ctx, ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"), testVIP().Backends); err != nil {
+	if err := svc.SetBackends(ctx, ProtocolTCP, f.addrPort("198.19.100.10:443"), f.vip().Backends); err != nil {
 		t.Errorf("SetBackends to its own set: %v", err)
 	}
 }
@@ -1576,35 +1870,39 @@ func TestBackendServesOneVIPPerProtocol(t *testing.T) {
 // backend set: a new backend's divert is installed, a removed backend's is
 // strict-deleted, and a failed group update takes the new divert back out.
 func TestSetBackendsMovesTheReplyDiverts(t *testing.T) {
-	deps, controller, ovsClient, groups := testDeps(testVIP())
+	perFamily(t, testSetBackendsMovesTheReplyDiverts)
+}
+
+func testSetBackendsMovesTheReplyDiverts(t *testing.T, f family) {
+	deps, controller, ovsClient, groups := testDeps(f.vip())
 	svc := startService(t, deps)
 	ctx := context.Background()
-	addr := netip.MustParseAddrPort("198.19.100.10:443")
+	addr := f.addrPort("198.19.100.10:443")
 
 	replacement := []Backend{
-		{Address: netip.MustParseAddr("198.18.1.5"), Port: 8443},
-		{Address: netip.MustParseAddr("198.18.1.7"), Port: 9000},
+		{Address: f.addr("198.18.1.5"), Port: 8443},
+		{Address: f.addr("198.18.1.7"), Port: 9000},
 	}
 	if err := svc.SetBackends(ctx, ProtocolTCP, addr, replacement); err != nil {
 		t.Fatalf("SetBackends: %v", err)
 	}
 	last := controller.batches[len(controller.batches)-1]
 	if got := rulesIn(last, int(modes.TableCTGate), prioLBReplyDivert); len(got) != 2 ||
-		!strings.Contains(got[1].Match, "nw_src=198.18.1.7,tp_src=9000") {
+		!strings.Contains(got[1].Match, f.src+"="+f.addr("198.18.1.7").String()+",tp_src=9000") {
 		t.Errorf("installed reply diverts = %+v", got)
 	}
 	if len(ovsClient.strictDeletes) != 2 {
 		t.Fatalf("strict deletes = %+v, want the removed backend's two reply flows", ovsClient.strictDeletes)
 	}
 	for _, d := range ovsClient.strictDeletes {
-		if !strings.Contains(d.Match, "nw_src=198.18.1.6,tp_src=8443") {
+		if !strings.Contains(d.Match, f.src+"="+f.addr("198.18.1.6").String()+",tp_src=8443") {
 			t.Errorf("deleted %+v, which is not the removed backend's", d)
 		}
 	}
 
 	groups.modErr = errors.New("of down")
 	before := len(ovsClient.strictDeletes)
-	if err := svc.SetBackends(ctx, ProtocolTCP, addr, append(replacement, Backend{Address: netip.MustParseAddr("198.18.1.8"), Port: 1})); err == nil {
+	if err := svc.SetBackends(ctx, ProtocolTCP, addr, append(replacement, Backend{Address: f.addr("198.18.1.8"), Port: 1})); err == nil {
 		t.Fatal("SetBackends must fail when the group cannot be modified")
 	}
 	added := ovsClient.strictDeletes[before:]
@@ -1612,7 +1910,7 @@ func TestSetBackendsMovesTheReplyDiverts(t *testing.T) {
 		t.Fatalf("rollback deletes = %+v, want the never-selectable backend's two reply flows", added)
 	}
 	for _, d := range added {
-		if !strings.Contains(d.Match, "nw_src=198.18.1.8,tp_src=1") {
+		if !strings.Contains(d.Match, f.src+"="+f.addr("198.18.1.8").String()+",tp_src=1") {
 			t.Errorf("rollback deleted %+v", d)
 		}
 	}
@@ -1620,18 +1918,20 @@ func TestSetBackendsMovesTheReplyDiverts(t *testing.T) {
 	groups.modErr = nil
 	ovsClient.strictErr = errors.New("delete refused")
 	var opErr *OpError
-	if err := svc.SetBackends(ctx, ProtocolTCP, addr, testVIP().Backends); !errors.As(err, &opErr) || opErr.Op != "delete" {
+	if err := svc.SetBackends(ctx, ProtocolTCP, addr, f.vip().Backends); !errors.As(err, &opErr) || opErr.Op != "delete" {
 		t.Errorf("SetBackends with a failing stale delete = %v, want a delete OpError", err)
 	}
 	ovsClient.strictErr = nil
 }
 
-func TestSetBackendsInstallFailure(t *testing.T) {
-	deps, controller, _, _ := testDeps(testVIP())
+func TestSetBackendsInstallFailure(t *testing.T) { perFamily(t, testSetBackendsInstallFailure) }
+
+func testSetBackendsInstallFailure(t *testing.T, f family) {
+	deps, controller, _, _ := testDeps(f.vip())
 	svc := startService(t, deps)
 	controller.installErr = errors.New("controller down")
 	var opErr *OpError
-	err := svc.SetBackends(context.Background(), ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443"), testVIP().Backends)
+	err := svc.SetBackends(context.Background(), ProtocolTCP, f.addrPort("198.19.100.10:443"), f.vip().Backends)
 	if !errors.As(err, &opErr) || opErr.Op != "install" {
 		t.Errorf("SetBackends = %v, want an install OpError", err)
 	}
@@ -1665,7 +1965,9 @@ func secondVIP() VIP {
 // TestStartRollsBackEveryFailure is the second review finding on #728: the
 // gateway registers the service only after Start succeeds, so a Start that
 // fails part-way must take back what it programmed and allocated itself.
-func TestStartRollsBackEveryFailure(t *testing.T) {
+func TestStartRollsBackEveryFailure(t *testing.T) { perFamily(t, testStartRollsBackEveryFailure) }
+
+func testStartRollsBackEveryFailure(t *testing.T, f family) {
 	tests := []struct {
 		name   string
 		inject func(*fakeController, *fakeGroups)
@@ -1695,7 +1997,7 @@ func TestStartRollsBackEveryFailure(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deps, controller, ovsClient, groups := testDeps(testVIP(), secondVIP())
+			deps, controller, ovsClient, groups := testDeps(f.vip(), f.secondVIP())
 			tt.inject(controller, groups)
 			svc, err := New(deps)
 			if err != nil {
@@ -1743,8 +2045,10 @@ func TestStartRollsBackEveryFailure(t *testing.T) {
 
 // TestStartReportsAFailedRollback keeps the original error and adds the
 // rollback's, so neither is lost.
-func TestStartReportsAFailedRollback(t *testing.T) {
-	deps, controller, ovsClient, _ := testDeps(testVIP())
+func TestStartReportsAFailedRollback(t *testing.T) { perFamily(t, testStartReportsAFailedRollback) }
+
+func testStartReportsAFailedRollback(t *testing.T, f family) {
+	deps, controller, ovsClient, _ := testDeps(f.vip())
 	controller.failOnCall = 2
 	controller.installErr = errors.New("switch rejected")
 	ovsClient.cookieErr = errors.New("switch gone")
@@ -1763,7 +2067,11 @@ func TestStartReportsAFailedRollback(t *testing.T) {
 // failed owner-wide delete cannot leave it steering traffic into flows
 // nobody manages, and the groups and zones are still taken back.
 func TestStartRollbackRemovesTheGateWhenTheFlowDeleteFails(t *testing.T) {
-	deps, _, ovsClient, groups := testDeps(testVIP())
+	perFamily(t, testStartRollbackRemovesTheGateWhenTheFlowDeleteFails)
+}
+
+func testStartRollbackRemovesTheGateWhenTheFlowDeleteFails(t *testing.T, f family) {
+	deps, _, ovsClient, groups := testDeps(f.vip())
 	ctx := context.Background()
 	ovsClient.statsErr = errors.New("dump-flows failed")
 	ovsClient.cookieErr = errors.New("del-flows failed")
@@ -1817,13 +2125,17 @@ func TestStartRollbackRemovesTheGateWhenTheFlowDeleteFails(t *testing.T) {
 // TestAddVIPLeavesNothingWhenItFails covers the per-VIP half: a VIP whose
 // flows the switch refuses leaves no group and holds no zone.
 func TestAddVIPLeavesNothingWhenItFails(t *testing.T) {
+	perFamily(t, testAddVIPLeavesNothingWhenItFails)
+}
+
+func testAddVIPLeavesNothingWhenItFails(t *testing.T, f family) {
 	deps, controller, ovsClient, groups := testDeps()
 	svc := startService(t, deps)
 	before := len(deps.Allocator.Snapshot())
 
 	controller.installErr = errors.New("switch rejected")
 	var opErr *OpError
-	if err := svc.AddVIP(context.Background(), testVIP()); !errors.As(err, &opErr) || opErr.Op != "install" {
+	if err := svc.AddVIP(context.Background(), f.vip()); !errors.As(err, &opErr) || opErr.Op != "install" {
 		t.Fatalf("AddVIP = %v, want an install OpError", err)
 	}
 	controller.installErr = nil
@@ -1843,21 +2155,23 @@ func TestAddVIPLeavesNothingWhenItFails(t *testing.T) {
 	if deleted == 0 {
 		t.Error("the refused batch's flows must be strict-deleted in case some went in")
 	}
-	if _, err := svc.GetVIP(ProtocolTCP, netip.MustParseAddrPort("198.19.100.10:443")); !errors.Is(err, ErrVIPNotFound) {
+	if _, err := svc.GetVIP(ProtocolTCP, f.addrPort("198.19.100.10:443")); !errors.Is(err, ErrVIPNotFound) {
 		t.Errorf("GetVIP = %v, want ErrVIPNotFound", err)
 	}
-	if err := svc.AddVIP(context.Background(), testVIP()); err != nil {
+	if err := svc.AddVIP(context.Background(), f.vip()); err != nil {
 		t.Errorf("the VIP installs once the switch accepts it: %v", err)
 	}
 }
 
 // TestAddVIPReportsAFailedUndo keeps the install error and adds the undo's.
-func TestAddVIPReportsAFailedUndo(t *testing.T) {
+func TestAddVIPReportsAFailedUndo(t *testing.T) { perFamily(t, testAddVIPReportsAFailedUndo) }
+
+func testAddVIPReportsAFailedUndo(t *testing.T, f family) {
 	deps, controller, _, groups := testDeps()
 	svc := startService(t, deps)
 	installErr, delErr := errors.New("switch rejected"), errors.New("group busy")
 	controller.installErr, groups.delErr = installErr, delErr
-	err := svc.AddVIP(context.Background(), testVIP())
+	err := svc.AddVIP(context.Background(), f.vip())
 	controller.installErr, groups.delErr = nil, nil
 	if !errors.Is(err, installErr) || !errors.Is(err, delErr) {
 		t.Fatalf("AddVIP = %v, want both the install and the undo failure", err)

@@ -93,9 +93,9 @@ type Bound struct {
 
 // Programmer keeps the service flows and groups of one bridge.
 //
-// All services of a VRF share one conntrack zone: an endpoint's replies are
-// found by its address and port alone, so services that share an endpoint
-// must share the zone (see Rules).
+// All services of a VRF share its two conntrack zones: an endpoint's replies
+// are found by its address and port alone, so services that share an endpoint
+// must share the zones (see VRF).
 type Programmer struct {
 	deps Deps
 
@@ -126,11 +126,11 @@ type inheritance struct {
 
 // programmed is a service that is on the bridge.
 type programmed struct {
-	cookie  string
-	zoneKey string
-	groupID uint32
-	rules   []zoneflows.FlowRule // without cookie, as Rules built them
-	groups  []*openflow.GroupMod
+	cookie   string
+	zoneKeys []string
+	groupID  uint32
+	rules    []zoneflows.FlowRule // without cookie, as Rules built them
+	groups   []*openflow.GroupMod
 }
 
 // flowID is what the switch tells flows apart by.
@@ -372,14 +372,16 @@ func (p *Programmer) lostServices(bridge *bridgeState) map[Key]struct{} {
 // in a later Sync.
 func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, reinstall bool) (retry bool, err error) {
 	cfg := p.deps.Config
-	zoneKey := fmt.Sprintf("vrf-%d", b.VRF)
-	zone, err := p.deps.Allocator.Allocate(ctx, AllocatorOwner, zoneKey)
-	if err != nil {
-		return true, err
+	zoneKeys := vrfZoneKeys(b.VRF)
+	vrf := VRF{Number: b.VRF}
+	for i, zone := range []*uint16{&vrf.Zone, &vrf.HairpinZone} {
+		if *zone, err = p.deps.Allocator.Allocate(ctx, AllocatorOwner, zoneKeys[i]); err != nil {
+			return true, err
+		}
 	}
 
 	if current, ok := p.services[b.Service.Key]; ok && !reinstall {
-		rules, groups, err := Rules(cfg, b.VRF, b.Service, zone, current.groupID)
+		rules, groups, err := Rules(cfg, vrf, b.Service, current.groupID)
 		if err != nil {
 			return false, err
 		}
@@ -392,7 +394,7 @@ func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, 
 	if err != nil {
 		return true, err
 	}
-	rules, groups, err := Rules(cfg, b.VRF, b.Service, zone, groupID)
+	rules, groups, err := Rules(cfg, vrf, b.Service, groupID)
 	if err != nil {
 		return false, err
 	}
@@ -427,9 +429,16 @@ func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, 
 		p.table[idOf(rule)] = rule
 	}
 	p.services[b.Service.Key] = &programmed{
-		cookie: cookie, zoneKey: zoneKey, groupID: groupID, rules: rules, groups: groups,
+		cookie: cookie, zoneKeys: zoneKeys, groupID: groupID, rules: rules, groups: groups,
 	}
 	return false, nil
+}
+
+// vrfZoneKeys returns the allocator keys of a VRF's service zone and of its
+// hairpin zone.
+func vrfZoneKeys(vrf uint32) []string {
+	key := fmt.Sprintf("vrf-%d", vrf)
+	return []string{key, key + "-hairpin"}
 }
 
 // installInOrder installs the flows of one service. Those that send new
@@ -483,7 +492,9 @@ func (p *Programmer) cleanup(ctx context.Context, bridge *bridgeState) error {
 	zones := make(map[string]struct{})
 	for _, service := range p.services {
 		cookies[service.cookie] = struct{}{}
-		zones[AllocatorOwner+"/"+service.zoneKey] = struct{}{}
+		for _, key := range service.zoneKeys {
+			zones[AllocatorOwner+"/"+key] = struct{}{}
+		}
 		for _, group := range service.groups {
 			groups[group.GroupID] = struct{}{}
 		}

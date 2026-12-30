@@ -97,7 +97,7 @@ Constructors:
 |---|---|---|
 | `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
 | `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
-| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
+| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed only to the scheme, host and port it was sent to, and any other target is an error. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
 | `NewAutoCertManager(*Config, CertBackend, *slog.Logger) (*AutoCertManager, error)` | vendor-dispatching cert manager | probing deferred to first use |
@@ -264,18 +264,19 @@ Precedence on the CLI: **flag > environment > built-in default.**
 
 ## 4. Invariants
 
-1. **`bmc.Service` caches one client per profile ID, forever, in a `sync.Map`.**
-   Concurrent misses both construct; `LoadOrStore` picks a winner and the loser
-   calls `Close()` on its own client. There is **no invalidation** — a profile
-   whose BMC address or credentials change is not re-read until `Service.Close()`
-   or daemon restart.
+1. **`bmc.Service` caches one client per profile ID, for the settings it was
+   built from.** Every operation reads the profile again; a changed address,
+   port, protocol, user name, password, encryption key or SOL payload instance
+   replaces the client, and `Service.Invalidate` drops it whatever changed.
+   Concurrent misses may both construct; the client stored first is used and the
+   loser is closed (see section 9).
 2. **`Profiles` is optional; `Factory` is not.** `NewService` returns
    `ErrInvalidConfig{Reason: "client factory is required"}` for a nil factory.
    With a nil `Profiles`, every profile-based method returns
    `ErrProfileNotFound{ProfileID: id}` rather than dereferencing nil.
-3. **Any `ProfileStore.Get` failure becomes `ErrProfileNotFound`.** The
-   underlying cause is discarded. A malformed profile and a missing profile are
-   indistinguishable to the caller.
+3. **A `ProfileStore.Get` error reaches the caller unchanged.** The store says
+   whether the profile is missing (`ErrProfileNotFound`) or the lookup failed
+   (`ErrProfileLookup`), so a storage fault never looks like a missing profile.
 4. **`Config.Validate()` runs inside every `NewClient`.** Invalid config never
    reaches a transport.
 5. **The profile's protocol selects the daemon's client.**
@@ -293,8 +294,10 @@ Precedence on the CLI: **flag > environment > built-in default.**
    `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence:
    a `protocol: ipmi` profile (an IPMI client under (5)) can still use virtual
    media, and then requires HTTPS reachability on 443. `VirtualMediaStatus`
-   answers "not mounted" when Redfish fails, except for a controller without
-   TLS 1.3, which is `ErrVirtualMedia` wrapping `ErrTLS13Required`.
+   answers "not mounted" when Redfish fails, with two exceptions: a controller
+   without TLS 1.3 is `ErrVirtualMedia` wrapping `ErrTLS13Required`, and a
+   profile whose port is not 0, 443 or 623 gets the `ErrInvalidConfig` refusal,
+   because the controller behind 443 can be a different one.
 7. **Cert and user managers are per call, never cached.** `certManagerFor` and
    `userManagerFor` build a fresh manager each time and the `Service` methods
    `defer mgr.Close()`. Cert managers hold short-lived TLS state; user managers
@@ -330,6 +333,13 @@ Precedence on the CLI: **flag > environment > built-in default.**
     TOFU resolver re-pins on the next connection.
 17. **Restore never re-uploads the backed-up factory certificate.** The platform
     holds no private key for it. The BMC regenerates its own.
+    A device enrolled on another port than 443 after an enrollment without a port
+    keeps the name and the pin of its TLSA records under `_443._tcp`
+    (`BMCEnrollment.LegacyTLSAName`, `LegacyTLSAPin`). For it the restore has the
+    step `dane-unpublish-legacy`: it removes the record of that pin unless another
+    enrollment at the address has the same one, and is not `OK` while a record
+    there cannot be attributed to an enrolled device or the records cannot be
+    checked. The new enrollment then keeps both fields for the next restore.
 18. **`RotationEngine` is store-ahead.** The store is written *before* the BMC,
     so the store is always the best available guess at real BMC state.
 
@@ -416,10 +426,15 @@ no such surface: no Redfish `LogServices`, or no SEL among them.
 
 Two carry design intent worth stating:
 
-- **`ErrBootOverrideUnsupported{Backend, Vendor, Device, Reason}`** is a *soft*
-  failure. The Redfish dispatch layer treats it as "try the standard DMTF PATCH
-  instead", so a vendor backend that is a documented stub does not block the
-  orchestrator's boot flow.
+- **`ErrBootOverrideUnsupported{Backend, Vendor, Device, Reason, Cause}`** is a
+  *soft* failure without a `Cause`. The Redfish dispatch layer treats it as "try
+  the standard DMTF PATCH instead", so a vendor backend that is a documented stub
+  does not block the orchestrator's boot flow. With a `Cause` the backend routes
+  the device but was refused: the Supermicro OEM command on a Redfish port other
+  than 443, because UDP 623 can be another controller's. `SetBootDevice` then
+  fails a PXE request and sends no PATCH, which X10 ATEN firmware ignores when
+  the disk has a UEFI entry. A clear sends the PATCH and then reports the refusal,
+  because the vendor's own override can still be set.
 - **`ErrUEFIBootClearUnsupported{Manufacturer, Model, Cause}`** is what
   `ClearUEFIBootEntries` returns when the BMC advertises no `BiosReset` action
   and no vendor fallback is wired. The caller routes to a vendor CGI path or
@@ -495,8 +510,8 @@ are in [api.md](api.md) §7.
 | What | Where | Shape |
 |---|---|---|
 | BMC connection settings | Device profile entity | `entities.BMCConfig`, five fields |
-| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password"}`); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
-| Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
+| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password","controller"}`; `controller` is the owner's `host:port` and is left out when it is not known); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
+| Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `Port`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
 
@@ -507,14 +522,49 @@ and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
 **Where a profile operation's account comes from.** The daemon turns a device
 profile into a `bmc.Config` in one place (`profileBMCConfig` in
 `pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
-REST and gRPC enrollment and restore. It looks up the record named by the
-profile's BMC address in the store `App.BMCCredentialStore` builds from the
-secrets service. A record replaces the profile's `username` and `password`;
+REST and gRPC enrollment and restore. It looks up the record named by
+`bmc.ConfigCredentialName` for the profile's controller (the address alone for
+HTTPS port 443, `address:port` for any other, `address:udp-port` for IPMI on a
+UDP port other than 623) in the store
+`App.BMCCredentialStore` builds from the secrets service. An IPMI profile on
+port 623 is the controller on 443; a Redfish profile on 623 is a controller of
+its own, stored as `address:623`. A record replaces the profile's `username` and `password`;
 `ErrCredentialsNotFound` keeps the profile's own account; any other store error
 fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
 to the profile's password. Neither error carries a password. With no App or no
-secrets service the store is nil and the profile's account is used. A BMC
-client already cached by `Service` keeps the account it was built with.
+secrets service the store is nil and the profile's account is used. `Service` reads the account
+again for every operation, also when the client is cached: an account that is
+incomplete or cannot be read fails the operation, and one that changed builds a
+new client.
+
+**Which controller a record belongs to.** A controller is a BMC host and its
+HTTPS port. `BMCEnrollment.Port` records that port (443 for ports 0 and 443
+and for IPMI on 623; 623 for Redfish on 623), and enrollment, restore, certificate replacement and the renewal's DNS
+name match a device on host and port (`bmcControllers` in
+`pkg/app/bmc_controller.go`). An enrollment with no port is from before the port
+was recorded. `BMCEnrollment.IPMIPort` marks a port that is the UDP port of an IPMI
+service on a port of its own; it never matches the HTTPS port of the same number.
+No HTTPS port is known for such a controller, so `NewAutoCertManager` refuses it
+with `ErrInvalidConfig`, before enrollment stores an account or issues a
+certificate. An IPMI profile on port 623 has its certificate replaced on 443. An
+enrollment with no port matches only the controller on the standard port, and only when
+it is the one such enrollment at the host and no profile puts a controller on
+another port there. Any other match is refused; naming the device enrolls it
+again and records the port. The pin and the TLSA records are kept under the
+same HTTPS port. A stored account records its controller in the `controller`
+field, written when enrollment stores the account and kept by rotation.
+`App.BMCCredentialStore` releases an account that names its controller without
+listing any record. An account under a bare address that names none is compared with
+the devices and profiles once: the store remembers, in memory, a keyed digest of the
+user name and password that passed, and compares again when they change or the daemon
+restarts. It does not write the owner to the record, because the store has no
+conditional write and the owner could undo a rotation. A refusal is not remembered.
+Such an account is refused
+while a profile or an enrollment puts a controller on another port at that
+address; a device enrolled on 443 does not settle it, because enrollment stamps
+the port also when it stored no account. Both refusals are the caller's precondition: REST answers 409, gRPC
+`FailedPrecondition`. The operator's procedure is in
+[user.md](user.md#one-address-several-controllers).
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.
@@ -544,8 +594,27 @@ Non-negotiable, and enforced by signature rather than convention:
 
 ## 9. Concurrency
 
-- `Service.clients` is a `sync.Map`; `clientFor` uses `LoadOrStore` and closes
-  the losing duplicate. No mutex is held across a network dial.
+- `Service.clients` is a map guarded by `cacheMu`. `clientFor` reads the profile's
+  configuration on every call and uses the cached client only while its endpoint
+  and account are the current ones; otherwise it builds a client without the
+  mutex and stores it under it. It closes its own client when another caller
+  stored one of the same settings first, and closes it and reads the profile
+  again when the cache entry changed to other settings or was invalidated
+  meanwhile, so a client of an older account never replaces a newer one.
+  `Service.builds` tracks the `clientFor` calls that read a configuration or
+  build a client, per profile, and only those: `Invalidate` marks its own
+  profile's builds stale, so their clients are closed and rebuilt from the
+  current configuration, and leaves other profiles' builds alone.
+- `Invalidate`, `Close` and a `clientFor` that replaces a client take it out of
+  the map under the mutex, so exactly one of them closes each client; a
+  replacement cached while `Close` runs stays cached. An operation holds its
+  client from `clientFor` until `release`, and a client that left the map is
+  closed only after its last operation, so an operation overlapping an
+  invalidation or a changed account finishes on the client it started with and
+  never sees `ErrClientClosed`. `Invalidate` and `Close` wait for that.
+  `clientFor` does not: it closes an idle replaced client itself and leaves a
+  busy one to a goroutine, tracked in `Service.replaced` so that `Close` waits
+  for it. No mutex is held across a network dial, that wait or a client close.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
@@ -702,7 +771,8 @@ Structured events emitted by this feature:
 | `bmc: autocert: primary backend unsupported, trying fallback` | `ReplaceWebCertificate` | `primary`, `fallback`, `error` |
 | `bmc: autocert: fallback backend succeeded` | same | `backend` |
 | `bmc: created Redfish fallback client for virtual media` | `ipmiClient.ensureRedfishClient` | `address` |
-| `bmc: failed to close duplicate client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close duplicate client`, `bmc: failed to close stale client`, `bmc: failed to close replaced client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close invalidated client` | `Service.Invalidate` | `profile_id`, `error` (warn) |
 | `bmc: rotation: new password stored, applying to BMC` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: apply or verify failed, attempting rollback` | `RotateOnce` | `name`, `slot`, `cause` |

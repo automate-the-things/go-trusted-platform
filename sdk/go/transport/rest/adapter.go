@@ -35,10 +35,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -444,10 +444,7 @@ func decodeJSONResult(data []byte, result interface{}) error {
 		return decodeStatusResponse(data, resp)
 	}
 	if msg, ok := result.(proto.Message); ok {
-		opts := protojson.UnmarshalOptions{
-			DiscardUnknown: true,
-		}
-		return opts.Unmarshal(data, msg)
+		return decodeProtoBody(data, msg)
 	}
 	return json.Unmarshal(data, result)
 }
@@ -1348,6 +1345,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
 
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
+
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
 	"/platform.v1.KeyManagementService/GetKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodGet, "{name}", "key_id"),
@@ -1941,10 +1950,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
@@ -2080,11 +2088,18 @@ func translateErrorToGRPC(err error) error {
 
 	switch e := err.(type) {
 	case ErrHTTPStatus:
+		if isMissingRoute(e) {
+			return status.Error(codes.Unimplemented, missingRouteMessage(e.StatusCode))
+		}
 		code, ok := httpStatusToGRPCMap[e.StatusCode]
 		if !ok {
 			code = codes.Unknown
 		}
-		return status.Error(code, restErrorMessage(e.Body))
+		st := status.New(code, restErrorMessage(e.Body))
+		if e.StatusCode != http.StatusServiceUnavailable {
+			return st.Err()
+		}
+		return withErrorReason(st, e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -2115,6 +2130,33 @@ func restErrorMessage(body string) string {
 		return body
 	}
 	return payload.Error
+}
+
+// errorInfoDomain is the domain of the reasons platformd sends.
+const errorInfoDomain = "go-trusted-platform"
+
+// withErrorReason returns the error of st with the reason and the service that
+// a REST error body names, as the google.rpc.ErrorInfo the same answer carries
+// over gRPC. So a caller tells a service that is not configured from one that
+// is down on both, without reading the message. It is for the 503 alone, the
+// one status with which platformd reports an absent service.
+func withErrorReason(st *status.Status, body string) error {
+	var payload struct {
+		Reason  string `json:"reason"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{Reason: payload.Reason, Domain: errorInfoDomain}
+	if payload.Service != "" {
+		info.Metadata = map[string]string{"service": payload.Service}
+	}
+	detailed, err := st.WithDetails(info)
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }
 
 // Ensure Adapter implements the transport interfaces.
