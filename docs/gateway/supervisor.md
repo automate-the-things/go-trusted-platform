@@ -142,8 +142,7 @@ children. It runs in the `gatewayd serve` process.
 `<runtime-dir>/<process>.notify`, with mode `0660`. It reads the sender from the
 kernel's credentials message and drops a datagram that the child itself did not
 send. `ParseNotify` accepts `READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1` and
-`ERRNO=`. It also parses `X_PRODUCER=`, which no process sends or acts on. The
-child sends `READY=1` once its services have started.
+`ERRNO=`. The child sends `READY=1` once its services have started.
 
 The answer to a `Status` call decides whether a child is up. The supervisor
 repeats the call until the service is active, the child reports a start error or
@@ -191,11 +190,37 @@ the contract and answers `Unimplemented`.
 
 ### Retention across `rib` failure
 
-Not implemented as a running feature. `RetentionRecord` in
-`pkg/sdn/gateway/process` is the persisted record a supervisor would keep of each
-route producer: whether it is in sync, lost or registered, and the deadline after
-which its routes are deleted. No production code loads the record or enforces its
-deadlines.
+`rib` keeps the routes of a producer that is not in sync until a deadline. The
+routes stay in the kernel, marked stale, and `rib` removes those that are still
+stale when the deadline passes.
+
+| State of the producer | Deadline |
+|---|---|
+| In sync: it ended its sync | None |
+| Lost: its session ended without a planned stop, or `rib` started | The restart time after the loss: `gateway.bgp.graceful-restart-time` for `bgp`, 120 seconds for `tunnels` |
+| Registered: it registered again and has not ended its sync | 420 seconds after the registration |
+
+- A producer that registers in time and ends its sync keeps the routes it sent
+  again. A producer that is lost while it is registered has a new restart time.
+- A planned stop of a producer removes its routes at once.
+- Before `rib` does anything else at a start, it counts every enabled producer
+  that was in sync, or that it has no entry for, as lost at that time. An entry
+  that is lost or registered keeps its deadline, so a restart of `rib` extends
+  none.
+- While `rib` is down, the routes stay. It removes those whose deadline has
+  passed at its next start.
+- The deadlines are times of the boot clock, which counts suspended time and
+  does not follow the wall clock.
+- `rib` writes the record to `rib-record.json` in the runtime directory on every
+  change. A `gatewayd` that runs every service itself writes it in its data
+  directory. A record that does not decode counts every producer as lost at that
+  start. `rib` does not start when it cannot read or write the record.
+- A route or rule that the kernel does not delete, and a record that is not
+  written later on, are tried again every 10 seconds.
+
+Not implemented: `rib` is not told that the connection of a producer ended or
+that its stop is planned. Until a producer sends its routes to `rib`, only a
+start of `rib` begins a deadline.
 
 ## (e) BGP graceful restart per RFC 4724
 
@@ -251,4 +276,4 @@ its caller, `platformd`, is not a child of the supervisor.
 
 - The move of the process classes to node-agent units, described under
   [Current state](#current-state).
-- The producers of section (d), and the route retention of sections (d) and (e).
+- The producers of section (d), and with them the route retention of section (e).

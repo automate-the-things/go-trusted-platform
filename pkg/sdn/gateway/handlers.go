@@ -650,13 +650,20 @@ func (b *ribBackend) Healthy() bool { return b.Active() }
 // enables, those this process does not host included: rib removes the routes
 // of every other one at its start.
 func buildRIB(g *Gateway) (backedService, error) {
-	var producers []rib.Producer
+	host := g.config.hostRuntime()
+	cfg := rib.Config{RecordPath: host.RIBRecord, Logger: host.Logger}
 	for _, service := range g.config.EnabledServices() {
-		if p, ok := RouteProducer(service); ok {
-			producers = append(producers, p)
+		p, ok := RouteProducer(service)
+		if !ok {
+			continue
 		}
+		producer := rib.ProducerConfig{Producer: p}
+		if p == rib.BGP && g.config.BGP != nil {
+			producer.RestartTime = time.Duration(g.config.BGP.GracefulRestartTime) * time.Second
+		}
+		cfg.Producers = append(cfg.Producers, producer)
 	}
-	owner, err := rib.New(producers, g.config.hostRuntime().Logger)
+	owner, err := rib.New(cfg)
 	if err != nil {
 		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
 	}
