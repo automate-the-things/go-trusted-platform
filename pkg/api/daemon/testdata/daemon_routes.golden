@@ -145,6 +145,7 @@ GET /api/v1/iam/tenants/{tenant}/users
 GET /api/v1/iam/tenants/{tenant}/users/{id}
 GET /api/v1/iam/users
 GET /api/v1/iam/users/{id}
+GET /api/v1/idevid/chain
 GET /api/v1/kms/keys
 GET /api/v1/kms/keys/{id}
 GET /api/v1/kms/keys/{id}/export

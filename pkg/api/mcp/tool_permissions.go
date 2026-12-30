@@ -437,6 +437,7 @@ func platformToolTable() map[string]string {
 	permissions["idevid_info"] = "idevid:read"
 	permissions["idevid_exists"] = "idevid:read"
 	permissions["idevid_get_cert"] = "idevid:read"
+	permissions["idevid_get_chain"] = "idevid:read"
 	permissions["idevid_generate"] = "idevid:write"
 	permissions["idevid_csr"] = "idevid:write"
 	permissions["idevid_install_cert"] = "idevid:write"

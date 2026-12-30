@@ -1757,6 +1757,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeIDevIDInstallCert(ctx, args)
 	case "idevid_get_cert":
 		return r.executeIDevIDGetCert(ctx, args)
+	case "idevid_get_chain":
+		return r.executeIDevIDGetChain(ctx, args)
 	case "idevid_delete_cert":
 		return r.executeIDevIDDeleteCert(ctx, args)
 	case "idevid_exists":
