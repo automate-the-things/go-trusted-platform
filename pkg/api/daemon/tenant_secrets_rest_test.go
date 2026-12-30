@@ -113,6 +113,31 @@ func restSecretsTransport(t *testing.T, client sdk.SecretsClient) secretsTranspo
 	}
 }
 
+// TestRESTSecrets_StoreKeepsTheOtherTenantsValue covers the one verb that
+// succeeds on a name another tenant holds: the store writes the caller's own.
+func TestRESTSecrets_StoreKeepsTheOtherTenantsValue(t *testing.T) {
+	f := newSecretsFixture(t)
+	for _, tr := range f.transports {
+		if tr.name != "REST" {
+			continue
+		}
+		const id = "shared/rest-store"
+		held, sent := tr.record("of-a"), "of-b"
+		f.put(t, "tenant-a", id, held)
+
+		require.Equal(t, codes.OK, tr.store(tr.caller("tenant-b"), id, []byte(sent)))
+
+		got, err := f.stored("tenant-a", id)
+		require.NoError(t, err)
+		assert.Equal(t, held, string(got), "the other tenant's stored bytes")
+		own, code := tr.read(tr.caller("tenant-b"), id)
+		require.Equal(t, codes.OK, code)
+		assert.Equal(t, sent, string(own), "the caller's own value")
+		return
+	}
+	t.Fatal("the fixture serves no REST transport")
+}
+
 func TestNewTenantSecretsClient_NoClient(t *testing.T) {
 	assert.Nil(t, NewTenantSecretsClient(nil, callSystemTenant))
 }
