@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -31,10 +32,12 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -62,13 +65,17 @@ func newRealTemplateServices(t *testing.T) realTemplateServices {
 	return realTemplateServices{profiles: profiles, templates: templates}
 }
 
+// testTemplateTenant is the tenant the callers of the template tests act in.
+const testTemplateTenant = "tenant-1"
+
 // newTemplateDeviceGRPC builds the daemon device service with the real
-// template and profile services wired.
+// template and profile services wired. testTemplateTenant is its system
+// tenant, so the Unix operator acts there as the gRPC caller does.
 func newTemplateDeviceGRPC(t *testing.T) (*DeviceGRPCService, realTemplateServices) {
 	t.Helper()
 	svcs := newRealTemplateServices(t)
 	return NewDeviceGRPCService(newMockDeviceService(), svcs.profiles, nil,
-		WithDeviceTemplateService(svcs.templates)), svcs
+		WithDeviceTemplateService(tenantDeviceTemplates(svcs.templates, testTemplateTenant))), svcs
 }
 
 // serveDeviceGRPC registers svc on a gRPC server over lis — the
@@ -81,10 +88,11 @@ func serveDeviceGRPC(
 	target string,
 	serverCreds, clientCreds credentials.TransportCredentials,
 	dial grpc.DialOption,
+	serverOpts ...grpc.ServerOption,
 ) platformv1.DeviceServiceClient {
 	t.Helper()
 	register := func(server *grpc.Server) { platformv1.RegisterDeviceServiceServer(server, svc) }
-	return platformv1.NewDeviceServiceClient(serveTestGRPC(t, register, lis, target, serverCreds, clientCreds, dial))
+	return platformv1.NewDeviceServiceClient(serveTestGRPC(t, register, lis, target, serverCreds, clientCreds, dial, serverOpts...))
 }
 
 // serveTestGRPC serves the services register adds on lis and returns a
@@ -96,9 +104,10 @@ func serveTestGRPC(
 	target string,
 	serverCreds, clientCreds credentials.TransportCredentials,
 	dial grpc.DialOption,
+	serverOpts ...grpc.ServerOption,
 ) *grpc.ClientConn {
 	t.Helper()
-	server := grpc.NewServer(grpc.Creds(serverCreds))
+	server := grpc.NewServer(append([]grpc.ServerOption{grpc.Creds(serverCreds)}, serverOpts...)...)
 	register(server)
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(lis) }()
@@ -147,8 +156,17 @@ func testUnixListener(t *testing.T) (net.Listener, string) {
 	return lis, socket
 }
 
+// callerInterceptor serves every unary call as the caller of identity, whose
+// credentials the daemon's own interceptors would have put on the context.
+func callerInterceptor(identity func(context.Context) context.Context) grpc.ServerOption {
+	return grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		return next(identity(ctx), req)
+	})
+}
+
 // deviceTemplateTransports are the two transports the daemon serves
-// DeviceService on: gRPC (in-memory listener) and the Unix socket.
+// DeviceService on: gRPC (in-memory listener) and the Unix socket. The gRPC
+// caller is bound to testTemplateTenant, and the Unix caller is the operator.
 func deviceTemplateTransports(t *testing.T, svc platformv1.DeviceServiceServer) map[string]platformv1.DeviceServiceClient {
 	t.Helper()
 
@@ -159,13 +177,19 @@ func deviceTemplateTransports(t *testing.T, svc platformv1.DeviceServiceServer) 
 	grpcClient := serveDeviceGRPC(t, svc, buf, "passthrough:///bufnet", serverTLS, clientTLS,
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return buf.DialContext(ctx)
+		}),
+		callerInterceptor(func(ctx context.Context) context.Context {
+			return grpcapi.ContextWithAuthorizedContext(ctx, &platformtoken.AuthorizedContext{TenantID: testTemplateTenant})
 		}))
 
 	unixLis, socket := testUnixListener(t)
 	// The Unix socket carries local credentials: the kernel vouches for the
 	// peer, which is what the daemon's UDS listener relies on.
 	unixClient := serveDeviceGRPC(t, svc, unixLis, "unix://"+socket,
-		local.NewCredentials(), local.NewCredentials(), nil)
+		local.NewCredentials(), local.NewCredentials(), nil,
+		callerInterceptor(func(ctx context.Context) context.Context {
+			return peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: 0})
+		}))
 
 	return map[string]platformv1.DeviceServiceClient{
 		"gRPC": grpcClient,
@@ -228,7 +252,7 @@ func TestDeviceGRPCCreateTemplate_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.svc.CreateTemplate(context.Background(), tt.req)
+			_, err := tt.svc.CreateTemplate(tokenCallerContext(testTemplateTenant), tt.req)
 			assert.Equal(t, tt.code, status.Code(err), "error: %v", err)
 		})
 	}
@@ -294,7 +318,7 @@ func TestDeviceGRPCCreateProfileFromTemplate_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.svc.CreateProfileFromTemplate(context.Background(), tt.req)
+			_, err := tt.svc.CreateProfileFromTemplate(tokenCallerContext(testTemplateTenant), tt.req)
 			assert.Equal(t, tt.code, status.Code(err), "error: %v", err)
 		})
 	}

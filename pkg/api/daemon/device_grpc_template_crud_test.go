@@ -33,7 +33,7 @@ func storeTestTemplate(t *testing.T, svcs realTemplateServices, name string) *en
 	t.Helper()
 	template := &entities.DeviceTemplate{
 		ID:       device.NewID(),
-		TenantID: "tenant-1",
+		TenantID: testTemplateTenant,
 		Name:     name,
 		Role:     entities.DeviceRoleEdge,
 		Config:   []byte(testTemplateConfigYAML),
@@ -99,7 +99,7 @@ func TestDeviceGRPCTemplateCRUD_Transports(t *testing.T) {
 func TestDeviceGRPCTemplateCRUD_Errors(t *testing.T) {
 	svc, svcs := newTemplateDeviceGRPC(t)
 	bare := NewDeviceGRPCService(newMockDeviceService(), svcs.profiles, nil)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	const absent = uint64(4242)
 
 	tests := []struct {

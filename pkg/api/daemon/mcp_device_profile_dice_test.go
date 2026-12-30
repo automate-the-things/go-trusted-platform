@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"strconv"
 	"testing"
 
@@ -16,12 +15,12 @@ import (
 // through the real profile service, not a server fault (#1699, Codex round 3).
 func TestMCPDeviceProfile_InvalidDICEFields_AreInvalidArgument(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	require.NoError(t, svcs.profiles.Save(ctx, &entities.DeviceProfile{
 		ID: 1699, Name: "avr", Role: entities.DeviceRoleWorker,
 	}))
 	template := &entities.DeviceTemplate{
-		ID: 7199, Name: "avr-template", Role: entities.DeviceRoleWorker,
+		ID: 7199, TenantID: testTemplateTenant, Name: "avr-template", Role: entities.DeviceRoleWorker,
 		Config: []byte(testTemplateConfigYAML),
 	}
 	require.NoError(t, svcs.templates.Save(ctx, template))

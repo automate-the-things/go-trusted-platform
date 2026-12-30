@@ -14,7 +14,6 @@
 package daemon
 
 import (
-	"context"
 	"strconv"
 	"testing"
 
@@ -56,7 +55,7 @@ func toolResultID(t *testing.T, result interface{}) uint64 {
 
 func TestMCPDeviceTemplateCreate(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	result, err := registry.ExecuteTool(ctx, "device_template_create", map[string]interface{}{
 		"tenant_id": "tenant-1",
@@ -77,7 +76,7 @@ func TestMCPDeviceTemplateCreate(t *testing.T) {
 }
 
 func TestMCPDeviceTemplateCreate_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	t.Run("NoTemplateService", func(t *testing.T) {
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
@@ -100,7 +99,7 @@ func TestMCPDeviceTemplateCreate_Errors(t *testing.T) {
 
 func TestMCPDeviceTemplateGetListUpdateDelete(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	stored := storeTestTemplate(t, svcs, "edge")
 	id := strconv.FormatUint(stored.ID, 10)
 
@@ -133,7 +132,7 @@ func TestMCPDeviceTemplateGetListUpdateDelete(t *testing.T) {
 }
 
 func TestMCPDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	t.Run("NoTemplateService", func(t *testing.T) {
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
@@ -162,12 +161,13 @@ func TestMCPDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 
 func TestMCPDeviceProfileFromTemplate(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	template := &entities.DeviceTemplate{
-		ID:     7101,
-		Name:   "gateway",
-		Role:   entities.DeviceRoleGateway,
-		Config: []byte(testTemplateConfigYAML),
+		ID:       7101,
+		TenantID: testTemplateTenant,
+		Name:     "gateway",
+		Role:     entities.DeviceRoleGateway,
+		Config:   []byte(testTemplateConfigYAML),
 	}
 	require.NoError(t, svcs.templates.Save(ctx, template))
 
@@ -188,7 +188,7 @@ func TestMCPDeviceProfileFromTemplate(t *testing.T) {
 }
 
 func TestMCPDeviceProfileFromTemplate_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	svcs := newRealTemplateServices(t)
 
 	t.Run("UnknownTemplate", func(t *testing.T) {

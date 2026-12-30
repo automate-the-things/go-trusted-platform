@@ -14,7 +14,6 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,7 +39,7 @@ func newQUICDeviceTemplateHandler(t *testing.T) (*QUICServiceHandler, realTempla
 
 func TestQUICDeviceTemplateCreate(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubTemplateCreate,
 		&platformv1.DeviceTemplateCreateRequest{Template: &platformv1.DeviceTemplate{
@@ -61,7 +60,7 @@ func TestQUICDeviceTemplateCreate(t *testing.T) {
 
 func TestQUICDeviceTemplateCreate_Errors(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	t.Run("UnnamedTemplate", func(t *testing.T) {
 		req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubTemplateCreate,
@@ -91,7 +90,7 @@ func TestQUICDeviceTemplateCreate_Errors(t *testing.T) {
 
 func TestQUICDeviceTemplateGetListUpdateDelete(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	stored := storeTestTemplate(t, svcs, "edge")
 
 	var got platformv1.DeviceTemplateGetResponse
@@ -130,7 +129,7 @@ func TestQUICDeviceTemplateGetListUpdateDelete(t *testing.T) {
 func TestQUICDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 	handler, _ := newQUICDeviceTemplateHandler(t)
 	bare := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICDeviceService(newMockDeviceService()))
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	const absent = uint64(4242)
 
 	tests := []struct {
@@ -168,12 +167,13 @@ func TestQUICDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 
 func TestQUICDeviceProfileFromTemplate(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	template := &entities.DeviceTemplate{
-		ID:     7001,
-		Name:   "gateway",
-		Role:   entities.DeviceRoleGateway,
-		Config: []byte(testTemplateConfigYAML),
+		ID:       7001,
+		TenantID: testTemplateTenant,
+		Name:     "gateway",
+		Role:     entities.DeviceRoleGateway,
+		Config:   []byte(testTemplateConfigYAML),
 	}
 	require.NoError(t, svcs.templates.Save(ctx, template))
 
@@ -195,7 +195,7 @@ func TestQUICDeviceProfileFromTemplate(t *testing.T) {
 
 func TestQUICDeviceProfileFromTemplate_Errors(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 
 	t.Run("MissingTemplateID", func(t *testing.T) {
 		req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubProfileFromTemplate,

@@ -236,7 +236,8 @@ func (p *MCPServiceProvider) DeviceProfileUnassign(ctx context.Context, profileI
 }
 
 // DeviceTemplateCreate stores a device template through the template
-// service the REST template handlers use, assigning an ID when absent.
+// service the REST template handlers use, assigning an ID when absent. The
+// template records the caller's tenant.
 func (p *MCPServiceProvider) DeviceTemplateCreate(ctx context.Context, template *deviceentities.DeviceTemplate) (*deviceentities.DeviceTemplate, error) {
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
@@ -244,8 +245,8 @@ func (p *MCPServiceProvider) DeviceTemplateCreate(ctx context.Context, template 
 	if template.ID == 0 {
 		template.ID = device.NewID()
 	}
-	if err := p.deviceTemplateService.Save(ctx, template); err != nil {
-		return nil, err
+	if err := p.deviceTemplates().Save(ctx, template); err != nil {
+		return nil, classifyTemplateErr(err)
 	}
 	return template, nil
 }
@@ -255,26 +256,26 @@ func (p *MCPServiceProvider) DeviceTemplateGet(ctx context.Context, id uint64) (
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	template, err := p.deviceTemplateService.Get(ctx, id)
+	template, err := p.deviceTemplates().Get(ctx, id)
 	if err != nil {
-		return nil, deviceStatusError(err)
+		return nil, deviceTemplateStatusError(err)
 	}
 	return template, nil
 }
 
-// DeviceTemplateList returns one page of device templates and the total
-// number of stored templates.
+// DeviceTemplateList returns one page of the caller's tenant's device
+// templates and their total number.
 func (p *MCPServiceProvider) DeviceTemplateList(ctx context.Context, page, pageSize int) ([]*deviceentities.DeviceTemplate, int, error) {
 	if p.deviceTemplateService == nil {
 		return nil, 0, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	result, err := p.deviceTemplateService.Page(ctx, datastore.PageQuery{
+	result, err := p.deviceTemplates().Page(ctx, datastore.PageQuery{
 		Page:      page,
 		PageSize:  pageSize,
 		SortOrder: datastore.SortAscending,
 	})
 	if err != nil {
-		return nil, 0, deviceStatusError(err)
+		return nil, 0, deviceTemplateStatusError(err)
 	}
 	return result.Entities, result.Total, nil
 }
@@ -285,8 +286,8 @@ func (p *MCPServiceProvider) DeviceTemplateUpdate(ctx context.Context, template 
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	if err := p.deviceTemplateService.Update(ctx, template); err != nil {
-		return nil, deviceStatusError(err)
+	if err := p.deviceTemplates().Update(ctx, template); err != nil {
+		return nil, deviceTemplateStatusError(err)
 	}
 	return template, nil
 }
@@ -296,11 +297,11 @@ func (p *MCPServiceProvider) DeviceTemplateDelete(ctx context.Context, id uint64
 	if p.deviceTemplateService == nil {
 		return ErrServiceNotAvailable{Service: "device_template"}
 	}
-	template, err := p.deviceTemplateService.Get(ctx, id)
+	template, err := p.deviceTemplates().Get(ctx, id)
 	if err != nil {
-		return deviceStatusError(err)
+		return deviceTemplateStatusError(err)
 	}
-	return deviceStatusError(p.deviceTemplateService.Delete(ctx, template))
+	return deviceTemplateStatusError(p.deviceTemplates().Delete(ctx, template))
 }
 
 // DeviceProfileFromTemplate builds a profile from a stored template plus
@@ -312,9 +313,9 @@ func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, temp
 	if p.deviceProfileService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
-	profile, err := p.deviceTemplateService.ToProfile(ctx, templateID, overrides)
+	profile, err := p.deviceTemplates().ToProfile(ctx, templateID, overrides)
 	if err != nil {
-		return nil, classifyDeviceErr(err)
+		return nil, classifyTemplateErr(err)
 	}
 	if profile.ID == 0 {
 		profile.ID = device.NewID()

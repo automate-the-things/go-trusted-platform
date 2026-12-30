@@ -33,6 +33,7 @@ import (
 
 // newServiceTemplateHandler builds a TemplateHandler over the real template
 // and profile services on in-memory storage, through the public constructor.
+// Its caller acts in the system tenant.
 func newServiceTemplateHandler(t *testing.T) (*TemplateHandler, *devicepkg.TemplateService, *devicepkg.ProfileService) {
 	t.Helper()
 	storage := quicbaas.NewMockStorage()
@@ -42,7 +43,8 @@ func newServiceTemplateHandler(t *testing.T) (*TemplateHandler, *devicepkg.Templ
 	require.NoError(t, err)
 	profiles, err := devicepkg.NewProfileService(ds)
 	require.NoError(t, err)
-	handler := NewTemplateHandler(logging.DefaultLogger(), &mockResponseWriter{}, templates, profiles, nil)
+	held := NewTenantTemplateService(templates, "system", func(context.Context) (string, error) { return "system", nil })
+	handler := NewTemplateHandler(logging.DefaultLogger(), &mockResponseWriter{}, held, profiles, nil)
 	return handler.(*TemplateHandler), templates, profiles
 }
 

@@ -540,7 +540,7 @@ func (v1Router *Router) deviceRoutes() {
 		templateHandler = device.NewTemplateHandler(
 			v1Router.logger,
 			v1Router.restHandlerRegistry.ResponseWriter(),
-			templateService,
+			device.NewTenantTemplateService(templateService, v1Router.restHandlerRegistry.TenantID(), nil),
 			profileService,
 			deviceService,
 		)
