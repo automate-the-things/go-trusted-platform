@@ -9,7 +9,13 @@
 
 import { describe, it, expect, expectTypeOf, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
-import type { IPAMPoolCreateRequest, IPAMPoolUpdateRequest } from '../../types/gateway.js';
+import type {
+  GatewayAdmittedVTEP,
+  GatewaySnapshot,
+  GatewaySnapshotOverlay,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
+} from '../../types/gateway.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -94,6 +100,124 @@ describe('GatewayService', () => {
       await service.deleteState('a/b');
 
       expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/state/a%2Fb');
+    });
+
+    it('getState returns a snapshot with its overlay section', async () => {
+      const overlay: GatewaySnapshotOverlay = {
+        running: true,
+        local_vtep: '198.18.0.1',
+        vni_count: 2,
+        refused_bindings: 1,
+        started_at: '2026-12-02T09:00:00Z',
+        uptime: 1_800_000_000_000,
+        admitted_vteps: [
+          { vtep: '198.18.0.9', device_id: 42, profile_id: 7, verdict_at: '2026-12-02T09:30:00Z' },
+        ],
+        nd_counters: { punted: 5, answered: 4, meter_dropped: 0, queue_dropped: 0, fell_through: 1 },
+      };
+      const snapshot: GatewaySnapshot = {
+        gateway_id: 'gw-a',
+        reported_at: '2026-12-02T09:30:00Z',
+        overlay,
+      };
+      const response = { success: true, data: snapshot };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      const result = await service.getState('gw-a');
+
+      expect(result).toBe(response);
+      expect(result.data?.overlay).toStrictEqual(overlay);
+      expectTypeOf(result.data?.overlay).toEqualTypeOf<GatewaySnapshotOverlay | undefined>();
+    });
+  });
+
+  // The admitted-VTEP reads are rest/gateway/vteps.go, mounted at
+  // /api/v1/sdn/gateway/overlay; they answer in protobuf JSON.
+  // TestSDKJSAdmittedVTEPPaths sends the same paths through the Go router.
+  describe('admitted VTEPs', () => {
+    // Both ids are above 2^53, so a JSON number would lose digits.
+    const wireVTEP = {
+      vtep: '2001:db8::9',
+      deviceId: '9007199254740993',
+      hostId: 'host-a',
+      serial: 'SER-1',
+      hostname: 'node-a',
+      allocationId: 'alloc-1',
+      baselineSource: 'golden',
+      profileId: '9223372036854775809',
+      verdictAt: '2026-12-02T09:30:00Z',
+    };
+    const withoutValues = {
+      vtep: '198.18.0.9',
+      deviceId: '0',
+      hostId: '',
+      serial: '',
+      hostname: '',
+      allocationId: '',
+      baselineSource: '',
+      profileId: '0',
+    };
+
+    it('listAdmittedVTEPs GETs /v1/sdn/gateway/overlay/vteps for the gateway and maps every VTEP', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { vteps: [wireVTEP, { ...withoutValues, verdictAt: null }] },
+      });
+
+      const result = await service.listAdmittedVTEPs('gw-a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw-a');
+      expect(result).toStrictEqual({ success: true, data: [wireVTEP, withoutValues] });
+      expectTypeOf(result.data).toEqualTypeOf<GatewayAdmittedVTEP[] | undefined>();
+    });
+
+    it('listAdmittedVTEPs encodes the gateway id in the query', async () => {
+      await service.listAdmittedVTEPs('gw/1 a&b');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw%2F1%20a%26b');
+    });
+
+    it.each([{ vteps: [] }, {}])('listAdmittedVTEPs maps %j to an empty list', async (data) => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data });
+
+      await expect(service.listAdmittedVTEPs('gw-a')).resolves.toStrictEqual({ success: true, data: [] });
+    });
+
+    it('getAdmittedVTEP GETs the VTEP with an IPv6 address encoded and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { vtep: wireVTEP } });
+
+      const result = await service.getAdmittedVTEP('2001:db8::9', 'gw-a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith(
+        '/v1/sdn/gateway/overlay/vteps/2001%3Adb8%3A%3A9?gateway_id=gw-a'
+      );
+      expect(result).toStrictEqual({ success: true, data: wireVTEP });
+      expectTypeOf(result.data).toEqualTypeOf<GatewayAdmittedVTEP | undefined>();
+    });
+
+    it.each([{ vtep: '198.18.0.9' }, { ...withoutValues, verdictAt: null }])(
+      'getAdmittedVTEP leaves the verdict time out of %j',
+      async (vtep) => {
+        vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { vtep } });
+
+        const result = await service.getAdmittedVTEP('198.18.0.9', 'gw-a');
+
+        expect(result).toStrictEqual({ success: true, data: withoutValues });
+      }
+    );
+
+    it('both reads return a 503 as it is', async () => {
+      const response = {
+        success: false,
+        code: 503,
+        error: { code: 'SERVICE_NOT_CONFIGURED', message: 'gateway overlay not configured' },
+      };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      await expect(service.listAdmittedVTEPs('gw-a')).resolves.toBe(response);
+      await expect(service.getAdmittedVTEP('198.18.0.9', 'gw-a')).resolves.toBe(response);
     });
   });
 
@@ -678,6 +802,8 @@ describe('GatewayService', () => {
       ['listState', 'get', (s) => s.listState()],
       ['getState', 'get', (s) => s.getState('example-gateway')],
       ['deleteState', 'delete', (s) => s.deleteState('example-gateway')],
+      ['listAdmittedVTEPs', 'get', (s) => s.listAdmittedVTEPs('gw-a')],
+      ['getAdmittedVTEP', 'get', (s) => s.getAdmittedVTEP('198.18.0.9', 'gw-a')],
       ['getNAT64Status', 'get', (s) => s.getNAT64Status()],
       ['getBGPStatus', 'get', (s) => s.getBGPStatus()],
       ['listBGPPeers', 'get', (s) => s.listBGPPeers()],
