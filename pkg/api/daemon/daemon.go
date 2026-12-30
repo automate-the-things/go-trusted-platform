@@ -897,6 +897,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	} else {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
 	}
+	if config.App != nil {
+		idevidService.SetPlatformDir(config.App.PlatformDir)
+	}
 
 	idevidService.SetCASource(caHolder.Get)
 	logger.Info("IDevID gRPC service follows the shared CA holder for LDevID issuance; CreateLDevID answers FailedPrecondition until a CA is initialised")

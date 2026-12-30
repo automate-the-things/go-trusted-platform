@@ -952,6 +952,8 @@ sdn.overlay.ipsec.ike-burst uint
 sdn.overlay.ipsec.ike-rate uint
 sdn.overlay.ipsec.local-address string
 sdn.overlay.ipsec.replay-window uint
+sdn.overlay.ipsec.single-port.port int
+sdn.overlay.ipsec.single-port.server string
 sdn.overlay.ipsec.static-peers list of string
 sdn.overlay.ipsec.token.handle string
 sdn.overlay.ipsec.token.module string

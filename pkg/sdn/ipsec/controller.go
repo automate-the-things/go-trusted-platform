@@ -44,14 +44,17 @@ type Dropper interface {
 }
 
 // settings are the connection parameters fixed by the configuration. The
-// last three are those of the CHILD_SA (childSettings), which a pair may
-// have its own of.
+// replay window, the rekey time and the protocols are those of the CHILD_SA
+// (childSettings), which a pair may have its own of.
 type settings struct {
 	profile      profile
 	reauthTime   time.Duration
 	replayWindow uint32
 	rekeyTime    time.Duration
 	protocols    []uint8
+	// port limits every connection to one TCP port. Its zero value is the
+	// form between nodes.
+	port portForm
 }
 
 // with is s with the CHILD_SA parameters child.
@@ -129,6 +132,7 @@ func NewController(cfg *config.Config, admitter Admitter, dropper Dropper, ident
 		profile:      overlayProfile(local),
 		reauthTime:   cfg.ReauthTime(),
 		replayWindow: cfg.EffectiveReplayWindow(),
+		port:         newPortForm(cfg, local),
 	}, pairs, admitter, dropper, identity)
 }
 
