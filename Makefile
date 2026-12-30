@@ -1268,7 +1268,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1381,6 +1381,14 @@ test-nokubernetes:
 # once (shard 0).
 test-kube-reader:
 	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+.PHONY: test-kube-csi
+## test-kube-csi: Unit tests of the nested kubernetes module with the kubernetes tag (SPEC row kubernetes-csi)
+#
+# The CSI driver's code carries the tag, so test-kube-reader never compiles it.
+# `make test` runs both once (shard 0).
+test-kube-csi:
+	cd kubernetes && $(GOBIN)/go test -count=1 -tags kubernetes ./...
 
 ## build-kube-reader: Build the live-cluster reader plugin next to platformctl
 build-kube-reader:

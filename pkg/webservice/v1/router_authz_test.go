@@ -1737,9 +1737,9 @@ var gatewayLBProbeRPCs = map[string]string{
 type countingGatewayServer struct {
 	platformv1.UnimplementedGatewayServiceServer
 	calls atomic.Int32
-	// absent names the backend ("lb", "nat64" or "perf") that answers
-	// SERVICE_NOT_CONFIGURED, as the daemon does for a backend this node
-	// lacks.
+	// absent names the backends ("lb", "nat64", "perf", "gateway" or "bgp",
+	// separated by commas) that answer SERVICE_NOT_CONFIGURED, as the daemon
+	// does for a backend this node lacks.
 	absent string
 	// unreachable answers every call with a plain Unavailable, as the daemon
 	// does while the datapath child behind it is down.
@@ -1753,7 +1753,7 @@ func (c *countingGatewayServer) answer(ctx context.Context, backend string) erro
 	if c.unreachable.Load() || ctx.Err() != nil {
 		return status.Error(codes.Unavailable, backend+" unreachable")
 	}
-	if backend == c.absent {
+	if slices.Contains(strings.Split(c.absent, ","), backend) {
 		st, err := status.New(codes.Unavailable, backend+" not configured on this node").WithDetails(&errdetails.ErrorInfo{
 			Reason:   response.ReasonServiceNotConfigured,
 			Domain:   response.ErrorInfoDomain,
@@ -1805,6 +1805,14 @@ func (c *countingGatewayServer) GetPerfDatapath(ctx context.Context, _ *platform
 
 func (c *countingGatewayServer) GetPerfConntrack(ctx context.Context, _ *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
 	return nil, c.answer(ctx, "perf")
+}
+
+func (c *countingGatewayServer) GetGatewayStatus(ctx context.Context, _ *platformv1.GetGatewayStatusRequest) (*platformv1.GetGatewayStatusResponse, error) {
+	return nil, c.answer(ctx, "gateway")
+}
+
+func (c *countingGatewayServer) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPStatusRequest) (*platformv1.GetBGPStatusResponse, error) {
+	return nil, c.answer(ctx, "bgp")
 }
 
 // gatewayScopedAdmin is the real router with a system tenant admin holding

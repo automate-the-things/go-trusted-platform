@@ -47,6 +47,7 @@ type Client struct {
 	datapath ipcv1.DatapathServiceClient
 	vpnPlane ipcv1.VPNPlaneServiceClient
 	services ipcv1.GatewayServicesServiceClient
+	routes   ipcv1.RouteServiceClient
 }
 
 // SupervisorSocket is the name of the supervisor's own socket, which it puts
@@ -339,6 +340,7 @@ func dial(path string, opts ...grpc.DialOption) (*Client, error) {
 		datapath: ipcv1.NewDatapathServiceClient(conn),
 		vpnPlane: ipcv1.NewVPNPlaneServiceClient(conn),
 		services: ipcv1.NewGatewayServicesServiceClient(conn),
+		routes:   ipcv1.NewRouteServiceClient(conn),
 	}, nil
 }
 

@@ -115,6 +115,32 @@ func (e *ResealStoreError) Error() string {
 		"the initrd has no writer for %s and %s", e.Slots, pcrPublicFile, pcrPrivateFile)
 }
 
+// The steps of ACMEIdentityClient.EnrollIdentity, as IdentityEnrollError
+// names them.
+const (
+	IdentityEnrollStepSettings    = "check the enrollment settings"
+	IdentityEnrollStepOrder       = "order the IDevID certificate"
+	IdentityEnrollStepStoreIAK    = "store the IAK certificate"
+	IdentityEnrollStepStoreIDevID = "store the IDevID certificate"
+)
+
+// IdentityEnrollError reports the step at which a node in its initrd failed
+// to enroll.
+type IdentityEnrollError struct {
+	Step string
+	Err  error
+}
+
+// Error implements the error interface.
+func (e *IdentityEnrollError) Error() string {
+	return e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the wrapped cause.
+func (e *IdentityEnrollError) Unwrap() error {
+	return e.Err
+}
+
 // RootDiskMissingError reports that no disk with the serial number of one part
 // of the root appeared in time.
 type RootDiskMissingError struct {

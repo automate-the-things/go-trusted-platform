@@ -58,14 +58,18 @@ type Perf interface {
 	Conntrack(ctx context.Context, zone int) (perf.ConntrackResult, error)
 }
 
-// Services are what GatewayServicesService reaches. A nil member is a
-// service the process does not host: its calls refuse with
+// Services are what GatewayServicesService and RouteService reach. A nil
+// member is a service the process does not host: its calls refuse with
 // gateway.ErrServiceNotActive, NotConfigured set.
 type Services struct {
 	LoadBalancer LoadBalancer
 	NAT64        NAT64
 	Perf         Perf
 	BGP          BGP
+	// Routes returns the route owner RouteService drives. It is a function
+	// because the server listens before the owner has started; until then it
+	// returns an error. Nil in every process but `rib`.
+	Routes func() (RouteOwner, error)
 }
 
 // BGP is the transit speaker GatewayServicesService reads and drives;
@@ -126,9 +130,9 @@ func (w nat64Health) health() nat64.Health {
 	return h
 }
 
-// SetServices installs the services GatewayServicesService reaches. Only
-// the kernel-class datapath child hosts them; every other process answers
-// with gateway.ErrServiceNotActive.
+// SetServices installs the services GatewayServicesService and RouteService
+// reach. A call for one the process does not host is refused with
+// gateway.ErrServiceNotActive.
 func (s *Server) SetServices(services Services) {
 	s.services.Store(&services)
 }

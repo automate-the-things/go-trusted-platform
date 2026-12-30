@@ -113,8 +113,11 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 			assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
 			continue
 		}
+		if def.Class == ClassKernel && def.Name == RIBProcess {
+			continue // TestClassTable_RibHoldsNetAdminAlone
+		}
 		if def.Class == ClassKernel {
-			assert.Equal(t, "datapath", def.Name, "datapath, wireguard and hostfw are the only kernel-class processes")
+			assert.Equal(t, "datapath", def.Name, "datapath, wireguard, hostfw and rib are the only kernel-class processes")
 			assert.False(t, def.Unprivileged, "datapath programs the kernel and cannot drop to the service account")
 			assert.ElementsMatch(t, []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW}, def.Capabilities)
 			continue
@@ -195,7 +198,7 @@ func TestClassTable_OnlyTheKernelClassKeepsNetAdmin(t *testing.T) {
 		assert.NotZerof(t, def.MemoryMax, "process %q needs a memory limit", def.Name)
 		assert.NotEmptyf(t, def.CPUMax, "process %q needs a cpu limit", def.Name)
 	}
-	assert.Equal(t, 3, kernel, "three processes program the kernel: datapath, wireguard and hostfw")
+	assert.Equal(t, 4, kernel, "four processes program the kernel: datapath, wireguard, hostfw and rib")
 }
 
 func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
@@ -3264,6 +3267,29 @@ func TestSupervisor_PushesSetPeersBeforeReadiness(t *testing.T) {
 		peers, set := wgChild.server.Peers()
 		return set && len(peers) == 0
 	}, 5*time.Second, 5*time.Millisecond, "the reaped vpn child's registration is withdrawn")
+}
+
+// TestSupervisor_RegistersTheRouteProducersWithRib proves the rib child is
+// given the identity of each live producer's process and of no other
+// process, so a hostfw child has no name there to be admitted by.
+func TestSupervisor_RegistersTheRouteProducersWithRib(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceRIB))
+	ribChild := launcher.lastChild()
+	want := map[string]peercred.PidfdIdentity{}
+	for process, service := range map[string]string{
+		"datapath": gateway.ServiceTunnels, "routing": gateway.ServiceTransit, "": gateway.ServiceHostFW,
+	} {
+		require.NoError(t, supervisor.StartService(ctx, service))
+		if process != "" {
+			want[process] = launcher.lastChild().Identity()
+		}
+	}
+	require.Eventually(t, func() bool {
+		peers, set := ribChild.server.Peers()
+		return set && reflect.DeepEqual(peers, want)
+	}, 5*time.Second, 5*time.Millisecond, "the rib child admits the producers' processes alone")
 }
 
 func TestRelaunch_AVPNRelaunchWhoseServiceFailsToStartIsRetried(t *testing.T) {

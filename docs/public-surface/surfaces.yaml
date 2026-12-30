@@ -7,10 +7,10 @@
 # every guard test in the repository is listed here; every format version
 # constant in pkg/ and sdk/go/ is a listed surface or an internal entry.
 
-# frozen is false until the platform's version 1 release-candidate freeze.
-# Until then any surface may change with no compatibility or migration code,
-# and each change is a reviewed diff of its guard's golden file. The owner
-# sets it to true with the version 1 release candidate.
+# frozen is false until the production release of the platform's version 1.
+# Until then any surface may change, in a release candidate too, with no
+# compatibility or migration code, and each change is a reviewed diff of its
+# guard's golden file. The owner sets it to true with that release.
 frozen: false
 
 surfaces:

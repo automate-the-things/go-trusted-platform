@@ -25,6 +25,7 @@ ServiceNAT           = "nat"
 ServiceTunnels       = "tunnels"
 ServiceProxy         = "proxy"
 ServiceHostFW        = "hostfw"         // #569
+ServiceRIB           = "rib"            // runs with tunnels or transit
 ServiceManagementVPN = "management-vpn" // runs over GatewayRuntime.VPN
 ```
 
@@ -40,7 +41,7 @@ section from neither (see *Supervised handlers* below):
 
 | Table | Type | `Start` | `IsActive` / `Health` |
 |---|---|---|---|
-| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `inspection`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
+| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `rib`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `inspection`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
 | `serviceRefusals` (empty) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
 
 The refusal table is kept, empty, for a section that has no backend yet. A
@@ -69,8 +70,9 @@ lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
 The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the provisioning
-sections (edge, dhcp, pxe), then management-vpn. Tunnels start before fhrp and
+load-balancer, nat64, hostfw, rib (when tunnels or transit is enabled), tunnels,
+fhrp, transit, overlay, the provisioning sections (edge, dhcp, pxe), then
+management-vpn. Tunnels start before fhrp and
 transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
 (`rollbackStartedServices`) and the base pipeline is removed.
@@ -196,6 +198,7 @@ new code uses service sections.
 | `pkg/sdn/gateway` | `node.go`, `types.go`, `runtime.go`, `pipeline.go`, `zone_service.go` | Node model, service registry, runtime lifecycle, the base OpenFlow pipeline (`EnsurePipeline` / `RemovePipeline` / `BasePipelineRules` / `ReadPipelineOwner`, #567), zones |
 | `pkg/sdn/gateway/modes` | `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go` | The EVPN overlay mode handler — the package's only handler. See [§5a](#5a-the-overlay-mode-handler-in-modes) |
 | `pkg/sdn/gateway/services` | `firewall/`, `loadbalancer/`, `perf/`, `hostfw/` | Service implementations; `hostfw` is the nftables host packet filter (`Ruleset`, `Render`, `Service`, `NetlinkApplier`, `ListenerInventory`) |
+| `pkg/sdn/gateway/rib` | `rib.go`, `producers.go`, `errors.go` | The route owner: installs the producers' routes and rules by administrative distance, adopts them by protocol number at start (`TestRib_AdoptsByProtocol`), and never replaces a foreign route (`TestRib_NeverReplacesAForeignRoute`) |
 | `pkg/sdn/gateway/controlplane` | `reporter.go`, `reconciler.go`, `config.go` | Reports state up, fetches and applies desired config down; `gatewayd serve` starts both loops when the `control-plane:` section is enabled |
 | `pkg/sdn/gateway/state` | | Local gateway state |
 | `pkg/sdn/gateway/proxysvc` | | Proxy service adapter |
@@ -1652,13 +1655,14 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 service's health instead.
 
 `datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
-`overlay`) is a kernel-class process. Every other supervised process but `wireguard` and
-`hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
+`overlay`) is a kernel-class process. Every other supervised process but `wireguard`,
+`hostfw` and `rib` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
 programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
 `hostfw` runs in a kernel-class process of its own: uid 0,
 `CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
-(`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
+(`TestClassTable_HostFWRunsAlone`), and so does `rib`
+(`TestClassTable_RibHoldsNetAdminAlone`). `hostfw` builds its ruleset from its own
 configuration (the tunnel names and FHRP interfaces are read from the
 configuration, not from the running services) and takes no section of the
 desired document, so the supervisor's apply and snapshot pick the one
@@ -1808,13 +1812,15 @@ route to an echo backend, and a load balancer with one config VIP on an
 OpenFlow 1.3 bridge the suite creates (`br-gwsup`, through an `sdn:` section).
 It keeps four clients requesting through the proxy.
 `TestGatewaydSupervisorKillUnderLoad` checks that the children are exactly
-`datapath`, `proxy` and `routing`, the classes the assembly starts. Before
+`datapath`, `proxy`, `rib` and `routing`, the classes the assembly starts. Before
 each kill it records the bridge: `ovs-ofctl dump-flows` and `dump-groups`,
 counters dropped and each gateway cookie cut to its owner id. It then
 `SIGKILL`s each child in turn and asserts the following:
 
 - a child with a new PID answers its probe within the relaunch bound: the
-  proxy serves, the BGP port accepts, and the datapath child has reprogrammed
+  proxy serves, the BGP port accepts, `rib` has kept the planted route with the
+  protocol number of `bgp` and removed the one of `tunnels`, which is not
+  configured, and the datapath child has reprogrammed
   the bridge, its flows and groups equal to the recorded ones and none under a
   generation the killed child stamped. A generation is a cookie whose low 32
   bits are nonzero (`ovs.NewGenerationCookie` never draws 0); the fixed
@@ -1823,10 +1829,10 @@ counters dropped and each gateway cookie cut to its owner id. It then
   generations, so the probe compares their flows but not their cookies;
 - every other child keeps its PID;
 - after `ovs-appctl revalidator/wait` the bridge still holds the recorded flows
-  and groups, and a kill of `proxy` or `routing` leaves even the generations
+  and groups, and a kill of `proxy`, `rib` or `routing` leaves even the generations
   unchanged;
 - traffic flows again within the same bound;
-- killing `datapath` or `routing` costs the proxy no failed request.
+- killing `datapath`, `rib` or `routing` costs the proxy no failed request.
 
 `TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild` drives `routing` past
 its limit from outside. It checks the child sits in its own leaf at the class
@@ -1859,7 +1865,7 @@ of a child, then asserts the following:
 - every child dies with it, through the parent-death signal;
 - the bridge's flows, groups and generations are exactly what the datapath
   child left, because a killed child runs no stop path;
-- a successor supervisor started on the same configuration brings all three
+- a successor supervisor started on the same configuration brings all four
   children back, and its datapath adopts the bridge under a generation of its
   own with nothing flushed.
 
@@ -2024,16 +2030,19 @@ VPNPlaneService         InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerR
                         RemoveVPNPeer(RemoveVPNPeerRequest) -> RemoveVPNPeerResponse
                         ReconcileVPNPeers(ReconcileVPNPeersRequest) -> ReconcileVPNPeersResponse
                         RenewVPNPeer(RenewVPNPeerRequest) -> RenewVPNPeerResponse
+RouteService            Register, SyncRoutes, AddRoutes, WithdrawRoutes, EndOfSync,
+                        WatchInstalled (Unimplemented), ListRoutes
 ```
 
 | Type | Purpose |
 |---|---|
 | `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `Close` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `RegisterRoutes`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `ListRoutes`, `Close` |
 | `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
-| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers` |
+| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers`. The `RouteService` methods of a producer admit only a registered peer named in `RouteProducers`, which gives the producer; `ListRoutes` admits the parent only |
+| `RouteOwner` | the route owner `RouteService` reaches through `Services.Routes`; `*rib.RIB` satisfies it |
 
 A child launched by the supervisor serves in **identity mode**
 (docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
@@ -3078,6 +3087,7 @@ model.
 | Integration (tunnel) | `test/integration/sdn/tunnel_netns_test.go` | Two namespaces over a veth pair: a managed GRE tunnel pinned to an uplink table carries TCP and its pin rule leaves with it; an `ipsec` tunnel carries nothing with mismatched ESP keys, carries traffic with matching keys, survives a lockstep `Rekey`, and leaves no SA behind. Requires root; fails rather than skips without it |
 | Integration (hostfw) | `test/integration/sdn/hostfw_netns_test.go` | Two network namespaces over a veth pair and a GRE tunnel: only declared ports answer, an undeclared port times out, GRE from an undeclared source is dropped and admitted once allowed. Requires root; fails rather than skips without it |
 | Unit (supervisor IPC) | `pkg/sdn/gateway/ipc/ipc_test.go` | A real Unix socket and a real gRPC server per test: status/snapshot/apply round trips, the apply error travelling beside the state, uid admission per service on the live socket, stale-socket takeover |
+| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; which process may call each `RouteService` method, over a real socket |
 | Unit (nat64) | `pkg/sdn/gateway/services/nat64/*_test.go`, `pkg/sdn/gateway/nat64_test.go` | Config validation, the Jool command lines and pool4 convergence against a runner scripted with jool 4.1.14's real output, the flow set, start/stop/rollback/adoption and the reconcile loop over fakes |
 | Unit (pipeline) | `pkg/sdn/gateway/pipeline_test.go` | Every table a gate or `goto` routes into has an empty-match miss, each datapath service started alone; exactly one table-20 miss and it is the pipeline's; `fail_mode` is set before the pipeline is installed |
 | Integration (nat64) | `test/integration/nat64/` (harness) running `test/integration/sdn/nat64_*_test.go` (`nat64vm` tag) | `make integration-test-nat64`: an Alpine VM under QEMU/KVM in the devcontainer, with linux-lts and jool-modules-lts from one repository snapshot (`build/docker/nat64-vm`). The Jool driver against the real module (range tiling, idempotent converge, pool change, prefix change, refusal) and the datapath end to end: an IPv6-only client pings an IPv4-only server through a real gateway running `nat64:` alone, untagged and in a tagged client zone, with ARP/IPv4 and neighbour discovery crossing the same bridge. Fails, never skips, when KVM, the module or a guest test is missing |

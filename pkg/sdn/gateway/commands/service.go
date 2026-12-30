@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -456,18 +457,25 @@ func servicePolicy(def process.Definition, opts serviceOptions, settings *proces
 }
 
 // withIdentity puts policy in identity mode when identity is non-nil: the
-// supervisor is the parent's pidfd, never a uid, and the processes that
-// follow def are the peers admitted beside it (the vpn process on the
-// wireguard socket). A nil identity leaves policy in uid mode.
+// supervisor is the parent's pidfd, never a uid, and the processes def admits
+// are the peers beside it: the vpn process on the wireguard socket, the route
+// producers on the rib socket. A nil identity leaves policy in uid mode, in
+// which no route producer is admitted.
 func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Identity) ipc.Policy {
 	if identity == nil {
 		return policy
 	}
 	policy.Identity = identity
-	policy.VPNPeers = nil
-	for _, other := range process.Definitions() {
-		if other.Follows == def.Name {
-			policy.VPNPeers = append(policy.VPNPeers, other.Name)
+	policy.VPNPeers, policy.RouteProducers = nil, nil
+	if policy.VPNPlane {
+		policy.VPNPeers = def.Admits
+	}
+	if def.Name == process.RIBProcess {
+		policy.RouteProducers = make(map[string]rib.Producer, len(def.Admits))
+		for _, other := range process.Definitions() {
+			if producer, ok := other.Producer(); ok && slices.Contains(def.Admits, other.Name) {
+				policy.RouteProducers[other.Name] = producer
+			}
 		}
 	}
 	return policy
@@ -478,17 +486,20 @@ func hostsTransit(def process.Definition) bool {
 	return slices.Contains(def.Services, gateway.ServiceTransit)
 }
 
-// liveServices is what a child serves platformd live on
-// GatewayServicesService (#660). The datapath child serves the gateway's load
-// balancer and NAT64, and a perf service on the runtime's OVS client; the
-// routing child, and no other, serves BGP. Every other process serves none,
-// so those calls refuse with ErrServiceNotActive.
+// liveServices is what a child serves live on GatewayServicesService (#660)
+// and RouteService. The datapath child serves the gateway's load balancer and
+// NAT64, and a perf service on the runtime's OVS client; the routing child,
+// and no other, serves BGP; the rib child serves its route owner. Every other
+// parser serves none, so those calls refuse with ErrServiceNotActive.
 func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
 	if hostsTransit(def) {
 		return ipc.Services{BGP: gw}, nil
 	}
 	if def.Class != process.ClassKernel {
 		return ipc.Services{}, nil
+	}
+	if def.Name == process.RIBProcess {
+		return ipc.Services{Routes: func() (ipc.RouteOwner, error) { return gw.RouteOwner() }}, nil
 	}
 	services := ipc.Services{LoadBalancer: gw, NAT64: gw}
 	rt := gw.GetConfig().Runtime

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
@@ -43,7 +44,11 @@ const (
 	ServiceLoadBalancer = "load-balancer"
 	ServiceNAT          = "nat"
 	// ServiceNAT64 is the stateful NAT64 translator (#601, ruling R6).
-	ServiceNAT64   = "nat64"
+	ServiceNAT64 = "nat64"
+	// ServiceRIB is the one writer of kernel routes and rules
+	// (pkg/sdn/gateway/rib). EnabledServices enables it with a service that
+	// produces routes.
+	ServiceRIB     = "rib"
 	ServiceTunnels = "tunnels"
 	ServiceProxy   = "proxy"
 	// ServiceHostFW is the nftables host packet filter (#569).
@@ -63,6 +68,19 @@ const (
 	// without one it is refused.
 	ServiceInspection = "inspection"
 )
+
+// routeProducers maps a service that produces routes to its producer.
+var routeProducers = map[string]rib.Producer{
+	ServiceTunnels: rib.Tunnels,
+	ServiceTransit: rib.BGP,
+}
+
+// RouteProducer returns the route producer a service is; ok is false for a
+// service that produces no routes.
+func RouteProducer(service string) (producer rib.Producer, ok bool) {
+	producer, ok = routeProducers[service]
+	return producer, ok
+}
 
 // Gateway manages the lifecycle and operations of a gateway node.
 type Gateway struct {
@@ -783,6 +801,20 @@ func (g *Gateway) ReconcileHostFW(ctx context.Context) error {
 		return &ErrServiceNotActive{Service: ServiceHostFW}
 	}
 	return svc.Reconcile(ctx)
+}
+
+// RouteOwner returns the running route owner, or the typed not-active error
+// when the rib service is not registered or not started.
+func (g *Gateway) RouteOwner() (*rib.RIB, error) {
+	b, ok := g.backend(ServiceRIB)
+	if !ok {
+		return nil, g.serviceNotActive(ServiceRIB)
+	}
+	owner, ok := b.(*ribBackend)
+	if !ok {
+		return nil, g.serviceNotActive(ServiceRIB)
+	}
+	return owner.RIB, nil
 }
 
 // BGPSpeaker returns the running transit BGP speaker, or false when the
