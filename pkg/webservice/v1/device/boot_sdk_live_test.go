@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -75,6 +76,10 @@ func (f *bootFixture) otherRESTBinding(t *testing.T, serverURL string) []byte {
 // made for another connection.
 func TestBootHandler_SDKProofsAreMadeOnTheLiveRESTConnection(t *testing.T) {
 	f := newBootFixture(t)
+	f.profiles.profile = &entities.DeviceProfile{Networks: map[string]*entities.NetworkPhaseConfig{
+		entities.DefaultEnrollmentNetwork:     {VLAN: 20, StaticIP: "192.0.2.10", Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}},
+		entities.DefaultPostEnrollmentNetwork: {VLAN: 10, DHCP: true},
+	}}
 	server := startBootControlPlane(t, f)
 
 	t.Run("certificate proof made on the live connection is accepted", func(t *testing.T) {
@@ -95,6 +100,17 @@ func TestBootHandler_SDKProofsAreMadeOnTheLiveRESTConnection(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "SN-42", resp.GetSerial())
+
+		admitted := resp.GetProfile().GetAdmittedNetwork()
+		assert.Equal(t, uint32(10), admitted.GetVlan())
+		assert.True(t, admitted.GetUseDhcp())
+		assert.Empty(t, admitted.GetStaticIp())
+		enrollment := resp.GetProfile().GetProvisioningNetwork()
+		assert.Equal(t, uint32(20), enrollment.GetVlan())
+		assert.False(t, enrollment.GetUseDhcp())
+		assert.Equal(t, "192.0.2.10", enrollment.GetStaticIp())
+		assert.Equal(t, "192.0.2.1", enrollment.GetGateway())
+		assert.Equal(t, []string{"192.0.2.53"}, enrollment.GetDns())
 	})
 	t.Run("delivery quote made for another connection is refused", func(t *testing.T) {
 		other := f.otherRESTBinding(t, server.URL)
