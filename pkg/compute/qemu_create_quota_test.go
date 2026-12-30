@@ -273,6 +273,9 @@ func TestMigrateVM_ItsQuotaMovesWithIt(t *testing.T) {
 	require.True(t, computequota.Install(destination, store.Guard(t, quotatest.Caller)))
 	commitReceivedGuest(t, destination, coord.spec)
 	requireVMsTaken(t, store, 1)
+	for _, r := range store.Record(t).Reservations {
+		assert.Equal(t, computequota.KindVM, r.Purpose.Kind, "the transfer is complete")
+	}
 	received, err := destination.Get(ctx, "vm1")
 	require.NoError(t, err)
 	assert.NotContains(t, received.Config.Metadata, computequota.RefKey, "the reference is not shown to a caller")
