@@ -240,8 +240,9 @@ func (c *Client) StartWithService(ctx context.Context, svc service.QuicBaaS) err
 }
 
 // createSDKClient creates the SDK client based on transport configuration.
-func (c *Client) createSDKClient(svc service.QuicBaaS) (quicbaas.Client, error) {
-	var opts []quicbaas.Option
+// The options in extra come before those of the configuration.
+func (c *Client) createSDKClient(svc service.QuicBaaS, extra ...quicbaas.Option) (quicbaas.Client, error) {
+	opts := slices.Clone(extra)
 
 	// Add timeout if configured
 	if c.config.RequestTimeout > 0 {

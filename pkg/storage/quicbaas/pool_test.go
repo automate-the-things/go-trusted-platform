@@ -14,10 +14,15 @@ package quicbaas
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,37 +44,46 @@ func decodeConfig(t *testing.T, section string) *Config {
 
 // TestPool_ReachesTheSDK pins that the pool counts of the configuration file
 // reach both grpc clients the factory builds: the SDK refuses counts it cannot
-// build a pool from, and accepts the others.
+// build a pool from, and builds both clients from the others.
 func TestPool_ReachesTheSDK(t *testing.T) {
-	// start returns what the SDK answers each client the factory builds. The
-	// section has no TLS keys, which the SDK refuses once it accepted the
-	// options, so an accepted pool gets the answer of a section without one.
-	start := func(t *testing.T, pool string) []error {
-		t.Helper()
-		section := "  transport: grpc\n  address: localhost:10443\n" + pool
-		factory, err := NewFactory(decodeConfig(t, section), logging.DefaultLogger(), nil)
+	const section = "  transport: grpc\n  address: localhost:10443\n"
+
+	// The configuration has no keys for the client's TLS credentials, which the
+	// SDK needs, so the test gives them to the two functions that build the
+	// clients.
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	credentials := quicbaas.WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots})
+
+	t.Run("accepted", func(t *testing.T) {
+		cfg := decodeConfig(t, "  transport: grpc\n  address: "+server.Listener.Addr().String()+"\n"+
+			"  pool:\n    min-connections: 1\n    max-connections: 2\n")
+		factory, err := NewFactory(cfg, logging.DefaultLogger(), nil)
 		require.NoError(t, err)
-		_, sdkErr := NewSDKClient(decodeConfig(t, section), nil)
-		return []error{factory.Client().Start(context.Background()), sdkErr}
-	}
-	withoutPool := start(t, "")
+		client, err := factory.Client().createSDKClient(nil, credentials)
+		require.NoError(t, err)
+		require.NoError(t, client.Close())
+		sdkClient, err := createGRPCSDKClient(cfg, credentials)
+		require.NoError(t, err)
+		require.NoError(t, sdkClient.Close())
+	})
 
 	for name, tc := range map[string]struct {
 		counts string
 		want   string
 	}{
-		"accepted":           {"    min-connections: 1\n    max-connections: 2\n", ""},
 		"no minimum":         {"    max-connections: 2\n", "minSize must be positive"},
 		"minimum over limit": {"    min-connections: 5\n    max-connections: 2\n", "maxSize must be >= minSize"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for i, err := range start(t, "  pool:\n"+tc.counts) {
-				if tc.want == "" {
-					require.EqualError(t, err, withoutPool[i].Error())
-					continue
-				}
-				require.ErrorContains(t, err, tc.want)
-			}
+			invalid := section + "  pool:\n" + tc.counts
+			factory, err := NewFactory(decodeConfig(t, invalid), logging.DefaultLogger(), nil)
+			require.NoError(t, err)
+			require.ErrorContains(t, factory.Client().Start(context.Background()), tc.want)
+			_, err = NewSDKClient(decodeConfig(t, invalid), nil)
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }
