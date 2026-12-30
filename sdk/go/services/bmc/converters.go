@@ -232,7 +232,19 @@ func sensorFromProto(p *platformv1.BMCSensorReading) SensorReading {
 		Name:   p.Name,
 		Value:  p.Value,
 		Units:  p.Units,
-		Status: SensorStatus(p.Status),
+		Status: sensorStatusFromProto(p.Status),
+	}
+}
+
+// sensorStatusFromProto maps the status of a sensor reading, which the server
+// sends in lower case, to the SensorStatus constants. A value without a
+// constant is returned unchanged.
+func sensorStatusFromProto(s string) SensorStatus {
+	switch status := SensorStatus(strings.ToUpper(strings.TrimSpace(s))); status {
+	case SensorStatusOK, SensorStatusWarning, SensorStatusCritical:
+		return status
+	default:
+		return SensorStatus(s)
 	}
 }
 
