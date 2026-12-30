@@ -7,17 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
-
-// =============================================================================
-// Compute gRPC Service - VM Operations with Mock Orchestrator
-// =============================================================================
 
 func boostComputeService() (*ComputeGRPCService, *mockOrchestrator) {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
@@ -326,10 +323,6 @@ func TestBoost_ComputeGRPCService_ListVMs_Error(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
-
-// =============================================================================
-// Compute gRPC Service - Container Operations with Mock Orchestrator
-// =============================================================================
 
 func TestBoost_ComputeGRPCService_CreateContainer_Success(t *testing.T) {
 	svc, orch := boostComputeService()
