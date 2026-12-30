@@ -306,6 +306,12 @@ type vbmcServer struct {
 	// test assertions. Read via GET /debug/stats.
 	replaceCount atomic.Uint64
 	resetCount   atomic.Uint64
+
+	// health is the Status.Health of the System resource, set through
+	// PUT /debug/health. Empty means the resource has no Status, as on a
+	// controller that reports no health.
+	healthMu sync.Mutex
+	health   string
 }
 
 func newVBMC(cfg config, logger *slog.Logger, initial *tls.Certificate, initialCertPEM []byte, factoryKey *ecdsa.PrivateKey, factoryCert *x509.Certificate) *vbmcServer {
@@ -329,6 +335,7 @@ func (s *vbmcServer) routes() *http.ServeMux {
 	// Health + debug
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/debug/stats", s.handleDebugStats)
+	mux.HandleFunc("/debug/health", s.handleDebugHealth)
 
 	// Redfish
 	mux.HandleFunc("/redfish/v1/", s.handleRedfishRoot)
@@ -506,7 +513,34 @@ func (s *vbmcServer) handleRedfishSystems(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *vbmcServer) handleRedfishSystem1(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.identityBody("/redfish/v1/Systems/1"))
+	body := s.identityBody("/redfish/v1/Systems/1")
+	s.healthMu.Lock()
+	health := s.health
+	s.healthMu.Unlock()
+	if health != "" {
+		body["Status"] = map[string]any{"State": "Enabled", "Health": health}
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// handleDebugHealth sets the health of the machine to the Health of the JSON
+// body. An empty Health removes the Status from the System resource.
+func (s *vbmcServer) handleDebugHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Health string `json:"Health"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	s.healthMu.Lock()
+	s.health = body.Health
+	s.healthMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *vbmcServer) handleRedfishChassisCollection(w http.ResponseWriter, _ *http.Request) {

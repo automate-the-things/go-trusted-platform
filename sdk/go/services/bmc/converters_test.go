@@ -328,8 +328,12 @@ func TestBMCSystemInfoFromProto_Populated(t *testing.T) {
 		FirmwareVersion: "F",
 		BiosVersion:     "B",
 		PowerState:      platformv1.BMCPowerState_BMC_POWER_STATE_ON,
+		Health:          "critical",
 	}
 	got := systemInfoFromProto(in)
+	if got.Health != "critical" {
+		t.Errorf("Health = %q, want critical", got.Health)
+	}
 	if got.Manufacturer != "SM" || got.Product != "X10" || got.SerialNumber != "S" ||
 		got.FirmwareVersion != "F" || got.BIOSVersion != "B" || got.PowerState != PowerStateOn {
 		t.Errorf("got %+v", got)
