@@ -3597,9 +3597,7 @@ command platformctl tenant barrier status
 
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
-  flag --key-base64 string default=""
   flag --key-file string default=""
-  flag --key-hex string default=""
   flag --passphrase-file string default=""
 
 command platformctl tenant create
