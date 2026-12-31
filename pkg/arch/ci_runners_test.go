@@ -575,6 +575,7 @@ func TestCIJobsReadThePreflightRunnerSelection(t *testing.T) {
 // TestGosecRunsNightly pins ci-template v1.80's move of gosec from a ci.yml
 // job to nightly.yml's scans, and that each way of losing it is refused.
 func TestGosecRunsNightly(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", name))
 		if err != nil {
@@ -665,6 +666,7 @@ func TestScansRunner(t *testing.T) {
 }
 
 func TestSelectionProblems_Mutations(t *testing.T) {
+	t.Parallel()
 	body := string(readCI(t))
 	if p := selectionProblems([]byte(body)); len(p) != 0 {
 		t.Fatalf("ci.yml itself has problems: %v", p)
@@ -768,6 +770,7 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		}, "job failure-issue-x has no v1.48 runner"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			mutated := c.mutate(body)
 			if mutated == body {
 				t.Fatal("the mutation changed nothing")
@@ -783,6 +786,7 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 // TestRunnerProblems_Mutations shows that runnerProblems reports each
 // regression of ci.yml's runners, and accepts a categorised waiver.
 func TestRunnerProblems_Mutations(t *testing.T) {
+	t.Parallel()
 	body := string(readCI(t))
 	if p := runnerProblems([]byte(body)); len(p) != 0 {
 		t.Fatalf("ci.yml itself has problems: %v", p)
@@ -877,6 +881,7 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		}, "job failure-issue runs on an expression"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			mutated := c.mutate(body)
 			if mutated == body {
 				t.Fatal("the mutation changed nothing")

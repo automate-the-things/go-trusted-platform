@@ -567,6 +567,8 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/GetContainer":    quicwire.OpContainerGet,
 	"/platform.v1.ComputeService/ListContainers":  quicwire.OpContainerList,
 
+	"/platform.v1.ComputeService/ReadContainerLogs": quicwire.OpContainerLogs,
+
 	// Compute Service VM verbs — OpVMExtendedCategory (0x69) sub-opcodes.
 	// Server dispatcher: pkg/api/daemon/quic_vm_pb.go::handleVMPB
 	"/platform.v1.ComputeService/CreateVM":            quicwire.OpVMCreate,
@@ -582,6 +584,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/MigrateVM":           quicwire.OpVMMigrate,
 	"/platform.v1.ComputeService/PrepareMigration":    quicwire.OpVMPrepareMigration,
 	"/platform.v1.ComputeService/FinalizeMigration":   quicwire.OpVMFinalizeMigration,
+	"/platform.v1.ComputeService/ReadVMLogs":          quicwire.OpVMLogs,
 	"/platform.v1.ComputeService/RebootVM":            quicwire.OpVMRestart,
 	"/platform.v1.ComputeService/SuspendVM":           quicwire.OpVMSuspend,
 	"/platform.v1.ComputeService/ResumeVM":            quicwire.OpVMResume,
@@ -1026,7 +1029,8 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/StopContainer":       quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/ListContainers":      quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/GetContainer":        quicwire.OpVMExtendedCategory,
-	"/platform.v1.ComputeService/GetContainerLogs":    quicwire.OpContainerLogs,
+	"/platform.v1.ComputeService/ReadContainerLogs":   quicwire.OpVMExtendedCategory,
+	"/platform.v1.ComputeService/ReadVMLogs":          quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/CreateVM":            quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/GetVM":               quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/ListVMs":             quicwire.OpVMExtendedCategory,
@@ -1139,6 +1143,7 @@ var quicStatusToGRPCMap = map[byte]codes.Code{
 	quicwire.StatusUnavailable:        codes.Unavailable,
 	quicwire.StatusNotImplemented:     codes.Unimplemented,
 	quicwire.StatusFailedPrecondition: codes.FailedPrecondition,
+	quicwire.StatusOutOfRange:         codes.OutOfRange,
 }
 
 // translateQUICErrorToGRPC translates QUIC errors to gRPC status errors.

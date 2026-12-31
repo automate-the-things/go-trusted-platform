@@ -87,6 +87,7 @@ func TestExcludesTLSCheck(t *testing.T) {
 // TestTLSAnnotationsNameTheirReason reads the files gosec reads: test files
 // and the harnesses under test/ are outside its scan.
 func TestTLSAnnotationsNameTheirReason(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	read := 0
 	for _, rel := range trackedFiles(t, root, "cmd", "internal", "pkg", "sdk/go") {

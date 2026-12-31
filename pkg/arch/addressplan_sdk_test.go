@@ -39,6 +39,7 @@ func isolatedQuad(line string, start, end int) bool {
 // JS SDK sources: the repository is public, so examples and fixtures use
 // RFC 5737 documentation addresses (public hygiene, #2350 row 2).
 func TestJSSDKCarriesNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	files := 0
 	err := filepath.WalkDir(filepath.Join(root, "sdk", "javascript", "src"), func(path string, d fs.DirEntry, err error) error {

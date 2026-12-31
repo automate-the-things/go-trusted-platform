@@ -282,6 +282,7 @@ func parseModuleSources(t *testing.T, fset *token.FileSet, root string) map[stri
 // type that adds, removes or promotes a Raft member. go-qrdb forms and grows
 // the cluster; the platform reads it.
 func TestNoClusterMembershipInThePlatform(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	files := parseModuleSources(t, fset, moduleRoot(t))
 	if len(files) == 0 {

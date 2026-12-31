@@ -543,3 +543,41 @@ func TestPodmanConfig_WithRegistryAuth(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, config.RegistryAuth, 2)
 }
+
+// =============================================================================
+// Manager — ManagerConfig Validate edge case
+// =============================================================================
+
+func TestManagerConfig_Validate_ZeroMaxContainers(t *testing.T) {
+	cfg := &ManagerConfig{
+		Runtime:            DefaultRuntimeConfig(),
+		MaxContainers:      0,
+		DefaultStopTimeout: DefaultStopTimeout,
+	}
+	err := cfg.Validate()
+	require.Error(t, err)
+}
+
+// TestManagerConfig_Validate_NilRuntime verifies validation with nil runtime.
+func TestManagerConfig_Validate_NilRuntime(t *testing.T) {
+	cfg := DefaultManagerConfig()
+	cfg.Runtime = nil
+	err := cfg.Validate()
+	require.Error(t, err)
+}
+
+// TestManagerConfig_Validate_NegativeMaxContainers verifies validation with bad max containers.
+func TestManagerConfig_Validate_NegativeMaxContainers(t *testing.T) {
+	cfg := DefaultManagerConfig()
+	cfg.MaxContainers = -1
+	err := cfg.Validate()
+	require.Error(t, err)
+}
+
+// TestManagerConfig_Validate_NegativeStopTimeout verifies validation with negative timeout.
+func TestManagerConfig_Validate_NegativeStopTimeout(t *testing.T) {
+	cfg := DefaultManagerConfig()
+	cfg.DefaultStopTimeout = -1
+	err := cfg.Validate()
+	require.Error(t, err)
+}

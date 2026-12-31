@@ -44,6 +44,8 @@ type fakeNode struct {
 	stats.Handler
 	socket        string
 	opened, ended atomic.Int32
+	// anEnd holds a value once a connection has ended.
+	anEnd chan struct{}
 }
 
 func (n *fakeNode) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
@@ -56,12 +58,16 @@ func (n *fakeNode) HandleConn(_ context.Context, s stats.ConnStats) {
 		n.opened.Add(1)
 	case *stats.ConnEnd:
 		n.ended.Add(1)
+		select {
+		case n.anEnd <- struct{}{}:
+		default:
+		}
 	}
 }
 
 func startNode(t *testing.T) *fakeNode {
 	t.Helper()
-	node := &fakeNode{socket: filepath.Join(t.TempDir(), "p.sock")}
+	node := &fakeNode{socket: filepath.Join(t.TempDir(), "p.sock"), anEnd: make(chan struct{}, 1)}
 	listener, err := net.Listen("unix", node.socket)
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
@@ -122,8 +128,9 @@ func TestProvider_PassPrintsEachCheck(t *testing.T) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
 	}
-	for deadline := time.Now().Add(10 * time.Second); node.ended.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-node.anEnd:
+	case <-time.After(10 * time.Second):
 	}
 	if opened, ended := node.opened.Load(), node.ended.Load(); opened != 1 || ended != 1 {
 		t.Errorf("the node saw %d connections open and %d end, want 1 and 1", opened, ended)

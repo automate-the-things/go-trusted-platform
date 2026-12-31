@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/touched-packages.sh: the unit-test packages a range of commits
-# touches (handbook testing-guidelines.md section 4, ruling 1171): every
+# touches (handbook testing-guidelines.md section 4): every
 # changed Go package of the root module that still exists at <tip>, and its
 # direct importers in the module, printed as ./<dir>, sorted, one per line,
 # ready for `make test-pkg PKG=./<dir>/`.

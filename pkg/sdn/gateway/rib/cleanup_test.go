@@ -73,6 +73,47 @@ func TestRetention_CleanupDeletesOnlyPastDeadline(t *testing.T) {
 	require.NoError(t, k.cleanupBoth(), "nothing is left for a second run")
 }
 
+// A crash while a route was replaced leaves two routes for one prefix. Each
+// stays until its own producer's deadline, whichever comes first, and none is
+// written.
+func TestRetention_CleanupKeepsBothRoutesOfAPrefixUntilTheirDeadlines(t *testing.T) {
+	ofBGP, ofTunnels := inKernel(dest, "192.0.2.1", protocolBGP, 20), inKernel(dest, "192.0.2.3", protocolTunnels, 1)
+	for name, tc := range map[string]struct {
+		bgp, tunnels time.Duration
+		left         netlink.Route
+		leftOf       Producer
+	}{
+		"the higher metric expires first": {bgp: time.Minute, tunnels: 5 * time.Minute, left: ofTunnels, leftOf: Tunnels},
+		"the lower metric expires first":  {bgp: 5 * time.Minute, tunnels: time.Minute, left: ofBGP, leftOf: BGP},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKernelLife(t, time.Hour)
+			k.nl.routes = []netlink.Route{ofBGP, ofTunnels}
+			clean := func() error {
+				cfg := Config{RecordPath: k.path, Producers: []ProducerConfig{
+					{Producer: BGP, RestartTime: tc.bgp}, {Producer: Tunnels, RestartTime: tc.tunnels},
+				}}
+				r, err := newRIB(cfg, k.nl, k.clock)
+				require.NoError(t, err)
+				defer r.Close()
+				return r.cleanup()
+			}
+			stopped := k.clock.at
+			var toCome *ErrDeadlineToCome
+			require.ErrorAs(t, clean(), &toCome)
+			assert.Equal(t, []netlink.Route{ofBGP, ofTunnels}, k.nl.routes, "no deadline has passed")
+
+			k.clock.advanceTo(stopped + time.Minute)
+			assert.Equal(t, []error{&ErrDeadlineToCome{Producer: tc.leftOf, Left: 4 * time.Minute}}, joined(t, clean()))
+			assert.Equal(t, []netlink.Route{tc.left}, k.nl.routes, "the other route is as it was")
+
+			k.clock.advanceTo(stopped + 5*time.Minute)
+			require.NoError(t, clean())
+			assert.Empty(t, k.nl.routes)
+		})
+	}
+}
+
 func TestRetention_CleanupFailsWhileADeadlineIsToCome(t *testing.T) {
 	k := newKernelLife(t, time.Hour)
 	r := k.synced(dest)

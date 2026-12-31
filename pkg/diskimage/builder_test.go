@@ -491,3 +491,110 @@ func TestStageMediaResolvesSecureBootMaterial(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverage964CreateRunsPreflightUnlessSkipped(t *testing.T) {
+	t.Run("unknown target", func(t *testing.T) {
+		rec := &diskimagetest.Runner{}
+		cfg := buildConfigForTest(t, "nope", rec)
+		cfg.SkipPreflight = false
+		var unknown *UnknownTargetError
+		if _, err := Create(context.Background(), cfg); !errors.As(err, &unknown) || unknown.Target != "nope" {
+			t.Fatalf("err = %v", err)
+		}
+		if calls := rec.Joined(); len(calls) != 0 {
+			t.Errorf("the runtime was called for an unknown target: %v", calls)
+		}
+	})
+	t.Run("runtime unusable", func(t *testing.T) {
+		rec := &diskimagetest.Runner{Fail: "version"}
+		cfg := buildConfigForTest(t, "qemu-virt", rec)
+		cfg.SkipPreflight = false
+		var pre *PreflightError
+		if _, err := Create(context.Background(), cfg); !errors.As(err, &pre) || !strings.HasSuffix(pre.Check, " is not usable") {
+			t.Fatalf("err = %v", err)
+		}
+		if _, err := os.Stat(cfg.Output); !os.IsNotExist(err) {
+			t.Errorf("an image was written after a failed preflight: %v", err)
+		}
+	})
+}
+
+func TestCoverage964StageHostInstaller(t *testing.T) {
+	binary := writeHostInstaller(t)
+	dir, cleanup, err := stageHostInstaller(binary)
+	if err != nil {
+		t.Fatalf("stageHostInstaller: %v", err)
+	}
+	staged := filepath.Join(dir, hostInstallerName)
+	info, err := os.Stat(staged)
+	if err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("staged installer = %v, %v", info, err)
+	}
+	if got, err := os.ReadFile(staged); err != nil || string(got) != "host-installer" {
+		t.Errorf("staged content = %q, %v", got, err)
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("cleanup left %s: %v", dir, err)
+	}
+
+	// A directory opens but cannot be read: the copy fails and nothing is returned.
+	dir, cleanup, err = stageHostInstaller(t.TempDir())
+	if err == nil || dir != "" || cleanup != nil {
+		t.Errorf("directory as installer = %q, cleanup set %v, err %v", dir, cleanup != nil, err)
+	}
+}
+
+func TestCoverage964OutputDirectoryUnderAFile(t *testing.T) {
+	blocked := filepath.Join(cov964Blocker(t), "out")
+	var stage *StageError
+
+	rec := &initfsRunner{}
+	_, err := GenerateNetbootInitfs(context.Background(), NetbootInitfsOptions{
+		Modules: modulesFile(t), Release: diskimagetest.VirtKernelRelease, Flavour: "virt", OutputDir: blocked, Root: t.TempDir(), Runner: rec.run,
+	})
+	if !errors.As(err, &stage) || stage.Step != "creating the output directory" {
+		t.Errorf("GenerateNetbootInitfs err = %v", err)
+	}
+
+	staged, err := StageMedia(context.Background(), buildConfigForTest(t, "qemu-virt", &diskimagetest.Runner{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := staged.BuildNetbootInitfs(context.Background(), blocked); !errors.As(err, &stage) || stage.Step != "creating the output directory" {
+		t.Errorf("BuildNetbootInitfs err = %v", err)
+	}
+	key, cert := testDBKey(t)
+	staged.SecureBoot = &iso.SecureBootMaterial{DBKey: key, DBCert: cert}
+	if _, err := staged.BuildDisklessRoot(context.Background(), blocked, t.TempDir(), 0, "1"); !errors.As(err, &stage) || stage.Step != "creating the diskless root output directory" {
+		t.Errorf("BuildDisklessRoot err = %v", err)
+	}
+
+	asm := &fakeAssemble{}
+	opts := disklessOptions(t, newDisklessRunner(), asm)
+	opts.WorkDir = blocked
+	if _, err := GenerateDisklessRoot(context.Background(), opts); !errors.As(err, &stage) || stage.Step != "creating "+blocked {
+		t.Errorf("GenerateDisklessRoot err = %v", err)
+	}
+	if asm.cfg != nil {
+		t.Error("the image was assembled although the work directory could not be created")
+	}
+}
+
+func TestCoverage964BuilderErrorMessages(t *testing.T) {
+	cases := []struct {
+		err  error
+		want []string
+	}{
+		{&HostInstallerMissingError{HostArch: "amd64", TargetArch: "arm64"}, []string{"building a arm64 image on a amd64 host", "needs a amd64 platformctl-static"}},
+		{&builderImageError{value: "builder:latest"}, []string{`--builder-image "builder:latest"`, "without a tag or digest"}},
+	}
+	for _, tc := range cases {
+		msg := tc.err.Error()
+		for _, want := range tc.want {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%q lacks %q", msg, want)
+			}
+		}
+	}
+}

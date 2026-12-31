@@ -721,9 +721,9 @@ func TestSDNServiceUnit_DeletePort_KnownOnlyToOVS(t *testing.T) {
 // fakeTAPs is a kernel with the named TAP devices, by interface index.
 type fakeTAPs map[string]int
 
-func (f fakeTAPs) CreateTAP(config *netlink.TAPConfig) error {
+func (f fakeTAPs) CreateTAPWithIndex(config *netlink.TAPConfig) (int, error) {
 	f[config.Name] = 7
-	return nil
+	return 7, nil
 }
 func (f fakeTAPs) SetTAPUp(string) error { return nil }
 func (f fakeTAPs) GetTAP(name string) (*netlink.TAPInfo, error) {
@@ -987,11 +987,11 @@ func TestSDNServiceUnit_AddPort_RecordsTAP(t *testing.T) {
 	assert.Zero(t, mockClient.GetCallCount("AddPortWithType"))
 }
 
-// unreadableTAPs creates devices it cannot read back.
+// unreadableTAPs cannot identify the devices it creates, and keeps none.
 type unreadableTAPs struct{ fakeTAPs }
 
-func (unreadableTAPs) GetTAP(string) (*netlink.TAPInfo, error) {
-	return nil, errors.New("netlink read failed")
+func (unreadableTAPs) CreateTAPWithIndex(*netlink.TAPConfig) (int, error) {
+	return 0, errors.New("netlink read failed")
 }
 
 // addTAPPort adds the TAP port tap0 to br0.
@@ -1088,7 +1088,7 @@ func TestSDNServiceUnit_AddPort_RollbackKeepsAnAttachedTAP(t *testing.T) {
 		deletes int
 	}{
 		"insert refused":                    {answer: errors.New("constraint violation")},
-		"another port has the name":         {answer: ovs.ErrPortExists, live: &ovs.Port{UUID: "uuid-other", Name: "tap0"}},
+		"another port has the name":         {answer: ovs.ErrPortExists, live: &ovs.Port{UUID: "uuid-other", Name: "tap0"}, stays: true},
 		"port committed":                    {answer: lost, live: tapPort(), deletes: 1},
 		"port committed, detach unanswered": {answer: lost, live: tapPort(), deletes: 1, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnDeletePort(failDelete(lost)) }},
 		"switch gone":                       {answer: lost, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnGetPort(unanswered) }},

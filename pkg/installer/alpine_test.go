@@ -14,6 +14,7 @@
 package installer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -193,4 +194,197 @@ func TestInstalledServices_LoadsKernelModulesAtBoot(t *testing.T) {
 		{name: "modules", runlevel: "boot"},
 		{name: "networking", runlevel: "default"},
 	}, installedServices(root, nil))
+}
+
+func TestGenerateIMAPolicy_TCB(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled:       true,
+			Policy:        "tcb",
+			HashAlgorithm: "sha256",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "TCB Policy")
+	assert.Contains(t, policy, "BPRM_CHECK")
+	assert.Contains(t, policy, "MMAP_CHECK")
+	assert.Contains(t, policy, "MODULE_CHECK")
+	assert.Contains(t, policy, "FIRMWARE_CHECK")
+	assert.Contains(t, policy, "KEXEC_KERNEL_CHECK")
+	assert.Contains(t, policy, "KEXEC_INITRAMFS_CHECK")
+	assert.Contains(t, policy, "dont_measure")
+}
+
+func TestGenerateIMAPolicy_AppraiseTCB(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled: true,
+			Policy:  "appraise_tcb",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "TCB with Appraisal Policy")
+	assert.Contains(t, policy, "appraise func=BPRM_CHECK")
+	assert.Contains(t, policy, "imasig")
+}
+
+func TestGenerateIMAPolicy_SecureBoot(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled: true,
+			Policy:  "secure_boot",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "Secure Boot Policy")
+	assert.Contains(t, policy, "KEXEC_KERNEL_CHECK")
+	assert.NotContains(t, policy, "BPRM_CHECK")
+}
+
+func TestGenerateIMAPolicy_CriticalData(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled: true,
+			Policy:  "critical_data",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "Critical Data Policy")
+	assert.Contains(t, policy, "CRITICAL_DATA")
+}
+
+func TestGenerateIMAPolicy_Default(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled: true,
+			Policy:  "unknown_policy",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "Default TCB Policy")
+	assert.Contains(t, policy, "BPRM_CHECK")
+}
+
+func TestGenerateIMAPolicy_WithMonitorPaths(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled:      true,
+			Policy:       "tcb",
+			MonitorPaths: []string{"/custom/path1", "/custom/path2"},
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.Contains(t, policy, "Custom monitored paths")
+	assert.Contains(t, policy, "/custom/path1")
+	assert.Contains(t, policy, "/custom/path2")
+}
+
+func TestGenerateIMAPolicy_NoMonitorPaths(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled: true,
+			Policy:  "tcb",
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	ai := inst.(*alpineInstaller)
+	policy := ai.generateIMAPolicy()
+
+	assert.NotContains(t, policy, "Custom monitored paths")
+}
+
+func TestAlpineInstaller_ConfigureSystem_WithIMAEnabled(t *testing.T) {
+	logger := createTestLogger()
+	config := &OSConfig{
+		OS:      OSAlpine,
+		Version: "3.22",
+		IMA: &IMAConfig{
+			Enabled:       true,
+			Policy:        "tcb",
+			HashAlgorithm: "sha256",
+			AuditEnabled:  true,
+			AppraiseMode:  "enforce",
+			EVM:           true,
+		},
+	}
+
+	inst, err := newAlpineInstaller(logger, config)
+	require.NoError(t, err)
+
+	tmpDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "etc"), 0755))
+
+	diskInfo := &DiskInfo{
+		Device:        "/dev/sda",
+		EFIPartition:  "/dev/sda1",
+		RootPartition: "/dev/sda2",
+	}
+
+	ctx := context.Background()
+	err = inst.ConfigureSystem(ctx, tmpDir, diskInfo)
+	require.NoError(t, err)
+
+	// Verify IMA was configured
+	assert.FileExists(t, filepath.Join(tmpDir, "etc", "ima", "ima-policy"))
+	assert.FileExists(t, filepath.Join(tmpDir, "etc", "ima", "ima.conf"))
 }

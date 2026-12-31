@@ -214,6 +214,7 @@ func appFixtureFindings(t *testing.T, root string) map[string][]string {
 // deployer-pin test fixtures to carry no RFC 1918 address (#2350): the
 // repository is public.
 func TestAppFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	byFile := appFixtureFindings(t, root)
 

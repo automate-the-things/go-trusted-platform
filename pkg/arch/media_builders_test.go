@@ -87,6 +87,7 @@ esac
 `
 
 func TestFIPSKernelScript_BuildsIntoAnOutputDirectoryItCreates(t *testing.T) {
+	t.Parallel()
 	script, err := readPackagingFile(repoRoot(t), fipsKernelDir+"/build-fips-kernel.sh")
 	require.NoError(t, err)
 
@@ -113,7 +114,7 @@ func TestFIPSKernelScript_BuildsIntoAnOutputDirectoryItCreates(t *testing.T) {
 	} {
 		path := filepath.Join(work, rel)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+		require.NoError(t, writeExecutable(path, []byte(content), 0o755))
 	}
 
 	output := filepath.Join(work, "output")

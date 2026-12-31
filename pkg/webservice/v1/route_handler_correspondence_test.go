@@ -33,7 +33,7 @@ import (
 // This file asserts a THIRD property, distinct from the two route guards that
 // already exist, and it does not replace either:
 //
-//   - #331 (route_coverage_test.go) asserts every client claim RESOLVES to a
+//   - #331 (route_claims_test.go) asserts every client claim RESOLVES to a
 //     served route. Deliberately one-directional: a server may serve more than
 //     any one client calls.
 //   - #348 (route_existence_test.go) asserts the served routes are STILL THERE.

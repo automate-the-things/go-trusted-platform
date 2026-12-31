@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
@@ -110,6 +111,15 @@ var vmSnapshotAttestTools = map[string]struct {
 	platformv1.ComputeService_VerifyVMAttestation_FullMethodName: {"vm_attest_verify", vmAttestVerifyArgs},
 }
 
+// logPageTools maps the paged log reads to the tools that answer them.
+var logPageTools = map[string]struct {
+	tool  string
+	build func(method string) mcpArgBuilder
+}{
+	platformv1.ComputeService_ReadVMLogs_FullMethodName:        {"vm_logs", vmLogPageArgs},
+	platformv1.ComputeService_ReadContainerLogs_FullMethodName: {"container_logs", containerLogPageArgs},
+}
+
 // vmFieldArgs renders a request whose tool arguments are exactly the named
 // request fields, refusing a request that sets any other field.
 func vmFieldArgs(carried ...string) func(method string) mcpArgBuilder {
@@ -125,6 +135,59 @@ func vmFieldArgs(carried ...string) func(method string) mcpArgBuilder {
 			}
 			return render(request)
 		}
+	}
+}
+
+// logPageArgs renders a page request as the arguments of a log tool. lines is
+// always there, 0 included: a call that names no page argument is answered
+// with the end of the log and not with its first page.
+func logPageArgs(request interface {
+	GetSince() *timestamppb.Timestamp
+	GetUntil() *timestamppb.Timestamp
+	GetLines() uint32
+	GetCursor() string
+}) map[string]interface{} {
+	arguments := map[string]interface{}{"lines": request.GetLines()}
+	if request.GetSince() != nil {
+		arguments["since"] = request.GetSince().AsTime().Format(time.RFC3339Nano)
+	}
+	if request.GetUntil() != nil {
+		arguments["until"] = request.GetUntil().AsTime().Format(time.RFC3339Nano)
+	}
+	if request.GetCursor() != "" {
+		arguments["cursor"] = request.GetCursor()
+	}
+	return arguments
+}
+
+// vmLogPageArgs renders ReadVMLogs as vm_logs' arguments.
+func vmLogPageArgs(method string) mcpArgBuilder {
+	return func(args interface{}) (map[string]interface{}, error) {
+		request, ok := args.(*platformv1.ReadVMLogsRequest)
+		if !ok || request == nil {
+			return nil, ErrUnexpectedArgsType{Method: method}
+		}
+		arguments := logPageArgs(request)
+		arguments["vm_id"] = request.GetId()
+		return arguments, nil
+	}
+}
+
+// containerLogPageArgs renders ReadContainerLogs as container_logs'
+// arguments. The tool takes an output it is not told about as asked for, so
+// both are named; a request for neither means both, as on gRPC.
+func containerLogPageArgs(method string) mcpArgBuilder {
+	return func(args interface{}) (map[string]interface{}, error) {
+		request, ok := args.(*platformv1.ReadContainerLogsRequest)
+		if !ok || request == nil {
+			return nil, ErrUnexpectedArgsType{Method: method}
+		}
+		both := !request.GetStdout() && !request.GetStderr()
+		arguments := logPageArgs(request)
+		arguments["id"] = request.GetId()
+		arguments["stdout"] = both || request.GetStdout()
+		arguments["stderr"] = both || request.GetStderr()
+		return arguments, nil
 	}
 }
 
@@ -209,6 +272,11 @@ func init() {
 	for method, tool := range vmLifecycleToolMap {
 		grpcMethodToMCPToolMap[method] = tool
 		mcpArgBuilders[method] = protoJSONArgs(method)
+		mcpReplyDecoders[method] = protoJSONReply(method)
+	}
+	for method, entry := range logPageTools {
+		grpcMethodToMCPToolMap[method] = entry.tool
+		mcpArgBuilders[method] = entry.build(method)
 		mcpReplyDecoders[method] = protoJSONReply(method)
 	}
 	for method, entry := range vmSnapshotAttestTools {

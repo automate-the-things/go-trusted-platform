@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,4 +56,56 @@ func TestRegistryStop_ClosesACAClientThatFailedOnce(t *testing.T) {
 	assert.True(t, registry.IsClosed())
 	require.NoError(t, registry.Stop(t.Context()))
 	assert.Equal(t, 2, closes)
+}
+
+// TestAdapterStop_ClientIsNotHandedOutWhileItCloses pins that a caller that
+// asks for the client while Stop closes it gets none, whether that close
+// succeeds or fails, and that a failed close is tried again.
+func TestAdapterStop_ClientIsNotHandedOutWhileItCloses(t *testing.T) {
+	errClose := errors.New("connection reset")
+	for name, firstClose := range map[string]error{"closed": nil, "close failed": errClose} {
+		t.Run(name, func(t *testing.T) {
+			adapter, err := ca.NewAdapter(&ca.Config{Transport: ca.TransportEmbedded}, logging.NewLogger(slog.LevelError, nil))
+			require.NoError(t, err)
+			closing, release, closes := make(chan struct{}), make(chan struct{}), 0
+			adapter.StartOverClient(func() error {
+				if closes++; closes > 1 {
+					return nil
+				}
+				close(closing)
+				<-release
+				return firstClose
+			})
+			require.NotNil(t, adapter.Client())
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- adapter.Stop(t.Context()) }()
+			<-closing
+			const callers = 8
+			asking, handedOut := make(chan struct{}, callers), make(chan bool, callers)
+			for range callers {
+				go func() {
+					asking <- struct{}{}
+					handedOut <- adapter.Client() != nil
+				}()
+			}
+			for range callers {
+				<-asking
+			}
+			// The callers reach the adapter's lock while the close runs.
+			time.Sleep(50 * time.Millisecond)
+			close(release)
+
+			require.ErrorIs(t, <-stopped, firstClose)
+			for range callers {
+				assert.False(t, <-handedOut)
+			}
+			assert.Nil(t, adapter.Client())
+			assert.Equal(t, firstClose == nil, adapter.IsClosed())
+
+			require.NoError(t, adapter.Stop(t.Context()))
+			assert.True(t, adapter.IsClosed())
+			assert.Nil(t, adapter.Client())
+		})
+	}
 }

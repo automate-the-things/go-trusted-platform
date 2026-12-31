@@ -296,11 +296,13 @@ func (c *ipmiClient) unusableSession() replaceableSession {
 // readers for as long as a console stays open.
 func (c *ipmiClient) lockIdle() bool {
 	deadline := time.Now().Add(sessionDrainTimeout)
+	poll := time.NewTicker(sessionDrainPoll)
+	defer poll.Stop()
 	for !c.opMu.TryLock() {
 		if c.closed.Load() || c.consoleActive() || time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(sessionDrainPoll)
+		<-poll.C
 	}
 	return true
 }

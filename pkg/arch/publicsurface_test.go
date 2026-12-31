@@ -1321,12 +1321,14 @@ func reportProblems(t *testing.T, problems []string) {
 }
 
 func TestPublicSurface_EveryEntryHasVersionAndGuard(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	reportProblems(t, validateSurfaceList(root, list))
 }
 
 func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	ci, err := loadCITestFilter(root)
@@ -1356,6 +1358,7 @@ var freezeByOtherMeans = map[string]struct{ reaches, test string }{
 // TestPublicSurface_FreezeCoversEveryGuard: every built guard of the list
 // reads the freeze switch and compares with the last release.
 func TestPublicSurface_FreezeCoversEveryGuard(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	ci, err := loadCITestFilter(root)
 	if err != nil {
@@ -1514,6 +1517,7 @@ func TestPublicSurface_FreezeCoverageRefusals(t *testing.T) {
 }
 
 func TestPublicSurface_VersionedFormatsAreListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	found, problems, err := findFormatVersionConsts(root, formatScanRoots)

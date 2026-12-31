@@ -16,6 +16,7 @@ package ipc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/netip"
 	"os"
@@ -350,6 +351,20 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 	for _, s := range sentinelRefusals {
 		if !errors.Is(errorForRefusal(refusalFor(s.err)), s.err) {
 			t.Errorf("sentinel %v did not survive the wire", s.err)
+		}
+	}
+
+	// The table above cannot show a class that has no row in it.
+	for class, sent := range map[ipcv1.ServiceRefusalClass]error{
+		ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY: loadbalancer.ErrBackendFamily,
+		ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE: loadbalancer.ErrBackendInUse,
+	} {
+		refusal := refusalFor(fmt.Errorf("vip tcp/[2001:db8::10]:443: %w", sent))
+		if refusal.GetClass() != class {
+			t.Errorf("%v was sent as class %v, want %v", sent, refusal.GetClass(), class)
+		}
+		if got := errorForRefusal(refusal); !errors.Is(got, sent) {
+			t.Errorf("%v was rebuilt as %v", sent, got)
 		}
 	}
 }

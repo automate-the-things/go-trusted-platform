@@ -439,6 +439,7 @@ func TestCILegsLeaseTheImageTheirLoadRestored(t *testing.T) {
 }
 
 func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 	workflow := string(data)
@@ -502,7 +503,7 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 	}
 }
 
-// Ruling 675: on a self-hosted runner the integration image goes through the
+// On a self-hosted runner the integration image goes through the
 // LAN registry the Actions secret CI_IMAGE_REGISTRY names, not a 3.4 GB
 // GitHub artifact each leg downloads over the uplink. The artifact path stays
 // for GitHub-hosted runners, which receive no secret value (the read is
@@ -991,6 +992,7 @@ func ciJobSpan(t *testing.T, workflow, id string) (int, int) {
 }
 
 func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 	workflow := string(data)
@@ -1103,6 +1105,7 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			start, end := 0, len(workflow)
 			if tc.job != "" {
 				start, end = ciJobSpan(t, workflow, tc.job)
@@ -1132,6 +1135,7 @@ func TestCIPublishJobReceivesTheImageArtifactBesideTheRegistry(t *testing.T) {
 // TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact reverts the
 // save and the upload to their conditions before #4043, one and both.
 func TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 
@@ -1264,7 +1268,7 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 }
 
 // scansWorkflowFile runs the integration image's trivy scan from ci-template
-// v1.42 (ruling 742 (1)): the scan reads an advisory database, so it left
+// v1.42: the scan reads an advisory database, so it left
 // ci.yml's hermetic gate.
 const scansWorkflowFile = ".github/workflows/scans.yml"
 
@@ -1459,6 +1463,7 @@ func TestCIDockerConfigHelperWritesItsOwnAuths(t *testing.T) {
 const ciPullOtherDaemon = `docker rmi "$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"` + "\n"
 
 func TestCIRegistryStepsKeepTheRunnersDockerContext(t *testing.T) {
+	t.Parallel()
 	push := ciStepRun(t, ciImageJob, "push")
 	pull := ciStepRun(t, ciDistJob, "pull")
 	for name, tc := range map[string]struct {
@@ -1499,6 +1504,7 @@ func TestCIRegistryStepsKeepTheRunnersDockerContext(t *testing.T) {
 // registry step writes its own auths entry instead, and with one present the
 // CLI keeps the file store: the fake helpers on PATH are never called.
 func TestCIRegistryStepsWriteTheirOwnAuths(t *testing.T) {
+	t.Parallel()
 	push := ciStepRun(t, ciImageJob, "push")
 	pull := ciStepRun(t, ciDistJob, "pull")
 	auth := base64.StdEncoding.EncodeToString([]byte("ci:secret"))
