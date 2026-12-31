@@ -2413,6 +2413,8 @@ every **TCP** backend concurrently each tick (`net.DialTimeout`, timeout
   result resets the counter, so flapping never accumulates.
 - Every transition rebuilds the VIP's select group from the healthy set and
   is logged.
+- A transition the switch refuses is not counted as made: the backend keeps its
+  last health and the next probe that agrees tries the transition again.
 - **All backends down fails closed:** the group is modified to zero buckets,
   so new connections drop in table 26 while established connections continue
   through conntrack until they expire.
