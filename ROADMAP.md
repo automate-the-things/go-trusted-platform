@@ -84,7 +84,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist`; the check and its list are on main; open: the points of its review, its run on every pull request and the SBOMs — [#3458](../../issues/3458), [#3741](../../issues/3741) — open
 - **tdx** — Intel TDX confidential guests with the same node lifecycle as sev-snp, accepted on a confidential VM of the class — DC: [docs/tdx/](docs/tdx/README.md) — open
 - **pq-everywhere** — the platform's keys are go-xkms keys, its certificates and signatures in the class the policy gives, hybrid by default; the policy passed on from go-quicbaas; no cipher package or algorithm list of its own — [#3955](../../issues/3955), [#3972](../../issues/3972) — blocked: waits on go-quicbaas `pq-everywhere` and go-xkms `pq-x509`
-- **client-on-quicbaas** — `platformctl` is built from go-quicbaas's client, and the lower clients work with a platform node — DC: [#4544](../../issues/4544), [docs/plans/4544.md](docs/plans/4544.md)
 - **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
 - **compute** — one driver contract over local QEMU/KVM and containers, AWS, GCP and Azure; in progress until the seam rows below are in — [#3842](../../issues/3842), [docs/compute/](docs/compute/) — open
 - **bmc** — out-of-band control over IPMI and Redfish with a pinned BMC certificate; open: enrollment that rotates the BMC credential, a rotation that keeps both credentials until one is proven, the serial console and MAC discovery through the daemon, and the health of the machine in `system-info` — [#2729](../../issues/2729) — open
@@ -101,6 +100,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
 
 ## Later
+- **client-on-quicbaas** — `platformctl` is built from go-quicbaas's client, and the lower clients work with a platform node — DC: [#4544](../../issues/4544), [docs/plans/4544.md](docs/plans/4544.md)
 - **device-endpoint-tcp** — the TCP endpoint that trusted-firmware devices on Ethernet dial to enrol and attest, through the go-quicbaas SDK — [#4253](../../issues/4253) — blocked: waits on go-quicbaas `device-sdk-seam`, its listener included
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [#2617](../../issues/2617) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
