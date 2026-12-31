@@ -218,6 +218,7 @@ printf 200
 `
 
 func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
+	t.Parallel()
 	step := loadCodeReviewGateStep(t)
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -225,7 +226,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		t.Skip("the gate script needs jq")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
 
 	const docsOnly = `[{"filename":"docs/x.md"}]`
 	// v5.14.7: a workflow file matches REVIEWED_PATHS, so it is never a
@@ -315,6 +316,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			// A gate that loops on a page fails here, not at the job timeout.
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -372,6 +374,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 // is absent and passes it on an approval of the head (the re-run after a
 // Claude approval), so an owner hold must refuse it there too.
 func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
+	t.Parallel()
 	step := loadCodeReviewGateSteps(t)["norunner"]
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -379,7 +382,7 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		t.Skip("the norunner script needs jq")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
 
 	const docsOnly = `[{"filename":"docs/x.md"}]`
 	cases := []struct {
@@ -398,6 +401,7 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-eo", "pipefail", "-c", step.Run)

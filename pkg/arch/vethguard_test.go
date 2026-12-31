@@ -216,6 +216,7 @@ func unpinnedVethArgs(exprs []ast.Expr) bool {
 }
 
 func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
+	t.Parallel()
 	findings, scanned, err := scanVethTree(repoRoot(t))
 	require.NoError(t, err)
 	for _, finding := range findings {

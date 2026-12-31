@@ -30,6 +30,7 @@ var daemonFixturesExempt = map[string]string{
 }
 
 func TestDaemonFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	dir := filepath.Join(root, filepath.FromSlash(daemonFixturesDir))
 	entries, err := os.ReadDir(dir)

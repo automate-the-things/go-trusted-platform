@@ -32,6 +32,7 @@ import (
 // (ci-template v1.78). ci.yml's template-harness job sets it on a hosted
 // runner through TEMPLATE_HARNESS_TEST, so CI never passes on a skip.
 func TestTemplateScripts(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	ci := filepath.Join(root, ".github", "workflows", "ci.yml")
 	cr := filepath.Join(root, ".github", "workflows", "code-review.yml")
@@ -51,6 +52,7 @@ func TestTemplateScripts(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c[0], func(t *testing.T) {
+			t.Parallel()
 			args := []string{"-I", "-B", filepath.Join(root, "testdata", c[0]), c[1]}
 			out, err := exec.CommandContext(t.Context(), py, args...).CombinedOutput()
 			if err != nil {

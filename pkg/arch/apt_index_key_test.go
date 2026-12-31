@@ -88,6 +88,7 @@ func runAptRefreshKey(t *testing.T, suites map[string]inRelease) (string, string
 var hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func TestAptRefreshKeyFollowsPackageIndexes(t *testing.T) {
+	t.Parallel()
 	base := map[string]inRelease{
 		"bookworm":          baseRelease("0"),
 		"bookworm-security": baseRelease("5"),

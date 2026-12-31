@@ -82,6 +82,7 @@ func makeVariable(t *testing.T, name string, vars ...string) []string {
 // compose.yaml too, which docker compose picks by default and which has no
 // devcontainer service, so every interactive target names docker-compose.yml.
 func TestInteractiveComposeTargetsNameTheDevcontainerFile(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, []string{"build/docker/devcontainer/docker-compose.yml"}, makeVariable(t, "DEVCONTAINER_DEV_COMPOSE"))
 	for _, target := range []string{"devcontainer-compose-up", "devcontainer-compose-down", "devcontainer-compose-logs"} {
 		out := makeDryRun(t, []string{target})

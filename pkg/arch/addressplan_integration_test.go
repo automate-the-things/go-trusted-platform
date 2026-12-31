@@ -116,6 +116,7 @@ func TestIntegrationAddressFilesCoverTheFixtures(t *testing.T) {
 // tests and the test-environment unit tests to carry no RFC 1918 address:
 // the repository is public, and fixtures use RFC 5737 or 198.18/15.
 func TestIntegrationFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range integrationAddressFiles(t, root) {

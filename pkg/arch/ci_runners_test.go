@@ -665,6 +665,7 @@ func TestScansRunner(t *testing.T) {
 }
 
 func TestSelectionProblems_Mutations(t *testing.T) {
+	t.Parallel()
 	body := string(readCI(t))
 	if p := selectionProblems([]byte(body)); len(p) != 0 {
 		t.Fatalf("ci.yml itself has problems: %v", p)
@@ -783,6 +784,7 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 // TestRunnerProblems_Mutations shows that runnerProblems reports each
 // regression of ci.yml's runners, and accepts a categorised waiver.
 func TestRunnerProblems_Mutations(t *testing.T) {
+	t.Parallel()
 	body := string(readCI(t))
 	if p := runnerProblems([]byte(body)); len(p) != 0 {
 		t.Fatalf("ci.yml itself has problems: %v", p)

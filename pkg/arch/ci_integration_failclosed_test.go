@@ -66,6 +66,7 @@ func poolConjunctsAll(cond string, terms []string) bool {
 }
 
 func TestCIIntegrationFailsClosedOffTheRegistry(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)

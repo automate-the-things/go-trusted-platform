@@ -96,6 +96,7 @@ func TestSDKGoAddressFindingsReachEveryPackage(t *testing.T) {
 // must still exist and still carry a finding, so an exemption never outlives
 // its reason.
 func TestSDKGoFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	found := map[string][]string{}
 	for _, dir := range sdkGoAddressDirs {
