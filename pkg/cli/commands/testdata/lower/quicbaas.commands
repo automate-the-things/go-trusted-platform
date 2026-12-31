@@ -137,7 +137,7 @@ command quicbaas acme
 
 command quicbaas acme finalize-order
   args "" accepts=0
-  output {}
+  output certificate_pem
   exit 0 1
   flag --cert-output string default=""
   flag --csr string default=""
@@ -170,7 +170,7 @@ command quicbaas acme register-challenge
 
 command quicbaas acme renew
   args "<cert-url>" accepts=1
-  output {}
+  output certificate_pem
   exit 0 1
   flag --cert-output string default=""
   flag --help -h bool default="false"
@@ -439,6 +439,7 @@ command quicbaas backup
 
 command quicbaas backup create
   args "<name>" accepts=1
+  output backup_id compression duration encryption message size success timestamp type
   exit 0 1
   flag --compression string default=""
   flag --encrypt-key string default=""
@@ -449,6 +450,7 @@ command quicbaas backup create
 
 command quicbaas backup delete
   args "<backup-id>" accepts=1
+  output backup_id deleted message timestamp
   exit 0 1
   flag --help -h bool default="false"
   flag --storage-path string default=""
@@ -456,6 +458,7 @@ command quicbaas backup delete
 
 command quicbaas backup list
   args "" accepts=0
+  output backups[].compression backups[].encryption backups[].id backups[].num_keys backups[].num_shards backups[].size backups[].timestamp backups[].type storage_path total_count
   exit 0 1
   flag --help -h bool default="false"
   flag --limit int default="100"
@@ -463,6 +466,7 @@ command quicbaas backup list
 
 command quicbaas backup restore
   args "<backup-id>" accepts=1
+  output backup_id duration keys_restored message shards_restored success timestamp
   exit 0 1
   flag --encrypt-key string default=""
   flag --help -h bool default="false"
@@ -473,12 +477,14 @@ command quicbaas backup restore
 
 command quicbaas backup status
   args "[backup-id]" accepts=0-1
+  output backup_id bytes_complete bytes_total checksum_valid eta issues[] message progress shards_complete shards_total start_time state timestamp valid
   exit 0 1
   flag --help -h bool default="false"
   flag --storage-path string default=""
 
 command quicbaas backup verify
   args "<backup-id>" accepts=1
+  output backup_id checksum_valid issues[] shards_valid timestamp valid
   exit 0 1
   flag --encrypt-key string default=""
   flag --help -h bool default="false"
@@ -712,33 +718,39 @@ command quicbaas cache
 
 command quicbaas cache clear
   args "[entity-type]" accepts=0-1
+  output duration entity_type entries_cleared message success timestamp
   exit 0 1
   flag --help -h bool default="false"
   flag --yes -y bool default="false"
 
 command quicbaas cache config
   args "[entity-type]" accepts=0-1
+  output cleanup_interval default_ttl enabled entity_configs{}.enabled entity_configs{}.entity_type entity_configs{}.max_size entity_configs{}.ttl entity_type global_enabled max_size ttl
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas cache disable
   args "<entity-type>" accepts=1
+  output enabled entity_type message success timestamp
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas cache enable
   args "<entity-type>" accepts=1
+  output enabled entity_type message success timestamp
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas cache stats
   args "[entity-type]" accepts=0-1
+  output enabled entity_stats{}.enabled entity_stats{}.entity_type entity_stats{}.stats.enabled entity_stats{}.stats.l1_capacity entity_stats{}.stats.l1_hit_rate entity_stats{}.stats.l1_hits entity_stats{}.stats.l1_misses entity_stats{}.stats.l1_size entity_type show_details stats.enabled stats.l1_capacity stats.l1_hit_rate stats.l1_hits stats.l1_misses stats.l1_size
   exit 0 1
   flag --details bool default="false"
   flag --help -h bool default="false"
 
 command quicbaas cache warm
   args "" accepts=0+
+  output completed_at current_prefix duration keys_failed keys_warmed message prefixes[] started_at state success timestamp
   exit 0 1
   flag --batch-size int default="100"
   flag --help -h bool default="false"
@@ -862,7 +874,7 @@ command quicbaas credential gc
 
 command quicbaas credential list
   args "" accepts=0+
-  output {}[]
+  output names names[]
   exit 0 1
   flag --help -h bool default="false"
   flag --output string default="table"
@@ -975,17 +987,20 @@ command quicbaas data
 
 command quicbaas data delete
   args "<type> <key>" accepts=2
+  output deleted key message timestamp
   exit 0 1
   flag --help -h bool default="false"
   flag --yes -y bool default="false"
 
 command quicbaas data get
   args "<type> <key>" accepts=2
+  output found key timestamp value
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas data list
   args "<type>" accepts=1
+  output items[].key items[].timestamp items[].value next_cursor total
   exit 0 1
   flag --cursor string default=""
   flag --help -h bool default="false"
@@ -993,12 +1008,14 @@ command quicbaas data list
 
 command quicbaas data put
   args "<type> <key> <value>" accepts=2-3
+  output key message success timestamp
   exit 0 1
   flag --help -h bool default="false"
   flag --json bool default="false"
 
 command quicbaas data query
   args "<type>" accepts=1
+  output items[].indexed_by{} items[].key items[].timestamp items[].value total
   exit 0 1
   flag --help -h bool default="false"
   flag --index string default=""
@@ -1205,26 +1222,26 @@ command quicbaas fleet declared-node
 
 command quicbaas fleet declared-node declare
   args "NAME" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, declarations) are not named in the source
   exit 0 1
   flag --dns-name stringSlice default="[]"
   flag --help -h bool default="false"
 
 command quicbaas fleet declared-node delete
   args "ID" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, declarations) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas fleet declared-node get
   args "ID" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, declarations) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas fleet declared-node list
   args "" accepts=0
-  output (value)
+  output-unknown the fields of fn(ctx, declarations) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
   flag --name string default=""
@@ -1295,7 +1312,7 @@ command quicbaas fleet placement consent
 
 command quicbaas fleet placement consent answer
   args "ID" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, consent) are not named in the source
   exit 0 1
   flag --grant bool default="false"
   flag --help -h bool default="false"
@@ -1304,14 +1321,14 @@ command quicbaas fleet placement consent answer
 
 command quicbaas fleet placement consent list
   args "" accepts=0
-  output (value)
+  output-unknown the fields of fn(ctx, consent) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
   flag --state string default=""
 
 command quicbaas fleet placement declare
   args "NAME" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, placement) are not named in the source
   exit 0 1
   flag --actuate bool default="false"
   flag --capability stringSlice default="[]"
@@ -1324,25 +1341,25 @@ command quicbaas fleet placement declare
 
 command quicbaas fleet placement drift
   args "NAME" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, placement) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas fleet placement get
   args "NAME" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, placement) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas fleet placement list
   args "" accepts=0
-  output (value)
+  output-unknown the fields of fn(ctx, placement) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas fleet placement withdraw
   args "NAME" accepts=1
-  output (value)
+  output-unknown the fields of fn(ctx, placement) are not named in the source
   exit 0 1
   flag --help -h bool default="false"
 
@@ -1656,7 +1673,7 @@ command quicbaas iam gdpr consent get
 
 command quicbaas iam gdpr consent grant
   args "" accepts=0+
-  output data_categories[] description expires_at granted_at id ip_address legal_basis metadata{} processing_activities[] purpose status tenant_id third_parties[] user_agent user_id version withdrawn_at {}
+  output data_categories[] description expires_at granted_at id ip_address legal_basis metadata{} processing_activities[] purpose status tenant tenant_id third_parties[] user_agent user_id version withdrawn_at
   exit 0 1
   flag --help -h bool default="false"
   flag --purpose string default="" required
@@ -1775,7 +1792,7 @@ command quicbaas iam mfa backup-codes
 
 command quicbaas iam mfa backup-codes generate
   args "" accepts=0+
-  output {}[]
+  output codes codes[]
   exit 0 1
   flag --help -h bool default="false"
 
@@ -2581,6 +2598,7 @@ command quicbaas mcp
 
 command quicbaas mcp call
   args "<tool>" accepts=1
+  output-unknown the value it prints could not be followed
   exit 0 1
   flag --args string default=""
   flag --help -h bool default="false"
@@ -2594,6 +2612,7 @@ command quicbaas mcp serve
 
 command quicbaas mcp tools
   args "" accepts=0
+  output-unknown the value it prints could not be followed
   exit 0 1
   flag --help -h bool default="false"
 
@@ -2807,7 +2826,7 @@ command quicbaas object aliases=obj,os
 
 command quicbaas object archive
   args "<bucket>/<key>" accepts=1
-  output archive_store archived_at.nanos archived_at.seconds archived_size key original_size success
+  output archive_store archived_at archived_size key original_size success
   exit 0 1
   flag --compression-level int32 default="0"
   flag --delete-from-primary bool default="false"
@@ -2816,21 +2835,21 @@ command quicbaas object archive
 
 command quicbaas object copy
   args "<source> <dest>" accepts=2
-  output created_at.nanos created_at.seconds key size version
+  output created_at key size version
   exit 0 1
   flag --copy-tags bool default="true"
   flag --help -h bool default="false"
 
 command quicbaas object delete
   args "<bucket>/<key>" accepts=1
-  output deleted deleted_at.nanos deleted_at.seconds key permanent
+  output deleted deleted_at key permanent
   exit 0 1
   flag --help -h bool default="false"
   flag --permanent bool default="false"
 
 command quicbaas object get
   args "<bucket>/<key>" accepts=1
-  output checksum content_type found key metadata metadata.compression metadata.created_at.nanos metadata.created_at.seconds metadata.encryption metadata.encryption_key_id metadata.expires_at.nanos metadata.expires_at.seconds metadata.last_access_at.nanos metadata.last_access_at.seconds metadata.locations[].checksum metadata.locations[].compressed metadata.locations[].object_ref metadata.locations[].status metadata.locations[].store metadata.locations[].stored_size metadata.locations[].synced_at.nanos metadata.locations[].synced_at.seconds metadata.locations[].tier metadata.modified_at.nanos metadata.modified_at.seconds metadata.owner metadata.shard_id metadata.status metadata.tenant_id size tags tags{} version
+  output checksum content_type found key metadata metadata.compression metadata.created_at metadata.encryption metadata.encryption_key_id metadata.expires_at metadata.last_access_at metadata.locations[].checksum metadata.locations[].compressed metadata.locations[].object_ref metadata.locations[].status metadata.locations[].store metadata.locations[].stored_size metadata.locations[].synced_at metadata.locations[].tier metadata.modified_at metadata.owner metadata.shard_id metadata.status metadata.tenant_id size tags tags{} version
   exit 0 1
   flag --help -h bool default="false"
   flag --include-metadata bool default="false"
@@ -2838,7 +2857,7 @@ command quicbaas object get
 
 command quicbaas object head
   args "<bucket>/<key>" accepts=1
-  output checksum content_type exists key modified_at.nanos modified_at.seconds size status tags{} tier version
+  output checksum content_type exists key modified_at size status tags{} tier version
   exit 0 1
   flag --help -h bool default="false"
 
@@ -2847,7 +2866,7 @@ command quicbaas object lifecycle
 
 command quicbaas object lifecycle get
   args "<bucket>" accepts=1
-  output explicit_policy.archive_policy.archive_after_days explicit_policy.archive_policy.compression_algorithm explicit_policy.archive_policy.compression_level explicit_policy.archive_policy.delete_from_primary explicit_policy.archive_policy.enabled explicit_policy.archive_policy.target_store explicit_policy.replication_policy.enabled explicit_policy.replication_policy.max_lag_seconds explicit_policy.replication_policy.min_replicas explicit_policy.replication_policy.mode explicit_policy.replication_policy.priority explicit_policy.replication_policy.target_stores[] explicit_policy.retention_policy.enabled explicit_policy.retention_policy.governance_mode explicit_policy.retention_policy.legal_hold explicit_policy.retention_policy.max_versions explicit_policy.retention_policy.retention_days explicit_policy.updated_at.nanos explicit_policy.updated_at.seconds explicit_policy.version inherited_policy.archive_policy.archive_after_days inherited_policy.archive_policy.compression_algorithm inherited_policy.archive_policy.compression_level inherited_policy.archive_policy.delete_from_primary inherited_policy.archive_policy.enabled inherited_policy.archive_policy.target_store inherited_policy.replication_policy.enabled inherited_policy.replication_policy.max_lag_seconds inherited_policy.replication_policy.min_replicas inherited_policy.replication_policy.mode inherited_policy.replication_policy.priority inherited_policy.replication_policy.target_stores[] inherited_policy.retention_policy.enabled inherited_policy.retention_policy.governance_mode inherited_policy.retention_policy.legal_hold inherited_policy.retention_policy.max_versions inherited_policy.retention_policy.retention_days inherited_policy.updated_at.nanos inherited_policy.updated_at.seconds inherited_policy.version key policy.archive_policy.archive_after_days policy.archive_policy.compression_algorithm policy.archive_policy.compression_level policy.archive_policy.delete_from_primary policy.archive_policy.enabled policy.archive_policy.target_store policy.replication_policy.enabled policy.replication_policy.max_lag_seconds policy.replication_policy.min_replicas policy.replication_policy.mode policy.replication_policy.priority policy.replication_policy.target_stores[] policy.retention_policy.enabled policy.retention_policy.governance_mode policy.retention_policy.legal_hold policy.retention_policy.max_versions policy.retention_policy.retention_days policy.updated_at.nanos policy.updated_at.seconds policy.version
+  output explicit_policy.archive_policy.archive_after_days explicit_policy.archive_policy.compression_algorithm explicit_policy.archive_policy.compression_level explicit_policy.archive_policy.delete_from_primary explicit_policy.archive_policy.enabled explicit_policy.archive_policy.target_store explicit_policy.replication_policy.enabled explicit_policy.replication_policy.max_lag_seconds explicit_policy.replication_policy.min_replicas explicit_policy.replication_policy.mode explicit_policy.replication_policy.priority explicit_policy.replication_policy.target_stores[] explicit_policy.retention_policy.enabled explicit_policy.retention_policy.governance_mode explicit_policy.retention_policy.legal_hold explicit_policy.retention_policy.max_versions explicit_policy.retention_policy.retention_days explicit_policy.updated_at explicit_policy.version inherited_policy.archive_policy.archive_after_days inherited_policy.archive_policy.compression_algorithm inherited_policy.archive_policy.compression_level inherited_policy.archive_policy.delete_from_primary inherited_policy.archive_policy.enabled inherited_policy.archive_policy.target_store inherited_policy.replication_policy.enabled inherited_policy.replication_policy.max_lag_seconds inherited_policy.replication_policy.min_replicas inherited_policy.replication_policy.mode inherited_policy.replication_policy.priority inherited_policy.replication_policy.target_stores[] inherited_policy.retention_policy.enabled inherited_policy.retention_policy.governance_mode inherited_policy.retention_policy.legal_hold inherited_policy.retention_policy.max_versions inherited_policy.retention_policy.retention_days inherited_policy.updated_at inherited_policy.version key policy.archive_policy.archive_after_days policy.archive_policy.compression_algorithm policy.archive_policy.compression_level policy.archive_policy.delete_from_primary policy.archive_policy.enabled policy.archive_policy.target_store policy.replication_policy.enabled policy.replication_policy.max_lag_seconds policy.replication_policy.min_replicas policy.replication_policy.mode policy.replication_policy.priority policy.replication_policy.target_stores[] policy.retention_policy.enabled policy.retention_policy.governance_mode policy.retention_policy.legal_hold policy.retention_policy.max_versions policy.retention_policy.retention_days policy.updated_at policy.version
   exit 0 1
   flag --help -h bool default="false"
 
@@ -2859,7 +2878,7 @@ command quicbaas object lifecycle set
 
 command quicbaas object list
   args "<bucket>" accepts=1
-  output common_prefixes[] has_more next_cursor objects[].checksum objects[].content_type objects[].created_at.nanos objects[].created_at.seconds objects[].key objects[].modified_at.nanos objects[].modified_at.seconds objects[].size objects[].status objects[].tags{} objects[].tier objects[].version total
+  output common_prefixes[] has_more next_cursor objects[].checksum objects[].content_type objects[].created_at objects[].key objects[].modified_at objects[].size objects[].status objects[].tags{} objects[].tier objects[].version total
   exit 0 1
   flag --cursor string default=""
   flag --help -h bool default="false"
@@ -2878,7 +2897,7 @@ command quicbaas object list-by-tag
 
 command quicbaas object list-by-tenant
   args "" accepts=0+
-  output has_more keys[] next_cursor objects[].checksum objects[].content_type objects[].created_at.nanos objects[].created_at.seconds objects[].key objects[].modified_at.nanos objects[].modified_at.seconds objects[].size objects[].status objects[].tags{} objects[].tier objects[].version total
+  output has_more keys[] next_cursor objects[].checksum objects[].content_type objects[].created_at objects[].key objects[].modified_at objects[].size objects[].status objects[].tags{} objects[].tier objects[].version total
   exit 0 1
   flag --cursor string default=""
   flag --help -h bool default="false"
@@ -2890,13 +2909,13 @@ command quicbaas object metadata
 
 command quicbaas object metadata get
   args "<bucket>/<key>" accepts=1
-  output explicit_policy.archive_policy.archive_after_days explicit_policy.archive_policy.compression_algorithm explicit_policy.archive_policy.compression_level explicit_policy.archive_policy.delete_from_primary explicit_policy.archive_policy.enabled explicit_policy.archive_policy.target_store explicit_policy.replication_policy.enabled explicit_policy.replication_policy.max_lag_seconds explicit_policy.replication_policy.min_replicas explicit_policy.replication_policy.mode explicit_policy.replication_policy.priority explicit_policy.replication_policy.target_stores[] explicit_policy.retention_policy.enabled explicit_policy.retention_policy.governance_mode explicit_policy.retention_policy.legal_hold explicit_policy.retention_policy.max_versions explicit_policy.retention_policy.retention_days explicit_policy.updated_at.nanos explicit_policy.updated_at.seconds explicit_policy.version inherited_policy.archive_policy.archive_after_days inherited_policy.archive_policy.compression_algorithm inherited_policy.archive_policy.compression_level inherited_policy.archive_policy.delete_from_primary inherited_policy.archive_policy.enabled inherited_policy.archive_policy.target_store inherited_policy.replication_policy.enabled inherited_policy.replication_policy.max_lag_seconds inherited_policy.replication_policy.min_replicas inherited_policy.replication_policy.mode inherited_policy.replication_policy.priority inherited_policy.replication_policy.target_stores[] inherited_policy.retention_policy.enabled inherited_policy.retention_policy.governance_mode inherited_policy.retention_policy.legal_hold inherited_policy.retention_policy.max_versions inherited_policy.retention_policy.retention_days inherited_policy.updated_at.nanos inherited_policy.updated_at.seconds inherited_policy.version key policy.archive_policy.archive_after_days policy.archive_policy.compression_algorithm policy.archive_policy.compression_level policy.archive_policy.delete_from_primary policy.archive_policy.enabled policy.archive_policy.target_store policy.replication_policy.enabled policy.replication_policy.max_lag_seconds policy.replication_policy.min_replicas policy.replication_policy.mode policy.replication_policy.priority policy.replication_policy.target_stores[] policy.retention_policy.enabled policy.retention_policy.governance_mode policy.retention_policy.legal_hold policy.retention_policy.max_versions policy.retention_policy.retention_days policy.updated_at.nanos policy.updated_at.seconds policy.version
+  output explicit_policy.archive_policy.archive_after_days explicit_policy.archive_policy.compression_algorithm explicit_policy.archive_policy.compression_level explicit_policy.archive_policy.delete_from_primary explicit_policy.archive_policy.enabled explicit_policy.archive_policy.target_store explicit_policy.replication_policy.enabled explicit_policy.replication_policy.max_lag_seconds explicit_policy.replication_policy.min_replicas explicit_policy.replication_policy.mode explicit_policy.replication_policy.priority explicit_policy.replication_policy.target_stores[] explicit_policy.retention_policy.enabled explicit_policy.retention_policy.governance_mode explicit_policy.retention_policy.legal_hold explicit_policy.retention_policy.max_versions explicit_policy.retention_policy.retention_days explicit_policy.updated_at explicit_policy.version inherited_policy.archive_policy.archive_after_days inherited_policy.archive_policy.compression_algorithm inherited_policy.archive_policy.compression_level inherited_policy.archive_policy.delete_from_primary inherited_policy.archive_policy.enabled inherited_policy.archive_policy.target_store inherited_policy.replication_policy.enabled inherited_policy.replication_policy.max_lag_seconds inherited_policy.replication_policy.min_replicas inherited_policy.replication_policy.mode inherited_policy.replication_policy.priority inherited_policy.replication_policy.target_stores[] inherited_policy.retention_policy.enabled inherited_policy.retention_policy.governance_mode inherited_policy.retention_policy.legal_hold inherited_policy.retention_policy.max_versions inherited_policy.retention_policy.retention_days inherited_policy.updated_at inherited_policy.version key policy.archive_policy.archive_after_days policy.archive_policy.compression_algorithm policy.archive_policy.compression_level policy.archive_policy.delete_from_primary policy.archive_policy.enabled policy.archive_policy.target_store policy.replication_policy.enabled policy.replication_policy.max_lag_seconds policy.replication_policy.min_replicas policy.replication_policy.mode policy.replication_policy.priority policy.replication_policy.target_stores[] policy.retention_policy.enabled policy.retention_policy.governance_mode policy.retention_policy.legal_hold policy.retention_policy.max_versions policy.retention_policy.retention_days policy.updated_at policy.version
   exit 0 1
   flag --help -h bool default="false"
 
 command quicbaas object metadata update
   args "<bucket>/<key>" accepts=1
-  output key updated_at.nanos updated_at.seconds version
+  output key updated_at version
   exit 0 1
   flag --help -h bool default="false"
   flag --metadata string default="" required
@@ -2911,7 +2930,7 @@ command quicbaas object migrate
 
 command quicbaas object put
   args "<bucket>/<key>" accepts=1
-  output backend checksum created_at.nanos created_at.seconds key object_id replicated_to[] size version
+  output backend checksum created_at key object_id replicated_to[] size version
   exit 0 1
   flag --content-type string default="application/octet-stream"
   flag --file -f string default=""
@@ -2929,7 +2948,7 @@ command quicbaas object replicate
 
 command quicbaas object restore
   args "<bucket>/<key>" accepts=1
-  output estimated_completion.nanos estimated_completion.seconds key operation_id restored_to success
+  output estimated_completion key operation_id restored_to success
   exit 0 1
   flag --help -h bool default="false"
   flag --restore-days int32 default="7"
@@ -2938,7 +2957,7 @@ command quicbaas object restore
 
 command quicbaas object stats
   args "" accepts=0+
-  output backends[].bucket backends[].capacity_bytes backends[].enabled backends[].endpoint backends[].healthy backends[].last_health_check.nanos backends[].last_health_check.seconds backends[].metadata{} backends[].name backends[].object_count backends[].region backends[].tier backends[].type backends[].used_bytes total
+  output backends[].bucket backends[].capacity_bytes backends[].enabled backends[].endpoint backends[].healthy backends[].last_health_check backends[].metadata{} backends[].name backends[].object_count backends[].region backends[].tier backends[].type backends[].used_bytes total
   exit 0 1
   flag --help -h bool default="false"
 
@@ -2962,14 +2981,14 @@ command quicbaas ollama
 
 command quicbaas ollama embed
   args "<text>" accepts=1
-  output dimensions embedding[] model processing_time.nanos processing_time.seconds
+  output dimensions embedding[] model processing_time
   exit 0 1
   flag --help -h bool default="false"
   flag --model string default=""
 
 command quicbaas ollama embed-batch
   args "" accepts=0+
-  output count dimensions embeddings[].values[] model processing_time.nanos processing_time.seconds
+  output count dimensions embeddings[].values[] model processing_time
   exit 0 1
   flag --help -h bool default="false"
   flag --model string default=""
@@ -2977,7 +2996,7 @@ command quicbaas ollama embed-batch
 
 command quicbaas ollama health
   args "" accepts=0+
-  output available base_url error last_checked.nanos last_checked.seconds version
+  output available base_url error last_checked version
   exit 0 1
   flag --full-check bool default="false"
   flag --help -h bool default="false"
@@ -2990,7 +3009,7 @@ command quicbaas ollama model
 
 command quicbaas ollama models aliases=list
   args "" accepts=0+
-  output count models[].digest models[].modified_at.nanos models[].modified_at.seconds models[].name models[].size
+  output count models[].digest models[].modified_at models[].name models[].size
   exit 0 1
   flag --help -h bool default="false"
   flag --list -l bool default="false"
@@ -3965,7 +3984,7 @@ command quicbaas secrets get
 
 command quicbaas secrets get-prefix
   args "<prefix>" accepts=1
-  output has_more metadata metadata{}{} next_cursor secrets timestamp total_count version
+  output has_more metadata next_cursor secrets timestamp total_count version
   exit 0 1
   flag --cursor string default=""
   flag --help -h bool default="false"

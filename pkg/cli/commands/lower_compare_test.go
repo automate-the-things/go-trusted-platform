@@ -27,6 +27,7 @@ package commands
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -80,6 +81,7 @@ type recordedFlag struct {
 // recordedCommand is one command of a tree.
 type recordedCommand struct {
 	path     string
+	short    string // not in a recorded tree
 	aliases  []string
 	runs     bool
 	args     string
@@ -187,7 +189,7 @@ func platformTree() map[string]*recordedCommand {
 		c.InitDefaultHelpFlag()
 		c.InitDefaultVersionFlag()
 		_, path, _ := strings.Cut(c.CommandPath(), " ")
-		r := &recordedCommand{path: path, aliases: slices.Sorted(slices.Values(c.Aliases)), runs: c.Runnable(), flags: map[string]recordedFlag{}}
+		r := &recordedCommand{path: path, short: c.Short, aliases: slices.Sorted(slices.Values(c.Aliases)), runs: c.Runnable(), flags: map[string]recordedFlag{}}
 		if r.runs {
 			_, r.args, _ = strings.Cut(c.Use, " ")
 			r.accepts, r.run = acceptedCounts(c), runLocation(c)
@@ -417,6 +419,12 @@ func inheritedFlags(tree map[string]*recordedCommand, path string) map[string]re
 	return flags
 }
 
+// argumentWords are the names of the arguments of a usage line in one
+// spelling: JOB_ID and <job-id> are the same.
+func argumentWords(args string) string {
+	return strings.NewReplacer("<", "", ">", "", "_", "-").Replace(strings.ToLower(args))
+}
+
 func compareCommand(here, below *recordedCommand, inherited map[string]recordedFlag) commandDifference {
 	var d commandDifference
 	lack := func(format string, a ...any) { d.lacks = append(d.lacks, fmt.Sprintf(format, a...)) }
@@ -433,13 +441,16 @@ func compareCommand(here, below *recordedCommand, inherited map[string]recordedF
 	}
 	if here.runs {
 		low, high, known := countRange(here.accepts)
+		if here.args == "" && low == 0 {
+			high = 0 // it ignores what it does not name
+		}
 		lowBelow, highBelow, knownBelow := countRange(below.accepts)
 		switch {
 		case !known || !knownBelow:
 			open("arguments: here %q, below %q", here.args, below.args)
 		case low < lowBelow || high > highBelow:
 			lack("arguments %q (takes %s): below %q (takes %s)", here.args, here.accepts, below.args, below.accepts)
-		case low > 0 && here.args != below.args:
+		case low > 0 && argumentWords(here.args) != argumentWords(below.args):
 			open("meaning of the arguments: here %q, below %q", here.args, below.args)
 		}
 	}
@@ -486,6 +497,8 @@ func compareCommand(here, below *recordedCommand, inherited map[string]recordedF
 	switch {
 	case below.behavior.unknown != "" && len(here.behavior.fields) > 0:
 		open("output below: %s; not found there: %s", below.behavior.unknown, orNone(missing))
+	case len(missing) > 0 && len(below.behavior.fields) == 0:
+		lack("output %s: below prints no JSON or YAML", strings.Join(missing, " "))
 	case len(missing) > 0:
 		lack("output %s", strings.Join(missing, " "))
 	}
@@ -660,6 +673,7 @@ command platformctl get
 	require.Equal(t, commandDifference{notCompared: []string{"output here: it is read at run time"}}, unknown)
 	meaning := compare(strings.Replace(same, `"<id>"`, `"<name>"`, 1))
 	require.Equal(t, commandDifference{notCompared: []string{`meaning of the arguments: here "<name>", below "<id>"`}}, meaning)
+	require.Equal(t, argumentWords("<job-id>"), argumentWords("JOB_ID"))
 	_, err := parseCommands("  flag --x string default=\"\"")
 	require.Error(t, err)
 }
@@ -734,17 +748,21 @@ func recordBehavior(t *testing.T, arg string) {
 // commandSource is the type-checked source of the commands of one program.
 type commandSource struct {
 	fset  *token.FileSet
-	funcs map[string]*sourceFunc   // declared functions, by types.Func.FullName
-	at    map[string][]*sourceFunc // functions, by "file.go:line"
+	funcs map[string]*sourceFunc // declared functions, by types.Func.FullName
 	nodes map[ast.Node]*sourceFunc
-	info  *types.Info // of every package
-	defs  map[types.Object][]definition
-	owner map[types.Object]paramOf
+	// methods are the declared methods, by signatureOf.
+	methods map[string][]*sourceFunc
+	info    *types.Info // of every package
+	defs    map[types.Object][]definition
+	owner   map[types.Object]paramOf
 }
 
 // sourceFunc is a declared function or a function literal.
 type sourceFunc struct {
 	name  string
+	node  ast.Node
+	pkg   string
+	sig   string // of a method: its name and signature
 	typ   *ast.FuncType
 	body  *ast.BlockStmt
 	outer *sourceFunc
@@ -801,10 +819,10 @@ func loadCommandSource(dir string, tags []string, patterns ...string) (*commandS
 		}
 	}
 	s := &commandSource{
-		fset: token.NewFileSet(), funcs: map[string]*sourceFunc{}, at: map[string][]*sourceFunc{}, nodes: map[ast.Node]*sourceFunc{},
+		fset: token.NewFileSet(), funcs: map[string]*sourceFunc{}, nodes: map[ast.Node]*sourceFunc{}, methods: map[string][]*sourceFunc{},
 		info: &types.Info{
 			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-			Uses: map[*ast.Ident]types.Object{}, Implicits: map[ast.Node]types.Object{},
+			Uses: map[*ast.Ident]types.Object{}, Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
 		},
 		defs: map[types.Object][]definition{}, owner: map[types.Object]paramOf{},
 	}
@@ -828,14 +846,14 @@ func loadCommandSource(dir string, tags []string, patterns ...string) (*commandS
 			return nil, fmt.Errorf("type-check %s: %w", p.ImportPath, err)
 		}
 		for _, f := range files {
-			s.index(f)
+			s.index(f, p.ImportPath)
 		}
 	}
 	return s, nil
 }
 
-// index records the functions, parameters and definitions of a file.
-func (s *commandSource) index(f *ast.File) {
+// index records the functions, parameters and definitions of a file of pkg.
+func (s *commandSource) index(f *ast.File, pkg string) {
 	var enclosing []*sourceFunc
 	var stack []ast.Node
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -850,15 +868,19 @@ func (s *commandSource) index(f *ast.File) {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
 			obj, _ := s.info.Defs[n.Name].(*types.Func)
-			fn := &sourceFunc{name: n.Name.Name, typ: n.Type, body: n.Body}
+			fn := &sourceFunc{name: n.Name.Name, node: n, pkg: pkg, typ: n.Type, body: n.Body}
 			if obj != nil {
 				fn.name = obj.FullName()
 				s.funcs[fn.name] = fn
+				if n.Recv != nil {
+					fn.sig = signatureOf(obj)
+					s.methods[fn.sig] = append(s.methods[fn.sig], fn)
+				}
 			}
 			s.addFunc(n, fn)
 			enclosing = append(enclosing, fn)
 		case *ast.FuncLit:
-			fn := &sourceFunc{name: "a function literal", typ: n.Type, body: n.Body}
+			fn := &sourceFunc{name: "a function literal", node: n, pkg: pkg, typ: n.Type, body: n.Body}
 			if len(enclosing) > 0 {
 				fn.outer = enclosing[len(enclosing)-1]
 			}
@@ -905,9 +927,6 @@ func (s *commandSource) index(f *ast.File) {
 
 func (s *commandSource) addFunc(n ast.Node, fn *sourceFunc) {
 	s.nodes[n] = fn
-	pos := s.fset.Position(n.Pos())
-	key := filepath.Base(pos.Filename) + ":" + strconv.Itoa(pos.Line)
-	s.at[key] = append(s.at[key], fn)
 	i := 0
 	for _, field := range fn.typ.Params.List {
 		_, variadic := field.Type.(*ast.Ellipsis)
@@ -1007,6 +1026,26 @@ func (s *commandSource) callee(call *ast.CallExpr) *types.Func {
 	return fn.Origin()
 }
 
+func signatureOf(fn *types.Func) string { return fn.Name() + types.TypeString(fn.Type(), nil) }
+
+// source is the declaration of fn. For a method of an interface it is the one
+// method of its name and signature in the source; several is true when there
+// is more than one.
+func (s *commandSource) source(fn *types.Func) (declared *sourceFunc, several bool) {
+	if declared = s.funcs[fn.FullName()]; declared != nil {
+		return declared, false
+	}
+	recv := fn.Type().(*types.Signature).Recv()
+	if recv == nil || !types.IsInterface(recv.Type()) {
+		return nil, false
+	}
+	found := s.methods[signatureOf(fn)]
+	if len(found) == 1 {
+		return found[0], false
+	}
+	return nil, len(found) > 1
+}
+
 // commandTrace follows one command from the function it runs.
 type commandTrace struct {
 	*commandSource
@@ -1016,15 +1055,14 @@ type commandTrace struct {
 	unknown map[string]bool
 	exits   map[string]bool
 	seen    map[string]bool
+	// empty is set for a document without fields.
+	empty bool
 }
 
 // behavior reads the output fields and exit codes of a command.
 func (s *commandSource) behavior(c *recordedCommand) commandBehavior {
 	location, name, _ := strings.Cut(c.run, " ")
-	roots := s.at[location]
-	if len(roots) == 0 {
-		roots = s.methodValue(name)
-	}
+	roots := s.running(location, name)
 	if len(roots) == 0 {
 		return commandBehavior{unknown: "the function it runs, " + name + ", is not in the source"}
 	}
@@ -1036,8 +1074,7 @@ func (s *commandSource) behavior(c *recordedCommand) commandBehavior {
 	// A run function that a helper makes calls what the helper was given: the
 	// call of the helper that names the command says what that is.
 	if maker := roots[0].outer; maker != nil && tr.callsParameterOf(roots[0], maker) {
-		_, own := splitLast(c.path)
-		sites := s.callsNaming(maker, own)
+		sites := s.callsNaming(maker, c.path[strings.LastIndex(c.path, " ")+1:], c.short)
 		if len(sites) != 1 {
 			return commandBehavior{unknown: "it runs a function that " + maker.name + " makes for several commands"}
 		}
@@ -1050,6 +1087,33 @@ func (s *commandSource) behavior(c *recordedCommand) commandBehavior {
 		unknown: strings.Join(slices.Sorted(maps.Keys(tr.unknown)), "; "),
 		exits:   slices.Sorted(maps.Keys(tr.exits)),
 	}
+}
+
+// running are the functions at a location the runtime gives, the innermost
+// first. The runtime names the package of a program "main".
+func (s *commandSource) running(location, name string) []*sourceFunc {
+	if strings.HasSuffix(name, "-fm") {
+		return s.methodValue(name)
+	}
+	file, text, _ := strings.Cut(location, ":")
+	line, err := strconv.Atoi(text)
+	if err != nil {
+		return nil
+	}
+	dir, base := "", name
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		dir, base = name[:i+1], name[i+1:]
+	}
+	base, _, _ = strings.Cut(base, ".")
+	var found []*sourceFunc
+	for node, fn := range s.nodes {
+		from, to := s.fset.Position(node.Pos()), s.fset.Position(node.End())
+		if filepath.Base(from.Filename) == file && from.Line <= line && line <= to.Line && (dir+base == "main" || fn.pkg == dir+base) {
+			found = append(found, fn)
+		}
+	}
+	slices.SortFunc(found, func(a, b *sourceFunc) int { return cmp.Compare(b.node.Pos(), a.node.Pos()) })
+	return found
 }
 
 // methodValue is the method behind a method value, which the runtime names
@@ -1069,11 +1133,6 @@ func (s *commandSource) methodValue(name string) []*sourceFunc {
 		return nil
 	}
 	return found
-}
-
-func splitLast(path string) (string, string) {
-	i := strings.LastIndex(path, " ")
-	return path[:max(i, 0)], path[i+1:]
 }
 
 // callsParameterOf reports a use in fn of a function parameter of maker.
@@ -1102,8 +1161,8 @@ func returnsClient(t types.Type) bool {
 func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
 
 // callsNaming are the calls of maker with the name of a command as the first
-// word of an argument.
-func (s *commandSource) callsNaming(maker *sourceFunc, name string) []*ast.CallExpr {
+// word of an argument, and with its short text where that is known.
+func (s *commandSource) callsNaming(maker *sourceFunc, name, short string) []*ast.CallExpr {
 	var sites []*ast.CallExpr
 	for node := range s.nodes {
 		decl, ok := node.(*ast.FuncDecl)
@@ -1118,13 +1177,16 @@ func (s *commandSource) callsNaming(maker *sourceFunc, name string) []*ast.CallE
 			if fn := s.callee(call); fn == nil || s.funcs[fn.FullName()] != maker {
 				return true
 			}
+			named, described := false, short == ""
 			for _, arg := range call.Args {
 				if text, ok := s.constantText(arg); ok {
-					if first, _, _ := strings.Cut(text, " "); first == name {
-						sites = append(sites, call)
-						break
-					}
+					first, _, _ := strings.Cut(text, " ")
+					named = named || first == name
+					described = described || text == short
 				}
+			}
+			if named && described {
+				sites = append(sites, call)
 			}
 			return true
 		})
@@ -1155,7 +1217,11 @@ func (tr *commandTrace) reachIn(n ast.Node) {
 		case *ast.Ident:
 			switch obj := tr.info.Uses[n].(type) {
 			case *types.Func:
-				tr.reach(tr.funcs[obj.Origin().FullName()])
+				declared, several := tr.source(obj.Origin())
+				if several && strings.Contains(types.TypeString(obj.Type(), nil), "io.Writer") {
+					tr.unknown[obj.Name()+" is a method of several types"] = true
+				}
+				tr.reach(declared)
 			case *types.Var:
 				if _, ok := obj.Type().Underlying().(*types.Signature); !ok || returnsClient(obj.Type()) {
 					return true
@@ -1257,7 +1323,7 @@ func (tr *commandTrace) sinks() {
 			pkg == "encoding/json" && (name == "Encode" || name == "MarshalIndent"):
 			found = true
 			tr.value(call.Args[0], "")
-		case strings.HasSuffix(pkg, "encoding/protojson") && (name == "Marshal" || name == "Format"):
+		case strings.HasSuffix(pkg, "encoding/protojson") && name == "Marshal":
 			found = true
 			tr.message(call)
 		case yamlPackage.MatchString(pkg) && (name == "Encode" || name == "Marshal"):
@@ -1268,6 +1334,9 @@ func (tr *commandTrace) sinks() {
 		for _, v := range yamlValues {
 			tr.value(v, "")
 		}
+	}
+	if (found || len(yamlValues) > 0) && len(tr.fields)+len(tr.unknown) == 0 && !tr.empty {
+		tr.unknown["the value it prints could not be followed"] = true
 	}
 }
 
@@ -1299,14 +1368,14 @@ func (tr *commandTrace) message(call *ast.CallExpr) {
 	tr.value(call.Args[0], "")
 }
 
-// loose reports a type that does not name its fields: an interface, a map
-// with text keys, raw bytes, or a list of these.
+// loose reports a type that does not name its fields: an interface, a map,
+// raw bytes, or a list of these.
 func loose(t types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Interface:
 		return true
 	case *types.Map:
-		return loose(u.Elem())
+		return true
 	case *types.Slice:
 		if b, ok := u.Elem().Underlying().(*types.Basic); ok && b.Kind() == types.Byte {
 			return true
@@ -1330,6 +1399,10 @@ func (tr *commandTrace) add(path string) {
 // lost records a value whose fields the source does not name. Below a named
 // field the name is still known.
 func (tr *commandTrace) lost(e ast.Expr, path string) {
+	if m, ok := tr.typeOf(e).Underlying().(*types.Map); ok && !loose(m.Elem()) {
+		tr.typed(m, path, nil)
+		return
+	}
 	if strings.Contains(path, ".") {
 		tr.add(path)
 		return
@@ -1350,10 +1423,15 @@ func (tr *commandTrace) value(e ast.Expr, path string) {
 	}
 	tr.seen[key] = true
 	tv := tr.info.Types[e]
-	if tv.IsNil() {
-		return
+	if id, ok := e.(*ast.Ident); ok {
+		if _, isNil := tr.info.Uses[id].(*types.Nil); isNil {
+			return
+		}
 	}
 	t := tr.typeOf(e)
+	if param, ok := types.Unalias(t).(*types.TypeParam); ok && tr.instance(param, path) {
+		return
+	}
 	if tv.Value != nil || !loose(t) {
 		tr.typed(t, path, nil)
 		return
@@ -1376,6 +1454,40 @@ func (tr *commandTrace) value(e ast.Expr, path string) {
 	default:
 		tr.lost(e, path)
 	}
+}
+
+// instance records the types the calls of the command give a type parameter.
+func (tr *commandTrace) instance(param *types.TypeParam, path string) bool {
+	found := false
+	for _, call := range tr.calls {
+		fn := tr.callee(call)
+		if fn == nil {
+			continue
+		}
+		params := fn.Type().(*types.Signature).TypeParams()
+		if params.Len() <= param.Index() || params.At(param.Index()) != param {
+			continue
+		}
+		fun := ast.Unparen(call.Fun)
+		if index, ok := fun.(*ast.IndexExpr); ok {
+			fun = index.X
+		} else if index, ok := fun.(*ast.IndexListExpr); ok {
+			fun = index.X
+		}
+		id, ok := fun.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if args := tr.info.Instances[id].TypeArgs; args.Len() > param.Index() {
+			found = true
+			if outer, ok := types.Unalias(args.At(param.Index())).(*types.TypeParam); !ok {
+				tr.typed(args.At(param.Index()), path, nil)
+			} else if outer != param {
+				tr.instance(outer, path)
+			}
+		}
+	}
+	return found
 }
 
 func (tr *commandTrace) literal(lit *ast.CompositeLit, path string) {
@@ -1423,14 +1535,21 @@ func (tr *commandTrace) variable(id *ast.Ident, path string) {
 			tr.value(d.expr, path+d.path)
 		case d.path == "[]":
 			tr.lost(id, path)
-		case d.index > 0:
+		case isTuple(tr.typeOf(d.expr)):
 			if call, ok := ast.Unparen(d.expr).(*ast.CallExpr); ok {
 				tr.call(call, d.index, path)
+			} else if d.index == 0 {
+				tr.lost(id, path) // from a map or a type assertion
 			}
 		default:
 			tr.value(d.expr, path+d.path)
 		}
 	}
+}
+
+func isTuple(t types.Type) bool {
+	_, ok := t.(*types.Tuple)
+	return ok
 }
 
 // arguments follows a parameter to the calls the command makes.
@@ -1439,7 +1558,7 @@ func (tr *commandTrace) arguments(p paramOf, path string) bool {
 	for _, call := range tr.calls {
 		var target *sourceFunc
 		if fn := tr.callee(call); fn != nil {
-			target = tr.funcs[fn.FullName()]
+			target, _ = tr.source(fn)
 		} else if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 			for _, d := range tr.defs[tr.object(id)] {
 				if lit, ok := ast.Unparen(d.expr).(*ast.FuncLit); ok && tr.nodes[lit] == p.fn {
@@ -1498,7 +1617,11 @@ func (tr *commandTrace) call(call *ast.CallExpr, i int, path string) {
 		tr.value(call.Args[0], path)
 		return
 	}
-	source := tr.funcs[fn.FullName()]
+	if results := fn.Type().(*types.Signature).Results(); i < results.Len() && !loose(results.At(i).Type()) {
+		tr.typed(results.At(i).Type(), path, nil)
+		return
+	}
+	source, _ := tr.source(fn)
 	if source == nil {
 		tr.lost(call, path)
 		return
@@ -1517,6 +1640,10 @@ func (tr *commandTrace) typed(t types.Type, path string, within []types.Type) {
 	if named, ok := types.Unalias(t).(*types.Named); ok {
 		if named.Obj().Name() == "TableData" {
 			return // the table form of a result that is printed as data as well
+		}
+		if pkg := named.Obj().Pkg(); pkg != nil && (strings.HasSuffix(pkg.Path(), "/timestamppb") || strings.HasSuffix(pkg.Path(), "/durationpb")) {
+			tr.add(path) // one text in the JSON of a message
+			return
 		}
 		for _, method := range []string{"MarshalJSON", "MarshalText"} {
 			if m, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), true, named.Obj().Pkg(), method); m != nil {
@@ -1555,8 +1682,13 @@ func (tr *commandTrace) typed(t types.Type, path string, within []types.Type) {
 }
 
 func (tr *commandTrace) structFields(u *types.Struct, path string, within []types.Type) {
+	tr.empty = tr.empty || u.NumFields() == 0 || path == ""
 	for i := range u.NumFields() {
 		f := u.Field(i)
+		if choice := reflect.StructTag(u.Tag(i)).Get("protobuf_oneof"); choice != "" {
+			tr.unknown["the choice "+choice+" of a message"] = true
+			continue
+		}
 		tag, _, _ := strings.Cut(reflect.StructTag(u.Tag(i)).Get("json"), ",")
 		if f.Embedded() && tag == "" {
 			tr.typed(f.Type(), path, within)

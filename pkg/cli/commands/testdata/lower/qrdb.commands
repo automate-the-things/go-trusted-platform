@@ -1525,7 +1525,7 @@ command qrdb kv restore
 
 command qrdb kv revision
   args "" accepts=0
-  output {}
+  output revision
   exit 0 1
   flag --help -h bool default="false"
 
@@ -1813,7 +1813,7 @@ command qrdb sqlite
 
 command qrdb sqlite exec
   args "<db> <sql>" accepts=2
-  output {}
+  output rows_affected
   exit 0 1 13 5
   flag --concurrency string default="lock"
   flag --help -h bool default="false"

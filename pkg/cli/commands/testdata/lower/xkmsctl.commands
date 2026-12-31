@@ -203,7 +203,7 @@ command xkmsctl attestation endorsement
 
 command xkmsctl attestation endorsement delete
   args "<name>" accepts=1
-  output error message status {}
+  output deleted error message status
   exit 0 1
   flag --help -h bool default="false"
 
@@ -230,7 +230,7 @@ command xkmsctl attestation reference-values
 
 command xkmsctl attestation reference-values delete
   args "<name>" accepts=1
-  output error message status {}
+  output deleted error message status
   exit 0 1
   flag --help -h bool default="false"
 
@@ -891,7 +891,7 @@ command xkmsctl frost list
 
 command xkmsctl frost recipient
   args "" accepts=0+
-  output (value) error status
+  output error public_key public_key_file recipient_id status
   exit 0 1
   flag --help -h bool default="false"
   flag --passphrase-file string default=""
@@ -1375,7 +1375,7 @@ command xkmsctl oidc templates
 
 command xkmsctl oidc token
   args "<name>" accepts=1
-  output access_token error expires_at id_token message scope status token_type {}
+  output access_token error expires_at id_token message scope status token_type
   exit 0 1
   flag --codex-auth-out string default=""
   flag --help -h bool default="false"
