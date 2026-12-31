@@ -57,6 +57,9 @@ func (e ErrDefaultSSLFailed) Error() string {
 	return fmt.Sprintf("smc: CGI SSL_DEFAULT failed: status=%d: %s", e.StatusCode, truncate(e.Body, 200))
 }
 
+// HTTPStatus returns the status the controller answered SSL_DEFAULT with.
+func (e ErrDefaultSSLFailed) HTTPStatus() int { return e.StatusCode }
+
 // RestoreFactoryCertificate implements bmc.FactoryCertRestorer on the
 // Supermicro ATEN CGI CertManager.
 //
