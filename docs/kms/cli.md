@@ -159,8 +159,9 @@ Generate a key.
 (`api.md` §2). `--name` is a display name, not the ID: the generate request
 has no display-name field, so once the key exists the command sets it as key
 metadata, as `key metadata update <key-id> --name` does, and prints it. If that
-update fails the key still exists and the command exits non-zero; rerun
-`key metadata update` to set the name.
+update fails the key still exists, the error says so, and the command exits
+non-zero; run `key metadata update` to set the name. The connection that sets
+the name is opened first: when it cannot be opened, no key is created.
 
 Algorithms: `aes-128`, `aes-192`, `aes-256`, `chacha20-poly1305`, `rsa-2048`,
 `rsa-3072`, `rsa-4096`, `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521`, `ed25519`,
