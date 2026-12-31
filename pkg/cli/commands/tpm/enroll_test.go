@@ -11,7 +11,20 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package iso
+package tpm
 
-// All error types, helpers, and command creation are already fully tested
-// by existing tests. No additional coverage tests needed.
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+)
+
+func TestNewEnrollCommand_ReturnsError(t *testing.T) {
+	cmd := newEnrollCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.IsType(t, ErrDaemonConnectionRequired{}, err)
+}

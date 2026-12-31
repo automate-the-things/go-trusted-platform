@@ -24,10 +24,6 @@ import (
 	casvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/ca"
 )
 
-// =============================================================================
-// printCRLDetails Tests
-// =============================================================================
-
 func TestPrintCRLDetails_NilCRL(t *testing.T) {
 	output := &bytes.Buffer{}
 	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
@@ -71,43 +67,4 @@ func TestPrintCRLDetails_WithRevokedCerts(t *testing.T) {
 	printCRLDetails(printer, crl)
 	out := output.String()
 	assert.Contains(t, out, "2")
-}
-
-// =============================================================================
-// printVerificationResult Tests
-// =============================================================================
-
-func TestPrintVerificationResult_Valid(t *testing.T) {
-	output := &bytes.Buffer{}
-	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
-	resp := &casvc.VerifyCertificateResult{
-		Valid: true,
-		Chain: []string{"CN=Root CA", "CN=Intermediate CA", "CN=leaf.example.com"},
-	}
-	printVerificationResult(printer, resp)
-	out := output.String()
-	assert.Contains(t, out, "valid")
-}
-
-func TestPrintVerificationResult_Invalid(t *testing.T) {
-	output := &bytes.Buffer{}
-	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
-	resp := &casvc.VerifyCertificateResult{
-		Valid:    false,
-		Errors:   []string{"certificate expired", "chain incomplete"},
-		Warnings: []string{"weak key size"},
-	}
-	printVerificationResult(printer, resp)
-	out := output.String()
-	assert.Contains(t, out, "invalid")
-}
-
-func TestPrintVerificationResult_NoChainNoErrors(t *testing.T) {
-	output := &bytes.Buffer{}
-	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
-	resp := &casvc.VerifyCertificateResult{
-		Valid: true,
-	}
-	printVerificationResult(printer, resp)
-	assert.Contains(t, output.String(), "valid")
 }

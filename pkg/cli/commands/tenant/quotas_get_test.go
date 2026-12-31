@@ -11,7 +11,19 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package iam
+package tenant
 
-// All helpers and error types are already fully tested by existing tests.
-// No additional coverage tests needed - existing tests cover all paths.
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+)
+
+func TestNewQuotasGetCommand_Structure(t *testing.T) {
+	cmd := newQuotasGetCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Contains(t, cmd.Use, "get")
+	assert.NotNil(t, cmd.RunE)
+	assert.NotEmpty(t, cmd.Long)
+}

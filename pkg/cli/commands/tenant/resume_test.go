@@ -11,7 +11,19 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package ca
+package tenant
 
-// All error types, parsers, formatters, and command creation are already
-// fully tested by existing tests. No additional coverage tests needed.
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+)
+
+func TestNewResumeCommand_Structure(t *testing.T) {
+	cmd := NewResumeCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Contains(t, cmd.Use, "resume")
+	assert.NotNil(t, cmd.RunE)
+	assert.NotEmpty(t, cmd.Long)
+}

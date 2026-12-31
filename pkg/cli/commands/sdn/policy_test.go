@@ -3,6 +3,9 @@ package sdn
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
@@ -127,4 +130,29 @@ func TestPolicyApplyCommandOptionalFlags(t *testing.T) {
 			t.Errorf("flag %s should exist", flagName)
 		}
 	}
+}
+
+func TestPolicyGetCommand_LongDescription(t *testing.T) {
+	cmd := newPolicyGetCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Equal(t, "get <policy-id>", cmd.Use)
+	assert.NotEmpty(t, cmd.Long)
+	assert.NotNil(t, cmd.RunE)
+}
+
+// NewBaseCommand is called BEFORE parsePolicyType, so NoContext returns first.
+
+func TestRunPolicyApply_NoContext(t *testing.T) {
+	err := runPolicyApply(noContextFlags(), "pol-1", "test-policy", "acl",
+		"desc", "br0", 100, true)
+	assertNoContextError(t, err)
+}
+
+func TestRunPolicyGet_NoContext(t *testing.T) {
+	cmd := newPolicyGetCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, []string{"pol-1"}))
+}
+
+func TestRunPolicyList_NoContext(t *testing.T) {
+	err := runPolicyList(noContextFlags(), "", "", 0, "")
+	assertNoContextError(t, err)
 }
