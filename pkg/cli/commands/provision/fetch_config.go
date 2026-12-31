@@ -65,6 +65,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.serverURL, "server-url", "", "provisioning server URL (required)")
 	cmd.Flags().StringVar(&flags.ekSerial, "ek-serial", "", "device EK serial number (required)")
 	cmd.Flags().StringVar(&flags.mac, "mac", "", "device MAC address (required)")
+	cmd.Flags().StringVar(&flags.ekCert, "ek-cert", "", "path to the device's TPM EK certificate (PEM or DER), for a profile bound to one")
 	cmd.Flags().StringVar(&flags.eabKID, "eab-kid", "", "EAB key ID (required)")
 	cmd.Flags().StringVar(&flags.eabHMAC, "eab-hmac", "", "EAB HMAC (required)")
 	cmd.Flags().StringVar(&flags.output, "output", "", "output path for config YAML (required)")
@@ -79,6 +80,11 @@ func runFetchConfig(flags *provisionFlags) error {
 		return err
 	}
 
+	ekCert, err := readEKCert(flags.ekCert)
+	if err != nil {
+		return err
+	}
+
 	ctx := context.Background()
 	client := &http.Client{}
 
@@ -89,31 +95,29 @@ func runFetchConfig(flags *provisionFlags) error {
 	}
 
 	// Build and send config request
-	cfgReq := buildConfigRequest(flags, nonce)
-	cfgResp, err := sendConfigRequest(ctx, client, flags.serverURL, cfgReq)
+	cfgReq := buildConfigRequest(flags, nonce, ekCert)
+	config, pending, err := sendConfigRequest(ctx, client, flags.serverURL, cfgReq)
 	if err != nil {
 		return err
 	}
 
-	switch cfgResp.Status {
-	case statusOK:
-		// Config received, write to output file
-		if err := writeConfigToFile(cfgResp.Config, flags.output); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stdout, "Config written to %s\n", flags.output)
-		return nil
-
-	case statusPending:
+	if pending != nil {
 		// Signal autoinstall.sh to try interactive mode
 		fmt.Fprintln(os.Stderr, "Device is pending approval")
 		os.Exit(exitCodePending)
 		return nil
-
-	default:
+	}
+	if config.Status != statusOK {
 		return ErrUnexpectedStatus{
 			StatusCode: http.StatusOK,
-			Body:       "unexpected status: " + cfgResp.Status,
+			Body:       "unexpected status: " + config.Status,
 		}
 	}
+
+	// Config received, write to output file
+	if err := writeConfig(config, flags.output); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "Config written to %s\n", flags.output)
+	return nil
 }

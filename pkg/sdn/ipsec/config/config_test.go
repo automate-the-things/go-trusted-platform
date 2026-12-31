@@ -141,6 +141,43 @@ func TestConfigValidateRejects(t *testing.T) {
 	}
 }
 
+func TestConfigSinglePort(t *testing.T) {
+	const local, peer = "198.51.100.11", "198.51.100.1"
+	for _, tt := range []struct {
+		name  string
+		port  SinglePortConfig
+		field string // empty when the section is valid
+		want  error
+	}{
+		{"the server itself", SinglePortConfig{Server: local, Port: 10809}, "", nil},
+		{"a client of a static peer", SinglePortConfig{Server: peer, Port: 10809}, "", nil},
+		{"lowest port", SinglePortConfig{Server: peer, Port: 1}, "", nil},
+		{"highest port", SinglePortConfig{Server: peer, Port: 65535}, "", nil},
+		{"no server", SinglePortConfig{Port: 10809}, "single-port.server", ErrRequired},
+		{"server is a prefix", SinglePortConfig{Server: "198.51.100.0/24", Port: 10809}, "single-port.server", ErrInvalidAddress},
+		{"server is no peer", SinglePortConfig{Server: "198.51.100.77", Port: 10809}, "single-port.server", ErrUnknownServer},
+		{"no port", SinglePortConfig{Server: peer}, "single-port.port", ErrInvalidPort},
+		{"negative port", SinglePortConfig{Server: peer, Port: -1}, "single-port.port", ErrInvalidPort},
+		{"port above 65535", SinglePortConfig{Server: peer, Port: 65536}, "single-port.port", ErrInvalidPort},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := validConfig()
+			c.SinglePort = &tt.port
+			err := c.Validate()
+			if tt.field == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) || cfgErr.Field != tt.field || !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v on %q", err, tt.want, tt.field)
+			}
+		})
+	}
+}
+
 func TestConfigEffectiveDefaults(t *testing.T) {
 	c := validConfig()
 	if got := c.EffectiveVICISocket(); got != DefaultVICISocket {

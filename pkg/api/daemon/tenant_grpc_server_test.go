@@ -15,16 +15,25 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // TestNewTenantGRPCServer tests server construction.
@@ -327,6 +336,16 @@ func TestTenantGRPCServer_ToGRPCError(t *testing.T) {
 			expectedCode: codes.InvalidArgument,
 		},
 		{
+			name:         "invalid isolation class",
+			err:          tenant.ErrInvalidIsolationClass{Value: "shared"},
+			expectedCode: codes.InvalidArgument,
+		},
+		{
+			name:         "isolation class unavailable",
+			err:          tenant.ErrIsolationClassUnavailable{Class: tenant.IsolationClassSharedNetwork},
+			expectedCode: codes.FailedPrecondition,
+		},
+		{
 			name:         "invalid state",
 			err:          tenant.ErrInvalidState{Current: tenant.StateCreated},
 			expectedCode: codes.FailedPrecondition,
@@ -552,6 +571,138 @@ func TestTenantGRPCServer_ListTenants_ShowsIsolationClass(t *testing.T) {
 			if got := resp.GetTenants()[0].GetIsolationClass(); got != tt.want {
 				t.Errorf("IsolationClass = %v, want %v", got, tt.want)
 			}
+		})
+	}
+}
+
+// refusedClassCases are the classes a creation can ask for while no tenant can
+// be given one, and the refusal of each.
+var refusedClassCases = []struct {
+	name    string
+	class   platformv1.TenantIsolationClass
+	code    codes.Code
+	message string
+}{
+	{"shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK,
+		codes.FailedPrecondition, tenant.ErrIsolationClassUnavailable{Class: tenant.IsolationClassSharedNetwork}.Error()},
+	{"dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER,
+		codes.FailedPrecondition, tenant.ErrIsolationClassUnavailable{Class: tenant.IsolationClassDedicatedCluster}.Error()},
+	{"a number that names no class", platformv1.TenantIsolationClass(99),
+		codes.InvalidArgument, tenant.ErrInvalidIsolationClass{Value: "99"}.Error()},
+}
+
+// requireNoTenants fails the test when the server holds a tenant.
+func requireNoTenants(t *testing.T, server *TenantGRPCServer) {
+	t.Helper()
+	resp, err := server.ListTenants(operatorContext(), &platformv1.ListTenantsRequest{})
+	if err != nil {
+		t.Fatalf("ListTenants() error = %v", err)
+	}
+	if len(resp.GetTenants()) != 0 {
+		t.Errorf("the refused creation left %d tenants", len(resp.GetTenants()))
+	}
+}
+
+// TestTenantGRPCServer_CreateTenant_RefusesIsolationClass checks the refusal
+// of each class over a gRPC connection on a Unix socket.
+func TestTenantGRPCServer_CreateTenant_RefusesIsolationClass(t *testing.T) {
+	for _, tt := range refusedClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			server := createTestTenantGRPCServer(t)
+			client := dialTenantUnixSocket(t, server)
+
+			_, err := client.CreateTenant(context.Background(), &platformv1.CreateTenantRequest{
+				Name: "classed", IsolationClass: tt.class,
+			})
+			if status.Code(err) != tt.code {
+				t.Errorf("CreateTenant() code = %v, want %v (error %v)", status.Code(err), tt.code, err)
+			}
+			if got := status.Convert(err).Message(); got != tt.message {
+				t.Errorf("CreateTenant() message = %q, want %q", got, tt.message)
+			}
+			requireNoTenants(t, server)
+		})
+	}
+}
+
+// dialTenantUnixSocket serves server on a Unix socket, with every call made by
+// the operator, and returns a client of it.
+// TestTenantGRPCServer_CreateTenant_NamesUnknownClassFirst checks that a
+// creation with neither a name nor a known class is refused for its class. A
+// client asks this to learn that the server reads the class.
+func TestTenantGRPCServer_CreateTenant_NamesUnknownClassFirst(t *testing.T) {
+	server := createTestTenantGRPCServer(t)
+	_, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{IsolationClass: -1})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("CreateTenant() code = %v, want %v", status.Code(err), codes.InvalidArgument)
+	}
+	if got, want := status.Convert(err).Message(), (tenant.ErrInvalidIsolationClass{Value: "-1"}).Error(); got != want {
+		t.Errorf("CreateTenant() message = %q, want %q", got, want)
+	}
+	requireNoTenants(t, server)
+}
+
+func dialTenantUnixSocket(t *testing.T, server *TenantGRPCServer) platformv1.TenantServiceClient {
+	t.Helper()
+	asOperator := func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(operatorContext(), req)
+	}
+	socket := filepath.Join(socktest.Dir(t), "platformd.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	served := grpc.NewServer(grpc.UnaryInterceptor(asOperator))
+	platformv1.RegisterTenantServiceServer(served, server)
+	done := make(chan error, 1)
+	go func() { done <- served.Serve(listener) }()
+	t.Cleanup(func() {
+		served.Stop()
+		if err := <-done; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("Serve() error = %v", err)
+		}
+	})
+
+	conn, err := grpc.NewClient("unix://"+socket, grpc.WithTransportCredentials(local.NewCredentials()))
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+	return platformv1.NewTenantServiceClient(conn)
+}
+
+// TestQUICTenantCreate_RefusesIsolationClass checks that the class of a
+// creation over QUIC reaches the server, which refuses it.
+func TestQUICTenantCreate_RefusesIsolationClass(t *testing.T) {
+	want := map[codes.Code]byte{
+		codes.FailedPrecondition: quicwire.StatusFailedPrecondition,
+		codes.InvalidArgument:    quicwire.StatusInvalidArgument,
+	}
+	for _, tt := range refusedClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			server := createTestTenantGRPCServer(t)
+			handler := newTestQUICServiceHandler(logging.DefaultLogger())
+			handler.tenantGRPC = server
+			payload, err := quicwire.EncodePayload(&platformv1.CreateTenantRequest{
+				Name: "classed", IsolationClass: tt.class,
+			})
+			if err != nil {
+				t.Fatalf("EncodePayload() error = %v", err)
+			}
+
+			resp := handler.handleTenantCreate(operatorContext(),
+				&quicwire.Request{Opcode: quicwire.OpTenantCreate, Payload: payload})
+			if resp.Status != want[tt.code] {
+				t.Errorf("status = 0x%02X, want 0x%02X", resp.Status, want[tt.code])
+			}
+			if !strings.Contains(string(resp.Payload), tt.message) {
+				t.Errorf("payload = %q, want it to name %q", resp.Payload, tt.message)
+			}
+			requireNoTenants(t, server)
 		})
 	}
 }

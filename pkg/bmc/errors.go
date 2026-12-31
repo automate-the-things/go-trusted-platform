@@ -129,7 +129,14 @@ type ErrBootOverrideUnsupported struct {
 	Vendor  string
 	Device  string
 	Reason  string
+	// Cause is set when the backend was refused for a device its command
+	// does route, and nil when the command cannot route the device. The
+	// dispatch layer falls through to the PATCH only without a cause.
+	Cause error
 }
+
+// Unwrap returns the refusal that kept the backend from a device it routes.
+func (e ErrBootOverrideUnsupported) Unwrap() error { return e.Cause }
 
 func (e ErrBootOverrideUnsupported) Error() string {
 	msg := "bmc: boot override unsupported"
@@ -511,8 +518,24 @@ func (e ErrRotationGenerate) Error() string {
 
 func (e ErrRotationGenerate) Unwrap() error { return e.Cause }
 
-// ErrRotationStoreAhead indicates the pre-apply store write failed.
-// Rotation did not touch the BMC; the store is unchanged.
+// ErrRotationInProgress indicates that a rotation of the credential stored
+// under Name is running in this process. The second one did nothing.
+type ErrRotationInProgress struct {
+	Name string
+}
+
+func (e ErrRotationInProgress) Error() string {
+	return fmt.Sprintf("bmc: a rotation of the credential of %s is already running", e.Name)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition: the
+// request can succeed once the rotation has ended.
+func (ErrRotationInProgress) BMCCallerPrecondition() bool { return true }
+
+// ErrRotationStoreAhead indicates that the write of the pending password
+// failed. The rotation did not touch the BMC, and the current password is
+// still its password. A write whose answer was lost can have stored the
+// pending password; the next rotation then answers ErrCredentialUncertain.
 type ErrRotationStoreAhead struct {
 	Cause error
 }
@@ -524,7 +547,7 @@ func (e ErrRotationStoreAhead) Error() string {
 func (e ErrRotationStoreAhead) Unwrap() error { return e.Cause }
 
 // ErrRotationConnect indicates a session could not be established
-// during a rotation phase (apply, verify, rollback).
+// during a rotation phase (apply, verify).
 type ErrRotationConnect struct {
 	Phase string
 	Cause error
@@ -559,46 +582,78 @@ func (e ErrRotationVerify) Error() string {
 
 func (e ErrRotationVerify) Unwrap() error { return e.Cause }
 
-// ErrRotationReverted indicates rotation failed but the rollback was
-// successful — both BMC and store now reflect the pre-rotation state.
-// Cause wraps the underlying apply/verify failure.
+// ErrRotationReverted indicates a rotation that ended before the controller
+// can have taken the new password: no session was opened, or the controller
+// refused the command. The controller and the store both hold the password
+// they held before. Cause is why the rotation ended.
 type ErrRotationReverted struct {
 	Cause error
 }
 
 func (e ErrRotationReverted) Error() string {
-	return fmt.Sprintf("bmc: rotation reverted to prior password: %v", e.Cause)
+	return fmt.Sprintf("bmc: rotation changed nothing, the prior password stays: %v", e.Cause)
 }
 
 func (e ErrRotationReverted) Unwrap() error { return e.Cause }
 
-// ErrRotationStoreRollback indicates the rollback succeeded on the
-// BMC but writing the prior credentials back to the store failed.
-// BMC has old password; store has new. Operator should re-Put.
-type ErrRotationStoreRollback struct {
+// ErrRotationStoreCurrent indicates the store write that ends a rotation
+// failed: the one that makes the proven password current, or the one that
+// drops the pending password after a refusal.
+type ErrRotationStoreCurrent struct {
 	Cause error
 }
 
-func (e ErrRotationStoreRollback) Error() string {
-	return fmt.Sprintf("bmc: rotation rollback succeeded on BMC but store write failed: %v", e.Cause)
+func (e ErrRotationStoreCurrent) Error() string {
+	return fmt.Sprintf("bmc: rotation could not store the current password: %v", e.Cause)
 }
 
-func (e ErrRotationStoreRollback) Unwrap() error { return e.Cause }
+func (e ErrRotationStoreCurrent) Unwrap() error { return e.Cause }
 
-// ErrRotationCatastrophic indicates both the rotation and its
-// rollback failed. The store holds the new password (matching the
-// BMC's post-apply state); operator intervention required to verify
-// actual BMC state.
-type ErrRotationCatastrophic struct {
-	Name      string
-	ApplyErr  error
-	RollbackE error
+// ErrCredentialUncertain indicates that the record stored under Name holds
+// the current password and a pending one, because a rotation did not finish:
+// one of the two is the controller's. No rotation starts in this state. Cause
+// is what left the rotation unfinished; it is nil when an earlier rotation
+// did.
+type ErrCredentialUncertain struct {
+	Name  string
+	Cause error
 }
 
-func (e ErrRotationCatastrophic) Error() string {
-	return fmt.Sprintf("bmc: CATASTROPHIC rotation failure for %s: apply=%v rollback=%v; store now has new password, operator intervention required",
-		e.Name, e.ApplyErr, e.RollbackE)
+func (e ErrCredentialUncertain) Error() string {
+	msg := fmt.Sprintf("bmc: the credential of %s is uncertain: a rotation did not finish and both passwords are kept", e.Name)
+	if e.Cause != nil {
+		msg = fmt.Sprintf("%s: %v", msg, e.Cause)
+	}
+	return msg
 }
+
+func (e ErrCredentialUncertain) Unwrap() error { return e.Cause }
+
+// BMCCallerPrecondition marks the error as the caller's precondition: the same
+// request fails until the credential is settled.
+func (ErrCredentialUncertain) BMCCallerPrecondition() bool { return true }
+
+// ErrPasswordsRefused indicates that the controller refused the current and
+// the pending password of an unfinished rotation.
+type ErrPasswordsRefused struct{}
+
+func (ErrPasswordsRefused) Error() string {
+	return "the controller refused the current and the pending password"
+}
+
+// ErrCredentialSettleStore indicates that the credential store failed while
+// the credential stored under Name was settled. Its text leaves out the
+// store's own, because it reaches the client.
+type ErrCredentialSettleStore struct {
+	Name  string
+	Cause error
+}
+
+func (e ErrCredentialSettleStore) Error() string {
+	return fmt.Sprintf("bmc: the credential store failed while the credential of %s was settled", e.Name)
+}
+
+func (e ErrCredentialSettleStore) Unwrap() error { return e.Cause }
 
 // ErrAutoCertResolve indicates AutoCertManager could not determine the
 // BMC vendor or reach the service root during backend resolution.

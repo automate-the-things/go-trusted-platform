@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -72,7 +73,7 @@ func NewConfigDeliveryGRPCService(service *configdelivery.Service, logger *slog.
 // delivery service is not configured.
 func (s *ConfigDeliveryGRPCService) requireService() error {
 	if s.service == nil {
-		return status.Error(codes.Unavailable, ErrConfigDeliveryServiceNotAvailable{}.Error())
+		return ErrConfigDeliveryServiceNotAvailable{}.GRPCStatus().Err()
 	}
 	return nil
 }
@@ -106,7 +107,9 @@ func (s *ConfigDeliveryGRPCService) FetchConfig(
 		return nil, err
 	}
 
-	configResp, pendingResp, err := s.service.ResolveConfig(ctx, pbToConfigDeliveryRequest(req))
+	domainReq := pbToConfigDeliveryRequest(req)
+	domainReq.PeerLeaf = verifiedPeerLeaf(ctx)
+	configResp, pendingResp, err := s.service.ResolveConfig(ctx, domainReq)
 	if err != nil {
 		return nil, configDeliveryErrorToStatus(err, fetchConfigErrorMatchers)
 	}
@@ -262,6 +265,17 @@ func pbToConfigDeliveryRequest(pb *platformv1.FetchConfigRequest) *configdeliver
 	}
 }
 
+// verifiedPeerLeaf returns the client certificate the TLS layer verified on the
+// connection the request arrived on, or nil when it verified none (a client
+// without a certificate, the Unix socket, MCP).
+func verifiedPeerLeaf(ctx context.Context) *x509.Certificate {
+	state, _ := connectionTLS(ctx)
+	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return state.VerifiedChains[0][0]
+}
+
 // pbToSignRequest maps a SignDigestRequest protobuf message to the
 // configdelivery domain request.
 func pbToSignRequest(pb *platformv1.SignDigestRequest) *configdelivery.SignRequest {
@@ -362,6 +376,7 @@ var fetchConfigErrorMatchers = []configDeliveryErrorMatcher{
 	matchConfigDeliveryError[configdelivery.ErrEKCertRequired](codes.PermissionDenied),
 	matchConfigDeliveryError[configdelivery.ErrEKCertMismatch](codes.PermissionDenied),
 	matchConfigDeliveryError[configdelivery.ErrEABProfileMismatch](codes.PermissionDenied),
+	matchConfigDeliveryError[configdelivery.ErrRecordedIDevIDRequired](codes.PermissionDenied),
 }
 
 // signDigestErrorMatchers mirrors handler.go writeSignError:
@@ -382,13 +397,14 @@ var signDigestErrorMatchers = []configDeliveryErrorMatcher{
 }
 
 // sessionErrorMatchers mirrors handler.go writeSessionError:
-// 404 -> NotFound, 400 -> InvalidArgument. Ordered; first match wins.
+// 404 -> NotFound, 400 -> InvalidArgument, 403 -> PermissionDenied. Ordered; first match wins.
 var sessionErrorMatchers = []configDeliveryErrorMatcher{
 	matchConfigDeliveryError[configdelivery.ErrSessionNotFound](codes.NotFound),
 	matchConfigDeliveryError[configdelivery.ErrProfileNotFound](codes.NotFound),
 	matchConfigDeliveryError[configdelivery.ErrSessionExpired](codes.InvalidArgument),
 	matchConfigDeliveryError[configdelivery.ErrSessionAlreadyFulfilled](codes.InvalidArgument),
 	matchConfigDeliveryError[configdelivery.ErrProfileIDRequired](codes.InvalidArgument),
+	matchConfigDeliveryError[configdelivery.ErrRecordedIDevIDRequired](codes.PermissionDenied),
 	// A session fulfilled without a resolved profile is an invalid
 	// server-side state (REST 500) -> Internal, pinned explicitly.
 	matchConfigDeliveryError[configdelivery.ErrSessionProfileMissing](codes.Internal),

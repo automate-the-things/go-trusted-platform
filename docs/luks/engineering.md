@@ -68,7 +68,9 @@
    `ErrLUKSFIDO2PINUnsupported` before anything else.
 2. **Field order within an operation:** `EnrollPassphrase` checks the new
    passphrase before the existing one; `EnrollFIDO2` checks the credential ID
-   before the existing passphrase; `ChangePassphrase` checks the new passphrase
+   before the existing passphrase; `EnrollTPM` checks the PCR list (each index 0
+   to 23, given once, else `ErrLUKSPCRInvalid`; empty is valid) before the
+   existing passphrase; `ChangePassphrase` checks the new passphrase
    before the old one; `RemoveKey` requires `confirm`
    (`ErrLUKSConfirmRequired`).
 3. **`LUKSService` does not validate slot numbers.** The CLI rejects a slot
@@ -125,6 +127,15 @@
    is removed with `KillKeyslot` and the enrollment fails with
    `LUKSTokenWriteError`. A keyslot no unlock strategy can find is worse than a
    failed enrollment.
+9. **One FIDO2 derivation at a time.** An authenticator answers one touch at a
+   time, so the FIDO2 handler (`luks_fido2_handler.go`) runs one HMAC-SECRET
+   derivation at a time, for enrollment and unlock together. The turn is given
+   back when the SDK's `UnlockWithKey` returns, not when its caller gives up: a
+   cancelled request leaves the authenticator waiting for its touch, and the
+   next derivation starts only after that call has ended. A caller whose context
+   ends while it waits for its turn gets the context's error and has asked for
+   no touch. No order is guaranteed among waiting callers. The turn belongs to one
+   handler, so it does not order derivations of another process.
 
 ---
 
@@ -159,6 +170,7 @@
 | `ErrLUKSCredentialIDRequired` | `luks: fido2 credential id is required` | 400 | `InvalidArgument` |
 | `ErrLUKSSlotRequired` | `luks: slot index is required` | 400 | `InvalidArgument` |
 | `ErrLUKSConfirmRequired` | `luks: remove-key requires confirm` | 400 | `InvalidArgument` |
+| `ErrLUKSPCRInvalid` | `luks: tpm pcr index is invalid: <n> …` | 400 | `InvalidArgument` |
 | `ErrLUKSFIDO2PINUnsupported` | `luks: fido2 require-pin is refused: …` | 400 | `InvalidArgument` |
 | `ErrLUKSMalformedBody` | `luks: malformed request body` | 400 | — (REST only) |
 | anything else | — | 500 | `Internal` |
@@ -264,6 +276,7 @@ adapters against a stub backend, and the wiring by
 | `pkg/app/backends/luks_fido2_boot_roundtrip_test.go` | a FIDO2 keyslot enrolled through platformd, off the slot the boot configuration numbers, is found from its header token and opened by the initrd `FIDO2Strategy` |
 | `pkg/api/daemon/luks_wired_test.go` | the daemon's `SetLUKSBackend` and `SetLUKSRootChecker` reach the service the transports hold: not configured before, the backend's answer after, the injected checker gates mutations, nil leaves the service as it was |
 | `pkg/api/daemon/luks_fido2_pin_test.go`, `luks_remove_confirm_test.go` | the `require_pin` refusal; `RemoveKey` without `confirm` |
+| `pkg/api/daemon/luks_pcr_refusal_test.go` | a PCR outside 0 to 23 or given twice is refused alike over gRPC, REST, QUIC and MCP; the MCP tool refuses a `pcrs` it cannot read |
 | `pkg/api/daemon/luks_grpc_service_test.go` | gRPC adapter and error mapping |
 | `pkg/api/daemon/mcp_luks_parity_test.go` | the MCP provider and the gRPC service over one service and an in-memory backend: same answers, and the same code for invalid input, a backend error, non-root and not configured, test-unlock included |
 | `pkg/api/mcp/luks_authz_test.go` | each LUKS tool's scope, `tools/call` running the handler only for a caller holding it, test-unlock included |
@@ -320,7 +333,7 @@ the first column belong to its package `pkg/luks2`.
 | go-luks2 symbol | Property | What the platform does |
 |---|---|---|
 | `Format`, `AddKey`, `ImportToken`, `ImportTokenJSON`, `KillKeyslot`, `ChangeKey` | They own the header format | The platform never reads or writes raw header bytes |
-| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` keeps the keyslot and warns that a manual unlock is needed. `pkg/storage/luks/token.go` returns the error |
+| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` also removes the new keyslot, and the enrollment fails with `FIDO2TokenWriteError`. `pkg/storage/luks/token.go` returns the error |
 | `ErrKeyslotsAreaFull` | `AddKey` is bounded by the keyslots area | Every caller returns the error |
 | `AddRecoveryKey` | Returns the slot it wrote and keys it with the raw key bytes | Used by `pkg/storage/luks/manager.go`; the backend keys its recovery slot through `AddKey` (§2.7) |
 | `Unlock` | Hands the volume key over through the session keyring and fails closed | §10 |

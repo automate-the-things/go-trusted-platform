@@ -255,8 +255,8 @@ func TestMonitor964_CommandsSendExpectedExecute(t *testing.T) {
 		{"system_reset", func() error { return m.SystemReset(ctx) }, nil},
 		{"blockdev-del", func() error { return m.BlockdevDel(ctx, "node0") }, map[string]interface{}{"node-name": "node0"}},
 		{"device_del", func() error { return m.DeviceDel(ctx, "disk0") }, map[string]interface{}{"id": "disk0"}},
-		{"device_add", func() error { return m.AddVirtioBlkDevice(ctx, "disk0", "node0") },
-			map[string]interface{}{"driver": "virtio-blk-pci", "drive": "node0", "id": "disk0"}},
+		{"device_add", func() error { return m.AddVirtioBlkDevice(ctx, "disk0", "node0", "rp1") },
+			map[string]interface{}{"driver": "virtio-blk-pci", "drive": "node0", "id": "disk0", "bus": "rp1"}},
 		{"block_resize", func() error { return m.BlockResize(ctx, "node0", "", 2048) },
 			map[string]interface{}{"node-name": "node0", "size": float64(2048)}},
 		{"block_resize", func() error { return m.BlockResize(ctx, "", "drive0", 4096) },
@@ -859,9 +859,7 @@ func TestVM964_NetworkArgs(t *testing.T) {
 		{"missing bridge falls back to user", &Config{NetworkMode: "bridge", BridgeName: "nobr964x"}, []string{
 			"-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
 		}},
-		{"custom mode", &Config{NetworkMode: "socket"}, []string{
-			"-netdev", "socket,id=net0", "-device", "virtio-net-pci,netdev=net0",
-		}},
+		{"a mode that is no name gets no option", &Config{NetworkMode: "socket"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

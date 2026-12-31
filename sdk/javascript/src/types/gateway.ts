@@ -373,21 +373,8 @@ export interface IPAMPoolRecord {
   updatedAt?: string;
 }
 
-/**
- * Body of createIPAMPool and updateIPAMPool.
- *
- * On update the server keeps every field the request omits, so the SDK
- * sends only the fields set here. An empty `reserved` list clears the
- * pool's reserved prefixes, and an empty `rangeStart` or `rangeEnd` clears
- * that bound.
- */
-export interface IPAMPoolWriteRequest {
-  /** Pool ID (create only; the server assigns one when omitted) */
-  id?: string;
-  /** Pool name */
-  name?: string;
-  /** Pool CIDR (create only) */
-  cidr?: string;
+/** The pool fields that both createIPAMPool and updateIPAMPool take. */
+interface IPAMPoolMutableFields {
   /** Gateway address */
   gateway?: string;
   /** SDN zone */
@@ -404,6 +391,35 @@ export interface IPAMPoolWriteRequest {
   rangeStart?: string;
   /** Last address of dynamic allocation; '' clears it on update */
   rangeEnd?: string;
+}
+
+/**
+ * Body of createIPAMPool. The server refuses a pool without a name or a
+ * CIDR.
+ */
+export interface IPAMPoolCreateRequest extends IPAMPoolMutableFields {
+  /** Pool ID; the server assigns one when omitted */
+  id?: string;
+  /** Pool name */
+  name: string;
+  /** Pool CIDR; it cannot change after creation */
+  cidr: string;
+}
+
+/**
+ * Body of updateIPAMPool. The server keeps every field the request omits,
+ * so the SDK sends only the fields set here. An empty `reserved` list
+ * clears the pool's reserved prefixes, and an empty `rangeStart` or
+ * `rangeEnd` clears that bound.
+ *
+ * A pool's ID and CIDR are fixed at creation: the types refuse them here,
+ * because the server ignores them in an update body.
+ */
+export interface IPAMPoolUpdateRequest extends IPAMPoolMutableFields {
+  /** Pool name */
+  name?: string;
+  id?: never;
+  cidr?: never;
 }
 
 /**
@@ -517,8 +533,38 @@ export interface LBStatus {
 }
 
 // =============================================================================
-// Datapath counters (/api/v1/sdn/gateway/perf)
+// Flow measurement and datapath counters (/api/v1/sdn/gateway/perf)
 // =============================================================================
+
+/**
+ * Body of getPerfFlows. The server chooses the value of a field that is left
+ * out.
+ */
+export interface PerfFlowsRequest {
+  /** Number of flows to install, 1-100000; 1000 when omitted */
+  count?: number;
+  /** Install the flows as one batch, not one by one; one by one when omitted */
+  batch?: boolean;
+  /** Bridge to measure; the server's own bridge when omitted */
+  bridge?: string;
+}
+
+/**
+ * Answer to getPerfFlows: the result of one flow-programming run
+ * (pkg/api/rest/gateway_perf_handlers.go PerfFlowsResponse).
+ */
+export interface PerfFlowsResult {
+  /** Number of flows the run installed */
+  installed: number;
+  /** Time the install took, in nanoseconds */
+  durationNs: number;
+  /** Flows installed per second */
+  flowsPerSecond: number;
+  /** Whether the flows were installed as one batch */
+  batched: boolean;
+  /** The bridge that was measured */
+  bridge: string;
+}
 
 /**
  * Answer to getPerfDatapath: the flow-table counters of the datapath

@@ -118,7 +118,7 @@ routes set it (`ek_first_use` on `POST /api/v1/device/profiles`, on
 `PUT /api/v1/device/profiles/{id}` and on the admin `create-profile` route). The bootstrap seeder sets it, through the
 admin `create-profile` route, on each node it found no EK for (see
 [bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)); the
-unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
+unauthenticated `/api/v1/platform/devices/templates/{id}/create-profile` route never
 does. A reseed overwrites a profile with the same ID (the ID is derived from
 the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
 and no EK again, and pins whichever EK next presents itself: saving a profile
@@ -134,8 +134,8 @@ verifies against. It can be set through every transport surface:
   `DeviceProfile.ek_cert` (PEM). A non-empty value that does not parse as a
   PEM X.509 certificate is rejected with `INVALID_ARGUMENT`.
 - **REST**: `POST /api/v1/device/profiles` / `PUT /api/v1/device/profiles/{id}`
-  (webservice) and `POST /api/v1/devices/profiles` /
-  `PUT /api/v1/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
+  (webservice) and `POST /api/v1/platform/devices/profiles` /
+  `PUT /api/v1/platform/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
   profile JSON body; malformed certificates are rejected with 400.
 - **QUIC**: `OpDeviceCreateProfile` (0x38) / `OpDeviceSetProfile` (0x36) carry
   `ek_cert` on the profile wire structs.
@@ -223,10 +223,9 @@ EAB validation failure; `403` no matching profile, EAB binding or EK binding
 failure
 (`writeFetchConfigError`, `pkg/provisioning/configdelivery/handler.go`).
 
-`platformctl provision fetch-config` and `provision interactive` send no
-`ek_cert` (the CLI request struct has no such field and there is no
-`--ek-cert` flag), so against the default `RequireEKMatch` a matched profile
-answers 403 to them.
+`platformctl provision fetch-config` and `provision interactive` send `ek_cert`
+when they are given `--ek-cert`. Without it, a matched profile that needs the
+certificate answers 403 to them.
 
 ### Sign Digest (remote Secure Boot resign)
 
@@ -345,9 +344,8 @@ decimal strings per the repo-wide convention.
 
 The pre-identity flows used on the booting device itself remain
 `platformctl provision fetch-config` (EAB + nonce over raw HTTPS) and
-`platformctl provision interactive`, which prints the session URL and waits. It
-polls a path the platform does not serve, so it does not see the fulfilment. Its
-flags and limits are in [cli.md](cli.md#2-platformctl-provision).
+`platformctl provision interactive`, which shows the session URL as a QR code
+and as text and polls until the session is fulfilled. Their flags are in [cli.md](cli.md#2-platformctl-provision).
 
 ## Boot-Time Flow
 

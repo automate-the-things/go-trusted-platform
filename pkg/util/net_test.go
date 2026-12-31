@@ -14,11 +14,43 @@
 package util
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestIsTimeout(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, expired := conn.ReadFrom(make([]byte, 1))
+
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"expired read deadline":         {expired, true},
+		"wrapped expired read deadline": {fmt.Errorf("read: %w", expired), true},
+		"net error without a timeout":   {&net.OpError{Op: "read", Err: errors.New("connection refused")}, false},
+		"other error":                   {errors.New("i/o timeout"), false},
+		"no error":                      {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := IsTimeout(tc.err); got != tc.want {
+				t.Errorf("IsTimeout(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
 
 // fakeUDPConn is the logical UDP connection fakeDial returns; only
 // LocalAddr and Close are called on it.

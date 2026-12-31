@@ -17,16 +17,19 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -187,14 +190,16 @@ func (s *recordingTenantServer) GetTenantDEKStatus(_ context.Context, req *platf
 }
 
 func (s *recordingTenantServer) InitTenantBarrier(_ context.Context, req *platformv1.InitTenantBarrierRequest) (*platformv1.InitTenantBarrierResponse, error) {
-	if err := s.record("InitTenantBarrier", req); err != nil {
+	// The tool wipes the passphrase it sent once the call returns.
+	if err := s.record("InitTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.InitTenantBarrierResponse{Status: okStatus()}, nil
 }
 
 func (s *recordingTenantServer) UnsealTenantBarrier(_ context.Context, req *platformv1.UnsealTenantBarrierRequest) (*platformv1.UnsealTenantBarrierResponse, error) {
-	if err := s.record("UnsealTenantBarrier", req); err != nil {
+	// The tool wipes the key it sent once the call returns.
+	if err := s.record("UnsealTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.UnsealTenantBarrierResponse{Status: okStatus()}, nil
@@ -460,6 +465,32 @@ func TestTenantBarrierInitPassesShamirParameters(t *testing.T) {
 	assert.Equal(t, int32(3), req.GetShares())
 }
 
+// TestTenantBarrierInitDecodesPassphrase: the base64 passphrase reaches the
+// RPC decoded, and one that is not base64 is refused before the RPC by an
+// error that does not repeat it. An absent one is left to the RPC to refuse.
+func TestTenantBarrierInitDecodesPassphrase(t *testing.T) {
+	server := newRecordingTenantServer()
+	registry := newTenantToolRegistry(server)
+	passphrase := []byte("p\x00ss\xffphrase")
+
+	_, err := registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": base64.StdEncoding.EncodeToString(passphrase)})
+	require.NoError(t, err)
+	assert.Equal(t, passphrase, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1"})
+	require.NoError(t, err)
+	assert.Empty(t, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	server.calls = nil
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": "!not base64!"})
+	assert.Equal(t, ErrTenantBarrierPassphraseDecode, err)
+	assert.NotContains(t, err.Error(), "not base64!")
+	assert.Empty(t, server.calls)
+}
+
 // TestTenantBarrierUnsealDecodesKey: the base64 key reaches the RPC decoded;
 // a key that is not base64 is refused before the RPC.
 func TestTenantBarrierUnsealDecodesKey(t *testing.T) {
@@ -509,6 +540,35 @@ func TestTenantCreateSendsQuotasOnlyWhenGiven(t *testing.T) {
 	assert.Nil(t, req.GetNetworkQuota())
 	assert.Nil(t, req.GetStorageQuota())
 	assert.Equal(t, map[string]string{"env": "test"}, req.GetLabels())
+}
+
+// TestTenantCreatePassesIsolationClass: the word reaches the RPC as its enum
+// value, and an absent or empty one asks for no class.
+func TestTenantCreatePassesIsolationClass(t *testing.T) {
+	for word, want := range map[string]platformv1.TenantIsolationClass{
+		"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK,
+		"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER,
+		"":                  platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+	} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": word})
+		require.NoError(t, err, word)
+		assert.Equal(t, want, server.requests["CreateTenant"].(*platformv1.CreateTenantRequest).GetIsolationClass(), word)
+	}
+}
+
+// TestTenantCreateRefusesUnknownIsolationClass: a value that names no class is
+// refused as the server refuses one, and is never read as no class.
+func TestTenantCreateRefusesUnknownIsolationClass(t *testing.T) {
+	for _, value := range []interface{}{"shared", float64(1), true, []interface{}{"shared-network"}} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": value})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v: %v", value, err)
+		assert.ErrorContains(t, err, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
+		assert.NotContains(t, server.requests, "CreateTenant", "%v", value)
+	}
 }
 
 // TestTenantListPassesPagination: limit and offset reach the RPC.

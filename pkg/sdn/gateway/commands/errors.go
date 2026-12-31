@@ -322,6 +322,108 @@ func (e *ErrServiceConfigUnreadable) Error() string {
 // Unwrap returns the underlying error.
 func (e *ErrServiceConfigUnreadable) Unwrap() error { return e.Cause }
 
+// ErrNoCleanupStep is returned for the clean-up of a process that has no
+// clean-up step.
+type ErrNoCleanupStep struct {
+	// Process is the process named.
+	Process string
+}
+
+// Error implements the error interface.
+func (e *ErrNoCleanupStep) Error() string {
+	return "gatewayd service " + e.Process + ": the process has no clean-up step"
+}
+
+// ErrCleanupAsRoot is returned when the clean-up of an unprivileged process
+// is not told which account to run as.
+type ErrCleanupAsRoot struct {
+	// Process is the unprivileged process.
+	Process string
+}
+
+// Error implements the error interface.
+func (e *ErrCleanupAsRoot) Error() string {
+	return "gatewayd service " + e.Process + ": the process is unprivileged; name its account with --uid and --gid"
+}
+
+// ErrServiceRunning is returned when a clean-up step finds the process it
+// would clean up after still serving.
+type ErrServiceRunning struct {
+	// Process is the process that runs.
+	Process string
+	// Socket is the control socket it serves on.
+	Socket string
+}
+
+// Error implements the error interface.
+func (e *ErrServiceRunning) Error() string {
+	return "gatewayd service " + e.Process + ": the process runs and serves on " + e.Socket + "; stop it before its clean-up"
+}
+
+// ErrServiceStateUnknown is returned when a clean-up step cannot tell whether
+// a process runs.
+type ErrServiceStateUnknown struct {
+	// Process is the process asked about.
+	Process string
+	// Socket is its control socket.
+	Socket string
+	// Cause is the connection failure.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *ErrServiceStateUnknown) Error() string {
+	return "gatewayd service " + e.Process + ": cannot tell whether the process runs from " + e.Socket + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrServiceStateUnknown) Unwrap() error { return e.Cause }
+
+// ErrVPNPeersLeft is returned when the vpn clean-up could not confirm that
+// the peers the vpn process admitted are gone.
+type ErrVPNPeersLeft struct {
+	// DataPlane is the plane that still holds them; empty means any.
+	DataPlane string
+	// Cause is why they could not be withdrawn.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *ErrVPNPeersLeft) Error() string {
+	plane := ""
+	if e.DataPlane != "" {
+		plane = " of the " + e.DataPlane + " plane"
+	}
+	return "gatewayd service vpn: the admitted peers" + plane + " may still be in place: " + e.Cause.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrVPNPeersLeft) Unwrap() error { return e.Cause }
+
+// ErrVPNHubUnattended is returned when the WireGuard hub interface exists
+// while the process that owns it is down, so no one can withdraw its peers.
+type ErrVPNHubUnattended struct {
+	// Interface is the hub interface.
+	Interface string
+}
+
+// Error implements the error interface.
+func (e *ErrVPNHubUnattended) Error() string {
+	return "interface " + e.Interface + " exists and the wireguard process is down; start that process or run its clean-up first"
+}
+
+// ErrVPNWithdrawalRefused is returned when the wireguard process refuses to
+// withdraw a plane's peers.
+type ErrVPNWithdrawalRefused struct {
+	// Reason is the reason it gave.
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *ErrVPNWithdrawalRefused) Error() string {
+	return "the wireguard process refused the withdrawal: " + e.Reason
+}
+
 // ErrStaleTunnelSweep is returned when serve, starting with no tunnel
 // configured, cannot remove the ESP state a killed predecessor's tunnels
 // left behind.

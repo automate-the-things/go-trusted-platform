@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -32,6 +34,10 @@ type recordingSDN struct {
 func (s *recordingSDN) record(rpc string, req proto.Message) error {
 	s.rpc, s.req = rpc, req
 	return s.err
+}
+
+func (s *recordingSDN) GetNetworkTopology(_ context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	return &platformv1.GetNetworkTopologyResponse{}, s.record("GetNetworkTopology", req)
 }
 
 func (s *recordingSDN) CreateBridge(_ context.Context, req *platformv1.CreateBridgeRequest) (*platformv1.CreateBridgeResponse, error) {
@@ -158,6 +164,8 @@ type sdnRoute struct {
 // sdnRoutes is the daemon's SDNService route table, as the SDK's REST
 // transport (sdk/go/transport/rest/sdn.go) addresses it.
 var sdnRoutes = []sdnRoute{
+	{http.MethodGet, "/api/v1/sdn/topology", `{"pagination":{"page":2,"pageSize":10}}`, "GetNetworkTopology",
+		&platformv1.GetNetworkTopologyRequest{Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}}},
 	{http.MethodPost, "/api/v1/sdn/bridges", `{"config":{"name":"br0","mtu":9000}}`, "CreateBridge",
 		&platformv1.CreateBridgeRequest{Config: &platformv1.BridgeConfig{Name: "br0", Mtu: 9000}}},
 	{http.MethodGet, "/api/v1/sdn/bridges", "", "ListBridges", &platformv1.ListBridgesRequest{}},
@@ -221,6 +229,17 @@ func TestSDNHandlers_RoutesDecodeTheProtoRequest(t *testing.T) {
 			assert.True(t, proto.Equal(route.want, svc.req), "got %v", svc.req)
 		})
 	}
+}
+
+// A topology request over the body limit is refused after limit bytes of it
+// are read, and the service is not called.
+func TestSDNHandlers_TopologyBodyLimit(t *testing.T) {
+	t.Parallel()
+	svc := &recordingSDN{}
+	rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/topology", strings.Repeat(" ", MaxTopologyRequestBytes)+"{}")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "too large")
+	assert.Empty(t, svc.rpc)
 }
 
 func TestSDNHandlers_ResponseIsProtoJSON(t *testing.T) {
@@ -366,6 +385,41 @@ func TestSDNHandlers_GetPolicyEncodedSlashID(t *testing.T) {
 	assert.Empty(t, svc.rpc)
 }
 
+// A path value is unescaped exactly once, so an ID that itself holds "%2F"
+// (sent as %252F) is not read as one that holds a slash.
+func TestSDNHandlers_PolicyIDIsUnescapedOnce(t *testing.T) {
+	t.Parallel()
+	for segment, want := range map[string]string{
+		"team%2Fweb":     "team/web",
+		"team%252Fweb":   "team%2Fweb",
+		"team%25252Fweb": "team%252Fweb",
+		"50%25":          "50%",
+	} {
+		svc := &recordingSDN{}
+		rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/policies/"+segment, "")
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", segment, rec.Body.String())
+		assert.True(t, proto.Equal(&platformv1.GetPolicyRequest{PolicyId: want}, svc.req), "%s: got %v", segment, svc.req)
+	}
+}
+
+// A path value that is no valid escape is answered 400 and never reaches the
+// route. net/http refuses such a request line, so the variable is set here.
+func TestUnescapedPathVars_InvalidEscapeIs400(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"team%2", "team%zz", "%"} {
+		reached := false
+		h := unescapedPathVars(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+		req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/", nil), map[string]string{"policy_id": raw})
+		rec := httptest.NewRecorder()
+
+		h.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code, raw)
+		assert.Contains(t, rec.Body.String(), "policy_id", raw)
+		assert.False(t, reached, "%s reached the route", raw)
+	}
+}
+
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -406,15 +460,13 @@ func TestSDNHandlers_NilServiceAnswers503(t *testing.T) {
 	}
 }
 
-// The old daemon-only routes are gone: the SDK never addressed them and no
-// RPC backs the topology view.
+// The old daemon-only routes are gone: the SDK never addressed them.
 func TestSDNHandlers_RetiredRoutesAreNotServed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/api/v1/sdn/topology"},
 		{http.MethodDelete, "/api/v1/sdn/flows/flow-1"},
 		{http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
 		{http.MethodDelete, "/api/v1/sdn/bridges/br0/flows/flow-1"},

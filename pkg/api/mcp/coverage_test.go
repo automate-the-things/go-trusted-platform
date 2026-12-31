@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
@@ -887,7 +888,7 @@ func TestExecuteCAGet_ServiceError(t *testing.T) {
 func TestExecuteCAList_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
-	svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+	svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 		return nil, ErrMockServiceError
 	}
 	registry := NewToolRegistry(svc, newTestLogger())
@@ -1286,7 +1287,7 @@ func TestExecuteKMSGetKey_ServiceError(t *testing.T) {
 func TestExecuteKMSListKeys_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
-	svc.kmsListKeysFunc = func(ctx context.Context, limit, offset int) (interface{}, error) {
+	svc.kmsListKeysFunc = func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 		return nil, ErrMockServiceError
 	}
 	registry := NewToolRegistry(svc, newTestLogger())

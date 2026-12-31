@@ -21,8 +21,8 @@ credential as flags.
 ## 2. `platformctl provision fetch-config`
 
 Fetch this device's platform configuration from a provisioning server. Used
-by hand or by an unattended script. `autoinstall.sh` does not call it. Its limits
-against a default server are in
+by hand or by an unattended script. `autoinstall.sh` does not call it. The
+`--ek-cert` flag, which a server with its default settings requires, is in
 [the provisioning CLI](../provisioning/cli.md).
 
 | Flag | Type | Default | Required | Meaning |
@@ -83,8 +83,8 @@ platformctl provision interactive \
     --timeout 300
 ```
 
-Prints the approval address as text for the operator to open; it draws no QR
-code. Then polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
+Prints the session's address as a QR code, with the address as text below it.
+Then polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
 device or the timeout expires (`ErrPollTimeout`). `--timeout 0` or negative is
 rejected with `ErrInvalidTimeout`.
 

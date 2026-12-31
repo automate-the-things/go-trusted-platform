@@ -32,64 +32,77 @@ func writeSerial(t *testing.T, workDir, content string) string {
 	return path
 }
 
+// serialSource is the log at path of a machine that runs, or has stopped.
+func serialSource(path string, stopped bool) *vmLogSource {
+	return &vmLogSource{log: &serialLog{}, path: path, stopped: func() bool { return stopped }}
+}
+
+// readSerial reads the last n lines of the transcript at path, or all of them
+// when n is 0, and returns the position after them.
+func readSerial(path string, stopped bool, n int) ([]string, int64, error) {
+	src := serialSource(path, stopped)
+	span, err := src.tail(n)
+	if err != nil {
+		return nil, 0, err
+	}
+	part, err := src.read(span)
+	if err != nil {
+		return nil, 0, err
+	}
+	return messages(part.entries), part.next, nil
+}
+
 func TestReadSerialBacklog(t *testing.T) {
 	dir := t.TempDir()
 	path := writeSerial(t, dir, "line1\nline2\nline3\n")
 
-	lines, offset, err := readSerialBacklog(path, 0)
+	lines, offset, err := readSerial(path, false, 0)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"line1", "line2", "line3"}, lines)
 	assert.Equal(t, int64(18), offset)
 
-	tail, _, err := readSerialBacklog(path, 2)
+	tail, _, err := readSerial(path, false, 2)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"line2", "line3"}, tail)
 
-	_, _, err = readSerialBacklog(filepath.Join(dir, "missing"), 0)
-	assert.True(t, os.IsNotExist(err))
+	_, _, err = readSerial(filepath.Join(dir, "missing"), false, 0)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestSplitLines(t *testing.T) {
-	assert.Nil(t, splitLines(nil))
-	assert.Equal(t, []string{"a", "b"}, splitLines([]byte("a\nb\n")))
-	assert.Equal(t, []string{"a", "b"}, splitLines([]byte("a\nb")))
-	assert.Equal(t, []string{"a"}, splitLines([]byte("a\r\n")))
+	split := func(content string) []string {
+		lines, _, err := readSerial(writeSerial(t, t.TempDir(), content), true, 0)
+		require.NoError(t, err)
+		return lines
+	}
+	assert.Empty(t, split(""))
+	assert.Equal(t, []string{"a", "b"}, split("a\nb\n"))
+	assert.Equal(t, []string{"a", "b"}, split("a\nb"))
+	assert.Equal(t, []string{"a"}, split("a\r\n"))
 }
 
 func TestSerialTailer_Poll(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "serial.log")
-	require.NoError(t, os.WriteFile(path, []byte("first\n"), 0o644))
-
-	tail := &serialTailer{path: path, offset: 0}
-	lines, err := tail.poll()
-	require.NoError(t, err)
-	assert.Equal(t, []string{"first"}, lines)
+	path := writeSerial(t, t.TempDir(), "first\n")
+	src := serialSource(path, false)
+	span := logSpan{lines: maxLogPageLines}
+	poll := func() []string {
+		part, err := src.read(span)
+		require.NoError(t, err)
+		span.run, span.from = part.run, part.next
+		return messages(part.entries)
+	}
+	assert.Equal(t, []string{"first"}, poll())
 
 	// No new data.
-	lines, err = tail.poll()
-	require.NoError(t, err)
-	assert.Empty(t, lines)
+	assert.Empty(t, poll())
 
 	// Append a complete line and a partial line.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	require.NoError(t, err)
-	_, _ = f.WriteString("second\npart")
-	require.NoError(t, f.Close())
-
-	lines, err = tail.poll()
-	require.NoError(t, err)
-	assert.Equal(t, []string{"second"}, lines)
+	appendSerial(t, path, "second\npart")
+	assert.Equal(t, []string{"second"}, poll())
 
 	// Complete the partial line.
-	f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	require.NoError(t, err)
-	_, _ = f.WriteString("ial\n")
-	require.NoError(t, f.Close())
-
-	lines, err = tail.poll()
-	require.NoError(t, err)
-	assert.Equal(t, []string{"partial"}, lines)
+	appendSerial(t, path, "ial\n")
+	assert.Equal(t, []string{"partial"}, poll())
 }
 
 func TestStreamVMLogs_BacklogNonFollow(t *testing.T) {

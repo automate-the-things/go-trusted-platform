@@ -119,7 +119,8 @@ type sensorsResponse struct {
 	Sensors   []sensorReading `json:"sensors"`
 }
 
-// systemInfoResponse is what system-info prints. No BMC source reports Health.
+// systemInfoResponse is what system-info prints. Health is "ok", "warning",
+// "critical" or "unknown".
 type systemInfoResponse struct {
 	ProfileID    string `json:"profile_id"`
 	Manufacturer string `json:"manufacturer"`

@@ -318,6 +318,36 @@ func (c *CLIAdapter) VirtualMediaStatus(ctx context.Context, profileID uint64) (
 }
 
 // =============================================================================
+// Provisioning Operations
+// =============================================================================
+
+// ProvisionStatus queries the state of a provisioning run via CLI.
+func (c *CLIAdapter) ProvisionStatus(ctx context.Context, profileID uint64) (*bmcsvc.ProvisioningStatus, error) {
+	output, err := c.runCommand(ctx, "bmc", "provision-status",
+		"--server-url", c.serverURL,
+		"--profile-id", strconv.FormatUint(profileID, 10))
+	if err != nil {
+		return nil, err
+	}
+
+	var resp cliProvisionStatusResponse
+	if err := json.Unmarshal(output, &resp); err != nil {
+		return nil, ErrCLIOutputParseFailed{Operation: "ProvisionStatus", Output: string(output), Err: err}
+	}
+	state, ok := bmcsvc.ParseProvisioningState(resp.Status)
+	if !ok {
+		state = bmcsvc.ProvisioningStateUnspecified
+	}
+
+	return &bmcsvc.ProvisioningStatus{
+		State:     state,
+		Message:   resp.Message,
+		StartedAt: resp.StartedAt,
+		UpdatedAt: resp.UpdatedAt,
+	}, nil
+}
+
+// =============================================================================
 // Sensor Operations
 // =============================================================================
 
@@ -375,6 +405,7 @@ func (c *CLIAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmcs
 		FirmwareVersion: resp.BMCVersion,
 		BIOSVersion:     resp.BIOSVersion,
 		PowerState:      powerState,
+		Health:          resp.Health,
 	}, nil
 }
 
@@ -568,6 +599,15 @@ type cliMediaStatusResponse struct {
 	ISOURL    string `json:"iso_url,omitempty"`
 }
 
+type cliProvisionStatusResponse struct {
+	ProfileID   string    `json:"profile_id"`
+	ProvisionID string    `json:"provision_id"`
+	Status      string    `json:"status"`
+	Message     string    `json:"message,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type cliSensorReading struct {
 	Name   string  `json:"name"`
 	Value  float64 `json:"value"`
@@ -635,4 +675,7 @@ type cliRestoreResult struct {
 }
 
 // Ensure CLIAdapter implements BMCCommands interface.
-var _ BMCCommands = (*CLIAdapter)(nil)
+var (
+	_ BMCCommands           = (*CLIAdapter)(nil)
+	_ ProvisionStatusReader = (*CLIAdapter)(nil)
+)

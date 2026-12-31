@@ -103,8 +103,10 @@ func TestDaemonOnlyPrefixOf(t *testing.T) {
 	}{
 		{"bare prefix", "/api/v1/version", "version", true},
 		{"under a prefix", "/api/v1/ceremony/sessions", "ceremony", true},
-		{"multi-segment prefix", "/api/v1/sdn/gateway/overlay/status", "sdn/gateway/overlay", true},
-		{"sibling of a multi-segment prefix", "/api/v1/sdn/gateway/ipam/pools", "", false},
+		{"multi-segment prefix", "/api/v1/kms/batch-decrypt/status", "kms/batch-decrypt", true},
+		{"sibling of a multi-segment prefix", "/api/v1/kms/keys", "", false},
+		{"served by both servers", "/api/v1/sdn/gateway/overlay/vteps", "", false},
+		{"no entry in its tree", "/api/v1/sdn/gateway/ipam/pools", "", false},
 		{"prefix is only a word prefix", "/api/v1/versions", "", false},
 		{"shared prefix", "/api/v1/tpm/info", "", false},
 		{"outside /api/v1", "/bmc/1/power", "", false},
@@ -181,7 +183,7 @@ func TestConcreteClaim(t *testing.T) {
 }
 
 func TestNormalisePlaceholders(t *testing.T) {
-	require.Equal(t, "/api/v1/devices/{}/disable", NormalisePlaceholders("/api/v1/devices/{id:[0-9]+}/disable"))
+	require.Equal(t, "/api/v1/platform/devices/{}/disable", NormalisePlaceholders("/api/v1/platform/devices/{id:[0-9]+}/disable"))
 	require.Equal(t, NormalisePlaceholders("/a/{x}/b/{y}"), NormalisePlaceholders("/a/{id}/b/{port:[0-9]+}"))
 	require.NotEqual(t, NormalisePlaceholders("/a/{x}/b"), NormalisePlaceholders("/a/{x}/c"),
 		"literal segments must still differ")

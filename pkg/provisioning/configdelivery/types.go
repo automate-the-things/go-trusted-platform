@@ -14,6 +14,7 @@
 package configdelivery
 
 import (
+	"crypto/x509"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -33,6 +34,11 @@ type ConfigRequest struct {
 	EABKeyID string `json:"eab_key_id"`
 	EABHMAC  string `json:"eab_hmac"`
 	Nonce    string `json:"nonce"`
+
+	// PeerLeaf is the client certificate the TLS layer verified on the
+	// connection that carried the request; nil when there was none. Only a
+	// transport sets it: it is never read from the request body.
+	PeerLeaf *x509.Certificate `json:"-"`
 }
 
 // ConfigResponse contains the platform configuration for the device.

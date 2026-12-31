@@ -15,18 +15,37 @@ package provision
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	devicews "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 )
 
 // =============================================================================
@@ -84,7 +103,7 @@ func TestNewInteractiveCommand_InvalidTimeout(t *testing.T) {
 
 func TestGenerateQRText(t *testing.T) {
 	url := "https://platform:8443/provision/session-abc123"
-	text := generateQRText(url)
+	text := generateQRText(url, 0)
 
 	assert.Contains(t, text, "DEVICE PROVISIONING")
 	assert.Contains(t, text, url)
@@ -92,7 +111,7 @@ func TestGenerateQRText(t *testing.T) {
 }
 
 func TestGenerateQRText_EmptyURL(t *testing.T) {
-	text := generateQRText("")
+	text := generateQRText("", 0)
 
 	assert.Contains(t, text, "DEVICE PROVISIONING")
 	// Should still have the structure even with empty URL
@@ -101,7 +120,7 @@ func TestGenerateQRText_EmptyURL(t *testing.T) {
 
 func TestGenerateQRText_LongURL(t *testing.T) {
 	url := "https://very-long-hostname.example.com:8443/api/v1/provisioning/session/a-very-long-session-identifier-that-is-uuid-based"
-	text := generateQRText(url)
+	text := generateQRText(url, 0)
 
 	assert.Contains(t, text, url)
 }
@@ -113,8 +132,8 @@ func TestGenerateQRText_LongURL(t *testing.T) {
 func TestPollForConfig_ContextCancellation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		resp := pollResponse{Status: statusPending}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.ConfigResponse{Status: statusPending}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -142,17 +161,17 @@ func TestPollForConfig_FulfilledAfterPolling(t *testing.T) {
 
 		if count >= 2 {
 			// Fulfilled on second poll
-			resp := pollResponse{
+			resp := configdelivery.ConfigResponse{
 				Status: statusOK,
 				Config: "platform:\n  provisioned: true\n",
 			}
-			json.NewEncoder(w).Encode(resp)
+			writeAnswer(t, w, resp)
 			return
 		}
 
 		// Still pending
-		resp := pollResponse{Status: statusPending}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.ConfigResponse{Status: statusPending}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -181,13 +200,264 @@ func TestPollForConfig_FulfilledAfterPolling(t *testing.T) {
 	assert.Contains(t, pollResp2.Config, "provisioned: true")
 
 	// Write the config
-	err = writeConfigToFile(pollResp2.Config, outputPath)
+	err = writeConfig(pollResp2, outputPath)
 	require.NoError(t, err)
 }
 
 // =============================================================================
 // Error Type Tests
 // =============================================================================
+
+// errNoProfile is what the fake resolver answers for an unknown profile ID.
+type errNoProfile struct{}
+
+func (errNoProfile) Error() string { return "no such profile" }
+
+// fakeProfiles resolves the one profile the test service knows. A device
+// finds it by EK serial only when matched is set; otherwise it is unknown and
+// the service opens a session.
+type fakeProfiles struct {
+	profile *entities.DeviceProfile
+	matched bool
+}
+
+func (f *fakeProfiles) FindConfigForDevice(_ context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
+	if f.matched && ekSerial == f.profile.EKSerial {
+		return f.profile, nil
+	}
+	return nil, device.ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
+}
+
+func (f *fakeProfiles) Get(_ context.Context, id uint64) (*entities.DeviceProfile, error) {
+	if id == f.profile.ID {
+		return f.profile, nil
+	}
+	return nil, errNoProfile{}
+}
+
+// servedRoutes is the platform's own config-delivery service behind the
+// routes the platform registers for a device, and the route templates that
+// answered.
+type servedRoutes struct {
+	url     string
+	service *configdelivery.Service
+
+	mu        sync.Mutex
+	templates []string
+}
+
+func (s *servedRoutes) answered() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.templates)
+}
+
+func serveMachineRoutes(t *testing.T, profiles configdelivery.ProfileResolver, baseURL string) *servedRoutes {
+	t.Helper()
+	logger := logging.DefaultLogger()
+	svc, err := configdelivery.NewService(configdelivery.ServiceParams{
+		ProfileService: profiles,
+		BaseURL:        baseURL,
+		Logger:         logger,
+	})
+	require.NoError(t, err)
+	handler, err := configdelivery.NewHandler(configdelivery.HandlerParams{
+		Service:        svc,
+		ResponseWriter: response.NewResponseWriter(logger, nil),
+		Logger:         logger,
+	})
+	require.NoError(t, err)
+	// The router requires the two CRUD handlers; no machine-facing route
+	// calls them.
+	deviceRouter, err := router.NewDeviceRouter(nil, nil,
+		struct{ devicews.DeviceCRUDHandler }{}, struct{ devicews.TemplateCRUDHandler }{}, handler, nil)
+	require.NoError(t, err)
+
+	served := &servedRoutes{service: svc}
+	root := mux.NewRouter()
+	api := root.PathPrefix("/api/v1").Subrouter()
+	deviceRouter.RegisterMachineFacingRoutes(api)
+	api.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			template, templateErr := mux.CurrentRoute(r).GetPathTemplate()
+			if templateErr != nil {
+				t.Errorf("path template: %v", templateErr)
+			}
+			served.mu.Lock()
+			served.templates = append(served.templates, template)
+			served.mu.Unlock()
+			next.ServeHTTP(w, r)
+		})
+	})
+	srv := httptest.NewServer(root)
+	t.Cleanup(srv.Close)
+	served.url = srv.URL
+	return served
+}
+
+func servedFlags(t *testing.T, serverURL string) *provisionFlags {
+	t.Helper()
+	return &provisionFlags{
+		serverURL: serverURL,
+		ekSerial:  "EK-1095",
+		mac:       "00:11:22:33:44:55",
+		eabKID:    "kid",
+		eabHMAC:   "hmac",
+		output:    filepath.Join(t.TempDir(), "config.yaml"),
+		timeout:   30,
+	}
+}
+
+// deliveredProfile carries numbers and a list, which a rewrite from JSON to
+// YAML can damage.
+func deliveredProfile() *entities.DeviceProfile {
+	return &entities.DeviceProfile{
+		ID:       42,
+		EKSerial: "EK-1095",
+		Config: map[string]any{
+			"platform": map[string]any{"hostname": "node-1095", "mtu": 9000, "quota": 100000000},
+			"dns":      []any{"192.0.2.53"},
+		},
+	}
+}
+
+const deliveredYAML = "dns: [192.0.2.53]\nplatform: {hostname: node-1095, mtu: 9000, quota: 100000000}\n"
+
+func TestInteractive_PollsTheServedRoute(t *testing.T) {
+	served := serveMachineRoutes(t, &fakeProfiles{profile: deliveredProfile()}, "https://cp.example.com:8443")
+	flags := servedFlags(t, served.url)
+
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := captureStdout(t, func() error { return runInteractive(flags) })
+		done <- result{out, err}
+	}()
+
+	var sessionID string
+	require.Eventually(t, func() bool {
+		sessions := served.service.ListSessions()
+		if len(sessions) == 1 {
+			sessionID = sessions[0].ID
+		}
+		return sessionID != ""
+	}, 10*time.Second, 10*time.Millisecond, "the command opens a session")
+	require.NoError(t, served.service.FulfillSession(context.Background(), sessionID, 42))
+
+	got := <-done
+	require.NoError(t, got.err)
+	assert.Equal(t, "/api/v1/provisioning/sessions/{sessionID}/poll", served.answered()[len(served.answered())-1])
+
+	sessionURL := "https://cp.example.com:8443/api/v1/provisioning/sessions/" + sessionID
+	assert.Equal(t, sessionURL, readQR(t, drawnModules(t, got.out)), "the code holds the session's URL and nothing else")
+	assert.Contains(t, got.out, sessionURL)
+	assert.NotContains(t, got.out, flags.eabHMAC)
+
+	written, err := os.ReadFile(flags.output)
+	require.NoError(t, err)
+	assert.YAMLEq(t, deliveredYAML, string(written))
+	assert.Contains(t, string(written), "quota: 100000000", "a whole number stays one")
+}
+
+func TestInteractive_PresentsTheEKCertificate(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1095),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	profile := deliveredProfile()
+	profile.EKCert = string(certPEM)
+	served := serveMachineRoutes(t, &fakeProfiles{profile: profile, matched: true}, "")
+
+	files := map[string][]byte{"PEM": certPEM, "DER": der}
+	for name, run := range configFlows964 {
+		for format, content := range files {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				flags := servedFlags(t, served.url)
+				flags.ekCert = filepath.Join(t.TempDir(), "ek")
+				require.NoError(t, os.WriteFile(flags.ekCert, content, 0600))
+
+				_, err := captureStdout(t, func() error { return run(flags) })
+				require.NoError(t, err)
+				written, err := os.ReadFile(flags.output)
+				require.NoError(t, err)
+				assert.YAMLEq(t, deliveredYAML, string(written))
+			})
+		}
+
+		t.Run(name+"/not presented", func(t *testing.T) {
+			_, err := captureStdout(t, func() error { return run(servedFlags(t, served.url)) })
+			var refused ErrUnexpectedStatus
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, http.StatusForbidden, refused.StatusCode)
+		})
+
+		t.Run(name+"/unreadable", func(t *testing.T) {
+			for _, content := range [][]byte{nil, []byte("not a certificate")} {
+				flags := servedFlags(t, served.url)
+				flags.ekCert = filepath.Join(t.TempDir(), "ek")
+				if content != nil {
+					require.NoError(t, os.WriteFile(flags.ekCert, content, 0600))
+				}
+				_, err := captureStdout(t, func() error { return run(flags) })
+				var invalid ErrEKCertInvalid
+				require.ErrorAs(t, err, &invalid)
+				assert.Equal(t, flags.ekCert, invalid.Path)
+			}
+		})
+	}
+}
+
+// A server with no public address configured answers a path; the operator's
+// phone needs the whole address.
+func TestSessionURL_PathResolvesAgainstTheServer(t *testing.T) {
+	const path = "/api/v1/provisioning/sessions/s-1"
+	for _, tt := range []struct{ server, answered, want string }{
+		{"https://cp.example.com:8443", path, "https://cp.example.com:8443" + path},
+		{"https://cp.example.com:8443/", path, "https://cp.example.com:8443" + path},
+		{"https://192.0.2.1:8443", "https://cp.example.com" + path, "https://cp.example.com" + path},
+	} {
+		got, err := sessionURL(tt.server, tt.answered)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, got)
+	}
+
+	_, err := sessionURL("https://cp.example.com", "https://cp.example.com/\x1b[2J")
+	var invalid ErrSessionURLInvalid
+	require.ErrorAs(t, err, &invalid)
+}
+
+// A configuration is JSON on the wire and YAML in the file: strings that look
+// like another type stay strings, and a long one, such as a certificate chain,
+// is kept whole.
+func TestDecodeConfig_KeepsEveryValue(t *testing.T) {
+	want := map[string]any{
+		"answer": "yes",
+		"port":   "8443",
+		"mtu":    9000,
+		"chain":  strings.Repeat("line <&> \"of\" text\n", 500),
+		"list":   []any{map[string]any{"on": true, "none": nil}, "a: b", "#c"},
+	}
+	payload, err := json.Marshal(configdelivery.ConfigResponse{Config: want, Status: statusOK})
+	require.NoError(t, err)
+
+	answer, err := decodeConfig(payload)
+	require.NoError(t, err)
+	text, ok := answer.Config.(string)
+	require.True(t, ok)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(text), &got))
+	assert.Equal(t, want, got)
+}
 
 func TestErrServerURLRequired(t *testing.T) {
 	err := ErrServerURLRequired{}

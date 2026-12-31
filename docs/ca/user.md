@@ -220,10 +220,6 @@ hour. That is a control, not a fault: back off rather than retrying tightly.
 It is, and nothing was changed. `--force` is refused: a CA cannot be replaced
 this way.
 
-**A revoked certificate still shows as valid in `ca list`.**
-The list shows only the validity dates, and it does not apply `--status`,
-`--issuer` or `--page`. Use `ca crl --entries` or `ca verify`.
-
 **`ca issue` and `acme renew` disagree about SAN flags.**
 They do. `ca issue` takes `--sans-dns` / `--sans-ips` / `--sans-email` as
 comma-separated strings; `acme renew` takes `--sans-dns` / `--sans-ip` /

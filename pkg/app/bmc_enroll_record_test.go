@@ -44,6 +44,7 @@ func platformRecord(cert *x509.Certificate) *entities.BMCEnrollment {
 	return &entities.BMCEnrollment{
 		EnrolledAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		Host:              "192.0.2.5",
+		Port:              443,
 		PinSPKISHA256:     certSPKISHA256(cert),
 		CertSerial:        "4242",
 		CertNotAfter:      time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC),

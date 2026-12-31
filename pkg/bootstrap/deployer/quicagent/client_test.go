@@ -147,6 +147,9 @@ type failingReader struct{ err error }
 func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestRoundTripBodyFailureReturnsPromptly(t *testing.T) {
+	// Before connectedPair, so the cleanup stops the agent first: roundTrip
+	// does not wait for the agent, which may still hold its temporary file.
+	dst := filepath.Join(t.TempDir(), "dst")
 	c := connectedPair(t)
 	ctx := promptCtx(t)
 	boom := errors.New("body source failed")
@@ -154,7 +157,6 @@ func TestRoundTripBodyFailureReturnsPromptly(t *testing.T) {
 		_, err := io.Copy(w, failingReader{err: boom})
 		return err
 	}
-	dst := filepath.Join(t.TempDir(), "dst")
 	_, err := c.roundTrip(ctx, request{Op: opCopy, Path: dst, Size: 1 << 20}, body)
 	if !errors.Is(err, boom) {
 		t.Fatalf("roundTrip error = %v, want the body error", err)

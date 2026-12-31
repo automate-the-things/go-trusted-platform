@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"net/http"
 	"strings"
 
@@ -74,7 +75,7 @@ func sdnRouteScope(method, route string) (string, error) {
 	return sdnScopeResource + ":" + action, nil
 }
 
-// catalogRouteRPCs maps each ceremony, PIV, LUKS, FIDO2, vTPM, proxy,
+// catalogRouteRPCs maps each ceremony, IDevID chain, PIV, LUKS, FIDO2, vTPM, proxy,
 // service-control (/api/v1/services), cluster and CA lifecycle route on the daemon
 // REST listener, as "METHOD route-template", to the gRPC method it serves. The
 // route needs the scope the gRPC catalog gives that method: several of these
@@ -88,6 +89,8 @@ var catalogRouteRPCs = map[string]string{
 	"POST /api/v1/ceremony/claim-share/begin":    "/platform.v1.CeremonyService/ClaimShareBegin",
 	"POST /api/v1/ceremony/claim-share/complete": "/platform.v1.CeremonyService/ClaimShareComplete",
 	"POST /api/v1/ceremony/sign-csr":             "/platform.v1.CeremonyService/SignCSR",
+
+	"GET /api/v1/idevid/chain": "/platform.v1.IDevIDService/GetIDevIDChain",
 
 	"GET /api/v1/piv/devices":                 "/platform.v1.PIVService/ListDevices",
 	"GET /api/v1/piv/devices/{device}/slots":  "/platform.v1.PIVService/ListSlots",
@@ -286,6 +289,12 @@ func (a restScopeAuthorization) authorize(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), restCallerKey{}, caller)
 		ctx = grpcapi.ContextWithAuthorizedContext(ctx, caller)
+		// The guard authenticates a request without a bearer token by its
+		// client certificate; a service that decides the certificate's user
+		// must not take its wildcard grant for a token's.
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			ctx = context.WithValue(ctx, restCertificateKey{}, verifiedLeaf(r.TLS))
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -301,4 +310,15 @@ type restCallerKey struct{}
 func restCaller(r *http.Request) (*platformtoken.AuthorizedContext, bool) {
 	caller, ok := r.Context().Value(restCallerKey{}).(*platformtoken.AuthorizedContext)
 	return caller, ok && caller != nil
+}
+
+// restCertificateKey is the request context key of the client certificate
+// that authenticated a caller without a bearer token.
+type restCertificateKey struct{}
+
+// restCertificate returns the client certificate that authenticated the REST
+// caller; ok is false for a caller with a bearer token.
+func restCertificate(ctx context.Context) (leaf *x509.Certificate, ok bool) {
+	leaf, ok = ctx.Value(restCertificateKey{}).(*x509.Certificate)
+	return leaf, ok
 }

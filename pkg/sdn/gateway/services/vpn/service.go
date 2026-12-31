@@ -101,6 +101,17 @@ type Service struct {
 	// once every plane reconciles. Guarded by mu.
 	reclaimOwed bool
 
+	// peerConnection holds, per plane, the last connection seen to the
+	// process that holds its peers (see followPeerConnection). Allocated on
+	// first use. Guarded by mu.
+	peerConnection map[DataPlaneKind]uint64
+	// reinstallDue holds the planes whose connection was replaced and whose
+	// stored leases are not in reinstallOwed yet; reinstallOwed holds the
+	// leases whose peer waits to be installed again. Sweep retries both (see
+	// reinstallPeers). Allocated on first use. Guarded by mu.
+	reinstallDue  map[DataPlaneKind]struct{}
+	reinstallOwed map[LeaseID]struct{}
+
 	// enrolments is the control plane's peer set; nil until the first
 	// delivery, which refuses every admission.
 	enrolments atomic.Pointer[enrolmentSet]
@@ -160,8 +171,10 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
-// Start begins the expiry sweep. Leases already in the store (a projection
-// rebuilt from the control plane) are honoured and swept like any other.
+// Start begins the expiry sweep, and follows the connection of each plane
+// another process holds (PeerConnectionWaiter). Leases already in the store
+// (a projection rebuilt from the control plane) are honoured and swept like
+// any other.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -172,7 +185,19 @@ func (s *Service) Start(ctx context.Context) error {
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	s.active = true
-	go s.sweepLoop(runCtx, s.done)
+	swept := make(chan struct{})
+	go s.sweepLoop(runCtx, swept)
+	var followers sync.WaitGroup
+	for kind, plane := range s.deps.DataPlanes {
+		if w, ok := plane.(PeerConnectionWaiter); ok {
+			followers.Go(func() { s.followPeerConnection(runCtx, kind, w) })
+		}
+	}
+	go func(done chan struct{}) {
+		defer close(done)
+		<-swept
+		followers.Wait()
+	}(s.done)
 	s.logger.Info("vpn admission service started",
 		slog.String("pool", s.cfg.Pool),
 		slog.Duration("lease_ttl", s.cfg.LeaseTTL),
@@ -180,7 +205,7 @@ func (s *Service) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends the sweep. Leases stay installed: a control-process restart must
+// Stop ends what Start began. Leases stay installed: a control-process restart must
 // not drop admitted clients; the rebuilt projection resumes sweeping them.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -301,6 +326,9 @@ func (s *Service) Sweep(ctx context.Context) {
 	s.mu.Unlock()
 
 	s.retryPeerReconcile(ctx)
+	// Before the extensions: a host that lacks a peer answers its extension
+	// as if the lease had expired.
+	s.reinstallPeers(ctx)
 	s.retryOwedExtensions(ctx)
 	if pending, ok := s.deps.Leases.(PendingDeleteStore); ok {
 		if err := pending.RetryPendingDeletes(ctx); err != nil {
@@ -499,6 +527,12 @@ func (s *Service) retryOwedExtension(ctx context.Context, probe *Lease) {
 	if err := ext.ExtendPeer(ctx, lease); err != nil {
 		var nf *ErrLeaseNotFound
 		if errors.As(err, &nf) {
+			if s.peerConnectionReplaced(ctx, lease.DataPlane) || s.reinstallPending(lease) {
+				// A new process answers for a peer that is not
+				// installed again yet: the lease lives on, and
+				// the extension waits for the reinstall.
+				return
+			}
 			// The host already expired the peer: the lease is dead. The
 			// obligation is paid only once the store records the
 			// revocation (revoke clears it then).

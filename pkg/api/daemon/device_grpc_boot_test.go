@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	apiquic "github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
@@ -367,8 +368,124 @@ func (bootFinder) FindProfileForDevice(context.Context, *entities.Device) (*enti
 
 type stubAttestor struct{}
 
-func (stubAttestor) AttestDevice(context.Context, *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (stubAttestor) AttestBootDevice(context.Context, *platformv1.AttestDeviceRequest, []byte) (*platformv1.AttestDeviceResponse, error) {
 	return &platformv1.AttestDeviceResponse{Verified: true}, nil
+}
+
+// The boot attestor judges a quote only against the channel nonce it is
+// given: a genuine quote over any other nonce is refused before the verifier
+// runs, so no baseline is captured and no verdict is recorded.
+func TestDeviceAttestBoot_RefusesANonceNotTheChannels(t *testing.T) {
+	f := newQuoteFixture(t)
+	svc := f.grpcService(t)
+	channel := []byte("connection-exporter-value-32-byt")
+
+	for name, nonce := range map[string][]byte{
+		"another connection's nonce": []byte("another-connection-value-32-byte"),
+		"a prefix of the nonce":      channel[:16],
+		"no nonce":                   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := svc.AttestBootDevice(context.Background(), &platformv1.AttestDeviceRequest{
+				DeviceId: itoa(f.device.ID),
+				Evidence: f.evidence(t, nonce, goldenPCRs()),
+			}, channel)
+
+			assert.Nil(t, resp)
+			assert.ErrorAs(t, err, &ErrBootNonceMismatch{})
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		})
+	}
+	t.Run("evidence that is not JSON", func(t *testing.T) {
+		_, err := svc.AttestBootDevice(context.Background(), &platformv1.AttestDeviceRequest{
+			DeviceId: itoa(f.device.ID),
+			Evidence: []byte("not json"),
+		}, channel)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+	assert.Empty(t, f.sink.verdicts, "a refused nonce must not reach the verifier")
+
+	resp, err := svc.AttestBootDevice(context.Background(), &platformv1.AttestDeviceRequest{
+		DeviceId: itoa(f.device.ID),
+		Evidence: f.evidence(t, channel, goldenPCRs()),
+	}, channel)
+	require.NoError(t, err)
+	assert.True(t, resp.GetVerified())
+	assert.True(t, resp.GetNonceValid())
+}
+
+// An empty channel nonce is no binding: it is refused even when the evidence
+// carries an empty nonce too, which would compare equal.
+func TestDeviceAttestBoot_RefusesAnEmptyChannelNonce(t *testing.T) {
+	f := newQuoteFixture(t)
+	svc := f.grpcService(t)
+
+	for name, nonce := range map[string][]byte{
+		"evidence with a nonce":    []byte("caller-chosen-nonce"),
+		"evidence without a nonce": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, channel := range [][]byte{nil, {}} {
+				resp, err := svc.AttestBootDevice(context.Background(), &platformv1.AttestDeviceRequest{
+					DeviceId: itoa(f.device.ID),
+					Evidence: f.evidence(t, nonce, goldenPCRs()),
+				}, channel)
+
+				assert.Nil(t, resp)
+				assert.ErrorAs(t, err, &ErrBootChannelNonceRequired{})
+				assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			}
+		})
+	}
+	assert.Empty(t, f.sink.verdicts, "a request without a channel nonce must not reach the verifier")
+}
+
+// bootQuoteDevices is the quote fixture's device service, which also resolves
+// the identity a boot connection presents.
+type bootQuoteDevices struct {
+	*spMockDeviceService
+	bootDevices
+}
+
+// A device service that requires a challenge still serves a boot: the
+// connection's channel nonce is the boot challenge. The boot service, the
+// attestor and the quote verifier are the real ones.
+func TestBootDelivery_ServedWhenAChallengeIsRequired(t *testing.T) {
+	node := newBootNode(t)
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: node.leaf.Raw})
+	f := newQuoteFixture(t)
+	f.device.Hostname = "node-1.example"
+	f.device.IDevIDCert = string(chain)
+
+	svc := NewDeviceGRPCService(
+		bootQuoteDevices{f.devices, bootDevices{dev: f.device}}, f.profiles, nil,
+		append(f.deviceOptions(), WithDeviceBootCA(bootCA{pem: chain}), WithDeviceAttestChallengeRequired())...,
+	)
+	svc.verifier.now = func() time.Time { return f.now }
+
+	nonce, err := provisioning.BootChannelNonce(&node.clientState)
+	require.NoError(t, err)
+	evidence := f.evidence(t, nonce, goldenPCRs())
+	bootConn := func() context.Context {
+		return channelbind.WithBootConn(node.grpcCtx(), channelbind.NewBootConn(time.Now()))
+	}
+
+	_, err = svc.AttestDevice(node.grpcCtx(), &platformv1.AttestDeviceRequest{DeviceId: itoa(f.device.ID), Evidence: evidence})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "the service requires a challenge: %v", err)
+
+	resp, err := svc.BootDelivery(bootConn(), &platformv1.BootDeliveryRequest{Evidence: evidence})
+	require.NoError(t, err)
+	assert.Equal(t, "SN-1", resp.GetSerial())
+	assert.Equal(t, string(chain), resp.GetIdevidChain())
+	assert.True(t, resp.GetPcrBaselineCaptured(), "the quote verifier ran on the boot quote")
+
+	recorded := len(f.sink.verdicts)
+	require.NotZero(t, recorded)
+	_, err = svc.BootDelivery(bootConn(), &platformv1.BootDeliveryRequest{
+		Evidence: f.evidence(t, []byte("another-connection-value-32-byte"), goldenPCRs()),
+	})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a quote made for another connection is refused")
+	assert.Len(t, f.sink.verdicts, recorded)
 }
 
 func TestNewDeviceBootProvider_NeedsEveryDependency(t *testing.T) {

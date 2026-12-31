@@ -52,7 +52,7 @@ import type {
 
 /**
  * The server's device surface has one name per resource (docs/device/api.md
- * §3.1, #266): device RECORDS live under the plural base path `/v1/devices`,
+ * §3.1, #266): device RECORDS live under the plural base path `/v1/platform/devices`,
  * and profiles, templates and the machine-facing routes under the singular
  * `/v1/device`. No route is served under both.
  */
@@ -158,7 +158,7 @@ export class DeviceService extends BaseService {
    * @param client - The API client to use for requests
    */
   constructor(client: Transport | ApiClient) {
-    super(client, '/v1/devices');
+    super(client, '/v1/platform/devices');
   }
 
   /**
@@ -213,7 +213,7 @@ export class DeviceService extends BaseService {
   /**
    * Verify quote evidence submitted for a device.
    *
-   * `POST /api/v1/devices/{id}/attest` (docs/device/api.md §4.4). The
+   * `POST /api/v1/platform/devices/{id}/attest` (docs/device/api.md §4.4). The
    * response reports each check separately; a negative verdict is a 200 with
    * `verified: false`, so callers read the result rather than catching.
    * The evidence is single-use, so the call never retries: a replay after a
@@ -234,7 +234,7 @@ export class DeviceService extends BaseService {
 
   /**
    * Issue a single-use attestation challenge for a device
-   * (`POST /api/v1/devices/{id}/attest/challenge`). The quote evidence must be
+   * (`POST /api/v1/platform/devices/{id}/attest/challenge`). The quote evidence must be
    * made over the returned nonce, and the next attestDevice that names its
    * challenge_id consumes it.
    */
@@ -280,7 +280,7 @@ export class DeviceService extends BaseService {
    * Record (or re-record) the device's attestation certificate without
    * re-enrolling it.
    *
-   * `POST /api/v1/devices/{id}/attest-cert/record` (docs/device/api.md §4.5).
+   * `POST /api/v1/platform/devices/{id}/attest-cert/record` (docs/device/api.md §4.5).
    * The verb fails closed and has no override: a refusal is an HTTP 400 whose
    * message names every candidate and why it was refused, returned verbatim
    * in `error.message`. Nothing is written on refusal.
@@ -499,7 +499,7 @@ export class DeviceService extends BaseService {
   /**
    * Create a device template
    *
-   * `POST /api/v1/device/templates`. The plural `POST /api/v1/devices/templates`
+   * `POST /api/v1/device/templates`. The plural `POST /api/v1/platform/devices/templates`
    * is the bootstrap seeder's route and takes a different body
    * (`{role, template}`, docs/device/api.md §4.1).
    *
@@ -663,8 +663,8 @@ export class DeviceService extends BaseService {
    */
   async listProvisioningSessions(): Promise<ApiResponse<ProvisioningSession[]>> {
     // Provisioning sessions live under /api/v1/provisioning/sessions on
-    // the server (not /api/v1/devices/sessions). Use an absolute path so
-    // the device service's /v1/devices base doesn't get prepended.
+    // the server (not /api/v1/platform/devices/sessions). Use an absolute path so
+    // the device service's /v1/platform/devices base doesn't get prepended.
     return this.client.get<ProvisioningSession[]>('/v1/provisioning/sessions');
   }
 
@@ -676,7 +676,7 @@ export class DeviceService extends BaseService {
    */
   async getProvisioningSession(sessionId: string): Promise<ApiResponse<ProvisioningSession>> {
     // Absolute path because provisioning sessions are at /api/v1/provisioning,
-    // not /api/v1/devices/.
+    // not /api/v1/platform/devices/.
     return this.client.get<ProvisioningSession>(
       `/v1/provisioning/sessions/${this.encodePathSegment(sessionId)}`
     );

@@ -131,6 +131,24 @@ func TestPrepareMigration_HappyPath(t *testing.T) {
 	assert.Equal(t, "52:54:00:12:34:56", recv.recordedSpec().Config.MACAddress)
 }
 
+// The receiver is told every interface the guest arrives with, and a list it
+// refuses is the caller's argument.
+func TestPrepareMigration_Interfaces(t *testing.T) {
+	recv := &migrationReceiverOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), receiveErr: compute.ErrInvalidInterface}
+	_, err := newMigrationReceiverService(recv).PrepareMigration(context.Background(), &platformv1.PrepareMigrationRequest{
+		VmName: "guest",
+		Spec: &platformv1.VMMigrationSpec{Interfaces: []*platformv1.VMMigrationInterface{
+			{Id: compute.ManagementInterfaceID, MacAddress: "52:54:00:12:34:56", Management: true},
+			{Id: "blue0", Network: "blue", MacAddress: "52:54:00:12:34:57", IpAddresses: []string{"192.0.2.7"}, RootPort: "rp1"},
+		}},
+	})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Equal(t, []compute.InstanceInterface{
+		{ID: compute.ManagementInterfaceID, MACAddress: "52:54:00:12:34:56", State: compute.InterfaceAttached, Management: true},
+		{ID: "blue0", Network: "blue", MACAddress: "52:54:00:12:34:57", IPAddresses: []string{"192.0.2.7"}, RootPort: "rp1", State: compute.InterfaceAttached},
+	}, recv.recordedSpec().Config.Interfaces)
+}
+
 func TestPrepareMigration_MissingSpec(t *testing.T) {
 	recv := &migrationReceiverOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator()}
 	svc := newMigrationReceiverService(recv)

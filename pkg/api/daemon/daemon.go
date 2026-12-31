@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -51,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
@@ -58,7 +60,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
@@ -178,28 +179,31 @@ type Daemon struct {
 	grpcListener net.Listener
 	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
 	// (owner ruling 369 d); it is the stats handler of grpcServer.
-	grpcBootStats      *bootConnStats
-	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
-	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
-	quicServer         QUICServerInterface
-	quicHandler        *QUICServiceHandler
-	restServer         RESTServerInterface
-	service            *Service
-	caService          *CAGRPCService
-	sdnService         *SDNService
-	kmsService         *KMSService
-	kmsPlatformGRPC    *grpccreds.KMSGRPCService
-	kmsPlatformBackend *PlatformKMSBackend
-	iamService         *IAMService
-	tenantService      *TenantService
-	vtpmService        *VTPMServiceServer
-	deviceService      *DeviceGRPCService
-	computeService     *ComputeGRPCService
-	idevidService      *IDevIDGRPCService
-	tpmService         *TPMGRPCService
-	barrierService     *BarrierGRPCService
-	attestationService *AttestationServiceServer
-	registryService    *grpccreds.RegistryGRPCService
+	grpcBootStats   *bootConnStats
+	grpcUDSServer   GRPCServerInterface // gRPC server for Unix socket
+	grpcUDSListener net.Listener        // Unix socket listener for gRPC
+	quicServer      QUICServerInterface
+	quicHandler     *QUICServiceHandler
+	restServer      RESTServerInterface
+	service         *Service
+	caService       *CAGRPCService
+	sdnService      *SDNService
+	// stopTopologyPublisher ends the writes of this host's topology record;
+	// Start sets it, mu guards it.
+	stopTopologyPublisher func()
+	kmsService            *KMSService
+	kmsPlatformGRPC       *grpccreds.KMSGRPCService
+	kmsPlatformBackend    *PlatformKMSBackend
+	iamService            *IAMService
+	tenantService         *TenantService
+	vtpmService           *VTPMServiceServer
+	deviceService         *DeviceGRPCService
+	computeService        *ComputeGRPCService
+	idevidService         *IDevIDGRPCService
+	tpmService            *TPMGRPCService
+	barrierService        *BarrierGRPCService
+	attestationService    *AttestationServiceServer
+	registryService       *grpccreds.RegistryGRPCService
 	// dbKeySigner performs control-plane Secure Boot DB digest signing for
 	// resign-mode "remote" nodes via the config delivery /provisioning/sign
 	// endpoint. nil when no server-side KMS/CA is available.
@@ -496,14 +500,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
-			sdnService = &SDNService{}
+			sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 		} else {
 			logger.Info("SDN service initialized (connection deferred to first use)",
 				"ovs_socket", config.OVSSocketPath)
 		}
 	} else {
 		logger.Info("SDN service not available (OVSSocketPath not configured); zone service stub registered")
-		sdnService = &SDNService{}
+		sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 	}
 
 	// Wire the zone service into the SDN gRPC implementation so
@@ -563,10 +567,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 	}
 
-	// Create a default in-memory IPAM allocator. This allows IPAM pool CRUD to
-	// work over all transports even when no persistent backend is configured.
-	// Production deployments replace this with a QuicBaaS-backed allocator.
-	defaultIPAM := ipambackends.NewMemoryBackend()
+	// Every transport serves the one IPAM allocator the application filled at
+	// start: a second one would hide the seeded pools and keep a pool made
+	// through the API out of the configured backend. Without one (the SDN
+	// start built no IPAM) pool CRUD still works, from memory.
+	ipamAllocator := config.IPAMAllocator
+	if ipamAllocator == nil {
+		ipamAllocator = ipambackends.NewMemoryBackend()
+	}
 
 	// Build the local gateway perf backend when the daemon has OVS access.
 	// The perf service measures REAL flow programming (timed
@@ -601,7 +609,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("Gateway LB, NAT64 and perf served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
-	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
+	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(ipamAllocator))...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)
 	}
@@ -787,12 +795,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(caHolder),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(caHolder),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -893,6 +896,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("IDevID gRPC service wired to app.TPM")
 	} else {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
+	}
+	if config.App != nil {
+		idevidService.SetPlatformDir(config.App.PlatformDir)
+		anchor, anchorErr := config.App.PlatformAnchor()
+		if anchorErr != nil {
+			return nil, anchorErr
+		}
+		idevidService.SetPlatformAnchor(anchor)
 	}
 
 	idevidService.SetCASource(caHolder.Get)
@@ -1018,16 +1029,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
 
-	// The network topology names this host by its cluster node id and has the
-	// overlay's tunnels.
-	topologyHostname := ""
-	if config.App != nil {
-		topologyHostname = config.App.Hostname
+	// The network topology names this host by its cluster node id, has the
+	// overlay's tunnels, and reads the other hosts from their records in the
+	// system tenant's store.
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	if storage := platformStorage(config); storage != nil {
+		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
 	}
-	sdnService.setTopologySource(topologySource{
-		host:    func() topology.Identity { return clusterTopologyHost(clusterBackend, topologyHostname) },
-		tunnels: func() []topology.Tunnel { return overlayTopologyTunnels(overlayCtrl) },
-	})
+	sdnService.setTopologySource(topologySrc)
 
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
@@ -1346,9 +1356,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 		// Wire the full gateway QUIC adapter so that IPAM pool CRUD (sub-opcodes
 		// 0x08, 0x0C-0x0F) and zone operations (0x10-0x14) are both served over QUIC.
-		// defaultIPAM is the in-memory allocator created above. zoneSvcInstance may
-		// be nil — zone methods degrade to StatusUnavailable in that case.
-		quicGatewaySvc := newFullGatewayQUICAdapter(defaultIPAM, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
+		// ipamAllocator is the one the gRPC, REST and MCP transports serve.
+		// zoneSvcInstance may be nil — zone methods degrade to
+		// StatusUnavailable in that case.
+		quicGatewaySvc := newFullGatewayQUICAdapter(ipamAllocator, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
 		gatewayQUICHandler := quic.NewGatewayHandler(quicLogger, quicGatewaySvc)
 		// The perf sub-opcodes (0x36-0x38) read the shared gateway service's
 		// perf backend like every other transport; with none wired they
@@ -1697,6 +1708,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -1798,7 +1815,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// every profile path the account stored for the profile's BMC address.
 	var bmcCredStore bmc.CredentialStore
 	if config.App != nil {
-		bmcCredStore = config.App.BMCCredentialStore()
+		// One settler for every path, so that a refused password is known to
+		// all of them.
+		bmcCredStore, err = settlingCredentialStore(config.App.BMCCredentialStore(), service.PublishEvent, logger.Slog())
+		if err != nil {
+			return nil, err
+		}
 	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
@@ -3008,6 +3030,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if d.deviceService != nil {
 		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
 	}
+	if d.sdnService != nil {
+		d.stopTopologyPublisher = d.sdnService.startTopologyPublisher(d.logger)
+	}
 	d.running.Store(true)
 
 	// Attach overlay IPsec to charon behind the floor New installed.
@@ -3121,6 +3146,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3356,6 +3384,9 @@ func (d *Daemon) ForceStop() error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3682,8 +3713,8 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 // serve (and every embedded host) sets it through appbackends.WireSDKBackends
 // with a servicer over the embedded go-quicbaas service, which reads the Raft
 // cluster that service already runs (status, nodes, leader). Leave and Join
-// answer Unavailable because the pinned go-quicbaas has no leave or join seam. The
-// build-tagged *ClusterService is not what is injected here. See #334.
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -4249,6 +4280,21 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
+}
+
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
+	}
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

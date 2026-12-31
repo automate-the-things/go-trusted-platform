@@ -18,7 +18,7 @@ serves:
 | `pkg/vtpm/target.go` | `ResolveTPMTarget` and the target error set — shared with the vTPM feature |
 | `pkg/initrd` | `NewTPMDetector`, `DetectTPMType`, `initrd.SoftwareTPM` — the `auto` detection path |
 | `pkg/api/daemon/tpm_grpc_service.go` | `TPMGRPCService` — the gRPC `TPMService` implementation |
-| `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go` | `IDevIDService` — device identity |
+| `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go`, `idevid_chain.go` | `IDevIDService` — device identity |
 | `pkg/api/daemon/quic_service.go` | opcode dispatch; `handleTPM2Category` |
 | `pkg/api/quic/tpm_handlers.go` | `TPM2Handler`, TPM2 sentinel errors |
 | `sdk/go/wire/quicwire/tpm_opcodes.go` | the `SubOpTPM2*` constants |
@@ -271,6 +271,25 @@ downgrade is invisible in every downstream artefact.
    time the certificates are written, so the TPM would answer
    `TPM_RC_BAD_AUTH`. The store has no `TPM_PT_NV_INDEX_MAX` ceiling
    (`TestCertStoreHasNoNVSizeCeiling`).
+
+   **The issuers of the IDevID certificate are kept next to it.** The
+   certificate store holds the device's own certificate only, so the
+   certificates between it and its root, and the root when it was supplied, go
+   to `identity/idevid-chain.pem` under `platform-dir`: the device certificate
+   first, then each issuer in order. A reader compares the first certificate
+   with the installed one, because an install that does not go through
+   `IDevIDService` leaves the record as it was. `EnrollIdentity` keeps the chain
+   the enrollment server sent; `InstallIDevIDCertificate` keeps the certificates
+   that follow the device certificate in `certificate_pem`, in any order, and
+   refuses a request in which one of them is damaged.
+   `StageIDevIDChain` (`pkg/app/enroll_identity.go`) follows names and
+   signatures from the device certificate upwards and refuses any certificate
+   that is not on that path with `ErrForeignChainCertificate`, before anything is
+   stored. The record is staged in a temporary file and renamed into place once
+   the device certificate is stored. A certificate that comes without issuers is
+   stored and drops the earlier record; `DeleteIDevIDCertificate` removes it. A
+   kept certificate is not a trust anchor, and validity periods are not checked
+   here.
 
    **The EK certificate is placed by size.** `provisionEKCertificate`
    (`pkg/app/tpm_ek_cert_placement.go`) reads `TPM_PT_NV_INDEX_MAX` and

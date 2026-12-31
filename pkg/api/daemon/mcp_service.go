@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -26,6 +27,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +36,7 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -814,7 +818,9 @@ func (p *MCPServiceProvider) DeviceFindBySerial(ctx context.Context, serial stri
 
 // registerMCPDevice stores the device described by a device_register request
 // and returns it with its server-assigned id. Both MCP service providers
-// register through it so the argument-to-field mapping lives in one place.
+// register through it so the argument-to-field mapping lives in one place. A
+// refusal of the device's own values is an invalid argument; any other failure
+// is returned as it came, with the status or the storage error it wraps.
 func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.DeviceRegisterRequest) (*deviceentities.Device, error) {
 	if req == nil || req.Serial == "" {
 		return nil, ErrMissingRequiredField{Field: "serial"}
@@ -827,8 +833,13 @@ func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.D
 		AttestCert: req.AttestCert,
 		SigningPub: req.SigningPub,
 		HashAlgoId: req.HashAlgoID,
+
+		NetworkPortID: req.NetworkPortID,
 	}
 	if err := svc.Create(ctx, dev); err != nil {
+		if deviceclass.Code(err) == codes.InvalidArgument {
+			return nil, deviceStatusError(err)
+		}
 		return nil, err
 	}
 	return dev, nil
@@ -919,16 +930,16 @@ func (p *MCPServiceProvider) DeviceUpdate(ctx context.Context, deviceID string, 
 	if err != nil {
 		return err
 	}
-	dev, err := p.deviceService.Get(ctx, id)
-	if err != nil {
+	// The read answers for an unknown device. Its values are not written back:
+	// Update gets the caller's fields only and merges them, under its lock, into
+	// the record as it is then.
+	if _, err := p.deviceService.Get(ctx, id); err != nil {
 		return deviceStatusError(err)
 	}
-	if model, ok := updates["model"].(string); ok {
-		dev.Model = model
-	}
-	if serial, ok := updates["serial"].(string); ok {
-		dev.Serial = serial
-	}
+	dev := &deviceentities.Device{ID: id}
+	dev.Model, _ = updates["model"].(string)
+	dev.Serial, _ = updates["serial"].(string)
+	dev.NetworkPortID, _ = updates["network_port_id"].(string)
 	return deviceStatusError(p.deviceService.Update(ctx, dev))
 }
 
@@ -1170,6 +1181,15 @@ func (p *MCPServiceProvider) SDNListBridges(ctx context.Context) ([]interface{},
 		result[i] = b
 	}
 	return result, nil
+}
+
+// SDNGetNetworkTopology implements mcp.SDNTopologyProvider. It is the one
+// read sdn_get_topology needs, so the provider hands out no SDN servicer.
+func (p *MCPServiceProvider) SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	if p.sdnService == nil {
+		return nil, mcp.ErrAppServiceNotConfigured{Service: "sdn"}
+	}
+	return p.sdnService.GetNetworkTopology(ctx, req)
 }
 
 // SDNCreateBridge creates an SDN bridge.
@@ -1680,22 +1700,12 @@ func (p *MCPServiceProvider) CAGet(ctx context.Context, serial string, includePE
 	})
 }
 
-// CAList lists certificates.
-func (p *MCPServiceProvider) CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+// CAList lists the page of certificates req names.
+func (p *MCPServiceProvider) CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 	if p.caService == nil {
 		return nil, ErrServiceNotAvailable{Service: "ca"}
 	}
-
-	pageSize := uint32(limit)
-	if pageSize == 0 {
-		pageSize = 50
-	}
-
-	return p.caService.ListCertificates(ctx, &platformv1.ListCertificatesRequest{
-		Pagination: &platformv1.PaginationRequest{
-			PageSize: pageSize,
-		},
-	})
+	return p.caService.ListCertificates(ctx, req)
 }
 
 // CARevoke revokes a certificate.
@@ -2110,29 +2120,48 @@ func (p *MCPServiceProvider) KMSGetKey(ctx context.Context, keyID string, versio
 	return resp.Key, nil
 }
 
-// KMSListKeys lists all keys in the KMS.
-func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error) {
+// KMSListKeys lists the keys of the KMS, sorted by ID, one page at a time. The
+// cursor is the next_cursor of the page before.
+//
+// The key service cuts its answer at a limit and gives no cursor to go on
+// from. So when one answer does not hold every key, the provider reads them all
+// and cuts the page itself, as the gRPC service does.
+func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error) {
 	if p.kmsService == nil {
 		return nil, ErrServiceNotAvailable{Service: "kms"}
 	}
 
-	pageSize := limit
-	if pageSize == 0 {
+	pageSize := min(limit, math.MaxInt32)
+	if pageSize <= 0 {
 		pageSize = 50
 	}
 
-	resp, err := p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{
-		Limit: pageSize,
-	})
+	req := &baasservice.ListKeysRequest{Limit: pageSize}
+	if cursor != "" {
+		req.Limit = math.MaxInt32
+	}
+	resp, err := p.kmsService.ListKeys(ctx, req)
+	if err == nil && resp.HasMore && req.Limit < math.MaxInt32 {
+		resp, err = p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{Limit: math.MaxInt32})
+	}
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "ListKeys", Cause: err}
 	}
 
+	keys := slices.Clone(resp.Keys)
+	slices.SortStableFunc(keys, func(a, b *baasservice.KeyHandle) int {
+		return cmp.Or(cmp.Compare(a.KeyID, b.KeyID), cmp.Compare(a.Version, b.Version))
+	})
+	start, end, nextCursor, hasMore, err := paginateKMSOffset(len(keys), int32(pageSize), cursor)
+	if err != nil {
+		return nil, err
+	}
+
 	return map[string]interface{}{
-		"keys":        resp.Keys,
+		"keys":        keys[start:end],
 		"total_count": resp.TotalCount,
-		"has_more":    resp.HasMore,
-		"next_cursor": resp.NextCursor,
+		"has_more":    hasMore,
+		"next_cursor": nextCursor,
 	}, nil
 }
 
@@ -2728,6 +2757,9 @@ func (m *MCPServiceProvider) ContainerGet(ctx context.Context, id string) (inter
 		m.logger.Error("failed to get container", "container_id", id, "error", err)
 		return nil, ErrContainerNotFound{ContainerID: id}
 	}
+	if !isContainerInstance(instance) {
+		return nil, ErrContainerNotFound{ContainerID: id}
+	}
 
 	return m.instanceToContainerResponse(instance), nil
 }
@@ -2872,7 +2904,9 @@ func attestationReportToMCPResponse(report *computecontainer.AttestationReport) 
 	return result
 }
 
-// instanceToContainerResponse converts a compute.Instance to a container response map.
+// instanceToContainerResponse converts a compute.Instance to a container
+// response map. Its image, labels and started_at carry what the gRPC view
+// (instanceToContainerProto) answers for the same instance.
 func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Instance) map[string]interface{} {
 	if instance == nil {
 		return nil
@@ -2882,13 +2916,22 @@ func (m *MCPServiceProvider) instanceToContainerResponse(instance *compute.Insta
 		"id":         instance.ID,
 		"name":       instance.Name,
 		"state":      string(instance.State),
+		"image":      instance.Metadata["image"],
+		"labels":     map[string]string{},
 		"created_at": instance.CreatedAt.Format(time.RFC3339),
 		"updated_at": instance.UpdatedAt.Format(time.RFC3339),
+	}
+
+	if !instance.StartedAt.IsZero() {
+		response["started_at"] = instance.StartedAt.Format(time.RFC3339)
 	}
 
 	if instance.Config != nil {
 		response["memory"] = instance.Config.Memory
 		response["cpus"] = instance.Config.CPUs
+		if instance.Config.Labels != nil {
+			response["labels"] = instance.Config.Labels
+		}
 	}
 
 	if instance.Metadata != nil {

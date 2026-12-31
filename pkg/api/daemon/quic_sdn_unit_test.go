@@ -310,10 +310,13 @@ func (s *stubOVSClient) AddPort(_ context.Context, bridge, name string) (*ovs.Po
 	return p, nil
 }
 
-func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, _ string) (*ovs.Port, error) {
+func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, _ string, _ map[string]string) (*ovs.Port, error) {
 	return s.AddPort(ctx, bridgeName, portName)
 }
 func (s *stubOVSClient) DeletePort(_ context.Context, _, _ string) error { return nil }
+func (s *stubOVSClient) DeletePortByUUID(_ context.Context, _, _ string) error {
+	return nil
+}
 func (s *stubOVSClient) GetPort(_ context.Context, name string) (*ovs.Port, error) {
 	return &ovs.Port{UUID: "stub-" + name, Name: name}, nil
 }
@@ -331,6 +334,10 @@ func (s *stubOVSClient) SetIngressPolicing(_ context.Context, _ string, _, _ uin
 }
 
 func (s *stubOVSClient) SetEgressShaping(_ context.Context, _ string, _, _ uint64) error {
+	return nil
+}
+
+func (s *stubOVSClient) SetPortRates(_ context.Context, _ string, _ ovs.PortRates) error {
 	return nil
 }
 func (s *stubOVSClient) GetInterface(_ context.Context, name string) (*ovs.Interface, error) {

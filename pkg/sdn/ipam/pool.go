@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"math/big"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -57,6 +58,22 @@ func (pm *PoolManager) ValidatePool(pool *Pool) error {
 	}
 
 	return pool.validateWindow()
+}
+
+// ValidateNewPoolID validates the ID of a pool about to be created. An ID
+// may hold a "/", which REST clients send as %2F, but not a part that path
+// cleaning rewrites. It is not part of ValidatePool, so a pool created
+// before this rule can still be updated.
+func ValidateNewPoolID(id string) error {
+	if id == "" {
+		return ErrInvalidPoolID
+	}
+	for _, part := range strings.Split(id, "/") {
+		if part == "" || part == "." || part == ".." {
+			return &ErrPoolIDUnaddressable{ID: id}
+		}
+	}
+	return nil
 }
 
 // InitializePool sets default values and calculates pool size.
@@ -295,7 +312,6 @@ func (pm *PoolManager) NextAvailableIP(cidr netip.Prefix, allocated map[netip.Ad
 }
 
 // RandomIPInCIDR generates a random IP within a CIDR.
-// This is useful for DHT-based backends to distribute allocations.
 // It avoids network and broadcast addresses for IPv4.
 func RandomIPInCIDR(cidr netip.Prefix) (netip.Addr, error) {
 	if !cidr.IsValid() {

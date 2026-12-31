@@ -17,7 +17,7 @@ over a Unix domain socket**, so gRPC and Unix share a column.
 Embedded column says "yes" where the embedded transport's dispatch table
 (`sdk/go/transport/embedded/dispatch.go`) has the method.
 
-Three gRPC services are in scope here: `SDNService` (30 RPCs, `sdn.proto`),
+Three gRPC services are in scope here: `SDNService` (31 RPCs, `sdn.proto`),
 `OverlayService` (10 RPCs, `overlay.proto`) and `SwitchService` (5 RPCs,
 `switch.proto`), all under `pkg/api/grpc/proto/`. The edge gateway's
 `GatewayService` and `ProxyService` are a separate feature:
@@ -108,15 +108,17 @@ stats act on exactly the flow carrying that cookie (`ovs.ParseFlowID`,
 
 **Set port state applies ingress policing and egress shaping, on every
 transport.** All of them, and the CLI's `--ingress-rate`, `--ingress-burst`,
-`--egress-rate` and `--egress-burst`, go through `SDNService.SetPortState`.
+`--egress-rate` and `--egress-burst`, go through `SDNService.SetPortState`,
+which writes both rates in one transaction (`ovs.Client.SetPortRates`): before
+the state of a port going up, after the state of a port going down.
 
 - `ingress_rate` (bps) and `ingress_burst` (bits) set the interface's Open
-  vSwitch ingress policing (`ovs.Client.SetIngressPolicing`). A zero rate leaves
+  vSwitch ingress policing. A zero rate leaves
   it unchanged. Each must be 0 or a whole multiple of 1000, and a burst needs a
   rate; otherwise the request is refused before anything changes (`400` /
   `InvalidArgument`, `ovs.ErrInvalidPolicing`).
-- `egress_rate` (bps) and `egress_burst` (bits) set the port's egress shaping
-  (`ovs.Client.SetEgressShaping`): a `linux-htb` QoS whose queue 0 carries the
+- `egress_rate` (bps) and `egress_burst` (bits) set the port's egress
+  shaping: a `linux-htb` QoS whose queue 0 carries the
   rate and burst. A zero rate leaves it unchanged; a burst without a rate is
   refused before anything changes (`400` / `InvalidArgument`,
   `ovs.ErrInvalidShaping`).
@@ -152,6 +154,64 @@ pagination. Labels pass, since the daemon ignores them on every transport.
 The SDK's REST transport (`sdk/go/transport/rest/sdn.go`) puts every bridge and
 port ID in the path and refuses an empty one before the call
 (`InvalidArgument`).
+
+### Network topology
+
+One read call answers how the network is built: each host's bridges, the ports
+of each bridge, and the links between bridges and between hosts. It works in a
+cluster and on a single host, and asking any host of a cluster gives the whole
+network.
+
+| Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
+|---|---|---|---|---|---|
+| Get network topology | `GET /api/v1/sdn/topology` | `GetNetworkTopology` | `OpSDNGetTopology` (`0x6A`) | `sdn_get_topology` | yes |
+
+**Arguments.** `pagination` only, and all of it is optional. A page holds hosts:
+
+| Field | Meaning |
+|---|---|
+| `page` | From 1; 0 is the first page. A page past the end has no hosts |
+| `page_size` | Hosts on a page; 0 gives every host |
+| `sort_by` | `id` or `name`; any other value is `InvalidArgument`. Without it the hosts are in ascending order of their id |
+| `ascending` | Read when `sort_by` is set; false is descending |
+
+**Answer.** `topology` has `hosts`, `links` and `pagination`. The links are those
+with an end on a host of the page.
+
+| Message | Fields |
+|---|---|
+| Host | `id` (the cluster node id, or the host's name when it is in no cluster), `name`, `state` (answering or not answering), `read_at` (when its switch was read), `bridges` |
+| Bridge | `id`, `name`, `ports`, `port_count`, `flow_count` |
+| Port | `id`, `name`, `type` (the Open vSwitch interface type, or `bond`), `status`, `vlan` (0 for none), and what is behind it: `instance_id`, `instance_kind` (`vm`, `container` or `device`) and `tenant_id`, read from the port's `external_ids` and empty when it has none |
+| Link | `kind` (patch pair, tunnel port of the switch, or tunnel of the platform's overlay), `segment` (VNI or key, 0 for none), `state`, and the ends `a` and `b`, each with `host_id`, `bridge`, `port` and `address` |
+
+A link is up, down (one of its ends is down), open (only one end is known) or
+unspecified (the switch does not tell). `a` is always a known end. On an open
+link `b` holds only what `a` says of it: the peer a patch port names, or a
+tunnel's far address.
+
+**Hosts that do not answer.** The host that is asked reads its own switch during
+the call. Every other member of the cluster keeps a record of its part, written
+when it changes and at least every 30 seconds, and the answer is put together
+from those records. A member whose record is absent or more than 90 seconds old
+is listed as not answering, with what its last record had.
+
+**Permission.** The call needs `sdn:read` on every transport. What it answers
+depends on the caller's tenant (`topology.Filter` in `pkg/sdn/topology`):
+
+- A caller of the system tenant gets the network of every tenant. For a client
+  certificate, the certificate's stored user must have `sdn:read`.
+- The host's own operator on the Unix socket (root, or the user platformd runs
+  as) gets the network of every tenant.
+- A caller of another tenant gets only the ports that carry its tenant id, the
+  bridges those ports are on, without `port_count` and `flow_count`, and the
+  hosts of those bridges, without `name`. It gets a link only when each known end
+  is one of its own ports, and without the `address` of the ends. A host with
+  none of its ports is left out.
+
+**Errors.** `Unavailable` when Open vSwitch is not configured or not reachable on
+the asked host, or when that host cannot read the cluster's members or their
+records.
 
 ---
 
@@ -396,7 +456,7 @@ category and the third is a top-level opcode. A client that sends `0x01` at top
 level gets a liveness check, not overlay status. The
 category is what keeps equal values apart.
 
-`0x40`–`0x4F` and `0xB0`–`0xB4` are top-level SDN opcodes with no category
+`0x40`–`0x4F`, `0x6A` and `0xB0`–`0xB4` are top-level SDN opcodes with no category
 indirection.
 
 ---

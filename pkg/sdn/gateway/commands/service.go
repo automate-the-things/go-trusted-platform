@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -255,6 +256,9 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		return err
 	}
 	defer closeGatewayRuntime(gw, logger)
+	if err := connectRIB(gw.GetConfig(), hosted, opts.socket); err != nil {
+		return err
+	}
 
 	// The management VPN's leases live in this child's gateway, so the
 	// control plane's record of them and the revocation journal are wired
@@ -269,7 +273,7 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		}
 	}
 
-	services, err := datapathServices(def, gw)
+	services, err := liveServices(def, gw)
 	if err != nil {
 		return err
 	}
@@ -283,6 +287,7 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 	}
 	server := ipc.NewServer(gw, withIdentity(servicePolicy(def, opts, cfg.Process), def, identity))
 	server.SetServices(services)
+	server.KeepDesired(def.DesiredPath(cfg.DataDir), gw.AppliedDesired, logger)
 	// The planes start with the child and before the socket is bound, so
 	// the first peer RPC finds them up; one that fails to start is reported
 	// to the supervisor with the services.
@@ -326,6 +331,13 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		// supervisor over the control socket, never through the notify one.
 		notifySupervisor(logger, def.Name, "STATUS="+def.Name+": services failed to start")
 	} else {
+		// A kept configuration that is damaged does not keep the services
+		// down: the control plane's document replaces it, and Status carries
+		// the reason until then.
+		if err := server.RestoreDesired(ctx); err != nil {
+			logger.Error("Kept desired config is not applied",
+				slog.String("process", def.Name), slog.Any("error", err))
+		}
 		logger.Info("Supervised services started",
 			slog.String("process", def.Name), slog.Any("services", hosted))
 		notifySupervisor(logger, def.Name, "READY=1")
@@ -435,16 +447,18 @@ func vpnLeaseControl(ctx context.Context, cfg *ServeConfig, gw *gateway.Gateway,
 // servicePolicy admits the supervisor to the control service. Only the
 // datapath process also admits the service account, through which the
 // parser processes reach the kernel state they may not program themselves;
-// a parser process admits no other parser. Only the `wireguard` process
+// a parser process admits no other parser. platformd's accounts are admitted
+// by the two processes that serve it live: the datapath process and the
+// routing process, which runs the BGP speaker. Only the `wireguard` process
 // serves the VPN plane (VPNPlaneService).
 func servicePolicy(def process.Definition, opts serviceOptions, settings *process.Settings) ipc.Policy {
 	// Only the wireguard child's socket admits VPNPlaneService (ruling 942).
 	policy := ipc.Policy{ControlUIDs: []uint32{opts.supervisorUID}, VPNPlane: def.Name == process.WireGuardProcess}
 	if def.Class == process.ClassKernel {
 		policy.DatapathUIDs = []uint32{opts.uid}
-		if settings != nil {
-			policy.PlatformUIDs = settings.PlatformUIDs
-		}
+	}
+	if settings != nil && (def.Class == process.ClassKernel || hostsTransit(def)) {
+		policy.PlatformUIDs = settings.PlatformUIDs
 	}
 	// Ruling 942: VPNPlaneService is served only on the `wireguard`
 	// process's socket, the process that owns the hub device; the vpn
@@ -454,30 +468,49 @@ func servicePolicy(def process.Definition, opts serviceOptions, settings *proces
 }
 
 // withIdentity puts policy in identity mode when identity is non-nil: the
-// supervisor is the parent's pidfd, never a uid, and the processes that
-// follow def are the peers admitted beside it (the vpn process on the
-// wireguard socket). A nil identity leaves policy in uid mode.
+// supervisor is the parent's pidfd, never a uid, and the processes def admits
+// are the peers beside it: the vpn process on the wireguard socket, the route
+// producers on the rib socket. A nil identity leaves policy in uid mode, in
+// which no route producer is admitted.
 func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Identity) ipc.Policy {
 	if identity == nil {
 		return policy
 	}
 	policy.Identity = identity
-	policy.VPNPeers = nil
-	for _, other := range process.Definitions() {
-		if other.Follows == def.Name {
-			policy.VPNPeers = append(policy.VPNPeers, other.Name)
+	policy.VPNPeers, policy.RouteProducers = nil, nil
+	if policy.VPNPlane {
+		policy.VPNPeers = def.Admits
+	}
+	if def.Name == process.RIBProcess {
+		policy.RouteProducers = make(map[string]rib.Producer, len(def.Admits))
+		for _, other := range process.Definitions() {
+			if producer, ok := other.Producer(); ok && slices.Contains(def.Admits, other.Name) {
+				policy.RouteProducers[other.Name] = producer
+			}
 		}
 	}
 	return policy
 }
 
-// datapathServices is what the datapath child serves platformd live on
-// GatewayServicesService (#660): the gateway's load balancer and NAT64, and
-// a perf service on the runtime's OVS client. Every other process serves
-// none, so those calls refuse with ErrServiceNotActive.
-func datapathServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
+// hostsTransit reports whether def is the process that runs the BGP speaker.
+func hostsTransit(def process.Definition) bool {
+	return slices.Contains(def.Services, gateway.ServiceTransit)
+}
+
+// liveServices is what a child serves live on GatewayServicesService (#660)
+// and RouteService. The datapath child serves the gateway's load balancer and
+// NAT64, and a perf service on the runtime's OVS client; the routing child,
+// and no other, serves BGP; the rib child serves its route owner. Every other
+// parser serves none, so those calls refuse with ErrServiceNotActive.
+func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
+	if hostsTransit(def) {
+		return ipc.Services{BGP: gw}, nil
+	}
 	if def.Class != process.ClassKernel {
 		return ipc.Services{}, nil
+	}
+	if def.Name == process.RIBProcess {
+		return ipc.Services{Routes: func() (ipc.RouteOwner, error) { return gw.RouteOwner() }}, nil
 	}
 	services := ipc.Services{LoadBalancer: gw, NAT64: gw}
 	rt := gw.GetConfig().Runtime

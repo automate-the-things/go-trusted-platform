@@ -52,7 +52,8 @@ type DisklessRootOptions struct {
 	SizeMB int
 	// WorkDir holds the scratch image and its mount point.
 	WorkDir string
-	// OutputDir receives rootfs.squashfs, rootfs.verity and rootfs.roothash.
+	// OutputDir receives rootfs.squashfs, rootfs.verity, rootfs.roothash and
+	// the boot parts in DisklessBootPartsDir.
 	OutputDir string
 	// SourceDateEpoch is every timestamp in the squashfs.
 	SourceDateEpoch int64
@@ -67,12 +68,17 @@ type DisklessRootOptions struct {
 	assemble func(ctx context.Context, opts AssembleOptions) (*AssembleResult, error)
 	// allocateLoop returns a free loop device; nil means loop-control.
 	allocateLoop func() (string, error)
+	// bootParts makes the boot parts from the installed tree in dir; nil means
+	// writeDisklessBootParts.
+	bootParts func(ctx context.Context, tree installer.BootTree, dir string, epoch int64) error
 }
 
 // DisklessRoot is the generated squashfs root and its dm-verity hash tree.
 type DisklessRoot struct {
 	RootFS string
 	Verity string
+	// Boot are the files the root's boot image is put together from.
+	Boot DisklessBootParts
 	// Manifest is what the build states about them; the host signs it.
 	Manifest disklessroot.Manifest
 }
@@ -159,6 +165,10 @@ func GenerateDisklessRoot(ctx context.Context, opts DisklessRootOptions) (*Diskl
 	if allocateLoop == nil {
 		allocateLoop = func() (string, error) { return allocateLoopDevice(loopControlPath) }
 	}
+	bootParts := opts.bootParts
+	if bootParts == nil {
+		bootParts = writeDisklessBootParts
+	}
 	for _, dir := range []string{opts.WorkDir, opts.OutputDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, &StageError{Step: "creating " + dir, Err: err}
@@ -166,8 +176,9 @@ func GenerateDisklessRoot(ctx context.Context, opts DisklessRootOptions) (*Diskl
 	}
 
 	image := filepath.Join(opts.WorkDir, disklessImageFile)
+	installConfig := disklessInstallConfig(opts.Config)
 	if _, err := assemble(ctx, AssembleOptions{
-		Config: disklessInstallConfig(opts.Config),
+		Config: installConfig,
 		Output: image,
 		SizeMB: opts.SizeMB,
 		Runner: run,
@@ -179,8 +190,16 @@ func GenerateDisklessRoot(ctx context.Context, opts DisklessRootOptions) (*Diskl
 		RootFS: filepath.Join(opts.OutputDir, disklessroot.RootFSFile),
 		Verity: filepath.Join(opts.OutputDir, disklessroot.VerityFile),
 	}
-	if err := squashImageRoot(ctx, run, allocateLoop, image, filepath.Join(opts.WorkDir, "root"), out.RootFS, opts.SourceDateEpoch); err != nil {
+	bootDir := filepath.Join(opts.OutputDir, DisklessBootPartsDir)
+	afterPack := func(tree string) error {
+		return bootParts(ctx, installer.BootTree{Dir: tree, Config: installConfig, Logger: logger}, bootDir, opts.SourceDateEpoch)
+	}
+	if err := squashImageRoot(ctx, run, allocateLoop, image, filepath.Join(opts.WorkDir, "root"), out.RootFS, opts.SourceDateEpoch, afterPack); err != nil {
 		return nil, err
+	}
+	var err error
+	if out.Boot, err = disklessBootPartsIn(bootDir); err != nil {
+		return nil, &StageError{Step: "reading the boot parts", Err: err}
 	}
 	if err := os.Remove(image); err != nil {
 		return nil, &StageError{Step: "removing the scratch image", Err: err}
@@ -230,9 +249,11 @@ func disklessInstallConfig(base *installer.Config) *installer.Config {
 }
 
 // squashImageRoot attaches the image's root partition, makes the installed
-// tree diskless, checks it boots, and packs it into rootfs. The partition is
-// unmounted and detached whatever happens.
-func squashImageRoot(ctx context.Context, run runner.Runner, allocateLoop func() (string, error), image, mountDir, rootfs string, epoch int64) error {
+// tree diskless, checks it boots, and packs it into rootfs. afterPack then
+// gets the mounted tree, which is not packed again: what it changes there
+// does not reach rootfs. The partition is unmounted and detached whatever
+// happens.
+func squashImageRoot(ctx context.Context, run runner.Runner, allocateLoop func() (string, error), image, mountDir, rootfs string, epoch int64, afterPack func(tree string) error) error {
 	offset, size, err := rootPartitionExtent(image)
 	if err != nil {
 		return &StageError{Step: "reading the scratch image's partition table", Err: err}
@@ -244,15 +265,16 @@ func squashImageRoot(ctx context.Context, run runner.Runner, allocateLoop func()
 	if _, err := run(ctx, "losetup", "--offset", strconv.FormatInt(offset, 10), "--sizelimit", strconv.FormatInt(size, 10), loop, image); err != nil {
 		return &StageError{Step: "attaching the root partition", Err: err}
 	}
-	err = squashMountedRoot(ctx, run, loop, mountDir, rootfs, epoch)
+	err = squashMountedRoot(ctx, run, loop, mountDir, rootfs, epoch, afterPack)
 	if _, detachErr := run(context.WithoutCancel(ctx), "losetup", "--detach", loop); detachErr != nil && err == nil {
 		err = &StageError{Step: "detaching the root partition", Err: detachErr}
 	}
 	return err
 }
 
-// squashMountedRoot mounts the attached root partition and packs it.
-func squashMountedRoot(ctx context.Context, run runner.Runner, loop, mountDir, rootfs string, epoch int64) error {
+// squashMountedRoot mounts the attached root partition, packs it and hands
+// the tree to afterPack.
+func squashMountedRoot(ctx context.Context, run runner.Runner, loop, mountDir, rootfs string, epoch int64, afterPack func(tree string) error) error {
 	if err := os.MkdirAll(mountDir, 0o755); err != nil {
 		return &StageError{Step: "creating the root mount point", Err: err}
 	}
@@ -262,8 +284,10 @@ func squashMountedRoot(ctx context.Context, run runner.Runner, loop, mountDir, r
 	err := lockRootAccounts(mountDir)
 	if err != nil {
 		err = &StageError{Step: "locking the installed root's accounts", Err: err}
-	} else {
-		err = packRoot(ctx, run, mountDir, rootfs, epoch)
+	} else if err = packRoot(ctx, run, mountDir, rootfs, epoch); err == nil {
+		if err = afterPack(mountDir); err != nil {
+			err = &StageError{Step: "making the boot parts", Err: err}
+		}
 	}
 	if _, umountErr := run(context.WithoutCancel(ctx), "umount", mountDir); umountErr != nil && err == nil {
 		err = &StageError{Step: "unmounting the root partition", Err: umountErr}
@@ -473,6 +497,9 @@ func (s *StagedMedia) BuildDisklessRoot(ctx context.Context, outDir, manifestDir
 	out := &DisklessRoot{
 		RootFS: filepath.Join(absOut, disklessroot.RootFSFile),
 		Verity: filepath.Join(absOut, disklessroot.VerityFile),
+	}
+	if out.Boot, err = disklessBootPartsIn(filepath.Join(absOut, DisklessBootPartsDir)); err != nil {
+		return nil, &StageError{Step: "reading the boot parts", Err: err}
 	}
 	hashFile := filepath.Join(absOut, DisklessRootHashFile)
 	hashBytes, err := os.ReadFile(hashFile)

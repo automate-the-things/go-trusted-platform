@@ -149,6 +149,7 @@ func LoadInstallConfig(path string) (*Config, error) {
 	// Convert security configuration
 	config.EnableTPMSealing = yamlConfig.Security.TPM.Enabled
 	config.PCRs = yamlConfig.Security.TPM.SealPCRs
+	config.SeedTrustKey = yamlConfig.Security.SeedTrustKey
 
 	// Set default PCRs if TPM enabled but no PCRs specified
 	if config.EnableTPMSealing && len(config.PCRs) == 0 {
