@@ -14,12 +14,14 @@ import (
 )
 
 // withFIPSActivation puts the keyslot policy in the wanted state for one test
-// through the kernel indicator. A test of the inactive policy is skipped in a
-// process whose Go module runs in FIPS mode, where the policy is always active.
+// through the kernel indicator. The policy is always active in a process whose
+// Go module runs in FIPS mode, so a test of the inactive policy has to start
+// with inModuleMode(t, false), which runs it in a process where it is not.
 func withFIPSActivation(t *testing.T, enabled bool) {
 	t.Helper()
 	if !enabled && fips140.Enabled() {
-		t.Skip("the Go cryptographic module is in FIPS mode, so the keyslot policy cannot be inactive")
+		t.Fatal("the Go cryptographic module is in FIPS mode, so the keyslot policy cannot be inactive: " +
+			"start the top-level test with `if !inModuleMode(t, false) { return }`")
 	}
 	withKernelIndicator(t, enabled)
 }

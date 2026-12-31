@@ -184,6 +184,9 @@ func TestGetHash(t *testing.T) {
 }
 
 func TestGetHashWithDefault(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	tests := []struct {
@@ -210,6 +213,9 @@ func TestGetHashWithDefault(t *testing.T) {
 }
 
 func TestValidateKDF(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	tests := []struct {
@@ -253,6 +259,9 @@ func TestValidateKDF(t *testing.T) {
 }
 
 func TestValidateKDFAllCases(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	// Ensure all valid KDF types are tested
@@ -298,6 +307,9 @@ func TestValidateHash(t *testing.T) {
 	// SHA-1 is valid ONLY outside FIPS, so pin the mode: on a FIPS-enabled
 	// build host this table would otherwise fail — in exactly the environment
 	// this change exists to support.
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	tests := []struct {
@@ -326,6 +338,9 @@ func TestValidateHash(t *testing.T) {
 }
 
 func TestValidateHashAllCases(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	// Test all valid hash algorithms

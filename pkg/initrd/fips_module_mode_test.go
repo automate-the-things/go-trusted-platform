@@ -121,12 +121,16 @@ func TestModuleMode_KeyslotsUsePBKDF2(t *testing.T) {
 	}
 }
 
-func TestModuleMode_BothOff_KeyslotsUseArgon2id(t *testing.T) {
+// TestModuleMode_Off_KeyslotsFollowTheKernel: with the Go module out of FIPS
+// mode the kernel of the host decides, argon2id outside its FIPS mode and
+// PBKDF2 in it.
+func TestModuleMode_Off_KeyslotsFollowTheKernel(t *testing.T) {
 	if !inModuleMode(t, false) {
 		return
 	}
 	if fips.IsEnabled() {
-		t.Skip("the kernel of this host is in FIPS mode")
+		assertKeyslotKDFs(t, fips.KDFPBKDF2)
+		return
 	}
 	assertKeyslotKDFs(t, fips.KDFArgon2id)
 }

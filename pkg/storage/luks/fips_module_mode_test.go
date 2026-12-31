@@ -168,14 +168,14 @@ func TestModuleMode_ExplicitUnapprovedRefused(t *testing.T) {
 	}
 }
 
-// TestModuleMode_BothOff_ChangesNothing: go-luks2's argon2id default stays.
-func TestModuleMode_BothOff_ChangesNothing(t *testing.T) {
+// TestModuleMode_Off_FollowsTheKernel: with the Go module out of FIPS mode the
+// kernel of the host decides. Outside its FIPS mode go-luks2's argon2id default
+// stays and the caller's values pass through; in it an unset KDF becomes PBKDF2
+// and an explicit argon2id is refused.
+func TestModuleMode_Off_FollowsTheKernel(t *testing.T) {
 	t.Parallel()
 	if !inModuleMode(t, false) {
 		return
-	}
-	if fips.IsEnabled() {
-		t.Skip("the kernel of this host is in FIPS mode")
 	}
 	h, err := NewCryptsetupHandlerImpl(nil, nil)
 	if err != nil {
@@ -184,6 +184,20 @@ func TestModuleMode_BothOff_ChangesNothing(t *testing.T) {
 	path := blankImage(t)
 	if err := h.Format(context.Background(), path, []byte("module-mode-passphrase"), &FormatOptions{Argon2Memory: 64 << 10}); err != nil {
 		t.Fatalf("Format: %v", err)
+	}
+	if fips.IsEnabled() {
+		wantKDFs(t, path, map[string]string{"0": fips.KDFPBKDF2})
+
+		kdf, hash := "", ""
+		if err := applyFIPSKeyslotPolicy(&kdf, &hash); err != nil || kdf != fips.KDFPBKDF2 || hash != fips.HashSHA256 {
+			t.Errorf("add-key policy of unset values = %q/%q, %v; want %q/%q", kdf, hash, err, fips.KDFPBKDF2, fips.HashSHA256)
+		}
+		kdf, hash = fips.KDFArgon2id, ""
+		var refused fips.ErrKDFNotApproved
+		if err := applyFIPSKeyslotPolicy(&kdf, &hash); !errors.As(err, &refused) {
+			t.Errorf("add-key policy(argon2id) = %v, want ErrKDFNotApproved", err)
+		}
+		return
 	}
 	wantKDFs(t, path, map[string]string{"0": fips.KDFArgon2id})
 

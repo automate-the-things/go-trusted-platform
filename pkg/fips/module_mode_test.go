@@ -21,13 +21,17 @@ const moduleModeChildEnv = "GTP_FIPS_MODULE_MODE_CHILD"
 // inModuleMode reports whether the calling top-level test should run its body
 // in this process. The Go cryptographic module reads GODEBUG=fips140 once, at
 // program start, so the test runs again in a child test binary with the wanted
-// mode; the parent fails when the child fails, and gets false.
+// mode; the parent fails when the child fails, and gets false. A process whose
+// module is already out of FIPS mode runs a test of that mode itself.
 func inModuleMode(t *testing.T, enabled bool) bool {
 	t.Helper()
 	if os.Getenv(moduleModeChildEnv) == "1" {
 		if fips140.Enabled() != enabled {
 			t.Fatalf("child: fips140.Enabled() = %v, want %v", fips140.Enabled(), enabled)
 		}
+		return true
+	}
+	if !enabled && !fips140.Enabled() {
 		return true
 	}
 	mode := "off"
