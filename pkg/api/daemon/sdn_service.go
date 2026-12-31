@@ -3204,16 +3204,12 @@ func (s *SDNService) rollbackTAPPort(ctx context.Context, client ovs.ClientInter
 	if err == nil && port.ExternalIDs[tapIfindexKey] == cleanup.port.ExternalIDs[tapIfindexKey] {
 		err = client.DeletePortByUUID(ctx, cleanup.bridgeName, port.UUID)
 	}
-	switch {
-	case err == nil:
-		// The port was detached, or another one had the name and the
-		// insert was refused.
-		return s.finishTAPCleanup(name, s.removeTAP)
-	case errors.Is(err, ovs.ErrPortNotFound), errors.Is(err, ovs.ErrBridgeNotFound):
-		return s.finishTAPCleanup(name, s.removeDetachedTAP(ctx, client))
-	default:
+	if err != nil && !errors.Is(err, ovs.ErrPortNotFound) && !errors.Is(err, ovs.ErrBridgeNotFound) {
 		return fmt.Errorf("the TAP device stays until the port is deleted: %w", err)
 	}
+	// Another port may have the name, and with it the device: the device and
+	// its record stay until that port is gone.
+	return s.finishTAPCleanup(name, s.removeDetachedTAP(ctx, client))
 }
 
 // removeDetachedTAP is removeTAP for a device that may carry a new port: such

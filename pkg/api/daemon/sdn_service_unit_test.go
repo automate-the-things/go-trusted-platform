@@ -1088,7 +1088,7 @@ func TestSDNServiceUnit_AddPort_RollbackKeepsAnAttachedTAP(t *testing.T) {
 		deletes int
 	}{
 		"insert refused":                    {answer: errors.New("constraint violation")},
-		"another port has the name":         {answer: ovs.ErrPortExists, live: &ovs.Port{UUID: "uuid-other", Name: "tap0"}},
+		"another port has the name":         {answer: ovs.ErrPortExists, live: &ovs.Port{UUID: "uuid-other", Name: "tap0"}, stays: true},
 		"port committed":                    {answer: lost, live: tapPort(), deletes: 1},
 		"port committed, detach unanswered": {answer: lost, live: tapPort(), deletes: 1, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnDeletePort(failDelete(lost)) }},
 		"switch gone":                       {answer: lost, stays: true, setup: func(m *ConfigurableMockOVSClient) { m.OnGetPort(unanswered) }},
