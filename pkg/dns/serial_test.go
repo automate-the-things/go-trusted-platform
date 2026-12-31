@@ -42,7 +42,7 @@ func serialConfig() *Config {
 		Logger:            logging.DefaultLogger(),
 		AllowRegistration: true,
 		ZoneSubdomains:    true,
-		PrivateIPv4:       "10.0.0.9",
+		PrivateIPv4:       "198.18.0.9",
 		InternalServer:    &InternalServer{Zone: entities.Zone{Name: serialZone}},
 	}
 }
@@ -70,7 +70,7 @@ func serialTestZone(name string, serial uint32) *entities.Zone {
 				Name: name, MName: "ns1." + name, RName: "hostmaster." + name, Serial: serial,
 				Refresh: 86400, Retry: 7200, Expire: 86400, MinimumTTL: 3600, TTL: 3600,
 			},
-			ARecords: []*entities.ARecord{{Name: "ns1." + name, Value: "10.0.0.1", TTL: 3600}},
+			ARecords: []*entities.ARecord{{Name: "ns1." + name, Value: "198.18.0.1", TTL: 3600}},
 		},
 	}
 }
@@ -138,14 +138,14 @@ func TestSerial_RecordChangeRaisesByOne(t *testing.T) {
 			require.NoError(t, svc.SaveAndSign(ctx, zone))
 		}},
 		{"Register", serialZone, func(t *testing.T) {
-			_, err := svc.Register(ctx, "device.example.internal", "10.0.0.7")
+			_, err := svc.Register(ctx, "device.example.internal", rfc1918TestAddr)
 			require.NoError(t, err)
 		}},
 		{"RegisterWebservice", serialZone, func(t *testing.T) {
 			require.NoError(t, svc.RegisterWebservice(ctx, "api.example.internal"))
 		}},
 		{"RegisterWithNetworkZone", subZone, func(t *testing.T) {
-			require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "10.0.0.7"))
+			require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "198.18.0.7"))
 		}},
 	}
 	raises := map[string]uint32{"AddRecord with another TTL": 3}
@@ -168,7 +168,7 @@ func TestSerial_UnchangedDataKeepsIt(t *testing.T) {
 	require.NoError(t, svc.AddTLSARecord(ctx, serialZone, tlsa("abcdef01")))
 	require.NoError(t, svc.AddRecord(ctx, "www.example.internal.", "A", "192.0.2.1", 300))
 	require.NoError(t, svc.RegisterWebservice(ctx, "api.example.internal"))
-	require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "10.0.0.7"))
+	require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "198.18.0.7"))
 	other := newCreateTestService(t, svc.params.Datastore, "tenant-b")
 	other.params.Config.Logger = logging.DefaultLogger()
 
@@ -183,7 +183,7 @@ func TestSerial_UnchangedDataKeepsIt(t *testing.T) {
 			require.NoError(t, svc.RegisterWebservice(ctx, "api.example.internal"))
 		},
 		"same device": func(t *testing.T) {
-			require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "10.0.0.7"))
+			require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "198.18.0.7"))
 		},
 		"zone saved as read": func(t *testing.T) { editZone(t, svc, func(*entities.Zone) {}) },
 		"description": func(t *testing.T) {
@@ -238,7 +238,7 @@ func TestSerial_NeverGoesDown(t *testing.T) {
 	assert.Equal(t, serialStart, storedSerial(t, svc, serialZone))
 
 	changed := serialTestZone(serialZone, 1)
-	changed.RecordSet.ARecords[0].Value = "10.0.0.2"
+	changed.RecordSet.ARecords[0].Value = "198.18.0.2"
 	require.NoError(t, svc.Save(ctx, changed))
 	assert.Equal(t, serialStart+1, storedSerial(t, svc, serialZone))
 
@@ -300,11 +300,11 @@ func TestSerial_ParallelCallsLoseNoRaise(t *testing.T) {
 				return svc.AddTLSARecord(ctx, serialZone, NewTLSARecord(serialTLSA, 2, 1, 1, fmt.Sprintf("abcd%02x", i), 3600))
 			},
 			func() error {
-				_, err := svc.Register(ctx, fmt.Sprintf("d%d.example.internal", i), "10.0.0.7")
+				_, err := svc.Register(ctx, fmt.Sprintf("d%d.example.internal", i), rfc1918TestAddr)
 				return err
 			},
 			func() error {
-				return svc.RegisterWithNetworkZone(ctx, fmt.Sprintf("d%d", i), "lab", "10.0.0.7")
+				return svc.RegisterWithNetworkZone(ctx, fmt.Sprintf("d%d", i), "lab", "198.18.0.7")
 			},
 		} {
 			wg.Go(func() { errs <- call() })
@@ -344,7 +344,7 @@ func TestSerial_AnswerTransferAndSignature(t *testing.T) {
 	}
 
 	require.NoError(t, svc.AddRecord(ctx, "www.example.internal.", "A", "192.0.2.1", 300))
-	require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "10.0.0.7"))
+	require.NoError(t, svc.RegisterWithNetworkZone(ctx, "device", "lab", "198.18.0.7"))
 
 	for _, name := range []string{serialZone, subZone} {
 		zone, err := svc.Zone(ctx, name)
@@ -445,7 +445,7 @@ func TestSerial_RestartNeverLowersIt(t *testing.T) {
 	assert.Equal(t, serialStart, serial())
 
 	changed := serialTestZone(serialZone, 7)
-	changed.RecordSet.ARecords[0].Value = "10.0.0.2"
+	changed.RecordSet.ARecords[0].Value = "198.18.0.2"
 	require.NoError(t, Save(ctx, changed))
 	assert.Equal(t, serialStart+1, serial())
 }
