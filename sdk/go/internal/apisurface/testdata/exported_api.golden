@@ -811,6 +811,7 @@ sdk/go/services/bmc.Client type struct
 sdk/go/services/bmc.Client.CreateUser method (*Client) func(context.Context, uint64, *User, string) (uint32, error)
 sdk/go/services/bmc.Client.DeleteUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.DisableUser method (*Client) func(context.Context, uint64, uint32) error
+sdk/go/services/bmc.Client.DiscoverMACs method (*Client) func(context.Context, uint64) ([]string, error)
 sdk/go/services/bmc.Client.EnableUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.EnrollBMC method (*Client) func(context.Context, uint64, *EnrollOptions) (*EnrollResult, error)
 sdk/go/services/bmc.Client.GetBootDevice method (*Client) func(context.Context, uint64) (BootDevice, error)
@@ -833,6 +834,7 @@ sdk/go/services/bmc.Client.SetUserPassword method (*Client) func(context.Context
 sdk/go/services/bmc.Client.SetUserPrivilege method (*Client) func(context.Context, uint64, uint32, uint32, Privilege) error
 sdk/go/services/bmc.Client.UnmountISO method (*Client) func(context.Context, uint64) error
 sdk/go/services/bmc.Client.VirtualMediaStatus method (*Client) func(context.Context, uint64) (*VirtualMediaInfo, error)
+sdk/go/services/bmc.DiscoverMACsReplyWindow const = 15 * time.Minute
 sdk/go/services/bmc.EnrollOptions type struct
 sdk/go/services/bmc.EnrollOptions.DANEPublish field *bool
 sdk/go/services/bmc.EnrollOptions.DNSRegister field *bool
@@ -865,6 +867,11 @@ sdk/go/services/bmc.ErrCertificateFailed.Cause field error
 sdk/go/services/bmc.ErrCertificateFailed.Error method (*ErrCertificateFailed) func() string
 sdk/go/services/bmc.ErrCertificateFailed.ProfileID field uint64
 sdk/go/services/bmc.ErrCertificateFailed.Unwrap method (*ErrCertificateFailed) func() error
+sdk/go/services/bmc.ErrDiscoverMACsFailed type struct
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Cause field error
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Error method (*ErrDiscoverMACsFailed) func() string
+sdk/go/services/bmc.ErrDiscoverMACsFailed.ProfileID field uint64
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Unwrap method (*ErrDiscoverMACsFailed) func() error
 sdk/go/services/bmc.ErrEnrollFailed type struct
 sdk/go/services/bmc.ErrEnrollFailed.Cause field error
 sdk/go/services/bmc.ErrEnrollFailed.Error method (*ErrEnrollFailed) func() string
@@ -7434,6 +7441,7 @@ sdk/go/wire/quicwire.BGPStatusInfo.Uptime field int64
 sdk/go/wire/quicwire.BMCSubCreateUser const byte = 0x14
 sdk/go/wire/quicwire.BMCSubDeleteUser const byte = 0x15
 sdk/go/wire/quicwire.BMCSubDisableUser const byte = 0x19
+sdk/go/wire/quicwire.BMCSubDiscoverMACs const byte = 0x1A
 sdk/go/wire/quicwire.BMCSubEnableUser const byte = 0x18
 sdk/go/wire/quicwire.BMCSubEnroll const byte = 0x01
 sdk/go/wire/quicwire.BMCSubGetBootDevice const byte = 0x09

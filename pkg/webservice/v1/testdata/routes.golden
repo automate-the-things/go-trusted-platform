@@ -104,6 +104,7 @@ GET /api/v1/attestation/reports/{device_id}
 GET /api/v1/attestation/verdicts
 GET /api/v1/bmc/{profileID:[0-9]+}/boot-device
 GET /api/v1/bmc/{profileID:[0-9]+}/cert
+GET /api/v1/bmc/{profileID:[0-9]+}/macs
 GET /api/v1/bmc/{profileID:[0-9]+}/power
 GET /api/v1/bmc/{profileID:[0-9]+}/provision
 GET /api/v1/bmc/{profileID:[0-9]+}/sensors

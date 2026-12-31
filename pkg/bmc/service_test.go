@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -403,6 +404,54 @@ func TestService_GetSystemInfo(t *testing.T) {
 	}
 	if info.Manufacturer != "Supermicro" {
 		t.Errorf("Manufacturer = %q, want %q", info.Manufacturer, "Supermicro")
+	}
+}
+
+func TestService_DiscoverMACs(t *testing.T) {
+	macs := []string{"00:25:90:00:02:AA", "00:25:90:00:02:AB"}
+	host, port, ts := startTLSMux(t, multiNICRedfishMux(macs))
+	t.Cleanup(ts.Close)
+	config := &Config{Address: host, Port: port, Protocol: ProtocolRedfish, TLS: tlsProviderFromTLSServer(ts)}
+	svc := newTestService(t, NewMockClient(), map[uint64]*Config{1: config})
+	t.Cleanup(func() { svc.Close() })
+
+	want, err := DiscoverMACs(context.Background(), config, newTestLogger())
+	if err != nil {
+		t.Fatalf("DiscoverMACs: %v", err)
+	}
+	got, err := svc.DiscoverMACs(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("Service.DiscoverMACs: %v", err)
+	}
+	if len(got) != len(macs) || !slices.Equal(got, want) {
+		t.Errorf("addresses = %v, want %v", got, want)
+	}
+
+	var notFound ErrProfileNotFound
+	if _, err := svc.DiscoverMACs(context.Background(), 9); !errors.As(err, &notFound) {
+		t.Errorf("unknown profile: error = %v, want ErrProfileNotFound", err)
+	}
+}
+
+func TestService_DiscoverMACs_UnsupportedController(t *testing.T) {
+	stubIPMIOEMHostMACUnsupported(t)
+	host, port := startNonRedfishListener(t)
+	originalProbePort := redfishProbePort
+	redfishProbePort = port
+	t.Cleanup(func() { redfishProbePort = originalProbePort })
+
+	svc := newTestService(t, NewMockClient(), map[uint64]*Config{
+		1: {Address: host, Port: 623, Protocol: ProtocolIPMI},
+	})
+	t.Cleanup(func() { svc.Close() })
+
+	got, err := svc.DiscoverMACs(context.Background(), 1)
+	var unsupported ErrMACDiscoveryUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("DiscoverMACs = %v, %v; want ErrMACDiscoveryUnsupported", got, err)
+	}
+	if unsupported.Protocol != ProtocolIPMI {
+		t.Errorf("protocol = %q, want %q", unsupported.Protocol, ProtocolIPMI)
 	}
 }
 

@@ -22,6 +22,8 @@ package bmc_integration
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -135,6 +137,57 @@ func TestBMCMachineHealth(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBMCDiscoverMACsMultiProtocol verifies that every transport, and the
+// command that connects to the controller itself, answers the addresses the
+// controller serves, the primary first.
+func TestBMCDiscoverMACsMultiProtocol(t *testing.T) {
+	want := []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+
+	for _, adapter := range createAdapters() {
+		t.Run(adapter.Name(), func(t *testing.T) {
+			setUpAdapter(t, ctx, adapter)
+			macs, err := adapter.DiscoverMACs(ctx, profileID)
+			if err != nil {
+				t.Fatalf("DiscoverMACs failed: %v", err)
+			}
+			if !slices.Equal(macs, want) {
+				t.Errorf("addresses = %v, want %v", macs, want)
+			}
+		})
+	}
+
+	t.Run("Standalone", func(t *testing.T) {
+		cli := NewCLIAdapter()
+		setUpAdapter(t, ctx, cli)
+		_, pin, err := CaptureVBMCCertPool(ctx, VBMCFlavorDell)
+		if err != nil {
+			t.Fatalf("read the vBMC certificate: %v", err)
+		}
+		host, port := Endpoint(VBMCFlavorDell)
+		macs, err := cli.readMACs(ctx,
+			"--bmc-host", host,
+			"--bmc-port", strconv.Itoa(port),
+			"--bmc-user", "admin",
+			"--bmc-pass", "admin",
+			"--bmc-protocol", "redfish",
+			"--bmc-pin", pin)
+		if err != nil {
+			t.Fatalf("standalone bmc mac failed: %v", err)
+		}
+		if !slices.Equal(macs, want) {
+			t.Errorf("addresses = %v, want %v", macs, want)
+		}
+	})
 }
 
 // =============================================================================
