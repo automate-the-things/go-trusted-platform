@@ -536,11 +536,19 @@ func (v1Router *Router) deviceRoutes() {
 	templateService := v1Router.restHandlerRegistry.DeviceTemplateService()
 	profileService := v1Router.restHandlerRegistry.DeviceProfileService()
 	deviceService := v1Router.restHandlerRegistry.DeviceService()
+	// Every template and profile route, the seeder's included, gets the
+	// services held to the caller's tenant; the unheld ones go no further.
+	if profileService != nil {
+		profileService = device.NewTenantProfileService(profileService, v1Router.restHandlerRegistry.TenantID(), nil)
+	}
+	if templateService != nil {
+		templateService = device.NewTenantTemplateService(templateService, v1Router.restHandlerRegistry.TenantID(), nil)
+	}
 	if templateService != nil && profileService != nil {
 		templateHandler = device.NewTemplateHandler(
 			v1Router.logger,
 			v1Router.restHandlerRegistry.ResponseWriter(),
-			device.NewTenantTemplateService(templateService, v1Router.restHandlerRegistry.TenantID(), nil),
+			templateService,
 			profileService,
 			deviceService,
 		)
@@ -624,7 +632,9 @@ func (v1Router *Router) deviceRoutes() {
 	deviceRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 
 	// Register bootstrap seeder routes at /platform/devices/templates.
-	// These use a simplified request format consumed by the bootstrap seeder.
+	// These use a simplified request format consumed by the bootstrap seeder,
+	// which presents the admin client certificate, so they take the admin
+	// gate as every other template route does.
 	// Its GET /platform/devices/config is not mounted here: only the provisioning
 	// surface carries it (RegisterProvisioningRoutes, #177).
 	if templateService != nil && profileService != nil {
@@ -634,7 +644,7 @@ func (v1Router *Router) deviceRoutes() {
 			templateService,
 			profileService,
 		)
-		seederRouter.RegisterRoutes(v1Router.router)
+		seederRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	}
 }
 

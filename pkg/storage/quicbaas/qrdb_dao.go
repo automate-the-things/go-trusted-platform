@@ -41,6 +41,8 @@ type QRDBGenericDAO[E entities.KeyValueEntity] struct {
 	newEntity  func() E
 	entityType string
 	prefix     string
+
+	writeGuard
 }
 
 var _ datastore.GenericDAO[entities.KeyValueEntity] = (*QRDBGenericDAO[entities.KeyValueEntity])(nil)
@@ -86,6 +88,7 @@ func (e qrdbNotFoundError) Unwrap() []error {
 
 // Save persists an entity; an entity with ID 0 gets a generated ID.
 func (d *QRDBGenericDAO[E]) Save(ctx context.Context, entity E) error {
+	defer d.enter(ctx)()
 	return d.dao.Save(ctx, entity)
 }
 
@@ -149,6 +152,7 @@ func (d *QRDBGenericDAO[E]) exact(ctx context.Context, found []E, keep func(E) b
 
 // Delete removes an entity; deleting a missing entity is not an error.
 func (d *QRDBGenericDAO[E]) Delete(ctx context.Context, entity E) error {
+	defer d.enter(ctx)()
 	return d.dao.Delete(ctx, entity)
 }
 

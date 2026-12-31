@@ -345,7 +345,7 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 // CreateProfileFromTemplate builds a profile from a template and stores it.
 // It is the create-from-template path every transport uses: ToProfile copies
 // the template and applies the overrides, an ID is minted unless the
-// overrides name one, and the profile service saves the result.
+// overrides name one, and SaveProfileFromTemplate stores the result.
 func CreateProfileFromTemplate(
 	ctx context.Context,
 	templates DeviceTemplateService,
@@ -372,7 +372,7 @@ func CreateProfileFromTemplate(
 	if profile.ID == 0 {
 		profile.ID = NewID()
 	}
-	if err := profiles.Save(ctx, profile); err != nil {
+	if err := SaveProfileFromTemplate(ctx, templates, profiles, profile); err != nil {
 		return nil, err
 	}
 	return profile, nil

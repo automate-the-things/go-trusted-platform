@@ -45,6 +45,12 @@ type DeviceTemplate struct {
 	// Profiles created from this template inherit this BMC config unless overridden.
 	BMC *BMCConfig `yaml:"bmc,omitempty" json:"bmc,omitempty"`
 
+	// AliasID, when set, is the ID the template's tenant knows it by. The
+	// template is stored under another ID because AliasID was in use by
+	// another tenant. The tenant-held template service writes and resolves
+	// it; it never leaves that service.
+	AliasID uint64 `yaml:"alias_id,omitempty" json:"alias_id,omitempty"`
+
 	CreatedAt time.Time `yaml:"created_at" json:"created_at"`
 	UpdatedAt time.Time `yaml:"updated_at" json:"updated_at"`
 

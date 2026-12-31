@@ -20,13 +20,16 @@ import (
 	"strconv"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	devicewire "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // templateRequest is the JSON body the bootstrap seeder sends when uploading
@@ -149,6 +152,30 @@ func NewDeviceTemplateHandlers(
 	}
 }
 
+// answerFailure answers a service failure by the type of its cause: 403 for a
+// caller the tenancy check refused, 409 for an ID the caller cannot use, 404
+// for a record that is not stored, and 500 for everything else.
+func (h *DeviceTemplateHandlers) answerFailure(w http.ResponseWriter, r *http.Request, err error) {
+	status, ok := devicewire.TenantErrorStatus(err)
+	if !ok && deviceclass.Code(err) == codes.NotFound {
+		status = http.StatusNotFound
+	}
+	switch status {
+	case http.StatusForbidden:
+		h.responseWriter.Error403(w, r, err, nil)
+	case http.StatusNotFound:
+		h.responseWriter.Error404(w, r, err)
+	case http.StatusConflict:
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+			Code:    http.StatusConflict,
+			Error:   err.Error(),
+			Success: false,
+		})
+	default:
+		h.responseWriter.Error500(w, r, err)
+	}
+}
+
 // HandleUploadTemplate handles POST /api/v1/platform/devices/templates.
 // It accepts the seeder's templateRequest format, generates a deterministic
 // template ID from the role name, persists the template, and returns the ID.
@@ -183,7 +210,7 @@ func (h *DeviceTemplateHandlers) HandleUploadTemplate(w http.ResponseWriter, r *
 
 	if err := h.templateService.Save(r.Context(), template); err != nil {
 		h.logger.Errorf("device: failed to save template: role=%s error=%v", req.Role, err)
-		h.responseWriter.Error500(w, r, ErrTemplateSaveFailed{Cause: err})
+		h.answerFailure(w, r, ErrTemplateSaveFailed{Cause: err})
 		return
 	}
 
@@ -203,8 +230,8 @@ func (h *DeviceTemplateHandlers) HandleUploadTemplate(w http.ResponseWriter, r *
 // merged config stored in profile.Config for delivery via HandleGetConfig.
 // When the request carries a merged Config (the seeder's shape), that config
 // is stored as-is and wins over the template-derived one. An ek_cert is
-// refused: this route is unauthenticated and must not prestage hardware
-// identity.
+// refused: this route does not prestage hardware identity, the assign route
+// does.
 func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	if h.templateService == nil {
 		h.responseWriter.Error500(w, r, ErrTemplateServiceNil{})
@@ -248,11 +275,9 @@ func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *h
 		}
 	}
 
-	// This route carries no caller credential (docs/bootstrap/api.md §6,
-	// "Authorization — an open question"), so it must not prestage
-	// hardware identity: an attacker reaching it could bind the profile to
-	// an EK it controls. EK prestaging stays on the authenticated
-	// POST /api/v1/device/profiles/{id}/assign route.
+	// A seeded profile is written again on every reseed, so an EK bound
+	// here would replace the one an administrator assigned. EK prestaging
+	// has one route: POST /api/v1/device/profiles/{id}/assign.
 	if req.EKCert != "" {
 		h.responseWriter.Error400(w, r, ErrEKCertNotAccepted{})
 		return
@@ -287,7 +312,7 @@ func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *h
 	if err != nil {
 		h.logger.Errorf("device: failed to create profile from template: template_id=%d hostname=%s error=%v",
 			templateID, req.Hostname, err)
-		h.responseWriter.Error500(w, r, ErrProfileCreateFailed{Cause: err})
+		h.answerFailure(w, r, ErrProfileCreateFailed{Cause: err})
 		return
 	}
 
@@ -302,7 +327,7 @@ func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *h
 		profile.PlatformdConfig.Inline = mergedConfig
 	}
 
-	if err := h.profileService.Save(r.Context(), profile); err != nil {
+	if err := device.SaveProfileFromTemplate(r.Context(), h.templateService, h.profileService, profile); err != nil {
 		h.logger.Errorf("device: failed to save profile: hostname=%s error=%v", req.Hostname, err)
 		// A profile the caller described invalidly is a 400, not a 500.
 		var vlans device.ErrProfileVLANsNotDistinct
@@ -310,7 +335,7 @@ func (h *DeviceTemplateHandlers) HandleCreateProfile(w http.ResponseWriter, r *h
 			h.responseWriter.Error400(w, r, ErrProfileSaveFailed{Cause: err})
 			return
 		}
-		h.responseWriter.Error500(w, r, ErrProfileSaveFailed{Cause: err})
+		h.answerFailure(w, r, ErrProfileSaveFailed{Cause: err})
 		return
 	}
 

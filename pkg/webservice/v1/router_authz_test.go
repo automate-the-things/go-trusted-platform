@@ -572,29 +572,6 @@ var pendingRoutes = map[string]string{
 	// anonymous node push. Ungated, that route makes the TPM quote on
 	// demand and returns PCR values to any host on the network.
 
-	// The bootstrap seeder (pkg/webservice/v1/rest/device). ALWAYS live in a
-	// running platformd — the services it registers behind are constructed
-	// unconditionally (#121) — so these are reachable, unauthenticated
-	// routes today, not a conditional surface. Its caller is the seeder
-	// running during node bring-up, and the owner ruled on 2026-09-02
-	// (#121/#176) that it presents `admin@system` over **mTLS**.
-	// That is a different seam from this campaign's role guard: mounting
-	// gated() in front of it would demand a bearer token or cookie from a
-	// caller whose credential is a client certificate. Recorded here rather
-	// than gated, because implementing the ruled seam is that issue's work,
-	// not #165's.
-	//
-	// The second route, POST /platform/devices/templates/{id:[0-9]+}/create-profile,
-	// was believed not to appear in the walk. It does -- it is in the golden
-	// -- and the audit passed it only because the old probe could not reach
-	// a numeric-pattern route (#420). It is reachable, unauthenticated, and
-	// carries the same ruling as the first.
-	//
-	// The seeder's GET /platform/devices/config is not in this table: it is mounted
-	// only on the provisioning surface, never on the full one (#177).
-	"POST /api/v1/platform/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
-	"POST /api/v1/platform/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
-
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at
 	// boot has no client certificate — the router says so in terms — and the

@@ -409,8 +409,8 @@ func TestHandleCreateProfile_NullConfig(t *testing.T) {
 }
 
 // TestHandleCreateProfile_EKCertRefused verifies that even a well-formed
-// ek_cert is refused with 400 on this unauthenticated route, before anything
-// is saved, so a caller cannot prestage hardware identity here.
+// ek_cert is refused with 400 on the seeder's route, before anything is
+// saved: hardware identity is prestaged on the assign route only.
 func TestHandleCreateProfile_EKCertRefused(t *testing.T) {
 	tmplSvc := &mockTemplateService{profile: &entities.DeviceProfile{ID: 1, Name: "host-02"}}
 	profSvc := &mockProfileService{}

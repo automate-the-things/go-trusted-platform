@@ -16,10 +16,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 )
@@ -49,20 +51,25 @@ func deviceTemplateCaller(systemTenantID string) wsdevice.TemplateCaller {
 	}
 }
 
-// templateErrorClass is the class of the errors only the tenant-held template
-// service returns, by type: PermissionDenied for a refusal of the caller
-// itself and AlreadyExists for a template ID the caller cannot use. It is
+// templateErrorClass is the class of the errors only a service held to its
+// caller's tenant returns, by type: PermissionDenied for a refusal of the
+// caller itself, AlreadyExists for an ID the caller cannot use, and for a store
+// that did not answer the class of its fault, which is never NotFound. It is
 // false for every other error.
 func templateErrorClass(err error) (codes.Code, bool) {
-	var (
-		forbidden wsdevice.ErrTemplateTenantForbidden
-		caller    wsdevice.ErrTemplateCallerRefused
-		taken     wsdevice.ErrTemplateIDTaken
-	)
-	switch {
-	case errors.As(err, &forbidden), errors.As(err, &caller):
+	var read wsdevice.ErrTenantRecordRead
+	if errors.As(err, &read) {
+		switch class := errclass.Code(read.Cause); class {
+		case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+			return class, true
+		default:
+			return codes.Internal, true
+		}
+	}
+	switch httpStatus, _ := wsdevice.TenantErrorStatus(err); httpStatus {
+	case http.StatusForbidden:
 		return codes.PermissionDenied, true
-	case errors.As(err, &taken):
+	case http.StatusConflict:
 		return codes.AlreadyExists, true
 	default:
 		return codes.OK, false
