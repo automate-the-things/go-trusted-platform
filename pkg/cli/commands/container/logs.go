@@ -16,6 +16,7 @@ package container
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -35,10 +36,30 @@ type logsOptions struct {
 	timestamps bool
 	stdout     bool
 	stderr     bool
+	lines      uint32
+	cursor     string
+	page       bool // one page is read: --lines or --cursor is given
 }
 
 // maxLogLines is the most entries a page request may ask for.
 const maxLogLines = 5000
+
+// checkPage finds out whether one page is asked for, and refuses what does not
+// go with it. changed reports whether a flag was given.
+func (o *logsOptions) checkPage(changed func(flag string) bool) error {
+	o.page = changed("lines") || changed("cursor")
+	switch {
+	case !o.page:
+		return nil
+	case changed("tail"):
+		return ErrInvalidLogsFlag{Flag: "tail", Reason: "--lines and --cursor read one page from its start"}
+	case o.follow:
+		return ErrInvalidLogsFlag{Flag: "follow", Reason: "--lines and --cursor read one page"}
+	case changed("lines") && (o.lines < 1 || o.lines > maxLogLines):
+		return ErrInvalidLogsFlag{Flag: "lines", Reason: fmt.Sprintf("%d is not in the range 1 to %d", o.lines, maxLogLines)}
+	}
+	return nil
+}
 
 // ErrFollowNeedsStream is returned when --follow is used over a transport
 // that cannot stream a log.
@@ -165,9 +186,16 @@ Examples:
   platformctl container logs myapp --stdout=false
 
   # Get logs with JSON output
-  platformctl container logs myapp --output json`,
+  platformctl container logs myapp --output json
+
+  # Get one page of 200 lines, then the page after it
+  platformctl container logs myapp --lines 200 --output json
+  platformctl container logs myapp --lines 200 --cursor <next_cursor> --output json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.checkPage(cmd.Flags().Changed); err != nil {
+				return err
+			}
 			flags := getFlags()
 			return runLogs(flags, args[0], opts)
 		},
@@ -177,6 +205,8 @@ Examples:
 	cmd.Flags().Uint32VarP(&opts.tail, "tail", "n", 0, "number of lines to show from the end (0 = all)")
 	cmd.Flags().StringVar(&opts.since, "since", "", "leave out lines before this RFC 3339 time")
 	cmd.Flags().StringVar(&opts.until, "until", "", "leave out lines after this RFC 3339 time (refused for a container whose lines have no times, and with --follow)")
+	cmd.Flags().Uint32Var(&opts.lines, "lines", 0, "read one page of at most this many lines, 1 to 5000 (not with --tail or --follow)")
+	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "read one page from this next_cursor of the page before (not with --tail or --follow)")
 	cmd.Flags().BoolVarP(&opts.timestamps, "timestamps", "t", false, "show timestamps")
 	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show stdout logs")
 	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show stderr logs")
@@ -203,17 +233,28 @@ func runLogs(flags *cli.CommonFlags, containerID string, opts *logsOptions) erro
 	client := computesvc.NewClientFromGRPC(base.Client().Compute())
 	ctx := base.Context()
 
+	read := func(lines uint32, cursor string) (*computesvc.LogPage, error) {
+		return client.ReadContainerLogs(ctx, &computesvc.ReadContainerLogsParams{
+			ID:     containerID,
+			Stdout: opts.stdout,
+			Stderr: opts.stderr,
+			Since:  since,
+			Until:  until,
+			Lines:  lines,
+			Cursor: cursor,
+		})
+	}
+	if opts.page {
+		page, err := read(opts.lines, opts.cursor)
+		if err != nil {
+			return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
+		}
+		return printLogPage(base.Printer(), flags.OutputFormat, page, opts.timestamps)
+	}
+
 	fetch := func(emit func(*computesvc.LogEntry)) error {
 		return readLogPages(opts.tail, func(cursor string) (*computesvc.LogPage, error) {
-			return client.ReadContainerLogs(ctx, &computesvc.ReadContainerLogsParams{
-				ID:     containerID,
-				Stdout: opts.stdout,
-				Stderr: opts.stderr,
-				Since:  since,
-				Until:  until,
-				Lines:  maxLogLines,
-				Cursor: cursor,
-			})
+			return read(maxLogLines, cursor)
 		}, emit)
 	}
 	if opts.follow {
@@ -235,6 +276,29 @@ func runLogs(flags *cli.CommonFlags, containerID string, opts *logsOptions) erro
 		return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
 	}
 	return nil
+}
+
+// printLogPage prints one page. In table form standard output holds the log
+// lines alone and the cursor after them goes to standard error.
+func printLogPage(printer *cli.Printer, format cli.OutputFormat, page *computesvc.LogPage, timestamps bool) error {
+	if format == cli.OutputFormatTable {
+		for i := range page.Entries {
+			printLogEntry(&page.Entries[i], timestamps)
+		}
+		_, err := fmt.Fprintln(os.Stderr, "next cursor: "+page.NextCursor)
+		return err
+	}
+	return printer.Print(struct {
+		Entries    []computesvc.LogEntry `json:"entries" yaml:"entries"`
+		Count      int                   `json:"count" yaml:"count"`
+		NextCursor string                `json:"next_cursor" yaml:"next_cursor"`
+		End        bool                  `json:"end" yaml:"end"`
+	}{
+		Entries:    append([]computesvc.LogEntry{}, page.Entries...),
+		Count:      len(page.Entries),
+		NextCursor: page.NextCursor,
+		End:        page.End,
+	})
 }
 
 // collectAndPrintLogs collects all log entries and prints them in the specified format
