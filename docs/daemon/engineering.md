@@ -123,7 +123,10 @@ POST   /api/v1/platform/config/validate
 
 **Snapshot, validate, rollback.** Configuration changes on a platform that
 programs a datapath and enforces attestation policy are the changes most likely
-to lock you out, and this is the undo. There is **no gRPC or QUIC equivalent** —
+to lock you out, and this is the undo. A snapshot holds the configuration file's
+bytes, which a rollback restores, and the merged settings, which it only shows.
+The pre-reload snapshot holds the bytes of the last load
+(`config.RecordLoadedFile`), because the file on disk is already edited. There is **no gRPC or QUIC equivalent** —
 it is REST-only.
 
 `ValidateConfig` before `UpdateConfig` is the intended order.

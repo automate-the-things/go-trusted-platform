@@ -28,13 +28,16 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
-	"gopkg.in/yaml.v3"
 )
 
-// Snapshot captures the full merged Viper configuration at a point in
-// time so an operator can roll back a reload that misbehaved.
+// Snapshot captures the configuration at a point in time so an operator
+// can roll back a reload that misbehaved.
 //
-// The Tree is the raw (non-redacted) Viper.AllSettings. Snapshots are
+// File is the content of the configuration file, byte for byte, and is what
+// a rollback restores; nil when no file was in use. Tree is the raw
+// (non-redacted) Viper.AllSettings, the file merged with defaults, flags,
+// environment values and unpersisted updates: it shows what was in force
+// and is never written to the file. Snapshots are
 // stored on the LUKS-encrypted data volume alongside the rest of
 // platform state; the on-disk file is mode 0600. Operators that need
 // to share a snapshot off-host should use the redacted GetConfig REST
@@ -49,6 +52,7 @@ type Snapshot struct {
 	Reason     string                 `json:"reason,omitempty"`
 	Actor      string                 `json:"actor,omitempty"`
 	SourcePath string                 `json:"source_path,omitempty"`
+	File       []byte                 `json:"file"`
 	Tree       map[string]interface{} `json:"tree"`
 }
 
@@ -177,7 +181,7 @@ func (s *FileSnapshotStore) List(limit int) ([]SnapshotSummary, error) {
 // readSummary parses the JSON envelope header without touching the
 // full Tree payload. We rely on the field order produced by
 // json.MarshalIndent (id first, then created_at, reason, actor,
-// source_path, then tree) — a real schema would use a header file,
+// source_path, then file and tree) — a real schema would use a header file,
 // but for the volumes Phase 4.1 ships at, a small decode is fine.
 func readSummary(path string, size int64) (SnapshotSummary, error) {
 	f, err := os.Open(path)
@@ -220,8 +224,39 @@ func (s *FileSnapshotStore) Delete(id string) error {
 	return nil
 }
 
-// CaptureCurrent snaps Viper's current AllSettings into a new
-// Snapshot and persists it via the supplied store.
+// loadedFile is the configuration file as it was when Viper last read it.
+// A reload is asked for after the file was edited, so the content its
+// snapshot must hold is no longer on disk. configFileMu guards it.
+var loadedFile struct {
+	path string
+	data []byte
+}
+
+// RecordLoadedFile keeps the content of the configuration file Viper has
+// just read, for the snapshot the next reload takes. platformd calls it when
+// it has loaded its file at start.
+func RecordLoadedFile() {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	recordLoadedFile()
+}
+
+// recordLoadedFile is RecordLoadedFile without the lock; the caller holds
+// configFileMu. A file that cannot be read leaves no record: the next
+// pre-reload snapshot then reads the file itself and reports the failure.
+func recordLoadedFile() {
+	loadedFile.path, loadedFile.data = "", nil
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		return
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		loadedFile.path, loadedFile.data = path, data
+	}
+}
+
+// CaptureCurrent stores a new Snapshot of the configuration file's content
+// and Viper's current settings in the supplied store.
 func CaptureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
@@ -231,6 +266,31 @@ func CaptureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 // captureCurrent is CaptureCurrent without the lock; the caller holds
 // configFileMu.
 func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error) {
+	var file []byte
+	if path := viper.ConfigFileUsed(); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, &WrappedError{Msg: "config: read the configuration file for a snapshot", Err: err}
+		}
+		file = data
+	}
+	return capture(store, reason, actor, file)
+}
+
+// captureLoaded is captureCurrent with the content the file had when Viper
+// last read it, so a rollback undoes the edit a reload is about to load.
+// Without a record of that content it is captureCurrent. The caller holds
+// configFileMu.
+func captureLoaded(store SnapshotStore, reason, actor string) (*Snapshot, error) {
+	if path := viper.ConfigFileUsed(); path == "" || loadedFile.path != path {
+		return captureCurrent(store, reason, actor)
+	}
+	return capture(store, reason, actor, loadedFile.data)
+}
+
+// capture stores a Snapshot holding file as the configuration file's
+// content. The caller holds configFileMu.
+func capture(store SnapshotStore, reason, actor string, file []byte) (*Snapshot, error) {
 	if store == nil {
 		return nil, ErrInvalidSnapshotConfig{Field: "store", Reason: "cannot be nil"}
 	}
@@ -244,6 +304,7 @@ func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 		Reason:     reason,
 		Actor:      actor,
 		SourcePath: viper.ConfigFileUsed(),
+		File:       file,
 		Tree:       viper.AllSettings(),
 	}
 	if err := store.Put(snap); err != nil {
@@ -252,9 +313,11 @@ func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 	return snap, nil
 }
 
-// RollbackTo loads snapshot by ID, writes its Tree as YAML to the
-// active Viper config file (saving the current file aside as
-// <path>.rolled-back-<ts>), and triggers Viper to re-read it. The
+// RollbackTo loads snapshot by ID, writes the file content it holds back
+// to the configuration file, byte for byte and so in the file's own format,
+// and triggers Viper to re-read it. The current file is first saved aside
+// as <path>.rolled-back-<ts>; when it cannot be read or saved, RollbackTo
+// returns the error and leaves the file as it is. The
 // pre-rollback state is itself captured as a Snapshot so the
 // operator can undo a rollback. Returns the new snapshot ID
 // representing the pre-rollback state.
@@ -280,22 +343,24 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if snap.SourcePath == "" {
 		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: "snapshot does not record a source path; cannot rollback safely"}
 	}
+	if snap.File == nil {
+		return "", ErrInvalidSnapshotConfig{Field: "snapshot.file", Reason: "snapshot does not hold the configuration file's content; cannot rollback"}
+	}
 	// Capture the current state first so the rollback is undoable.
 	preRollback, err := captureCurrent(store, "pre-rollback to "+id, actor)
 	if err != nil {
 		return "", err
 	}
-	// Marshal the snapshot Tree to YAML at the source path.
-	body, err := yaml.Marshal(snap.Tree)
+	current, err := os.ReadFile(snap.SourcePath)
 	if err != nil {
-		return preRollback.ID, &WrappedError{Msg: "config: marshal rollback yaml", Err: err}
+		return preRollback.ID, &WrappedError{Msg: "config: read the configuration file to save it before the rollback", Err: err}
 	}
 	backupPath := snap.SourcePath + ".rolled-back-" + time.Now().UTC().Format("20060102T150405Z")
-	if data, rerr := os.ReadFile(snap.SourcePath); rerr == nil {
-		_ = os.WriteFile(backupPath, data, 0o600)
+	if err := os.WriteFile(backupPath, current, 0o600); err != nil {
+		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file before the rollback", Err: err}
 	}
-	if err := os.WriteFile(snap.SourcePath, body, 0o600); err != nil {
-		return preRollback.ID, &WrappedError{Msg: "config: write rollback yaml", Err: err}
+	if err := os.WriteFile(snap.SourcePath, snap.File, 0o600); err != nil {
+		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: err}
 	}
 	// Re-read into Viper + the app struct.
 	if _, err := reloadFromDisk(target); err != nil {
