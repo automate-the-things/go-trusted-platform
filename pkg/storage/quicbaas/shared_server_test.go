@@ -46,13 +46,11 @@ var sharedServerEntityTypes = []string{
 }
 
 // sharedServer is the embedded server the DAO tests share. go-quicbaas
-// v0.16.2 runs one go-qrdb node per process (ruling 2072), and the other
-// tests of this package start their own embedded node, so the shared server
-// lives for one test only: it boots on the test's first newSharedTestClient,
-// later calls in that test reuse it, and it stops when the test ends, before
-// the next test starts its node. (It lived for the whole binary before
-// #2735; a second node then failed with "an embedded go-qrdb node is already
-// running in this process".) TestMain stops one left behind by a panic.
+// runs one go-qrdb node per process, and the other tests of this package
+// start their own embedded node, so the shared server lives for one test
+// only: it boots on the test's first newSharedTestClient, later calls in that
+// test reuse it, and it stops when the test ends, before the next test starts
+// its node. TestMain stops one left behind by a panic.
 var sharedServer struct {
 	mu     sync.Mutex
 	dir    string
