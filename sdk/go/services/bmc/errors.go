@@ -125,6 +125,25 @@ func (e *ErrDiscoverMACsFailed) Unwrap() error {
 	return e.Cause
 }
 
+// Console Errors
+
+// ErrConsoleFailed is returned when the serial console of a system cannot be
+// opened, or when its session ends with an error.
+type ErrConsoleFailed struct {
+	ProfileID uint64
+	Cause     error
+}
+
+// Error implements the error interface.
+func (e *ErrConsoleFailed) Error() string {
+	return fmt.Sprintf("bmc: console failed for profile %d: %v", e.ProfileID, e.Cause)
+}
+
+// Unwrap returns the underlying error for errors.Is and errors.As support.
+func (e *ErrConsoleFailed) Unwrap() error {
+	return e.Cause
+}
+
 // Provisioning Errors
 
 // ErrProvisionFailed is returned when a provisioning operation fails.
