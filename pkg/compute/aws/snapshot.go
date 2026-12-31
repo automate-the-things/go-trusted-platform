@@ -17,6 +17,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -136,10 +137,12 @@ func (o *AWSOrchestrator) ListSnapshots(ctx context.Context, instanceID string) 
 
 // RestoreSnapshot restores the instance's root volume from an EBS snapshot.
 // EBS restore is not a live operation, so the honest full-parity sequence is:
-// stop the instance, detach the current root volume, create a fresh volume
-// from the snapshot in the instance's availability zone, attach it at the
-// original root device, and start the instance again. Guest memory is not
-// restored (EBS snapshots are disk-only).
+// create a fresh volume from the snapshot in the instance's availability zone,
+// stop the instance, detach the current root volume, attach the fresh one at
+// the original root device, and start the instance again. Guest memory is not
+// restored (EBS snapshots are disk-only). When a step fails before the
+// restored volume is attached, the instance gets its original root volume and
+// power state back.
 func (o *AWSOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snapshotName string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
@@ -169,26 +172,6 @@ func (o *AWSOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snaps
 		return &SentinelCauseError{Sentinel: ErrCapabilityNotSupported, Cause: &compute.MessageError{Msg: "instance has no availability zone; cannot create restore volume"}}
 	}
 
-	// 1. Stop the instance and wait for it to be fully stopped.
-	if _, err := o.client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
-		return &APIError{Op: "StopInstances", Err: err}
-	}
-	if err := o.pollInstanceUntil(ctx, instanceID, func(n ec2types.InstanceStateName) bool {
-		return n == ec2types.InstanceStateNameStopped
-	}); err != nil {
-		return err
-	}
-
-	// 2. Detach the current root volume and wait until it is available.
-	if _, err := o.client.DetachVolume(ctx, &ec2.DetachVolumeInput{VolumeId: awssdk.String(oldVolumeID)}); err != nil {
-		return &APIError{Op: "DetachVolume", Err: err}
-	}
-	if err := o.pollVolumeUntil(ctx, oldVolumeID, ec2types.VolumeStateAvailable); err != nil {
-		return err
-	}
-
-	// 3. Create a fresh volume from the snapshot in the instance's AZ and
-	//    wait until it is available.
 	created, err := o.client.CreateVolume(ctx, &ec2.CreateVolumeInput{
 		SnapshotId:       awssdk.String(snapshotID),
 		AvailabilityZone: awssdk.String(az),
@@ -200,25 +183,96 @@ func (o *AWSOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snaps
 	if err != nil {
 		return &APIError{Op: "CreateVolume", Err: err}
 	}
-	newVolumeID := awssdk.ToString(created.VolumeId)
-	if err := o.pollVolumeUntil(ctx, newVolumeID, ec2types.VolumeStateAvailable); err != nil {
-		return err
+	swap := rootVolumeSwap{
+		instanceID:  instanceID,
+		device:      deviceName,
+		oldVolumeID: oldVolumeID,
+		newVolumeID: awssdk.ToString(created.VolumeId),
 	}
-
-	// 4. Attach the restored volume at the original root device and restart.
-	if _, err := o.client.AttachVolume(ctx, &ec2.AttachVolumeInput{
-		VolumeId:   awssdk.String(newVolumeID),
-		InstanceId: awssdk.String(instanceID),
-		Device:     awssdk.String(deviceName),
-	}); err != nil {
-		return &APIError{Op: "AttachVolume", Err: err}
+	if err := o.pollVolumeUntil(ctx, swap.newVolumeID, ec2types.VolumeStateAvailable); err != nil {
+		return errors.Join(err, o.undoRestore(ctx, swap, false))
+	}
+	if err := o.swapRootVolume(ctx, &swap); err != nil {
+		wasRunning := ec2Inst.State != nil && ec2Inst.State.Name == ec2types.InstanceStateNameRunning
+		return errors.Join(err, o.undoRestore(ctx, swap, wasRunning))
 	}
 	if _, err := o.client.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
 		return &APIError{Op: "StartInstances", Err: err}
 	}
 
-	o.logger.Infof("Restored instance %s root from snapshot %s (new volume %s)", instanceID, snapshotID, newVolumeID)
+	o.logger.Infof("Restored instance %s root from snapshot %s (new volume %s)", instanceID, snapshotID, swap.newVolumeID)
 	return nil
+}
+
+// rootVolumeSwap is the replacement of an instance's root volume by a restored
+// one, and how far it came.
+type rootVolumeSwap struct {
+	instanceID  string
+	device      string
+	oldVolumeID string
+	newVolumeID string
+	// detached is set once EC2 accepted the detach of the old volume.
+	detached bool
+}
+
+// swapRootVolume stops the instance and replaces its root volume.
+func (o *AWSOrchestrator) swapRootVolume(ctx context.Context, swap *rootVolumeSwap) error {
+	if _, err := o.client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{swap.instanceID}}); err != nil {
+		return &APIError{Op: "StopInstances", Err: err}
+	}
+	if err := o.pollInstanceUntil(ctx, swap.instanceID, func(n ec2types.InstanceStateName) bool {
+		return n == ec2types.InstanceStateNameStopped
+	}); err != nil {
+		return err
+	}
+	if _, err := o.client.DetachVolume(ctx, &ec2.DetachVolumeInput{VolumeId: awssdk.String(swap.oldVolumeID)}); err != nil {
+		return &APIError{Op: "DetachVolume", Err: err}
+	}
+	swap.detached = true
+	if err := o.pollVolumeUntil(ctx, swap.oldVolumeID, ec2types.VolumeStateAvailable); err != nil {
+		return err
+	}
+	return o.attachRootVolume(ctx, "AttachVolume", swap, swap.newVolumeID)
+}
+
+// attachRootVolume attaches a volume at the root device; op names the step in
+// its error.
+func (o *AWSOrchestrator) attachRootVolume(ctx context.Context, op string, swap *rootVolumeSwap, volumeID string) error {
+	if _, err := o.client.AttachVolume(ctx, &ec2.AttachVolumeInput{
+		VolumeId:   awssdk.String(volumeID),
+		InstanceId: awssdk.String(swap.instanceID),
+		Device:     awssdk.String(swap.device),
+	}); err != nil {
+		return &APIError{Op: op, Err: err}
+	}
+	return nil
+}
+
+// undoRestore gives the instance its original root volume back, removes the
+// volume the failed restore made, and starts the instance when start is set.
+// It runs to its end when the caller's context is already done, because that
+// may be what failed the restore.
+func (o *AWSOrchestrator) undoRestore(ctx context.Context, swap rootVolumeSwap, start bool) error {
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	if swap.detached {
+		if err := o.pollVolumeUntil(ctx, swap.oldVolumeID, ec2types.VolumeStateAvailable); err != nil {
+			errs = append(errs, err)
+		}
+		if err := o.attachRootVolume(ctx, "ReattachVolume", &swap, swap.oldVolumeID); err != nil {
+			errs = append(errs, err)
+			start = false
+		}
+	}
+	if _, err := o.client.DeleteVolume(ctx, &ec2.DeleteVolumeInput{VolumeId: awssdk.String(swap.newVolumeID)}); err != nil {
+		errs = append(errs, &APIError{Op: "DeleteVolume", Err: err})
+	}
+	if start {
+		if _, err := o.client.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{swap.instanceID}}); err != nil {
+			errs = append(errs, &APIError{Op: "StartInstances", Err: err})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // resolveSnapshotID resolves a platform snapshot name to its EBS snapshot ID

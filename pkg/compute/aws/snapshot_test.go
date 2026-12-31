@@ -18,6 +18,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,6 +355,188 @@ func TestRestoreSnapshot_StepFailures(t *testing.T) {
 			err := newTestOrchestrator(t, fake).RestoreSnapshot(context.Background(), "i-1", "s")
 			assertAPIError(t, err, tc.op)
 		})
+	}
+}
+
+// restoreVM is an EC2 instance whose power state and root volume follow the
+// calls a restore makes, so a test can see what a failed restore leaves behind.
+type restoreVM struct {
+	state   ec2types.InstanceStateName
+	root    string
+	volumes map[string]ec2types.VolumeState
+	failing map[string]bool
+}
+
+func newRestoreVM() *restoreVM {
+	return &restoreVM{
+		state:   ec2types.InstanceStateNameRunning,
+		root:    "vol-root",
+		volumes: map[string]ec2types.VolumeState{"vol-root": ec2types.VolumeStateInUse},
+		failing: map[string]bool{},
+	}
+}
+
+func (vm *restoreVM) step(op string) error {
+	if vm.failing[op] {
+		return errFakeAPI{}
+	}
+	return nil
+}
+
+func (vm *restoreVM) client() *fakeEC2 {
+	f := restoreFake()
+	f.describeInstances = func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+		inst := runningInstance("i-1")
+		inst.State = &ec2types.InstanceState{Name: vm.state}
+		if vm.root == "" {
+			inst.BlockDeviceMappings = nil
+		} else {
+			inst.BlockDeviceMappings[0].Ebs.VolumeId = awssdk.String(vm.root)
+		}
+		return describeOutput(inst), nil
+	}
+	f.stopInstances = func(context.Context, *ec2.StopInstancesInput) (*ec2.StopInstancesOutput, error) {
+		if err := vm.step("StopInstances"); err != nil {
+			return nil, err
+		}
+		vm.state = ec2types.InstanceStateNameStopped
+		return &ec2.StopInstancesOutput{}, nil
+	}
+	f.startInstances = func(context.Context, *ec2.StartInstancesInput) (*ec2.StartInstancesOutput, error) {
+		if err := vm.step("StartInstances"); err != nil {
+			return nil, err
+		}
+		vm.state = ec2types.InstanceStateNameRunning
+		return &ec2.StartInstancesOutput{}, nil
+	}
+	f.createVolume = func(context.Context, *ec2.CreateVolumeInput) (*ec2.CreateVolumeOutput, error) {
+		if err := vm.step("CreateVolume"); err != nil {
+			return nil, err
+		}
+		vm.volumes["vol-new"] = ec2types.VolumeStateAvailable
+		return &ec2.CreateVolumeOutput{VolumeId: awssdk.String("vol-new")}, nil
+	}
+	f.deleteVolume = func(_ context.Context, in *ec2.DeleteVolumeInput) (*ec2.DeleteVolumeOutput, error) {
+		if err := vm.step("DeleteVolume"); err != nil {
+			return nil, err
+		}
+		delete(vm.volumes, awssdk.ToString(in.VolumeId))
+		return &ec2.DeleteVolumeOutput{}, nil
+	}
+	f.describeVolumes = func(_ context.Context, in *ec2.DescribeVolumesInput) (*ec2.DescribeVolumesOutput, error) {
+		if in.VolumeIds[0] == "vol-new" {
+			if err := vm.step("DescribeVolumes"); err != nil {
+				return nil, err
+			}
+		}
+		return &ec2.DescribeVolumesOutput{Volumes: []ec2types.Volume{{State: vm.volumes[in.VolumeIds[0]]}}}, nil
+	}
+	f.detachVolume = func(_ context.Context, in *ec2.DetachVolumeInput) (*ec2.DetachVolumeOutput, error) {
+		if err := vm.step("DetachVolume"); err != nil {
+			return nil, err
+		}
+		vm.volumes[awssdk.ToString(in.VolumeId)] = ec2types.VolumeStateAvailable
+		vm.root = ""
+		return &ec2.DetachVolumeOutput{}, nil
+	}
+	f.attachVolume = func(ctx context.Context, in *ec2.AttachVolumeInput) (*ec2.AttachVolumeOutput, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		id, op := awssdk.ToString(in.VolumeId), "AttachVolume"
+		if id == "vol-root" {
+			op = "ReattachVolume"
+		}
+		if err := vm.step(op); err != nil {
+			return nil, err
+		}
+		if awssdk.ToString(in.Device) != "/dev/xvda" {
+			return nil, errors.New("volume attached beside the root device")
+		}
+		vm.volumes[id] = ec2types.VolumeStateInUse
+		vm.root = id
+		return &ec2.AttachVolumeOutput{}, nil
+	}
+	return f
+}
+
+// A restore that fails before the restored volume is in place leaves the
+// instance as it was: its own root volume attached, running, no volume left
+// over.
+func TestRestoreSnapshot_FailureReattachesTheRootVolume(t *testing.T) {
+	for _, op := range []string{"CreateVolume", "DescribeVolumes", "StopInstances", "DetachVolume", "AttachVolume"} {
+		t.Run(op, func(t *testing.T) {
+			vm := newRestoreVM()
+			vm.failing[op] = true
+
+			err := newTestOrchestrator(t, vm.client()).RestoreSnapshot(context.Background(), "i-1", "s")
+
+			assertAPIError(t, err, op)
+			if vm.root != "vol-root" {
+				t.Fatalf("root volume = %q, want the original vol-root", vm.root)
+			}
+			if vm.state != ec2types.InstanceStateNameRunning {
+				t.Errorf("state = %s, want running", vm.state)
+			}
+			if len(vm.volumes) != 1 {
+				t.Errorf("volumes = %v, want only the original", vm.volumes)
+			}
+		})
+	}
+}
+
+// The original root volume goes back even when the caller has given up.
+func TestRestoreSnapshot_CancelledCallerKeepsTheRootVolume(t *testing.T) {
+	vm := newRestoreVM()
+	ctx, cancel := context.WithCancel(context.Background())
+	client := vm.client()
+	detach := client.detachVolume
+	client.detachVolume = func(ctx context.Context, in *ec2.DetachVolumeInput) (*ec2.DetachVolumeOutput, error) {
+		defer cancel()
+		return detach(ctx, in)
+	}
+
+	err := newTestOrchestrator(t, client).RestoreSnapshot(ctx, "i-1", "s")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if vm.root != "vol-root" {
+		t.Fatalf("root volume = %q, want the original vol-root", vm.root)
+	}
+}
+
+// A stopped instance stays stopped when its restore fails.
+func TestRestoreSnapshot_FailureKeepsAStoppedInstanceStopped(t *testing.T) {
+	vm := newRestoreVM()
+	vm.state = ec2types.InstanceStateNameStopped
+	vm.failing["AttachVolume"] = true
+
+	assertAPIError(t, newTestOrchestrator(t, vm.client()).RestoreSnapshot(context.Background(), "i-1", "s"), "AttachVolume")
+	if vm.state != ec2types.InstanceStateNameStopped {
+		t.Errorf("state = %s, want stopped", vm.state)
+	}
+}
+
+// When the original volume cannot go back either, the error names both
+// failures.
+func TestRestoreSnapshot_ReportsAFailedReattach(t *testing.T) {
+	vm := newRestoreVM()
+	ops := []string{"AttachVolume", "ReattachVolume", "DeleteVolume"}
+	for _, op := range ops {
+		vm.failing[op] = true
+	}
+
+	err := newTestOrchestrator(t, vm.client()).RestoreSnapshot(context.Background(), "i-1", "s")
+
+	assertAPIError(t, err, "AttachVolume")
+	for _, op := range ops {
+		if !strings.Contains(err.Error(), op) {
+			t.Errorf("err = %v, want it to name %s", err, op)
+		}
+	}
+	if vm.state != ec2types.InstanceStateNameStopped {
+		t.Errorf("state = %s: an instance without a root volume was started", vm.state)
 	}
 }
 
