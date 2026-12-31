@@ -2024,8 +2024,8 @@ func TestExecuteContainerList_ServiceError(t *testing.T) {
 func TestExecuteContainerLogs_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
-	svc.containerLogsFunc = func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error) {
-		return nil, ErrMockServiceError
+	svc.containerLogsFunc = func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+		return "", ErrMockServiceError
 	}
 	registry := NewToolRegistry(svc, newTestLogger())
 
