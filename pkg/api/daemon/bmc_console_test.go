@@ -464,7 +464,7 @@ func newConsoleBMC(t *testing.T, protocol bmc.Protocol) (*consoleBMC, *bmc.Servi
 }
 
 func TestAttachConsole_NoAuditRecordNoSession(t *testing.T) {
-	refused := &consoleAuditLog{refuse: map[string]error{consoleActionOpen: errors.New("store down at 10.0.0.9")}}
+	refused := &consoleAuditLog{refuse: map[string]error{consoleActionOpen: errors.New("store down at 198.51.100.9")}}
 	for _, tc := range []struct {
 		name  string
 		audit ConsoleAuditRecorder
@@ -479,7 +479,7 @@ func TestAttachConsole_NoAuditRecordNoSession(t *testing.T) {
 			if statusCode(err) != codes.Unavailable {
 				t.Fatalf("Recv = %v, want Unavailable", err)
 			}
-			if bytes.Contains([]byte(err.Error()), []byte("10.0.0.9")) {
+			if bytes.Contains([]byte(err.Error()), []byte("198.51.100.9")) {
 				t.Errorf("the error names the audit store: %v", err)
 			}
 			if got := controller.contacts(); got != 0 {
