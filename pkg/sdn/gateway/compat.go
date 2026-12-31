@@ -29,7 +29,7 @@ const (
 	// GatewayModeOverlay enables SDN overlay functionality (VXLAN/EVPN).
 	GatewayModeOverlay GatewayMode = 1 << iota
 
-	// GatewayModeEdge enables IoT/P2P edge gateway functionality.
+	// GatewayModeEdge enables IoT device onboarding.
 	GatewayModeEdge
 
 	// GatewayModeTransit enables BGP transit functionality for IP blocks.

@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"time"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
@@ -943,6 +944,16 @@ func (s *SDNMCPAdapter) ListZones(ctx context.Context, lifecycleRole string) (*Z
 		zones = append(zones, *raw.Zones[i].toEntry())
 	}
 	return &ZoneListResponse{Zones: zones, TotalCount: len(zones)}, nil
+}
+
+// GetNetworkTopology returns the network topology via the sdn_get_topology
+// tool.
+func (m *SDNMCPAdapter) GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error) {
+	result, err := m.callTool(ctx, "sdn_get_topology", map[string]interface{}{})
+	if err != nil {
+		return nil, err
+	}
+	return topologyFromJSON(result)
 }
 
 // Ensure SDNMCPAdapter implements SDNTestAdapter interface.
