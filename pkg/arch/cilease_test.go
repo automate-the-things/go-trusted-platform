@@ -386,7 +386,7 @@ jobs:
 // timeout.
 const (
 	ciArtifactLoad    = "docker load -i"
-	ciImageIDLease    = ciLeaseCreate + ` "$IT_IMAGE_ID"`
+	ciImageIDLease    = ciLeaseCreate + ` --label "ci.run-image=$IT_IMAGE" "$IT_IMAGE_ID"`
 	ciLayerIdentity   = `docker image inspect -f '{{json .RootFS.Layers}}'`
 	ciIdentityCompare = `= "$IT_IMAGE_IDENTITY" ]`
 	ciIdentityOutput  = "image_identity=$("
@@ -449,8 +449,8 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 	}{
 		{
 			name:   "lease by the image job's id",
-			old:    `"$IT_LEASE" "$loaded_id"`,
-			new:    `"$IT_LEASE" "$IT_IMAGE_ID"`,
+			old:    `"$IT_LEASE" --label "ci.run-image=$IT_IMAGE" "$loaded_id"`,
+			new:    `"$IT_LEASE" --label "ci.run-image=$IT_IMAGE" "$IT_IMAGE_ID"`,
 			reason: reasonImageIDLease,
 		},
 		{

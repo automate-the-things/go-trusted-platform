@@ -106,14 +106,18 @@ case "$1" in
   create)
     [ "$2 $3 $4" = "--pull never --name" ] || { echo "fake docker: $*" >&2; exit 2; }
     [ ! -e "$s/containers/$5" ] || { echo "Conflict: the container name $5 is already in use" >&2; exit 1; }
-    id=$(resolve "$6") || exit 1
+    image=$6
+    if [ "$6" = --label ]; then echo "$5 $7" >> "$s/labels"; image=$8; fi
+    id=$(resolve "$image") || exit 1
     echo "$id" > "$s/containers/$5"; echo "$5" ;;
   container)
     case "$2" in
       inspect) [ "$3" = -f ] || { echo "fake docker: $*" >&2; exit 2; }; inspect_container "$5" "$4" ;;
       *) rm -f "$s/containers/$3" ;;
     esac ;;
-  rm) rm -f "$s/containers/$2" ;;
+  rm)
+    if [ "$2" = "${FAKE_RM_FAILS:-}" ]; then echo "Error response from daemon: removal of $2 failed" >&2; exit 1; fi
+    rm -f "$s/containers/$2" ;;
   *) echo "fake docker: $*" >&2; exit 2 ;;
 esac
 `
@@ -340,7 +344,7 @@ const singleLegLock = `image_lock() { return 0; }
 image_unlock() { :; }
 take_lease() {
   id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
-  docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
+  docker create --pull never --name "$lease" --label "ci.run-image=$IT_IMAGE" "$id" true >/dev/null || return 1
   [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
   docker rm "$lease" >/dev/null 2>&1 || true
   return 1
@@ -605,6 +609,12 @@ func ciShellFn(t *testing.T, name string) string {
 // time. The holder releases it at the waiter's third sleep.
 func runImageLock(t *testing.T, created, holder string, args ...string) (log, state string) {
 	t.Helper()
+	return runImageLockEnv(t, nil, created, holder, args...)
+}
+
+// runImageLockEnv is runImageLock with env added to the waiter's environment.
+func runImageLockEnv(t *testing.T, env []string, created, holder string, args ...string) (log, state string) {
+	t.Helper()
 	dir := t.TempDir()
 	bin, state := filepath.Join(dir, "bin"), filepath.Join(dir, "state")
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers")} {
@@ -617,7 +627,7 @@ func runImageLock(t *testing.T, created, holder string, args ...string) (log, st
 	script := ciImageLockFn(t) + `sleeps=0
 sleep() {
   sleeps=$((sleeps + 1))
-  if [ "$sleeps" -ge 3 ] && [ -n "$HOLDER" ]; then docker rm "$HOLDER" >/dev/null; fi
+  if [ "$sleeps" -ge 3 ] && [ -n "$HOLDER" ]; then FAKE_RM_FAILS='' docker rm "$HOLDER" >/dev/null; fi
 }
 image_lock "$@"
 echo "sleeps=$sleeps lock=$IMAGE_LOCK_ID"
@@ -632,6 +642,7 @@ echo "sleeps=$sleeps lock=$IMAGE_LOCK_ID"
 		"FAKE_LOCK_CREATED="+created,
 		"HOLDER="+holder,
 	)
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "image_lock:\n%s", out)
 	return string(out), state
@@ -655,14 +666,25 @@ func TestCIImageLockRemovesOnlyAKnownStaleLock(t *testing.T) {
 			log, _ := runImageLock(t, tc.created, lock)
 			require.Contains(t, log, "lock="+lock, log)
 			if tc.stale {
-				require.Contains(t, log, "removing the stale image lock "+lock, log)
+				require.Contains(t, log, "removed the stale image lock "+lock, log)
 				require.Contains(t, log, "sleeps=0 ", log)
 				return
 			}
-			require.NotContains(t, log, "removing the stale image lock", "the waiter removed a live lock:\n%s", log)
+			require.NotContains(t, log, "removed the stale image lock", "the waiter removed a live lock:\n%s", log)
 			require.Contains(t, log, "sleeps=3 ", "the waiter took the lock before its holder released it:\n%s", log)
 		})
 	}
+}
+
+// A stale lock docker does not remove is waited for, a second at each try, so
+// the wait lasts its whole limit, and docker's reason is printed once.
+func TestCIImageLockWaitsWhenAStaleLockStays(t *testing.T) {
+	const lock = "go-trusted-platform-ci-image-lock"
+	created := time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339Nano)
+	log, _ := runImageLockEnv(t, []string{"FAKE_RM_FAILS=" + lock}, created, lock)
+	require.Contains(t, log, "sleeps=3 ", "the waiter tried again without a pause:\n%s", log)
+	require.Equal(t, 1, strings.Count(log, "could not be removed: Error response from daemon: removal of "+lock+" failed"), log)
+	require.NotContains(t, log, "removed the stale image lock", log)
 }
 
 // image_lock takes an optional lock name; every lock is a container of the
@@ -726,7 +748,7 @@ func requirePullKeepsItsLock(t *testing.T, step string) {
 
 	created := time.Now().Add(-700 * time.Second).UTC().Format(time.RFC3339Nano)
 	log, state := runImageLock(t, created, lock, append([]string{lock}, args...)...)
-	require.NotContains(t, log, "removing the stale image lock", "a waiter removed the lock of a pull still running at 700 s:\n%s", log)
+	require.NotContains(t, log, "removed the stale image lock", "a waiter removed the lock of a pull still running at 700 s:\n%s", log)
 	require.Contains(t, log, "sleeps=3 ", "the waiter took the pull lock before its holder released it:\n%s", log)
 	require.Contains(t, log, "lock="+lock, log)
 	require.FileExists(t, filepath.Join(state, "containers", lock))
