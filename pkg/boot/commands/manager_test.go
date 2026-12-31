@@ -1,11 +1,17 @@
 package commands
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSrkHandleHex(t *testing.T) {
@@ -337,6 +343,45 @@ ssrk-handle=0x81000001
 			if result.PlatformSRK.PlatformPolicy != tc.want {
 				t.Errorf("PlatformPolicy = %v, want %v", result.PlatformSRK.PlatformPolicy, tc.want)
 			}
+		})
+	}
+}
+
+func TestHandleHexFormatsHandles(t *testing.T) {
+	assert.Equal(t, "0x81000001", srkHandleHex(&xkmssdk.PlatformSRKConfig{SRKHandle: 0x81000001}))
+	assert.Equal(t, "none", srkHandleHex(nil))
+	assert.Equal(t, "0x81000002", ssrkHandleHex(&xkmssdk.SRKConfig{Handle: 0x81000002}))
+	assert.Equal(t, "none", ssrkHandleHex(nil))
+}
+
+// CreateManager never falls back to a default TPM configuration: whichever
+// source names the TPM device, a host without pcr-banks or a platform
+// config is a fatal, typed error before any TPM is opened.
+func TestCreateManager_NoTPMConfigurationIsFatal(t *testing.T) {
+	tests := []struct {
+		name    string
+		tcti    string
+		tpmPath string
+	}{
+		{name: "explicit device path", tpmPath: "/nonexistent/tpm0"},
+		{name: "TCTI device prefix", tcti: "device:/nonexistent/tpm0", tpmPath: "/dev/tpmrm0"},
+		{name: "TCTI swtpm socket", tcti: "swtpm:host=localhost,port=2321", tpmPath: ""},
+		{name: "TCTI bare device path", tcti: "/nonexistent/tpmrm0", tpmPath: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withHostSeams(t)
+			_, params := withFakeTPM(t)
+			t.Setenv("TPM2TOOLS_TCTI", tt.tcti)
+			config := &platforminitrd.Config{XKMSPath: t.TempDir()}
+
+			manager, err := CreateManager(context.Background(), logging.DefaultLogger(), config, tt.tpmPath)
+			assert.Nil(t, manager)
+			var msgErr *MessageError
+			require.ErrorAs(t, err, &msgErr)
+			assert.True(t, strings.HasPrefix(msgErr.Msg, "FATAL: no TPM configuration found"), msgErr.Msg)
+			assert.Nil(t, *params, "the missing-configuration guard must stop before the TPM is opened")
 		})
 	}
 }

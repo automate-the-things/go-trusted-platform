@@ -32,7 +32,7 @@ const (
 
 	// codeReviewVerdictRead marks the approval gate's run script: its read
 	// of the head's reviews, which approval_of turns into the allowlisted
-	// verdict on the head (code-review v5.16.0, ruling 590).
+	// verdict on the head (code-review v5.16.0).
 	codeReviewVerdictRead = `reviews=$(get_all "/pulls/$PR_NUM/reviews?")`
 	codeReviewVerdictCase = `case "$verdict"`
 	codeReviewLabelsRead  = `.labels | if type == "array" then .[].name`
@@ -218,6 +218,7 @@ printf 200
 `
 
 func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
+	t.Parallel()
 	step := loadCodeReviewGateStep(t)
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -225,7 +226,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		t.Skip("the gate script needs jq")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
 
 	const docsOnly = `[{"filename":"docs/x.md"}]`
 	// v5.14.7: a workflow file matches REVIEWED_PATHS, so it is never a
@@ -238,7 +239,8 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	const changesRequested = `[{"id":1,"state":"CHANGES_REQUESTED","user":{"login":"codex"},"commit_id":"` +
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","submitted_at":"2026-11-15T00:00:00Z"}]`
 	// v5.19.0 (B1): a sensitive path (.github/ among them) passes only with
-	// the Tenant's approval of the head beside the reviewer's.
+	// a second approval of the head, by the app tenant-agent[bot], beside the
+	// reviewer's.
 	const tenantApproved = `[{"id":1,"state":"APPROVED","user":{"login":"codex"},"commit_id":"` +
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","submitted_at":"2026-11-15T00:00:00Z"},` +
 		`{"id":2,"state":"APPROVED","user":{"login":"tenant-agent[bot]","id":353751782,"type":"Bot"},"commit_id":"` +
@@ -265,7 +267,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// endpoint is not paginated (Gitea) never loops (Codex P1, #1921).
 		{"an approval without the hold", `[{"name":"code-review"},{"name":"task:ready"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"an approval on owner hold", `[{"name":"code-review"},{"name":"needs-owner"}]`, "", "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
-		// v5.14.4 (owner decision 12-01): needs-owner is the only hold;
+		// v5.14.4: needs-owner is the only hold;
 		// needs-coordinator and do-not-finish hold nothing, so an approval
 		// of the head on such a PR passes.
 		{"an approval on a needs-coordinator PR", `[{"name":"code-review"},{"name":"needs-coordinator"}]`, "", "", "", jobs{}, pr{}, "", true, "codex approved"},
@@ -279,7 +281,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		{"a docs-only change by a trusted author", `[]`, docsOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"a CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
 		{"an approved CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, "", false, "touches a sensitive path"},
-		{"a CI-only change approved by the reviewer and the Tenant", `[]`, ciOnly, "", "", jobs{}, pr{}, tenantApproved, true, "codex approved"},
+		{"a CI-only change approved by the reviewer and the second app", `[]`, ciOnly, "", "", jobs{}, pr{}, tenantApproved, true, "codex approved"},
 		{"a docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, `[]`, false, "no codex approval"},
 		{"an approved docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, "", true, "codex approved"},
 		{"a docs-only change from a fork", `[]`, docsOnly, "", "", jobs{}, pr{headRepo: "fork/r"}, `[]`, false, "no codex approval"},
@@ -307,7 +309,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// so the approval already on the head is not reused.
 		{"an approval after the scope job failed", `[{"name":"code-review"}]`, "", "", "", jobs{scopeResult: "failure"}, pr{}, "", false, "scope job ended failure"},
 		{"an approval after the scope job was cancelled", `[{"name":"code-review"}]`, "", "", "", jobs{scopeResult: "cancelled"}, pr{}, "", false, "scope job ended cancelled"},
-		// v5.12.11: a hold refuses an exempt change too (DS-10102).
+		// v5.12.11: a hold refuses an exempt change too.
 		{"a docs-only change on owner hold", `[{"name":"needs-owner"}]`, docsOnly, "", "", jobs{}, pr{}, "", false, "on hold (needs-owner)"},
 		{"a docs-only change on a needs-coordinator PR", `[{"name":"needs-coordinator"}]`, docsOnly, "", "", jobs{}, pr{}, "", true, "codex approved"},
 		{"a CI-only change on owner hold", `[{"name":"needs-owner"}]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "on hold (needs-owner)"},
@@ -315,6 +317,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			// A gate that loops on a page fails here, not at the job timeout.
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -372,6 +375,7 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 // is absent and passes it on an approval of the head (the re-run after a
 // Claude approval), so an owner hold must refuse it there too.
 func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
+	t.Parallel()
 	step := loadCodeReviewGateSteps(t)["norunner"]
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -379,7 +383,7 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		t.Skip("the norunner script needs jq")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
 
 	const docsOnly = `[{"filename":"docs/x.md"}]`
 	cases := []struct {
@@ -398,6 +402,7 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-eo", "pipefail", "-c", step.Run)

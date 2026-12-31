@@ -1,0 +1,59 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ca
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	casvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/ca"
+)
+
+func TestPrintVerificationResult_Valid(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+	resp := &casvc.VerifyCertificateResult{
+		Valid: true,
+		Chain: []string{"CN=Root CA", "CN=Intermediate CA", "CN=leaf.example.com"},
+	}
+	printVerificationResult(printer, resp)
+	out := output.String()
+	assert.Contains(t, out, "valid")
+}
+
+func TestPrintVerificationResult_Invalid(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+	resp := &casvc.VerifyCertificateResult{
+		Valid:    false,
+		Errors:   []string{"certificate expired", "chain incomplete"},
+		Warnings: []string{"weak key size"},
+	}
+	printVerificationResult(printer, resp)
+	out := output.String()
+	assert.Contains(t, out, "invalid")
+}
+
+func TestPrintVerificationResult_NoChainNoErrors(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+	resp := &casvc.VerifyCertificateResult{
+		Valid: true,
+	}
+	printVerificationResult(printer, resp)
+	assert.Contains(t, output.String(), "valid")
+}

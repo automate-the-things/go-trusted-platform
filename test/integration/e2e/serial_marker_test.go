@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -31,13 +32,16 @@ import (
 
 func TestWaitForSerialMarker_FindsMarkerWrittenLater(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "serial.log")
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		_ = os.WriteFile(logPath, []byte("booting\nplatform: services ready\n"), 0o600)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		go func() {
+			// The wait has looked at the log and waits for its next poll.
+			synctest.Wait()
+			_ = os.WriteFile(logPath, []byte("booting\nplatform: services ready\n"), 0o600)
+		}()
 
-	err := waitForSerialMarker(context.Background(), logPath, "services ready", 2*time.Second, 10*time.Millisecond)
-	require.NoError(t, err)
+		err := waitForSerialMarker(context.Background(), logPath, "services ready", 2*time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+	})
 }
 
 func TestWaitForSerialMarker_FailsWhenMarkerNeverAppears(t *testing.T) {

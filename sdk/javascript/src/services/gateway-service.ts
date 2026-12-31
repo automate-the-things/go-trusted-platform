@@ -28,6 +28,7 @@ import type {
   ListAllocationsResponse,
   GatewaySnapshot,
   ListGatewayStateResponse,
+  GatewayAdmittedVTEP,
   GetNAT64StatusResponse,
   IPAMPoolRecord,
   IPAMPoolCreateRequest,
@@ -378,6 +379,41 @@ function fromWirePerfConntrack(wire: WirePerfConntrack): PerfConntrack {
 }
 
 /**
+ * An admitted VTEP in the protobuf JSON of rest/gateway/vteps.go. A 64-bit id
+ * is a decimal string. Protobuf JSON may leave out a field without a value,
+ * and writes an unset time as null.
+ */
+interface WireAdmittedVTEP {
+  vtep?: string;
+  deviceId?: string;
+  hostId?: string;
+  serial?: string;
+  hostname?: string;
+  allocationId?: string;
+  baselineSource?: string;
+  profileId?: string;
+  verdictAt?: string | null;
+}
+
+/** Maps a wire VTEP to the SDK type; a field left out has its zero value. */
+function fromWireAdmittedVTEP(wire: WireAdmittedVTEP): GatewayAdmittedVTEP {
+  const vtep: GatewayAdmittedVTEP = {
+    vtep: wire.vtep ?? '',
+    deviceId: wire.deviceId ?? '0',
+    hostId: wire.hostId ?? '',
+    serial: wire.serial ?? '',
+    hostname: wire.hostname ?? '',
+    allocationId: wire.allocationId ?? '',
+    baselineSource: wire.baselineSource ?? '',
+    profileId: wire.profileId ?? '0',
+  };
+  if (wire.verdictAt !== undefined && wire.verdictAt !== null) {
+    vtep.verdictAt = wire.verdictAt;
+  }
+  return vtep;
+}
+
+/**
  * Maps the data of an answer with `map`. An answer with no data (a refusal)
  * is returned as it is, the same object, so the caller sees what the server
  * sent.
@@ -490,6 +526,44 @@ export class GatewayService extends BaseService {
    */
   async deleteState(gatewayId: string): Promise<ApiResponse<void>> {
     return this.client.delete(this.buildUrl(`/state/${encodeURIComponent(gatewayId)}`));
+  }
+
+  // =========================================================================
+  // Admitted VTEPs (/v1/sdn/gateway/overlay/vteps)
+  // =========================================================================
+
+  /**
+   * List the VTEPs a gateway reported as admitted to its overlay.
+   *
+   * A gateway that reports no overlay section answers 503, not an empty list.
+   *
+   * @param gatewayId - The reporting gateway's id; an empty id reads the
+   *   gateway of the server's own node
+   * @returns The admitted VTEPs
+   */
+  async listAdmittedVTEPs(gatewayId: string): Promise<ApiResponse<GatewayAdmittedVTEP[]>> {
+    const response = await this.client.get<{ vteps?: WireAdmittedVTEP[] }>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, `/overlay/vteps?gateway_id=${encodeURIComponent(gatewayId)}`)
+    );
+    return mapDataResponse(response, (wire) => (wire.vteps ?? []).map(fromWireAdmittedVTEP));
+  }
+
+  /**
+   * Get one VTEP a gateway reported as admitted to its overlay.
+   *
+   * @param vtep - Tunnel endpoint address, IPv4 or IPv6
+   * @param gatewayId - The reporting gateway's id; an empty id reads the
+   *   gateway of the server's own node
+   * @returns The admitted VTEP
+   */
+  async getAdmittedVTEP(vtep: string, gatewayId: string): Promise<ApiResponse<GatewayAdmittedVTEP>> {
+    const response = await this.client.get<{ vtep: WireAdmittedVTEP }>(
+      this.buildUrlUnder(
+        SDN_GATEWAY_BASE,
+        `/overlay/vteps/${this.encodePathSegment(vtep)}?gateway_id=${encodeURIComponent(gatewayId)}`
+      )
+    );
+    return mapDataResponse(response, (wire) => fromWireAdmittedVTEP(wire.vtep));
   }
 
   // =========================================================================

@@ -137,6 +137,7 @@ func fixtureFindings(name, data string, exempt map[exemptAddress]bool) ([]string
 // they use the RFC 5737 documentation ranges or the RFC 2544 benchmark
 // range.
 func TestComputeAndCommandsFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	exempt := exemptAddresses(computeAndCommandsFixtureExemptions)
 	var findings []string

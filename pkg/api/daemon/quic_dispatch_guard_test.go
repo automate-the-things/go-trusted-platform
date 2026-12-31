@@ -589,6 +589,7 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpVMMigrate":                 {value: quicwire.OpVMMigrate, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpVMPrepareMigration":        {value: quicwire.OpVMPrepareMigration, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpVMFinalizeMigration":       {value: quicwire.OpVMFinalizeMigration, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
+	"OpVMLogs":                    {value: quicwire.OpVMLogs, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpContainerExec":             {value: quicwire.OpContainerExec, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},
 	"OpContainerMetrics":          {value: quicwire.OpContainerMetrics, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},
 	"OpContainerCreate":           {value: quicwire.OpContainerCreate, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},

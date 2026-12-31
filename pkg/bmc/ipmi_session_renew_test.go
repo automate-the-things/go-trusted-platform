@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,6 +142,28 @@ func TestIPMIClient_FailedReplacementIsRetried(t *testing.T) {
 	}
 }
 
+// waitForReadLock returns once a goroutine that is inside function waits for
+// the read lock of a sync.RWMutex.
+func waitForReadLock(t *testing.T, function string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	buf := make([]byte, 4<<20)
+	for {
+		for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			state, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[sync.RWMutex.RLock") && strings.Contains(stack, function) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no goroutine in %s waits for a read lock", function)
+		}
+		<-poll.C
+	}
+}
+
 // TestIPMIClient_SessionStaysCheckedUntilPinned holds an operation between its
 // check of the session and its read lock. No other operation may replace the
 // session there: if the replacement failed to open, the first one would go on
@@ -159,11 +182,12 @@ func TestIPMIClient_SessionStaysCheckedUntilPinned(t *testing.T) {
 		done <- err
 	}()
 	<-session.checked
-	free := false
-	for deadline := time.Now().Add(200 * time.Millisecond); !free && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if free = c.renewMu.TryLock(); free {
-			c.renewMu.Unlock()
-		}
+	// Once the operation waits for its read lock it takes no further step, so
+	// a renewMu it gave up before that is free now.
+	waitForReadLock(t, "bmc.(*ipmiClient).PowerStatus(")
+	free := c.renewMu.TryLock()
+	if free {
+		c.renewMu.Unlock()
 	}
 	c.opMu.Unlock()
 	if err := <-done; err != nil {

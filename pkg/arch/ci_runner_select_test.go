@@ -1,7 +1,7 @@
 package arch
 
 // Behavioural tests of ci.yml's runner selection (ci-template v1.60 to
-// v1.89.0, the step `Balanced runner pool (ruling 1137)`). The run: script of
+// v1.89.0, the balanced runner pool step). The run: script of
 // the preflight step `id: runner` is taken from ci.yml as is and run with
 // bash against fixture Actions API replies. A stub curl first on PATH serves
 // the replies from files and logs every URL it is asked for, so the test
@@ -238,7 +238,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		}
 	}
 	write := func(p, s string, mode os.FileMode) {
-		if err := os.WriteFile(p, []byte(s), mode); err != nil {
+		if err := writeExecutable(p, []byte(s), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,7 +321,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 
 // TestRunnerSelectionStepEnv pins the env the step reads to the env this
 // test sets, so a new input of the script is not left at its zero value, and
-// the limits to the repository variables the Infra Department sets.
+// the limits to the repository variables that hold them.
 func TestRunnerSelectionStepEnv(t *testing.T) {
 	got := readSelStep(t, readCI(t)).env
 	sort.Strings(got)
@@ -346,8 +346,7 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 }
 
 // TestRunnerSelectionScript runs the real selection script against each
-// fixture and checks the pool it picks. v1.86.1 (owner order 12-11, ruling
-// 1959): CI_RUNNER_POOL `hosted` is hosted with no call, `self-hosted` the
+// fixture and checks the pool it picks. v1.86.1: CI_RUNNER_POOL `hosted` is hosted with no call, `self-hosted` the
 // pools with no call (a fork and a refused event stay hosted), any other
 // value fails the step with an ::error:: and no output. Under `balanced`: a
 // push to main with both main-only labels set, those labels with no call
@@ -358,6 +357,7 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 // self-hosted. v1.89.0: a merge_group run with a valid queue label takes the
 // queue units first and hosted only as their overflow.
 func TestRunnerSelectionScript(t *testing.T) {
+	t.Parallel()
 	script := readSelStep(t, readCI(t)).run
 	const (
 		hosted   = "hosted"
@@ -436,7 +436,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		notCall string    // no called URL contains it
 		fail    string    // v1.86.1: the step exits 1 with no output and an ::error:: containing it
 	}{
-		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is
+		// v1.86.1: CI_RUNNER_POOL is
 		// hosted, self-hosted or balanced; any other value, unset or empty
 		// included, fails the step with no output and no call (v1.64 made it
 		// hosted), on every event.
@@ -464,7 +464,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "self-hosted, a fork's pull request: hosted, no call", env: with(gh("pull_request", prRef, "someone/repo"), "POOL", "self-hosted"), jobs: self, want: hosted, notice: forkNote, noCalls: true},
 		{name: "self-hosted, a schedule run: hosted, no call", env: with(gh("schedule", main, ""), "POOL", "self-hosted"), jobs: self, want: hosted, notice: refused, noCalls: true},
 		{name: "self-hosted off github.com: no selection, no call", env: selEnv{server: "https://gitea.example", event: "push", ref: main, vars: map[string]string{"POOL": "self-hosted"}}, jobs: self, want: hosted, noCalls: true},
-		// v1.66 (owner item 393 a): a merge_group run on its queue ref is
+		// v1.66: a merge_group run on its queue ref is
 		// balanced like a same-repository pull request and never takes the
 		// main-only labels; off a queue ref it stays hosted with no call.
 		{name: "CI_RUNNER_POOL=balanced, a merge_group run on its queue ref: balanced", env: gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), jobs: hostedFull, want: selfPool},
@@ -520,7 +520,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "M9 a same-repository pull request, hosted below its share: hosted", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: self, want: hosted, notice: hfNote},
 		{name: "M10 CI_RUNNER_POOL=hosted: hosted, no call", env: with(queue, "POOL", "hosted"), jobs: self, want: hosted, notice: hostNote, noCalls: true},
 		{name: "M11 an invalid queue label, hosted below its share: hosted, with a warning", env: with(queue, "QL", "Merge_Queue"), jobs: self, want: hosted, warning: true, notice: hfNote},
-		// Both pools below their limit: hosted first (v1.85.2, ruling 1914;
+		// Both pools below their limit: hosted first (v1.85.2;
 		// the v1.54 use ratio picked the less-used pool, a tie self-hosted).
 		{name: "an idle repository: hosted first", env: push, jobs: self, want: hosted, notice: hfNote + ": hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4"},
 		{name: "hosted busier, below its share: hosted first", env: push, jobs: slices.Concat(self, h(3, "in_progress")), want: hosted, notice: hfNote + ": hosted 3/12"},
@@ -605,6 +605,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 			want:   hosted, warning: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			replies := selFixture(c.jobs)
 			if c.break_ != nil {
 				c.break_(replies)

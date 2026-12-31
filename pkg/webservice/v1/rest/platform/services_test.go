@@ -14,15 +14,22 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
@@ -144,5 +151,142 @@ func TestParseUint64FromMetadata(t *testing.T) {
 				t.Errorf("expected %d, got %d", tc.expected, result)
 			}
 		})
+	}
+}
+
+// fixedServices is a ServicesManager returning one canned service.
+type fixedServices struct {
+	svc       *platformv1.ServiceInfo
+	listErr   error
+	statusErr error
+	asked     platformv1.ServiceType
+	// statusCalls counts the GetServiceStatus calls.
+	statusCalls int
+}
+
+func (f *fixedServices) ListServices(context.Context, *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &platformv1.ListServicesResponse{Services: []*platformv1.ServiceInfo{f.svc}}, nil
+}
+
+func (f *fixedServices) GetServiceStatus(_ context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
+	f.statusCalls++
+	f.asked = req.Service
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	return &platformv1.GetServiceStatusResponse{Service: f.svc}, nil
+}
+
+func runningCA() *platformv1.ServiceInfo {
+	return &platformv1.ServiceInfo{
+		Name:      "ca",
+		Status:    platformv1.ServiceStatus_SERVICE_STATUS_RUNNING,
+		StartedAt: timestamppb.New(time.Now().Add(-time.Minute)),
+		Metadata:  map[string]string{"start_count": "3", "stop_count": "2", "last_error": "boom"},
+	}
+}
+
+func assertServiceInfo(t *testing.T, got ServiceInfoResponse) {
+	t.Helper()
+	if got.Name != "ca" || got.Status != "running" || got.StartCount != 3 || got.StopCount != 2 || got.LastError != "boom" {
+		t.Errorf("service = %+v", got)
+	}
+	if got.Uptime == "" || got.StartedAt.IsZero() {
+		t.Errorf("started service has no uptime: %+v", got)
+	}
+}
+
+func TestListServices_MapsManagerResponse(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(&fixedServices{svc: runningCA()})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	var got ServicesListResponse
+	payloadOf(t, rec, &got)
+	if got.Count != 1 || len(got.Services) != 1 {
+		t.Fatalf("list = %+v, want one service", got)
+	}
+	assertServiceInfo(t, got.Services[0])
+}
+
+func TestListServices_ManagerErrorIsServerError(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(&fixedServices{listErr: errStoreBroken{}})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services", "", nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+}
+
+func TestGetService_MapsManagerResponse(t *testing.T) {
+	mgr := &fixedServices{svc: runningCA()}
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/dns", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	if mgr.asked != platformv1.ServiceType_SERVICE_TYPE_DNS {
+		t.Errorf("asked for %v, want SERVICE_TYPE_DNS", mgr.asked)
+	}
+	var got ServiceInfoResponse
+	payloadOf(t, rec, &got)
+	assertServiceInfo(t, got)
+}
+
+func TestGetService_ManagerErrorIsNotFound(t *testing.T) {
+	mgr := &fixedServices{statusErr: status.Error(codes.NotFound, "service not registered")}
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/dns", "", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "dns") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+	if mgr.statusCalls != 1 || mgr.asked != platformv1.ServiceType_SERVICE_TYPE_DNS {
+		t.Errorf("manager asked %d times (for %v), want once for SERVICE_TYPE_DNS", mgr.statusCalls, mgr.asked)
+	}
+}
+
+// TestGetService_UnknownTypeIsBadRequest: the daemon answers a service type
+// it does not serve InvalidArgument, and the route answers 400, not a
+// missing service (#3429). A name that is no service type never reaches
+// the daemon: it is 404 (TestGetService_UnknownNameIsNotFound, #3463).
+func TestGetService_UnknownTypeIsBadRequest(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(&fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_SDN names no daemon service")})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/sdn", "", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "sdn") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+}
+
+// TestGetService_UnknownNameIsNotFound: a name that is no service type
+// (ghost) is a missing service, 404 as on the daemon's REST, MCP and QUIC
+// routes, even when the manager would refuse its type as InvalidArgument,
+// and the manager is not asked (#3463).
+func TestGetService_UnknownNameIsNotFound(t *testing.T) {
+	mgr := &fixedServices{statusErr: status.Error(codes.InvalidArgument, "service type SERVICE_TYPE_UNSPECIFIED names no daemon service")}
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services/ghost", "", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "ghost") {
+		t.Errorf("body %s does not name the service", rec.Body.String())
+	}
+	if mgr.statusCalls != 0 {
+		t.Errorf("manager asked %d times (for %v), want no request", mgr.statusCalls, mgr.asked)
 	}
 }

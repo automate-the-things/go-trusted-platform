@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 func TestFormatTimestamp(t *testing.T) {
@@ -187,4 +190,16 @@ func TestTruncateString(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+// noCtxFlags returns CommonFlags with nil GetContext.
+func noCtxFlags() *cli.CommonFlags {
+	return &cli.CommonFlags{OutputFormat: cli.OutputFormatJSON}
+}
+
+// assertNoCtxErr checks the error is cli.ErrNoContextSet.
+func assertNoCtxErr(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.IsType(t, cli.ErrNoContextSet{}, err)
 }

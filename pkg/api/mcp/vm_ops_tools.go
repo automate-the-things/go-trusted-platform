@@ -33,8 +33,8 @@ import (
 // MCP is a request/response transport: the interactive VM console
 // (AttachVMConsole / SendVMConsoleInput) and log-FOLLOW are streaming-only and
 // are intentionally NOT exposed as MCP tools — they are served over gRPC
-// (server/bidi streaming) and, for logs, a bounded snapshot is offered here via
-// vm_logs (Follow=false, tail-N collected into the single response).
+// (server/bidi streaming) and, for logs, vm_logs reads one page at a time
+// (ReadVMLogs), or the last entries of the log.
 
 // VMDiskAttachSpec describes a disk to hot-plug via the vm_disk_attach tool.
 type VMDiskAttachSpec struct {
@@ -75,8 +75,9 @@ type VMOpsServiceProvider interface {
 	// VMDiskResize changes a disk's virtual size (online or offline).
 	VMDiskResize(ctx context.Context, vmID, diskID string, newSizeGB uint64) error
 
-	// VMLogsSnapshot returns a bounded, non-following snapshot of a VM's serial
-	// transcript and QMP lifecycle events (the last tailLines entries).
+	// VMLogsSnapshot returns the last tailLines entries of a VM's serial
+	// transcript and QMP lifecycle events, and the cursor after them. Zero or
+	// less gives every entry.
 	VMLogsSnapshot(ctx context.Context, vmID string, tailLines int) (interface{}, error)
 
 	// VMMigrate migrates a VM to destinationHost. When live is false a cold
@@ -156,13 +157,13 @@ func (r *ToolRegistry) registerVMOpsTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "vm_logs",
-		Description: "Get a bounded snapshot of a VM's serial console transcript and lifecycle events (non-following; use gRPC for live follow)",
+		Description: "Read a VM's serial console transcript and lifecycle events: one page from the oldest entry with since, until, lines or cursor, else the last tail_lines entries. Answers entries, next_cursor (the cursor of the next call) and end (true when no more entries are there now). Use gRPC for live follow",
 		InputSchema: map[string]interface{}{
 			"type": "object",
-			"properties": map[string]interface{}{
+			"properties": logPageProperties(map[string]interface{}{
 				"vm_id":      map[string]interface{}{"type": "string", "description": "VM instance ID"},
-				"tail_lines": map[string]interface{}{"type": "integer", "description": "Limit to the last N entries (0 = all backlog)", "default": 100},
-			},
+				"tail_lines": map[string]interface{}{"type": "integer", "description": "Limit to the last N entries (0 = all backlog). Not with since, until, lines or cursor", "default": defaultLogTail},
+			}),
 			"required": []string{"vm_id"},
 		},
 	})
@@ -306,7 +307,18 @@ func (r *ToolRegistry) executeVMLogs(ctx context.Context, args map[string]interf
 	if err != nil {
 		return nil, err
 	}
-	result, err := p.VMLogsSnapshot(ctx, vmID, getInt(args, "tail_lines"))
+	paged, err := logPageAsked(args, "tail_lines")
+	if err != nil {
+		return nil, err
+	}
+	if paged {
+		return r.readVMLogPage(ctx, vmID, args)
+	}
+	tail := defaultLogTail
+	if _, ok := args["tail_lines"]; ok {
+		tail = getInt(args, "tail_lines")
+	}
+	result, err := p.VMLogsSnapshot(ctx, vmID, tail)
 	if err != nil {
 		return nil, err
 	}

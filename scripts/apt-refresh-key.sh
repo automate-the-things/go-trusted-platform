@@ -5,8 +5,8 @@
 # files of the suites the image's apt sources name. The key changes when Debian
 # publishes a package to any of those suites, so a fix published mid-day
 # rebuilds the layer and reaches `trivy image` on the next build; it does not
-# change when Debian only re-signs InRelease with a new Date: (Tenant Agent
-# ruling 676, item 2), so the registry layer cache (ruling 675) keeps hitting.
+# change when Debian only re-signs InRelease with a new Date:, so the
+# registry layer cache keeps hitting.
 # Same idea as APK_INDEX_SUM (scripts/apk-index-sum.sh).
 #
 # APT_SUITES, whitespace separated, replaces the suite URLs (tests).

@@ -691,3 +691,68 @@ func TestPortDAO_ListByNode_StorageError(t *testing.T) {
 	var opErr ErrOperationFailed
 	assert.ErrorAs(t, err, &opErr)
 }
+
+// TestPortDAO_List_CorruptData verifies corrupt port data is skipped.
+func TestPortDAO_List_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewPortDAO(mock, logger, WithPortRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNPort", 1, []byte("bad"))
+
+	ctx := context.Background()
+	ports, err := dao.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, ports)
+}
+
+// TestPortDAO_ListByBridge_CorruptData verifies corrupt entries are skipped.
+func TestPortDAO_ListByBridge_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewPortDAO(mock, logger, WithPortRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNPort", 1, []byte("bad"))
+
+	ctx := context.Background()
+	ports, err := dao.ListByBridge(ctx, "br-1")
+	require.NoError(t, err)
+	assert.Empty(t, ports)
+}
+
+// TestPortDAO_ListByNode_CorruptData verifies corrupt entries are skipped.
+func TestPortDAO_ListByNode_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewPortDAO(mock, logger, WithPortRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNPort", 1, []byte("bad"))
+
+	ctx := context.Background()
+	ports, err := dao.ListByNode(ctx, 1)
+	require.NoError(t, err)
+	assert.Empty(t, ports)
+}
+
+func TestWithPortShard(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewPortDAO(mock, logger,
+		WithPortRequestTimeout(5*time.Second),
+		WithPortShard(7),
+	)
+	assert.NotNil(t, dao)
+	assert.Equal(t, uint64(7), dao.shardID)
+}

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
 // startShowServer serves a TenantService whose GetTenantByName answers with
@@ -125,4 +127,62 @@ func TestShowCommand_PrintsIsolationClass(t *testing.T) {
 			assert.Regexp(t, `(?m)^Isolation Class:\s+`+tt.want+`\s*$`, stdoutOf(t, cmd.Execute))
 		})
 	}
+}
+
+func TestToTenantDetail_FullTenant(t *testing.T) {
+	now := time.Now()
+	tenant := &sdktenant.Tenant{
+		ID:          "t1",
+		Name:        "test",
+		DisplayName: "Test",
+		State:       sdktenant.StateActive,
+		Labels:      map[string]string{"env": "prod"},
+		Annotations: map[string]string{"note": "test"},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		ComputeQuota: &sdktenant.ComputeQuota{
+			MaxVMs: 50, MaxContainers: 100, MaxVCPUs: 200, MaxMemoryMB: 4096,
+		},
+		NetworkQuota: &sdktenant.NetworkQuota{
+			MaxBridges: 5, MaxPorts: 50, MaxBandwidthMbps: 1000,
+		},
+		StorageQuota: &sdktenant.StorageQuota{
+			MaxVolumesGB: 500, MaxSnapshots: 25,
+		},
+	}
+
+	detail := toTenantDetail(tenant)
+	require.NotNil(t, detail)
+	assert.Equal(t, "t1", detail.ID)
+	assert.Equal(t, "test", detail.Name)
+	assert.Equal(t, "Test", detail.DisplayName)
+
+	require.NotNil(t, detail.Quotas)
+	require.NotNil(t, detail.Quotas.Compute)
+	assert.Equal(t, int64(50), detail.Quotas.Compute.MaxVMs)
+	require.NotNil(t, detail.Quotas.Network)
+	assert.Equal(t, int64(5), detail.Quotas.Network.MaxBridges)
+	require.NotNil(t, detail.Quotas.Storage)
+	assert.Equal(t, int64(500), detail.Quotas.Storage.MaxVolumesGB)
+}
+
+func TestNewShowCommand_Structure(t *testing.T) {
+	cmd := NewShowCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Contains(t, cmd.Use, "show")
+	assert.NotNil(t, cmd.RunE)
+	assert.NotEmpty(t, cmd.Long)
+}
+
+func TestToTenantDetail_Minimal(t *testing.T) {
+	tenant := &sdktenant.Tenant{
+		ID:    "t2",
+		Name:  "minimal",
+		State: sdktenant.StateActive,
+	}
+
+	detail := toTenantDetail(tenant)
+	require.NotNil(t, detail)
+	require.NotNil(t, detail.Quotas)
+	require.NotNil(t, detail.Quotas.Compute)
+	assert.Equal(t, int64(0), detail.Quotas.Compute.MaxVMs)
 }
