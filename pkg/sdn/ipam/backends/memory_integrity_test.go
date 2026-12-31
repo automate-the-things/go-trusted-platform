@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,4 +87,27 @@ func TestMemoryBackend_AvailableStopsAtZero(t *testing.T) {
 	assert.Zero(t, available())
 	require.NoError(t, backend.Release(ctx, netip.MustParseAddr("192.0.2.5")))
 	assert.Equal(t, uint64(1), available())
+}
+
+// TestMemoryBackend_CreatePoolWhileClosing pins that a call that waits for
+// the lock while the backend closes is refused.
+func TestMemoryBackend_CreatePoolWhileClosing(t *testing.T) {
+	backend := NewMemoryBackend()
+	backend.mu.Lock()
+
+	created := make(chan error, 1)
+	go func() {
+		created <- backend.CreatePool(context.Background(), &ipam.Pool{
+			ID: "pool-1", Name: "pool-1", CIDR: netip.MustParsePrefix("192.0.2.0/29"),
+		})
+	}()
+	time.Sleep(20 * time.Millisecond) // the call passes its first check
+
+	closed := make(chan error, 1)
+	go func() { closed <- backend.Close() }()
+	require.Eventually(t, backend.closed.Load, 5*time.Second, time.Millisecond)
+	backend.mu.Unlock()
+
+	require.NoError(t, <-closed)
+	assert.ErrorIs(t, <-created, ipam.ErrBackendUnavailable)
 }

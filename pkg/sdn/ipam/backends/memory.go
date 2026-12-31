@@ -114,6 +114,11 @@ func (m *MemoryBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Close may have run while this call waited for the lock.
+	if err := m.checkClosed(); err != nil {
+		return err
+	}
+
 	// Check for duplicates
 	if _, exists := m.pools[pool.ID]; exists {
 		return ipam.ErrPoolAlreadyExists
