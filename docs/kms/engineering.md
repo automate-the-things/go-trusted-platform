@@ -142,7 +142,7 @@ in a cloud KMS, or in software.
 The unimplemented verbs have their own tests (`key_export_test.go`,
 `key_import_test.go`, `key_unwrap_test.go`, `key_test_backend_test.go`). They
 check the command structure, the flags, the help text and the error messages.
-`errors_coverage_test.go` checks the text of the not-implemented errors. No unit
+`errors_message_test.go` checks the text of the not-implemented errors. No unit
 test runs one of these commands and asserts that it returns the error.
 
 ## 8. YubiKey slots behind PKCS#11

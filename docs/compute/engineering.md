@@ -1807,7 +1807,9 @@ Delete VM → stop swtpm → remove the VM's work directory (the bundle is kept)
 
 #### Deletion
 
-- Stops swtpm if it still runs
+- Refuses a VM that is still shutting down, so the guest keeps its TPM
+- Stops swtpm if it still runs and copies the TPM state back, before it removes
+  anything; when that fails, the delete returns the error and the VM stays listed
 - Removes the VM's work directory
 - Keeps the vTPM bundle and its TPM state, which belong to the device profile
 
@@ -1882,12 +1884,14 @@ launches swtpm whenever the instance holds one, so setting `instance.Config.TPME
 #### Start Sequence
 
 1. Check the instance state (must be `StateStopped`)
-2. Set the state to `StateStarting`
-3. Start the swtpm daemon
-4. Wait for its socket (5 s timeout)
-5. Start QEMU
-6. Wait for the QMP monitor (30 s timeout)
-7. Set the state to `StateRunning`
+2. Copy back the TPM state of the last run, if that is still to do; when it
+   fails, the VM stays stopped
+3. Set the state to `StateStarting`
+4. Start the swtpm daemon
+5. Wait for its socket (5 s timeout)
+6. Start QEMU
+7. Wait for the QMP monitor (30 s timeout)
+8. Set the state to `StateRunning`
 
 #### VM Exit
 
@@ -1996,6 +2000,8 @@ When it does not fit, `Start` creates a private run directory with a short name
 - When the copy fails, `Stop` and `Start` return the error. The run directory
   stays, because it holds the only copy of the newest state, and no swtpm starts
   until the copy succeeds
+- A VM stays stopped meanwhile: its start and its delete return the error, remove
+  nothing, and work once the copy succeeds
 
 If that path is still too long, `Start` fails with `ErrSocketPathTooLong`; use a
 shorter compute work directory. swtpm never uses the system temporary directory.

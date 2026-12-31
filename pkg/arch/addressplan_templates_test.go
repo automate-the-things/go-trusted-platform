@@ -40,6 +40,7 @@ func platformTemplateFindings(name, data string) []string {
 // environment number: the repository is public, and the real plan is an
 // input (PLATFORM_CONFIG_DIR).
 func TestPlatformTemplatesCarryNoInternalPlan(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	all, err := vethTreeFiles(root)
 	require.NoError(t, err)

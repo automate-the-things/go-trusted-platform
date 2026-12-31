@@ -225,7 +225,8 @@ a stop window plus a start, finishes over MCP as it does over gRPC. stdio has
 no request to end with its client, so there the server's `RequestTimeout`
 bounds each call, except that `vm_stop` and `vm_reboot` get
 `StopOptions.ReplyWindow` when it is longer, the window REST moves its reply
-deadline to (`toolReplyWindows`, `pkg/api/mcp/tool_reply_window.go`).
+deadline to, and `vm_start` gets three minutes (`toolReplyWindows`,
+`pkg/api/mcp/tool_reply_window.go`).
 
 The client waits as long. The SDK owns the window
 (`StopReplyWindow` in `sdk/go/services/compute/stop_window.go`) and
@@ -235,7 +236,9 @@ request's HTTP timeout when it is longer than the client's own
 (`platform.WithTimeout`, 5 seconds by default; `sdk/go/transport/mcp/compute_vm.go`,
 `mcpwire.Client.CallToolWithin`). It sends `vm_create` with a window of two
 minutes, because a create answers only once the VM's disk image is written.
-Every other call keeps the client's timeout. A shorter deadline on the caller's
+It sends `vm_start` with a window of three minutes, because a start answers
+only once the machine's monitor does, which the daemon alone waits 30 seconds
+for. Every other call keeps the client's timeout. A shorter deadline on the caller's
 own context still ends any of these calls.
 
 **List honours `states`, `selector` and `pagination`**

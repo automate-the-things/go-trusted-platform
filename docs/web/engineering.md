@@ -508,7 +508,7 @@ The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
 placeholder segment in an entry matches any one path segment. Two tests
 check every claim against a built table:
 
-- `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_coverage_test.go`) checks
+- `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_claims_test.go`) checks
   every claim outside those prefixes against this router, and
   `TestDaemonOnlyPrefixes_ThisRouterServesNone` fails if this router mounts
   a route under one of them.

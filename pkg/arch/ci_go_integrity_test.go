@@ -18,12 +18,13 @@ eval "printf '%s\n' \"\${FAKE_$2-}\""
 // TestCIGoIntegrityScript: the script passes only the pool's expected module
 // environment and names each departure from it.
 func TestCIGoIntegrityScript(t *testing.T) {
+	t.Parallel()
 	script, err := filepath.Abs("../../scripts/ci-go-integrity.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil { // #nosec G306 -- the stub must be executable
+	if err := writeExecutable(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil { // #nosec G306 -- the stub must be executable
 		t.Fatal(err)
 	}
 	good := map[string]string{

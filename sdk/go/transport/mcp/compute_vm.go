@@ -30,13 +30,24 @@ import (
 // idle disk and tens of seconds on a busy one.
 const createVMWindow = 2 * time.Minute
 
+// startVMWindow is how long a start may take to answer. The daemon answers
+// only once the machine's monitor does, and waits up to 30 seconds for that
+// after 5 for the vTPM's socket. Its longest path is a start that fails: up to
+// 10 seconds for each of 8 ports the last run left, 5 for the vTPM's socket,
+// 5 to stop the vTPM and 10 for each of the 8 new ports, 170 in all. The
+// window is longer, so the daemon's error reaches the caller. The daemon's
+// startReplyWindow (pkg/api/mcp/tool_reply_window.go) is the same length.
+const startVMWindow = 3 * time.Minute
+
 // mcpReplyWindows routes the methods whose reply may outlast the client's
 // timeout to how long the client waits for it: a graceful stop or reboot
-// answers only once the guest has powered down, and a create only once the
-// disk image is written (docs/compute/api.md §2). Methods absent from this
-// map use the client's timeout.
+// answers only once the guest has powered down, a create only once the disk
+// image is written, and a start only once the machine's monitor answers
+// (docs/compute/api.md §2). Methods absent from this map use the client's
+// timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
 	platformv1.ComputeService_CreateVM_FullMethodName: createVMReplyWindow,
+	platformv1.ComputeService_StartVM_FullMethodName:  startVMReplyWindow,
 	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
 	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
 }
@@ -56,6 +67,13 @@ func createVMReplyWindow(args interface{}) time.Duration {
 		return 0
 	}
 	return createVMWindow
+}
+
+func startVMReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.StartVMRequest); !ok {
+		return 0
+	}
+	return startVMWindow
 }
 
 func stopVMReplyWindow(args interface{}) time.Duration {

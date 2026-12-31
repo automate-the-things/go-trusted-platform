@@ -291,6 +291,7 @@ func namesBlock(rest string, bits int) bool {
 // 1918 address: the repository is public, and examples use RFC 5737 or
 // 198.18/15.
 func TestDocsCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range docsAddressFiles {

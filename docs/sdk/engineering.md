@@ -152,7 +152,7 @@ change set:
    its `service` suffix. Do not rely on the fallback: map the
    method explicitly. Two servers answer `/api/v1`, and every route claim is
    checked against the built table of the one that serves its prefix:
-   `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_coverage_test.go`) for the
+   `TestSDKRouteClaims_ResolveAgainstBuiltRoutes` (`pkg/webservice/v1/route_claims_test.go`) for the
    webservice router, `TestDaemonRESTRouteClaims_ResolveAgainstBuiltRoutes`
    (`pkg/api/daemon/rest_route_claims_test.go`) for the daemon REST server.
    The prefixes only the daemon serves are `DaemonOnlyPrefixes` in

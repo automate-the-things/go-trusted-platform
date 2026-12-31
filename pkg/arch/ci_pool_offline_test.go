@@ -506,6 +506,7 @@ func TestCIImageCacheForgeToolsAndModcache(t *testing.T) {
 // image: the tools-fetch stage's text and GO_IMAGE (scripts/tool-pins.sh is
 // hashed whole), and not with the rest of the Dockerfile.
 func TestToolsImageKeyCoversItsBuild(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	df, err := os.ReadFile(filepath.Join(root, "build", "docker", "devcontainer", "Dockerfile"))
 	if err != nil {
