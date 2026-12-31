@@ -68,7 +68,8 @@ func (s InstanceState) IsValid() bool {
 	}
 }
 
-// IsTerminal returns true if the state is terminal (no further transitions expected)
+// IsTerminal returns true if the state is terminal: Deleting, which nothing
+// leaves, or Error, which can still go to Deleting (see CanTransitionTo).
 func (s InstanceState) IsTerminal() bool {
 	return s == StateError || s == StateDeleting
 }
@@ -93,7 +94,7 @@ func (s InstanceState) CanTransitionTo(target InstanceState) bool {
 		StateRunning:   {StateStopping, StateSuspended, StateError},
 		StateSuspended: {StateRunning, StateStopping, StateError},
 		StateStopping:  {StateStopped, StateError},
-		StateError:     {}, // Terminal state
+		StateError:     {}, // Terminal state; Error to Deleting is allowed above
 		StateDeleting:  {}, // Terminal state
 	}
 
