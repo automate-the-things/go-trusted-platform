@@ -172,8 +172,8 @@ func newIPMIClient(config *Config, logger *slog.Logger) *ipmiClient {
 // Concurrent first callers serialise on openMu so exactly one session is
 // opened and every caller sees it. closed is re-checked under the lock so
 // a caller that raced with Close never stores a session Close will not
-// see.
-func (c *ipmiClient) ensureOpen() error {
+// see. Opening stops when ctx ends; an open session does not depend on it.
+func (c *ipmiClient) ensureOpen(ctx context.Context) error {
 	if c.closed.Load() {
 		return ErrClientClosed{}
 	}
@@ -185,7 +185,7 @@ func (c *ipmiClient) ensureOpen() error {
 	if c.session != nil {
 		return nil
 	}
-	session, err := c.newSession()
+	session, err := c.newSession(ctx)
 	if err != nil {
 		return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
 	}
@@ -201,13 +201,13 @@ func (c *ipmiClient) ensureOpen() error {
 //
 // renewMu is held until the read lock is taken, so no other caller can
 // abandon the session between the check that it is usable and the pin.
-func (c *ipmiClient) acquire() (release func(), err error) {
+func (c *ipmiClient) acquire(ctx context.Context) (release func(), err error) {
 	c.renewMu.Lock()
 	defer c.renewMu.Unlock()
-	if err := c.ensureOpen(); err != nil {
+	if err := c.ensureOpen(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.renewSession(); err != nil {
+	if err := c.renewSession(ctx); err != nil {
 		return nil, err
 	}
 	c.opMu.RLock()
@@ -251,11 +251,14 @@ func retryUnsent[T any](op func() (T, error)) (T, error) {
 // session, and so does an operation that outlasts sessionDrainTimeout. No
 // command is sent again: the operation that lost the session has already
 // returned its error. The caller holds renewMu and must not hold opMu.
-func (c *ipmiClient) renewSession() error {
+func (c *ipmiClient) renewSession(ctx context.Context) error {
 	if c.unusableSession() == nil {
 		return nil
 	}
-	if !c.lockIdle() {
+	if !c.lockIdle(ctx) {
+		if err := ctx.Err(); err != nil {
+			return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
+		}
 		return nil
 	}
 	defer c.opMu.Unlock()
@@ -265,7 +268,7 @@ func (c *ipmiClient) renewSession() error {
 	}
 	// Release the old session first: a BMC has few session slots.
 	old.abandon()
-	session, err := c.newSession()
+	session, err := c.newSession(ctx)
 	c.openMu.Lock()
 	defer c.openMu.Unlock()
 	if err != nil {
@@ -291,10 +294,10 @@ func (c *ipmiClient) unusableSession() replaceableSession {
 
 // lockIdle takes opMu for writing once no operation is in flight. It reports
 // false, holding nothing, when the client is closing, when a console holds the
-// session, or when the operations do not end within sessionDrainTimeout. It
-// polls instead of blocking in Lock, because a blocked Lock would stop new
-// readers for as long as a console stays open.
-func (c *ipmiClient) lockIdle() bool {
+// session, when ctx ends, or when the operations do not end within
+// sessionDrainTimeout. It polls instead of blocking in Lock, because a blocked
+// Lock would stop new readers for as long as a console stays open.
+func (c *ipmiClient) lockIdle(ctx context.Context) bool {
 	deadline := time.Now().Add(sessionDrainTimeout)
 	poll := time.NewTicker(sessionDrainPoll)
 	defer poll.Stop()
@@ -302,7 +305,11 @@ func (c *ipmiClient) lockIdle() bool {
 		if c.closed.Load() || c.consoleActive() || time.Now().After(deadline) {
 			return false
 		}
-		<-poll.C
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return false
+		}
 	}
 	return true
 }
@@ -323,42 +330,42 @@ func (c *ipmiClient) acquireRedfish() (release func(), err error) {
 
 // newSession opens a fresh RMCP+ session through openSession, or the
 // production rmcpSession when none is injected.
-func (c *ipmiClient) newSession() (ipmiSession, error) {
+func (c *ipmiClient) newSession(ctx context.Context) (ipmiSession, error) {
 	if c.openSession != nil {
-		return c.openSession(context.Background(), c.config, c.logger)
+		return c.openSession(ctx, c.config, c.logger)
 	}
 	session := newRMCPSession(c.config, c.logger)
-	if err := session.Open(context.Background()); err != nil {
+	if err := session.Open(ctx); err != nil {
 		return nil, err
 	}
 	return session, nil
 }
 
 // PowerOn powers on the system via IPMI chassis control.
-func (c *ipmiClient) PowerOn(_ context.Context) error {
-	return c.chassisControl("on", chassisControlPowerUp)
+func (c *ipmiClient) PowerOn(ctx context.Context) error {
+	return c.chassisControl(ctx, "on", chassisControlPowerUp)
 }
 
 // PowerOff powers off the system via IPMI chassis control.
-func (c *ipmiClient) PowerOff(_ context.Context) error {
-	return c.chassisControl("off", chassisControlPowerDown)
+func (c *ipmiClient) PowerOff(ctx context.Context) error {
+	return c.chassisControl(ctx, "off", chassisControlPowerDown)
 }
 
 // PowerReset performs a hard reset via IPMI chassis control.
-func (c *ipmiClient) PowerReset(_ context.Context) error {
-	return c.chassisControl("reset", chassisControlHardReset)
+func (c *ipmiClient) PowerReset(ctx context.Context) error {
+	return c.chassisControl(ctx, "reset", chassisControlHardReset)
 }
 
 // PowerCycle power cycles the system via IPMI chassis control.
-func (c *ipmiClient) PowerCycle(_ context.Context) error {
-	return c.chassisControl("cycle", chassisControlPowerCycle)
+func (c *ipmiClient) PowerCycle(ctx context.Context) error {
+	return c.chassisControl(ctx, "cycle", chassisControlPowerCycle)
 }
 
 // chassisControl sends one Chassis Control command; operation names it in the
 // error.
-func (c *ipmiClient) chassisControl(operation string, control byte) error {
+func (c *ipmiClient) chassisControl(ctx context.Context, operation string, control byte) error {
 	_, err := retryUnsent(func() (struct{}, error) {
-		release, acqErr := c.acquire()
+		release, acqErr := c.acquire(ctx)
 		if acqErr != nil {
 			return struct{}{}, acqErr
 		}
@@ -377,8 +384,8 @@ func (c *ipmiClient) PowerStatus(ctx context.Context) (PowerState, error) {
 }
 
 // powerStatusOnce is one attempt of PowerStatus.
-func (c *ipmiClient) powerStatusOnce(_ context.Context) (PowerState, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) powerStatusOnce(ctx context.Context) (PowerState, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return PowerStateUnknown, acqErr
 	}
@@ -424,7 +431,7 @@ func (c *ipmiClient) setBootDeviceOnce(ctx context.Context, device BootDevice, p
 	if !device.IsValid() {
 		return ErrInvalidBootDevice{Device: string(device)}
 	}
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return acqErr
 	}
@@ -580,8 +587,8 @@ func (c *ipmiClient) GetBootDevice(ctx context.Context) (BootDevice, error) {
 }
 
 // getBootDeviceOnce is one attempt of GetBootDevice.
-func (c *ipmiClient) getBootDeviceOnce(_ context.Context) (BootDevice, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) getBootDeviceOnce(ctx context.Context) (BootDevice, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return BootDeviceNone, acqErr
 	}
@@ -651,7 +658,7 @@ func (c *ipmiClient) HardwareIdentity(ctx context.Context) (quirks.Identity, err
 
 // hardwareIdentityOnce is one attempt of HardwareIdentity.
 func (c *ipmiClient) hardwareIdentityOnce(ctx context.Context) (quirks.Identity, error) {
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return quirks.Identity{}, acqErr
 	}
@@ -705,9 +712,9 @@ func (c *ipmiClient) hardwareIdentity(ctx context.Context) quirks.Identity {
 // with an unknown IANA number, a completion code that says the FRU does
 // not exist, or FRU content that does not decode — is a definitive answer
 // and yields a nil error (see definitiveIPMIError).
-func (c *ipmiClient) resolveHardwareIdentity(_ context.Context) (quirks.Identity, error) {
+func (c *ipmiClient) resolveHardwareIdentity(ctx context.Context) (quirks.Identity, error) {
 	var id quirks.Identity
-	if err := c.ensureOpen(); err != nil {
+	if err := c.ensureOpen(ctx); err != nil {
 		return id, err
 	}
 	devResp, err := c.session.Send(netFnApp, cmdGetDeviceID, nil)
@@ -896,7 +903,7 @@ func (c *ipmiClient) GetSensors(ctx context.Context) ([]SensorReading, error) {
 
 // getSensorsOnce is one attempt of GetSensors.
 func (c *ipmiClient) getSensorsOnce(ctx context.Context) ([]SensorReading, error) {
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}
@@ -958,8 +965,8 @@ func (c *ipmiClient) sensorHealth(ctx context.Context) string {
 }
 
 // getSystemInfoOnce is one attempt of GetSystemInfo.
-func (c *ipmiClient) getSystemInfoOnce(_ context.Context) (*SystemInfo, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) getSystemInfoOnce(ctx context.Context) (*SystemInfo, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}
@@ -1052,7 +1059,7 @@ func (c *ipmiClient) Console(ctx context.Context) (*SOLSession, error) {
 
 // consoleOnce is one attempt of Console.
 func (c *ipmiClient) consoleOnce(ctx context.Context) (*SOLSession, error) {
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}

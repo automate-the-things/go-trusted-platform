@@ -218,7 +218,7 @@ func TestIPMIClient_FailedReplacementNeverPinsAbandonedSession(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 200 {
-				release, err := c.acquire()
+				release, err := c.acquire(context.Background())
 				if err != nil {
 					if !errors.As(err, new(ErrConnectionFailed)) {
 						t.Errorf("acquire error = %v, want ErrConnectionFailed", err)
