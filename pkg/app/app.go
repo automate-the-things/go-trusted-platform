@@ -2172,6 +2172,9 @@ func (app *App) initConfig(env string) error {
 		}
 	}
 
+	// A snapshot taken before a later reload holds this content.
+	config.RecordLoadedFile()
+
 	// Unmarshal with TextUnmarshaler support for custom types
 	// (e.g., quicbaas.ConsistencyLevel, Environment)
 	if err := viper.Unmarshal(app, config.DecodeHook()); err != nil {

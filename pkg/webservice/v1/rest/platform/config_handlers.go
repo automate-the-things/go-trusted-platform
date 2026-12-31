@@ -233,8 +233,8 @@ func (h *PlatformHandlers) DeleteSnapshot(w http.ResponseWriter, r *http.Request
 
 // Rollback handles POST /api/v1/platform/config/snapshots/{id}/rollback.
 // Captures the current state first (so the rollback itself is
-// reversible), writes the snapshot YAML back to the active config
-// path, and re-reads.
+// reversible), puts the file content the snapshot records back at the
+// config path, and re-reads.
 func (h *PlatformHandlers) Rollback(w http.ResponseWriter, r *http.Request) {
 	if h.configReloader == nil {
 		h.respWriter.Error503(w, r, ErrConfigReloaderUnavailable{})

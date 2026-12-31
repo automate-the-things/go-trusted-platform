@@ -83,6 +83,28 @@ func TestInitConfig_LoadsConfigWithSPIFFETrustDomain(t *testing.T) {
 	assert.Equal(t, "prod.internal", a.QuicBaaSConfig.SPIFFETrustDomain)
 }
 
+// TestInitConfig_FirstReloadCanBeRolledBack installs a new file after the
+// daemon's load and reloads it: the snapshot of that reload restores the
+// content the daemon started with.
+func TestInitConfig_FirstReloadCanBeRolledBack(t *testing.T) {
+	const doc = "quicbaas:\n  spiffe-trust-domain: prod.internal\n"
+	_, path, err := loadConfigFile(t, doc)
+	require.NoError(t, err)
+	store, err := config.NewFileSnapshotStore(t.TempDir())
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path, []byte("quicbaas:\n  spiffe-trust-domain: other.internal\n"), 0o600))
+	_, id, snapErr, err := config.ReloadFromDiskWithSnapshot(store, nil, "tester")
+	require.NoError(t, snapErr)
+	require.NoError(t, err)
+	_, err = config.RollbackTo(store, id, "tester", nil)
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, doc, string(got))
+}
+
 // TestCheckRequiredConfig_RemoteTransportNeedsNoTrustDomain covers the
 // transports that run no first boot: they load without the key.
 func TestCheckRequiredConfig_RemoteTransportNeedsNoTrustDomain(t *testing.T) {

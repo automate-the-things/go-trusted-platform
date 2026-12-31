@@ -248,6 +248,29 @@ func TestGetAndDeleteSnapshot_StatusByStoreOutcome(t *testing.T) {
 	}
 }
 
+// The answers about a snapshot do not carry the recorded content of the
+// configuration file.
+func TestSnapshotAnswers_LeaveOutTheFileContent(t *testing.T) {
+	store := newMemSnapshotStore()
+	store.snaps["s1"] = &tpconfig.Snapshot{
+		ID:          "s1",
+		Tree:        map[string]interface{}{"a": 1},
+		FileContent: []byte("a: 1\n"),
+	}
+	pr, root := newMountedRouter(t)
+	pr.SetConfigReloader(&storeReloader{store: store})
+
+	rec := serve(root, http.MethodGet, "/api/v1/platform/config/snapshots/s1", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	var got map[string]any
+	payloadOf(t, rec, &got)
+	if len(got) != 3 || got["id"] != "s1" || got["created_at"] == nil || got["tree"] == nil {
+		t.Errorf("payload = %v, want only id, created_at and tree", got)
+	}
+}
+
 func TestCreateSnapshot_CapturesReasonAndActor(t *testing.T) {
 	viper.Reset()
 	defer viper.Reset()
