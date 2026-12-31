@@ -133,7 +133,8 @@ func (h *PlatformHandlers) ListSnapshots(w http.ResponseWriter, r *http.Request)
 }
 
 // GetSnapshot handles GET /api/v1/platform/config/snapshots/{id}.
-// Returns the full snapshot body including the tree. Secrets are
+// Returns the full snapshot body including the tree and, base64-encoded,
+// the configuration file's content. Secrets are
 // NOT redacted in snapshots because rollback requires the original
 // values; access is gated by the same auth that gates the
 // non-redacted GetConfig endpoint.
@@ -162,7 +163,7 @@ func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 // CreateSnapshot handles POST /api/v1/platform/config/snapshots.
-// Captures the current Viper state as a snapshot. Body is JSON:
+// Captures the configuration file and the current Viper state as a snapshot. Body is JSON:
 // {"reason": "ad-hoc"} (optional). An empty body gives the reason
 // "manual"; a malformed one, or one with data after the JSON object, is
 // answered with 400 and no snapshot is taken. Used by operators who
@@ -233,8 +234,8 @@ func (h *PlatformHandlers) DeleteSnapshot(w http.ResponseWriter, r *http.Request
 
 // Rollback handles POST /api/v1/platform/config/snapshots/{id}/rollback.
 // Captures the current state first (so the rollback itself is
-// reversible), writes the snapshot YAML back to the active config
-// path, and re-reads.
+// reversible), writes the file content the snapshot holds back to the
+// config path, and re-reads.
 func (h *PlatformHandlers) Rollback(w http.ResponseWriter, r *http.Request) {
 	if h.configReloader == nil {
 		h.respWriter.Error503(w, r, ErrConfigReloaderUnavailable{})

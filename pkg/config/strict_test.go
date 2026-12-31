@@ -111,6 +111,36 @@ func TestCheckYAMLSection_Unknown(t *testing.T) {
 	require.True(t, errors.As(err, &wrapped))
 }
 
+type strictTree struct {
+	Name  string      `yaml:"name"`
+	Child *strictTree `yaml:"child"`
+}
+
+// TestCheckYAMLSection_SelfMerge returns on a mapping that contains itself,
+// through a merge or as a value, and still names its unknown keys, once.
+func TestCheckYAMLSection_SelfMerge(t *testing.T) {
+	require.NoError(t, CheckYAMLSection([]byte("net: &n {<<: *n}\n"), "net", &strictSection{}))
+
+	for name, doc := range map[string]string{
+		"merge":          "net: &n\n  <<: *n\n  bogus: 1\n",
+		"mutual merge":   "net: &n\n  <<: {<<: *n}\n  bogus: 1\n",
+		"value of a key": "net: &n\n  child: *n\n  bogus: 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := CheckYAMLSection([]byte(doc), "net", &strictTree{})
+			var target *ErrUnknownConfigKeys
+			require.True(t, errors.As(err, &target), "got %v", err)
+			assert.Equal(t, []UnknownKey{{Path: "net.bogus", Line: 3}}, target.Keys)
+		})
+	}
+
+	// A mapping used twice, not inside itself, is judged at each place.
+	err := CheckYAMLSection([]byte("net:\n  by-name:\n    a: &a {port: 1}\n    b: *a\n"), "net", &strictSection{})
+	var target *ErrUnknownConfigKeys
+	require.True(t, errors.As(err, &target), "got %v", err)
+	assert.Len(t, target.Keys, 2)
+}
+
 func viperOf(t *testing.T, doc string) *viper.Viper {
 	t.Helper()
 	v := viper.New()

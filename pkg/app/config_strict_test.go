@@ -109,6 +109,14 @@ func TestCheckPlatformConfigYAML(t *testing.T) {
 	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
 }
 
+// TestCheckPlatformConfigYAML_SelfMerge refuses a section that merges
+// itself with an error; the check must not recurse without end.
+func TestCheckPlatformConfigYAML_SelfMerge(t *testing.T) {
+	for _, section := range []string{"network", "sdn", "proxy"} {
+		require.Error(t, CheckPlatformConfigYAML([]byte(section+": &n {<<: *n}\n")), section)
+	}
+}
+
 func platformViper(t *testing.T, doc string) *viper.Viper {
 	t.Helper()
 	v := viper.New()

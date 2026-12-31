@@ -218,6 +218,7 @@ func reloadFromDisk(target interface{}) ([]string, error) {
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
+	recordLoadedFile()
 	if target != nil {
 		if err := unmarshalWithHooks(target); err != nil {
 			return nil, ErrReloadFailed{Cause: err}
@@ -334,6 +335,7 @@ func applySection(target interface{}, section string, values map[string]string, 
 		if err := persistSectionToFile(section, values); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
+		recordLoadedFile()
 	}
 
 	if err := viper.MergeConfigMap(nestSectionValues(section, values)); err != nil {
@@ -426,7 +428,9 @@ var (
 )
 
 // ReloadFromDiskWithSnapshot is ReloadFromDisk wrapped with an
-// automatic pre-reload snapshot capture. If store is non-nil and the
+// automatic pre-reload snapshot capture. The snapshot holds the file as it
+// was last loaded, not the edited one this reload reads, so a rollback to
+// it undoes the edit. If store is non-nil and the
 // snapshot succeeds, the snapshot ID is returned alongside the
 // reloaded section list so the daemon can stamp the audit log with
 // the rollback handle. Snapshot failures are non-fatal — the reload
@@ -437,7 +441,7 @@ func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor s
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 	if store != nil {
-		snap, err := captureCurrent(store, "pre-reload", actor)
+		snap, err := captureLoaded(store, "pre-reload", actor)
 		if err != nil {
 			snapErr = err
 		} else {

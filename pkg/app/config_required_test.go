@@ -44,6 +44,24 @@ func loadConfigFile(t *testing.T, doc string) (*App, string, error) {
 	return a, path, err
 }
 
+// TestInitConfig_RecordsTheLoadedFile: the first reload's snapshot holds the
+// file platformd started with, not the edit the reload is about to read.
+func TestInitConfig_RecordsTheLoadedFile(t *testing.T) {
+	const started = "log-dir: /var/log/platform\n"
+	_, path, err := loadConfigFile(t, started)
+	require.Error(t, err, "the file names no trust domain")
+	require.NoError(t, os.WriteFile(path, []byte("log-dir: /edited\n"), 0o600))
+
+	store, err := config.NewFileSnapshotStore(t.TempDir())
+	require.NoError(t, err)
+	_, id, snapErr, reloadErr := config.ReloadFromDiskWithSnapshot(store, nil, "tester")
+	require.NoError(t, snapErr)
+	require.NoError(t, reloadErr)
+	snap, err := store.Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, started, string(snap.File))
+}
+
 // TestInitConfig_RejectsMissingSPIFFETrustDomain is #528: a config the
 // embedded server cannot start on fails at load, naming the file and the
 // key, rather than at factory construction inside App.Init. A config with
