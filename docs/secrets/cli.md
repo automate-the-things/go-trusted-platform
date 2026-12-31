@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/cli/commands/bootstrap/secrets*.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/cli/commands/bootstrap/secrets*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -39,8 +39,8 @@ Precedence is **flag > environment > config file > built-in default**.
 `status` and `verify` each declare a local `--config` marking the *file to
 operate on*, and each marks it required. Cobra resolves the local flag first.
 
-**Every verb needs a client context.** Each one builds the `platformctl` client
-first and fails if that fails. Only `migrate` then calls the daemon, for the KMS
+**Every verb needs a client context.** Each one checks its argument, then builds
+the `platformctl` client and fails if that fails. Only `migrate` then calls the daemon, for the KMS
 encryption; `status` scans the file as text, and `verify` and `resolve` read
 `env://` values locally (§6).
 
@@ -62,8 +62,13 @@ platformctl bootstrap secrets status --config /etc/trusted-platform/config.yaml 
 ```
 
 `--show-uris` prints **masked** URIs: the scheme plus the first two path
-segments, then `/***` (e.g. `kms://tenants/acme/***`). Nothing prints a
-resolved value.
+segments, then `/***` (e.g. `kms://tenants/acme/***`). A URI with one path
+segment becomes the scheme and `***`. Nothing prints a resolved value.
+
+**The scan sees four schemes**: `kms://`, `remote-kms://`, `env://` and
+`idevid://`. `status` and `verify` do not report any other reference, such as
+`file://` or `dynamic://`. A reference under a nested key is counted twice: once
+under its full path and once under its last key alone.
 
 With `--output json` or `yaml`, `--show-uris` adds the config paths per scheme
 instead of the URIs.
@@ -93,8 +98,9 @@ platformctl bootstrap secrets verify --config /etc/trusted-platform/config.yaml 
 platformctl bootstrap secrets verify --config /etc/trusted-platform/config.yaml --fail-fast
 ```
 
-**`--show-secrets` prints plaintext to your terminal.** It exists for
-debugging. Do not use it on a shared or recorded session.
+**`--show-secrets` prints plaintext to your terminal** with `--output json` or
+`yaml`. The table output shows only `OK` or `FAILED` for each path, with or
+without the flag. It exists for debugging. Do not use it on a shared or recorded session.
 
 **A clean `verify` does not mean the node will boot.** This verb resolves
 `env://` only (§6), and `--dry-run` checks the fixed list described in §2, so it
@@ -146,8 +152,8 @@ Rewrite the `env://` and `file://` references of a configuration file to
 **This verb does not store the secrets.** It encrypts each value with a KMS key,
 drops the result, and writes `kms://config/...` references that name nothing in
 the secret store. A `platformd` started with the rewritten file stops at secret
-resolution with "secret not found". Store each value first, under the path the
-dry run prints, and keep the environment variable or file until `platformd` has
+resolution with "secret not found". Store each value first, under the path that
+`--dry-run --output json` gives in `new_uri` (the table masks it), and keep the environment variable or file until `platformd` has
 started with the new file.
 
 **Store the value as raw bytes.** A `kms://` reference returns the stored bytes
@@ -184,15 +190,19 @@ platformctl bootstrap secrets migrate --config /etc/trusted-platform/config.yaml
 3. **Encrypt** each resolved value with `kmsClient.EncryptDomain(ctx, keyID,
    value, []byte(kmsPath), nil)`. The output calls this step "store"; the
    ciphertext is discarded.
-4. **Back up** the config file unless `--no-backup`.
+4. **Back up** the config file unless `--no-backup`. The copy lies beside it as
+   `<name>.<YYYYMMDD-HHMMSS>.backup<ext>` (UTC), with mode `0600`.
 5. **Rewrite** the YAML nodes to `kms://config/<dotted.path.with.slashes>`,
    atomically. **If the rewrite fails and a backup exists, it is restored.**
 6. **Verify** by encrypting a probe value for each new path.
 7. **Summarise**: total, resolved, stored, verified, skipped-already-KMS,
    failed, plus the backup path.
 
-`bmc.password` becomes `kms://config/bmc/password`, and a list index becomes a
-segment of its own.
+`bmc.password` becomes `kms://config/bmc/password`.
+
+**A reference inside a YAML list is not rewritten.** The scan does not record
+list indexes, so the rewrite does not find the field. It skips that entry without
+a message, and the output still counts it. Change those references by hand.
 
 Already-`kms://` entries are skipped and reported as `SKIP (already
 KMS-managed)`.
@@ -211,15 +221,19 @@ string `verification-test` for each new path to confirm the key is usable.
 
 This is the thing to know before trusting a green `verify`.
 
-| Scheme | `resolve` / `verify` | `migrate` |
-|---|---|---|
-| `env://` | **resolves** | **resolves** |
-| `file://` | not a recognised scheme (`unknown or missing scheme`) | **resolves** |
-| `kms://` | `ErrSecretsNotImplemented` | skipped — already KMS-managed |
-| `remote-kms://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
-| `idevid://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
-| `dynamic://` | unknown scheme | unknown scheme |
-| `xkms://` | unknown scheme | unknown scheme |
+| Scheme | `resolve` | `verify` | `migrate` |
+|---|---|---|---|
+| `env://` | **resolves** | **resolves** | **resolves** |
+| `file://` | `unknown or missing scheme` | not seen | **resolves** |
+| `kms://` | `ErrSecretsNotImplemented` | `ErrSecretsNotImplemented` | skipped — already KMS-managed |
+| `remote-kms://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
+| `idevid://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
+| `dynamic://` | `unknown or missing scheme` | not seen | not seen |
+| `xkms://` | `unknown or missing scheme` | not seen | not seen |
+
+"Not seen" means that the verb skips the reference without a message. A file
+that holds only such references gives `No secret URIs found in configuration` and
+exit code `0`.
 
 The `kms://` message is explicit about the intent:
 
@@ -243,7 +257,9 @@ can resolve.
 `0` on success, non-zero on failure, with the typed error rendered.
 `--output json` / `--output yaml` are honoured by `status`, `verify`, `resolve`,
 `migrate --dry-run` and the migrate summary; `table` is the default and its columns
-are not a stable interface. Parse JSON.
+are not a stable interface. Parse JSON. `verify` and `migrate` also write
+progress lines to standard output before the JSON or YAML document, so skip to the
+start of the document first.
 
 ---
 
