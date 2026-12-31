@@ -888,6 +888,9 @@ func (h *QUICServiceHandler) handleTPM2Category(ctx context.Context, req *quicwi
 	if h.idevidService != nil && len(req.Payload) > 0 && req.Payload[0] == quicwire.SubOpTPM2LDevIDCSR {
 		return h.handleLDevIDCreate(ctx, req.Payload[1:])
 	}
+	if len(req.Payload) > 0 && req.Payload[0] == quicwire.SubOpTPM2IDevIDChain {
+		return h.handleIDevIDGetChain(ctx, req.Payload[1:])
+	}
 	return h.tpm2Handler.HandleMessage(ctx, req)
 }
 

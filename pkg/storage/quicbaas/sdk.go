@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	"slices"
 	"sync"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -189,13 +190,13 @@ func createUnixSDKClient(cfg *Config) (quicbaas.Client, error) {
 	return quicbaas.NewClient(cfg.UnixSocket, opts...)
 }
 
-// createGRPCSDKClient creates an SDK client for gRPC transport.
-func createGRPCSDKClient(cfg *Config) (quicbaas.Client, error) {
-	opts := []quicbaas.Option{
-		quicbaas.WithTimeout(cfg.RequestTimeout),
-	}
+// createGRPCSDKClient creates an SDK client for gRPC transport. The options in
+// extra come before those of the configuration.
+func createGRPCSDKClient(cfg *Config, extra ...quicbaas.Option) (quicbaas.Client, error) {
+	opts := append(slices.Clone(extra), quicbaas.WithTimeout(cfg.RequestTimeout))
+	opts = append(opts, cfg.grpcOptions()...)
 
-	// gRPC is the default transport, no special option needed
+	// gRPC is the default transport, so no option selects it
 	return quicbaas.NewClient(cfg.Address, opts...)
 }
 

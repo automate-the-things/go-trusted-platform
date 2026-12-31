@@ -402,7 +402,7 @@ func (h *QUICServiceHandler) handleSDNDeletePort(ctx context.Context, req *quicw
 	if err != nil {
 		h.logger.Error(err, "failed to delete SDN port",
 			"bridge", deleteReq.GetBridgeId(), "port", deleteReq.GetPortId())
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SDNDeletePort", Cause: err})
+		return h.errorResponse(sdnQUICStatus(err), ErrQUICOperationFailed{Op: "SDNDeletePort", Cause: err})
 	}
 
 	return h.encodeSDNResponse(resp)

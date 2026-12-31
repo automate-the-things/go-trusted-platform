@@ -534,6 +534,8 @@ const PortHoldCookie = "0x0400000000000000"
 // rule set from the compiled zone.Matrix. It emits rules for the ct
 // pipeline installed by the gateway firewall service:
 //
+//	table 0 (ingress):  per-zone flows write the zone's packet mark (mark.go)
+//	                    and go on to table 10, as the pipeline's miss does.
 //	table 20 (gate):    per-zone "ip in VLAN" flows send traffic through
 //	                    ct(table=21, zone=<ct zone of the source zone>);
 //	                    non-IP traffic skips conntrack through the gateway
@@ -546,7 +548,7 @@ const PortHoldCookie = "0x0400000000000000"
 //
 // ctZones maps each zone name to its allocated conntrack zone ID; zones
 // without an entry (or without a VLAN-backed network) are skipped, leaving
-// their traffic on the non-IP bypass path. Unlike CompileMatrixRules,
+// their traffic on the non-IP bypass path; only the mark needs no entry. Unlike CompileMatrixRules,
 // intra-zone (from == to) pairs are emitted too: once traffic is gated
 // through conntrack, intra-zone connections also need a commit verdict.
 //
@@ -568,6 +570,11 @@ func CompileStatefulMatrixRules(cfg MatrixRuleConfig, ctZones map[zone.Zone]uint
 		if !ok || fromNet.VLAN == 0 {
 			continue
 		}
+
+		// A zone without a conntrack zone is marked too: the mark says
+		// where a packet entered, not what was decided about it.
+		flows = append(flows, zoneMarkRule(fromNet.VLAN))
+
 		ctZone, ok := ctZones[from.Name]
 		if !ok {
 			continue

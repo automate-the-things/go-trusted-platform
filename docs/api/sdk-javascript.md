@@ -944,7 +944,8 @@ client.addResponseInterceptor(createRetryAfterInterceptor());
 ```
 
 When an error answer has a `Retry-After` header, its value is in
-`response.error.details.context.retryAfterSeconds`.
+`response.error.details.context.retryAfterSeconds`: a number of seconds, 0
+included, or the text of the header when it is a date.
 
 ### Custom Interceptor
 

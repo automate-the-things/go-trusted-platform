@@ -431,7 +431,7 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 |---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
-| `rib` | The kernel routes of `tunnels` and `transit`; it starts with either one, and neither sends its routes to it yet | root | `CAP_NET_ADMIN` |
+| `rib` | The kernel routes and rules of `routing-uplinks:`, which `tunnels` sends to it. It also starts with `transit`, which sends it no routes | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
 | `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
@@ -720,6 +720,11 @@ Field reference:
   load-balancer services bind to. A tunnel that names an uplink
   `routing-uplinks:` does not declare, or two uplinks sharing a name or table,
   fail when the configuration loads.
+
+  The routes of these tables carry metric 1 and protocol 240
+  (`ip route show table 101`). They and their rules stay in the kernel while the
+  `datapath` or the `rib` process restarts. `tunnels` reports unhealthy as long
+  as one of its routes or rules is not installed.
 - **Rekeying.** The tunnel package can rotate an `ipsec` tunnel's keys in place,
   but the gateway never calls it: `ipsec.rekey-interval` (default 8h) is
   reported in the telemetry snapshot and nothing acts on it. To rotate a key,

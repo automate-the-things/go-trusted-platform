@@ -500,14 +500,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
-			sdnService = &SDNService{}
+			sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 		} else {
 			logger.Info("SDN service initialized (connection deferred to first use)",
 				"ovs_socket", config.OVSSocketPath)
 		}
 	} else {
 		logger.Info("SDN service not available (OVSSocketPath not configured); zone service stub registered")
-		sdnService = &SDNService{}
+		sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 	}
 
 	// Wire the zone service into the SDN gRPC implementation so
@@ -899,6 +899,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 	if config.App != nil {
 		idevidService.SetPlatformDir(config.App.PlatformDir)
+		anchor, anchorErr := config.App.PlatformAnchor()
+		if anchorErr != nil {
+			return nil, anchorErr
+		}
+		idevidService.SetPlatformAnchor(anchor)
 	}
 
 	idevidService.SetCASource(caHolder.Get)
