@@ -66,6 +66,10 @@ const (
 // (sequence, ack sequence, accepted char count, operation/status).
 const solHeaderSize = 4
 
+// solStatusDeactivating is the status bit of a SOL packet from the BMC that
+// says the payload is deactivated or being deactivated (IPMI 2.0 Table 15-2).
+const solStatusDeactivating = 0x10
+
 // maxSOLWriteSize bounds the character data of one SOL packet. The SOL
 // accepted character count is a single byte (IPMI 2.0 Table 15-2), so a
 // packet never carries more than 255 characters.
@@ -289,21 +293,25 @@ func (sol *SOLSession) receiveLoop() {
 			}
 		}
 
-		if len(charData) == 0 {
-			// ACK-only packet with no character data.
-			continue
+		if len(charData) > 0 {
+			// Send the character data to the output channel.
+			buf := make([]byte, len(charData))
+			copy(buf, charData)
+
+			// Count before the hand-off: a reader that has the bytes must
+			// see them counted.
+			sol.bytesReceived.Add(uint64(len(buf)))
+			select {
+			case sol.output <- buf:
+			case <-sol.done:
+				return
+			}
 		}
 
-		// Send the character data to the output channel.
-		buf := make([]byte, len(charData))
-		copy(buf, charData)
-
-		// Count before the hand-off: a reader that has the bytes must see
-		// them counted.
-		sol.bytesReceived.Add(uint64(len(buf)))
-		select {
-		case sol.output <- buf:
-		case <-sol.done:
+		if data[3]&solStatusDeactivating != 0 {
+			// The BMC ended the payload: the output ends after its last
+			// characters, and a reader gets io.EOF.
+			sol.logger.Info("bmc: SOL payload ended by the BMC")
 			return
 		}
 	}
