@@ -400,11 +400,13 @@ func awaitRelaunch(t *testing.T, supervisor *process.Supervisor, launcher *gatew
 		return b.String()
 	}
 	deadline := time.Now().Add(15 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for !up() {
 		if time.Now().After(deadline) {
 			require.FailNow(t, "Condition never satisfied", describe())
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 	return latest()
 }
