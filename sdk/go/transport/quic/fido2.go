@@ -16,7 +16,7 @@ package quic
 // FIDO2 wire support for the QUIC transport.
 //
 // The FIDO2 sub-operations multiplex under OpFIDO2Category (0x9D). The daemon
-// dispatcher (pkg/api/daemon/phase35_quic.go::fido2QUICDispatch) decodes each
+// dispatcher (pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::fido2QUICDispatch) decodes each
 // request into a quicwire.FIDO2*Req struct and answers with a
 // quicwire.FIDO2*Resp struct. The credential role travels as a string rather
 // than the FIDO2Role enum, and the Info reply is flat where the pb reply

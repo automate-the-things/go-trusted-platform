@@ -1935,7 +1935,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// FIDO2 Service — proto: pkg/api/grpc/proto/fido2.proto
 	// WaitDevice and Info name the device or the timeout in the URL and live in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.FIDO2Service/ListDevices":  {"/api/v1/fido2/devices", http.MethodGet},
 	"/platform.v1.FIDO2Service/Register":     {"/api/v1/fido2/register", http.MethodPost},
 	"/platform.v1.FIDO2Service/Authenticate": {"/api/v1/fido2/authenticate", http.MethodPost},
@@ -2005,7 +2005,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// PIV Service — proto: pkg/api/grpc/proto/piv.proto
 	// Every other PIV method names a slot or a device in the URL and lives in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.PIVService/ListDevices": {"/api/v1/piv/devices", http.MethodGet},
 
 	// Config Delivery (provisioning) — proto: pkg/api/grpc/proto/configdelivery.proto
