@@ -17,6 +17,7 @@ package writerclass
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -55,6 +56,11 @@ const (
 	stopTimeout  = time.Minute
 	callTimeout  = 30 * time.Second
 	pollInterval = 250 * time.Millisecond
+
+	// loopback is the address every listener of the daemon binds.
+	loopback = "127.0.0.1"
+	// portAttempts bounds the search for a port free on both TCP and UDP.
+	portAttempts = 16
 
 	// logTail is how much of the daemon's output a failed start or stop prints.
 	logTail = 16 << 10
@@ -107,8 +113,9 @@ func requireEnv(t *testing.T, name string) string {
 // path. It is the shared integration configuration with the suite's own
 // directories, the declared sections, and the address pools in the persistent
 // backend, so that a pool is still stored at the next start. The file has a
-// web service because platformd makes the zones' VLANs only beside one.
-func writeConfig(t *testing.T, dir string, want declared) string {
+// web service, on tlsPort, because platformd makes the zones' VLANs only beside
+// one.
+func writeConfig(t *testing.T, dir string, tlsPort int, want declared) string {
 	t.Helper()
 	raw, err := os.ReadFile(requireEnv(t, envConfig))
 	require.NoError(t, err)
@@ -142,9 +149,9 @@ func writeConfig(t *testing.T, dir string, want declared) string {
 	cfg["webservices"] = []section{{
 		"name":      "writerclass",
 		"home":      filepath.Join(dir, "www"),
-		"bind-host": "127.0.0.1",
+		"bind-host": loopback,
 		"port":      0,
-		"tls-port":  freeTCPPort(t),
+		"tls-port":  tlsPort,
 		"index":     "index.html",
 		"jwt":       section{"expiration": 60, "issuer": "trusted-platform"},
 		"key": section{
@@ -177,7 +184,8 @@ func writeConfig(t *testing.T, dir string, want declared) string {
 func startNode(t *testing.T, want declared) *node {
 	t.Helper()
 	dir := requireEnv(t, envDir)
-	configPath := writeConfig(t, dir, want)
+	ports := choosePorts(t)
+	configPath := writeConfig(t, dir, ports.tls, want)
 	socketPath := filepath.Join(dir, "platformd.sock")
 
 	n := &node{
@@ -195,10 +203,10 @@ func startNode(t *testing.T, want declared) *node {
 		"--log-dir", filepath.Join(dir, "log"),
 		"--ca-dir", filepath.Join(dir, "ca"),
 		"--socket-path", socketPath,
-		"--rest-port", strconv.Itoa(freeTCPPort(t)),
-		"--grpc-port", strconv.Itoa(freeTCPPort(t)),
-		"--quic-port", strconv.Itoa(freeUDPPort(t)),
-		"--mcp-port", strconv.Itoa(freeTCPPort(t)),
+		"--rest-port", strconv.Itoa(ports.rest),
+		"--grpc-port", strconv.Itoa(ports.grpc),
+		"--quic-port", strconv.Itoa(ports.quic),
+		"--mcp-port", strconv.Itoa(ports.mcp),
 		"--raw-so-pin", "123456",
 		"--raw-pin", "123456",
 		"--enable-mtls",
@@ -364,24 +372,64 @@ func (n *node) zones(t *testing.T) map[string]*platformv1.NetworkZone {
 	return out
 }
 
-// freeTCPPort returns a loopback TCP port nothing listens on.
-func freeTCPPort(t *testing.T) int {
-	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr, ok := l.Addr().(*net.TCPAddr)
-	require.True(t, ok)
-	require.NoError(t, l.Close())
-	return addr.Port
+// nodePorts are the ports of one start of platformd, all on loopback.
+type nodePorts struct {
+	// rest is validated only: beside a web service the daemon opens no REST
+	// listener of its own.
+	rest int
+	grpc int
+	mcp  int
+	quic int
+	// tls is the web service's TLS port: HTTPS on TCP and HTTP/3 on UDP.
+	tls int
 }
 
-// freeUDPPort returns a loopback UDP port nothing listens on.
-func freeUDPPort(t *testing.T) int {
+// choosePorts returns ports nothing listens on. It probes loopback, which is
+// where platformd binds each of them: the daemon's transports by default, the
+// web service by its bind-host. Every probe stays open until the last port is
+// chosen, so no two ports are the same.
+func choosePorts(t *testing.T) nodePorts {
 	t.Helper()
-	c, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	var held []io.Closer
+	defer func() {
+		for _, c := range held {
+			require.NoError(t, c.Close())
+		}
+	}()
+	tcp := func() int {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(loopback, "0"))
+		require.NoError(t, err)
+		held = append(held, l)
+		addr, ok := l.Addr().(*net.TCPAddr)
+		require.True(t, ok)
+		return addr.Port
+	}
+	udp := func(port int) (int, error) {
+		c, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", net.JoinHostPort(loopback, strconv.Itoa(port)))
+		if err != nil {
+			return 0, err
+		}
+		held = append(held, c)
+		addr, ok := c.LocalAddr().(*net.UDPAddr)
+		require.True(t, ok)
+		return addr.Port, nil
+	}
+
+	ports := nodePorts{rest: tcp(), grpc: tcp(), mcp: tcp()}
+	var err error
+	ports.quic, err = udp(0)
 	require.NoError(t, err)
-	addr, ok := c.LocalAddr().(*net.UDPAddr)
-	require.True(t, ok)
-	require.NoError(t, c.Close())
-	return addr.Port
+	for range portAttempts {
+		// A TCP port whose UDP twin is taken stays held, so the next attempt
+		// gets another one.
+		port := tcp()
+		_, err = udp(port)
+		if err == nil {
+			ports.tls = port
+			return ports
+		}
+		require.ErrorIs(t, err, syscall.EADDRINUSE)
+	}
+	require.NoErrorf(t, err, "no port is free on both TCP and UDP after %d attempts", portAttempts)
+	return ports
 }
