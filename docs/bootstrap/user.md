@@ -235,7 +235,10 @@ order:
 4. **Control plane** — control-plane nodes install first, and must be answering
    before anything else proceeds.
 5. **Seed** — role templates and per-node profiles are uploaded to the running
-   control plane.
+   control plane. Every seeding route takes an administrator, and the templates
+   and profiles belong to that administrator's tenant. If another tenant already
+   has the profile of a hostname, the seed stops with a `409` for that host and
+   leaves the other profile as it is.
 6. **Remaining nodes** — gateways and workers install.
 7. **Enrollment** — management-controller enrollment for nodes that asked for it.
 8. **Health gate, then teardown** — the temporary boot server is removed only
