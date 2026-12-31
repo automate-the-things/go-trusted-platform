@@ -71,7 +71,7 @@ paths.**
 | **Re-upload the backed-up factory certificate on restore** | The platform never holds the factory certificate's private key, so it *cannot*. Restore instructs the BMC firmware to regenerate its own default self-signed certificate; the backup is identity evidence only. |
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
 | **Enable the Supermicro CGI backend automatically** | The CGI wire protocol was implemented against the SMCIPMITool manual and `httptest` fakes, not against firmware. Auto-mode selection of `smc-cgi` is gated behind `AllowCGIFallback` and returns `ErrAutoCertCGIGated` until an operator clears it. Explicitly pinning `backend: smc-cgi` bypasses the gate — the gate is against *silent* selection, not against use. |
-| **A `platformd` proxy for the SOL console** | SOL is a long-lived bidirectional byte stream; there is no request/response shape to proxy. `platformctl bmc console` is standalone-only and says so in its own doc comment. |
+| **The SOL console on REST, QUIC or MCP** | SOL is a long-lived bidirectional byte stream, and those three carry no bidirectional method. The daemon serves it on gRPC, the Unix socket and the embedded client ([api.md](api.md) §2.1). `platformctl bmc console` still connects to the controller itself. |
 | **One credential blob per BMC, overwritten on rotation** | `CredentialStore.Put` creates a *new version* rather than overwriting, and `History` returns ordered versions. A rotation that overwrote the only password before the controller proved that it took the new one could leave the store without the password the controller has; the record therefore holds both until then (§4.4). |
 
 ## 3. Component boundaries
@@ -344,8 +344,8 @@ the later of two writes wins. The error of each outcome is in
   roots when none is given.
 - **It does not manage the host operating system.** Everything here is
   out-of-band. Installer, PXE and provisioning workflows are separate features.
-- **It does not proxy the serial console.** SOL is standalone-only; there is no
-  `platformd` endpoint and no plan recorded in code for one.
+- **It does not keep the text of an `AttachConsole` session.** The audit records
+  say who opened it, why it ended and how many bytes it carried.
 - **It does not schedule password rotation.** `RotationEngine.RotateOnce`
   rotates once. `DefaultRotationInterval` is a constant the caller may use; no
   code in the tree registers a recurring BMC-password job.
@@ -488,7 +488,7 @@ note because they encode failure modes that are invisible without them:
 
 | Shape | How BMC config is resolved | What is reachable |
 |---|---|---|
-| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except SOL console |
+| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything; the SOL console on gRPC, Unix and embedded only |
 | **Daemon, node-local identity** | Top-level `bmc:` block in the platformd YAML → `app.BMCConfig` (`*bmc.Config`) | Certificate issuance, deployment and scheduled renewal for *this node's own* BMC |
 | **Standalone (`--bmc-host`)** | Built in-process from CLI flags (`newStandaloneConfig`) | Power, boot device, virtual media, sensors, system info, cert get/replace, users, SOL console, MAC discovery. No audit log, no persistence |
 
