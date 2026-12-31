@@ -435,18 +435,18 @@ func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]in
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	plaintext, err := decodeBase64Arg(args, "plaintext")
+	plaintext, err := decodeBase64Arg(args, "plaintext", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
 	if len(plaintext) == 0 {
 		return nil, ErrKMSPlaintextRequired
 	}
-	aad, err := decodeBase64Arg(args, "context")
+	aad, err := decodeBase64Arg(args, "context", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := decodeBase64Arg(args, "nonce")
+	nonce, err := decodeBase64Arg(args, "nonce", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -468,18 +468,18 @@ func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]in
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	ciphertext, err := decodeBase64Arg(args, "ciphertext")
+	ciphertext, err := decodeBase64Arg(args, "ciphertext", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
 	if len(ciphertext) == 0 {
 		return nil, ErrKMSCiphertextRequired
 	}
-	aad, err := decodeBase64Arg(args, "context")
+	aad, err := decodeBase64Arg(args, "context", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := decodeBase64Arg(args, "nonce")
+	nonce, err := decodeBase64Arg(args, "nonce", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -502,14 +502,14 @@ func (r *ToolRegistry) executeKMSVerify(ctx context.Context, args map[string]int
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	message, err := decodeBase64Arg(args, "message")
+	message, err := decodeBase64Arg(args, "message", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
 	if len(message) == 0 {
 		return nil, ErrKMSMessageRequired
 	}
-	signature, err := decodeBase64Arg(args, "signature")
+	signature, err := decodeBase64Arg(args, "signature", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +544,7 @@ func (r *ToolRegistry) executeSecretStore(ctx context.Context, args map[string]i
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
-	data, err := decodeBase64Arg(args, "data")
+	data, err := decodeBase64Arg(args, "data", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +667,7 @@ func (r *ToolRegistry) executeSecretRotate(ctx context.Context, args map[string]
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
-	newData, err := decodeBase64Arg(args, "new_data")
+	newData, err := decodeBase64Arg(args, "new_data", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -733,21 +733,12 @@ func (r *ToolRegistry) executeSecretGetByPrefix(ctx context.Context, args map[st
 	return marshalResult(result)
 }
 
-// decodeBase64Arg decodes an optional base64 string argument. An absent or
-// empty argument yields (nil, nil).
-func decodeBase64Arg(args map[string]interface{}, key string) ([]byte, error) {
-	v := getString(args, key)
-	if v == "" {
-		return nil, nil
+// invalidKMSBase64 is the error of a KMS tool argument that is not base64.
+func invalidKMSBase64(key string, cause error) error {
+	return &KMSError{
+		Code:    "KMS_INVALID_BASE64",
+		Message: fmt.Sprintf("%s must be base64 encoded: %v", key, cause),
 	}
-	data, err := base64.StdEncoding.DecodeString(v)
-	if err != nil {
-		return nil, &KMSError{
-			Code:    "KMS_INVALID_BASE64",
-			Message: fmt.Sprintf("%s must be base64 encoded: %v", key, err),
-		}
-	}
-	return data, nil
 }
 
 // versionArg reads an optional key version argument; zero means absent.
@@ -760,7 +751,7 @@ func versionArg(args map[string]interface{}, key string) (uint64, error) {
 }
 
 func (r *ToolRegistry) executeKMSHash(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	data, err := decodeBase64Arg(args, "data")
+	data, err := decodeBase64Arg(args, "data", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +774,7 @@ func (r *ToolRegistry) executeKMSHMAC(ctx context.Context, args map[string]inter
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	message, err := decodeBase64Arg(args, "message")
+	message, err := decodeBase64Arg(args, "message", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -807,14 +798,14 @@ func (r *ToolRegistry) executeKMSVerifyHMAC(ctx context.Context, args map[string
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	message, err := decodeBase64Arg(args, "message")
+	message, err := decodeBase64Arg(args, "message", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
 	if len(message) == 0 {
 		return nil, ErrKMSMessageRequired
 	}
-	mac, err := decodeBase64Arg(args, "hmac")
+	mac, err := decodeBase64Arg(args, "hmac", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -844,18 +835,18 @@ func (r *ToolRegistry) executeKMSRewrap(ctx context.Context, args map[string]int
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
-	ciphertext, err := decodeBase64Arg(args, "ciphertext")
+	ciphertext, err := decodeBase64Arg(args, "ciphertext", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
 	if len(ciphertext) == 0 {
 		return nil, ErrKMSCiphertextRequired
 	}
-	aad, err := decodeBase64Arg(args, "context")
+	aad, err := decodeBase64Arg(args, "context", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := decodeBase64Arg(args, "nonce")
+	nonce, err := decodeBase64Arg(args, "nonce", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -880,7 +871,7 @@ func (r *ToolRegistry) executeKMSRewrap(ctx context.Context, args map[string]int
 }
 
 func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	material, err := decodeBase64Arg(args, "key_material")
+	material, err := decodeBase64Arg(args, "key_material", invalidKMSBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -964,15 +955,15 @@ func (r *ToolRegistry) executeKMSBatchEncrypt(ctx context.Context, args map[stri
 
 	items := make([]KMSBatchEncryptItem, len(rawItems))
 	for i, raw := range rawItems {
-		plaintext, err := decodeBase64Arg(raw, "plaintext")
+		plaintext, err := decodeBase64Arg(raw, "plaintext", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
-		aad, err := decodeBase64Arg(raw, "context")
+		aad, err := decodeBase64Arg(raw, "context", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
-		nonce, err := decodeBase64Arg(raw, "nonce")
+		nonce, err := decodeBase64Arg(raw, "nonce", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
@@ -999,15 +990,15 @@ func (r *ToolRegistry) executeKMSBatchDecrypt(ctx context.Context, args map[stri
 
 	items := make([]KMSBatchDecryptItem, len(rawItems))
 	for i, raw := range rawItems {
-		ciphertext, err := decodeBase64Arg(raw, "ciphertext")
+		ciphertext, err := decodeBase64Arg(raw, "ciphertext", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
-		aad, err := decodeBase64Arg(raw, "context")
+		aad, err := decodeBase64Arg(raw, "context", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
-		nonce, err := decodeBase64Arg(raw, "nonce")
+		nonce, err := decodeBase64Arg(raw, "nonce", invalidKMSBase64)
 		if err != nil {
 			return nil, err
 		}
