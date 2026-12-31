@@ -117,6 +117,74 @@ describe('a Headers object of another realm', () => {
   });
 });
 
+describe('createLoggingRequestInterceptor after other interceptors', () => {
+  const CALL_HEADERS = { 'X-Tenant': 't1', 'X-Trace': 'old' };
+
+  /**
+   * Sends one GET with CALL_HEADERS through the interceptors and a logger
+   * registered last. Returns the headers logged and those fetch got, both with
+   * their names in lower case.
+   */
+  async function loggedAndSent(...interceptors: RequestInterceptor[]) {
+    const fetch = vi.fn((_url: string, _init?: RequestInit) =>
+      Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    );
+    const logger = vi.fn();
+    const client = new ApiClient({ baseUrl: 'https://api.example.com', fetch: fetch as unknown as typeof globalThis.fetch });
+    [...interceptors, createLoggingRequestInterceptor(logger)].forEach((interceptor) => client.addRequestInterceptor(interceptor));
+
+    await client.get('/v1/ca/info', { headers: CALL_HEADERS });
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(logger).toHaveBeenCalledTimes(1);
+    const { headers } = logger.mock.calls[0]?.[1] as { headers: [string, string][] | Record<string, string> };
+    return {
+      logged: Object.fromEntries(new Headers(headers)),
+      sent: Object.fromEntries(new Headers(fetch.mock.calls[0]?.[1]?.headers)),
+    };
+  }
+
+  it('logs the request ID and the redacted authorization header they set', async () => {
+    const { logged, sent } = await loggedAndSent(
+      createRequestIdInterceptor(() => 'id-1'),
+      createAuthInterceptor(() => 'abc')
+    );
+
+    expect(sent).toMatchObject({ 'x-tenant': 't1', 'x-request-id': 'id-1', authorization: 'Bearer abc' });
+    expect(logged).toEqual({ ...sent, authorization: '[REDACTED]' });
+  });
+
+  it.each(forms)('logs the headers they leave as %s', async (_name, form) => {
+    const { logged, sent } = await loggedAndSent((config) => ({
+      ...config,
+      headers: form([
+        ['X-Request-ID', 'id-1'],
+        ['Authorization', 'Bearer abc'],
+      ]),
+    }));
+
+    expect(sent).toEqual({ 'x-request-id': 'id-1', authorization: 'Bearer abc' });
+    expect(logged).toEqual({ 'x-request-id': 'id-1', authorization: '[REDACTED]' });
+  });
+
+  it('logs the new value of a header they replace', async () => {
+    const { logged, sent } = await loggedAndSent((config) => ({
+      ...config,
+      headers: { ...(config.headers as Record<string, string>), 'X-Trace': 'new' },
+    }));
+
+    expect(sent['x-trace']).toBe('new');
+    expect(logged).toEqual(sent);
+  });
+
+  it('logs the headers of the call as the only interceptor', async () => {
+    const { logged, sent } = await loggedAndSent();
+
+    expect(logged).toMatchObject({ 'x-tenant': 't1', 'x-trace': 'old' });
+    expect(logged).toEqual(sent);
+  });
+});
+
 describe('createRetryAfterInterceptor', () => {
   it.each<[string, string | number]>([
     ['0', 0],
