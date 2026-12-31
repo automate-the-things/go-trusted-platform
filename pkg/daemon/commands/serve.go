@@ -247,6 +247,16 @@ func daemonServerSANs(a *app.App) daemonSANs {
 // newDeviceAttestVerifier is nil.
 var ErrChallengeVerifierUnavailable = errors.New("acme: a configured challenge has no verifier in this build")
 
+// newChallengeClient builds the HTTP client http-01 and enroll-01 validate
+// with. The devices a platform enrols are on its private network, so private,
+// loopback and link-local targets are allowed.
+func newChallengeClient(resolver *net.Resolver) *quicbaassdk.ACMEChallengeClient {
+	return quicbaassdk.NewACMEChallengeClient(quicbaassdk.ACMEChallengeClientConfig{
+		Resolver:            resolver,
+		AllowPrivateTargets: true,
+	})
+}
+
 // buildChallengeMap creates a challenge verifier map from configured
 // challenge types. Each challenge type (e.g., "http-01", "dns-01",
 // "enroll-01") is mapped to its corresponding verifier function that
@@ -266,7 +276,7 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.
 		switch challengeType {
 		case "http-01":
 			challengeMap["http-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-				return quicbaassdk.ACMEVerifyHTTP01(quicbaassdk.NewACMEChallengeClient(quicbaassdk.ACMEChallengeClientConfig{Resolver: resolver}), authzValue, challengePort, challengeToken, expectedKeyAuth)
+				return quicbaassdk.ACMEVerifyHTTP01(newChallengeClient(resolver), authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
 		case "dns-01":
 			challengeMap["dns-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
@@ -274,7 +284,7 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.
 			}
 		case "enroll-01":
 			challengeMap["enroll-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-				return quicbaassdk.ACMEVerifyEnroll01(quicbaassdk.NewACMEChallengeClient(quicbaassdk.ACMEChallengeClientConfig{Resolver: resolver}), ca, authzValue, challengePort, challengeToken, expectedKeyAuth)
+				return quicbaassdk.ACMEVerifyEnroll01(newChallengeClient(resolver), ca, authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
 		case "endorse-01":
 			// endorse-01 is used to provision EK certificates for TPMs without manufacturer certs.
