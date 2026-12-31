@@ -1087,6 +1087,7 @@ var statusNames = map[byte]string{
 	StatusUnavailable:        "Unavailable",
 	StatusNotImplemented:     "NotImplemented",
 	StatusFailedPrecondition: "FailedPrecondition",
+	StatusOutOfRange:         "OutOfRange",
 }
 
 // StatusToString returns a human-readable name for a status code
