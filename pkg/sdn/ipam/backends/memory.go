@@ -350,10 +350,7 @@ func (m *MemoryBackend) updatePoolLocked(pool *ipam.Pool) error {
 	// reserved prefixes.
 	pool.AllocatedIPs = existing.AllocatedIPs
 	pool.TotalIPs = pool.AllocatableIPs()
-	pool.AvailableIPs = 0
-	if pool.TotalIPs > pool.AllocatedIPs {
-		pool.AvailableIPs = pool.TotalIPs - pool.AllocatedIPs
-	}
+	pool.AvailableIPs = availableIPs(pool)
 	pool.CreatedAt = existing.CreatedAt
 	pool.UpdatedAt = m.now()
 
@@ -493,7 +490,7 @@ func (m *MemoryBackend) Allocate(ctx context.Context, req *ipam.AllocationReques
 
 	// Update pool stats
 	pool.AllocatedIPs++
-	pool.AvailableIPs--
+	pool.AvailableIPs = availableIPs(pool)
 	pool.UpdatedAt = m.now()
 
 	m.logger.Debug("IP allocated",
@@ -577,7 +574,7 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 
 	// Update pool stats
 	pool.AllocatedIPs++
-	pool.AvailableIPs--
+	pool.AvailableIPs = availableIPs(pool)
 	pool.UpdatedAt = m.now()
 
 	m.logger.Debug("specific IP allocated",
@@ -637,7 +634,7 @@ func (m *MemoryBackend) Release(ctx context.Context, ip netip.Addr) error {
 		m.bitmaps[alloc.PoolID].Clear(bitmapOffset)
 
 		pool.AllocatedIPs--
-		pool.AvailableIPs++
+		pool.AvailableIPs = availableIPs(pool)
 		pool.UpdatedAt = m.now()
 	}
 
@@ -698,7 +695,7 @@ func (m *MemoryBackend) ReleaseByDeviceID(ctx context.Context, deviceID string) 
 
 		// Update pool stats
 		pool.AllocatedIPs--
-		pool.AvailableIPs++
+		pool.AvailableIPs = availableIPs(pool)
 		pool.UpdatedAt = m.now()
 
 		released++
@@ -879,7 +876,7 @@ func (m *MemoryBackend) ExpireInactive(ctx context.Context, poolID string) ([]*i
 
 			// Update pool stats
 			pool.AllocatedIPs--
-			pool.AvailableIPs++
+			pool.AvailableIPs = availableIPs(pool)
 		}
 	}
 
@@ -1002,7 +999,7 @@ func (m *MemoryBackend) Reserve(ctx context.Context, poolID string, ip netip.Add
 
 	// Update pool stats
 	pool.AllocatedIPs++
-	pool.AvailableIPs--
+	pool.AvailableIPs = availableIPs(pool)
 	pool.UpdatedAt = now
 
 	m.logger.Debug("IP reserved",
@@ -1095,7 +1092,7 @@ func (m *MemoryBackend) unreserve(alloc *ipam.Allocation) error {
 
 	// Update pool stats
 	pool.AllocatedIPs--
-	pool.AvailableIPs++
+	pool.AvailableIPs = availableIPs(pool)
 	pool.UpdatedAt = m.now()
 
 	m.logger.Debug("IP unreserved",
@@ -1163,6 +1160,16 @@ func (m *MemoryBackend) checkClosed() error {
 		return ipam.ErrBackendUnavailable
 	}
 	return nil
+}
+
+// availableIPs counts the addresses a pool has left. It is 0 when more are
+// allocated than the pool's size: a pool update can reserve addresses that are
+// already allocated.
+func availableIPs(pool *ipam.Pool) uint64 {
+	if pool.AllocatedIPs >= pool.TotalIPs {
+		return 0
+	}
+	return pool.TotalIPs - pool.AllocatedIPs
 }
 
 // checkCIDROverlap refuses a CIDR that overlaps a pool of the same VRF. The

@@ -46,3 +46,44 @@ func TestMemoryBackend_AllocateSpecificKeepsAReservation(t *testing.T) {
 	require.Len(t, reservations, 1)
 	assert.NoError(t, backend.Unreserve(ctx, ip))
 }
+
+// TestMemoryBackend_AvailableStopsAtZero pins that the count of available
+// addresses never passes 0 when a pool update reserved allocated addresses.
+func TestMemoryBackend_AvailableStopsAtZero(t *testing.T) {
+	ctx := context.Background()
+	backend := NewMemoryBackend()
+	defer backend.Close()
+	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+		ID: "pool-1", Name: "pool-1", CIDR: netip.MustParsePrefix("192.0.2.0/29"),
+	}))
+	allocate := func() error {
+		_, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-1", DeviceID: "device-1"})
+		return err
+	}
+	available := func() uint64 {
+		pool, err := backend.GetPool(ctx, "pool-1")
+		require.NoError(t, err)
+		return pool.AvailableIPs
+	}
+	for range 3 {
+		require.NoError(t, allocate())
+	}
+
+	// 192.0.2.2 and .3 are allocated: 4 addresses are left to the pool, and
+	// 3 of its 6 addresses are in use.
+	pool, err := backend.GetPool(ctx, "pool-1")
+	require.NoError(t, err)
+	pool.Reserved = []netip.Prefix{netip.MustParsePrefix("192.0.2.2/31")}
+	require.NoError(t, backend.UpdatePool(ctx, pool))
+
+	require.NoError(t, allocate())
+	require.Zero(t, available())
+	require.NoError(t, allocate())
+	assert.Zero(t, available())
+
+	// 5 addresses are in use: one release still leaves none available.
+	require.NoError(t, backend.Release(ctx, netip.MustParseAddr("192.0.2.4")))
+	assert.Zero(t, available())
+	require.NoError(t, backend.Release(ctx, netip.MustParseAddr("192.0.2.5")))
+	assert.Equal(t, uint64(1), available())
+}
