@@ -266,6 +266,7 @@ func checkSDNFixtures(t *testing.T, root string, dirs []string, exemptions map[s
 }
 
 func TestSDNFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	findings, stale := checkSDNFixtures(t, repoRoot(t), sdnFixturePackages, sdnFixtureExemptions)
 	require.Empty(t, stale, "drop SDN fixture exemptions that no longer apply")
 	require.Empty(t, findings, "SDN test fixtures must use RFC 5737, RFC 2544 or RFC 3849 addresses, not RFC 1918")

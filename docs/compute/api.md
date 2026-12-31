@@ -80,7 +80,8 @@ mounts none of these routes. Each route speaks the SDK wire contract
   every field present. An RPC error is the standard error envelope, its status
   mapped from the gRPC code as on the TPM routes.
 
-The daemon listener has no console or logs route: they are streams (§5).
+The daemon listener has no route to a console, and none that follows a log:
+they are streams. It serves a log in pages (§5).
 
 ---
 
@@ -224,7 +225,8 @@ a stop window plus a start, finishes over MCP as it does over gRPC. stdio has
 no request to end with its client, so there the server's `RequestTimeout`
 bounds each call, except that `vm_stop` and `vm_reboot` get
 `StopOptions.ReplyWindow` when it is longer, the window REST moves its reply
-deadline to (`toolReplyWindows`, `pkg/api/mcp/tool_reply_window.go`).
+deadline to, and `vm_start` gets three minutes (`toolReplyWindows`,
+`pkg/api/mcp/tool_reply_window.go`).
 
 The client waits as long. The SDK owns the window
 (`StopReplyWindow` in `sdk/go/services/compute/stop_window.go`) and
@@ -234,7 +236,9 @@ request's HTTP timeout when it is longer than the client's own
 (`platform.WithTimeout`, 5 seconds by default; `sdk/go/transport/mcp/compute_vm.go`,
 `mcpwire.Client.CallToolWithin`). It sends `vm_create` with a window of two
 minutes, because a create answers only once the VM's disk image is written.
-Every other call keeps the client's timeout. A shorter deadline on the caller's
+It sends `vm_start` with a window of three minutes, because a start answers
+only once the machine's monitor does, which the daemon alone waits 30 seconds
+for. Every other call keeps the client's timeout. A shorter deadline on the caller's
 own context still ends any of these calls.
 
 **List honours `states`, `selector` and `pagination`**
@@ -370,7 +374,8 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | Prepare migration | `POST /api/v1/compute/migrations/prepare` | `PrepareMigration` | `OpVMPrepareMigration` (`0xD1`) | `vm_migration_prepare` | ✅ |
 | Finalize migration | `POST /api/v1/compute/migrations/{receiverId}/finalize` | `FinalizeMigration` | `OpVMFinalizeMigration` (`0xD2`) | `vm_migration_finalize` | ✅ |
 | VM metrics | `GET /api/v1/compute/vms/{id}/metrics` | `GetVMMetrics` | `OpVMMetrics` (`0xCC`) | `vm_metrics` | ✅ |
-| VM logs | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `vm_logs` | ✅ |
+| VM logs, a page | `GET /api/v1/compute/vms/{id}/logs` | `ReadVMLogs` | `OpVMLogs` (`0xD6`) | `vm_logs` | ✅ |
+| VM logs, followed | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 
 `AttachDisk` takes a disk image. A directory, or a FAT-folder name, is
 InvalidArgument (`ErrSharedFolderRefused`): no guest gets a folder of its host,
@@ -450,7 +455,8 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | Stop container | `POST /api/v1/compute/containers/{id}/stop` | `StopContainer` | `OpContainerStop` (`0xFE`) | `container_stop` | ✅ |
 | Exec in container | `POST /api/v1/compute/containers/{id}/exec` | `ExecContainer` | `OpContainerExec` (`0xCA`) | `container_exec` | ✅ |
 | Container metrics | `GET /api/v1/compute/containers/{id}/metrics` | `GetContainerMetrics` | `OpContainerMetrics` (`0xCB`) | `container_metrics` | ✅ |
-| Container logs | `MISSING` — streaming, §5 | `GetContainerLogs` (server stream) | `OpContainerLogs` (`0xAF`) | `container_logs` | ✅ |
+| Container logs, a page | `GET /api/v1/compute/containers/{id}/logs` | `ReadContainerLogs` | `OpContainerLogs` (`0xAF`) | `container_logs` | ✅ |
+| Container logs, followed | `MISSING` — streaming, §5 | `GetContainerLogs` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 | Attach to container | `MISSING` — streaming, §5 | `AttachContainer` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 
 **The daemon reads part of each container request**
@@ -526,12 +532,61 @@ and the reason in `message`. A client therefore echoes Attest VM's
 
 ### Streaming capabilities are transport-limited by design
 
-`AttachVMConsole`, `SendVMConsoleInput`, `AttachContainer`, `GetVMLogs` and
-`GetContainerLogs` are gRPC streams with **no unary equivalent**. The QUIC
-layer's own comment records the decision: *"interactive console and log-follow
-remain streaming-only and daemon-native"*
-(`sdk/go/wire/quicwire/vm_ops_opcodes.go`). These are **not** gaps to close by adding a
-REST route; a console session over request/response is not a console session.
+`AttachVMConsole`, `SendVMConsoleInput`, `AttachContainer`, and the followed
+logs of `GetVMLogs` and `GetContainerLogs` are gRPC streams with **no unary
+equivalent**. The QUIC layer's own comment records the decision: *"The
+interactive console and the log follow remain streaming-only and
+daemon-native"* (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). These are **not**
+gaps to close by adding a REST route; a console session over request/response
+is not a console session.
+
+### Logs are read in pages
+
+`ReadVMLogs` and `ReadContainerLogs` answer one page of a log. Every transport
+calls the same method of the service, so a page is the same on each.
+
+| Argument | Meaning |
+|---|---|
+| `id` | The VM or container; on REST it is in the path |
+| `since` | Leave out entries before this time (RFC 3339 on REST and MCP) |
+| `until` | Leave out entries after this time. A container's log has no line times, so for a container it is InvalidArgument |
+| `lines` | The largest number of entries, 1 to 5,000; `0` or absent is 500; any other number is InvalidArgument |
+| `cursor` | Where the page starts: the `next_cursor` of the page before; empty is the oldest entry |
+| `stdout`, `stderr` | Containers only: the outputs to read; a request that names neither reads both |
+
+The answer has `entries`, `next_cursor` and `end`; REST spells it `nextCursor`.
+An entry has `timestamp`, `level`, `message` and `source`, and holds one line.
+A container's entries have no `timestamp`, and a page gives the lines of stdout
+before those of stderr. Bytes that are not UTF-8 are replaced.
+
+- **Page size.** A page ends at `lines` entries or at 1 MiB, whichever comes
+  first, and always with a whole line. A single line longer than 1 MiB is a page
+  of its own. A short page is therefore not always the last one.
+- **End.** `end` is true when the page reaches the end of what is written now.
+  `next_cursor` is set then too: a later read with it answers what was written
+  since. A last line that is still being written is left out until it ends or
+  the VM or container stops.
+- **Cursor.** It is opaque. A container's cursor belongs to its choice of
+  `stdout`, `stderr` and `since`; with another choice it is InvalidArgument, and
+  so is a cursor that no read returned.
+- **Position gone.** A cursor holds only until the VM or container starts again.
+  One from before that start, or past the end of the log, fails with OutOfRange
+  and the text `log position is gone: the oldest position left is <cursor>`. Go
+  on from the cursor in that text, or without a cursor. REST answers 400, and MCP answers -32603 with the same text.
+
+An unknown VM or container is NotFound. A backend that keeps no log answers
+FailedPrecondition for a VM and Unimplemented for a container.
+
+`ReadVMLogs` takes `vm:read` and `ReadContainerLogs` takes `container:read`
+(§7). The MCP tools also answer the end of a log:
+[api-reference-mcp.md](api-reference-mcp.md#log-tools).
+
+The Go SDK reads pages with `ReadVMLogs` and `ReadContainerLogs`
+(`sdk/go/services/compute/client_logs.go`) over every transport, and reports a
+position that is gone as `*ErrLogPositionGone`. The TypeScript SDK has
+`readVMLogs` and `readContainerLogs`
+(`sdk/javascript/src/services/compute-service.ts`).
+`pkg/api/daemon/logs_sdk_parity_test.go` compares the transports.
 
 ---
 
@@ -594,10 +649,10 @@ under two resources:
 
 | Permission | RPCs |
 |---|---|
-| `container:read` | `GetContainer`, `ListContainers`, `GetContainerLogs`, `GetContainerMetrics`, `AttestContainer` |
+| `container:read` | `GetContainer`, `ListContainers`, `ReadContainerLogs`, `GetContainerLogs`, `GetContainerMetrics`, `AttestContainer` |
 | `container:write` | `CreateContainer`, `StartContainer`, `StopContainer`, `ExecContainer`, `AttachContainer` |
 | `container:delete` | `DeleteContainer` |
-| `vm:read` | `GetVM`, `ListVMs`, `GetVMLogs`, `GetVMMetrics`, `ListSnapshots`, `GetSnapshot`, `AttestVM`, `VerifyVMAttestation` |
+| `vm:read` | `GetVM`, `ListVMs`, `ReadVMLogs`, `GetVMLogs`, `GetVMMetrics`, `ListSnapshots`, `GetSnapshot`, `AttestVM`, `VerifyVMAttestation` |
 | `vm:write` | `CreateVM`, `StartVM`, `StopVM`, `RebootVM`, `SuspendVM`, `ResumeVM`, `AttachDisk`, `DetachDisk`, `ResizeDisk`, `CreateSnapshot`, `RestoreSnapshot`, `MigrateVM`, `PrepareMigration`, `FinalizeMigration`, `AttachVMConsole`, `SendVMConsoleInput` |
 | `vm:delete` | `DeleteVM`, `DeleteSnapshot` |
 
@@ -716,6 +771,7 @@ permission of the RPC it calls (`computeRouteScopes`,
 | `0x0A` | `StatusUnavailable` | 503 | Compute not wired into the daemon |
 | `0x0B` | `StatusNotImplemented` | 501 | A container capability the orchestrator does not have |
 | `0x0C` | `StatusFailedPrecondition` | 409 | VM in the wrong state for the verb, no orchestrator, or an orchestrator without the VM capability |
+| `0x0D` | `StatusOutOfRange` | 400 | A log cursor whose position is gone (§5) |
 
 A daemon whose compute orchestrator cannot be built, for instance because its
 binary lacks the provider's build tag (`awscompute`, `azurecompute`,

@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"reflect"
 	"sort"
 	"sync"
 
@@ -176,8 +177,11 @@ func (u *UplinkManager) EnsureUplink(ctx context.Context, config UplinkConfig) e
 	if _, err := u.nl.LinkByName(config.Interface); err != nil {
 		return &ErrUplinkOperationFailed{Name: config.Name, Operation: "resolve interface " + config.Interface, Cause: err}
 	}
-	rules := config.sourceRules()
-	if err := u.producer.Set(ctx, routeHolder{uplink: config.Name}, config.defaultRoutes(), rules); err != nil {
+	routes, rules := config.defaultRoutes(), config.sourceRules()
+	if err := u.retireUnmarked(routes, rules); err != nil {
+		return &ErrUplinkOperationFailed{Name: config.Name, Operation: "remove what an earlier version left", Cause: err}
+	}
+	if err := u.producer.Set(ctx, routeHolder{uplink: config.Name}, routes, rules); err != nil {
 		return &ErrUplinkOperationFailed{Name: config.Name, Operation: "install the default routes and source rules", Cause: err}
 	}
 	u.uplinks[config.Name] = &managedUplink{config: config, ruleCount: len(rules), bindings: make(map[string]struct{})}
@@ -244,6 +248,9 @@ func (u *UplinkManager) BindTunnel(ctx context.Context, uplink, tunnel, local, r
 		Priority: max(mu.config.effectivePriority()-tunnelRuleOffset, 1), Table: mu.config.Table,
 		Src: hostPrefix(localIP), Dst: hostPrefix(remoteIP),
 	}
+	if err := u.retireUnmarked(nil, []rib.Rule{rule}); err != nil {
+		return &ErrUplinkOperationFailed{Name: uplink, Operation: "remove what an earlier version left for tunnel " + tunnel, Cause: err}
+	}
 	if err := u.producer.Set(ctx, routeHolder{uplink: uplink, tunnel: tunnel}, nil, []rib.Rule{rule}); err != nil {
 		return &ErrUplinkOperationFailed{Name: uplink, Operation: "bind tunnel " + tunnel, Cause: err}
 	}
@@ -300,11 +307,16 @@ func (u *UplinkManager) removeUplinkLocked(ctx context.Context, mu *managedUplin
 
 // EndOfSync says that every uplink and every tunnel binding of the
 // configuration is in place. The route owner then removes the routes an
-// earlier process left and this one does not have.
+// earlier process left and this one does not have. What stays in the uplinks'
+// tables without a mark is named in the log.
 func (u *UplinkManager) EndOfSync(ctx context.Context) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.producer.EndOfSync(ctx)
+	if err := u.producer.EndOfSync(ctx); err != nil {
+		return err
+	}
+	u.reportUnmarked()
+	return nil
 }
 
 // RoutesErr returns why the kernel does not have every route and rule of the
@@ -358,6 +370,172 @@ func (u *UplinkManager) Close(ctx context.Context) error {
 	defer u.mu.Unlock()
 	u.uplinks = make(map[string]*managedUplink)
 	return u.producer.Close(ctx)
+}
+
+// dumpAttempts bounds the reads of a list that keeps changing meanwhile.
+const dumpAttempts = 5
+
+// dump repeats a read the kernel reports as interrupted: its result misses
+// entries.
+func dump[T any](read func() ([]T, error)) (out []T, err error) {
+	for range dumpAttempts {
+		if out, err = read(); !errors.Is(err, vnl.ErrDumpInterrupted) {
+			break
+		}
+	}
+	return out, err
+}
+
+// retireUnmarked removes from the kernel what a gateway of the version before
+// rib wrote for routes and rules. That version set no producer's protocol
+// number, so rib does not find its entries, and the kernel refuses a rule next
+// to an equal one whatever its protocol. An entry goes only when every field
+// is the one that version set.
+func (u *UplinkManager) retireUnmarked(routes []rib.Route, rules []rib.Rule) error {
+	if !u.producer.follow {
+		return nil // the entries without a mark are this process's own
+	}
+	for _, rule := range rules {
+		want := kernelRule(rule)
+		held, err := dump(func() ([]vnl.Rule, error) { return u.nl.RuleList(want.Family) })
+		if err != nil {
+			return fmt.Errorf("list rules: %w", err)
+		}
+		for i := range held {
+			if !unmarkedRule(held[i], *want) {
+				continue
+			}
+			if err := u.nl.RuleDel(&held[i]); err != nil && !kernelHasNone(err) {
+				return fmt.Errorf("remove rule %s: %w", held[i], err)
+			}
+			u.logger.Info("removed a rule an earlier version left", slog.String("rule", held[i].String()))
+		}
+	}
+	for _, route := range routes {
+		want, err := u.unmarkedRoute(route)
+		if err != nil {
+			return err
+		}
+		held, err := u.tableRoutes(want.Family, want.Table)
+		if err != nil {
+			return err
+		}
+		for i := range held {
+			if !sameRoute(held[i], *want) {
+				continue
+			}
+			if err := u.nl.RouteDel(&held[i]); err != nil && !kernelHasNone(err) {
+				return fmt.Errorf("remove route %s: %w", held[i], err)
+			}
+			u.logger.Info("removed a route an earlier version left", slog.String("route", held[i].String()))
+		}
+	}
+	return nil
+}
+
+func (u *UplinkManager) tableRoutes(family, table int) ([]vnl.Route, error) {
+	routes, err := dump(func() ([]vnl.Route, error) {
+		return u.nl.RouteListFiltered(family, &vnl.Route{Table: table}, vnl.RT_FILTER_TABLE)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the routes of table %d: %w", table, err)
+	}
+	return routes, nil
+}
+
+// unmarkedRoute is the route as the kernel lists it when the version before
+// rib wrote it: that version named neither a protocol nor a metric.
+func (u *UplinkManager) unmarkedRoute(route rib.Route) (*vnl.Route, error) {
+	hop := route.NextHops[0] // an uplink's default route has one next hop
+	link, err := u.nl.LinkByName(hop.Interface)
+	if err != nil {
+		return nil, fmt.Errorf("resolve interface %s: %w", hop.Interface, err)
+	}
+	out := &vnl.Route{
+		LinkIndex: link.Attrs().Index, Table: route.Table, Dst: ipNet(route.Prefix), Gw: hop.Gateway.AsSlice(),
+		Scope: vnl.SCOPE_UNIVERSE, Type: unix.RTN_UNICAST, Protocol: unix.RTPROT_BOOT, Family: family(hop.Gateway.AsSlice()),
+	}
+	if out.Family == vnl.FAMILY_V6 {
+		out.Priority = kernelMetricV6
+	}
+	return out, nil
+}
+
+// kernelMetricV6 is the metric the kernel gives an IPv6 route written without
+// one (IP6_RT_PRIO_USER).
+const kernelMetricV6 = 1024
+
+// sameRoute compares every field the kernel lists. The state of the link is
+// not one the writer sets.
+func sameRoute(held, want vnl.Route) bool {
+	held.Flags &^= unix.RTNH_F_DEAD | unix.RTNH_F_LINKDOWN
+	if held.Gw.Equal(want.Gw) {
+		held.Gw = want.Gw
+	}
+	if isDefault(held.Dst) {
+		held.Dst = want.Dst
+	}
+	return reflect.DeepEqual(held, want)
+}
+
+func isDefault(dst *net.IPNet) bool {
+	if dst == nil {
+		return true
+	}
+	ones, _ := dst.Mask.Size()
+	return ones == 0 && dst.IP.IsUnspecified()
+}
+
+// unmarkedRule compares every field the kernel lists. want has protocol 0, as
+// the version before rib wrote its rules; ip(8) writes "boot".
+func unmarkedRule(held, want vnl.Rule) bool {
+	if !rulesEqual(&held, &want) {
+		return false
+	}
+	held.Src, held.Dst = want.Src, want.Dst
+	return reflect.DeepEqual(held, want)
+}
+
+// reportUnmarked names the default routes and the rules of the uplinks'
+// tables that stay although no producer and no routing program wrote them:
+// they can be an operator's, and they compete with the uplink's own.
+func (u *UplinkManager) reportUnmarked() {
+	if !u.producer.follow {
+		return
+	}
+	names := make(map[int]string, len(u.uplinks))
+	for name, mu := range u.uplinks {
+		names[mu.config.Table] = name
+	}
+	const kept = "the uplink's table has an entry this gateway did not write; it stays"
+	for _, family := range []int{vnl.FAMILY_V4, vnl.FAMILY_V6} {
+		rules, err := dump(func() ([]vnl.Rule, error) { return u.nl.RuleList(family) })
+		if err != nil {
+			u.logger.Warn("list the rules of the uplinks", slog.Any("error", err))
+		}
+		for i := range rules {
+			if name, ok := names[rules[i].Table]; ok && writtenByHand(int(rules[i].Protocol)) {
+				u.logger.Warn(kept, slog.String("uplink", name), slog.String("rule", rules[i].String()))
+			}
+		}
+		for table, name := range names {
+			routes, err := u.tableRoutes(family, table)
+			if err != nil {
+				u.logger.Warn("list the routes of the uplink", slog.String("uplink", name), slog.Any("error", err))
+			}
+			for i := range routes {
+				if isDefault(routes[i].Dst) && writtenByHand(int(routes[i].Protocol)) {
+					u.logger.Warn(kept, slog.String("uplink", name), slog.String("route", routes[i].String()))
+				}
+			}
+		}
+	}
+}
+
+// writtenByHand reports whether the protocol number names no program: none,
+// or one of the two an administrator's tools use.
+func writtenByHand(protocol int) bool {
+	return protocol == unix.RTPROT_UNSPEC || protocol == unix.RTPROT_BOOT || protocol == unix.RTPROT_STATIC
 }
 
 // kernelRoutes is the route owner of a process without rib: it writes the

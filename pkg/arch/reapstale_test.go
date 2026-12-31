@@ -340,7 +340,7 @@ func fileLines(t *testing.T, path string) []string {
 func runReaper(t *testing.T, fx reapFixture, args []string, env ...string) (reapRun, error) {
 	t.Helper()
 	bin, state := t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755))
 	fx.write(t, state)
 
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(t), reaperScript)}, args...)...)
@@ -370,6 +370,7 @@ func runReaperOK(t *testing.T, fx reapFixture, args []string, env ...string) rea
 var reaperArgs = []string{reaperPrefix}
 
 func TestReaperRemovesAStaleUnusedImageUnderTheImageLock(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{images: []reapImage{
 		{ref: reaperImage + ":0a1b2c3d4e5f6071", id: "sha256:old", created: 3 * time.Hour},
 	}}, reaperArgs)
@@ -398,6 +399,7 @@ func TestReaperRemovesAStaleUnusedRegistryReference(t *testing.T) {
 }
 
 func TestReaperKeepsAFreshOrUsedRegistryReference(t *testing.T) {
+	t.Parallel()
 	fresh, used := reaperRegistryRef+":fresh", reaperRegistryRef+":used"
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{
@@ -418,6 +420,7 @@ func TestReaperKeepsAFreshOrUsedRegistryReference(t *testing.T) {
 }
 
 func TestReaperKeepsAnImageCreatedOrTaggedWithinTheImageMinAge(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{images: []reapImage{
 		{ref: reaperImage + ":fresh", id: "sha256:fresh", created: 10 * time.Minute},
 		// A warm build cache hands back an old Created time; the tag is new.
@@ -430,6 +433,7 @@ func TestReaperKeepsAnImageCreatedOrTaggedWithinTheImageMinAge(t *testing.T) {
 }
 
 func TestReaperHonoursTheImageMinAgeVariable(t *testing.T) {
+	t.Parallel()
 	fx := reapFixture{images: []reapImage{
 		{ref: reaperImage + ":twenty", id: "sha256:twenty", created: 20 * time.Minute},
 	}}
@@ -442,6 +446,7 @@ func TestReaperHonoursTheImageMinAgeVariable(t *testing.T) {
 }
 
 func TestReaperKeepsEveryTagOfAnImageAContainerUses(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{
 			{ref: reaperImage + ":leased", id: "sha256:shared", created: 5 * time.Hour},
@@ -459,6 +464,7 @@ func TestReaperKeepsEveryTagOfAnImageAContainerUses(t *testing.T) {
 }
 
 func TestReaperRemovesTheImageOfADeadJobsStaleLease(t *testing.T) {
+	t.Parallel()
 	lease := reaperPrefix + "lease-70000-1-0a0b0c0d"
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{{ref: reaperImage + ":orphan", id: "sha256:orphan", created: 6 * time.Hour}},
@@ -472,6 +478,7 @@ func TestReaperRemovesTheImageOfADeadJobsStaleLease(t *testing.T) {
 }
 
 func TestReaperKeepsAnImageItCannotCheck(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{
 			{ref: reaperImage + ":unlisted", id: "sha256:unlisted", created: 5 * time.Hour},
@@ -486,6 +493,7 @@ func TestReaperKeepsAnImageItCannotCheck(t *testing.T) {
 }
 
 func TestReaperOnlyRemovesTheIntegrationImagesOfItsPrefix(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{images: []reapImage{
 		{ref: "other-ci-it:0a1b2c3d", id: "sha256:other", created: 9 * time.Hour},
 		{ref: reaperPrefix + "toolchain:0a1b2c3d", id: "sha256:toolchain", created: 9 * time.Hour},
@@ -497,6 +505,7 @@ func TestReaperOnlyRemovesTheIntegrationImagesOfItsPrefix(t *testing.T) {
 }
 
 func TestReaperWarnsWhenAnImageRemovalFails(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{images: []reapImage{
 		{ref: reaperImage + ":stuck", id: "sha256:stuck", created: 5 * time.Hour, rmFails: true},
 		{ref: reaperImage + ":gone", id: "sha256:gone", created: 5 * time.Hour},
@@ -508,6 +517,7 @@ func TestReaperWarnsWhenAnImageRemovalFails(t *testing.T) {
 }
 
 func TestReaperKeepsEveryImageWhileAnotherHolderHasTheImageLock(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{{ref: reaperImage + ":stale", id: "sha256:stale", created: 5 * time.Hour}},
 		containers: []reapContainer{
@@ -523,6 +533,7 @@ func TestReaperKeepsEveryImageWhileAnotherHolderHasTheImageLock(t *testing.T) {
 }
 
 func TestReaperRemovesADeadHoldersImageLock(t *testing.T) {
+	t.Parallel()
 	run := runReaperOK(t, reapFixture{
 		images: []reapImage{{ref: reaperImage + ":stale", id: "sha256:stale", created: 5 * time.Hour}},
 		containers: []reapContainer{
@@ -537,6 +548,7 @@ func TestReaperRemovesADeadHoldersImageLock(t *testing.T) {
 }
 
 func TestReaperReapsAStaleComposeProjectAndKeepsALiveOne(t *testing.T) {
+	t.Parallel()
 	stale, live := reaperPrefix+"68000-1-leg1", reaperPrefix+"68001-1-leg2"
 	run := runReaperOK(t, reapFixture{
 		containers: []reapContainer{
@@ -562,6 +574,7 @@ func TestReaperReapsAStaleComposeProjectAndKeepsALiveOne(t *testing.T) {
 }
 
 func TestReaperHonoursTheMinAgeArgument(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "69000-1-soak"
 	fx := reapFixture{containers: []reapContainer{
 		{name: project + "-integration-1", project: project, state: "exited", age: time.Hour},
@@ -575,6 +588,7 @@ func TestReaperHonoursTheMinAgeArgument(t *testing.T) {
 }
 
 func TestReaperReportsAFailedRemovalAndContinues(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "68100-1-leg3"
 	run := runReaperOK(t, reapFixture{
 		containers: []reapContainer{
@@ -590,6 +604,7 @@ func TestReaperReportsAFailedRemovalAndContinues(t *testing.T) {
 }
 
 func TestReaperDryRunRemovesNothing(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "68200-1-leg4"
 	run := runReaperOK(t, reapFixture{
 		containers: []reapContainer{
@@ -613,6 +628,7 @@ func orphans(project string, age time.Duration) (networks, volumes []reapResourc
 }
 
 func TestReaperRemovesTheOrphanedNetworksAndVolumesOfAProjectWithoutContainers(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "69000-1-leg1"
 	networks, volumes := orphans(project, 4*time.Hour)
 	run := runReaperOK(t, reapFixture{networks: networks, volumes: volumes}, reaperArgs)
@@ -623,6 +639,7 @@ func TestReaperRemovesTheOrphanedNetworksAndVolumesOfAProjectWithoutContainers(t
 }
 
 func TestReaperKeepsOrphansCreatedWithinTheMinAge(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "69100-1-leg2"
 	networks, volumes := orphans(project, 10*time.Minute)
 	run := runReaperOK(t, reapFixture{networks: networks, volumes: volumes}, reaperArgs)
@@ -633,6 +650,7 @@ func TestReaperKeepsOrphansCreatedWithinTheMinAge(t *testing.T) {
 }
 
 func TestReaperKeepsAnOrphanAContainerUses(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "69200-1-leg3"
 	networks, volumes := orphans(project, 4*time.Hour)
 	run := runReaperOK(t, reapFixture{
@@ -648,6 +666,7 @@ func TestReaperKeepsAnOrphanAContainerUses(t *testing.T) {
 }
 
 func TestReaperOnlySweepsOrphansOfItsPrefixAndOfProjectsWithoutContainers(t *testing.T) {
+	t.Parallel()
 	foreign := "go-qrdb-ci-69300-1-leg1"
 	live := reaperPrefix + "69300-1-leg4"
 	foreignNets, foreignVols := orphans(foreign, 4*time.Hour)
@@ -663,6 +682,7 @@ func TestReaperOnlySweepsOrphansOfItsPrefixAndOfProjectsWithoutContainers(t *tes
 }
 
 func TestReaperWarnsWhenAnOrphanCannotBeRemovedAndContinues(t *testing.T) {
+	t.Parallel()
 	project := reaperPrefix + "69400-1-leg5"
 	run := runReaperOK(t, reapFixture{
 		networks: []reapResource{

@@ -17,8 +17,8 @@
 // gives up) and platform-initrd (the confirmation wipe), so both destroy
 // the container the same way, with direct file operations: every pass is
 // written and fsynced, the unlink is fsynced through the parent directory,
-// and the filesystem is asked to TRIM so the freed blocks leave the flash
-// spare area too.
+// and the filesystem is asked to TRIM the freed blocks. What a flash device
+// keeps in its spare area stays out of reach of these operations.
 package securewipe
 
 import (
@@ -33,9 +33,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Pass counts with a name. 1 is NIST SP 800-88 (one random pass, what an
-// SSD needs); 3 is DoD 5220.22-M (zeros, ones, random); 7 is DoD ECE
-// (zeros, ones, then random). Anything below 1 is treated as 1.
+// Pass counts with a name. PassesNIST, one random pass, is a clear technique
+// of NIST SP 800-88 Rev. 2 (section 3.1.1); TRIM follows it, and neither is a
+// purge. PassesDoD (zeros, ones, random) and PassesDoDECE (zeros, ones, then
+// random) keep the patterns of DoD 5220.22-M, which Rev. 2 calls obsolete:
+// more passes are allowed and conform to no current standard. Anything below 1
+// is treated as 1.
 const (
 	PassesNIST   = 1
 	PassesDoD    = 3

@@ -170,3 +170,22 @@ func TestFlowTableMapCompleteness(t *testing.T) {
 		}
 	}
 }
+
+// NewBaseCommand is called BEFORE action parsing, so NoContext returns first.
+
+func TestRunFlowAdd_NoContext(t *testing.T) {
+	err := runFlowAdd(noContextFlags(), "br0", "flow-1", 0, 100,
+		80, "aa:bb:cc:dd:ee:ff", "", 0x0800, "198.51.100.1", "",
+		[]string{"output"}, 1)
+	assertNoContextError(t, err)
+}
+
+func TestRunFlowDelete_NoContext(t *testing.T) {
+	err := runFlowDelete(noContextFlags(), "br0", "flow-1")
+	assertNoContextError(t, err)
+}
+
+func TestRunFlowList_NoContext(t *testing.T) {
+	err := runFlowList(noContextFlags(), "br0", -1, 0, "")
+	assertNoContextError(t, err)
+}

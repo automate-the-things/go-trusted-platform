@@ -59,6 +59,28 @@ func (e ErrGRPCCallFailed) Unwrap() error {
 	return e.Err
 }
 
+// ErrVMLogPageStuck indicates a page that is not the last one and does not
+// move the reader on.
+type ErrVMLogPageStuck struct {
+	VMID   string
+	Cursor string
+}
+
+func (e ErrVMLogPageStuck) Error() string {
+	return "compute: log of VM " + e.VMID + " does not move on from cursor " + e.Cursor
+}
+
+// ErrVMLogPageTooLong indicates a page with more entries than asked for.
+type ErrVMLogPageTooLong struct {
+	VMID    string
+	Entries int
+	Lines   uint32
+}
+
+func (e ErrVMLogPageTooLong) Error() string {
+	return fmt.Sprintf("compute: log page of VM %s has %d entries, asked for %d", e.VMID, e.Entries, e.Lines)
+}
+
 // =============================================================================
 // gRPC Adapter
 // =============================================================================
@@ -311,6 +333,15 @@ func (a *GRPCAdapter) ListSnapshots(ctx context.Context, vmID string) ([]Snapsho
 	return snapshotSummaries(snapshots), nil
 }
 
+// ReadVMLog reads a VM's log in pages via the gRPC SDK client.
+func (a *GRPCAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	entries, err := readVMLogPages(ctx, a.client, opts)
+	if err != nil {
+		return nil, ErrGRPCCallFailed{Method: "ReadVMLogs", Err: err}
+	}
+	return entries, nil
+}
+
 // AttestVM generates a VM's vTPM quote via the gRPC SDK client.
 func (a *GRPCAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {
 	resp, err := a.client.AttestVM(ctx, opts.VMID, opts.Nonce, opts.PCRIndices, pb.PCRBank_PCR_BANK_SHA256)
@@ -332,6 +363,35 @@ func (a *GRPCAdapter) VerifyVMAttestation(ctx context.Context, opts VerifyVMAtte
 // =============================================================================
 // Shared SDK Domain Mapping Helpers
 // =============================================================================
+
+// readVMLogPages reads a VM's log with the SDK client from its oldest entry
+// to its end. A page over the asked size, or one that is not the last and
+// does not move on, is an error.
+func readVMLogPages(ctx context.Context, client *computesvc.Client, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	var entries []computesvc.LogEntry
+	cursor := ""
+	for {
+		page, err := client.ReadVMLogs(ctx, &computesvc.ReadVMLogsParams{
+			ID:     opts.VMID,
+			Lines:  opts.PageLines,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if opts.PageLines > 0 && len(page.Entries) > int(opts.PageLines) {
+			return nil, ErrVMLogPageTooLong{VMID: opts.VMID, Entries: len(page.Entries), Lines: opts.PageLines}
+		}
+		entries = append(entries, page.Entries...)
+		if page.End {
+			return entries, nil
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			return nil, ErrVMLogPageStuck{VMID: opts.VMID, Cursor: cursor}
+		}
+		cursor = page.NextCursor
+	}
+}
 
 // createVMParamsFromOptions converts CreateVMOptions to SDK CreateVMParams.
 func createVMParamsFromOptions(opts CreateVMOptions) *computesvc.CreateVMParams {

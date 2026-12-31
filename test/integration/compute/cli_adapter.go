@@ -328,6 +328,24 @@ func (a *CLIAdapter) ListVMs(ctx context.Context, opts ListVMsOptions) (*ListVMs
 	return listVMsResultFromDomain(result), nil
 }
 
+// ReadVMLog reads a VM's whole log via the CLI, which reads it in pages.
+func (a *CLIAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	var result struct {
+		Entries []computesvc.LogEntry `json:"entries"`
+		Count   int                   `json:"count"`
+	}
+	if err := a.runJSON(ctx, "ReadVMLog", &result, "compute", "logs", opts.VMID); err != nil {
+		return nil, err
+	}
+	if result.Count != len(result.Entries) {
+		return nil, ErrCLIParse{
+			Operation: "ReadVMLog",
+			Message:   fmt.Sprintf("count is %d for %d entries", result.Count, len(result.Entries)),
+		}
+	}
+	return result.Entries, nil
+}
+
 // AttestVM generates a VM's vTPM quote via the CLI.
 func (a *CLIAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {
 	args := []string{"compute", "attest", opts.VMID, "--nonce", hex.EncodeToString(opts.Nonce)}

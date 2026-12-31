@@ -238,7 +238,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		}
 	}
 	write := func(p, s string, mode os.FileMode) {
-		if err := os.WriteFile(p, []byte(s), mode); err != nil {
+		if err := writeExecutable(p, []byte(s), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -357,6 +357,7 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 // self-hosted. v1.89.0: a merge_group run with a valid queue label takes the
 // queue units first and hosted only as their overflow.
 func TestRunnerSelectionScript(t *testing.T) {
+	t.Parallel()
 	script := readSelStep(t, readCI(t)).run
 	const (
 		hosted   = "hosted"
@@ -604,6 +605,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 			want:   hosted, warning: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			replies := selFixture(c.jobs)
 			if c.break_ != nil {
 				c.break_(replies)

@@ -14,10 +14,15 @@
 package iam
 
 import (
+	"bytes"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
 // TestRunAppRegister_ValidationErrors tests runAppRegister validation via command
@@ -488,4 +493,88 @@ func TestAppUpdateCommand_AllFlags(t *testing.T) {
 			t.Errorf("flag --%s default value = %q, want %q", ef.name, flag.DefValue, ef.defaultValue)
 		}
 	}
+}
+
+func TestFormatAppTimestamp(t *testing.T) {
+	t.Run("zero returns dash", func(t *testing.T) {
+		assert.Equal(t, "-", formatAppTimestamp(time.Time{}))
+	})
+
+	t.Run("valid timestamp", func(t *testing.T) {
+		ts := time.Now()
+		result := formatAppTimestamp(ts)
+		assert.NotEmpty(t, result)
+		assert.NotEqual(t, "-", result)
+	})
+}
+
+func TestPrintAppDetails(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	now := time.Now()
+	app := &iamsvc.App{
+		ClientID:       "client-123",
+		Name:           "test-app",
+		TenantID:       "tenant-1",
+		RedirectURIs:   []string{"https://example.com/callback"},
+		GrantTypes:     []string{"authorization_code"},
+		ResponseTypes:  []string{"code"},
+		ResourcePrefix: "app:",
+		CreatedAt:      now,
+		UpdatedAt:      &now,
+	}
+
+	printAppDetails(printer, app)
+	out := output.String()
+	assert.Contains(t, out, "client-123")
+	assert.Contains(t, out, "test-app")
+	assert.Contains(t, out, "tenant-1")
+	assert.Contains(t, out, "app:")
+}
+
+func TestPrintAppDetails_NoResourcePrefix(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	app := &iamsvc.App{
+		ClientID: "client-456",
+		Name:     "minimal-app",
+		TenantID: "tenant-2",
+	}
+
+	printAppDetails(printer, app)
+	out := output.String()
+	assert.Contains(t, out, "client-456")
+	assert.NotContains(t, out, "Resource Prefix")
+}
+
+func TestRunAppRegister_NoContext(t *testing.T) {
+	err := runAppRegister(noCtxFlags(), "t-1", "my-app", "https://localhost/callback", "authorization_code", "code", "app")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunAppGet_NoContext(t *testing.T) {
+	err := runAppGet(noCtxFlags(), "t-1", "client-1")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunAppList_NoContext(t *testing.T) {
+	err := runAppList(noCtxFlags(), "t-1", 1, 50)
+	assertNoCtxErr(t, err)
+}
+
+func TestRunAppUpdate_NoContext(t *testing.T) {
+	err := runAppUpdate(noCtxFlags(), "t-1", "client-1", "updated-app", "https://localhost/cb", "authorization_code", "code", "app")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunAppDelete_NoContext(t *testing.T) {
+	err := runAppDelete(noCtxFlags(), "t-1", "client-1")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunAppRotateSecret_NoContext(t *testing.T) {
+	err := runAppRotateSecret(noCtxFlags(), "t-1", "client-1")
+	assertNoCtxErr(t, err)
 }
