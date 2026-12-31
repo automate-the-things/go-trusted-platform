@@ -1,6 +1,6 @@
 # Configuration Secret Schemes: `kms://`, `idevid://`, `file://`
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `kms://`, `idevid://` and `file://` config secret URI schemes; the resolvers are wired in `pkg/app/secrets.go`, and `kms://` resolution itself is go-quicbaas's.
 
 This document describes the secret-reference URI schemes available for
@@ -85,8 +85,10 @@ hand must be raw bytes. The MCP tool `secret_store` stores them that way;
 `platformctl kms secrets store` and the REST API store a JSON document that holds
 the value.
 
-When QuicBaaS is unreachable at bootstrap, `kms://` URIs **fail closed** — they
-are never passed downstream as raw literal strings.
+When QuicBaaS is unreachable at bootstrap and `secrets.local-kms` is `true`,
+`kms://` URIs **fail closed**: startup stops. With `local-kms` false or left out,
+no resolver claims them and they stay in the field as written; only an SO or user
+PIN that is still a `kms://` URI then stops startup.
 
 ## `idevid://` Scheme (per-node)
 
@@ -168,6 +170,9 @@ secrets:
   encrypted: true     # idevid:// resolver (requires an open TPM and an IDevID)
   file: false         # file:// escape hatch (opt-in)
 ```
+
+A key that is left out counts as `false`, so write `local-kms: true` and
+`encrypted: true` when you need them.
 
 ## See Also
 
