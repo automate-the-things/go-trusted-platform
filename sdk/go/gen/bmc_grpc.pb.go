@@ -32,6 +32,7 @@ const (
 	BMCService_GetSensors_FullMethodName            = "/platform.v1.BMCService/GetSensors"
 	BMCService_GetSystemInfo_FullMethodName         = "/platform.v1.BMCService/GetSystemInfo"
 	BMCService_DiscoverMACs_FullMethodName          = "/platform.v1.BMCService/DiscoverMACs"
+	BMCService_AttachConsole_FullMethodName         = "/platform.v1.BMCService/AttachConsole"
 	BMCService_Provision_FullMethodName             = "/platform.v1.BMCService/Provision"
 	BMCService_ProvisionStatus_FullMethodName       = "/platform.v1.BMCService/ProvisionStatus"
 	BMCService_GetWebCertificate_FullMethodName     = "/platform.v1.BMCService/GetWebCertificate"
@@ -73,6 +74,14 @@ type BMCServiceClient interface {
 	// DiscoverMACs reads the MAC addresses of the machine's network interfaces
 	// from its controller. It changes nothing.
 	DiscoverMACs(ctx context.Context, in *BMCDiscoverMACsRequest, opts ...grpc.CallOption) (*BMCDiscoverMACsResponse, error)
+	// Serial console
+	// AttachConsole opens the serial console of the machine over IPMI Serial
+	// over LAN. The first input names the profile; the later ones carry what is
+	// typed, or a serial break. The first output is empty and says that the
+	// console is open. A machine has one console session at a time. The call is
+	// served on gRPC, the Unix socket and the embedded client; REST, QUIC and
+	// MCP carry no bidirectional method.
+	AttachConsole(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BMCConsoleInput, BMCConsoleOutput], error)
 	// Orchestrated provisioning
 	Provision(ctx context.Context, in *BMCProvisionRequest, opts ...grpc.CallOption) (*BMCProvisionResponse, error)
 	ProvisionStatus(ctx context.Context, in *BMCProvisionStatusRequest, opts ...grpc.CallOption) (*BMCProvisionStatusResponse, error)
@@ -235,6 +244,19 @@ func (c *bMCServiceClient) DiscoverMACs(ctx context.Context, in *BMCDiscoverMACs
 	return out, nil
 }
 
+func (c *bMCServiceClient) AttachConsole(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BMCConsoleInput, BMCConsoleOutput], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &BMCService_ServiceDesc.Streams[0], BMCService_AttachConsole_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BMCConsoleInput, BMCConsoleOutput]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type BMCService_AttachConsoleClient = grpc.BidiStreamingClient[BMCConsoleInput, BMCConsoleOutput]
+
 func (c *bMCServiceClient) Provision(ctx context.Context, in *BMCProvisionRequest, opts ...grpc.CallOption) (*BMCProvisionResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BMCProvisionResponse)
@@ -391,6 +413,14 @@ type BMCServiceServer interface {
 	// DiscoverMACs reads the MAC addresses of the machine's network interfaces
 	// from its controller. It changes nothing.
 	DiscoverMACs(context.Context, *BMCDiscoverMACsRequest) (*BMCDiscoverMACsResponse, error)
+	// Serial console
+	// AttachConsole opens the serial console of the machine over IPMI Serial
+	// over LAN. The first input names the profile; the later ones carry what is
+	// typed, or a serial break. The first output is empty and says that the
+	// console is open. A machine has one console session at a time. The call is
+	// served on gRPC, the Unix socket and the embedded client; REST, QUIC and
+	// MCP carry no bidirectional method.
+	AttachConsole(grpc.BidiStreamingServer[BMCConsoleInput, BMCConsoleOutput]) error
 	// Orchestrated provisioning
 	Provision(context.Context, *BMCProvisionRequest) (*BMCProvisionResponse, error)
 	ProvisionStatus(context.Context, *BMCProvisionStatusRequest) (*BMCProvisionStatusResponse, error)
@@ -461,6 +491,9 @@ func (UnimplementedBMCServiceServer) GetSystemInfo(context.Context, *BMCGetSyste
 }
 func (UnimplementedBMCServiceServer) DiscoverMACs(context.Context, *BMCDiscoverMACsRequest) (*BMCDiscoverMACsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DiscoverMACs not implemented")
+}
+func (UnimplementedBMCServiceServer) AttachConsole(grpc.BidiStreamingServer[BMCConsoleInput, BMCConsoleOutput]) error {
+	return status.Error(codes.Unimplemented, "method AttachConsole not implemented")
 }
 func (UnimplementedBMCServiceServer) Provision(context.Context, *BMCProvisionRequest) (*BMCProvisionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Provision not implemented")
@@ -755,6 +788,13 @@ func _BMCService_DiscoverMACs_Handler(srv interface{}, ctx context.Context, dec 
 	}
 	return interceptor(ctx, in, info, handler)
 }
+
+func _BMCService_AttachConsole_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(BMCServiceServer).AttachConsole(&grpc.GenericServerStream[BMCConsoleInput, BMCConsoleOutput]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type BMCService_AttachConsoleServer = grpc.BidiStreamingServer[BMCConsoleInput, BMCConsoleOutput]
 
 func _BMCService_Provision_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BMCProvisionRequest)
@@ -1102,6 +1142,13 @@ var BMCService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _BMCService_DisableUser_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "AttachConsole",
+			Handler:       _BMCService_AttachConsole_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "bmc.proto",
 }
