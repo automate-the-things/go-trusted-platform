@@ -101,6 +101,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 
 ## Later
 - **device-endpoint-tcp** — the TCP endpoint that trusted-firmware devices on Ethernet dial to enrol and attest, through the go-quicbaas SDK — [#4253](../../issues/4253) — blocked: waits on go-quicbaas `device-sdk-seam`, its listener included
+- **machines-leave-a-marked-node** — virtual machines are live-migrated off a node that has to restart — [#4539](../../issues/4539), [docs/plans/4539.md](docs/plans/4539.md)
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [#2617](../../issues/2617) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
 - **tenant-resource-metering** — the platform's part of a tenant's usage record: true counters of machines, processors, memory, disk, networks and volumes, and traffic reported once; the record is go-qrdb's and carries no price — [#4411](../../issues/4411), [docs/plans/4411.md](docs/plans/4411.md) — blocked: `tenant-quota-store`, go-qrdb `tenant-usage-record`
