@@ -2307,7 +2307,7 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	$(wildcard build/tools-src/*/go.mod build/tools-src/*/go.sum)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
-TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
+TOOLCHAIN_IMAGE ?= go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
 # The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
 # tools-bin stage), content-addressed by everything that builds it: the pin
@@ -2317,14 +2317,14 @@ TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 # docker-build-toolchain` copies its /out into the build context `tools`, so a
 # toolchain build never downloads either tool.
 TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
-TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+TOOLS_IMAGE ?= go-trusted-platform-tools:$(TOOLS_TAG)
 
 # The module cache image (#3134): the Dockerfile's modcache stage, tagged with
 # the key of the CI module cache volume (scripts/in-toolchain-image.sh
 # --modcache-key: a sha256 over the go.sum files), which that script fills a
 # cold volume from instead of a module proxy.
 MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
-MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+MODCACHE_IMAGE ?= go-trusted-platform-modcache:$(MODCACHE_KEY)
 
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.

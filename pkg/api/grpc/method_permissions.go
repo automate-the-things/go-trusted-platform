@@ -713,6 +713,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/GetBootDevice":         scope(bmc, read),
 		"/platform.v1.BMCService/VirtualMediaStatus":    scope(bmc, read),
 		"/platform.v1.BMCService/GetSensors":            scope(bmc, read),
+		"/platform.v1.BMCService/DiscoverMACs":          scope(bmc, read),
 		"/platform.v1.BMCService/GetSystemInfo":         scope(bmc, read),
 		"/platform.v1.BMCService/ListUsers":             scope(bmc, read),
 		"/platform.v1.BMCService/GetWebCertificate":     scope(bmc, read),

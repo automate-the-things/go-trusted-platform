@@ -118,7 +118,7 @@ PIV operation with a stale or empty PIN.
 fails closed with `ErrPIVKeyImportUnsupported` until the go-quicbaas SDK
 re-exports go-xkms `ImportPIVKey` (see [piv CLI](../auth/cli.md#platformctl-piv)).
 All five transports populate the enclave — REST (`piv_rest.go`), gRPC
-(`piv_grpc_service.go`), QUIC (`phase35_quic.go`), MCP (`mcp_phase35.go`),
+(`piv_grpc_service.go`), QUIC (`ceremony_piv_luks_fido2_quic.go`), MCP (`mcp_ceremony_piv_luks_fido2.go`),
 and Unix, which serves the same gRPC PIV service over a UDS listener
 (`Config.EnableGRPCUDS` in `pkg/api/daemon/config.go`). The wire contract is unchanged.
 
@@ -324,7 +324,7 @@ sweep:
 |---|---|
 | `FormatOptions.Passphrase` in `pkg/storage/luks/types.go` | LUKS format passphrase |
 | `CeremonyClaimShareResult.Share` in `pkg/api/daemon/ceremony_service.go` | Shamir share (claim-share result) |
-| `CeremonyClaimShareCompleteResp.Share` in `sdk/go/wire/quicwire/phase35_types.go` | Shamir share (QUIC wire) |
+| `CeremonyClaimShareCompleteResp.Share` in `sdk/go/wire/quicwire/ceremony_piv_luks_fido2_types.go` | Shamir share (QUIC wire) |
 | `BarrierUnsealRequest.Secret` and `.Share` in `pkg/api/rest/init_handlers.go` | barrier root secret and Shamir share |
 | `Secret` of `TPM2MakeCredentialRequest`, `TPM2MakeCredentialResponse` and `TPM2ActivateCredentialResponse` in `sdk/go/wire/quicwire/tpm_credential.go` | TPM credential-activation secrets |
 | `UnsealTenantBarrierRequest.Key` in `pkg/api/rest/tenant_handlers.go` | tenant key material |

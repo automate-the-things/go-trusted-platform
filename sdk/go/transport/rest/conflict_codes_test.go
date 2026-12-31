@@ -119,6 +119,14 @@ func TestConflict_KeepsTheServerCode(t *testing.T) {
 			code:    codes.FailedPrecondition,
 			message: "TPM2 service not initialized",
 		},
+		{
+			name:    "device identity chain of a node without a TPM",
+			method:  platformv1.IDevIDService_GetIDevIDChain_FullMethodName,
+			req:     &platformv1.GetIDevIDChainRequest{},
+			resp:    &platformv1.GetIDevIDChainResponse{},
+			code:    codes.FailedPrecondition,
+			message: "TPM2 service not initialized",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

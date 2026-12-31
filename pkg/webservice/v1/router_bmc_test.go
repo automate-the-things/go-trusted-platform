@@ -220,6 +220,7 @@ var bmcScopeProbes = []struct {
 	{http.MethodGet, "/api/v1/bmc/7/virtual-media", "VirtualMediaStatus"},
 	{http.MethodGet, "/api/v1/bmc/7/sensors", "GetSensors"},
 	{http.MethodGet, "/api/v1/bmc/7/system-info", "GetSystemInfo"},
+	{http.MethodGet, "/api/v1/bmc/7/macs", "DiscoverMACs"},
 	{http.MethodPost, "/api/v1/bmc/7/provision", "Provision"},
 	{http.MethodGet, "/api/v1/bmc/7/provision", "ProvisionStatus"},
 	{http.MethodPost, "/api/v1/bmc/7/enroll", "EnrollBMC"},

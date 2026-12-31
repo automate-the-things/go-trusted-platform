@@ -311,7 +311,9 @@ Some container arguments are accepted and have no effect:
 
 - **The end of the log.** Without a page argument, `vm_logs` answers the last
   100 entries, and `container_logs` the last 100 lines. `tail_lines` and `tail`
-  change that number.
+  change that number. The end is fixed when the call starts: what is written
+  while the call reads is not in the answer, `next_cursor` is the place of the
+  first entry after it, and `end` is false when `vm_logs` finds such an entry.
 - **A page from the oldest entry.** With `since`, `until`, `lines` or `cursor`,
   the tool answers what `ReadVMLogs` or `ReadContainerLogs` answers.
 

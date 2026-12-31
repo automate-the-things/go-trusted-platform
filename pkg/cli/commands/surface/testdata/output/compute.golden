@@ -41,7 +41,9 @@ type sdk/go/services/compute.ListVMsResult
 type sdk/go/services/compute.LogEntry
   timestamp string(time)
   stream string omitempty
+  level string omitempty
   message string
+  metadata object of string omitempty
 
 type sdk/go/services/compute.MemoryConfig
   size_mb number

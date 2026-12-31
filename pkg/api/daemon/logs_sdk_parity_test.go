@@ -121,6 +121,15 @@ func (s *sentLogs) Send(entry *platformv1.LogEntry) error {
 	return nil
 }
 
+// sdkEntry is what the SDK gives for a gRPC entry.
+func sdkEntry(e *platformv1.LogEntry) sdkcompute.LogEntry {
+	entry := sdkcompute.LogEntry{Stream: e.GetSource(), Level: e.GetLevel(), Message: e.GetMessage(), Metadata: e.GetMetadata()}
+	if e.GetTimestamp() != nil {
+		entry.Timestamp = e.GetTimestamp().AsTime()
+	}
+	return entry
+}
+
 func newVMLog() *keptVMLog {
 	orch := &keptVMLog{grpcMockOrchestrator: newGRPCMockOrchestrator()}
 	at := time.Date(2026, 8, 1, 0, 0, 0, 1, time.UTC)
@@ -166,7 +175,7 @@ func TestVMLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 	require.Len(t, sent.entries, len(orch.entries))
 	want := make([]sdkcompute.LogEntry, 0, len(sent.entries))
 	for _, e := range sent.entries {
-		want = append(want, sdkcompute.LogEntry{Timestamp: e.GetTimestamp().AsTime(), Stream: e.GetSource(), Message: e.GetMessage()})
+		want = append(want, sdkEntry(e))
 	}
 	since, until := orch.entries[0].Timestamp, orch.entries[len(orch.entries)-1].Timestamp
 
@@ -240,6 +249,18 @@ func TestContainerLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 		want := strings.Join(logMessages(sent.entries), "")
 		require.NotEmpty(t, want)
 
+		// The stream has a chunk in an entry and the page has a line, so the
+		// other fields are compared with the entries of a gRPC page.
+		page, err := svc.ReadContainerLogs(t.Context(), &platformv1.ReadContainerLogsRequest{
+			Id: logContainerID, Lines: maxLogLines, Stdout: tt.stdout, Stderr: tt.stderr,
+		})
+		require.NoError(t, err)
+		require.True(t, page.GetEnd())
+		wantEntries := make([]sdkcompute.LogEntry, 0, len(page.GetEntries()))
+		for _, e := range page.GetEntries() {
+			wantEntries = append(wantEntries, sdkEntry(e))
+		}
+
 		for _, tr := range vmSDKTransports {
 			t.Run(tt.name+" "+tr.name, func(t *testing.T) {
 				client := dialLogs(t, tr, orch)
@@ -253,6 +274,7 @@ func TestContainerLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 					got.WriteString(entry.Message + "\n")
 				}
 				assert.Equal(t, want, got.String())
+				assert.Equal(t, wantEntries, entries)
 				assert.Equal(t, tt.pages, pages)
 			})
 		}

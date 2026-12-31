@@ -139,6 +139,13 @@ type macResponse struct {
 	MACs []string `json:"macs"`
 }
 
+// profileMACResponse is what mac prints for a device profile. MACs is in the
+// order of macResponse.
+type profileMACResponse struct {
+	ProfileID string   `json:"profile_id"`
+	MACs      []string `json:"macs"`
+}
+
 // provisionRequest is the request body for bare metal provisioning.
 type provisionRequest struct {
 	ISOURL string `json:"iso_url,omitempty"`

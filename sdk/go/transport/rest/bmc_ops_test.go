@@ -139,6 +139,14 @@ func TestBMCReplies_DecodeTheServerShapes(t *testing.T) {
 			},
 		},
 		{
+			name:    "discover macs",
+			method:  platformv1.BMCService_DiscoverMACs_FullMethodName,
+			req:     &platformv1.BMCDiscoverMACsRequest{ProfileId: 42},
+			payload: `{"macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`,
+			got:     &platformv1.BMCDiscoverMACsResponse{},
+			want:    &platformv1.BMCDiscoverMACsResponse{Macs: []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}},
+		},
+		{
 			name:   "provision",
 			method: platformv1.BMCService_Provision_FullMethodName,
 			req:    &platformv1.BMCProvisionRequest{ProfileId: 42},
@@ -180,6 +188,19 @@ func TestBMCReplies_DecodeTheServerShapes(t *testing.T) {
 				t.Errorf("reply = %v, want %v", tc.got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBMCDiscoverMACs_ReadsTheProfileRoute(t *testing.T) {
+	var call bmcUsersCall
+	a := bmcUsersServer(t, &call, http.StatusOK, `{"code":200,"success":true,"payload":{"macs":["00:25:90:aa:bb:01"]}}`)
+
+	if err := a.Connection().Invoke(context.Background(), platformv1.BMCService_DiscoverMACs_FullMethodName,
+		&platformv1.BMCDiscoverMACsRequest{ProfileId: 42}, &platformv1.BMCDiscoverMACsResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if call.method != http.MethodGet || call.path != "/api/v1/bmc/42/macs" {
+		t.Errorf("request = %s %s, want GET /api/v1/bmc/42/macs", call.method, call.path)
 	}
 }
 

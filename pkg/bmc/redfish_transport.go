@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -199,6 +200,24 @@ func (t *redfishTransport) applyAuth(req *http.Request) error {
 // are still returned (no error) so the caller can inspect the status.
 func (t *redfishTransport) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	return t.doRequestHeader(ctx, method, path, body, nil)
+}
+
+// linkPath resolves link, as the resource at path from links to it, to the
+// path and query doRequest takes. A link to another scheme, host or port is
+// refused: following it would send the account to another machine.
+func (t *redfishTransport) linkPath(from, link string) (string, error) {
+	page, err := url.Parse(t.baseURL + from)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	target, err := page.Parse(link)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	if link == "" || !sameOrigin(page, target) {
+		return "", ErrRedfishLink{Link: link}
+	}
+	return target.RequestURI(), nil
 }
 
 // doRequestHeader is doRequest with extra request headers (If-Match for a

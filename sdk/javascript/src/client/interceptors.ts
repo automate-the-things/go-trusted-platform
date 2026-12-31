@@ -168,13 +168,17 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
  * The body of an unseal request and of a barrier init is logged as
  * '[REDACTED]': it holds the key that opens the barrier. So are the values
  * of the headers that carry a credential.
+ *
+ * The headers logged are those of the request as the interceptors before this
+ * one left it, so register it last to log what is sent.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
 ): RequestInterceptor {
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
-      headers: redactHeaders(context.headers),
+      // The context holds the headers from before the interceptors ran.
+      headers: redactHeaders(config.headers ?? context.headers),
       body: context.body !== undefined && UNSEAL_SECRET_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });

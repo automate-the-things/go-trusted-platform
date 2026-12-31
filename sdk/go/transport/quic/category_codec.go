@@ -17,7 +17,7 @@ package quic
 // structs.
 //
 // The payload codec keys on exact Go field names, and the daemon wire structs
-// (pkg/api/quic/phase35_types.go, sdk/go/wire/quicwire) do not share the pb
+// (sdk/go/wire/quicwire) do not share the pb
 // names (CredentialID vs CredentialId, RPID vs RpId, GatewayID vs GatewayId,
 // VTEP vs Vtep) and carry enums as strings and times as time.Time or Unix
 // seconds. A by-name decode would drop fields silently, leaving zero values,
