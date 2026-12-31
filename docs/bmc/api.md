@@ -19,12 +19,12 @@ opcode table, the platform authorization model — is
 
 | Transport | BMC surface | Defined in |
 |---|---|---|
-| **gRPC** | `platform.v1.BMCService`, **26 RPCs** | `pkg/api/grpc/proto/bmc.proto`; registered in `pkg/api/daemon/daemon.go` |
-| **Unix** | **The same 26 RPCs.** Unix is gRPC over a UDS; `BMCService` is registered on both `grpcServer` and `grpcUDSServer` | same |
+| **gRPC** | `platform.v1.BMCService`, **27 RPCs**: 26 with one reply, and the `AttachConsole` stream (§2.1) | `pkg/api/grpc/proto/bmc.proto`; registered in `pkg/api/daemon/daemon.go` |
+| **Unix** | **The same 27 RPCs.** Unix is gRPC over a UDS; `BMCService` is registered on both `grpcServer` and `grpcUDSServer` | same |
 | **REST** | base path `/api/v1/bmc/{profileID}`, **23 routes over 16 paths** | `RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go`; mounted by `RESTServer.SetBMCHandler` in `pkg/api/daemon/rest_service.go` |
-| **QUIC** | `OpBMCCategory` = `0x9F`, **26 sub-opcodes** `0x01`–`0x1A`, one per gRPC RPC | `sdk/go/wire/quicwire/phase35_opcodes.go`; handler `pkg/api/daemon/quic_bmc.go` |
-| **MCP** | **26 tools**, all named `platform_bmc_*`, one per gRPC RPC | `pkg/api/mcp/bmc_tools.go`; servicer wired in `pkg/api/daemon/daemon.go` |
-| **Embedded** | **The same 26 RPCs**, through `ServiceRegistry.BMC` | `sdk/go/transport/embedded/dispatch.go`; registry built in `pkg/api/daemon/embedded_host.go` |
+| **QUIC** | `OpBMCCategory` = `0x9F`, **26 sub-opcodes** `0x01`–`0x1A`, one per gRPC RPC with one reply | `sdk/go/wire/quicwire/phase35_opcodes.go`; handler `pkg/api/daemon/quic_bmc.go` |
+| **MCP** | **26 tools**, all named `platform_bmc_*`, one per gRPC RPC with one reply | `pkg/api/mcp/bmc_tools.go`; servicer wired in `pkg/api/daemon/daemon.go` |
+| **Embedded** | **The same 27 RPCs**, through `ServiceRegistry.BMC` | `sdk/go/transport/embedded/dispatch.go`; registry built in `pkg/api/daemon/embedded_host.go` |
 
 Each QUIC sub-opcode, each MCP tool and each embedded handler calls the same
 `BMCService` servicer gRPC registers, so a call on any of them returns the
@@ -51,7 +51,8 @@ reach of the embedded transport, and its `BMC` field carries the
 `BMCService` servicer. `Daemon.embeddedServices`
 (`pkg/api/daemon/embedded_host.go`) sets it whenever the daemon wires a BMC
 service, and `registerBMCHandlers` (`sdk/go/transport/embedded/dispatch.go`)
-binds all 26 `platform.v1.BMCService` methods to it. An SDK client on
+binds the 26 `platform.v1.BMCService` methods with one reply to it;
+`sdk/go/transport/embedded/stream.go` binds `AttachConsole`. An SDK client on
 `ProtocolEmbedded` therefore reaches every RPC gRPC carries.
 
 A daemon with no BMC service leaves the field `nil`; every BMC method is then
@@ -60,6 +61,32 @@ unregistered and the embedded call is refused `Unimplemented`
 
 The embedded transport runs **no scope check**. Its caller is the daemon's
 own process, so the §8 scopes do not apply to it.
+
+### 2.1 The serial console
+
+`AttachConsole` carries the serial console of one machine over IPMI Serial over
+LAN. It is a bidirectional stream, so gRPC, the Unix socket and the embedded
+client serve it. REST, QUIC and MCP have no route, sub-opcode or tool for it.
+
+- **Input.** The first message names `profile_id`. Each later message carries
+  `data` or `serial_break`. Any other order gives `InvalidArgument`.
+- **Output.** The first message is empty and says that the console is open.
+  Each later message carries what the machine wrote.
+- **One session for each machine.** A second one gives `FailedPrecondition`
+  and does not say who holds the console. The console that the boot transcript
+  reads counts as the session. The session ends when the caller closes the
+  stream, when the stream breaks, or when the controller closes the console.
+- **Audit records.** The daemon writes `bmc_console_open` before it contacts
+  the controller and `bmc_console_close` when the session ends. Both name the
+  caller, the machine and the time. The close record adds the reason and the
+  number of bytes each way. No record holds the text of the session. A console
+  whose open record cannot be written, or a daemon with no audit service,
+  gives `Unavailable`.
+- **Redfish.** A profile whose controller is reached over Redfish has no
+  console and gives `Unimplemented`.
+
+The Go SDK call is `Client.AttachConsole` in `sdk/go/services/bmc`. It returns a
+`Console` with `Read`, `Write`, `SendBreak` and `Close`.
 
 Standalone mode (`--bmc-host`) is the only daemonless path, and it is a
 different thing: direct hardware access with no audit log and no persistence.
@@ -292,10 +319,10 @@ Status bytes and their REST equivalents are the platform-wide table in
 | 403 | `PermissionDenied` | the caller lacks the scope or does not belong to the system tenant (§8) |
 | 404 | `NotFound` | `bmc.ErrProfileNotFound` (profile absent, **or has no BMC block, or no `ProfileStore` is wired** — all three are indistinguishable), an unknown BMC device, `bmc.ErrMACNotFound`, `baremetal.ErrProvisionNotFound` |
 | 409 | `AlreadyExists` | `baremetal.ErrProvisionInProgress`, `bmc.ErrSlotOccupied` |
-| 409 | `FailedPrecondition` | `bmc.ErrConnectionAccount`, `ErrEnrollDeviceHostMismatch`, `ErrBMCEnrollNoDevice`, `ErrBMCRestoreNoEnrolledDevice`, `ErrCertTrustTransitionUnavailable` |
+| 409 | `FailedPrecondition` | `bmc.ErrConnectionAccount`, `ErrEnrollDeviceHostMismatch`, `ErrBMCEnrollNoDevice`, `ErrBMCRestoreNoEnrolledDevice`, `ErrCertTrustTransitionUnavailable`; `bmc.ErrConsoleInUse` (gRPC only) |
 | 413 | — | a power body over 64 KiB |
 | 500 | `Internal` | `ErrServiceError{Operation, Cause}` wrapping any other `pkg/bmc` failure — `ErrPowerOperation`, `ErrBootDevice`, `ErrVirtualMedia`, `ErrSensorRead`, `ErrInventory`, and `ErrConnectionFailed`, which gRPC answers `Unavailable` |
-| 501 | `Unimplemented` | `bmc.ErrMACDiscoveryUnsupported` |
+| 501 | `Unimplemented` | `bmc.ErrMACDiscoveryUnsupported`; `bmc.ErrNoConsole` (gRPC only) |
 | 502 | `Unavailable` | `ErrCertTrustTransition`, `bmc.ErrMACRead` |
 | 503 | `Unavailable` | service not configured: no BMC service, enroller, restorer or baremetal orchestrator (`ErrBMCEnrollerNotAvailable`, `ErrBMCRestorerNotAvailable`, `ErrBaremetalServiceNotAvailable` on REST) |
 | 504 | `DeadlineExceeded` | `ErrRedfishPending` |
@@ -334,6 +361,7 @@ vocabulary serves all four:
 | `bmc:write` | recoverable state change | `PowerOn`, `SetBootDevice` | `power_on`, `set_boot_device` |
 | `bmc:power` | interrupts a running node | `PowerOff`, `PowerReset`, `PowerCycle` | `power_off`, `power_reset`, `power_cycle` |
 | `bmc:media` | chooses what the machine boots | `MountISO`, `UnmountISO` | `mount_iso`, `unmount_iso` |
+| `bmc:console` | reads and types on the machine's serial console | `AttachConsole` | none |
 | `bmc:admin` | changes which credentials the BMC trusts | `EnrollBMC`, `RestoreFactoryCert`, `ReplaceWebCertificate`, `CreateUser`, `DeleteUser`, `SetUserPassword`, `SetUserPrivilege`, `EnableUser`, `DisableUser`, `Provision` | `enroll`, `cert_restore`, `replace_web_certificate`, `create_user`, `delete_user`, `set_user_password`, `set_user_privilege`, `enable_user`, `disable_user`, `provision` |
 
 Each MCP tool's scope is held on its `bmcTools` entry in
@@ -348,7 +376,8 @@ embedded transport checks no scope (§2).
 
 `Provision` takes `bmc:admin` because it composes boot device, virtual media and
 power in one call: neither `bmc:media` nor `bmc:power` alone may confer the
-whole sequence. A caller without the scope is refused with `PermissionDenied`
+whole sequence. No other scope gives the console, and `bmc:console` gives
+nothing else. A caller without the scope is refused with `PermissionDenied`
 (gRPC) or `AuthErrorPermissionDenied` (MCP).
 
 Each REST route requires the scope of its RPC, set where `RegisterRoutes`
@@ -362,7 +391,10 @@ route refuses.
 [`docs/daemon/api.md`](../daemon/api.md) §5 records the platform-wide picture
 and the catalog totals.
 
-## 9. SDK mapping: every transport reaches all 26 methods
+## 9. SDK mapping: every transport reaches the 26 methods with one reply
+
+`AttachConsole` is not in this table's counts: gRPC, Unix and the embedded
+client carry it, and REST, QUIC and MCP do not (§2.1).
 
 The `sdk/go` BMC client (`services/bmc`) issues gRPC method strings; each
 transport adapter maps them onto its own wire:
@@ -379,7 +411,7 @@ A client on any of them gets the reply and the refusal code its
 gRPC call gives.
 
 `sdk/go/transport/rest/adapter.go` templates gRPC method strings onto REST
-routes. It defines **all 26 `platform.v1.BMCService` methods**: the five
+routes. It defines **the 26 `platform.v1.BMCService` methods with one reply**: the five
 power RPCs, both boot-device RPCs, three virtual-media RPCs, sensors, system
 info, `DiscoverMACs`, both provisioning RPCs, `GetWebCertificate`, `DeleteUser`,
 `SetUserPassword`, `EnableUser` and `DisableUser` (the last four carry
@@ -413,7 +445,7 @@ REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion`
 `0x01`. Nothing in the BMC surface is deprecated.
 
 `OpBMCCategory` is `0x9F`. Sub-opcodes `0x01`–`0x1A` are the whole namespace,
-one per `BMCService` RPC. Adding one for a new RPC is a constant in
+one per `BMCService` RPC with one reply. Adding one for a new RPC is a constant in
 `sdk/go/wire/quicwire/phase35_opcodes.go`, an entry in `bmcQUICHandlers`
 (`pkg/api/daemon/quic_bmc.go`), an entry in the SDK's `bmcSubOpcodes`
 (`sdk/go/transport/quic/aab_bmc.go`), and its scope in

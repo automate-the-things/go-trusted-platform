@@ -18,6 +18,7 @@
 /platform.v1.AttestationService/StreamDeviceVerdicts attestation:read
 /platform.v1.AttestationService/VerifyAttestationQuote attestation:read
 /platform.v1.AttestationService/VerifyManifest attestation:read
+/platform.v1.BMCService/AttachConsole bmc:console
 /platform.v1.BMCService/CreateUser bmc:admin
 /platform.v1.BMCService/DeleteUser bmc:admin
 /platform.v1.BMCService/DisableUser bmc:admin
