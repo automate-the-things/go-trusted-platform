@@ -862,7 +862,7 @@ func TestGatewayConfig_HasEnabledServices(t *testing.T) {
 }
 
 func TestGatewayConfig_EnabledServicesVPNWireGuard(t *testing.T) {
-	// vpn-wireguard is the `wireguard` process's service (ruling 942): it is
+	// vpn-wireguard is the `wireguard` process's service: it is
 	// enabled with the management VPN only when the VPN offers the
 	// WireGuard plane; the default data plane is MASQUE alone (#1698).
 	vpnConfig := func(enabled bool, planes ...string) *GatewayConfig {

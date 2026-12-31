@@ -340,3 +340,53 @@ func TestDetectorCheckSharedAddressFromGroupMAC(t *testing.T) {
 		t.Fatalf("nil declarations must be ignored")
 	}
 }
+
+// cancelOnSendSession cancels the probe's context as soon as the probe is
+// sent, so the detector's listen loop observes the cancellation before it
+// reads a single packet.
+type cancelOnSendSession struct {
+	cancel   context.CancelFunc
+	sent     int
+	received int
+}
+
+func (s *cancelOnSendSession) LocalHardwareAddr() net.HardwareAddr { return localMAC }
+
+func (s *cancelOnSendSession) SendProbe(net.IP) error {
+	s.sent++
+	s.cancel()
+	return nil
+}
+
+func (s *cancelOnSendSession) Receive(time.Time) (*Packet, error) {
+	s.received++
+	return nil, ErrProbeTimeout
+}
+
+func (s *cancelOnSendSession) Close() error { return nil }
+
+type cancelOnSendTransport struct {
+	session *cancelOnSendSession
+}
+
+func (tr *cancelOnSendTransport) Open(string) (ProbeSession, error) { return tr.session, nil }
+
+// TestDetectorCheckCancelledWhileListening asserts that a context cancelled
+// after a probe is on the wire stops the detector inside its listen window:
+// Check returns context.Canceled, sends no further probe and reads nothing.
+func TestDetectorCheckCancelledWhileListening(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &cancelOnSendSession{cancel: cancel}
+	detector := NewDuplicateAddressDetector(&cancelOnSendTransport{session: session})
+
+	if err := detector.Check(ctx, "br-int", probedIP); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if session.sent != 1 {
+		t.Errorf("expected exactly one probe before cancellation, got %d", session.sent)
+	}
+	if session.received != 0 {
+		t.Errorf("expected no receive after cancellation, got %d", session.received)
+	}
+}

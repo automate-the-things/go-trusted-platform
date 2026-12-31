@@ -1325,6 +1325,7 @@ command platformctl diskimage create
   flag --register bool default="false"
   flag --role string default=""
   flag --secure-boot bool default="true"
+  flag --seed-trust-key string default=""
   flag --size int default="4096"
   flag --skip-preflight bool default="false"
   flag --target string default="rpi"

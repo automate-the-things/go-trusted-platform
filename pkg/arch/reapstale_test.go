@@ -382,8 +382,8 @@ func TestReaperRemovesAStaleUnusedImageUnderTheImageLock(t *testing.T) {
 	require.NotContains(t, run.left, reaperLock)
 }
 
-// reaperRegistryRef is a LAN registry tag the integration image job pushes
-// (ruling 675); the reaper owns it, not the job that made it (#1919).
+// reaperRegistryRef is a LAN registry tag the integration image job pushes;
+// the reaper owns it, not the job that made it (#1919).
 const reaperRegistryRef = "registry.invalid:5000/go-trusted-platform/it-image"
 
 func TestReaperRemovesAStaleUnusedRegistryReference(t *testing.T) {

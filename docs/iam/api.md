@@ -364,7 +364,8 @@ served only from its own tenant:
 |---|---|---|---|
 | REST | the session — token `tenant_id` claim, or the mTLS certificate | `403` from `RequireOwnTenant`, on `/tenants/{tenant}/...` and on an unscoped route's `?tenant_id=`; `403` `ErrConflictingQueryTenant` for a `?tenant_id=` on `/tenants/{tenant}/...` that differs from the path; `403` `ErrForeignBodyTenant` from the handler for a body `tenant_id` / `tenantId` | unscoped routes use the session tenant |
 | gRPC, QUIC | the platform token's `tenant_id` claim, or the mTLS certificate | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument`, `tenant_id` is required |
-| Unix | none — peer-credential operator | served (the operator is not tenant-bound) | `InvalidArgument` |
+| Unix, users, roles, policies and invitations | the system tenant — peer-credential operator | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument` |
+| Unix, every other IAM request | none — peer-credential operator | served | `InvalidArgument` |
 | MCP | the token's `tenant_id` claim, from the MCP authorized context | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument`, `tenant_id` is required |
 
 These tenant checks, and the unbound Unix peer-credential operator, are the
@@ -383,13 +384,22 @@ handler decodes it once and refuses a body tenant that differs from the one
 the route acts on (`ownBodyTenant`, `pkg/webservice/v1/rest/iam/handlers.go`),
 before any IAM lookup or write.
 
-On gRPC, QUIC and MCP the check is `authorizeIAMTenant`
-(`pkg/api/daemon/iam_tenant_authz.go`); MCP reaches it because its IAM tools
-answer through the same `IAMGRPCService` methods. It covers every user, role,
-group, policy and application RPC, `CheckPermission`, and `GetTenant`,
-`UpdateTenant` and `DeleteTenant`. `CreateTenant` and `ListTenants` act
-across tenants, so they admit the system tenant only, the rule REST applies
-with `RequireSystemTenant`: `authorizeSystemCaller` (same file) refuses any
+On gRPC, Unix, QUIC and MCP two checks apply the rule, both in
+`pkg/api/daemon/iam_tenant_authz.go`; MCP reaches them because its IAM tools
+answer through the same `IAMGRPCService` methods.
+
+- `authorizeIAMAccounts` covers every user, role and policy RPC, and creating,
+  reading, listing, revoking and deleting an invitation. A tenant's accounts are
+  administered from inside that tenant: a caller of the system tenant is refused
+  another tenant's, and the Unix operator acts in the system tenant. Where no
+  system tenant is configured the operator is refused. Reading an invitation by
+  its token and accepting it carry no tenant check: the token is the credential.
+- `authorizeIAMTenant` covers every group and application RPC,
+  `CheckPermission`, and `GetTenant`, `UpdateTenant` and `DeleteTenant`. It
+  admits the Unix operator for any tenant.
+
+`CreateTenant` and `ListTenants` act across tenants, so they admit the system
+tenant only, the rule REST applies with `RequireSystemTenant`: `authorizeSystemCaller` (same file) refuses any
 other tenant-bound caller with `PermissionDenied` (`ErrTenantSystemOnly`), and
 the unbound Unix operator is admitted. The daemon hands the service its
 system tenant with `SetSystemTenant`; without one, no tenant-bound caller is
