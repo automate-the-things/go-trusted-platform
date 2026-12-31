@@ -717,6 +717,16 @@ func TestParsePort(t *testing.T) {
 		assert.Equal(t, int64(0), port.Tag)
 	})
 
+	t.Run("parse port with one trunk VLAN", func(t *testing.T) {
+		// OVSDB sends a set of one element as the bare element.
+		port, err := parsePort(map[string]interface{}{
+			"name":   "eth0",
+			"trunks": float64(100),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{100}, port.Trunks)
+	})
+
 	t.Run("parse minimal port row", func(t *testing.T) {
 		row := map[string]interface{}{
 			"_uuid": []interface{}{"uuid", "minimal-uuid"},

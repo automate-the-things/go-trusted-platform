@@ -570,17 +570,7 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.Interfaces = parseUUIDSet(row["interfaces"])
 
 	// Parse trunks
-	if trunksVal, ok := row["trunks"]; ok {
-		if arr, ok := trunksVal.([]interface{}); ok && len(arr) == 2 && arr[0] == "set" {
-			if items, ok := arr[1].([]interface{}); ok {
-				for _, item := range items {
-					if num, ok := item.(float64); ok {
-						port.Trunks = append(port.Trunks, int64(num))
-					}
-				}
-			}
-		}
-	}
+	port.Trunks = parseIntSet(row["trunks"])
 
 	// Parse external_ids
 	port.ExternalIDs = parseMap(row["external_ids"])
@@ -589,6 +579,29 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.OtherConfig = parseMap(row["other_config"])
 
 	return port, nil
+}
+
+// parseIntSet reads an OVSDB column that holds a set of integers. OVSDB sends a
+// set of exactly one element as the bare element (RFC 7047, section 5.1).
+func parseIntSet(value interface{}) []int64 {
+	items := []interface{}{value}
+	if arr, ok := value.([]interface{}); ok {
+		if len(arr) != 2 || arr[0] != "set" {
+			return nil
+		}
+		items, _ = arr[1].([]interface{})
+	}
+
+	var out []int64
+	for _, item := range items {
+		switch num := item.(type) {
+		case float64:
+			out = append(out, int64(num))
+		case int64:
+			out = append(out, num)
+		}
+	}
+	return out
 }
 
 // parseInterface parses an interface row from OVSDB
