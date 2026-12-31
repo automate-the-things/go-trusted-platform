@@ -502,8 +502,8 @@ func TestPipelineInvariant_EveryGotoTargetIsRouted(t *testing.T) {
 	assertEveryGotoTargetIsRouted(t, append(base, rules...))
 }
 
-// TestPipelineInvariant_EveryGatedTableHasAMiss is the owner ruling on
-// #614 as a test: every table a gate or a goto routes traffic into has an
+// TestPipelineInvariant_EveryGatedTableHasAMiss pins the rule of
+// #614: every table a gate or a goto routes traffic into has an
 // empty-match flow, so a frame no service claims there continues instead of
 // meeting OVS's implicit drop. It runs each datapath service ALONE, because
 // that is the shape that black-holed: NAT64 or NAT on its own gated table

@@ -126,3 +126,55 @@ func TestVerifyVMAttestation_NotSupported(t *testing.T) {
 		t.Fatalf("err = %v, want ErrCapabilityNotSupported", err)
 	}
 }
+
+func TestAttestVM_GeneratesNonceWhenEmpty(t *testing.T) {
+	fake := &fakeEC2{
+		describeInstances: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+			return describeOutput(runningInstance("i-1")), nil
+		},
+		getEK: func(context.Context, *ec2.GetInstanceTpmEkPubInput) (*ec2.GetInstanceTpmEkPubOutput, error) {
+			return &ec2.GetInstanceTpmEkPubOutput{KeyValue: awssdk.String(base64EKPub(t))}, nil
+		},
+	}
+	report, err := newTestOrchestrator(t, fake).AttestVM(context.Background(), "i-1", nil, nil)
+	if err != nil {
+		t.Fatalf("AttestVM: %v", err)
+	}
+	if len(report.Nonce) != attestNonceSize {
+		t.Fatalf("nonce length = %d, want %d", len(report.Nonce), attestNonceSize)
+	}
+}
+
+func TestAttestVM_Failures(t *testing.T) {
+	ctx := context.Background()
+	_, err := newTestOrchestrator(t, describeFails(errFakeAPI{})).AttestVM(ctx, "i-1", []byte("n"), nil)
+	assertAPIError(t, err, "DescribeInstances")
+
+	ekReturns := func(out *ec2.GetInstanceTpmEkPubOutput, ekErr error) *fakeEC2 {
+		return &fakeEC2{
+			describeInstances: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+				return describeOutput(runningInstance("i-1")), nil
+			},
+			getEK: func(context.Context, *ec2.GetInstanceTpmEkPubInput) (*ec2.GetInstanceTpmEkPubOutput, error) {
+				return out, ekErr
+			},
+		}
+	}
+	cases := []struct {
+		name string
+		fake *fakeEC2
+	}{
+		{"GetInstanceTpmEkPub error", ekReturns(nil, errFakeAPI{})},
+		{"empty key", ekReturns(&ec2.GetInstanceTpmEkPubOutput{KeyValue: awssdk.String("")}, nil)},
+		{"nil key", ekReturns(&ec2.GetInstanceTpmEkPubOutput{}, nil)},
+		{"not base64", ekReturns(&ec2.GetInstanceTpmEkPubOutput{KeyValue: awssdk.String("!!not-base64!!")}, nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := newTestOrchestrator(t, tc.fake).AttestVM(ctx, "i-1", []byte("n"), nil)
+			if !errors.Is(err, ErrEndorsementKey) {
+				t.Fatalf("err = %v, want ErrEndorsementKey", err)
+			}
+		})
+	}
+}

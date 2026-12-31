@@ -25,9 +25,8 @@ var integrationAddressTestDirs = []string{"pkg/testenv", "pkg/api/healthprobe"}
 // integrationAddressExempt maps a file to the reason it may still carry a
 // private address. An exempt file must exist and still have a finding.
 var integrationAddressExempt = map[string]string{
-	"test/integration/README.md":                 "states the default test network of pkg/testenv/network.go",
-	"pkg/testenv/network_test.go":                "asserts the default test network of pkg/testenv/network.go",
-	"test/integration/dns/multiprotocol_test.go": "other open work edits it",
+	"test/integration/README.md":  "states the default test network of pkg/testenv/network.go",
+	"pkg/testenv/network_test.go": "asserts the default test network of pkg/testenv/network.go",
 }
 
 // trackedFiles lists the repository-relative files Git tracks under dirs. An

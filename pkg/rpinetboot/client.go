@@ -29,6 +29,7 @@ import (
 	"github.com/pin/tftp/v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // DHCP ports, as the bootloader uses them.
@@ -297,7 +298,7 @@ func exchange(ctx context.Context, conn net.PacketConn, o *Options, msg *dhcpv4.
 			}
 			n, from, err := conn.ReadFrom(buf)
 			if err != nil {
-				if errors.Is(err, os.ErrDeadlineExceeded) || isTimeout(err) {
+				if errors.Is(err, os.ErrDeadlineExceeded) || util.IsTimeout(err) {
 					break
 				}
 				return nil, err
@@ -312,12 +313,6 @@ func exchange(ctx context.Context, conn net.PacketConn, o *Options, msg *dhcpv4.
 			}
 		}
 	}
-}
-
-// isTimeout reports a read-deadline error from a net.PacketConn.
-func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // tftpServerOf is the server the bootloader fetches from: siaddr, else

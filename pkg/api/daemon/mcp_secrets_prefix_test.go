@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"log/slog"
 	"math"
 	"testing"
@@ -23,7 +22,7 @@ func newPrefixProvider(t *testing.T, ids ...string) (*MCPServiceProvider, *jsonS
 
 func TestMCPServiceProviderSecretGetByPrefix(t *testing.T) {
 	provider, _ := newPrefixProvider(t, "app/a", "app/b", "other/c")
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	result, err := provider.SecretGetByPrefix(ctx, "app/", true, 0, "")
 	require.NoError(t, err)
@@ -56,7 +55,7 @@ func TestMCPServiceProviderSecretGetByPrefix(t *testing.T) {
 }
 
 func TestMCPServiceProviderSecretGetByPrefix_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("NoServiceWired", func(t *testing.T) {
 		_, err := (&MCPServiceProvider{}).SecretGetByPrefix(ctx, "app/", false, 0, "")

@@ -249,3 +249,28 @@ func ownerAt(t *testing.T, off zone.Offset) []zone.ZoneConfig {
 	require.NoError(t, err)
 	return zones
 }
+
+// TestNew_ZoneOffsetPastBlock pins that a zone whose offset lies outside the
+// environment block is refused with ErrOffset, and that a VLAN override does
+// not rescue it: the IPv4 subnet still derives from the offset.
+func TestNew_ZoneOffsetPastBlock(t *testing.T) {
+	past := zone.MaxOffset + 1
+	zones := []zone.ZoneConfig{{Name: "lab", Offset: past, PortClasses: []zone.PortClass{zone.PortClassGateway}}}
+	tests := []struct {
+		name string
+		env  netplan.Environment
+	}{
+		{"derived VLAN", netplan.Environment{ID: 4, ULA: ula}},
+		{"overridden VLAN", netplan.Environment{ID: 4, ULA: ula, Overrides: []netplan.Override{{Zone: "lab", VLAN: 900}}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := netplan.New(tc.env, zones)
+			require.Error(t, err)
+			assert.Nil(t, p)
+			var target netplan.ErrOffset
+			require.True(t, errors.As(err, &target), "got %T: %v", err, err)
+			assert.Equal(t, past, target.Offset)
+		})
+	}
+}

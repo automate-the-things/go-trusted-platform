@@ -284,6 +284,7 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IDevID.CreateIDevIDCSR", func() error { return cov964Err(s.idevid.CreateIDevIDCSR()) }},
 		{"IDevID.InstallIDevIDCertificate", func() error { return cov964Err(s.idevid.InstallIDevIDCertificate([]byte("pem"))) }},
 		{"IDevID.GetIDevIDCertificate", func() error { return cov964Err(s.idevid.GetIDevIDCertificate()) }},
+		{"IDevID.GetIDevIDChain", func() error { return cov964Err(s.idevid.GetIDevIDChain()) }},
 		{"IDevID.GetDeviceAttributes", func() error { return cov964Err(s.idevid.GetDeviceAttributes()) }},
 		{"IDevID.CreateIAKCSR", func() error { return cov964Err(s.idevid.CreateIAKCSR("cn")) }},
 		{"IDevID.InstallIAKCertificate", func() error { return cov964Err(s.idevid.InstallIAKCertificate([]byte("pem"))) }},

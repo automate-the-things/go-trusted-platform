@@ -103,3 +103,49 @@ func TestErrXfrmReply(t *testing.T) {
 		assert.NoError(t, err.Unwrap())
 	})
 }
+
+var errCause964 = errors.New("kernel said no")
+
+func TestErrorMessages_964(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rekey failed", &ErrRekeyFailed{Name: "t1", Cause: errCause964},
+			"tunnel t1: rekey failed: kernel said no"},
+		{"foreign policy", &ErrIPsecForeignPolicy{Src: "203.0.113.1", Dst: "203.0.113.2", Dir: "out"},
+			"ipsec policy 203.0.113.1 -> 203.0.113.2 out is another installer's"},
+		{"foreign SA", &ErrIPsecForeignSA{Dst: "203.0.113.2", SPI: 4097},
+			"ipsec SA 203.0.113.2 spi 4097 is another installer's"},
+		{"peer invalid", &ErrPeerInvalid{Name: "hub", Reason: "bad key"},
+			"tunnel hub: invalid peer: bad key"},
+		{"peer configure failed", &ErrPeerConfigureFailed{Name: "hub", Cause: errCause964},
+			"tunnel hub: peer configuration failed: kernel said no"},
+		{"device not up", &ErrDeviceNotUp{Name: "tun0"},
+			"tunnel tun0: device is not up"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.err.Error())
+		})
+	}
+}
+
+func TestErrorUnwrap_964(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"rekey failed", &ErrRekeyFailed{Name: "t1", Cause: errCause964}},
+		{"peer configure failed", &ErrPeerConfigureFailed{Name: "hub", Cause: errCause964}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.ErrorIs(t, tt.err, errCause964)
+		})
+	}
+
+	// An error without a cause in its chain does not match.
+	assert.False(t, errors.Is(&ErrDeviceNotUp{Name: "tun0"}, errCause964))
+}

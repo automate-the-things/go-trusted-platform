@@ -313,7 +313,7 @@ func (c *versionSecretsClient) UpdateStatus(ctx context.Context, req *secretscli
 }
 
 func TestSecretsServerAdapter_VersionsDelegateToSecretsClient(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	client := &versionSecretsClient{}
 	adapter := NewSecretsServerAdapter(client, slog.Default())
 
@@ -346,7 +346,7 @@ func TestSecretsServerAdapter_VersionsDelegateToSecretsClient(t *testing.T) {
 }
 
 func TestSecretsServerAdapter_VersionsErrors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	calls := map[string]func(a *SecretsServerAdapter, id string) error{
 		"GetSecretVersion": func(a *SecretsServerAdapter, id string) error {
 			_, err := a.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: id, Version: 1})

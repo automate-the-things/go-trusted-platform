@@ -107,6 +107,10 @@ type DeviceRegisterRequest struct {
 	AttestCert string `json:"attest_cert,omitempty"`
 	SigningPub string `json:"signing_pub,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+
+	// NetworkPortID is recorded by activation: the device service refuses a
+	// registration that names one.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // IAMCreateUserRequest represents a user creation request for MCP.
@@ -974,6 +978,7 @@ type ServiceProvider interface {
 	IDevIDCSR(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	IDevIDInstallCert(ctx context.Context, certificatePEM string) (interface{}, error)
 	IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error)
+	IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error)
 	IDevIDDeleteCert(ctx context.Context) error
 	IDevIDExists(ctx context.Context) (bool, error)
 

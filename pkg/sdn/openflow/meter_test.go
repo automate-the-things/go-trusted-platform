@@ -88,3 +88,15 @@ func meterStatsEntry(meterID uint32, bandPackets, bandBytes uint64) []byte {
 	binary.BigEndian.PutUint64(data[48:56], bandBytes)
 	return data
 }
+
+func TestInstructionMeter_MarshalBinary(t *testing.T) {
+	instruction := NewInstructionMeter(0x01020304)
+	assert.Equal(t, uint16(8), instruction.InstructionLength())
+
+	data, err := instruction.MarshalBinary()
+	require.NoError(t, err)
+	require.Len(t, data, int(instruction.InstructionLength()))
+	assert.Equal(t, uint16(OFPITMeter), ByteOrder.Uint16(data[0:2]))
+	assert.Equal(t, uint16(8), ByteOrder.Uint16(data[2:4]))
+	assert.Equal(t, uint32(0x01020304), ByteOrder.Uint32(data[4:8]))
+}

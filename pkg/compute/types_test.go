@@ -220,3 +220,113 @@ func TestInstanceFilter_MatchesNilProfile(t *testing.T) {
 		t.Error("Filter should not match instance with nil profile when ProfileID filter is set")
 	}
 }
+
+// TestInstanceFilter_Matches_CreatedAfter tests filter with CreatedAfter
+func TestInstanceFilter_Matches_CreatedAfter(t *testing.T) {
+	now := time.Now()
+	past := now.Add(-24 * time.Hour)
+	future := now.Add(24 * time.Hour)
+
+	instance := &Instance{
+		ID:        "test-id",
+		Name:      "test-instance",
+		Type:      ComputeTypeVM,
+		State:     StateStopped,
+		CreatedAt: now,
+	}
+
+	t.Run("created after past matches", func(t *testing.T) {
+		filter := &InstanceFilter{CreatedAfter: &past}
+		if !filter.Matches(instance) {
+			t.Error("Expected filter to match")
+		}
+	})
+
+	t.Run("created after future does not match", func(t *testing.T) {
+		filter := &InstanceFilter{CreatedAfter: &future}
+		if filter.Matches(instance) {
+			t.Error("Expected filter not to match")
+		}
+	})
+}
+
+// TestInstanceFilter_Matches_CreatedBefore tests filter with CreatedBefore
+func TestInstanceFilter_Matches_CreatedBefore(t *testing.T) {
+	now := time.Now()
+	past := now.Add(-24 * time.Hour)
+	future := now.Add(24 * time.Hour)
+
+	instance := &Instance{
+		ID:        "test-id",
+		Name:      "test-instance",
+		Type:      ComputeTypeVM,
+		State:     StateStopped,
+		CreatedAt: now,
+	}
+
+	t.Run("created before future matches", func(t *testing.T) {
+		filter := &InstanceFilter{CreatedBefore: &future}
+		if !filter.Matches(instance) {
+			t.Error("Expected filter to match")
+		}
+	})
+
+	t.Run("created before past does not match", func(t *testing.T) {
+		filter := &InstanceFilter{CreatedBefore: &past}
+		if filter.Matches(instance) {
+			t.Error("Expected filter not to match")
+		}
+	})
+}
+
+// TestInstanceFilter_Matches_NilInstance tests filter with nil instance
+func TestInstanceFilter_Matches_NilInstance(t *testing.T) {
+	filter := &InstanceFilter{Name: "test"}
+	if filter.Matches(nil) {
+		t.Error("Expected filter not to match nil instance")
+	}
+}
+
+// TestInstanceFilter_Matches_ProfileID tests filter with ProfileID
+func TestInstanceFilter_Matches_ProfileID(t *testing.T) {
+	profileID := uint64(123)
+	differentProfileID := uint64(456)
+
+	instance := &Instance{
+		ID:    "test-id",
+		Name:  "test-instance",
+		Type:  ComputeTypeVM,
+		State: StateStopped,
+		Profile: &entities.DeviceProfile{
+			ID: profileID,
+		},
+	}
+
+	t.Run("matching profile ID", func(t *testing.T) {
+		filter := &InstanceFilter{ProfileID: &profileID}
+		if !filter.Matches(instance) {
+			t.Error("Expected filter to match")
+		}
+	})
+
+	t.Run("non-matching profile ID", func(t *testing.T) {
+		filter := &InstanceFilter{ProfileID: &differentProfileID}
+		if filter.Matches(instance) {
+			t.Error("Expected filter not to match")
+		}
+	})
+
+	t.Run("nil profile with profile ID filter", func(t *testing.T) {
+		instanceWithoutProfile := &Instance{
+			ID:      "test-id",
+			Name:    "test-instance",
+			Type:    ComputeTypeVM,
+			State:   StateStopped,
+			Profile: nil,
+		}
+		filter := &InstanceFilter{ProfileID: &profileID}
+		if filter.Matches(instanceWithoutProfile) {
+			t.Error("Expected filter not to match instance without profile")
+		}
+	})
+}

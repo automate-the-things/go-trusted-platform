@@ -14,6 +14,7 @@
 package vxlan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -348,4 +349,20 @@ func TestVTEPManager_ResolveOFPortFailures(t *testing.T) {
 
 		assert.ErrorIs(t, err, ErrOFPortUnassigned)
 	})
+}
+
+func TestWithVTEPLogger_ReplacesTheConstructorLogger(t *testing.T) {
+	var constructorOut, optionOut bytes.Buffer
+	constructorLogger := slog.New(slog.NewTextHandler(&constructorOut, nil))
+	optionLogger := slog.New(slog.NewTextHandler(&optionOut, nil))
+
+	m, err := NewVTEPManager(validVTEPConfig(), newFakeOVS(), "br-int", constructorLogger,
+		WithVTEPLogger(optionLogger))
+	require.NoError(t, err)
+
+	require.NoError(t, m.Start(context.Background()))
+
+	assert.Contains(t, optionOut.String(), "VTEP manager started")
+	assert.Contains(t, optionOut.String(), "local_vtep=192.0.2.1")
+	assert.Empty(t, constructorOut.String(), "the option logger supersedes the constructor's")
 }

@@ -375,3 +375,25 @@ func TestLifecycleManager_Concurrent(t *testing.T) {
 		t.Errorf("Expected no instances after cleanup, got %d", len(list))
 	}
 }
+
+// TestLifecycleManager_WaitForState_InstanceNotFound tests WaitForState when instance not found
+func TestLifecycleManager_WaitForState_InstanceNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lm := NewLifecycleManager()
+
+		err := lm.WaitForState("non-existent", StateStopped, time.Millisecond*200)
+		if err != ErrInstanceNotFound {
+			t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+		}
+	})
+}
+
+// TestLifecycleManager_GetStateTimestamp_NotFound tests GetStateTimestamp when instance not found
+func TestLifecycleManager_GetStateTimestamp_NotFound(t *testing.T) {
+	lm := NewLifecycleManager()
+
+	_, err := lm.GetStateTimestamp("non-existent")
+	if err != ErrInstanceNotFound {
+		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+}

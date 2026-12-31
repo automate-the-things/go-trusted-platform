@@ -202,7 +202,7 @@ func seedLifecycleFixture(t *testing.T, ctx context.Context) *lifecycleFixture {
 
 	cred, err := eabClient.CreateCredential(callCtx, &platformv1.CreateEABCredentialRequest{
 		ProfileId:        fixture.profileID,
-		TenantId:         uniqueID("provision-mp-tenant"),
+		TenantId:         helpers.HarnessTenantID,
 		ExpiresInSeconds: 3600,
 	})
 	if err != nil {
