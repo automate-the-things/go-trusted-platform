@@ -15,10 +15,7 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -29,9 +26,9 @@ import (
 // ---------------------------------------------------------------------------
 // Per-Tenant Barrier CLI Commands (added 2026-04-28)
 //
-// Each tenant has an independent cryptographic barrier auto-initialized on
-// CreateTenant and auto-sealed on DeleteTenant. These commands give explicit
-// lifecycle control: init / unseal / seal / status.
+// Each tenant has an independent cryptographic barrier that starts with the
+// operator's passphrase. These commands control its lifecycle: init / unseal /
+// seal / status. barrier_secret.go reads the passphrase or key.
 //
 // All commands use the platform SDK and route through the configured protocol
 // (REST/gRPC/QUIC/MCP/Unix/embedded) per the user's --context selection.
@@ -45,26 +42,27 @@ func NewBarrierCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Per-tenant cryptographic barrier lifecycle",
 		Long: `Manage the per-tenant cryptographic barrier.
 
-Each tenant has an independent barrier that is auto-initialized when the tenant
-is created and auto-sealed when it is deleted. These subcommands provide
-explicit lifecycle control:
+Each tenant has an independent barrier. Creating a tenant starts none: it
+starts with the passphrase the operator gives to init. These subcommands
+control its lifecycle:
 
-  - init     Explicitly initialize a tenant barrier (idempotent if already
-             initialized; required only when DEK isolation is enabled but
-             auto-init was skipped). The barrier initializes with its
-             deterministic credential; Shamir sharing is refused.
-  - unseal   Unseal a sealed barrier with the supplied key bytes. Empty key
-             falls back to the deterministic init credential.
+  - init     Initialize a tenant barrier with the operator's passphrase;
+             Shamir sharing is refused.
+  - unseal   Unseal a sealed barrier with the same passphrase or with key
+             bytes.
   - seal     Seal a previously initialized barrier. Subsequent reads/writes
              against the tenant namespace fail until unsealed again.
   - status   Report sealed/initialized state and active strategy metadata.
 
 Examples:
-  # Initialize a tenant barrier (deterministic init)
+  # Initialize a tenant barrier; the passphrase is asked for without echo
   platformctl tenant barrier init my-tenant
 
-  # Unseal a sealed tenant barrier with a hex-encoded key
-  platformctl tenant barrier unseal my-tenant --key-hex deadbeef...
+  # Unseal a sealed tenant barrier with the passphrase on standard input
+  platformctl tenant barrier unseal my-tenant --passphrase-file - < passphrase
+
+  # Unseal it with every byte of a key file
+  platformctl tenant barrier unseal my-tenant --key-file my-tenant.key
 
   # Seal a tenant barrier
   platformctl tenant barrier seal my-tenant
@@ -87,30 +85,44 @@ Examples:
 
 func newBarrierInitCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	var threshold, shares int32
+	secret := &barrierSecretFlags{confirm: true}
 
 	cmd := &cobra.Command{
 		Use:   "init <tenant-name>",
 		Short: "Initialize a per-tenant barrier",
-		Long: `Initialize a per-tenant cryptographic barrier.
+		Long: `Initialize a per-tenant cryptographic barrier with a passphrase.
 
-The barrier initializes with a passphrase, and the daemon refuses an init
-without one. This command sends none: initialize the barrier over the API
-(REST, gRPC, QUIC or MCP). Shamir sharing is not supported:
---threshold and --shares must stay 0 (the default), and the daemon refuses any
-other value with InvalidArgument.`,
+--passphrase-file names the file that holds the passphrase, or standard input
+with "-"; one line end at its end is not part of the passphrase. Without the
+flag the command asks for the passphrase twice at the terminal, without echo.
+An empty passphrase is refused.
+
+Keep the passphrase: the platform stores none, and a lost passphrase loses the
+tenant's data.
+
+Shamir sharing is not supported: --threshold and --shares must stay 0 (the
+default), and the daemon refuses any other value with InvalidArgument.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBarrierInit(getFlags(), args[0], threshold, shares)
+			return runBarrierInit(cmd, getFlags(), args[0], secret, threshold, shares)
 		},
 	}
 
+	cmd.Flags().StringVar(&secret.passphraseFile, flagPassphraseFile, "", "File that holds the passphrase, or - for standard input")
 	cmd.Flags().Int32Var(&threshold, "threshold", 0, "Shamir threshold; must be 0, any other value is refused")
 	cmd.Flags().Int32Var(&shares, "shares", 0, "Shamir total shares; must be 0, any other value is refused")
 
 	return cmd
 }
 
-func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares int32) error {
+func runBarrierInit(cmd *cobra.Command, flags *cli.CommonFlags, tenantName string, secret *barrierSecretFlags, threshold, shares int32) error {
+	fmt.Fprintln(cmd.ErrOrStderr(), "Keep the passphrase: the platform stores none, and a lost passphrase loses the tenant's data.")
+	passphrase, err := secret.read(cmd)
+	if err != nil {
+		return err
+	}
+	defer clear(passphrase)
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -125,7 +137,7 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares
 		return lookupError("barrier init", tenantName, err)
 	}
 
-	if err := tenantClient.InitTenantBarrier(ctx, t.ID, nil, threshold, shares); err != nil {
+	if err := tenantClient.InitTenantBarrier(ctx, t.ID, passphrase, threshold, shares); err != nil {
 		return ErrOperationFailed{Operation: "barrier init", TenantID: t.ID, Err: err}
 	}
 
@@ -162,48 +174,39 @@ type BarrierInitResponse struct {
 // ---------------------------------------------------------------------------
 
 func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var keyHex, keyB64 string
+	secret := &barrierSecretFlags{}
 
 	cmd := &cobra.Command{
 		Use:   "unseal <tenant-name>",
 		Short: "Unseal a per-tenant barrier",
-		Long: `Unseal a per-tenant barrier with the supplied key material.
+		Long: `Unseal a per-tenant barrier with the passphrase it was initialized with, or
+with key bytes.
 
-Provide the key in either hex (--key-hex) or base64 (--key-base64). When
-both are empty the server falls back to its deterministic init credential
-(used only when the barrier was initialized via deterministic init).`,
+Name at most one source: --passphrase-file, whose content is the passphrase
+without one line end at its end; --key-file, whose every byte is the key;
+--key-hex; or --key-base64. Both files can be standard input, "-". With no
+source the command asks for the passphrase at the terminal, without echo. An
+empty secret is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBarrierUnseal(getFlags(), args[0], keyHex, keyB64)
+			return runBarrierUnseal(cmd, getFlags(), args[0], secret)
 		},
 	}
 
-	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes")
-	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes")
+	cmd.Flags().StringVar(&secret.passphraseFile, flagPassphraseFile, "", "File that holds the passphrase, or - for standard input")
+	cmd.Flags().StringVar(&secret.keyFile, flagKeyFile, "", "File whose every byte is the unseal key, or - for standard input")
+	cmd.Flags().StringVar(&secret.keyHex, flagKeyHex, "", "Unseal key as hex-encoded bytes")
+	cmd.Flags().StringVar(&secret.keyBase64, flagKeyBase64, "", "Unseal key as base64-encoded bytes")
 
 	return cmd
 }
 
-func runBarrierUnseal(flags *cli.CommonFlags, tenantName, keyHex, keyB64 string) error {
-	if keyHex != "" && keyB64 != "" {
-		return ErrInvalidArguments{Reason: "specify only one of --key-hex or --key-base64"}
+func runBarrierUnseal(cmd *cobra.Command, flags *cli.CommonFlags, tenantName string, secret *barrierSecretFlags) error {
+	key, err := secret.read(cmd)
+	if err != nil {
+		return err
 	}
-
-	var key []byte
-	switch {
-	case keyHex != "":
-		decoded, err := hex.DecodeString(strings.TrimPrefix(keyHex, "0x"))
-		if err != nil {
-			return ErrInvalidArguments{Reason: fmt.Sprintf("invalid --key-hex: %v", err)}
-		}
-		key = decoded
-	case keyB64 != "":
-		decoded, err := base64.StdEncoding.DecodeString(keyB64)
-		if err != nil {
-			return ErrInvalidArguments{Reason: fmt.Sprintf("invalid --key-base64: %v", err)}
-		}
-		key = decoded
-	}
+	defer clear(key)
 
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {

@@ -25,13 +25,19 @@ import (
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
+// createVMWindow is how long a create may take to answer. The daemon answers
+// only once the VM's disk image is written, which takes milliseconds on an
+// idle disk and tens of seconds on a busy one.
+const createVMWindow = 2 * time.Minute
+
 // mcpReplyWindows routes the methods whose reply may outlast the client's
-// timeout to the window the daemon holds that reply open for: a graceful
-// stop or reboot answers only once the guest has powered down
-// (docs/compute/api.md §2), and a BMC address discovery only once the BMC
-// has answered for each of its interfaces (docs/bmc/api.md). Methods absent
-// from this map use the client's timeout.
+// timeout to how long the client waits for it: a graceful stop or reboot
+// answers only once the guest has powered down, a create only once the disk
+// image is written (docs/compute/api.md §2), and a BMC address discovery only
+// once the BMC has answered for each of its interfaces (docs/bmc/api.md).
+// Methods absent from this map use the client's timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
+	platformv1.ComputeService_CreateVM_FullMethodName: createVMReplyWindow,
 	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
 	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
 	platformv1.BMCService_DiscoverMACs_FullMethodName: discoverMACsReplyWindow,
@@ -45,6 +51,13 @@ func replyWindow(method string, args interface{}) time.Duration {
 		return 0
 	}
 	return window(args)
+}
+
+func createVMReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.CreateVMRequest); !ok {
+		return 0
+	}
+	return createVMWindow
 }
 
 func stopVMReplyWindow(args interface{}) time.Duration {

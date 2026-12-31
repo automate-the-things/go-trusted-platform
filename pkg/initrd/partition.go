@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 )
 
 // PartitionScheme defines the disk partition layout
@@ -44,8 +45,8 @@ func NewDiskPreparer(device string, mountPoint string, logger *logging.Logger) *
 	return &DiskPreparer{
 		scheme: &PartitionScheme{
 			Device:        device,
-			EFIPartition:  device + "1",
-			RootPartition: device + "2",
+			EFIPartition:  partition.Path(device, 1),
+			RootPartition: partition.Path(device, 2),
 			EFISize:       "512M",
 			MountPoint:    mountPoint,
 		},

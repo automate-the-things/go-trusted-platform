@@ -904,6 +904,15 @@ returns an error and the view has no operation to offer.
 | `SDNService.DeleteNetworkZone` | `DELETE /api/v1/sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.ListNetworkZones` | `GET /api/v1/sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.StreamFlowLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `SDNService.GetNetworkTopology` | `GET /api/v1/sdn/topology` | - | - | - | missing |
+
+`SDNService.GetNetworkTopology` is `getNetworkTopology` in the TypeScript SDK. The
+route needs the scope `sdn:read` and takes `pagination.page`,
+`pagination.pageSize`, `pagination.sortBy` and `pagination.ascending`, all optional.
+It answers the hosts with their bridges and ports, and the links between them. A
+host whose record is more than 90 seconds old is listed as not answering, and a
+tenant's caller gets only its own ports, with their bridges and hosts. The fields
+are in [the SDN API](../sdn/api.md#network-topology).
 
 ### SwitchService (`switch.proto`)
 
@@ -1059,7 +1068,7 @@ bodies.
 | PXEService | 15 | 0 | 14 | 0 | 1 | 0 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 | 0 |
-| SDNService | 30 | 26 | 0 | 3 | 1 | 0 | 0 |
+| SDNService | 31 | 26 | 0 | 4 | 1 | 0 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | TenantService | 20 | 4 | 4 | 11 | 0 | 0 | 1 |
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
@@ -1100,7 +1109,7 @@ lists them all under its first item.
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: none open.
 25. **PXEService: Device, BootConfig, Status**: 14 partial: RegisterDevice, GetDevice, GetDeviceByMAC, ListDevices, RemoveDevice, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, GetStatus, StartService, StopService.
 26. **RegistryService: List, Inspect, Delete, Status**: none open.
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 missing: FlushFlows, GetFlowStats, ApplyPolicy.
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 4 missing: FlushFlows, GetFlowStats, ApplyPolicy, GetNetworkTopology.
 28. **SDNService (2/2): NetworkZone**: see item 27.
 29. **SwitchService: Port, PortStatus, PortVLAN**: none open.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 11 missing: ListTenants, GetTenantByName, SuspendTenant, ResumeTenant, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier; 4 partial: CreateTenant, UpdateTenant, DeleteTenant, UpdateQuotas.

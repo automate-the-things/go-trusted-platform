@@ -106,7 +106,7 @@ Constructors:
 | `NewUserManager(ctx, *Config, *slog.Logger) (ManagedUserManager, error)` | opens a fresh RMCP+ session | caller **must** `Close` |
 | `NewRedfishUserManager(*Config, *slog.Logger) (ManagedUserManager, error)` | Redfish `AccountService` backend | |
 | `NewIPMIUserManager(sender, channel uint8, *slog.Logger) UserManager` | raw IPMI backend over an existing session | |
-| `NewRotationEngine(RotationOptions) (*RotationEngine, error)` | store-ahead rotation engine | |
+| `NewRotationEngine(RotationOptions) (*RotationEngine, error)` | two-phase rotation engine | `Store` and `Factory` required; every `Factory` call must sign in anew, never return a pooled client |
 | `NewMemoryStore() *MemoryStore` | in-memory `CredentialStore` | tests and single-process use |
 | `credentials.NewQuicBaaSStore(SecretsService) (*QuicBaaSStore, error)` | persistent `CredentialStore` | encryption at rest is the service's |
 | `NewCredentials(username string, password []byte) *Credentials` | password moved into locked memory | |
@@ -340,8 +340,10 @@ Precedence on the CLI: **flag > environment > built-in default.**
     enrollment at the address has the same one, and is not `OK` while a record
     there cannot be attributed to an enrolled device or the records cannot be
     checked. The new enrollment then keeps both fields for the next restore.
-18. **`RotationEngine` is store-ahead.** The store is written *before* the BMC,
-    so the store is always the best available guess at real BMC state.
+18. **The stored record holds the password the controller has, after every step
+    of a rotation.** The new password is stored as pending beside the current
+    one before the controller sees it, and replaces it only after a new session
+    signed in with it. Either is dropped only on proof.
 
 ## 5. Fail-closed paths
 
@@ -360,7 +362,9 @@ Precedence on the CLI: **flag > environment > built-in default.**
 | Neither `--bmc-host` nor daemon flags | `ErrBMCNoMode` |
 | `bmc cert restore` without `--factory` | Rejected. The flag exists solely to make accidental invocation impossible |
 | `Provision` / `ProvisionStatus` with no baremetal orchestrator wired | gRPC `Unavailable` with reason `SERVICE_NOT_CONFIGURED`, REST `503` — the daemon passes `nil` for the baremetal service today |
-| Rotation apply or verify fails | Rollback is attempted; the outcome is encoded in the error type (§6) |
+| Rotation refused by the controller, or no session opened | The pending password is dropped and `ErrRotationReverted` is returned |
+| Rotation without proof that the controller took the password | Both passwords stay stored and `ErrCredentialUncertain` is returned |
+| Rotation of a record that holds a pending password | `ErrCredentialUncertain`. No session is opened and nothing is written |
 | IPMI password (or KG key) shorter than 14 bytes, **under FIPS activation** | `ErrFIPSKeyTooShort` at session open. See below |
 
 **The FIPS credential floor.** IPMI 2.0 derives its RMCP+ session keys
@@ -473,19 +477,30 @@ import of a backend subpackage),
 `ErrCredentialsNotFound{Name}`, `ErrInvalidCredentials{Reason}`,
 `ErrInvalidRotationConfig{Field, Reason}`.
 
-| Error | BMC has | Store has | Operator action |
+| Error of `RotateOnce` | BMC has | Store has | Operator action |
 |---|---|---|---|
-| `ErrRotationGenerate` | old | old | Retry |
-| `ErrRotationStoreAhead` | old (untouched) | old | Fix the store, retry |
-| `ErrRotationConnect{Phase}` | depends on phase | new | Inspect, then re-run |
-| `ErrRotationApply` | old | new | Rollback path runs; see below |
-| `ErrRotationVerify` | new (apparently) | new | Rollback path runs |
-| `ErrRotationReverted{Cause}` | old | old | **Clean failure.** Retry safely |
-| `ErrRotationStoreRollback{Cause}` | old | new | Re-`Put` the old credentials |
-| `ErrRotationCatastrophic{Name, ApplyErr, RollbackE}` | unknown | new | **Manual intervention.** Verify the BMC by hand |
+| `ErrRotationInProgress{Name}` | not touched | not touched | Wait for the running rotation |
+| `ErrRotationGenerate{Cause}` | current | current | Retry |
+| `ErrRotationStoreAhead{Cause}` | current | current; also pending when the answer to the write was lost | Fix the store, retry |
+| `ErrRotationReverted{Cause}` | current | current | Fix the cause, retry |
+| `ErrCredentialUncertain{Name, Cause}` | one of the two | current and pending | Find out which one signs in |
 
-`ErrRotationReverted` is the *good* failure: both sides are back where they
-started. `ErrRotationCatastrophic` is the only one that requires a human.
+`Cause` of the last two is `ErrRotationConnect{Phase}` (`apply` or `verify`),
+`ErrRotationApply` or `ErrRotationVerify`, and `ErrRotationStoreCurrent` when
+the write that ends the rotation failed. `ErrCredentialUncertain` without a
+cause means that an earlier rotation left the record uncertain.
+
+**What counts as a refusal** (`passwordNotTaken` in `rotation.go`): a command
+that was never sent (`ErrInvalidConfig`, a session that is closed or lost, a
+Redfish request that got no connection), an IPMI completion code of
+`refusedCompletionCodes`, and a Redfish 4xx status other than 408. Everything
+else proves nothing and leaves the credential uncertain: a timeout, a 5xx
+status, a completion code that says the answer is missing, and an error the
+engine does not know.
+
+No error or log line of a rotation carries a password. A controller can repeat
+the value it refused in its answer; `withoutPasswords` replaces it with
+`[REDACTED]`, and the error then wraps the text only.
 
 ### SDK boundary
 
@@ -510,7 +525,7 @@ are in [api.md](api.md) §7.
 | What | Where | Shape |
 |---|---|---|
 | BMC connection settings | Device profile entity | `entities.BMCConfig`, five fields |
-| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password","controller"}`; `controller` is the owner's `host:port` and is left out when it is not known); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
+| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password","pending","controller"}`; `pending` is the password of an unfinished rotation and is left out when there is none; `controller` is the owner's `host:port` and is left out when it is not known); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
 | Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `Port`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
@@ -567,7 +582,9 @@ the port also when it stored no account. Both refusals are the caller's precondi
 [user.md](user.md#one-address-several-controllers).
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
-credentials; changing its field names breaks every stored credential.
+credentials; changing its field names breaks every stored credential. A record
+without `pending` has no unfinished rotation. `Put` writes the whole record: one
+given without a pending password drops a stored one.
 `MarshalCredentials` returns plaintext bytes that **the caller must zero** after
 the store write — the doc comment says so and `UnmarshalCredentials` zeroes its
 input unconditionally via `defer zero(b)`.
@@ -773,10 +790,10 @@ Structured events emitted by this feature:
 | `bmc: created Redfish fallback client for virtual media` | `ipmiClient.ensureRedfishClient` | `address` |
 | `bmc: failed to close duplicate client`, `bmc: failed to close stale client`, `bmc: failed to close replaced client` | `Service.clientFor` | `profile_id`, `error` (warn) |
 | `bmc: failed to close invalidated client` | `Service.Invalidate` | `profile_id`, `error` (warn) |
-| `bmc: rotation: new password stored, applying to BMC` | `RotateOnce` | `name`, `slot` |
+| `bmc: rotation: new password stored as pending, applying to BMC` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
-| `bmc: rotation: apply or verify failed, attempting rollback` | `RotateOnce` | `name`, `slot`, `cause` |
-| `bmc: rotation: CATASTROPHIC — rollback failed; store holds new password matching BMC` | `RotateOnce` | `name`, `slot`, `apply_err`, `rollback_err` |
+| `bmc: rotation: nothing changed, pending password dropped` | `RotateOnce` | `name`, `slot`, `cause` |
+| `bmc: rotation: not finished, current and pending password kept` | `RotateOnce` | `name`, `slot`, `cause` |
 | `bmc-cert-init: no BMC TLS management configured; skipping` | `initBMCCertManagement` | — |
 | `bmc-cert-init: BMC TLS management initialized` | same | `device_id`, `node_id`, `backend` |
 | `BMC gRPC service initialized and registered successfully` | `pkg/api/daemon/daemon.go` | — |

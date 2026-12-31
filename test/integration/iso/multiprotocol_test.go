@@ -293,10 +293,10 @@ func TestSeededISOKeptDetectsReplacement(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, kept, "an untouched seeded ISO must count as kept")
 
+	// A second link keeps the old inode in use after the remove, so the file
+	// system cannot give its number to the rewritten file.
+	require.NoError(t, os.Link(path, filepath.Join(dir, "holder")))
 	require.NoError(t, os.Remove(path))
-	// Hold a file on the old inode's slot so the rewrite gets a new inode.
-	holder := filepath.Join(dir, "holder")
-	require.NoError(t, os.WriteFile(holder, []byte("x"), 0o644))
 	require.NoError(t, os.WriteFile(path, []byte("refetched"), 0o644))
 
 	kept, err = seededISOKept(before, dir)

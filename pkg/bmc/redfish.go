@@ -356,8 +356,12 @@ func (c *redfishClient) discoverCached(ctx context.Context, ttl time.Duration) e
 		return c.discoverErr
 	}
 	if err := c.performDiscovery(ctx); err != nil {
-		c.failedAt = time.Now()
-		c.discoverErr = err
+		// A cancelled or expired caller says nothing about the BMC: only a
+		// failure the BMC caused is held back from the next callers.
+		if ctx.Err() == nil {
+			c.failedAt = time.Now()
+			c.discoverErr = err
+		}
 		return err
 	}
 	c.discovered = true
