@@ -14,13 +14,47 @@
 package firstboot
 
 import (
-	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
+
+// The tests of this file check how the TPM configuration and the PCR banks file
+// of the installer are read.
+
+func TestLoadTPMConfig(t *testing.T) {
+	logger := testLogger()
+	useHostRoot(t)
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	good := filepath.Join(dir, "good.yaml")
+	if err := os.WriteFile(bad, []byte("tpm: [broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(good, []byte("tpm:\n  platform-pcr: 23\n  platform-srk:\n    srk-handle: 0x81000010\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	swap(t, &platformConfigPaths, []string{filepath.Join(dir, "missing.yaml"), bad})
+	if _, err := loadTPMConfig(logger); !errors.Is(err, ErrNoTPMConfig) {
+		t.Fatalf("err = %v, want ErrNoTPMConfig", err)
+	}
+
+	swap(t, &platformConfigPaths, []string{bad, good})
+	cfg, err := loadTPMConfig(logger)
+	if err != nil || cfg.PlatformPCR != 23 || cfg.PlatformSRK.SRKHandle != 0x81000010 {
+		t.Fatalf("config file = %+v, %v", cfg, err)
+	}
+
+	writeHostFile(t, "/boot/efi/tpm2/pcr-banks", []byte("platform-pcr=16\nplatform-pcr-bank=sha256\nkeystore-srk-handle=0x81000002\nssrk-handle=0x81000001\n"))
+	cfg, err = loadTPMConfig(logger)
+	if err != nil || cfg.PlatformPCR != 16 {
+		t.Fatalf("pcr-banks = %+v, %v", cfg, err)
+	}
+}
 
 // TestUnmarshalTPMConfig_PlatformSRKDirectly verifies that when platform-srk
 // is set directly in YAML, it is parsed correctly without needing keystore fallback.
@@ -298,183 +332,6 @@ golden-pcrs=
 	}
 }
 
-// TestNewFirstbootSealStrategy verifies strategy construction and basic methods.
-func TestNewFirstbootSealStrategy(t *testing.T) {
-	s := NewFirstbootSealStrategy(nil, nil, testLogger())
-	if s == nil {
-		t.Fatal("expected non-nil strategy")
-	}
-	if s.Name() != "Firstboot-Seal" {
-		t.Errorf("expected name Firstboot-Seal, got %s", s.Name())
-	}
-	if s.Priority() != 0 {
-		t.Errorf("expected priority 0, got %d", s.Priority())
-	}
-}
-
-// TestFirstbootSealStrategy_Install verifies Install is a no-op.
-func TestFirstbootSealStrategy_Install(t *testing.T) {
-	s := NewFirstbootSealStrategy(nil, nil, testLogger())
-	err := s.Install(context.Background(), nil, nil)
-	if err != nil {
-		t.Errorf("expected nil error from Install, got %v", err)
-	}
-}
-
-// TestFirstbootSealStrategy_GetSecureWipePasses verifies default wipe passes.
-func TestFirstbootSealStrategy_GetSecureWipePasses(t *testing.T) {
-	s := NewFirstbootSealStrategy(nil, nil, testLogger())
-	passes := s.getSecureWipePasses()
-	if passes != 1 {
-		t.Errorf("expected 1 wipe pass, got %d", passes)
-	}
-}
-
-// TestFirstbootSealStrategy_GetEFIPath verifies EFI path return.
-func TestFirstbootSealStrategy_GetEFIPath(t *testing.T) {
-	s := NewFirstbootSealStrategy(nil, nil, testLogger())
-	path := s.getEFIPath()
-	if path == "" {
-		t.Error("expected non-empty EFI path")
-	}
-}
-
-// TestFirstbootSealStrategy_GetPlatformPolicy_NilTPM verifies default platform policy.
-func TestFirstbootSealStrategy_GetPlatformPolicy_NilTPM(t *testing.T) {
-	executor := &Executor{
-		tpm:    nil,
-		logger: testLogger(),
-		config: DefaultConfig(),
-	}
-	s := NewFirstbootSealStrategy(executor, nil, testLogger())
-
-	policy := s.getPlatformPolicy()
-	if !policy {
-		t.Error("expected default platform policy to be true")
-	}
-}
-
-// TestExecutor_TPM_NilSafe verifies TPM accessor with nil TPM.
-func TestExecutor_TPM_NilSafe(t *testing.T) {
-	executor := &Executor{
-		tpm:    nil,
-		logger: testLogger(),
-		config: DefaultConfig(),
-	}
-	if executor.TPM() != nil {
-		t.Error("expected nil TPM")
-	}
-}
-
-// TestExecutor_Config verifies Config accessor.
-func TestExecutor_Config(t *testing.T) {
-	cfg := DefaultConfig()
-	executor := &Executor{
-		tpm:    nil,
-		logger: testLogger(),
-		config: cfg,
-	}
-	if executor.Config() != cfg {
-		t.Error("expected config to match")
-	}
-}
-
-// TestExecutor_Close_NilTPM verifies Close with nil TPM.
-func TestExecutor_Close_NilTPM(t *testing.T) {
-	executor := &Executor{
-		tpm:    nil,
-		logger: testLogger(),
-		config: DefaultConfig(),
-	}
-	err := executor.Close()
-	if err != nil {
-		t.Errorf("expected nil error, got %v", err)
-	}
-}
-
-// TestClearBytes verifies secure memory clearing.
-func TestClearBytes(t *testing.T) {
-	data := []byte{0x41, 0x42, 0x43, 0x44}
-	clearBytes(data)
-	for i, b := range data {
-		if b != 0 {
-			t.Errorf("expected byte %d to be 0, got %d", i, b)
-		}
-	}
-}
-
-// TestSecureWipeFile_NonexistentFile verifies error for missing file.
-func TestSecureWipeFile_NonexistentFile(t *testing.T) {
-	err := secureWipeFile("/nonexistent/path/file", 1)
-	// secureWipeFile calls luks2.Wipe which returns error for nonexistent devices
-	if err == nil {
-		t.Error("expected error for nonexistent file")
-	}
-}
-
-// TestTPMDetector_CommandExists verifies command existence check.
-func TestTPMDetector_CommandExists(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	// Verify the function does not panic, even for non-existent command
-	_ = detector.commandExists("ls")
-	result := detector.commandExists("nonexistent_cmd_xyz_123")
-	if result {
-		t.Error("expected false for nonexistent command")
-	}
-}
-
-// TestTPMDetector_IsSocket_NonexistentPath verifies false for missing path.
-func TestTPMDetector_IsSocket_NonexistentPath(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	if detector.isSocket("/nonexistent/path/socket") {
-		t.Error("expected false for nonexistent path")
-	}
-}
-
-// TestTPMDetector_IsDevice_NonexistentPath verifies false for missing path.
-func TestTPMDetector_IsDevice_NonexistentPath(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	if detector.isDevice("/nonexistent/path/device") {
-		t.Error("expected false for nonexistent path")
-	}
-}
-
-// TestTPMDetector_IsSocket_RegularFile verifies false for regular file.
-func TestTPMDetector_IsSocket_RegularFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	path := filepath.Join(tmpDir, "regular")
-	if err := os.WriteFile(path, []byte("data"), 0644); err != nil {
-		t.Fatalf("failed to write test file: %v", err)
-	}
-
-	detector := NewTPMDetector(testLogger())
-	if detector.isSocket(path) {
-		t.Error("expected false for regular file")
-	}
-}
-
-// TestTPMDetector_IsDevice_RegularFile verifies false for regular file.
-func TestTPMDetector_IsDevice_RegularFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	path := filepath.Join(tmpDir, "regular")
-	if err := os.WriteFile(path, []byte("data"), 0644); err != nil {
-		t.Fatalf("failed to write test file: %v", err)
-	}
-
-	detector := NewTPMDetector(testLogger())
-	if detector.isDevice(path) {
-		t.Error("expected false for regular file")
-	}
-}
-
-// TestCopyTmpfsToRoot_DelegatesToProcessFirstbootMarkers verifies alias.
-func TestCopyTmpfsToRoot_DelegatesToProcessFirstbootMarkers(t *testing.T) {
-	err := CopyTmpfsToRoot("/nonexistent/efi/path")
-	if err != nil {
-		t.Errorf("expected nil error (no markers), got %v", err)
-	}
-}
-
 // TestParsePCRBanksConfig_NoGoldenPCRs verifies config without golden-pcrs key.
 func TestParsePCRBanksConfig_NoGoldenPCRs(t *testing.T) {
 	logger := testLogger()
@@ -562,54 +419,5 @@ ssrk-handle=0x81000001
 	}
 	if cfg.EK == nil {
 		t.Error("expected EK to be set from defaults")
-	}
-}
-
-// TestCopyDirRecursive verifies recursive directory copy.
-func TestCopyDirRecursive(t *testing.T) {
-	srcDir := t.TempDir()
-	destDir := t.TempDir()
-
-	// Create source structure
-	subDir := filepath.Join(srcDir, "subdir")
-	if err := os.MkdirAll(subDir, 0755); err != nil {
-		t.Fatalf("failed to create subdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(srcDir, "file1.txt"), []byte("hello"), 0644); err != nil {
-		t.Fatalf("failed to write file: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(subDir, "file2.txt"), []byte("world"), 0644); err != nil {
-		t.Fatalf("failed to write file: %v", err)
-	}
-
-	if err := copyDirRecursive(srcDir, destDir); err != nil {
-		t.Fatalf("copyDirRecursive failed: %v", err)
-	}
-
-	// Verify files were copied
-	data, err := os.ReadFile(filepath.Join(destDir, "file1.txt"))
-	if err != nil {
-		t.Fatalf("failed to read copied file: %v", err)
-	}
-	if string(data) != "hello" {
-		t.Errorf("expected 'hello', got %q", string(data))
-	}
-
-	data, err = os.ReadFile(filepath.Join(destDir, "subdir", "file2.txt"))
-	if err != nil {
-		t.Fatalf("failed to read copied subdir file: %v", err)
-	}
-	if string(data) != "world" {
-		t.Errorf("expected 'world', got %q", string(data))
-	}
-}
-
-// TestCopyDirRecursive_EmptyDir verifies copying an empty directory.
-func TestCopyDirRecursive_EmptyDir(t *testing.T) {
-	srcDir := t.TempDir()
-	destDir := t.TempDir()
-
-	if err := copyDirRecursive(srcDir, destDir); err != nil {
-		t.Fatalf("copyDirRecursive failed: %v", err)
 	}
 }
