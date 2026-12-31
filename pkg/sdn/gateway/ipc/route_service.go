@@ -36,6 +36,8 @@ const listRoutesMaxBytes = 64 << 20
 // RouteOwner is the route owner RouteService drives; *rib.RIB implements it.
 type RouteOwner interface {
 	Register(p rib.Producer) error
+	// Lost says that the producer's connection ended.
+	Lost(p rib.Producer) error
 	SyncRoutes(p rib.Producer, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
 	AddRoutes(p rib.Producer, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
 	WithdrawRoutes(p rib.Producer, keys []rib.RouteKey, rules []rib.Rule) error
@@ -102,8 +104,8 @@ func (s *Server) Register(ctx context.Context, _ *ipcv1.RegisterRequest) (*ipcv1
 	if err != nil {
 		return nil, err
 	}
-	if err := owner.Register(producer); err != nil {
-		return nil, routeError(err)
+	if err := s.registerProducer(ctx, owner, producer); err != nil {
+		return nil, err
 	}
 	return &ipcv1.RegisterResponse{}, nil
 }

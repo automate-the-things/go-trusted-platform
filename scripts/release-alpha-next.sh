@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release-alpha-next.sh: the -alpha tag a green push to main publishes
-# (handbook release-versioning.md §5, owner ruling 2123; #3462).
+# (handbook release-versioning.md §5; #3462).
 # .github/workflows/release-on-push.yml runs it on the commit main's CI
 # passed, before it pushes the tag.
 #

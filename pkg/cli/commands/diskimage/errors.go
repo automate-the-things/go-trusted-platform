@@ -1,6 +1,9 @@
 package diskimage
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // ErrBuildFailed reports a failed image build.
 type ErrBuildFailed struct {
@@ -50,6 +53,23 @@ type ErrRoleTemplate struct {
 func (e ErrRoleTemplate) Error() string {
 	return "diskimage: --role " + e.Role + " (target " + e.Target + ", model " + e.Model + "): " + e.Reason
 }
+
+// errSeedTrustKeyNotOnMedia is a platform config that names a seed trust key
+// file: the assemble container holds only the file --seed-trust-key gives.
+var errSeedTrustKeyNotOnMedia = errors.New("its seed-trust-key names a file the image build does not carry into the assemble container")
+
+// ErrSeedTrustKey reports a platform config that cannot be built without
+// --seed-trust-key.
+type ErrSeedTrustKey struct {
+	Config string
+	Err    error
+}
+
+func (e ErrSeedTrustKey) Error() string {
+	return "diskimage: " + e.Config + ": " + e.Err.Error() + " (pass --seed-trust-key <public key file>)"
+}
+
+func (e ErrSeedTrustKey) Unwrap() error { return e.Err }
 
 // ErrInvalidPortForward reports a --forward value that is not
 // host:guest[/tcp|udp].

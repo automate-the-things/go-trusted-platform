@@ -132,6 +132,25 @@ func TestLifecycleService_DisableSuspendsThePort(t *testing.T) {
 	assert.False(t, res.ReattestationRequested)
 }
 
+// TestLifecycleService_DisableAfterARefusedCreate: a create that names the
+// id of a device on the fabric with another serial is refused, and a disable
+// still suspends that device on its own port.
+func TestLifecycleService_DisableAfterARefusedCreate(t *testing.T) {
+	ctx := context.Background()
+	dev := fabricDevice(7, entities.DeviceStateActivated)
+	dev.Serial = "SN-7"
+	f := newLifecycleFixture(t, dev)
+
+	err := f.devices.Create(ctx, &entities.Device{ID: 7, Serial: "SN-OTHER"})
+	require.Equal(t, boundIdentityError{deviceID: 7, field: "serial", networkPortID: "port-7"}, err)
+
+	res, err := f.service(t).Disable(ctx, 7, "rma")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"port-7"}, f.enforcer.suspended)
+	assert.Equal(t, "SN-7", res.Device.Serial)
+	assert.Equal(t, entities.DeviceStateActivated, res.PreviousState)
+}
+
 func TestLifecycleService_DisableErrors(t *testing.T) {
 	ctx := context.Background()
 	offFabric := &entities.Device{ID: 8, Hostname: "node-08", State: entities.DeviceStateActivated}

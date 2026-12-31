@@ -11,15 +11,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Ruling 862: a pool host's downloads cross the owner's WAN unless they come
-// from the LAN. Every pool sets GOPROXY with the LAN module proxy first, so a
+// A pool host's downloads cross its WAN uplink unless they come from the
+// LAN. Every pool sets GOPROXY with the LAN module proxy first, so a
 // workflow step that can run on the pool keeps that proxy and fetches no
 // build artifact or cache from GitHub's storage.
 //
-// Ruling 869 (pending InfoSec's review of M-8): with the LAN-first proxy,
-// integrity rests on the checksum database. A pool job that runs Go natively
-// (a setup-go step that can run on the pool) sets -mod=readonly in its job
-// GOFLAGS, and every later step of it that can run on the pool and runs go or
+// With the LAN-first proxy, integrity rests on the checksum database. A pool
+// job that runs Go natively (a setup-go step that can run on the pool) sets
+// -mod=readonly in its job GOFLAGS, and every later step of it that can run on the pool and runs go or
 // make calls scripts/ci-go-integrity.sh as its first command, so no Go runs
 // unless the gate passed in that same step. No step relaxes either.
 
@@ -253,26 +252,26 @@ func poolIntegrityProblems(where string, wf poolWorkflow, job poolJob) []string 
 		flags = wf.Env["GOFLAGS"]
 	}
 	if !poolReadonly(flags) {
-		problems = append(problems, where+": runs Go on the pool without -mod=readonly (and no other -mod, no -insecure) in its job GOFLAGS (ruling 869)")
+		problems = append(problems, where+": runs Go on the pool without -mod=readonly (and no other -mod, no -insecure) in its job GOFLAGS")
 	}
 	for i, s := range job.Steps {
 		for _, v := range poolSumdbEnv {
 			if _, set := s.Env[v]; set {
-				problems = append(problems, where+" step "+s.Name+": sets "+v+", which relaxes the checksum database or the proxy (ruling 869)")
+				problems = append(problems, where+" step "+s.Name+": sets "+v+", which relaxes the checksum database or the proxy")
 			}
 		}
 		if f, set := s.Env["GOFLAGS"]; set && !poolReadonly(f) {
-			problems = append(problems, where+" step "+s.Name+": sets GOFLAGS without -mod=readonly, or with another -mod or -insecure (ruling 869)")
+			problems = append(problems, where+" step "+s.Name+": sets GOFLAGS without -mod=readonly, or with another -mod or -insecure")
 		}
 		if i > setup && !poolOff(s) && poolGoRun.MatchString(s.Run) && poolFirstCommand(s.Run) != poolIntegrityScript {
-			problems = append(problems, where+" step "+s.Name+": runs go or make on the pool without `"+poolIntegrityScript+"` as its first command (ruling 869)")
+			problems = append(problems, where+" step "+s.Name+": runs go or make on the pool without `"+poolIntegrityScript+"` as its first command")
 		}
 	}
 	return problems
 }
 
 // poolWANProblems lists every step of a self-hosted-capable job that can
-// reach the WAN, or run Go, in a way rulings 862 and 869 forbid.
+// reach the WAN, or run Go, in a way the two rules above forbid.
 func poolWANProblems(file string, data []byte, labels map[string]bool) []string {
 	var wf poolWorkflow
 	if err := yaml.Unmarshal(data, &wf); err != nil {

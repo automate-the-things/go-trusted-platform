@@ -15,6 +15,7 @@ package qemu
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1288,14 +1289,16 @@ func TestConfigValidate_InvalidDiskCache(t *testing.T) {
 // process that ignores SIGTERM must still be reachable by Kill (#2021).
 func TestKill_ReachesProcessThatIgnoresSIGTERM(t *testing.T) {
 	vm := &VM{config: &Config{}, logger: logging.DefaultLogger()}
-	vm.cmd = exec.Command("sh", "-c", "trap '' TERM; echo ready; sleep 30")
+	vm.cmd = exec.Command("sh", "-c", "trap '' TERM; echo ready; read line; echo alive; sleep 30")
+	stdin, err := vm.cmd.StdinPipe()
+	require.NoError(t, err)
 	stdout, err := vm.cmd.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, vm.cmd.Start())
 	t.Cleanup(func() { _ = vm.cmd.Process.Kill() })
 	// Wait until the trap is installed before sending SIGTERM.
 	buf := make([]byte, 6)
-	_, err = stdout.Read(buf)
+	_, err = io.ReadFull(stdout, buf)
 	require.NoError(t, err)
 	vm.running.Store(true)
 
@@ -1303,7 +1306,13 @@ func TestKill_ReachesProcessThatIgnoresSIGTERM(t *testing.T) {
 	go func() { waited <- vm.Wait() }()
 
 	require.NoError(t, vm.Stop())
-	time.Sleep(200 * time.Millisecond)
+	// The kernel acts on a pending signal before the process runs on, so an
+	// answer after Stop comes from a process that SIGTERM did not end.
+	_, err = io.WriteString(stdin, "\n")
+	require.NoError(t, err)
+	_, err = io.ReadFull(stdout, buf)
+	require.NoError(t, err, "process should survive SIGTERM")
+	require.Equal(t, "alive\n", string(buf))
 	require.NoError(t, vm.cmd.Process.Signal(syscall.Signal(0)), "process should survive SIGTERM")
 	select {
 	case <-waited:

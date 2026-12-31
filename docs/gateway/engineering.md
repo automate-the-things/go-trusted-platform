@@ -89,8 +89,9 @@ the builders need beyond OVS:
 |---|---|---|
 | `Listeners hostfw.ListenerInventory` | `hostfw.StaticInventory{}` (no daemon listener admitted) | `hostfw` |
 | `HostFWApplier hostfw.Applier` | `hostfw.NewNetlinkApplier()` | `hostfw` |
-| `TunnelManager` | `tunnel.NewManager(logger, WithKeyProvider(SecretResolver), WithUplinks(tunnel.NewUplinkManager(logger)))` | `tunnels`; its tunnel names are appended to `hostfw.Config.Tunnels` |
+| `TunnelManager` | `tunnel.NewManager(logger, WithKeyProvider(SecretResolver), WithUplinks(tunnel.NewUplinkManagerWithRoutes(logger, RouteOwner)))` | `tunnels`; its tunnel names are appended to `hostfw.Config.Tunnels` |
 | `UplinkManager` | the `tunnel.UplinkManager` built with the default manager (this field is ignored then) | `tunnels`; required alongside an injected `TunnelManager` when `routing-uplinks:` is set (`ErrServiceUnavailable` otherwise) |
+| `RouteOwner tunnel.RouteOwner` | the `rib` service of the same gateway, called in the process (`hostedRoutes`) | `tunnels`; `gatewayd service run` sets a client of the `rib` process's socket when it hosts `tunnels` without `rib` (`connectRIB` in `commands/route_owner.go`), and `HostRuntime.Close` closes it |
 | `BGPServer bgp.BGPServerInterface` | in-process GoBGP server | `transit` |
 | `SecretResolver bgp.SecretResolver` | none — a neighbour or tunnel that names a reference fails closed (`bgp.ErrSecretResolverRequired`, `tunnel.ErrKeyProviderRequired`) | `transit`, `tunnels` |
 | `Logger` | `Runtime.Logger`, else `slog.Default()` | all |
@@ -827,7 +828,9 @@ A tunnel's `uplink:` names an entry of `routing-uplinks:`.
 | Invariant | Where |
 |---|---|
 | A tunnel naming an `uplink:` not declared under `routing-uplinks:` fails `GatewayConfig.Validate` with `*tunnel.ErrUplinkUnknown`; so does a duplicate uplink name or table (`*tunnel.ErrInvalidUplinkConfig`) | `GatewayConfig.validateTunnels` |
-| Start programs every routing uplink first, then the tunnels; a failure at either step removes whatever was created (tunnels in reverse, then the uplink manager's state) | `tunnelsBackend.Start` |
+| Start programs every routing uplink first, then the tunnels; a failure at either step removes whatever was created (tunnels in reverse, then the uplink manager's state), and an error of that removal is returned with the first one | `tunnelsBackend.Start` |
+| After the last tunnel, Start ends the synchronization with `rib`, which then removes the routes and rules an earlier process left and this one did not send. A failure fails the start and removes nothing | `tunnelsBackend.Start`, `UplinkManager.EndOfSync` |
+| `tunnels` is unhealthy while a route or rule it handed to `rib` is not installed | `tunnelsBackend.Healthy`, `UplinkManager.RoutesErr` |
 | Stop removes the tunnels, closes the tunnel manager, then closes the `UplinkManager`, so tables go after the tunnels pinned to them | `tunnelsBackend.Stop` |
 | A `routing-uplinks:` section alone enables the `tunnels` service | `GatewayConfig.EnabledServices` |
 
@@ -838,6 +841,7 @@ A tunnel's `uplink:` names an entry of `routing-uplinks:`.
 | `ipsec`: SAs before policies before the carrier; any failure unwinds; removal is the reverse; `Rekey` updates SAs in place, outbound first | `installIPsec`, `removeIPsec`, `rekeyIPsec` |
 | `wireguard` is `ErrTransportUnavailable` under the `fips` build tag, at validation and at create/rekey | `wireguard_fips.go` |
 | Uplink tables are 100–252; source rules at `priority` (default 1000), tunnel pins at `priority - 100` (clamped at 1); rules already in the kernel are adopted, not duplicated | `UplinkManager` |
+| The uplinks write no route or rule themselves: `rib` does, as producer `tunnels`. A call waits up to 10 seconds for a `rib` that is away; its error, and a route `rib` did not install (`ErrRouteNotInstalled`), reach the caller of the uplink. On every new session with `rib` the producer registers, sends its whole set and ends the synchronization again | `routeProducer` in `pkg/sdn/tunnel/route_producer.go` |
 | A tunnel bound to an uplink is unbound before its interface is removed; a bind failure removes the tunnel just created | `Manager.EnsureTunnel`, `removeTunnelLocked` |
 | A GRE-transport link already in the kernel that matches its config exactly (kind, endpoints, key, TTL, MTU, up, exactly the tunnel addresses) is adopted, not recreated, so a relaunched datapath child does not drop the traffic it carries. A WireGuard device is adopted when it also matches on its private key and listen port, read back from the kernel; its peers are then reconciled by diff (a peer not configured removed, the configured one set in place only where it differs), so the peer's session survives. An IPsec-transport carrier is adopted on the GRE test; its SAs and policies are then reconciled against the kernel's: each is read back, a matching one kept (its sequence numbers and replay state survive), a differing SA deleted and re-added, a differing policy replaced in place, a missing one added. A kernel in lockdown confidentiality mode returns SA keys zeroed, so there its SAs are always replaced. Any other difference is deleted and recreated | `Manager.adoptable`, `linkMatches`, `adoptWireGuard`, `wireGuardPeerDiff`, `adoptIPsec`, `reconcileIPsec` |
 
@@ -845,7 +849,8 @@ The `backedServiceHandler` (#568) builds both managers from these sections and
 hands the tunnel manager the `HostRuntime` secret resolver as its
 `KeyProvider` (#592, see the secret store above), so an `ipsec` or `wireguard`
 tunnel resolves its key references through the same store the transit speaker
-uses, and the `UplinkManager` via `tunnel.WithUplinks`.
+uses, and the `UplinkManager` via `tunnel.WithUplinks`. The `UplinkManager` gets
+the `HostRuntime` route owner.
 
 Beside the point-to-point `Manager`, the package carries the two remote-access
 devices the VPN data planes own (#584 PR 2): `WireGuardHub` — one interface,
@@ -2065,7 +2070,7 @@ RouteService            Register, SyncRoutes, AddRoutes, WithdrawRoutes, EndOfSy
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
 | `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers`. The `RouteService` methods of a producer admit only a registered peer named in `RouteProducers`, which gives the producer; `ListRoutes` admits the parent only |
-| `RouteOwner` | the route owner `RouteService` reaches through `Services.Routes`; `*rib.RIB` satisfies it |
+| `RouteOwner` | the route owner `RouteService` reaches through `Services.Routes`; `*rib.RIB` satisfies it. When the connection a producer last registered on ends, the server calls its `Lost` (`route_session.go`) |
 
 A child launched by the supervisor serves in **identity mode**
 (docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
@@ -3165,7 +3170,9 @@ plane sent and was applied, read only at start.
 | Integration (tunnel) | `test/integration/sdn/tunnel_netns_test.go` | Two namespaces over a veth pair: a managed GRE tunnel pinned to an uplink table carries TCP and its pin rule leaves with it; an `ipsec` tunnel carries nothing with mismatched ESP keys, carries traffic with matching keys, survives a lockstep `Rekey`, and leaves no SA behind. Requires root; fails rather than skips without it |
 | Integration (hostfw) | `test/integration/sdn/hostfw_netns_test.go` | Two network namespaces over a veth pair and a GRE tunnel: only declared ports answer, an undeclared port times out, GRE from an undeclared source is dropped and admitted once allowed. Requires root; fails rather than skips without it |
 | Unit (supervisor IPC) | `pkg/sdn/gateway/ipc/ipc_test.go` | A real Unix socket and a real gRPC server per test: status/snapshot/apply round trips, the apply error travelling beside the state, uid admission per service on the live socket, stale-socket takeover |
-| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/rib/record_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; the retention deadlines over restarts of `rib` on a fake clock; which process may call each `RouteService` method, over a real socket |
+| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/rib/record_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go`, `pkg/sdn/gateway/ipc/route_session_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; the retention deadlines over restarts of `rib` on a fake clock; which process may call each `RouteService` method, and the loss of a producer when its connection ends, over a real socket |
+| Unit (route producer) | `pkg/sdn/tunnel/route_producer_test.go`, `pkg/sdn/gateway/hosted_routes_test.go`, `pkg/sdn/gateway/commands/route_owner_test.go` | What the uplinks hand to `rib`, the resend after a new session, errors reaching the caller; `rib` in the same process and behind its socket |
+| Integration (rib) | `test/integration/sdn/rib_netns_test.go` | `rib` behind its socket in a network namespace: the uplink routes stay in the kernel while the producer is gone and while `rib` restarts. Requires root; fails rather than skips without it |
 | Unit (nat64) | `pkg/sdn/gateway/services/nat64/*_test.go`, `pkg/sdn/gateway/nat64_test.go` | Config validation, the Jool command lines and pool4 convergence against a runner scripted with jool 4.1.14's real output, the flow set, start/stop/rollback/adoption and the reconcile loop over fakes |
 | Unit (pipeline) | `pkg/sdn/gateway/pipeline_test.go` | Every table a gate or `goto` routes into has an empty-match miss, each datapath service started alone; exactly one table-20 miss and it is the pipeline's; `fail_mode` is set before the pipeline is installed |
 | Integration (nat64) | `test/integration/nat64/` (harness) running `test/integration/sdn/nat64_*_test.go` (`nat64vm` tag) | `make integration-test-nat64`: an Alpine VM under QEMU/KVM in the devcontainer, with linux-lts and jool-modules-lts from one repository snapshot (`build/docker/nat64-vm`). The Jool driver against the real module (range tiling, idempotent converge, pool change, prefix change, refusal) and the datapath end to end: an IPv6-only client pings an IPv4-only server through a real gateway running `nat64:` alone, untagged and in a tagged client zone, with ARP/IPv4 and neighbour discovery crossing the same bridge. Fails, never skips, when KVM, the module or a guest test is missing |

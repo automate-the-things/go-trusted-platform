@@ -226,6 +226,7 @@ type mockServiceProvider struct {
 	idevidCSRFunc          func(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	idevidInstallCertFunc  func(ctx context.Context, certificatePEM string) (interface{}, error)
 	idevidGetCertFunc      func(ctx context.Context, includePEM bool) (interface{}, error)
+	idevidGetChainFunc     func(ctx context.Context, includePEM bool) (interface{}, error)
 	idevidDeleteCertFunc   func(ctx context.Context) error
 	idevidExistsFunc       func(ctx context.Context) (bool, error)
 	iakGenerateFunc        func(ctx context.Context, req *IDevIDGenerateMCPRequest) (interface{}, error)
@@ -2182,6 +2183,13 @@ func (m *mockServiceProvider) IDevIDInstallCert(ctx context.Context, certificate
 func (m *mockServiceProvider) IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error) {
 	if m.idevidGetCertFunc != nil {
 		return m.idevidGetCertFunc(ctx, includePEM)
+	}
+	return nil, nil
+}
+
+func (m *mockServiceProvider) IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error) {
+	if m.idevidGetChainFunc != nil {
+		return m.idevidGetChainFunc(ctx, includePEM)
 	}
 	return nil, nil
 }

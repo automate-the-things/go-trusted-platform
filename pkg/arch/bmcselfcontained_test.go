@@ -10,7 +10,7 @@ import (
 const platformModule = "github.com/jeremyhahn/go-trusted-platform/"
 
 // bmcSelfContainedTrees are the trees that move to
-// trusted-platform-plugins/bmc (#2994, ruling 1931). Each may import itself
+// trusted-platform-plugins/bmc (#2994). Each may import itself
 // and the others, and no other package of this module, so the move is a
 // plain copy of the trees plus a go.mod.
 var bmcSelfContainedTrees = []string{"pkg/bmc", "pkg/quirks"}

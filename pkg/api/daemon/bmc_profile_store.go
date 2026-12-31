@@ -133,19 +133,27 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 // store failure, and a record without a user name or a password, is
 // bmc.ErrProfileLookup and never falls back to the profile's password, which
 // can be an old one. The error's text holds neither a password nor the
-// store's own text.
+// store's own text. A record with the two passwords of an unfinished rotation
+// is settled first (settleStoredAccount), and its error passes through.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	cfg := profileBMCToConfig(profile, tlsProvider)
 	if credStore == nil || cfg.Address == "" {
 		return cfg, nil
 	}
-	creds, err := credStore.Get(ctx, bmc.ConfigCredentialName(cfg))
-	if err != nil {
-		var notFound bmc.ErrCredentialsNotFound
-		if errors.As(err, &notFound) {
-			return cfg, nil
-		}
+	name := bmc.ConfigCredentialName(cfg)
+	creds, err := credStore.Get(ctx, name)
+	if err != nil && !errors.As(err, new(bmc.ErrCredentialsNotFound)) {
 		return nil, storedAccountReadError(ctx, id, err)
+	}
+	if creds != nil && creds.Pending != nil {
+		creds.Destroy()
+		creds, err = settleStoredAccount(ctx, id, name, cfg, credStore)
+	}
+	if errors.As(err, new(bmc.ErrCredentialsNotFound)) {
+		return cfg, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if creds == nil || creds.Password == nil {
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
@@ -162,6 +170,30 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	return cfg, nil
+}
+
+// credentialSettler is a credential store that settles an uncertain
+// credential.
+type credentialSettler interface {
+	Settle(ctx context.Context, profileID uint64, name string, cfg *bmc.Config) (*bmc.Credentials, error)
+}
+
+// Compile-time check.
+var _ credentialSettler = (*bmc.CredentialSettler)(nil)
+
+// settleStoredAccount returns the account stored under name after the
+// controller of cfg has shown which of its two passwords it has. A store that
+// cannot settle leaves the credential uncertain: neither password is used.
+func settleStoredAccount(ctx context.Context, id uint64, name string, cfg *bmc.Config, credStore bmc.CredentialStore) (*bmc.Credentials, error) {
+	settler, ok := credStore.(credentialSettler)
+	if !ok {
+		return nil, bmc.ErrCredentialUncertain{Name: name}
+	}
+	creds, err := settler.Settle(ctx, id, name, cfg)
+	if errors.As(err, new(bmc.ErrCredentialSettleStore)) {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	}
+	return creds, err
 }
 
 // profileBMCToConfig maps entities.BMCConfig into *bmc.Config. The tlsProvider

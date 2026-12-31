@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1136,36 +1137,90 @@ func TestTransportTypes(t *testing.T) {
 // TLS and Pool Config Tests
 // =============================================================================
 
-func TestPoolConfig(t *testing.T) {
-	t.Run("empty_pool_config", func(t *testing.T) {
-		cfg := &PoolConfig{}
-		if cfg.MaxConnections != 0 {
-			t.Error("expected MaxConnections to be 0")
+// TestAdapter_PoolReachesTheClient pins that the pool section is passed to the
+// SDK client, which refuses one it cannot build a pool from.
+func TestAdapter_PoolReachesTheClient(t *testing.T) {
+	newPoolAdapter := func(t *testing.T, pool *PoolConfig) *Adapter {
+		t.Helper()
+		adapter, err := NewAdapter(&Config{
+			Transport: TransportGRPC,
+			Address:   "localhost:10443",
+			TLS:       &TLSConfig{CACert: testCACertPath},
+			Pool:      pool,
+		}, logging.NewLogger(slog.LevelDebug, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.MinConnections != 0 {
-			t.Error("expected MinConnections to be 0")
+		return adapter
+	}
+	options := func(t *testing.T, pool *PoolConfig) int {
+		t.Helper()
+		var got int
+		adapter := newPoolAdapter(t, pool)
+		adapter.clientFactory = func(_ string, opts ...quicbaas.Option) (quicbaas.Client, error) {
+			got = len(opts)
+			return NewMockClient(), nil
 		}
-		if cfg.MaxIdleTime != 0 {
-			t.Error("expected MaxIdleTime to be 0")
+		if err := adapter.Start(context.Background(), nil); err != nil {
+			t.Fatalf("start: %v", err)
 		}
-	})
+		return got
+	}
 
-	t.Run("populated_pool_config", func(t *testing.T) {
-		cfg := &PoolConfig{
-			MaxConnections: 100,
-			MinConnections: 10,
-			MaxIdleTime:    5 * time.Minute,
+	plain := options(t, nil)
+	if got := options(t, &PoolConfig{MinConnections: 1, MaxConnections: 2}); got != plain+1 {
+		t.Errorf("a pool section adds %d options, want 1", got-plain)
+	}
+
+	for name, tc := range map[string]struct {
+		pool PoolConfig
+		want string
+	}{
+		"no minimum":         {PoolConfig{MaxConnections: 2}, "minSize must be positive"},
+		"minimum over limit": {PoolConfig{MinConnections: 5, MaxConnections: 2}, "maxSize must be >= minSize"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			adapter := newPoolAdapter(t, &tc.pool)
+			adapter.config.TLS = nil // the option before the pool reads the CA file
+			err := adapter.Start(context.Background(), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestConfig_PoolNeedsGRPC pins that a transport without a pool refuses the
+// section instead of ignoring it.
+func TestConfig_PoolNeedsGRPC(t *testing.T) {
+	for _, transport := range []Transport{TransportEmbedded, TransportUnix, TransportREST, TransportQUIC} {
+		cfg := &Config{
+			Transport:  transport,
+			Address:    "localhost:10443",
+			UnixSocket: "/run/quicbaas.sock",
+			TLS:        &TLSConfig{CACert: testCACertPath},
+			Pool:       &PoolConfig{MinConnections: 1, MaxConnections: 2},
 		}
-		if cfg.MaxConnections != 100 {
-			t.Errorf("expected 100, got %d", cfg.MaxConnections)
+		if err := cfg.Validate(); !errors.Is(err, errPoolNeedsGRPC) {
+			t.Errorf("%s: expected errPoolNeedsGRPC, got %v", transport, err)
 		}
-		if cfg.MinConnections != 10 {
-			t.Errorf("expected 10, got %d", cfg.MinConnections)
+	}
+}
+
+// TestConfig_PoolIdleTimeRefused pins that an idle limit is refused: the SDK
+// pool can limit a connection's age only, which is a different limit.
+func TestConfig_PoolIdleTimeRefused(t *testing.T) {
+	for _, idle := range []time.Duration{time.Minute, -1} {
+		cfg := &Config{
+			Transport: TransportGRPC,
+			Address:   "localhost:10443",
+			TLS:       &TLSConfig{CACert: testCACertPath},
+			Pool:      &PoolConfig{MinConnections: 1, MaxConnections: 2, MaxIdleTime: idle},
 		}
-		if cfg.MaxIdleTime != 5*time.Minute {
-			t.Errorf("expected 5m, got %v", cfg.MaxIdleTime)
+		if err := cfg.Validate(); !errors.Is(err, errPoolIdleTime) {
+			t.Errorf("max_idle_time %s: expected errPoolIdleTime, got %v", idle, err)
 		}
-	})
+	}
 }
 
 // =============================================================================
@@ -1325,6 +1380,90 @@ func TestAdapter_StartWithGRPCTransport(t *testing.T) {
 	}
 	if adapter.Client() != quicbaas.Client(mockClient) {
 		t.Error("expected Client() to return mock client")
+	}
+}
+
+// closeFailsOnce is a client whose first Close fails.
+type closeFailsOnce struct {
+	quicbaas.Client
+	closes int
+}
+
+func (c *closeFailsOnce) Close() error {
+	c.closes++
+	if c.closes == 1 {
+		return errors.New("close failed")
+	}
+	return nil
+}
+
+// TestAdapter_StopRetriesAFailedClose pins that the adapter counts as closed
+// only once its client closed.
+func TestAdapter_StopRetriesAFailedClose(t *testing.T) {
+	adapter, err := NewAdapter(DefaultConfig(), logging.NewLogger(slog.LevelDebug, nil))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	client := &closeFailsOnce{Client: NewMockClient()}
+	adapter.client = client
+	adapter.started.Store(true)
+
+	if err := adapter.Stop(context.Background()); err == nil {
+		t.Fatal("expected the close error")
+	}
+	if adapter.IsClosed() {
+		t.Fatal("the adapter counts as closed after a failed close")
+	}
+	for range 2 { // the third stop has nothing left to close
+		if err := adapter.Stop(context.Background()); err != nil {
+			t.Fatalf("later stop: %v", err)
+		}
+	}
+	if client.closes != 2 || !adapter.IsClosed() {
+		t.Fatalf("closes = %d, closed = %v; want 2, true", client.closes, adapter.IsClosed())
+	}
+}
+
+// blockingClose is a client whose Close waits to be released.
+type blockingClose struct {
+	quicbaas.Client
+	closing, release chan struct{}
+}
+
+func (c *blockingClose) Close() error {
+	close(c.closing)
+	<-c.release
+	return nil
+}
+
+// TestAdapter_ClientDuringStop pins that a lookup made while the client closes
+// does not get that client.
+func TestAdapter_ClientDuringStop(t *testing.T) {
+	adapter, err := NewAdapter(DefaultConfig(), logging.NewLogger(slog.LevelDebug, nil))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	client := &blockingClose{Client: NewMockClient(), closing: make(chan struct{}), release: make(chan struct{})}
+	adapter.client = client
+	adapter.started.Store(true)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- adapter.Stop(context.Background()) }()
+	<-client.closing
+
+	found := make(chan quicbaas.Client, 1)
+	go func() { found <- adapter.Client() }()
+	select {
+	case got := <-found:
+		t.Fatalf("the lookup did not wait for the close: %v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(client.release)
+	if err := <-stopped; err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := <-found; got != nil {
+		t.Fatal("the lookup returned a closed client")
 	}
 }
 

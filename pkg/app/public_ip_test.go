@@ -168,9 +168,9 @@ func publicIPTestApp() *App {
 	return &App{Logger: logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)}
 }
 
-// TestDefaultStartMakesNoPublicIPLookup checks ruling 378 (a): with no
-// configuration, startup sends no request to the outside lookup service and
-// leaves the public addresses unset (#2572).
+// TestDefaultStartMakesNoPublicIPLookup checks that with no configuration
+// startup sends no request to the outside lookup service and leaves the
+// public addresses unset (#2572).
 func TestDefaultStartMakesNoPublicIPLookup(t *testing.T) {
 	_, v4Hits, v6Hits := countingLookupServer(t, "198.51.100.1", "2001:db8::20")
 	app := publicIPTestApp()

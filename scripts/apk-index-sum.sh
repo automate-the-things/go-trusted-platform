@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# apk-index-sum: v3 (ci-template v1.29, ruling 220(5); v2 ruling 901) — one
+# apk-index-sum: v3 (ci-template v1.29) — one
 # checksum of the Alpine package indexes the devcontainer build resolves
 # against.
 #
@@ -24,7 +24,7 @@
 #
 # Prints a sha256 over each base image's name, repository list and index
 # checksums, or `none` when no base image has apk. v2: a pool build fetches its
-# packages through the LAN apk mirror (DEVCACHE_APK_MIRROR, ruling 886), so the
+# packages through the LAN apk mirror (DEVCACHE_APK_MIRROR), so the
 # probe fetches the indexes through it too, with the build's own apk-mirror.sh
 # from beside this script; unset, as on a hosted runner, the
 # indexes come from the public repositories. apk names each index file after

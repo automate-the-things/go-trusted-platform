@@ -54,6 +54,13 @@ func (r *installRecordingTPM) ProvisionIDevIDCert(cert *x509.Certificate) error 
 	return nil
 }
 
+func (r *installRecordingTPM) IDevIDCertificate() (*x509.Certificate, error) {
+	if r.installed != nil {
+		return r.installed, nil
+	}
+	return r.idevIDTestTPM.IDevIDCertificate()
+}
+
 // chainFixture is an IDevID service that keeps chains in dir, and a device
 // certificate with the two certificates above it.
 type chainFixture struct {
@@ -77,14 +84,21 @@ func newChainFixture(t *testing.T) *chainFixture {
 // Every call uses the same names and new keys.
 func issueDeviceChain(t *testing.T) (root, intermediate, device *x509.Certificate) {
 	t.Helper()
-	issue := func(serial int64, cn string, isCA bool, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+	return issueDeviceChainUntil(t, time.Now().Add(time.Hour))
+}
+
+// issueDeviceChainUntil is issueDeviceChain with an intermediate that expires
+// at intermediateEnd.
+func issueDeviceChainUntil(t *testing.T, intermediateEnd time.Time) (root, intermediate, device *x509.Certificate) {
+	t.Helper()
+	issue := func(serial int64, cn string, isCA bool, end time.Time, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
 		template := &x509.Certificate{
 			SerialNumber:          big.NewInt(serial),
 			Subject:               pkix.Name{CommonName: cn},
 			NotBefore:             time.Now().Add(-time.Hour),
-			NotAfter:              time.Now().Add(time.Hour),
+			NotAfter:              end,
 			IsCA:                  isCA,
 			BasicConstraintsValid: true,
 			KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -98,9 +112,10 @@ func issueDeviceChain(t *testing.T) (root, intermediate, device *x509.Certificat
 		require.NoError(t, err)
 		return cert, key
 	}
-	root, rootKey := issue(1, "Device Root CA", true, nil, nil)
-	intermediate, intermediateKey := issue(2, "Device Intermediate CA", true, root, rootKey)
-	device, _ = issue(3, "device-1", false, intermediate, intermediateKey)
+	end := time.Now().Add(time.Hour)
+	root, rootKey := issue(1, "Device Root CA", true, end, nil, nil)
+	intermediate, intermediateKey := issue(2, "Device Intermediate CA", true, intermediateEnd, root, rootKey)
+	device, _ = issue(3, "device-1", false, end, intermediate, intermediateKey)
 	return root, intermediate, device
 }
 

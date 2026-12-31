@@ -66,6 +66,7 @@ Examples:
 	cmd.AddCommand(newIDevIDCSRCommand(getFlags))
 	cmd.AddCommand(newIDevIDInstallCommand(getFlags))
 	cmd.AddCommand(newIDevIDCertCommand(getFlags))
+	cmd.AddCommand(newIDevIDChainCommand(getFlags))
 	cmd.AddCommand(NewLDevIDCommand(getFlags))
 
 	return cmd
@@ -352,6 +353,39 @@ func runIDevIDCert(flags *cli.CommonFlags) error {
 		return err
 	}
 	return runIDevIDCertWithClient(&baseCommandAdapter{base: base})
+}
+
+// =============================================================================
+// IDevID Chain Command
+// =============================================================================
+
+func newIDevIDChainCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "chain",
+		Short: "Get the IDevID certificate chain and the server's verdict on it",
+		Long: `Get the IDevID certificate, its issuers up to the root, and the server's
+verdict on them.
+
+The verdict is one of:
+  - valid: every certificate checks out and the root is one the platform trusts
+  - invalid: the first certificate that fails, counted from the root, and why
+  - incomplete: an issuer is not known; the known certificates are listed
+
+A chain that is invalid or incomplete is an answer: the command exits with 0.
+Scripts read verdict.status in the JSON output.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runIDevIDChain(getFlags())
+		},
+	}
+}
+
+func runIDevIDChain(flags *cli.CommonFlags) error {
+	base, err := cli.NewBaseCommand(flags)
+	if err != nil {
+		return err
+	}
+	return runIDevIDChainWithClient(&baseCommandAdapter{base: base})
 }
 
 // =============================================================================
