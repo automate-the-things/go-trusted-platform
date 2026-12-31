@@ -1,6 +1,6 @@
 # Cloud Compute Providers
 
-> **Status: REFERENCE** · Last verified: 2026-12-29
+> **Status: REFERENCE** · Last verified: 2026-12-31
 > The cloud compute providers: build tags, capabilities, attestation and configuration.
 
 The compute module manages TPM-enabled instances on local and cloud backends
@@ -250,7 +250,7 @@ change: read the provider's current page before you choose an instance.
 | Nitro families with NitroTPM | vTPM, UEFI measured boot | TPM quote; the NitroTPM attestation document under the Nitro attestation PKI. The EK public key comes by API only; no EK certificate found (**TBC**) | Own UEFI image; PCR 0 and 1 are AWS constants. Firmware: no | Measured boot |
 | `m6a`, `c6a`, `r6a` with SEV-SNP, in the sizes AWS lists | AMD SEV-SNP (Milan) | Raw report from the guest device, signed by a VLEK that AMD issued to AWS (a VCEK on Dedicated Hosts). NitroTPM can be added and stays outside the SNP boundary (**TBC**: nothing binds it into the report) | Own image. The firmware is AWS's: its source is published, the build is reproducible and the launch measurement can be computed | Confidential |
 | AMD SEV without SNP; Intel TDX | Not offered (**TBC**: AWS documents SEV-SNP only) | None | Not applicable | Unsuitable |
-| Families that are not on the NitroTPM list, and bare-metal sizes | No NitroTPM | None | Not applicable | Unsuitable |
+| Families that are not on the NitroTPM list, bare-metal sizes, and any instance on AWS Outposts, in a Local Zone or in a Wavelength Zone | No NitroTPM | None | Not applicable | Unsuitable |
 | Nitro Enclaves | Hypervisor-isolated enclave, no report signed by the processor vendor | Document signed under the Nitro PKI; debug mode gives all-zero PCRs | Own enclave image | Measured boot (provider-signed) |
 
 SEV-SNP is chosen at launch and cannot be combined with Nitro Enclaves. The `aws`
@@ -261,6 +261,8 @@ Sources: [SEV-SNP](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sev-snp.h
 [firmware source](https://github.com/aws/uefi),
 [NitroTPM requirements](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-prerequisites.html),
 [NitroTPM attestation document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-content.html),
+[its signing chain](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html),
+[NitroTPM endorsement key](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/retrieve-ekpub.html),
 [Nitro Enclaves attestation](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html).
 
 ### Google Cloud instances
@@ -287,13 +289,15 @@ Sources: [supported configurations](https://docs.cloud.google.com/confidential-c
 | Family | Technology | Evidence in the guest | Own image / firmware | Tier |
 |---|---|---|---|---|
 | Trusted Launch (generation 2) | vTPM, Secure Boot | TPM quote; the AK certificate chains to Microsoft's published Azure Virtual TPM root CA | Own image through the gallery. Firmware: no | Measured boot |
-| `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Qualified images; own firmware not offered (**TBC**); no reproducible measurement of the paravisor found (**TBC**) | Confidential, with Microsoft's paravisor in the trusted base |
+| `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Own image through the gallery, from a generation 2 image definition marked for confidential VMs, or one of Microsoft's qualified images. Own firmware not offered (**TBC**). Microsoft publishes the source of a paravisor, OpenHCL, but no measurement of the build that Azure runs was found (**TBC**) | Confidential, with Microsoft's paravisor in the trusted base |
 | `DCesv6`, `DCedsv6`, `ECesv6`, `ECedsv6` | Intel TDX (Emerald Rapids) | As above, but the NV index holds a TD report, which is not a signed quote. The guest sends the TD report to the instance metadata service, as Microsoft's attestation tool does, and gets the TD quote back; the quote chains to Intel through a PCK certificate | As above | Confidential, with the same caveat |
 | Generation 1 machines and the families without Trusted Launch or a confidential type | No vTPM | None | Not applicable | Unsuitable |
 
 Sources: [confidential VM options](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-machine-options),
 [guest attestation design](https://learn.microsoft.com/en-us/azure/confidential-computing/guest-attestation-confidential-virtual-machines-design),
 [vTPM in confidential VMs](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-tpms-in-azure-confidential-vm),
+[custom images for confidential VMs](https://learn.microsoft.com/en-us/azure/confidential-computing/how-to-create-custom-image-confidential-vm),
+[OpenHCL](https://openvmm.dev/guide/user_guide/openhcl.html),
 [TD quote request in Microsoft's attestation tool](https://github.com/Azure/cvm-attestation-tools/blob/main/cvm-attestation/src/imds_client.py),
 [Trusted Launch](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch),
 [Trusted Launch certificates](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch-faq#certificates).
@@ -340,9 +344,10 @@ report signed by the processor vendor.
 - Whether AWS issues an EK certificate for NitroTPM, and whether NitroTPM can be
   bound into an SEV-SNP report.
 - Whether AWS offers Intel TDX: its documentation describes SEV-SNP only.
-- A list of the Shielded VM machine types.
-- A reproducible measurement of Azure's paravisor, and whether Azure accepts a
-  customer's firmware.
+- A list of the Shielded VM machine types: Google's page names only what is
+  excluded.
+- A measurement of the paravisor build that Azure runs, and whether Azure accepts
+  a customer's firmware.
 
 ## Configuration
 
