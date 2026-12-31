@@ -180,13 +180,23 @@ in [`docs/barrier/`](../barrier/user.md#tenant-barriers).
 platformctl tenant barrier init tenant-a
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
-platformctl tenant barrier unseal tenant-a --key-hex <key>
+platformctl tenant barrier unseal tenant-a
+```
+
+`init` and `unseal` ask for the passphrase at the terminal. To unseal with key
+bytes instead, name a key file with `--key-file`, or `-` for standard input. A
+key held as hex or base64 text becomes a key file with one line:
+
+```bash
+(umask 077; xxd -r -p tenant-a.hex > tenant-a.key)      # from hex
+(umask 077; base64 -d tenant-a.b64 > tenant-a.key)      # from base64
+platformctl tenant barrier unseal tenant-a --key-file tenant-a.key
 ```
 
 Two things to know:
 
-**Do not type unseal keys into an interactive shell.** They land in shell
-history and in the process table.
+**Do not type an unseal key as part of a command.** It lands in shell history and
+in the process table. No flag of `unseal` takes the key itself.
 
 **The daemon does not configure per-tenant barriers.** All four commands return
 an error until it does: `init` and `unseal` say that the tenant barrier client is
