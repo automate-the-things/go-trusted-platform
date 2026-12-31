@@ -50,6 +50,40 @@ func newTenantProfileHandlers(t *testing.T, tenantID string) (TemplateCRUDHandle
 	return NewTemplateHandler(logging.DefaultLogger(), &mockResponseWriter{}, held, profiles, nil), crud, templates, profiles
 }
 
+// TestTenantProfileService_FindProfileForDevice: a device is resolved among the
+// caller's profiles, whatever another tenant's profiles fit.
+func TestTenantProfileService_FindProfileForDevice(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, profiles := newTenantProfileHandlers(t, "tenant-a")
+	held := NewTenantProfileService(profiles, "system", func(context.Context) (string, error) { return "tenant-a", nil })
+	certPEM := newEKCertPEMForWebserviceTest(t)
+	ekSerial, err := entities.EKSerialFromCertPEM(certPEM)
+	require.NoError(t, err)
+	rules := &entities.ProfileMatchRules{SerialPrefix: "NODE-"}
+	for _, profile := range []*entities.DeviceProfile{
+		{ID: 11, TenantID: "tenant-b", Name: "foreign-bound", EKSerial: ekSerial},
+		{ID: 12, TenantID: "tenant-b", Name: "foreign-rules", MatchRules: rules},
+		{ID: 13, TenantID: "tenant-a", Name: "own-rules", MatchRules: rules},
+	} {
+		require.NoError(t, profiles.Save(ctx, profile))
+	}
+	dev := &entities.Device{ID: 7, Serial: "NODE-7", EKCert: certPEM}
+
+	found, err := held.FindProfileForDevice(ctx, dev)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(13), found.ID)
+
+	require.NoError(t, profiles.Save(ctx, &entities.DeviceProfile{ID: 14, TenantID: "tenant-a", Name: "own-bound", EKSerial: ekSerial}))
+	found, err = held.FindProfileForDevice(ctx, dev)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(14), found.ID, "the EK serial decides before the match rules")
+
+	_, err = held.FindProfileForDevice(ctx, &entities.Device{ID: 8, Serial: "OTHER-8"})
+	assert.Equal(t, devicepkg.ErrNoProfileForDevice{DeviceID: 8, Serial: "OTHER-8"}, err)
+	_, err = held.FindProfileForDevice(ctx, nil)
+	assert.Equal(t, devicepkg.ErrDeviceRequired{}, err)
+}
+
 func decodeProfileResponse(t *testing.T, rec *httptest.ResponseRecorder) ProfileFullResponse {
 	t.Helper()
 	var resp ProfileFullResponse

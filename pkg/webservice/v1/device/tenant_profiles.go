@@ -314,21 +314,32 @@ func (s *tenantProfileService) FindMatchingProfile(ctx context.Context, macAddr,
 	})
 }
 
-// FindProfileForDevice resolves the profile of a registered device. Another
-// tenant's profile is answered as none.
+// FindProfileForDevice returns the caller's profile of a registered device, in
+// the order device.ProfileService.FindProfileForDevice resolves one: the
+// serial of its EK certificate, then the match rules.
 func (s *tenantProfileService) FindProfileForDevice(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
-	caller, err := s.callerFor(ctx, "")
+	if dev == nil {
+		return nil, device.ErrDeviceRequired{}
+	}
+	profiles, err := s.own(ctx)
 	if err != nil {
 		return nil, err
 	}
-	profile, err := s.DeviceProfileService.FindProfileForDevice(ctx, dev)
-	if err != nil {
-		return nil, err
+	// As in device.ProfileService: a stored EK certificate that does not parse
+	// names no EK, and the match rules decide.
+	ekSerial := ""
+	if serial, err := entities.EKSerialFromCertPEM(dev.EKCert); err == nil {
+		ekSerial = serial
 	}
-	if !slices.Contains(tenantsOf(s.systemTenantID, caller), profile.TenantID) {
-		return nil, device.ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial}
+	for _, fits := range []func(*entities.DeviceProfile) bool{
+		func(p *entities.DeviceProfile) bool { return ekSerial != "" && strings.EqualFold(p.EKSerial, ekSerial) },
+		func(p *entities.DeviceProfile) bool { return quicbaas.ProfileRulesMatch(p, "", dev.Serial, dev.Model) },
+	} {
+		if i := slices.IndexFunc(profiles, fits); i >= 0 {
+			return profiles[i], nil
+		}
 	}
-	return adopted(profile, caller), nil
+	return nil, device.ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: ekSerial}
 }
 
 // FindConfigForDevice returns the caller's profile for a booting machine, in
