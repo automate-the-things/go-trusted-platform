@@ -2410,32 +2410,17 @@ func TestDeviceErrorStatus(t *testing.T) {
 	}
 }
 
-func TestContains(t *testing.T) {
-	t.Run("returns true when string contains substring", func(t *testing.T) {
-		assert.True(t, contains("hello world", "world"))
-		assert.True(t, contains("hello world", "hello"))
-		assert.True(t, contains("HELLO WORLD", "hello"))
-	})
-
-	t.Run("returns false when string does not contain substring", func(t *testing.T) {
-		assert.False(t, contains("hello", "world"))
-	})
-
-	t.Run("returns true for exact match", func(t *testing.T) {
-		assert.True(t, contains("hello", "hello"))
-	})
-}
-
-func TestContainsSubstring(t *testing.T) {
-	t.Run("case insensitive search", func(t *testing.T) {
-		assert.True(t, containsSubstring("Hello World", "world"))
-		assert.True(t, containsSubstring("Hello World", "WORLD"))
-		assert.True(t, containsSubstring("HELLO WORLD", "hello"))
-	})
-
-	t.Run("returns false for no match", func(t *testing.T) {
-		assert.False(t, containsSubstring("hello", "xyz"))
-	})
+// The text of an error never decides its status, in any letter case.
+func TestDeviceErrorStatus_TextDoesNotDecide(t *testing.T) {
+	for _, text := range []string{
+		"not found", "device not found", "DEVICE NOT FOUND",
+		"already exists", "device already exists", "Device Already Exists",
+		"invalid device ID",
+	} {
+		t.Run(text, func(t *testing.T) {
+			assert.Equal(t, http.StatusInternalServerError, deviceErrorStatus(errors.New(text)))
+		})
+	}
 }
 
 // =============================================================================

@@ -1105,21 +1105,8 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, in
 
 	// NOTE: CA loading is intentionally NOT done here.
 	// Some commands require the platform not be fully initialized.
-	// Commands that need the CA (like webservice) should call LoadCA() explicitly.
+	// Commands that need the CA (like webservice) call LoadOrInitCA explicitly.
 	// This matches the original go-trusted-platform behavior.
-	// if app.CA == nil {
-	// 	if err := app.LoadCA(soPIN, userPIN); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if app.ACMEClient == nil {
-	// 	if err := app.InitACMEClient(); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if err := app.InitWebServices(); err != nil {
-	// 	return nil, err
-	// }
 
 	// Start the device liveness reporter LAST, once every fallible
 	// initialization step above has succeeded — starting it earlier

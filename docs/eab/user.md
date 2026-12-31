@@ -189,7 +189,8 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/cleanup \
   -H "Content-Type: application/json" -d '{"tenant_id": "platform"}'
 ```
 
-Cleanup deletes the expired credentials permanently.
+Cleanup deletes the expired credentials of your own tenant permanently. Each
+tenant runs its own.
 
 There is no background expiry job. Expired credentials sit in the store,
 correctly refusing to validate, until something calls cleanup.
@@ -274,10 +275,10 @@ HMAC key, and so do the QR code and the enrollment URL.
 
 **You see only your own tenant.** If you leave out `tenant_id`, the platform
 uses your tenant. If you name another tenant, or a credential of another
-tenant, the call is refused. The exceptions are the platform's system tenant and
-an operator on the local Unix socket (root, or the user the daemon runs as): they
-may name any tenant, and leaving out `tenant_id` in a list or a cleanup means
-every tenant.
+tenant, the call is refused. The same holds for the platform's system tenant. An
+operator on the local Unix socket (root, or the user the daemon runs as) works in
+the system tenant, and is refused when the daemon has no system tenant
+configured. A list or a cleanup covers one tenant only.
 
 ---
 

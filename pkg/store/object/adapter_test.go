@@ -26,7 +26,7 @@ func TestXKMSObjectAdapter_Read(t *testing.T) {
 	logger := logging.DefaultLogger()
 	storage := NewMemoryClient()
 
-	store, err := NewObjectStore(logger, storage, "tmp/testdata", nil)
+	store, err := NewObjectStore(logger, storage, t.TempDir(), nil)
 	assert.Nil(t, err)
 
 	adapter := NewXKMSObjectAdapter(store)
@@ -54,7 +54,7 @@ func TestXKMSObjectAdapter_Write(t *testing.T) {
 	logger := logging.DefaultLogger()
 	storage := NewMemoryClient()
 
-	store, err := NewObjectStore(logger, storage, "tmp/testdata", nil)
+	store, err := NewObjectStore(logger, storage, t.TempDir(), nil)
 	assert.Nil(t, err)
 
 	adapter := NewXKMSObjectAdapter(store)
@@ -78,7 +78,7 @@ func TestXKMSObjectAdapter_Delete(t *testing.T) {
 	logger := logging.DefaultLogger()
 	storage := NewMemoryClient()
 
-	store, err := NewObjectStore(logger, storage, "tmp/testdata", nil)
+	store, err := NewObjectStore(logger, storage, t.TempDir(), nil)
 	assert.Nil(t, err)
 
 	adapter := NewXKMSObjectAdapter(store)
@@ -107,7 +107,7 @@ func TestNewXKMSObjectAdapter(t *testing.T) {
 	logger := logging.DefaultLogger()
 	storage := NewMemoryClient()
 
-	store, err := NewObjectStore(logger, storage, "tmp/testdata", nil)
+	store, err := NewObjectStore(logger, storage, t.TempDir(), nil)
 	assert.Nil(t, err)
 
 	adapter := NewXKMSObjectAdapter(store)

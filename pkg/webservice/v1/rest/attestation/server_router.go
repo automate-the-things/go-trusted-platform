@@ -164,7 +164,8 @@ func (r *AttestationServerRouter) listManifests(w http.ResponseWriter, req *http
 			r.respWriter.Error400(w, req, fmt.Errorf("invalid %s: %w", bound.name, err))
 			return
 		}
-		// The bound keeps full nanosecond precision (#1686, ruling 673).
+		// The bound keeps full nanosecond precision: cut to the second, it
+		// would add or drop manifests stored within that second (#1686).
 		bound.set(timestamppb.New(t))
 	}
 	resp, err := r.server.ListManifests(req.Context(), pbReq)

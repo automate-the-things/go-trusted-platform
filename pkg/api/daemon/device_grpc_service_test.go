@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -2250,7 +2252,7 @@ func TestDeviceGRPCService_toGRPCError(t *testing.T) {
 	})
 
 	t.Run("already exists error", func(t *testing.T) {
-		err := errors.New("device already exists")
+		err := &device.WrappedError{Msg: "failed to save device", Err: sdkerrors.NewAlreadyExists("kv.Put", "device already exists")}
 		result := svc.toGRPCError(err)
 		st, ok := status.FromError(result)
 		require.True(t, ok)
@@ -2272,29 +2274,60 @@ func TestDeviceGRPCService_toGRPCError(t *testing.T) {
 	})
 }
 
-func TestContainsSubstring(t *testing.T) {
-	assert.True(t, containsSubstring("hello world", "world"))
-	assert.True(t, containsSubstring("hello", "hello"))
-	assert.False(t, containsSubstring("hello", "world"))
-	assert.False(t, containsSubstring("hi", "hello"))
-}
-
-func TestContains(t *testing.T) {
-	assert.True(t, contains("hello world", "world"))
-	assert.True(t, contains("hello", "hello"))
-	assert.False(t, contains("hello", "world"))
-	assert.False(t, contains("hi", "hello"))
-}
-
 func TestContainsNotFound(t *testing.T) {
 	assert.True(t, containsNotFound("device not found"))
 	assert.True(t, containsNotFound("failed to get device"))
 	assert.False(t, containsNotFound("device created"))
+
+	assert.True(t, containsNotFound("not found"), "the whole text")
+	assert.True(t, containsNotFound("not found: device 7"), "at the start")
+	assert.True(t, containsNotFound("device 7 not found in store"), "in the middle")
+	assert.False(t, containsNotFound("found"), "shorter than the text looked for")
+	assert.False(t, containsNotFound(""))
 }
 
-func TestContainsAlreadyExists(t *testing.T) {
-	assert.True(t, containsAlreadyExists("device already exists"))
-	assert.False(t, containsAlreadyExists("device not found"))
+// The type of a conflict decides AlreadyExists, never its text.
+func TestDeviceStatusError_AlreadyExistsIsTyped(t *testing.T) {
+	storeConflict := sdkerrors.NewAlreadyExists("kv.Put", "key is taken")
+	cases := []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"taken serial", device.ErrDeviceSerialExists{Serial: "SN1"}, codes.AlreadyExists},
+		{"taken serial that reads like a miss", device.ErrDeviceSerialExists{Serial: "not found"}, codes.AlreadyExists},
+		{"store conflict", storeConflict, codes.AlreadyExists},
+		{"store conflict under a service error", &device.WrappedError{Msg: "failed to save device", Err: storeConflict}, codes.AlreadyExists},
+		{"fault that says already exists", errors.New("lock file already exists"), codes.Internal},
+		{"miss", errors.New("device not found"), codes.NotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, status.Code(deviceStatusError(tc.err)))
+		})
+	}
+}
+
+// A create and an update that name a serial another device holds answer
+// AlreadyExists through the real device service.
+func TestDeviceGRPCService_TakenSerialIsAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	devices, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	svc := NewDeviceGRPCService(devices, newMockProfileService(), nil)
+
+	_, err = svc.CreateDevice(ctx, &platformv1.CreateDeviceRequest{Device: &platformv1.Device{Id: 1, Serial: "SN-1"}})
+	require.NoError(t, err)
+	_, err = svc.CreateDevice(ctx, &platformv1.CreateDeviceRequest{Device: &platformv1.Device{Id: 2, Serial: "SN-2"}})
+	require.NoError(t, err)
+
+	_, err = svc.CreateDevice(ctx, &platformv1.CreateDeviceRequest{Device: &platformv1.Device{Id: 3, Serial: "SN-1"}})
+	assert.Equal(t, codes.AlreadyExists, status.Code(err), "create: %v", err)
+
+	_, err = svc.UpdateDevice(ctx, &platformv1.UpdateDeviceRequest{Device: &platformv1.Device{Id: 2, Serial: "SN-1"}})
+	assert.Equal(t, codes.AlreadyExists, status.Code(err), "update: %v", err)
 }
 
 // FindProfileForDevice mirrors the real resolver's precedence: a profile
