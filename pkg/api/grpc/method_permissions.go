@@ -735,6 +735,9 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/DisableUser":           scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPrivilege":      scope(bmc, admin),
 		"/platform.v1.BMCService/Provision":             scope(bmc, admin),
+		// The console confers what the machine's own console confers, so it
+		// has a permission of its own that no other one implies.
+		"/platform.v1.BMCService/AttachConsole": scope(bmc, "console"),
 
 		// ---------------------------------------------------------------------
 		// Barrier (BarrierService). The barrier lifecycle is go-qrdb's seal
