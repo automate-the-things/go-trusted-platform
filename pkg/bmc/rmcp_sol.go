@@ -438,13 +438,10 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 	defer sol.releasePin()
 
 	// Signal the receive loop to stop, and wait for it to give the socket
-	// back (its current read returns within the session timeout) so the
-	// Deactivate Payload response below is read by Send, not swallowed by
-	// the loop as a non-SOL datagram.
+	// back so the Deactivate Payload response below is read by Send, not
+	// swallowed by the loop as a non-SOL datagram.
 	close(sol.done)
-	if sol.loopDone != nil {
-		<-sol.loopDone
-	}
+	sol.waitLoop()
 
 	// Best-effort deactivate: skip if the underlying connection is gone.
 	if sol.session.conn != nil && !sol.session.closed.Load() {
@@ -466,6 +463,32 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 
 	sol.logger.Info("bmc: SOL payload deactivated")
 	return nil
+}
+
+// solLoopWake is how often waitLoop ends the read of the receive loop.
+const solLoopWake = 10 * time.Millisecond
+
+// waitLoop returns once the receive loop has returned. It ends the loop's
+// current read, which otherwise lasts for the session timeout. The loop can set
+// the deadline of one more read after that, so waitLoop repeats until it ends.
+func (sol *SOLSession) waitLoop() {
+	if sol.loopDone == nil {
+		return
+	}
+	conn := sol.session.conn
+	wake := time.NewTicker(solLoopWake)
+	defer wake.Stop()
+	for {
+		if conn != nil {
+			// The error is of a closed socket, whose read has ended.
+			_ = conn.SetReadDeadline(time.Now())
+		}
+		select {
+		case <-sol.loopDone:
+			return
+		case <-wake.C:
+		}
+	}
 }
 
 // Close deactivates the SOL payload and cleans up resources.

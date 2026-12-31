@@ -23,8 +23,9 @@
 // The simulator is NOT a fully conformant BMC -- it supports only the
 // handful of commands the platform's IPMI client exercises. It is
 // sufficient for functional testing; production code paths that
-// require features not implemented here (SOL, SEL, FRU, sensor data,
-// etc.) must target real hardware or extend the simulator.
+// require features not implemented here (SEL, sensor data, etc.) must
+// target real hardware or extend the simulator. Its serial console has
+// no machine behind it: it sends back what is typed.
 //
 // Thread safety:
 //
@@ -167,6 +168,10 @@ type Simulator struct {
 	// valid user IDs are 1-15.
 	userMu sync.RWMutex
 	users  [userTableSize]userEntry
+
+	// console is the state of the serial console. Only the serve
+	// goroutine touches it.
+	console consoleState
 }
 
 // New constructs a Simulator with the given options. The UDP socket
@@ -193,6 +198,7 @@ func New(opts Options) (*Simulator, error) {
 
 	sim.initUserTable()
 	sim.registerUserHandlers()
+	sim.registerConsoleHandlers()
 
 	return sim, nil
 }
@@ -304,6 +310,10 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 		return nil
 	}
 
+	if isAuthCapabilitiesRequest(packet) {
+		return authCapabilitiesResponse()
+	}
+
 	payloadType := packet[5] & 0x3F
 	isEncrypted := packet[5]&0x80 != 0
 	isAuthenticated := packet[5]&0x40 != 0
@@ -317,10 +327,47 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 		return s.handleRAKP3(packet)
 	case bmc.PayloadTypeIPMI:
 		return s.handleIPMI(packet, isEncrypted, isAuthenticated)
+	case bmc.PayloadTypeSOL:
+		return s.handleSOL(packet, isEncrypted)
 	default:
 		s.logger.Debug("rmcpsim: unknown payload type", "type", payloadType)
 		return nil
 	}
+}
+
+// The IPMI 1.5 envelope of a request outside a session: RMCP(4) + auth type(1)
+// + sequence(4) + session ID(4) + message length(1), then the IPMI message.
+const (
+	ipmi15HeaderSize     = 14
+	ipmi15RequestSize    = ipmi15HeaderSize + 9
+	ipmi15AuthTypeOffset = 4
+)
+
+// isAuthCapabilitiesRequest reports whether packet is the Get Channel
+// Authentication Capabilities request a client sends before it opens a session.
+func isAuthCapabilitiesRequest(packet []byte) bool {
+	return len(packet) == ipmi15RequestSize &&
+		packet[ipmi15AuthTypeOffset] == 0 &&
+		packet[ipmi15HeaderSize+1] == bmc.NetFnApp<<2 &&
+		packet[ipmi15HeaderSize+5] == bmc.CmdGetAuthCapabilities
+}
+
+// authCapabilitiesResponse says that the BMC takes IPMI 2.0 sessions (IPMI 2.0
+// Table 22-15).
+func authCapabilitiesResponse() []byte {
+	msg := []byte{
+		0x81, (bmc.NetFnApp + 1) << 2, 0, // rqAddr, netFn, checksum
+		0x20, 0, bmc.CmdGetAuthCapabilities, ccSuccess, // rsAddr, rsSeq, command, completion code
+		0x01, 0x80, 0x04, 0x02, // channel, IPMI 2.0 extended data, named users, IPMI 2.0
+		0, 0, 0, 0, // OEM ID and data
+		0, // checksum
+	}
+	msg[2] = bmc.IPMIChecksum(msg[:2])
+	msg[len(msg)-1] = bmc.IPMIChecksum(msg[3 : len(msg)-1])
+	header := make([]byte, ipmi15HeaderSize, ipmi15HeaderSize+len(msg))
+	header[0], header[2], header[3] = bmc.RMCPVersion, 0xFF, bmc.RMCPClassIPMI
+	header[ipmi15HeaderSize-1] = byte(len(msg))
+	return append(header, msg...)
 }
 
 // handleOpenSession handles Open Session Request and returns Open
