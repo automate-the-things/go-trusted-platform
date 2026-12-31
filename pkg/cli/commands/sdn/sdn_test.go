@@ -41,7 +41,7 @@ func TestNewCommandSubcommands(t *testing.T) {
 
 	expectedSubs := []string{
 		"bridge", "port", "flow", "vlan",
-		"overlay", "gateway", "ipam", "policy", "zone",
+		"overlay", "gateway", "ipam", "policy", "topology", "zone",
 	}
 
 	commands := cmd.Commands()

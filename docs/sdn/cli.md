@@ -21,6 +21,8 @@ not to SDN proper**, and are documented in [`docs/gateway/cli.md`](../gateway/cl
 | `overlay` | SDN — this document (§8) |
 | `gateway` (with `lb`, `nat64`, `perf` beneath it), `ipam` | Edge gateway — [`docs/gateway/`](../gateway/) |
 
+`platformctl sdn topology` is a command of its own beside the subgroups ([below](#platformctl-sdn-topology)).
+
 **There is no top-level `platformctl gateway` command.** The gateway CLI lives
 under `platformctl sdn gateway`. `pkg/cli/commands/root.go` registers `sdn`,
 `proxy` and `switch` as top-level groups; `gateway` is not among them.
@@ -315,6 +317,39 @@ platformctl sdn zone create --name lab-dns --offset 10 --port-class gateway \
   --allow-to control-plane:dns --reason "lab resolver" --approved-by owner
 platformctl sdn zone update --name storage --isolate --allow-to storage:nvme-tcp
 platformctl sdn zone delete --name lab
+```
+
+### `platformctl sdn topology`
+
+Shows the network as it is built: every host of the cluster, its bridges and
+their ports, and the links between bridges and between hosts. It reads every page
+of the `GetNetworkTopology` call and needs `sdn:read`.
+
+| Flag | Type | Meaning |
+|---|---|---|
+| `--host` | string | Show one host, by its id: its bridges, its ports and the links with an end on it. A host that is not in the network is an error |
+
+The table output has four tables:
+
+| Table | Columns |
+|---|---|
+| Hosts | `HOST`, `NAME`, `STATE`, `READ AT` |
+| Bridges | `HOST`, `BRIDGE`, `PORTS`, `FLOWS` |
+| Ports | `HOST`, `BRIDGE`, `PORT`, `TYPE`, `STATE`, `VLAN`, `KIND`, `INSTANCE`, `TENANT` |
+| Links | `LINK`, `SEGMENT`, `STATE`, `END A`, `END B` |
+
+A cell with no value is `-`. An end is `host/bridge/port`, with a tunnel's address
+in brackets behind it; a part that is not known is `?`. A host whose record is more than 90 seconds old has the
+state `not_answering` and is shown with what it last had; `READ AT` says when that
+was, or `never`. `-o json` and `-o yaml` print the whole answer.
+
+A caller of a tenant sees only its own ports, with their bridges and hosts:
+`NAME`, `PORTS`, `FLOWS` and the addresses are `-` or left out
+([api.md](api.md#network-topology)).
+
+```bash
+platformctl sdn topology
+platformctl sdn topology --host 2 -o json
 ```
 
 ---

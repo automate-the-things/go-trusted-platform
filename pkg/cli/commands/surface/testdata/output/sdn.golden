@@ -38,6 +38,7 @@ print sdk/go/gen.IPAMPool
 print sdk/go/gen.IPAllocation
 print sdk/go/gen.LBStatus
 print sdk/go/gen.NAT64Status
+print sdk/go/gen.NetworkTopology
 print sdk/go/gen.NetworkZone
 print sdk/go/gen.OverlayStatus
 print sdk/go/gen.Policy
@@ -83,6 +84,7 @@ result sdk/go/gen.IPAMPool: sdk/go/gen.IPAMPool
 result sdk/go/gen.IPAllocation: sdk/go/gen.IPAllocation
 result sdk/go/gen.LBStatus: sdk/go/gen.LBStatus
 result sdk/go/gen.NAT64Status: sdk/go/gen.NAT64Status
+result sdk/go/gen.NetworkTopology: sdk/go/gen.NetworkTopology
 result sdk/go/gen.NetworkZone: sdk/go/gen.NetworkZone
 result sdk/go/gen.OverlayStatus: sdk/go/gen.OverlayStatus
 result sdk/go/gen.Policy: sdk/go/gen.Policy
@@ -295,6 +297,11 @@ type sdk/go/gen.NAT64Status
   last_reconcile google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
   last_error string omitempty
 
+type sdk/go/gen.NetworkTopology
+  hosts array of sdk/go/gen.TopologyHost omitempty
+  links array of sdk/go/gen.TopologyLink omitempty
+  pagination sdk/go/gen.PaginationResponse omitempty
+
 type sdk/go/gen.NetworkZone
   config sdk/go/gen.NetworkZoneConfig omitempty
   created_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
@@ -340,6 +347,12 @@ type sdk/go/gen.OverlayStatus
   healthy bool omitempty
   vxlan_port number omitempty
   underlay_mtu number omitempty
+
+type sdk/go/gen.PaginationResponse
+  page number omitempty
+  page_size number omitempty
+  total_pages number omitempty
+  total_items number omitempty
 
 type sdk/go/gen.Policy
   id string omitempty
@@ -575,6 +588,43 @@ type sdk/go/gen.SnapshotUplink
   priority number omitempty
   rule_count number omitempty
   tunnels array of string omitempty
+
+type sdk/go/gen.TopologyBridge
+  id string omitempty
+  name string omitempty
+  ports array of sdk/go/gen.TopologyPort omitempty
+  port_count number omitempty
+  flow_count number omitempty
+
+type sdk/go/gen.TopologyHost
+  id string omitempty
+  name string omitempty
+  state number omitempty
+  read_at google.golang.org/protobuf/types/known/timestamppb.Timestamp omitempty
+  bridges array of sdk/go/gen.TopologyBridge omitempty
+
+type sdk/go/gen.TopologyLink
+  kind number omitempty
+  segment number omitempty
+  state number omitempty
+  a sdk/go/gen.TopologyLinkEnd omitempty
+  b sdk/go/gen.TopologyLinkEnd omitempty
+
+type sdk/go/gen.TopologyLinkEnd
+  host_id string omitempty
+  bridge string omitempty
+  port string omitempty
+  address string omitempty
+
+type sdk/go/gen.TopologyPort
+  id string omitempty
+  name string omitempty
+  type string omitempty
+  status number omitempty
+  vlan number omitempty
+  instance_id string omitempty
+  instance_kind string omitempty
+  tenant_id string omitempty
 
 type sdk/go/gen.TunnelInfo
   local_vtep string omitempty

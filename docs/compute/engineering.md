@@ -1892,7 +1892,10 @@ launches swtpm whenever the instance holds one, so setting `instance.Config.TPME
 #### VM Exit
 
 A background goroutine waits for the QEMU process. When it exits, the goroutine
-stops swtpm and records the exit on the instance.
+stops swtpm and then records the exit on the instance. QEMU ends its swtpm when it
+quits, so the goroutine calls `Stop` on an swtpm that no longer runs too: that
+copies the TPM state back, and the VM can start again. Delete and `Close` do the
+same.
 
 #### Error Handling
 
@@ -1988,7 +1991,11 @@ When it does not fit, `Start` creates a private run directory with a short name
 
 - The state files are copied into it, and swtpm runs there with its socket
   (`s.sock`) and log
-- `Stop` copies the `tpm2-*` and `.lock` files back and removes the run directory
+- `Stop` copies the `tpm2-*` and `.lock` files back and removes the run
+  directory. After an swtpm that ended by itself, the next `Start` does the same
+- When the copy fails, `Stop` and `Start` return the error. The run directory
+  stays, because it holds the only copy of the newest state, and no swtpm starts
+  until the copy succeeds
 
 If that path is still too long, `Start` fails with `ErrSocketPathTooLong`; use a
 shorter compute work directory. swtpm never uses the system temporary directory.

@@ -2123,7 +2123,7 @@ lifecycle. No packet traverses userspace.
 
 | Feature | Implementation |
 |---|---|
-| VIP management | `tcp`/`udp` IPv4 VIPs, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
+| VIP management | `tcp`/`udp` VIPs with an IPv4 or an IPv6 address, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
 | Algorithms | `hash` and `round-robin`, both mapped to select-group `dp_hash` selection |
 | Session persistence | Per-connection stickiness via conntrack (committed DNAT state) |
 | Health probes | TCP connect probes with rise/fall hysteresis |
@@ -2197,6 +2197,48 @@ The load balancer's table-20 diverts (250, 260) outrank every NAT divert
 Each subsystem tears down only its own flows, by its own cookie-masked delete,
 and draws its own conntrack zones from the shared allocator, so VIP DNAT state
 never leaks into firewall verdicts.
+
+#### Address families
+
+The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows, with
+the same tables, priorities, zones and group range, and these names
+(`services/loadbalancer/family.go`):
+
+| IPv4 | IPv6 |
+|---|---|
+| `dl_type=0x0800` (`ip`) | `dl_type=0x86dd` |
+| `nw_src=B`, `nw_dst=VIP` | `ipv6_src=B`, `ipv6_dst=VIP` |
+| `nat(dst=B:P)`, `nat(src=VIP)` | `nat(dst=[B]:P)`, `nat(src=[VIP])` |
+
+- **A VIP has one address, and the address is its family.** A service with an
+  address of each family is two VIPs, each with its own backends and its own
+  probes, so the backends of one family can fail while the other family serves.
+- **A backend has the family of its VIP.** One of the other family is refused
+  with `ErrBackendFamily` at configuration validation, in `AddVIP` and in
+  `SetBackends`, before a flow is installed.
+- **An IPv6 VIP or backend is a unicast address that can be routed.** An
+  unspecified, loopback, multicast, link-local or IPv4-mapped address and an
+  address with a zone are refused with `ErrInvalidVIPAddress` or
+  `ErrInvalidBackend`.
+- **`hairpin-prefixes` holds prefixes of both families.** A VIP gets the table
+  28 flows of the prefixes of its own family.
+- **Both families share the two conntrack zones.** The key of a conntrack entry
+  includes the family.
+- **The key of a VIP** is `<protocol>/<address:port>`, with brackets around an
+  IPv6 address: `tcp/[2001:db8::10]:443`.
+- **Neighbor discovery passes untouched.** The diverts match TCP or UDP, so
+  ICMPv6 meets the table-20 miss.
+
+The service answers neither ARP nor neighbor solicitation for a VIP. A VIP is
+routed to the gateway, and a packet to it arrives with the gateway's MAC. The
+load balancer changes no MAC: the kernel of the gateway host forwards the
+translated packet to the backend, and the translated reply to the client. The
+host therefore needs, for each family it serves:
+
+- forwarding on (`net.ipv4.conf.all.forwarding`, `net.ipv6.conf.all.forwarding`);
+- no interface with the VIP's address;
+- for IPv4, no strict reverse-path filter on the interface of the backends: a
+  translated reply arrives there with the VIP as its source.
 
 #### Replies are reverse-translated
 
@@ -2373,7 +2415,7 @@ it is available for operational overrides.
 `gateway.LoadBalancerConfig` (`pkg/sdn/gateway/types.go`) validates the
 section as a whole: `health-check-interval` must be positive,
 `health-check-timeout` positive and shorter than the interval, `max-backends`
-positive, every `hairpin-prefixes` entry an IPv4 prefix
+positive, every `hairpin-prefixes` entry an IPv4 or an IPv6 prefix
 (`ErrInvalidHairpinPrefix`), and the declared `vips` a valid set. The
 service library itself defaults zero rise/fall/max-backends (2/3/64), but the
 section does not leave `max-backends` to that default. `bridge` optionally
@@ -2389,9 +2431,20 @@ assembly with `ErrSDNRequiredForService`; a runtime-less `Start` fails with
 `LBService()` accessors; with the service not running every one returns
 `ErrServiceNotActive`.
 
-`make integration-test-lb` runs `TestGroupLoadBalancer`
-(`test/integration/sdn/group_lb_test.go`) in the devcontainer against real
-Open vSwitch, kernel conntrack and network namespaces, with no platformd. The
+`make integration-test-lb` runs two tests in the devcontainer against real
+Open vSwitch, kernel conntrack and network namespaces, with no platformd. Each
+covers IPv4 and IPv6, and a container without IPv6 fails them.
+
+`TestGatewayLoadBalancer_AnswersOnBothFamilies`
+(`test/integration/sdn/gateway_lb_families_test.go`) starts a `gateway.Gateway`
+and adds nothing to its flows. The client and the backends are on networks of
+their own, and the host's kernel forwards between them. A TCP and a UDP service
+answer on an address of each family. The backends of one family then stop, and
+the test asserts that its VIPs no longer answer while those of the other family
+do.
+
+`TestGroupLoadBalancer` (`test/integration/sdn/group_lb_test.go`) runs the
+service alone, once per family, as the subtests `ipv4` and `ipv6`. The
 harness supplies only the table-0 hand-off and a table 30 that forwards a
 DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
@@ -2400,7 +2453,8 @@ exchange through a VIP, that a backend stays reachable directly on its service
 port, a hairpin handshake in which the backend sees the VIP as its peer, two
 services on one address reached from one source port, hairpin connections to
 two VIPs at once, each backend seeing its own VIP, and distribution,
-stickiness, prober-driven failover and fail-closed behaviour.
+stickiness, prober-driven failover and fail-closed behaviour. The IPv6 run also
+asserts that neighbor discovery passes between two backends.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
