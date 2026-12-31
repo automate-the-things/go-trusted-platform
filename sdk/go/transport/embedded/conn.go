@@ -34,6 +34,7 @@ type handlerFunc func(ctx context.Context, req interface{}) (interface{}, error)
 // gRPC method strings to in-process service handlers using O(1) map lookup.
 type embeddedClientConn struct {
 	handlers map[string]handlerFunc
+	streams  map[string]streamHandlerFunc
 	caller   func(context.Context) context.Context
 }
 
@@ -42,6 +43,7 @@ type embeddedClientConn struct {
 func newEmbeddedClientConn(registry *ServiceRegistry) *embeddedClientConn {
 	return &embeddedClientConn{
 		handlers: buildHandlerMap(registry),
+		streams:  buildStreamHandlers(registry),
 		caller:   registry.CallerContext,
 	}
 }
@@ -52,13 +54,8 @@ func newEmbeddedClientConn(registry *ServiceRegistry) *embeddedClientConn {
 // serialization semantics as a real gRPC transport. The registry's
 // CallerContext, if set, supplies the caller's identity first.
 func (c *embeddedClientConn) Invoke(ctx context.Context, method string, args, reply interface{}, opts ...grpc.CallOption) error {
-	// An in-process call has no connection at all, so a call that must be
-	// bound to its connection's channel is refused before dispatch.
-	if _, bound := transport.ChannelBindingFrom(opts); bound {
-		return &transport.ErrChannelBindingUnavailable{
-			Transport: platform.ProtocolEmbedded.String(),
-			Reason:    "an in-process call has no TLS connection to bind to",
-		}
+	if err := refuseChannelBinding(opts); err != nil {
+		return err
 	}
 
 	handler, ok := c.handlers[method]
@@ -82,12 +79,35 @@ func (c *embeddedClientConn) Invoke(ctx context.Context, method string, args, re
 	return copyProtoMessage(resp, reply)
 }
 
-// NewStream implements grpc.ClientConnInterface.NewStream. The streams the
-// pollstream package knows are followed by long-polling their unary poll
-// method in process; no transport timeout bounds an in-process call, so each
-// poll waits the longest the service allows. Any other stream is
-// Unimplemented.
+// refuseChannelBinding refuses a call that must be bound to the channel of
+// its connection: an in-process call has no connection at all.
+func refuseChannelBinding(opts []grpc.CallOption) error {
+	if _, bound := transport.ChannelBindingFrom(opts); bound {
+		return &transport.ErrChannelBindingUnavailable{
+			Transport: platform.ProtocolEmbedded.String(),
+			Reason:    "an in-process call has no TLS connection to bind to",
+		}
+	}
+	return nil
+}
+
+// NewStream implements grpc.ClientConnInterface.NewStream. A stream with
+// messages both ways runs its handler in process, as the caller the
+// registry's CallerContext names. The streams the pollstream package knows
+// are followed by long-polling their unary poll method in process; no
+// transport timeout bounds an in-process call, so each poll waits the longest
+// the service allows. Any other stream is Unimplemented.
 func (c *embeddedClientConn) NewStream(ctx context.Context, _ *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	if handler, ok := c.streams[method]; ok {
+		if err := refuseChannelBinding(opts); err != nil {
+			return nil, err
+		}
+		serverCtx := ctx
+		if c.caller != nil {
+			serverCtx = c.caller(ctx)
+		}
+		return openPipe(ctx, serverCtx, handler), nil
+	}
 	return pollstream.NewStream(ctx, c, method, 0, opts...)
 }
 
