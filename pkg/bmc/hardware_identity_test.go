@@ -343,7 +343,9 @@ func TestRedfishClient_Discovery_CancelledCallerDoesNotPoisonTheCache(t *testing
 		if atomic.AddInt32(&hits, 1) == 1 {
 			cancel()
 			<-r.Context().Done()
-			return
+			// A return would send an empty answer with status 200, which the
+			// client can still read while it closes its TLS connection.
+			panic(http.ErrAbortHandler)
 		}
 		inner.ServeHTTP(w, r)
 	})
