@@ -399,13 +399,18 @@ func (c *Client) call(ctx context.Context, method string, params []interface{}) 
 		result: make(chan callResult, 1),
 	}
 
+	// Connect replaces both channels under c.mu: read them together there.
+	c.mu.Lock()
+	done, requests := c.done, c.requests
+	c.mu.Unlock()
+
 	// Send to dispatcher, respecting context cancellation and shutdown
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-c.done:
+	case <-done:
 		return nil, ErrConnectionClosed
-	case c.requests <- req:
+	case requests <- req:
 	}
 
 	// Wait for the dispatcher to process the request and return a result
