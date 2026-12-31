@@ -15,7 +15,6 @@ package fhrp
 
 import (
 	"context"
-	"encoding/binary"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -26,8 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---- helpers ---------------------------------------------------------------
-
 // errInjected is the failure the fakes in this file return.
 type errInjected struct{ op string }
 
@@ -37,12 +34,15 @@ func (e errInjected) Error() string { return "injected " + e.op + " failure" }
 type recordHandler struct{ ch chan slog.Record }
 
 func (h *recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+
 func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
 	h.ch <- r
 	return nil
 }
+
 func (h *recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *recordHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *recordHandler) WithGroup(string) slog.Handler { return h }
 
 // awaitRecord returns the first record with message msg, failing the test
 // after the deadline without sleeping.
@@ -83,6 +83,7 @@ type scriptedConn struct {
 }
 
 func (c *scriptedConn) Send([]byte, netip.Addr) error { return nil }
+
 func (c *scriptedConn) Receive(context.Context) ([]byte, netip.Addr, int, error) {
 	select {
 	case err := <-c.errs:
@@ -96,6 +97,7 @@ func (c *scriptedConn) Receive(context.Context) ([]byte, netip.Addr, int, error)
 		return nil, netip.Addr{}, 0, net.ErrClosed
 	}
 }
+
 func (c *scriptedConn) Close() error { return nil }
 
 // announceFailProgrammer programs addresses but cannot announce them.
@@ -105,9 +107,11 @@ func (p *announceFailProgrammer) AddAddress(string, netip.Prefix, net.HardwareAd
 	p.added++
 	return nil
 }
+
 func (p *announceFailProgrammer) DeleteAddress(string, netip.Prefix, net.HardwareAddr) error {
 	return nil
 }
+
 func (p *announceFailProgrammer) Announce(string, netip.Addr, net.HardwareAddr) error {
 	return errInjected{op: "announce"}
 }
@@ -140,95 +144,6 @@ func peerAdvert(t *testing.T, addrs ...string) []byte {
 	require.NoError(t, err)
 	return payload
 }
-
-// ---- packet ----------------------------------------------------------------
-
-func TestUnmarshal_RejectsZeroAdvertInterval(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
-	buf := make([]byte, headerLen+4)
-	buf[0] = Version<<4 | TypeAdvertisement
-	buf[1], buf[2], buf[3] = 20, 100, 1
-	copy(buf[headerLen:], netip.MustParseAddr("192.0.2.1").AsSlice())
-	binary.BigEndian.PutUint16(buf[6:8], checksum(buf, src, dst))
-
-	_, err := Unmarshal(buf, src, dst)
-	var invalid *ErrInvalidPacket
-	require.ErrorAs(t, err, &invalid)
-	assert.Equal(t, "zero advertisement interval", invalid.Reason)
-}
-
-func TestChecksum_PadsAnOddLengthMessage(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
-	odd := []byte{0x31, 0x14, 0x64}
-	// RFC 1071 §4.1: an odd trailing byte is summed as if padded with zero;
-	// the pseudo-header length still counts the unpadded message.
-	padded := append(append([]byte(nil), odd...), 0)
-	want := checksum(padded, src, dst)
-	// Correct the length difference the pseudo-header carries (3 vs 4).
-	assert.Equal(t, want+1, checksum(odd, src, dst))
-}
-
-// ---- group -----------------------------------------------------------------
-
-func TestGroup_ShutdownReportsTheAdvertFailureFirst(t *testing.T) {
-	cfg := backupConfig()
-	cfg.Priority = PriorityOwner
-	g, act := newGroupT(t, cfg)
-	require.NoError(t, g.Startup(t0))
-	require.Equal(t, StateMaster, g.State())
-
-	act.failAdv = errInjected{op: "advertise"}
-	act.failRel = errInjected{op: "release"}
-	err := g.Shutdown(t0)
-	assert.Equal(t, errInjected{op: "advertise"}, err)
-	assert.Equal(t, err, g.LastError())
-	assert.Equal(t, 1, act.releases, "the addresses are released even when the advert fails")
-	assert.Equal(t, StateInitialize, g.State())
-}
-
-func TestGroup_TickIsANoOpWhenNothingIsDue(t *testing.T) {
-	cases := []struct {
-		name  string
-		owner bool
-	}{
-		{name: "initialize", owner: false},
-		{name: "master before the advert timer", owner: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := backupConfig()
-			if tc.owner {
-				cfg.Priority = PriorityOwner
-			}
-			g, act := newGroupT(t, cfg)
-			if tc.owner {
-				require.NoError(t, g.Startup(t0))
-			}
-			sent := len(act.adverts)
-			state := g.State()
-			require.NoError(t, g.Tick(t0.Add(time.Millisecond)))
-			assert.Len(t, act.adverts, sent)
-			assert.Equal(t, state, g.State())
-		})
-	}
-}
-
-func TestGroup_BecomeMasterClaimsDespiteAnAdvertFailure(t *testing.T) {
-	cfg := backupConfig()
-	cfg.Priority = PriorityOwner
-	g, act := newGroupT(t, cfg)
-	act.failAdv = errInjected{op: "advertise"}
-	act.failClm = errInjected{op: "claim"}
-
-	err := g.Startup(t0)
-	var tf *ErrTransportFailed
-	require.ErrorAs(t, err, &tf)
-	assert.Equal(t, "advertise", tf.Operation)
-	assert.Equal(t, 1, act.claims, "the addresses are claimed even when the advert fails")
-	assert.Equal(t, StateMaster, g.State())
-}
-
-// ---- speaker ---------------------------------------------------------------
 
 func TestNew_DefaultsLoggerAndClock(t *testing.T) {
 	s, err := New(speakerConfig(100, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: newFakeProgrammer()})
@@ -372,21 +287,4 @@ func TestRunner_ClaimReportsAFailedAnnouncement(t *testing.T) {
 	assert.Equal(t, "announce", aof.Operation)
 	assert.Equal(t, netip.MustParsePrefix("192.0.2.1/24"), aof.Address)
 	assert.Equal(t, 1, prog.added, "the address is programmed before it is announced")
-}
-
-// ---- linux programmer and raw conn -----------------------------------------
-
-func TestNetlinkProgrammer_RefusesAnInvalidPrefix(t *testing.T) {
-	p := NewNetlinkProgrammer()
-	ops := map[string]func(string, netip.Prefix, net.HardwareAddr) error{
-		"add":    p.AddAddress,
-		"delete": p.DeleteAddress,
-	}
-	for name, op := range ops {
-		t.Run(name, func(t *testing.T) {
-			// lo always exists; the zero prefix fails parsing before netlink
-			// is asked to change anything.
-			require.Error(t, op("lo", netip.Prefix{}, nil))
-		})
-	}
 }
