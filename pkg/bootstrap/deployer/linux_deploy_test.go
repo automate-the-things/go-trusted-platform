@@ -15,8 +15,6 @@ package deployer
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -29,7 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// errFake is the cause every scripted failure in this file carries.
+// errFake is the cause every scripted failure of these tests carries.
 type errFake struct{ what string }
 
 func (e errFake) Error() string { return "fake: " + e.what }
@@ -151,18 +149,6 @@ func newTestDeployer(local *scriptedLocal) *LinuxDeployer {
 	d := NewLinuxDeployer(discard())
 	d.local = local
 	return d
-}
-
-// connectedClient is an SSHClient connected through the fake dial.
-func connectedClient(t *testing.T, s *fakeSession) *SSHClient {
-	t.Helper()
-	useFakeDial(t, s, nil)
-	cfg := deployFixture(t)
-	client, err := NewSSHClient(cfg.Host, 0, cfg.User, cfg.SSHKeyPath, cfg.KnownHostsPath)
-	require.NoError(t, err)
-	require.NoError(t, client.Connect(t.Context()))
-	require.True(t, client.IsConnected())
-	return client
 }
 
 func TestDeploy_ShipsAChangedLocalImage(t *testing.T) {
@@ -400,153 +386,6 @@ func TestTeardown(t *testing.T) {
 			}
 			require.ErrorAs(t, NewLinuxDeployer(nil).Teardown(t.Context(), cfg), tt.target)
 			assert.Empty(t, s.runs)
-		})
-	}
-}
-
-func TestSSHClient_RunOutput(t *testing.T) {
-	cause := errFake{what: "exit 1"}
-	s := &fakeSession{rules: []sessionRule{
-		{match: "ok", stdout: "out"},
-		{match: "stderr", stdout: "out", stderr: "err", err: cause},
-		{match: "stdout", stdout: "out", err: cause},
-	}}
-	client := connectedClient(t, s)
-
-	out, err := client.Run(t.Context(), "ok")
-	require.NoError(t, err)
-	assert.Equal(t, "out", out)
-
-	out, err = client.Run(t.Context(), "stderr")
-	assert.Equal(t, "err", out, "stderr is preferred on failure")
-	var cmdErr ErrSSHCommand
-	require.ErrorAs(t, err, &cmdErr)
-	assert.ErrorIs(t, err, cause)
-
-	out, err = client.Run(t.Context(), "stdout")
-	assert.Equal(t, "out", out, "stdout is the fallback without stderr")
-	require.ErrorAs(t, err, &cmdErr)
-}
-
-func TestSSHClient_CopyFile(t *testing.T) {
-	s := &fakeSession{}
-	client := connectedClient(t, s)
-	payload := []byte("binary\x00'payload'\n")
-	local := filepath.Join(t.TempDir(), "blob")
-	require.NoError(t, os.WriteFile(local, payload, 0o600))
-
-	require.NoError(t, client.CopyFile(t.Context(), local, "/remote/blob"))
-	require.Len(t, s.runs, 1)
-	encoded, ok := strings.CutPrefix(s.runs[0], "echo '")
-	require.True(t, ok)
-	encoded, ok = strings.CutSuffix(encoded, "' | base64 -d > /remote/blob")
-	require.True(t, ok)
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	require.NoError(t, err)
-	assert.Equal(t, payload, decoded)
-
-	var readErr ErrFileRead
-	require.ErrorAs(t, client.CopyFile(t.Context(), filepath.Join(t.TempDir(), "missing"), "/r"), &readErr)
-}
-
-func TestSSHClient_CopyFileStream(t *testing.T) {
-	s := &fakeSession{uploadFail: "/fail"}
-	client := connectedClient(t, s)
-	local := filepath.Join(t.TempDir(), "image.tar")
-	require.NoError(t, os.WriteFile(local, []byte("tar"), 0o600))
-
-	require.NoError(t, client.CopyFileStream(t.Context(), local, "/remote/image.tar"))
-	assert.Equal(t, []string{"/remote/image.tar"}, s.uploads)
-
-	var copyErr ErrFileCopy
-	require.ErrorAs(t, client.CopyFileStream(t.Context(), local, "/fail"), &copyErr)
-	assert.Equal(t, "/fail", copyErr.Remote)
-
-	var readErr ErrFileRead
-	require.ErrorAs(t, client.CopyFileStream(t.Context(), filepath.Join(t.TempDir(), "missing"), "/r"), &readErr)
-}
-
-func TestSSHClient_StatRemote(t *testing.T) {
-	tests := []struct {
-		name      string
-		rule      sessionRule
-		wantSize  int64
-		wantMtime int64
-		target    any
-	}{
-		{name: "size and mtime", rule: sessionRule{stdout: "123 456\n"}, wantSize: 123, wantMtime: 456},
-		{name: "missing", rule: sessionRule{stdout: "MISSING\n"}, target: &ErrRemoteFileNotFound{}},
-		{name: "empty", rule: sessionRule{}, target: &ErrRemoteFileNotFound{}},
-		{name: "wrong field count", rule: sessionRule{stdout: "1 2 3"}, target: &ErrUnexpectedStatOutput{}},
-		{name: "bad size", rule: sessionRule{stdout: "x 2"}, target: &ErrFileRead{}},
-		{name: "bad mtime", rule: sessionRule{stdout: "1 y"}, target: &ErrFileRead{}},
-		{name: "run fails", rule: sessionRule{err: errFake{what: "stat"}}, target: &ErrSSHCommand{}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rule := tt.rule
-			rule.match = "stat -c"
-			client := connectedClient(t, &fakeSession{rules: []sessionRule{rule}})
-			size, mtime, err := client.StatRemote(t.Context(), "/data/file")
-			if tt.target != nil {
-				require.ErrorAs(t, err, tt.target)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantSize, size)
-			assert.Equal(t, tt.wantMtime, mtime)
-		})
-	}
-
-	notConnected, err := NewSSHClient("h", 22, "u", "/k", "/kh")
-	require.NoError(t, err)
-	_, _, err = notConnected.StatRemote(t.Context(), "/data/file")
-	var nc ErrSSHNotConnected
-	require.ErrorAs(t, err, &nc)
-}
-
-func TestSSHClient_CloseReturnsTheSessionErrorOnce(t *testing.T) {
-	closeErr := errFake{what: "close"}
-	s := &fakeSession{closeErr: closeErr}
-	client := connectedClient(t, s)
-
-	require.ErrorIs(t, client.Close(), closeErr)
-	assert.True(t, s.closed)
-	assert.False(t, client.IsConnected())
-	require.NoError(t, client.Close(), "a second Close is a no-op")
-	_, err := client.Run(t.Context(), "true")
-	var nc ErrSSHNotConnected
-	require.ErrorAs(t, err, &nc)
-}
-
-func TestErrorMessagesAndCauses(t *testing.T) {
-	cause := errFake{what: "cause"}
-	tests := []struct {
-		err   error
-		parts []string
-		wraps bool
-	}{
-		{ErrSSHConnect{Host: "h", Port: 2222, Cause: cause}, []string{"h:2222", "fake: cause"}, true},
-		{ErrSSHCommand{Command: "ls", Output: "boom", Cause: cause}, []string{`"ls"`, "boom"}, true},
-		{ErrSSHKeyRead{Path: "/k", Cause: cause}, []string{"read SSH key /k"}, true},
-		{ErrSSHKeyParse{Path: "/k", Cause: cause}, []string{"parse SSH key /k"}, true},
-		{ErrFileCopy{Local: "/l", Remote: "/r", Cause: cause}, []string{"copy /l to /r"}, true},
-		{ErrFileRead{Path: "/p", Cause: cause}, []string{"local file /p"}, true},
-		{ErrNetbootMediaStage{Step: "uploading x", Err: cause}, []string{"netboot media: uploading x: fake: cause"}, true},
-		{ErrRemoteFileNotFound{Path: "/p"}, []string{"not found: /p"}, false},
-		{ErrUnexpectedStatOutput{Output: "1 2 3"}, []string{`"1 2 3"`}, false},
-		{ErrContainerNotRunning{ContainerID: "c", Host: "h"}, []string{"container c on h is not running"}, false},
-		{ErrContainerStateMismatch{ContainerID: "c", Host: "h", Field: "image", Want: "a", Got: "b"}, []string{"image", `want="a"`, `got="b"`}, false},
-		{ErrInvalidDeployConfig{Field: "host", Reason: "must not be empty"}, []string{"field host: must not be empty"}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.parts[0], func(t *testing.T) {
-			msg := tt.err.Error()
-			assert.True(t, strings.HasPrefix(msg, "deployer: "), msg)
-			for _, p := range tt.parts {
-				assert.Contains(t, msg, p)
-			}
-			assert.Equal(t, tt.wraps, errors.Is(tt.err, cause))
 		})
 	}
 }

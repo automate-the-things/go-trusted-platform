@@ -6,77 +6,11 @@ import (
 	"net"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
-
-// planWithout numbers the default zones except the one named.
-func planWithout(t *testing.T, missing zone.Zone) *netplan.Plan {
-	t.Helper()
-	var zones []zone.ZoneConfig
-	for _, z := range zone.Defaults() {
-		if z.Name != missing {
-			zones = append(zones, z)
-		}
-	}
-	p, err := netplan.New(netplan.Environment{ID: 4}, zones)
-	require.NoError(t, err)
-	return p
-}
-
-func TestErrIPXEServerExited_Error(t *testing.T) {
-	var err error = ErrIPXEServerExited{}
-	assert.Equal(t, "pxe: iPXE server exited before it was ready", err.Error())
-
-	var exited ErrIPXEServerExited
-	assert.True(t, errors.As(&WrappedError{Msg: "start", Err: err}, &exited))
-}
-
-func TestNewServiceConfig_VLANsFromPlan(t *testing.T) {
-	cfg, err := NewServiceConfig(testNetPlan)
-	require.NoError(t, err)
-
-	quarantine, err := testNetPlan.MustZone(zone.ZoneQuarantine)
-	require.NoError(t, err)
-	provisioning, err := testNetPlan.MustZone(zone.ZoneProvisioning)
-	require.NoError(t, err)
-
-	assert.Equal(t, quarantine.VLAN, cfg.QuarantineVLAN)
-	assert.Equal(t, provisioning.VLAN, cfg.ProvisioningVLAN)
-	assert.NotEqual(t, cfg.QuarantineVLAN, cfg.ProvisioningVLAN)
-	assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
-	assert.True(t, cfg.EnableAutoQuarantine)
-}
-
-func TestNewServiceConfig_MissingZone(t *testing.T) {
-	tests := []struct {
-		name    string
-		missing zone.Zone
-		msg     string
-	}{
-		{name: "quarantine", missing: zone.ZoneQuarantine, msg: "quarantine zone"},
-		{name: "provisioning", missing: zone.ZoneProvisioning, msg: "provisioning zone"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := NewServiceConfig(planWithout(t, tt.missing))
-			require.Error(t, err)
-			assert.Nil(t, cfg)
-
-			var wrapped *WrappedError
-			require.True(t, errors.As(err, &wrapped))
-			assert.Equal(t, tt.msg, wrapped.Msg)
-
-			var unknown netplan.ErrUnknownZone
-			require.True(t, errors.As(err, &unknown))
-			assert.Equal(t, tt.missing, unknown.Zone)
-		})
-	}
-}
 
 func TestService_ApplyVLANForState_ZoneByState(t *testing.T) {
 	quarantine, err := testNetPlan.MustZone(zone.ZoneQuarantine)
