@@ -365,7 +365,11 @@ func TestCIImageCachePullWritesTheVerifiedID(t *testing.T) {
 		h.holds(t, onceForeign, onceShared)
 		_, errs, err := h.job(t, "pull_request").run(t, "ci-image-once.sh", "take", onceShared)
 		require.NoError(t, err, errs)
-		id, log, err := pull(t, h.job(t, "pull_request"), "IMAGE_REF="+ref, "GHCR_TOKEN=t")
+		// With no digest to check it against, its id is not given out.
+		id, log, err := pull(t, h.job(t, "pull_request"))
+		require.Error(t, err, log)
+		require.Empty(t, id, log)
+		id, log, err = pull(t, h.job(t, "pull_request"), "IMAGE_REF="+ref, "GHCR_TOKEN=t")
 		require.Error(t, err, log)
 		require.Contains(t, log, "is not the image of "+onceDigest)
 		require.Empty(t, id, log)
