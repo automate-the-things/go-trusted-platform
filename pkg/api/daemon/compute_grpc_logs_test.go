@@ -87,12 +87,16 @@ func (o *containerLogOrchestrator) ReadLogs(ctx context.Context, id string, req 
 func newContainerLogService(t *testing.T) (*ComputeGRPCService, *logPodman) {
 	t.Helper()
 	backend := &logPodman{started: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	return NewComputeGRPCService(logging.DefaultLogger(), newContainerLogOrchestrator(t, backend)), backend
+}
+
+func newContainerLogOrchestrator(t *testing.T, backend container.PodmanBackend) *containerLogOrchestrator {
+	t.Helper()
 	engine, err := container.NewOrchestrator(container.OrchestratorConfig{Logger: slog.New(slog.DiscardHandler)}, container.WithPodmanBackend(backend))
 	require.NoError(t, err)
 	_, err = engine.Create(t.Context(), &container.OrchestratorContainerSpec{Name: "logs", Image: "alpine:latest"})
 	require.NoError(t, err)
-	orch := &containerLogOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), engine: engine}
-	return NewComputeGRPCService(logging.DefaultLogger(), orch), backend
+	return &containerLogOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), engine: engine}
 }
 
 func logMessages(entries []*platformv1.LogEntry) []string {
