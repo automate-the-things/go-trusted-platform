@@ -40,6 +40,9 @@ func newVTPMStore() *mockVTPMService {
 			return nil, vtpm.ErrBundleNotFound{ID: id}
 		},
 		validateBundleFunc: func(_ context.Context, id string) error {
+			if id == "damaged" {
+				return vtpm.ErrChecksumMismatch{File: "tpm/state"}
+			}
 			if _, ok := bundles[id]; ok {
 				return nil
 			}
@@ -92,13 +95,13 @@ func TestVTPMParity_Bundle(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(mcpErr))
 }
 
-// TestVTPMParity_Validate: an absent bundle is valid=false on both
-// transports. MCP used to fail the call instead.
+// TestVTPMParity_Validate: a damaged bundle is valid=false on both transports,
+// and an absent one is NotFound on both.
 func TestVTPMParity_Validate(t *testing.T) {
 	ctx := context.Background()
 	grpcSvc, mcp := newVTPMParityPair()
 
-	for _, id := range []string{"b1", "absent"} {
+	for _, id := range []string{"b1", "damaged"} {
 		resp, err := grpcSvc.ValidateBundle(ctx, &platformv1.ValidateBundleRequest{Id: id})
 		require.NoError(t, err)
 		got, err := mcp.VTPMValidate(ctx, id)
@@ -106,8 +109,13 @@ func TestVTPMParity_Validate(t *testing.T) {
 		assert.Equal(t, resp.GetValid(), got.(map[string]interface{})["valid"], id)
 	}
 
-	_, grpcErr := grpcSvc.ValidateBundle(ctx, &platformv1.ValidateBundleRequest{})
-	_, mcpErr := mcp.VTPMValidate(ctx, "")
+	_, grpcErr := grpcSvc.ValidateBundle(ctx, &platformv1.ValidateBundleRequest{Id: "absent"})
+	_, mcpErr := mcp.VTPMValidate(ctx, "absent")
+	assert.Equal(t, codes.NotFound, status.Code(grpcErr))
+	assert.Equal(t, codes.NotFound, status.Code(mcpErr))
+
+	_, grpcErr = grpcSvc.ValidateBundle(ctx, &platformv1.ValidateBundleRequest{})
+	_, mcpErr = mcp.VTPMValidate(ctx, "")
 	assert.Equal(t, codes.InvalidArgument, status.Code(grpcErr))
 	assert.Equal(t, codes.InvalidArgument, status.Code(mcpErr))
 }

@@ -448,7 +448,7 @@ func (s *UnixAdapter) ValidateBundle(ctx context.Context, opts ValidateBundleOpt
 	}
 
 	// The gRPC server returns a successful response with Valid=false
-	// when validation fails (including nonexistent bundles). Translate
+	// for a bundle that it read and found invalid. Translate
 	// this into an error so callers can distinguish success from failure.
 	if !resp.GetValid() {
 		return nil, ErrUnixVTPMValidationFailed{Errors: resp.GetErrors()}

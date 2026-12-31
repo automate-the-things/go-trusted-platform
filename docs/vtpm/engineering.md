@@ -104,7 +104,7 @@ instance. The PK, KEK and DB certificates are each self-signed.
 
 `ErrVTPMNotFound`, `ErrVTPMAlreadyExists`, `ErrProfileNotAssociated`,
 `ErrProfileAssignmentFailed`, `ErrMissingHostname`, `ErrInvalidManifest`,
-`ErrChecksumMismatch`, `ErrArchiveOperationFailed`.
+`ErrChecksumMismatch`, `ErrBundleUnreadable`, `ErrArchiveOperationFailed`.
 
 **A pre-assigned bundle needs a hostname.** `CreateBundle` without one is
 `ErrInvalidConfig` naming the field `Hostname`; `CloneTemplate` without one is
@@ -144,6 +144,8 @@ causes and the bundle stays in the store.
    check it; validation is an explicit operation. It compares the files with the
    checksums taken at creation, so a bundle that has run can fail with
    `ErrChecksumMismatch`. A cloned bundle has no checksums to compare.
+   `ValidationFault` separates that answer from a validation that could not run:
+   `ErrBundleNotFound`, or `ErrBundleUnreadable` for any other cause.
 5. **A pre-assigned bundle is bound to a hostname.** See §5.
 6. **The TPM state is not encrypted.** The service creates the directories with
    mode 0700 and the manifest with 0600; that is the only protection at rest.
