@@ -306,3 +306,19 @@ func TestApp_CryptoService_NilFactory(t *testing.T) {
 	app := &App{Logger: logging.DefaultLogger()}
 	assert.Nil(t, app.CryptoService())
 }
+
+func TestCoverage964b_SetupSecretResolvers(t *testing.T) {
+	a := newStoresHarness(t)
+	require.NotNil(t, a.QuicBaaSSDKClient())
+	registry, err := a.SetupSecretResolvers(context.Background(), &SecretsConfig{
+		Encrypted:      true,
+		File:           true,
+		DynamicSecrets: true,
+		XKMS:           true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, registry)
+	for _, uri := range []string{"file:///etc/secret", "dynamic://role/1h", "xkms://software/key"} {
+		require.True(t, registry.IsSecretURI(uri), uri)
+	}
+}

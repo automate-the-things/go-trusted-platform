@@ -14,6 +14,7 @@
 package tpmnv
 
 import (
+	"errors"
 	"testing"
 
 	tpmgo "github.com/google/go-tpm/tpm2"
@@ -64,4 +65,76 @@ func TestBuildAttributes_UnknownIgnored(t *testing.T) {
 	a := BuildAttributes([]string{"BOGUS", "AUTHREAD"})
 	assert.True(t, a.AuthRead)
 	assert.False(t, a.AuthWrite, "unknown names must not set unrelated flags")
+}
+
+func TestCov964CheckTargetWithoutTransport(t *testing.T) {
+	err := checkTarget(nil, IndexFirst)
+	if !errors.As(err, &ErrTransportUnavailable{}) {
+		t.Fatalf("checkTarget(nil, valid index) = %v, want ErrTransportUnavailable", err)
+	}
+}
+
+func TestCov964CheckTargetValidatesIndexBeforeTransport(t *testing.T) {
+	err := checkTarget(nil, IndexLast+1)
+	if !errors.As(err, &ErrIndexOutOfRange{}) {
+		t.Fatalf("checkTarget(nil, out-of-range index) = %v, want ErrIndexOutOfRange", err)
+	}
+}
+
+func TestCov964AuthHandleHierarchy(t *testing.T) {
+	const nvHandle = tpmgo.TPMHandle(IndexFirst + 7)
+	name := tpmgo.TPM2BName{Buffer: []byte("cov964-name")}
+	password := []byte("cov964-password")
+
+	tests := []struct {
+		name       string
+		attrs      tpmgo.TPMANV
+		wantRead   tpmgo.TPMHandle
+		wantWrite  tpmgo.TPMHandle
+		wantNVName bool
+	}{
+		{
+			name:      "owner hierarchy without index auth",
+			attrs:     tpmgo.TPMANV{OwnerRead: true, OwnerWrite: true},
+			wantRead:  tpmgo.TPMRHOwner,
+			wantWrite: tpmgo.TPMRHOwner,
+		},
+		{
+			name:      "platform hierarchy",
+			attrs:     tpmgo.TPMANV{PPRead: true, PPWrite: true},
+			wantRead:  tpmgo.TPMRHPlatform,
+			wantWrite: tpmgo.TPMRHPlatform,
+		},
+		{
+			name:       "owner bits with index auth use the index itself",
+			attrs:      tpmgo.TPMANV{OwnerRead: true, AuthRead: true, OwnerWrite: true, AuthWrite: true},
+			wantRead:   nvHandle,
+			wantWrite:  nvHandle,
+			wantNVName: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pub := &tpmgo.TPMSNVPublic{NVIndex: nvHandle, Attributes: tt.attrs}
+			checks := map[string]struct {
+				got  tpmgo.AuthHandle
+				want tpmgo.TPMHandle
+			}{
+				"read":  {got: readAuthHandle(pub, nvHandle, name, password), want: tt.wantRead},
+				"write": {got: writeAuthHandle(pub, nvHandle, name, password), want: tt.wantWrite},
+			}
+			for op, c := range checks {
+				if c.got.Handle != c.want {
+					t.Fatalf("%s auth handle = 0x%08x, want 0x%08x", op, c.got.Handle, c.want)
+				}
+				hasName := len(c.got.Name.Buffer) > 0
+				if hasName != tt.wantNVName {
+					t.Fatalf("%s auth handle carries the NV name = %v, want %v", op, hasName, tt.wantNVName)
+				}
+				if c.got.Auth == nil {
+					t.Fatalf("%s auth handle has no password session", op)
+				}
+			}
+		})
+	}
 }
