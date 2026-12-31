@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -42,6 +43,9 @@ func TestNextPageToken(t *testing.T) {
 		{"default page size, more than a page", 0, 101, "100", ""},
 		{"empty token, a full page", 100, 100, "", ""},
 		{"empty token, more than a page", 100, 101, "", ""},
+		{"largest int page size", math.MaxInt, 3, "3", "3"},
+		{"page size one above the largest int", math.MaxInt + 1, 3, "3", "3"},
+		{"largest page size", math.MaxUint64, 3, "3", "3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -13,6 +13,8 @@
 
 package quicbaas
 
+import "math"
+
 // defaultListPageSize is the page size the go-quicbaas server uses for a KV
 // list that asks for page size 0.
 const defaultListPageSize = 100
@@ -29,7 +31,8 @@ func NextPageToken(pageSize uint64, count int, token string) string {
 	if pageSize == 0 {
 		pageSize = defaultListPageSize
 	}
-	if uint64(count) > pageSize { //nolint:gosec // G115: count is a slice length, never negative
+	// No count exceeds a page size above math.MaxInt.
+	if pageSize <= math.MaxInt && count > int(pageSize) {
 		return ""
 	}
 	return token
