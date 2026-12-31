@@ -504,7 +504,7 @@ Unkeyed: it proves integrity against accidental change, never origin. Use
 | `--input` | `-i` | path | stdin |
 | `--output` | `-o` | path | stdout |
 | `--algorithm` | | string | `sha256` (same set as `sign`) |
-| `--format` | | `hex` \| `base64` | `hex` |
+| `--format` | | `hex` \| `base64`; any other value is refused | `hex` |
 
 ```bash
 platformctl kms crypto hash --input release.tar.gz --algorithm sha3-256
