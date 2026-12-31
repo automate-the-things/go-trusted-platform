@@ -962,20 +962,22 @@ func (b *tunnelsBackend) Start(ctx context.Context) error {
 			return errors.Join(err, b.closeUplinks())
 		}
 	}
-	// Every uplink and every pin is in place now, so what an earlier process
-	// left in the route owner beyond them goes. A failure tears nothing down,
-	// as with the sweep below: the next start sends the set again.
-	if routes, ok := b.uplinks.(routeSource); ok {
-		if err := routes.EndOfSync(ctx); err != nil {
-			return err
-		}
-	}
 	// Only once every configured tunnel is ensured does the kernel's ESP
 	// state show which SAs nothing names any more. A failed sweep fails the
 	// start but tears nothing down: the configured tunnels are correct, and
 	// the next start ensures them as no-ops and sweeps again.
 	if err := b.manager.SweepIPsec(); err != nil {
 		return err
+	}
+	// Every uplink and every pin is in place now, so what an earlier process
+	// left in the route owner beyond them goes. A failure tears nothing down,
+	// as with the sweep above: the next start sends the set again. This is the
+	// last step because the uplinks follow the route owner from its success
+	// on: a start that failed leaves nothing that could send routes later.
+	if routes, ok := b.uplinks.(routeSource); ok {
+		if err := routes.EndOfSync(ctx); err != nil {
+			return err
+		}
 	}
 	b.mu.Lock()
 	b.active = true

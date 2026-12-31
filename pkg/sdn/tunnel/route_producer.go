@@ -238,7 +238,9 @@ func newRouteProducer(logger *slog.Logger, owner RouteOwner) *routeProducer {
 func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []rib.Route, rules []rib.Rule) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.followLocked()
+	if p.complete {
+		p.followLocked()
+	}
 
 	before, had := p.held[holder]
 	part := newRouteSet(routes, rules)
@@ -258,6 +260,7 @@ func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []ri
 	if ownerAway(err) {
 		// The owner gets the restored set when it is back.
 		p.owed = true
+		p.followLocked()
 		return err
 	}
 	return errors.Join(err, p.applyLocked(ctx))
@@ -276,11 +279,26 @@ func (p *routeProducer) Drop(ctx context.Context, holders ...routeHolder) error 
 }
 
 // EndOfSync tells the route owner that the set is whole. The owner then
-// removes what an earlier process left and this one does not hold.
+// removes what an earlier process left and this one does not hold. From then
+// on the producer follows the owner's sessions. When it fails before the set
+// was ever whole, no goroutine of the producer is left: the caller may give
+// the producer up without a Close, which would withdraw the routes.
 func (p *routeProducer) EndOfSync(ctx context.Context) error {
+	err := p.endOfSync(ctx)
+	if err != nil {
+		p.mu.Lock()
+		complete := p.complete
+		p.mu.Unlock()
+		if !complete {
+			p.unfollow()
+		}
+	}
+	return err
+}
+
+func (p *routeProducer) endOfSync(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.followLocked()
 	before := p.complete
 	p.complete, p.owed = true, true
 	err := p.applyLocked(ctx)
@@ -289,8 +307,22 @@ func (p *routeProducer) EndOfSync(ctx context.Context) error {
 	}
 	if err != nil {
 		p.complete = before
+		return err
 	}
-	return err
+	p.followLocked()
+	return nil
+}
+
+// unfollow ends the goroutine that followLocked started and waits for its end.
+func (p *routeProducer) unfollow() {
+	p.mu.Lock()
+	stop, stopped := p.stop, p.stopped
+	p.stop, p.stopped = nil, nil
+	p.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-stopped
+	}
 }
 
 // Err returns why the route owner does not have the whole set, or nil.
@@ -304,15 +336,7 @@ func (p *routeProducer) Err() error {
 // confirm stays outstanding, and a second Close tries it again. The producer
 // can be used again afterwards.
 func (p *routeProducer) Close(ctx context.Context) error {
-	p.mu.Lock()
-	stop, stopped := p.stop, p.stopped
-	p.stop, p.stopped = nil, nil
-	p.mu.Unlock()
-	if stop != nil {
-		stop()
-		<-stopped
-	}
-
+	p.unfollow()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.held = make(map[routeHolder]routeSet)

@@ -503,3 +503,15 @@ func TestUplink_FailedCloseIsTriedAgain(t *testing.T) {
 		assert.Equal(t, 2, owner.stops)
 	})
 }
+
+// An end of the synchronization that fails ends the goroutine an earlier
+// failure of the same start began.
+func TestUplink_FailedEndOfSyncLeavesNoFollower(t *testing.T) {
+	owner := newFakeRouteOwner()
+	uplinks, _ := producedUplinks(t, owner)
+	owner.goAway()
+	require.ErrorIs(t, uplinks.EnsureUplink(t.Context(), attUplink()), ErrRouteOwnerUnavailable)
+	require.NotNil(t, uplinks.producer.stop, "the producer follows the owner until it is back")
+	require.ErrorIs(t, uplinks.EndOfSync(t.Context()), ErrRouteOwnerUnavailable)
+	assert.Nil(t, uplinks.producer.stop)
+}
