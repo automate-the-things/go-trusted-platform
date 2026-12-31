@@ -34,7 +34,8 @@ const foreignTenantTimeout = 2 * time.Minute
 // (helpers.ForeignTenantID, PLATFORM_TENANT_CLIENT_CERT/KEY).
 //
 // The IAM tenant is created first over the Unix socket: the local operator
-// is bound to no tenant (docs/auth/api.md §4), so it is admitted everywhere.
+// creates tenants and administers the system tenant's users, and is refused
+// another tenant's.
 func TestForeignTenant_IAM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), foreignTenantTimeout)
 	defer cancel()
@@ -52,10 +53,11 @@ func TestForeignTenant_IAM(t *testing.T) {
 	ensureIAMTenant(t, ctx, operatorIAM, helpers.ForeignTenantID)
 
 	t.Run("Unix", func(t *testing.T) {
-		for _, tenantID := range []string{helpers.HarnessTenantID, helpers.ForeignTenantID} {
-			_, err := operatorIAM.ListUsers(ctx, listIAMUsersRequest(tenantID))
-			require.NoError(t, err, "the unbound operator lists users in %q", tenantID)
-		}
+		_, err := operatorIAM.ListUsers(ctx, listIAMUsersRequest(helpers.HarnessTenantID))
+		require.NoError(t, err, "the local operator lists users in the system tenant")
+
+		_, err = operatorIAM.ListUsers(ctx, listIAMUsersRequest(helpers.ForeignTenantID))
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "the local operator lists users in %q: %v", helpers.ForeignTenantID, err)
 	})
 	t.Run("gRPC", func(t *testing.T) { testForeignTenantGRPC(t, ctx) })
 	t.Run("REST", func(t *testing.T) { testForeignTenantREST(t, ctx) })

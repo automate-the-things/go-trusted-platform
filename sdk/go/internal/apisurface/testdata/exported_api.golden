@@ -3482,6 +3482,8 @@ sdk/go/services/idevid.Client.GetIAKInfo method (*Client) func(context.Context) 
 sdk/go/services/idevid.Client.GetIAKInfoDomain method (*Client) func(context.Context) (*DeviceKeyInfo, error)
 sdk/go/services/idevid.Client.GetIDevIDCertificate method (*Client) func(context.Context) (*platformv1.DeviceIdentityCertificate, error)
 sdk/go/services/idevid.Client.GetIDevIDCertificateDomain method (*Client) func(context.Context) (*DeviceIdentityCertificate, error)
+sdk/go/services/idevid.Client.GetIDevIDChain method (*Client) func(context.Context) (*platformv1.GetIDevIDChainResponse, error)
+sdk/go/services/idevid.Client.GetIDevIDChainDomain method (*Client) func(context.Context) (*IDevIDChain, error)
 sdk/go/services/idevid.Client.GetIDevIDInfo method (*Client) func(context.Context) (*platformv1.DeviceKeyInfo, error)
 sdk/go/services/idevid.Client.GetIDevIDInfoDomain method (*Client) func(context.Context) (*DeviceKeyInfo, error)
 sdk/go/services/idevid.Client.HasIAK method (*Client) func(context.Context) (bool, error)
@@ -3579,6 +3581,10 @@ sdk/go/services/idevid.ErrGetIDevIDCertFailed type struct
 sdk/go/services/idevid.ErrGetIDevIDCertFailed.Cause field error
 sdk/go/services/idevid.ErrGetIDevIDCertFailed.Error method (*ErrGetIDevIDCertFailed) func() string
 sdk/go/services/idevid.ErrGetIDevIDCertFailed.Unwrap method (*ErrGetIDevIDCertFailed) func() error
+sdk/go/services/idevid.ErrGetIDevIDChainFailed type struct
+sdk/go/services/idevid.ErrGetIDevIDChainFailed.Cause field error
+sdk/go/services/idevid.ErrGetIDevIDChainFailed.Error method (*ErrGetIDevIDChainFailed) func() string
+sdk/go/services/idevid.ErrGetIDevIDChainFailed.Unwrap method (*ErrGetIDevIDChainFailed) func() error
 sdk/go/services/idevid.ErrGetIDevIDInfoFailed type struct
 sdk/go/services/idevid.ErrGetIDevIDInfoFailed.Cause field error
 sdk/go/services/idevid.ErrGetIDevIDInfoFailed.Error method (*ErrGetIDevIDInfoFailed) func() string
@@ -3618,6 +3624,20 @@ sdk/go/services/idevid.ErrInvalidAlgorithm.Error method (*ErrInvalidAlgorithm) f
 sdk/go/services/idevid.ErrStatusMessage type struct
 sdk/go/services/idevid.ErrStatusMessage.Error method (*ErrStatusMessage) func() string
 sdk/go/services/idevid.ErrStatusMessage.Message field string
+sdk/go/services/idevid.IDevIDChain type struct
+sdk/go/services/idevid.IDevIDChain.Certificates field []*DeviceIdentityCertificate
+sdk/go/services/idevid.IDevIDChain.Verdict field IDevIDChainVerdict
+sdk/go/services/idevid.IDevIDChainFromProto func(*platformv1.GetIDevIDChainResponse) *IDevIDChain
+sdk/go/services/idevid.IDevIDChainStatus type string
+sdk/go/services/idevid.IDevIDChainStatusIncomplete const IDevIDChainStatus = "incomplete"
+sdk/go/services/idevid.IDevIDChainStatusInvalid const IDevIDChainStatus = "invalid"
+sdk/go/services/idevid.IDevIDChainStatusUnknown const IDevIDChainStatus = "unknown"
+sdk/go/services/idevid.IDevIDChainStatusValid const IDevIDChainStatus = "valid"
+sdk/go/services/idevid.IDevIDChainVerdict type struct
+sdk/go/services/idevid.IDevIDChainVerdict.Certificate field string
+sdk/go/services/idevid.IDevIDChainVerdict.Position field uint32
+sdk/go/services/idevid.IDevIDChainVerdict.Reason field string
+sdk/go/services/idevid.IDevIDChainVerdict.Status field IDevIDChainStatus
 sdk/go/services/idevid.NewClient func(transport.Adapter) (*Client, error)
 sdk/go/services/idevid.NewClientFromGRPC func(platformv1.IDevIDServiceClient) *Client
 sdk/go/services/invitation.Client type struct
@@ -8527,6 +8547,7 @@ sdk/go/wire/quicwire.SubOpTPM2GetIAK const byte = 0x0C
 sdk/go/wire/quicwire.SubOpTPM2GetIDevID const byte = 0x1F
 sdk/go/wire/quicwire.SubOpTPM2GetSRK const byte = 0x09
 sdk/go/wire/quicwire.SubOpTPM2IDevIDCSR const byte = 0x1C
+sdk/go/wire/quicwire.SubOpTPM2IDevIDChain const byte = 0x23
 sdk/go/wire/quicwire.SubOpTPM2ImportEKCert const byte = 0x08
 sdk/go/wire/quicwire.SubOpTPM2Info const byte = 0x01
 sdk/go/wire/quicwire.SubOpTPM2LDevIDCSR const byte = 0x1D

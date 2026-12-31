@@ -158,7 +158,7 @@ func runTouchedCases(t *testing.T, script string, cases []touchedCase) {
 	}
 }
 
-// TestTouchedFeatures: handbook testing-guidelines.md section 4, ruling 1171.
+// TestTouchedFeatures: handbook testing-guidelines.md section 4.
 // The script names the features of the one table a range touches: nothing
 // for docs, ALL for a shared change or a test directory in no feature.
 func TestTouchedFeatures(t *testing.T) {

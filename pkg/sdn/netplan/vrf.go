@@ -13,7 +13,9 @@
 
 package netplan
 
-// IP-VRF numbers (owner ruling 2040). A tenant's IP-VRF in environment E
+// IP-VRF numbers. Each L3VNI is computed, so it names one environment and one
+// VRF and never equals an overlay VNI; a clash would join two networks. A
+// tenant's IP-VRF in environment E
 // carries the L3VNI l3vniBase + E·VNIBlock + t, where t is the tenant's VRF
 // number, 1-MaxTenantVRF. t = 0 is the platform-services VRF of the
 // environment. With E at most MaxEnvironment (40) the largest L3VNI is

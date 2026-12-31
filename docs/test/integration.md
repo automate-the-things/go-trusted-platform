@@ -361,7 +361,9 @@ runner does not run are listed under [Legs](#legs).
 `TPM2_Clear` on the daemon's swtpm, which flushes the SRKs sealing the daemon's
 platform-policy key passwords, so no gRPC, QUIC or MCP handshake succeeds after
 it. `pxe` then runs on a `platformd` of its own, restarted with the `pxe:`
-overlay. `compute` runs last, on a `platformd` started with the `local-qemu`
+overlay. `writerclass` follows with no `platformd` running, on a fresh swtpm:
+it starts and stops its own (see
+[The writerclass suite](#the-writerclass-suite)). `compute` runs last, on a `platformd` started with the `local-qemu`
 provider: one orchestrator serves both VMs and containers, and the shared
 daemon runs the container orchestrator that the `container` suite needs, which
 refuses every VM spec. `compute` skips the package's `TestQEMUOrchestrator`
@@ -430,7 +432,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm` |
+| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm`, `writerclass` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |
@@ -518,6 +520,27 @@ A per-package target bind-mounts the source tree, and the container runs as
 root. Before it exits, the runner hands anything it created in the tree back to
 the owning user, taken from `HOST_UID`/`HOST_GID` when the target passes them
 and otherwise from the mount point's ownership.
+
+#### The writerclass suite
+
+`test/integration/writerclass` holds what `platformd` does at its start with
+the objects its configuration file declares and the API also writes. Each test
+writes a configuration file, made from `test/integration/config.yaml` with the
+test's own `proxy:`, `sdn.ipam.pools` and `sdn.zones`, starts `platformd` with
+it and asserts through the daemon's API over its Unix socket.
+
+| Test | What it holds |
+|------|---------------|
+| `TestConfigFile_SectionsMakeTheirObjects` | The start makes the proxy pools, proxy routes and address pools that are missing. The daemon serves the operator's own zone and lists its VLAN on the node's bridge |
+| `TestConfigFile_WritesNoSecondManager` | A proxy route, a proxy pool and an address pool changed through the API are unchanged after a restart with the same file |
+| `TestConfigFile_BuiltinZoneRulesAndOmission` | A built-in zone's rules changed, and an optional built-in zone left out, are served so, both from the file and through the API |
+
+The address pools are in the `quicbaas` IPAM backend, so they are still stored
+at the next start. The tests run one at a time on one platform directory: the
+node has one TPM, whose keys belong to that directory. The runner's
+`prepare_writerclass` empties the directory and sets
+`PLATFORM_WRITERCLASS_DIR`, `PLATFORM_WRITERCLASS_BIN` and
+`PLATFORM_WRITERCLASS_CONFIG`; without them the suite fails, not skips.
 
 ### Environment Variables
 

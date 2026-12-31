@@ -842,9 +842,8 @@ func TestSpeaker_StartFailsWhenTheStaleVIPOfAnotherLengthCannotBeRemoved(t *test
 	assert.False(t, s.ReleasePending())
 }
 
-// TestSpeaker_StartFailsWhenTheStaleVIPCheckFails pins ruling 673 (Codex
-// #1716 round 5): a backup that cannot tell whether a stale VIP is on its
-// interface must not start, or it could keep answering ARP/ND for the
+// TestSpeaker_StartFailsWhenTheStaleVIPCheckFails (Codex #1716 round 5): a
+// backup that cannot tell whether a stale VIP is on its interface must not start, or it could keep answering ARP/ND for the
 // master's address while Health shows no error.
 func TestSpeaker_StartFailsWhenTheStaleVIPCheckFails(t *testing.T) {
 	seg := newSegment()
@@ -869,7 +868,7 @@ func TestSpeaker_StartFailsWhenTheStaleVIPCheckFails(t *testing.T) {
 	}
 }
 
-// TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails pins ruling 673: a stale
+// TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails: a stale
 // VIP the backup cannot remove fails the start instead of being logged.
 func TestSpeaker_StartFailsWhenTheStaleVIPRemovalFails(t *testing.T) {
 	seg := newSegment()

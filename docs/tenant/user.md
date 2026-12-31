@@ -27,6 +27,12 @@ scoping under `/api/v1/iam/tenants/...`. Creating something there does not
 set a quota. If you want a platform tenant, use
 `platformctl tenant create`.
 
+**A tenant's own administrators manage its users, roles, policies and
+invitations.** An administrator of the system tenant is refused them, and so is
+the operator on the local Unix socket, who acts in the system tenant. The one
+invitation that comes from the system tenant is
+[the first owner's](#giving-the-tenant-its-first-owner).
+
 ---
 
 ## Prerequisites

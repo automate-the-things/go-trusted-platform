@@ -31,6 +31,13 @@ func IsEmpty(dir string) bool {
 	return false
 }
 
+// FileExists reports whether path, a file or a directory, can be examined. A
+// path that cannot, for whatever reason, counts as absent.
+func FileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func EscapeFilePath(path string) string {
 	// List of characters to escape in Linux file paths
 	specialChars := ` !"#$%&'()*,:;<=>?@[\]^` + "`" + `{|}~`

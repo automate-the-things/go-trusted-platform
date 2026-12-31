@@ -98,6 +98,7 @@ func (s *KMSService) initializeServers() error {
 	// Create SDK-based server adapters for gRPC service registration
 	s.kmsAdapter = NewKMSServerAdapter(sdkClient.Security().KMS(), s.logger)
 	s.secretsServer = NewSecretsServerAdapter(sdkClient.Security().Secrets(), s.logger)
+	s.secretsServer.SetSystemTenant(s.app.TenantID)
 	s.cryptoServer = NewCryptoServerAdapter(sdkClient.Security().Crypto(), s.logger)
 	s.dekServer = NewDEKServerAdapter(sdkClient.Security().DEK(), s.logger)
 
@@ -587,15 +588,26 @@ func (a *KMSServerAdapter) ListKeyVersions(ctx context.Context, req *pb.ListKeyV
 // SecretsServerAdapter implements pb.SecretsManagementServer by delegating to the SDK SecretsClient.
 type SecretsServerAdapter struct {
 	pb.UnimplementedSecretsManagementServer
-	client quicbaas.SecretsClient
+	client *tenantSecretsClient
 	logger *slog.Logger
 }
 
-// NewSecretsServerAdapter creates a new secrets server adapter wrapping the SDK client.
+// NewSecretsServerAdapter creates a new secrets server adapter. It reaches the
+// SDK client only through tenantSecretsClient, which binds the caller's tenant.
 func NewSecretsServerAdapter(client quicbaas.SecretsClient, logger *slog.Logger) *SecretsServerAdapter {
-	return &SecretsServerAdapter{
-		client: client,
-		logger: logger,
+	adapter := &SecretsServerAdapter{logger: logger}
+	if client != nil {
+		adapter.client = &tenantSecretsClient{client: client}
+	}
+	return adapter
+}
+
+// SetSystemTenant names the platform's system tenant, the one the local
+// operator acts in. Set it before the adapter serves calls; without it no
+// caller acts in the system tenant.
+func (a *SecretsServerAdapter) SetSystemTenant(tenantID string) {
+	if a.client != nil {
+		a.client.systemTenant = tenantID
 	}
 }
 
@@ -623,7 +635,7 @@ func (a *SecretsServerAdapter) StoreSecret(ctx context.Context, req *pb.StoreSec
 
 	resp, err := a.client.Store(ctx, sdkReq)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "secret storage failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret storage failed: %v", err)
 	}
 
 	return &pb.StoreSecretResponse{
@@ -648,7 +660,7 @@ func (a *SecretsServerAdapter) GetSecret(ctx context.Context, req *pb.GetSecretR
 
 	secret, err := a.client.Get(ctx, req.GetSecretId(), opts...)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "secret not found: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.NotFound), "secret not found: %v", err)
 	}
 
 	data, err := secretRawData(req.GetSecretId(), secret.Data)
@@ -707,7 +719,7 @@ func (a *SecretsServerAdapter) DeleteSecret(ctx context.Context, req *pb.DeleteS
 
 	err := a.client.Delete(ctx, req.GetSecretId())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "secret deletion failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret deletion failed: %v", err)
 	}
 
 	return &pb.DeleteSecretResponse{

@@ -411,13 +411,15 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 	// The name stays as it is, so only the bridge shows the change.
 	w.send(t, svipSecond)
 	deadline := time.Now().Add(30 * time.Second)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		_, naming, groups := h.owned(t, svipFirst)
 		if naming == 0 && len(groups) == 1 {
 			break
 		}
 		require.True(t, time.Now().Before(deadline), "%d flows name the removed endpoint, groups %v", naming, groups)
-		time.Sleep(50 * time.Millisecond)
+		<-poll.C
 	}
 	settleDatapath(t)
 	require.Equal(t, map[string]int{svipSecond: svipSample}, sampleSVIP(t, "svip-c", svipAddress))

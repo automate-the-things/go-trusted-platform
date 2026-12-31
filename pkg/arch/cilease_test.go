@@ -502,7 +502,7 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 	}
 }
 
-// Ruling 675: on a self-hosted runner the integration image goes through the
+// On a self-hosted runner the integration image goes through the
 // LAN registry the Actions secret CI_IMAGE_REGISTRY names, not a 3.4 GB
 // GitHub artifact each leg downloads over the uplink. The artifact path stays
 // for GitHub-hosted runners, which receive no secret value (the read is
@@ -1264,7 +1264,7 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 }
 
 // scansWorkflowFile runs the integration image's trivy scan from ci-template
-// v1.42 (ruling 742 (1)): the scan reads an advisory database, so it left
+// v1.42: the scan reads an advisory database, so it left
 // ci.yml's hermetic gate.
 const scansWorkflowFile = ".github/workflows/scans.yml"
 

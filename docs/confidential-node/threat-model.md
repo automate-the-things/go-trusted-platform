@@ -21,7 +21,7 @@ Nothing else is admitted as a node.
 
 ## 2. Trusted base of the confidential tier
 
-**Outside:** the host operating system; the hypervisor and its device model; host firmware and the baseboard controller; the provider's operators and control plane; a host or provider vTPM; the host's storage and network; every other guest.
+**Outside:** the host operating system; the hypervisor and its device model; host firmware and the baseboard controller; the provider's operators and control plane; a host or provider vTPM; the host's storage and network; every other guest; on a node that several tenants share, the units of the other tenants.
 
 **Inside:** the processor and its security firmware at the appraised TCB; the measured launch image (the SVSM where present, guest firmware, kernel, initrd, command line); the node agent and what it measures; go-xkms as Verifier and as the releaser of keys; the tenant's own administrators.
 
@@ -90,6 +90,7 @@ These cannot be removed. The attestation manifest of a confidential guest states
 
 - **Availability.** The host can stop, starve or isolate the guest at any time.
 - **Side channels and fault attacks on the processor.** Attacks are published against both SEV-SNP and TDX. Their mitigations are firmware and injection features, which is why the TCB floor is an input of appraisal.
+- **The shared kernel,** on a node that several tenants share: their units are separated by the kernel of the guest and not by the processor. The manifest says `shared`. A tenant that must not share a kernel asks for a node of its own (row `confidential-node`).
 - **Traffic metadata,** timing, and the size and time of every I/O.
 - **The processor vendor,** its firmware and its certificate service are trusted.
 - **On a cloud,** the provider's firmware, or its paravisor, is the first measured stage.

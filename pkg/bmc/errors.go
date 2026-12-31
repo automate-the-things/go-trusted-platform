@@ -528,6 +528,10 @@ func (e ErrRotationInProgress) Error() string {
 	return fmt.Sprintf("bmc: a rotation of the credential of %s is already running", e.Name)
 }
 
+// BMCCallerPrecondition marks the error as the caller's precondition: the
+// request can succeed once the rotation has ended.
+func (ErrRotationInProgress) BMCCallerPrecondition() bool { return true }
+
 // ErrRotationStoreAhead indicates that the write of the pending password
 // failed. The rotation did not touch the BMC, and the current password is
 // still its password. A write whose answer was lost can have stored the
@@ -624,6 +628,32 @@ func (e ErrCredentialUncertain) Error() string {
 }
 
 func (e ErrCredentialUncertain) Unwrap() error { return e.Cause }
+
+// BMCCallerPrecondition marks the error as the caller's precondition: the same
+// request fails until the credential is settled.
+func (ErrCredentialUncertain) BMCCallerPrecondition() bool { return true }
+
+// ErrPasswordsRefused indicates that the controller refused the current and
+// the pending password of an unfinished rotation.
+type ErrPasswordsRefused struct{}
+
+func (ErrPasswordsRefused) Error() string {
+	return "the controller refused the current and the pending password"
+}
+
+// ErrCredentialSettleStore indicates that the credential store failed while
+// the credential stored under Name was settled. Its text leaves out the
+// store's own, because it reaches the client.
+type ErrCredentialSettleStore struct {
+	Name  string
+	Cause error
+}
+
+func (e ErrCredentialSettleStore) Error() string {
+	return fmt.Sprintf("bmc: the credential store failed while the credential of %s was settled", e.Name)
+}
+
+func (e ErrCredentialSettleStore) Unwrap() error { return e.Cause }
 
 // ErrAutoCertResolve indicates AutoCertManager could not determine the
 // BMC vendor or reach the service root during backend resolution.

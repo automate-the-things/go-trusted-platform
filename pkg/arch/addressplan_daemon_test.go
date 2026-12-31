@@ -20,12 +20,6 @@ const daemonFixturesDir = "pkg/api/daemon"
 // that exists and still has a finding, so it cannot outlive its cause.
 var daemonFixturesExempt = map[string]string{
 	"zone_transports_test.go":      "asserts the numbering the zone service derives from the platform's reference plan",
-	"dns_grpc_service_test.go":     "left for the next slice: the #2419 lane edits it",
-	"dns_grpc_coverage_test.go":    "left for the next slice: the #2419 lane edits it",
-	"dns_mcp_parity_test.go":       "left for the next slice: the #2419 lane edits it",
-	"dns_transport_parity_test.go": "left for the next slice: the #2419 lane edits it",
-	"quic_dns_mock_test.go":        "left for the next slice: the #2419 lane edits it",
-	"quic_dns_unit_test.go":        "left for the next slice: the #2419 lane edits it",
 	"mcp_service_extended_test.go": "left for the next slice: the #2419 lane edits it",
 }
 

@@ -1,6 +1,6 @@
 # Cloud Compute Providers
 
-> **Status: REFERENCE** · Last verified: 2026-12-28
+> **Status: REFERENCE** · Last verified: 2026-12-29
 > The cloud compute providers: build tags, capabilities, attestation and configuration.
 
 The compute module manages TPM-enabled instances on local and cloud backends
@@ -279,7 +279,8 @@ Sources: [supported configurations](https://docs.cloud.google.com/confidential-c
 [Confidential VM attestation](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/attestation),
 [firmware verification](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/verify-firmware),
 [Shielded VM](https://docs.cloud.google.com/compute/shielded-vm/docs/shielded-vm),
-[Shielded VM identity](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/getShieldedInstanceIdentity).
+[Shielded VM identity](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/getShieldedInstanceIdentity),
+[EK and AK CA certificates](https://github.com/google/go-tpm-tools/tree/main/server/ca-certs).
 
 ### Azure instances
 
@@ -287,12 +288,13 @@ Sources: [supported configurations](https://docs.cloud.google.com/confidential-c
 |---|---|---|---|---|
 | Trusted Launch (generation 2) | vTPM, Secure Boot | TPM quote; the AK certificate chains to Microsoft's published Azure Virtual TPM root CA | Own image through the gallery. Firmware: no | Measured boot |
 | `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Qualified images; own firmware not offered (**TBC**); no reproducible measurement of the paravisor found (**TBC**) | Confidential, with Microsoft's paravisor in the trusted base |
-| `DCesv6`, `DCedsv6`, `ECesv6`, `ECedsv6` | Intel TDX (Emerald Rapids) | As above, but the NV index holds a TD report, which is not a signed quote. Microsoft's design page names Intel's PCK chain and does not say how the guest obtains the quote (**TBC**) | As above | Confidential, with the same caveat, once the guest obtains the quote |
+| `DCesv6`, `DCedsv6`, `ECesv6`, `ECedsv6` | Intel TDX (Emerald Rapids) | As above, but the NV index holds a TD report, which is not a signed quote. The guest sends the TD report to the instance metadata service, as Microsoft's attestation tool does, and gets the TD quote back; the quote chains to Intel through a PCK certificate | As above | Confidential, with the same caveat |
 | Generation 1 machines and the families without Trusted Launch or a confidential type | No vTPM | None | Not applicable | Unsuitable |
 
 Sources: [confidential VM options](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-machine-options),
 [guest attestation design](https://learn.microsoft.com/en-us/azure/confidential-computing/guest-attestation-confidential-virtual-machines-design),
 [vTPM in confidential VMs](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-tpms-in-azure-confidential-vm),
+[TD quote request in Microsoft's attestation tool](https://github.com/Azure/cvm-attestation-tools/blob/main/cvm-attestation/src/imds_client.py),
 [Trusted Launch](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch),
 [Trusted Launch certificates](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch-faq#certificates).
 
@@ -303,7 +305,7 @@ platform uses today.
 
 | Need | AWS SNP | Google SNP | Google TDX | Azure SNP / TDX | An own SEV-SNP host |
 |---|---|---|---|---|---|
-| Launch evidence signed by the processor vendor's chain | yes (VLEK; VCEK on Dedicated Hosts) | yes (VCEK) | yes | yes (for TDX, the way to the quote is **TBC**) | yes (VCEK) |
+| Launch evidence signed by the processor vendor's chain | yes (VLEK; VCEK on Dedicated Hosts) | yes (VCEK) | yes | yes (VCEK; for TDX, a quote from the metadata service) | yes (VCEK) |
 | A launch register that the hardware or an in-guest vTPM keeps | no | no | yes (TDX runtime registers) | yes (paravisor vTPM, bound in the report) | yes (in-guest vTPM; planned, `in-guest-vtpm`) |
 | Reference values for the firmware | reproducible from published source | signed by Google | signed by Google | none published (**TBC**) | the operator's |
 | The node image in the vendor-signed measurement | no | no | into runtime registers | into the paravisor vTPM | yes (direct boot; planned, `measured-direct-boot`) |
@@ -339,7 +341,6 @@ report signed by the processor vendor.
   bound into an SEV-SNP report.
 - Whether AWS offers Intel TDX: its documentation describes SEV-SNP only.
 - A list of the Shielded VM machine types.
-- How a guest on an Azure TDX size obtains a signed quote from the TD report.
 - A reproducible measurement of Azure's paravisor, and whether Azure accepts a
   customer's firmware.
 

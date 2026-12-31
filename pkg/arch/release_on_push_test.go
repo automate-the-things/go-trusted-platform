@@ -25,7 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// #3462 (handbook release-versioning.md §5, owner ruling 2123): every green
+// #3462 (handbook release-versioning.md §5): every green
 // push to main publishes an -alpha pre-release. release-on-push.yml tags the
 // commit main's CI passed with the version scripts/release-alpha-next.sh
 // prints and calls release.yml with the tag. These tests pin the trigger,
