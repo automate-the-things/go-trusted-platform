@@ -30,31 +30,21 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tpmdetect"
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
-// TPMType represents the type of TPM device
-type TPMType int
+// TPMType is the shared TPM type.
+type TPMType = tpmdetect.TPMType
 
 const (
 	// HardwareTPM represents a physical TPM device
-	HardwareTPM TPMType = iota
+	HardwareTPM = tpmdetect.HardwareTPM
 
 	// SoftwareTPM represents a software TPM (swtpm)
-	SoftwareTPM
+	SoftwareTPM = tpmdetect.SoftwareTPM
 )
-
-func (t TPMType) String() string {
-	switch t {
-	case HardwareTPM:
-		return "hardware"
-	case SoftwareTPM:
-		return "software"
-	default:
-		return "unknown"
-	}
-}
 
 // PlatformConfig represents the platform configuration file structure.
 // This is a minimal subset of the full platformd config used for TPM initialization.
@@ -1559,99 +1549,17 @@ func (e *Executor) writeRecoveryKey(recoveryKey string) error {
 	return nil
 }
 
-// TPMDetector provides TPM type detection functionality
-type TPMDetector struct {
-	logger *logging.Logger
-}
+// TPMDetector is the shared TPM detector.
+type TPMDetector = tpmdetect.TPMDetector
 
-// NewTPMDetector creates a new TPM detector
+// NewTPMDetector creates a TPM detector that looks at the host through the
+// host seams.
 func NewTPMDetector(logger *logging.Logger) *TPMDetector {
-	return &TPMDetector{
-		logger: logger,
-	}
-}
-
-// DetectTPMType detects whether the system has a hardware or software TPM
-func (d *TPMDetector) DetectTPMType() (TPMType, string, error) {
-	swtpmSocket := hostPath("/var/lib/swtpm/swtpm.sock")
-	if d.isSocket(swtpmSocket) {
-		d.logger.Info("Detected software TPM (swtpm) - already running")
-		d.logger.Info("In-guest swtpm detected - PCR sealing should be disabled")
-		return SoftwareTPM, swtpmSocket, nil
-	}
-
-	if d.isDevice("/dev/tpmrm0") {
-		d.logger.Info("Detected hardware TPM (tpmrm0)")
-		return HardwareTPM, "/dev/tpmrm0", nil
-	}
-
-	if d.isDevice("/dev/tpm0") {
-		d.logger.Info("Detected hardware TPM (tpm0)")
-		return HardwareTPM, "/dev/tpm0", nil
-	}
-
-	return 0, "", &MessageError{Msg: "no TPM device found"}
-}
-
-// DetectOrStartTPM detects TPM and optionally starts swtpm if no hardware TPM exists
-func (d *TPMDetector) DetectOrStartTPM(swtpmStateDir string) (TPMType, string, bool, error) {
-	tpmType, device, err := d.DetectTPMType()
-	if err == nil {
-		return tpmType, device, false, nil
-	}
-
-	d.logger.Info("No TPM device found, attempting to start swtpm")
-
-	if swtpmStateDir == "" {
-		swtpmStateDir = hostPath("/var/lib/swtpm")
-	}
-
-	if err := os.MkdirAll(swtpmStateDir, 0755); err != nil {
-		return 0, "", false, &WrappedError{Msg: "failed to create swtpm state directory", Err: err}
-	}
-
-	if !d.commandExists("swtpm") {
-		return 0, "", false, &MessageError{Msg: "no TPM device available and swtpm not installed"}
-	}
-
-	d.logger.Info("Starting software TPM (swtpm)...")
-
-	swtpmSocket := swtpmStateDir + "/swtpm.sock"
-	swtpmCtrlSocket := swtpmStateDir + "/swtpm.sock.ctrl"
-
-	os.Remove(swtpmSocket)
-	os.Remove(swtpmCtrlSocket)
-
-	lockFiles := []string{
-		swtpmStateDir + "/.lock",
-		swtpmStateDir + "/tpm2-00.permall.lock",
-	}
-	for _, lockFile := range lockFiles {
-		os.Remove(lockFile)
-	}
-
-	return SoftwareTPM, swtpmSocket, true, nil
-}
-
-func (d *TPMDetector) isSocket(path string) bool {
-	return hostIsSocket(path)
-}
-
-func (d *TPMDetector) isDevice(path string) bool {
-	return hostIsDevice(path)
-}
-
-func (d *TPMDetector) commandExists(cmd string) bool {
-	_, err := os.Stat(hostPath("/usr/bin/" + cmd))
-	if err == nil {
-		return true
-	}
-	_, err = os.Stat(hostPath("/usr/sbin/" + cmd))
-	if err == nil {
-		return true
-	}
-	_, err = os.Stat(hostPath("/sbin/" + cmd))
-	return err == nil
+	return tpmdetect.New(logger, tpmdetect.Host{
+		Path:     hostPath,
+		IsSocket: func(path string) bool { return hostIsSocket(path) },
+		IsDevice: func(path string) bool { return hostIsDevice(path) },
+	})
 }
 
 // detectTPMDevice detects the TPM device path from environment or filesystem
