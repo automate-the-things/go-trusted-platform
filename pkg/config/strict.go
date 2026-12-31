@@ -106,12 +106,12 @@ func CheckYAMLSection(doc []byte, section string, target any) error {
 		if top.Content[i].Value != section {
 			continue
 		}
-		var keys []UnknownKey
-		walkYAML(top.Content[i+1], reflect.TypeOf(target), section, &keys)
-		if len(keys) == 0 {
+		w := yamlWalker{open: map[yamlVisit]bool{}}
+		w.walk(top.Content[i+1], reflect.TypeOf(target), section)
+		if len(w.keys) == 0 {
 			return nil
 		}
-		return newUnknownKeys(section, keys)
+		return newUnknownKeys(section, w.keys)
 	}
 	return nil
 }
@@ -143,10 +143,25 @@ func resolveAlias(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// walkYAML records every mapping key under n that type t does not accept.
+// yamlVisit is one mapping read as one type.
+type yamlVisit struct {
+	node *yaml.Node
+	typ  reflect.Type
+}
+
+// yamlWalker collects the unknown keys of one section.
+type yamlWalker struct {
+	keys []UnknownKey
+	// open holds the mappings being walked. YAML lets a mapping merge or
+	// hold itself through an alias; such a mapping is in open when the
+	// walk reaches it again, and is not entered a second time.
+	open map[yamlVisit]bool
+}
+
+// walk records every mapping key under n that type t does not accept.
 // A node whose shape does not match t is left to the real decoder, which
 // reports type errors itself.
-func walkYAML(n *yaml.Node, t reflect.Type, path string, keys *[]UnknownKey) {
+func (w *yamlWalker) walk(n *yaml.Node, t reflect.Type, path string) {
 	n = resolveAlias(n)
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -154,6 +169,12 @@ func walkYAML(n *yaml.Node, t reflect.Type, path string, keys *[]UnknownKey) {
 	if decodesItself(t) {
 		return
 	}
+	visit := yamlVisit{node: n, typ: t}
+	if w.open[visit] {
+		return
+	}
+	w.open[visit] = true
+	defer delete(w.open, visit)
 	switch t.Kind() {
 	case reflect.Struct:
 		if n.Kind != yaml.MappingNode {
@@ -163,31 +184,31 @@ func walkYAML(n *yaml.Node, t reflect.Type, path string, keys *[]UnknownKey) {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
 			if k.Value == "<<" {
-				walkYAML(v, t, path, keys)
+				w.walk(v, t, path)
 				continue
 			}
 			ft, ok := fields[k.Value]
 			if !ok {
 				if !openMap {
-					*keys = append(*keys, UnknownKey{Path: path + "." + k.Value, Line: k.Line})
+					w.keys = append(w.keys, UnknownKey{Path: path + "." + k.Value, Line: k.Line})
 				}
 				continue
 			}
-			walkYAML(v, ft, path+"."+k.Value, keys)
+			w.walk(v, ft, path+"."+k.Value)
 		}
 	case reflect.Slice, reflect.Array:
 		if n.Kind != yaml.SequenceNode {
 			return
 		}
 		for i, item := range n.Content {
-			walkYAML(item, t.Elem(), path+"["+strconv.Itoa(i)+"]", keys)
+			w.walk(item, t.Elem(), path+"["+strconv.Itoa(i)+"]")
 		}
 	case reflect.Map:
 		if n.Kind != yaml.MappingNode {
 			return
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			walkYAML(n.Content[i+1], t.Elem(), path+"."+n.Content[i].Value, keys)
+			w.walk(n.Content[i+1], t.Elem(), path+"."+n.Content[i].Value)
 		}
 	}
 }
