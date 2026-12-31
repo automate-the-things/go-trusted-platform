@@ -62,6 +62,11 @@ host key against pinned envelopes. There is no trust-on-first-use path. The
 private key is sealed into an enclave-backed buffer before it is parsed and is
 destroyed on every error path.
 
+**A transport of its own under the drivers is planned** (company ruling 2414,
+[plan 4525](../plans/4525.md)). A driver knows the vendor's language, and a transport
+carries its command lines. SSH is the first transport and the default, with the
+safeguards above; a further one is registered by name and changes no driver.
+
 ### 2.1 Alternatives rejected
 
 | Alternative | Why it was rejected |
