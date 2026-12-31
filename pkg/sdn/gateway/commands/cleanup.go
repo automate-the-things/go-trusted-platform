@@ -135,6 +135,13 @@ func cleanupProcess(ctx context.Context, name string, opts serviceOptions, deps 
 		return err
 	}
 	socket := cmp.Or(opts.socket, cleanupSocket(cfg, def.Name))
+	// The lock tells that the process has ended, also one that has not bound
+	// its socket or serves none, and keeps a new one from starting meanwhile.
+	lock, err := lockCleanup(def, socket)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
 	running, err := socketServed(ctx, socket)
 	if err != nil {
 		return &ErrServiceStateUnknown{Process: def.Name, Socket: socket, Cause: err}
@@ -159,6 +166,28 @@ func cleanupProcess(ctx context.Context, name string, opts serviceOptions, deps 
 
 // cleanupSocket is the control socket a process serves on in the configured
 // runtime directory.
+// lockCleanup takes the lock of the process to clean up after. A lock that
+// cannot be tried leaves open whether the process runs.
+func lockCleanup(def process.Definition, socket string) (*serviceLock, error) {
+	dir := filepath.Dir(socket)
+	if def.Unprivileged {
+		// The service account cannot create the runtime directory. Where
+		// there is none no process of the gateway serves, and the vpn step
+		// then changes nothing: it only looks for the hub interface.
+		if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+			return &serviceLock{}, nil
+		}
+	} else if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, &ErrServiceStateUnknown{Process: def.Name, Socket: socket, Cause: err}
+	}
+	lock, err := lockService(def, socket, -1)
+	var held *serviceLockedError
+	if err != nil && !errors.As(err, &held) {
+		return nil, &ErrServiceStateUnknown{Process: def.Name, Socket: socket, Cause: err}
+	}
+	return lock, err
+}
+
 func cleanupSocket(cfg *ServeConfig, name string) string {
 	dir := process.DefaultRuntimeDir
 	if cfg.Process != nil {
