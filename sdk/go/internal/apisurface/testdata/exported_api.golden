@@ -1257,6 +1257,7 @@ sdk/go/services/ca.RenewCertificateResult type struct
 sdk/go/services/ca.RenewCertificateResult.NewCertificate field *Certificate
 sdk/go/services/ca.RenewCertificateResult.Status field *Status
 sdk/go/services/ca.RevocationReason type string
+sdk/go/services/ca.RevocationReasonAACompromise const RevocationReason = "AA_COMPROMISE"
 sdk/go/services/ca.RevocationReasonAffiliationChanged const RevocationReason = "AFFILIATION_CHANGED"
 sdk/go/services/ca.RevocationReasonCACompromise const RevocationReason = "CA_COMPROMISE"
 sdk/go/services/ca.RevocationReasonCertificateHold const RevocationReason = "CERTIFICATE_HOLD"
@@ -1264,6 +1265,7 @@ sdk/go/services/ca.RevocationReasonCessationOfOperation const RevocationReason =
 sdk/go/services/ca.RevocationReasonFromProto func(platformv1.RevocationReason) RevocationReason
 sdk/go/services/ca.RevocationReasonKeyCompromise const RevocationReason = "KEY_COMPROMISE"
 sdk/go/services/ca.RevocationReasonPrivilegeWithdrawn const RevocationReason = "PRIVILEGE_WITHDRAWN"
+sdk/go/services/ca.RevocationReasonRemoveFromCRL const RevocationReason = "REMOVE_FROM_CRL"
 sdk/go/services/ca.RevocationReasonSuperseded const RevocationReason = "SUPERSEDED"
 sdk/go/services/ca.RevocationReasonToProto func(RevocationReason) platformv1.RevocationReason
 sdk/go/services/ca.RevocationReasonUnspecified const RevocationReason = "UNSPECIFIED"
@@ -2687,6 +2689,7 @@ sdk/go/services/dns.ErrUpdateZoneFailed.Error method (*ErrUpdateZoneFailed) func
 sdk/go/services/dns.ErrUpdateZoneFailed.Name field string
 sdk/go/services/dns.ErrUpdateZoneFailed.Unwrap method (*ErrUpdateZoneFailed) func() error
 sdk/go/services/dns.NewClient func(transport.Adapter) (*Client, error)
+sdk/go/services/dns.ParseRecordType func(string) (platformv1.RecordType, bool)
 sdk/go/services/eab.Client type struct
 sdk/go/services/eab.Client.CleanupExpiredCredentials method (*Client) func(context.Context, string) (int32, error)
 sdk/go/services/eab.Client.CreateCredential method (*Client) func(context.Context, *platformv1.CreateEABCredentialRequest) (*platformv1.EABCredential, error)
@@ -4061,6 +4064,7 @@ sdk/go/services/kms.HashAlgorithmSHA3384 const HashAlgorithm = "SHA3-384"
 sdk/go/services/kms.HashAlgorithmSHA3512 const HashAlgorithm = "SHA3-512"
 sdk/go/services/kms.HashAlgorithmSHA384 const HashAlgorithm = "SHA-384"
 sdk/go/services/kms.HashAlgorithmSHA512 const HashAlgorithm = "SHA-512"
+sdk/go/services/kms.HashAlgorithmToProto func(HashAlgorithm) platformv1.HashAlgorithm
 sdk/go/services/kms.HashAlgorithmUnspecified const HashAlgorithm = "UNSPECIFIED"
 sdk/go/services/kms.HashResult type struct
 sdk/go/services/kms.HashResult.Algorithm field HashAlgorithm
