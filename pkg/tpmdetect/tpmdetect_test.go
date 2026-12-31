@@ -161,8 +161,8 @@ func TestDetectOrStartTPMPreparesTheStateDirectory(t *testing.T) {
 	})
 	t.Run("stale sockets and locks go away and the state stays", func(t *testing.T) {
 		root := t.TempDir()
-		state := filepath.Join(root, "var/lib/swtpm")
-		writeFile(t, filepath.Join(root, "usr/bin/swtpm"))
+		state := filepath.Join(root, "var", "lib", "swtpm")
+		writeFile(t, filepath.Join(root, "usr", "bin", "swtpm"))
 		stale := []string{"swtpm.sock", "swtpm.sock.ctrl", ".lock", "tpm2-00.permall.lock"}
 		for _, name := range append([]string{"tpm2-00.permall"}, stale...) {
 			writeFile(t, filepath.Join(state, name))
