@@ -144,6 +144,18 @@ the plural `/platform/devices/`; no path is served under both
 | POST | `/device/templates` | `device:write` | Create a device template (singular path only — the plural `POST` is the bootstrap seeder's, [api.md §4.1](api.md#41-post-apiv1devicestemplates-belongs-to-the-bootstrap-seeder)) |
 | POST | `/device/templates/{id}/create-profile` | `device:write` | Build and save a profile from a stored template |
 
+Every route here and under [Profile Endpoints](#profile-endpoints) acts in the
+caller's tenant: a list and its total hold the caller's records only, and
+another tenant's id is answered with `404` like one that is not stored. The
+bootstrap seeder's two plural routes, `POST /platform/devices/templates` and
+`POST /platform/devices/templates/{id}/create-profile`, take an administrator
+(`401` without a credential, `403` without the role) and act in the caller's
+tenant as well.
+
+No reply holds a template's BMC settings. The `PUT` body has no field for them
+and replaces the template, so it clears stored ones
+([api.md §4](api.md#4-device-templates)).
+
 ### POST `/device/templates`
 
 ```json
@@ -172,8 +184,9 @@ it gets `403` ([api.md §7](api.md#7-authorization)).
 `overrides` is a full profile request
 ([api.md §3](api.md)); the template id comes from the path. An empty body
 means no overrides; a body that does not decode is `400`
-(`ErrInvalidRequestBody`) and nothing is stored. The reply is `201` with the
-saved profile in the envelope.
+(`ErrInvalidRequestBody`) and nothing is stored. An `overrides.id` that another
+tenant's profile has is `409` and leaves that profile as it is. The reply is
+`201` with the saved profile in the envelope.
 
 The Go SDK reaches both routes as `DeviceService/CreateTemplate` and
 `DeviceService/CreateProfileFromTemplate` through the REST adapter

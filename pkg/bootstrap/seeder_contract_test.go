@@ -387,9 +387,9 @@ func TestSeeder_WritesOnlyTemplatesAndProfiles(t *testing.T) {
 }
 
 // TestSeederContract_CreateProfile_EKCertRefused verifies that a node
-// carrying a prestaged EK certificate fails seeding loudly: the
-// unauthenticated route refuses the certificate with 400 and no profile is
-// created, rather than binding hardware identity without a credential.
+// carrying a prestaged EK certificate fails seeding loudly: the route refuses
+// the certificate with 400 and no profile is created, rather than replacing
+// the EK an administrator assigned.
 func TestSeederContract_CreateProfile_EKCertRefused(t *testing.T) {
 	cp := newSeederContractServer(t)
 
