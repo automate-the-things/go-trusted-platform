@@ -152,6 +152,11 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 		return nil, ErrInvalidEKAlgorithm{Algorithm: string(opts.EKAlgorithm)}
 	}
 
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Generate bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
 	bundlePath := s.config.BundlePath(bundleID)
@@ -176,7 +181,7 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 	}
 
 	// Build the bundle
-	bundle, err := s.buildBundle(ctx, bundleID, bundlePath, opts)
+	bundle, err := s.buildBundle(ctx, bundleID, tenantID, bundlePath, opts)
 	if err != nil {
 		// Cleanup on failure
 		os.RemoveAll(bundlePath)
@@ -283,7 +288,7 @@ func (s *Service) createBundleDirectories(bundlePath string) error {
 }
 
 // buildBundle builds the complete vTPM bundle.
-func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, opts *CreateBundleOptions) (*Bundle, error) {
+func (s *Service) buildBundle(ctx context.Context, bundleID, tenantID, bundlePath string, opts *CreateBundleOptions) (*Bundle, error) {
 	tpmDir := filepath.Join(bundlePath, "tpm")
 	ovmfDir := filepath.Join(bundlePath, "ovmf")
 	sbKeysDir := filepath.Join(bundlePath, "secure-boot-keys")
@@ -356,6 +361,7 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, 
 	if err != nil {
 		return nil, err
 	}
+	manifest.TenantID = tenantID
 
 	// Write manifest
 	manifestPath := filepath.Join(bundlePath, "manifest.json")
@@ -370,6 +376,7 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, 
 	// Build bundle struct
 	bundle := &Bundle{
 		ID:       bundleID,
+		TenantID: tenantID,
 		Mode:     opts.Mode,
 		Manifest: manifest,
 		TPMState: &TPMState{
@@ -667,6 +674,9 @@ func (s *Service) GetBundle(ctx context.Context, id string) (*Bundle, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
+		return nil, err
+	}
 	return s.getBundleLocked(id)
 }
 
@@ -692,6 +702,7 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 
 	bundle := &Bundle{
 		ID:       manifest.ID,
+		TenantID: manifest.TenantID,
 		Mode:     manifest.Mode,
 		Manifest: &manifest,
 		TPMState: &TPMState{
@@ -725,6 +736,10 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
+		return err
+	}
 
 	// Stop the instance if running
 	if instance, exists := s.instances[id]; exists {
@@ -781,6 +796,12 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 		bundle, err := s.getBundleLocked(entry.Name())
 		if err != nil {
 			s.logger.Warn("Failed to load bundle", "id", entry.Name(), "error", err)
+			continue
+		}
+
+		// Another tenant's bundle is left out before the page is cut, so
+		// neither the list nor its paging shows that it exists.
+		if !ownedByCaller(ctx, bundle.TenantID) {
 			continue
 		}
 
@@ -849,7 +870,8 @@ func validateTemplateID(id string) error {
 
 // CreateTemplate creates a new vTPM template.
 func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOptions) (*Template, error) {
-	if err := validateTemplateID(opts.ID); err != nil {
+	newPath, err := s.templatePath(ctx, opts.ID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -867,8 +889,10 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 
 	// Move from bundles to templates directory
 	oldPath := s.config.BundlePath(bundle.ID)
-	newPath := s.config.TemplatePath(opts.ID)
-
+	if err := os.MkdirAll(filepath.Dir(newPath), 0700); err != nil {
+		os.RemoveAll(oldPath)
+		return nil, &WrappedError{Msg: "failed to create templates directory", Err: err}
+	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		os.RemoveAll(oldPath)
 		return nil, &WrappedError{Msg: "failed to move template", Err: err}
@@ -883,6 +907,7 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 
 	template := &Template{
 		ID:                opts.ID,
+		TenantID:          bundle.TenantID,
 		Description:       opts.Description,
 		TPMStateDir:       filepath.Join(newPath, "tpm"),
 		NVRAMPath:         filepath.Join(newPath, "ovmf", "OVMF_VARS.fd"),
@@ -910,18 +935,22 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	defer s.mu.Unlock()
 
 	// Get template (use locked version since we already hold the write lock)
-	template, err := s.getTemplateLocked(opts.TemplateID)
+	template, err := s.getTemplateLocked(ctx, opts.TemplateID)
 	if err != nil {
 		return nil, err
 	}
 
 	// Generate new bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Both paths come from caller input (TemplateID, Hostname); every later
 	// use goes through the confined values (CodeQL go/path-injection).
-	templatePath, err := confinedPath(s.config.TemplatesDir(), opts.TemplateID)
+	templatePath, err := s.templatePath(ctx, opts.TemplateID)
 	if err != nil {
-		return nil, ErrInvalidTemplateID{ID: opts.TemplateID, Reason: "must stay inside the templates dir"}
+		return nil, err
 	}
 	bundlePath, err := confinedPath(s.config.BundlesDir(), bundleID)
 	if err != nil {
@@ -994,6 +1023,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	manifest := &Manifest{
 		Version:           ManifestVersion,
 		ID:                bundleID,
+		TenantID:          tenantID,
 		Mode:              BundleModePreAssigned,
 		Hostname:          opts.Hostname,
 		CreatedAt:         time.Now(),
@@ -1017,6 +1047,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 
 	bundle := &Bundle{
 		ID:         bundleID,
+		TenantID:   tenantID,
 		Mode:       BundleModePreAssigned,
 		Manifest:   manifest,
 		CreatedAt:  manifest.CreatedAt,
@@ -1056,16 +1087,16 @@ func (s *Service) GetTemplate(ctx context.Context, id string) (*Template, error)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.getTemplateLocked(id)
+	return s.getTemplateLocked(ctx, id)
 }
 
 // getTemplateLocked retrieves a template by ID without acquiring a lock.
 // Caller must hold at least a read lock.
-func (s *Service) getTemplateLocked(id string) (*Template, error) {
-	if err := validateTemplateID(id); err != nil {
+func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, error) {
+	templatePath, err := s.templatePath(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	templatePath := s.config.TemplatePath(id)
 	manifestPath := filepath.Join(templatePath, "manifest.json")
 
 	if _, err := os.Stat(manifestPath); err != nil {
@@ -1082,8 +1113,13 @@ func (s *Service) getTemplateLocked(id string) (*Template, error) {
 		return nil, err
 	}
 
+	if !ownedByCaller(ctx, manifest.TenantID) {
+		return nil, ErrTemplateNotFound{ID: id}
+	}
+
 	template := &Template{
 		ID:                manifest.ID,
+		TenantID:          manifest.TenantID,
 		Description:       manifest.Description,
 		TPMStateDir:       filepath.Join(templatePath, "tpm"),
 		NVRAMPath:         filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"),
@@ -1101,10 +1137,10 @@ func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := validateTemplateID(id); err != nil {
+	templatePath, err := s.templatePath(ctx, id)
+	if err != nil {
 		return err
 	}
-	templatePath := s.config.TemplatePath(id)
 
 	if _, err := os.Stat(templatePath); err != nil {
 		return ErrTemplateNotFound{ID: id}
@@ -1123,7 +1159,11 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	entries, err := os.ReadDir(s.config.TemplatesDir())
+	root, err := s.templatesRoot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []*Template{}, nil
@@ -1138,7 +1178,7 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 		}
 
 		// Use locked version since we already hold the read lock
-		template, err := s.getTemplateLocked(entry.Name())
+		template, err := s.getTemplateLocked(ctx, entry.Name())
 		if err != nil {
 			s.logger.Warn("Failed to load template", "id", entry.Name(), "error", err)
 			continue
@@ -1152,6 +1192,9 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 
 // ExportBundle exports a bundle to a tar.gz archive.
 func (s *Service) ExportBundle(ctx context.Context, id string, w io.Writer) error {
+	if err := s.requireOwnBundle(ctx, id); err != nil {
+		return err
+	}
 	// Delegate to archive.go
 	archiver := NewArchiver(s.config, s.logger)
 	return archiver.Export(ctx, id, w)
@@ -1218,6 +1261,9 @@ func (s *Service) GetNVRAMPath(id string) string {
 
 // Start starts the swtpm daemon for the specified bundle.
 func (s *Service) Start(ctx context.Context, bundleID string) error {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1302,6 +1348,9 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 
 // Stop stops the swtpm daemon for the specified bundle.
 func (s *Service) Stop(ctx context.Context, bundleID string) error {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1338,6 +1387,9 @@ func (s *Service) IsRunning(bundleID string) bool {
 
 // Quote generates a TPM quote over the specified PCRs using go-xkms.
 func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs []int) (*QuoteResult, error) {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1379,6 +1431,9 @@ func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs
 // Seal encrypts data to the TPM, optionally binding to PCR values.
 // This uses go-xkms's Seal method internally for TPM operations.
 func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *SealOptions) ([]byte, error) {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1428,6 +1483,9 @@ func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *
 // Unseal decrypts previously sealed data from the TPM.
 // This uses go-xkms's Unseal method internally for TPM operations.
 func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte, authValue string) ([]byte, error) {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1459,6 +1517,9 @@ func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte
 
 // ReadPCR reads a PCR value from the TPM.
 func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([]byte, error) {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1488,6 +1549,9 @@ func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([
 
 // ExtendPCR extends a PCR with the given data.
 func (s *Service) ExtendPCR(ctx context.Context, bundleID string, pcrIndex int, data []byte) error {
+	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
