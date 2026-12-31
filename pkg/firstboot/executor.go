@@ -155,7 +155,7 @@ func NewExecutor(ctx context.Context, config *Config, logger *logging.Logger) (*
 		"ssrk_handle", ssrkHandle)
 
 	// Initialize TPM module with retry logic
-	tpmModule, backend, err := initializeTPM(tpmConfig, logger)
+	tpmModule, backend, err := initializeTPM(ctx, tpmConfig, logger)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to initialize TPM", Err: err}
 	}
@@ -1854,7 +1854,7 @@ func parsePCRBanksConfig(path string, logger *logging.Logger) *xkmssdk.TPMConfig
 
 // initializeTPM initializes the TPM module with retry logic.
 // It creates a storage backend at /boot/efi/tpm2 for sealed key persistence.
-func initializeTPM(tpmConfig *xkmssdk.TPMConfig, logger *logging.Logger) (xkmssdk.TrustedPlatformModule, xkmssdk.TPMKeyBackend, error) {
+func initializeTPM(ctx context.Context, tpmConfig *xkmssdk.TPMConfig, logger *logging.Logger) (xkmssdk.TrustedPlatformModule, xkmssdk.TPMKeyBackend, error) {
 	xkmsLogger := slog.Default()
 
 	// Create storage backend for TPM sealed keys
@@ -1904,7 +1904,14 @@ func initializeTPM(tpmConfig *xkmssdk.TPMConfig, logger *logging.Logger) (xkmssd
 				"max_retries", maxRetries,
 				"error", err,
 				"retry_delay", retryDelay)
-			<-time.After(retryDelay)
+			select {
+			case <-time.After(retryDelay):
+			case <-ctx.Done():
+				return nil, nil, &WrappedError{
+					Msg: fmt.Sprintf("TPM2 initialization cancelled after %d attempts", i+1),
+					Err: errors.Join(ctx.Err(), err),
+				}
+			}
 		}
 	}
 

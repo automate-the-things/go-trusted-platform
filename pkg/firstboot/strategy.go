@@ -221,16 +221,6 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	if err != nil {
 		return sealStepFailed(&WrappedError{Msg: "failed to open installer", Err: err})
 	}
-	// Forensic dump: every entry into Unlock() leaves a snapshot of the
-	// kernel ring buffer, block-device topology, and LUKS state inside the
-	// (still mounted) installer container. The container is preserved on
-	// seal-retry, so an operator can read these from a rescue boot or via
-	// platformctl after the system comes up. This is the firstboot
-	// equivalent of pkg/iso/customize.go's autoinstall upload_install_log
-	// pipeline, but file-based instead of HTTP-based — initrd networking
-	// is fragile and we can't depend on it being up at the moment of
-	// failure.
-	defer s.dumpFirstbootForensics()
 	// Track whether we should wipe the installer on cleanup
 	// Only wipe after successful sealing - NOT on fallback to plain key
 	sealingSucceeded := false
@@ -241,6 +231,18 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	defer func() {
 		s.closeInstaller(loopDev, installerPath, wipePasses, sealingSucceeded)
 	}()
+	// Forensic dump: every entry into Unlock() leaves a snapshot of the
+	// kernel ring buffer, block-device topology, and LUKS state inside the
+	// installer container. Deferred calls run last-in first-out: the dump is
+	// registered after the close above, so it runs while the container is
+	// still mounted, and the close follows even when the dump fails. The
+	// container is preserved on seal-retry, so an operator can read these
+	// from a rescue boot or via platformctl after the system comes up. This
+	// is the firstboot equivalent of pkg/iso/customize.go's autoinstall
+	// upload_install_log pipeline, but file-based instead of HTTP-based —
+	// initrd networking is fragile and we can't depend on it being up at the
+	// moment of failure.
+	defer s.dumpFirstbootForensics()
 
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Installer mounted at %s\n", strategyInstallerMountPoint)
 
