@@ -47,6 +47,10 @@ const (
 
 var update = flag.Bool("update", false, "rewrite the public-name files under "+Dir+" from the code ("+RewriteCommand+")")
 
+// Updating reports whether the test run rewrites the files. A package that has
+// golden files of its own reads it, since a test binary has one -update flag.
+func Updating() bool { return *update }
+
 // defaultMark separates a line's type from its default.
 const defaultMark = " default="
 
