@@ -300,8 +300,9 @@ func (p *routeProducer) Err() error {
 	return p.fault
 }
 
-// Close withdraws everything the producer holds. The producer can be used
-// again afterwards.
+// Close withdraws everything the producer holds. What the route owner did not
+// confirm stays outstanding, and a second Close tries it again. The producer
+// can be used again afterwards.
 func (p *routeProducer) Close(ctx context.Context) error {
 	p.mu.Lock()
 	stop, stopped := p.stop, p.stopped
@@ -321,11 +322,16 @@ func (p *routeProducer) Close(ctx context.Context) error {
 	} else if !p.sent.empty() {
 		err = p.applyLocked(ctx)
 	}
+	if err != nil {
+		p.owed = true
+		p.setFault(err)
+		return err
+	}
 	p.sent, p.missing = newRouteSet(nil, nil), nil
 	p.session, p.owed = 0, false
 	p.complete = p.complete && !p.follow
 	p.setFault(nil)
-	return err
+	return nil
 }
 
 func (p *routeProducer) wantedLocked() routeSet {

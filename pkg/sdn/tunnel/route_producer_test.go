@@ -454,3 +454,52 @@ func TestUplink_CloseWithdrawsEverythingAndEndsTheProducer(t *testing.T) {
 	routes, _, _ = owner.state()
 	assert.Equal(t, attRoutes(), routes)
 }
+
+// stoppableOwner is a route owner that can be told of a planned stop.
+type stoppableOwner struct {
+	*fakeRouteOwner
+	err   error
+	stops int
+}
+
+func (s *stoppableOwner) Stopped(context.Context) error {
+	s.stops++
+	return s.err
+}
+
+// A withdrawal that Close could not finish is outstanding until the route
+// owner confirms it.
+func TestUplink_FailedCloseIsTriedAgain(t *testing.T) {
+	refused := errors.New("the kernel refused the removal")
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after the end of sync %t", ended), func(t *testing.T) {
+			owner := newFakeRouteOwner()
+			uplinks, _ := producedUplinks(t, owner)
+			require.NoError(t, uplinks.EnsureUplink(t.Context(), attUplink()))
+			if ended {
+				require.NoError(t, uplinks.EndOfSync(t.Context()))
+			}
+			owner.set(func() { owner.fail["WithdrawRoutes"], owner.fail["SyncRoutes"] = refused, refused })
+			require.ErrorIs(t, uplinks.Close(), refused)
+			require.ErrorIs(t, uplinks.RoutesErr(), refused)
+			require.ErrorIs(t, uplinks.Close(), refused, "the routes are still there")
+
+			owner.set(func() { clear(owner.fail) })
+			require.NoError(t, uplinks.Close())
+			require.NoError(t, uplinks.RoutesErr())
+			routes, rules, _ := owner.state()
+			assert.Empty(t, routes)
+			assert.Empty(t, rules)
+		})
+	}
+	t.Run("a planned stop", func(t *testing.T) {
+		owner := &stoppableOwner{fakeRouteOwner: newFakeRouteOwner(), err: refused}
+		uplinks, _ := producedUplinks(t, owner)
+		require.NoError(t, uplinks.EnsureUplink(t.Context(), attUplink()))
+		require.NoError(t, uplinks.EndOfSync(t.Context()))
+		require.ErrorIs(t, uplinks.Close(), refused)
+		owner.err = nil
+		require.NoError(t, uplinks.Close())
+		assert.Equal(t, 2, owner.stops)
+	})
+}
