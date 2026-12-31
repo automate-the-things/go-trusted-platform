@@ -1234,7 +1234,96 @@ func (e errSDRWalkStalled) Error() string {
 	return fmt.Sprintf("bmc: SDR walk stalled: record %d was offered again after %d reads", e.recordID, e.read)
 }
 
-// readSDRRepository reads all Full Sensor Records (type 0x01) from the SDR repository.
+// errGetSDR indicates that a record of the SDR repository could not be read,
+// so the records read before it are not the whole repository.
+type errGetSDR struct {
+	recordID uint16
+	cause    error
+}
+
+func (e errGetSDR) Error() string {
+	return fmt.Sprintf("bmc: get SDR record %d: %v", e.recordID, e.cause)
+}
+
+func (e errGetSDR) Unwrap() error { return e.cause }
+
+const (
+	// completionCannotReturnLength is the completion code with which a
+	// controller refuses to send as many bytes as were asked for (IPMI 2.0
+	// Table 5-2, "cannot return number of requested data bytes").
+	completionCannotReturnLength = 0xCA
+
+	// sdrReadChunkSize is the first length asked for when a controller
+	// cannot send a whole SDR record; it is halved when still refused.
+	sdrReadChunkSize = 16
+
+	// sdrHeaderSize is the length of the SDR record header, whose last byte
+	// counts the bytes after it.
+	sdrHeaderSize = 5
+
+	// sdrMaxOffset is the last offset a Get SDR request can name.
+	sdrMaxOffset = 0xFF
+)
+
+// getSDR sends one Get SDR request. The answer is the id of the next record
+// (2 bytes) and the bytes read.
+func (c *ipmiClient) getSDR(reservationID, recordID uint16, offset, count uint8) ([]byte, error) {
+	req := make([]byte, 6)
+	binary.LittleEndian.PutUint16(req[0:2], reservationID)
+	binary.LittleEndian.PutUint16(req[2:4], recordID)
+	req[4] = offset
+	req[5] = count
+	return c.session.Send(netFnStorage, cmdGetSDR, req)
+}
+
+// readSDRRecord reads one SDR record with a single request, or in parts when
+// the controller answers that it cannot send that many bytes. The result has
+// the form of a whole-record answer: the next record id, then the record.
+func (c *ipmiClient) readSDRRecord(reservationID, recordID uint16) ([]byte, error) {
+	resp, err := c.getSDR(reservationID, recordID, 0, 0xFF)
+	if !lengthRefused(err) {
+		return resp, err
+	}
+	var next, record []byte
+	total, chunk := sdrHeaderSize, sdrReadChunkSize
+	for len(record) < total {
+		if len(record) > sdrMaxOffset {
+			return nil, ErrSDRParse{Reason: fmt.Sprintf("record of %d bytes is too long to read in parts", total)}
+		}
+		count := min(chunk, total-len(record))
+		part, err := c.getSDR(reservationID, recordID, uint8(len(record)), uint8(count))
+		if lengthRefused(err) && count > 1 {
+			chunk = count / 2
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(part) < 3 {
+			// No data: asking again would not end.
+			return nil, ErrSDRResponseTooShort{Operation: "get SDR part", Length: len(part), Expected: 3}
+		}
+		if next == nil {
+			next = part[:2:2]
+		}
+		data := part[2:]
+		record = append(record, data[:min(count, len(data))]...)
+		if len(record) >= sdrHeaderSize {
+			total = sdrHeaderSize + int(record[sdrHeaderSize-1])
+		}
+	}
+	return append(next, record...), nil
+}
+
+// lengthRefused reports that the controller refused a read for its length.
+func lengthRefused(err error) bool {
+	var completion ErrCompletionCode
+	return errors.As(err, &completion) && completion.Code == completionCannotReturnLength
+}
+
+// readSDRRepository reads all Full Sensor Records (type 0x01) from the SDR
+// repository. An error while a record is read is returned: the records before
+// it are not the whole repository.
 func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 	// Get SDR Repository Info to learn record count.
 	infoResp, err := c.session.Send(netFnStorage, cmdGetSDRRepositoryInfo, nil)
@@ -1269,23 +1358,9 @@ func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 		}
 		visited[nextRecordID] = struct{}{}
 
-		// Read entire SDR record. Requesting 0xFF bytes gets the full record.
-		getReq := make([]byte, 6)
-		binary.LittleEndian.PutUint16(getReq[0:2], reservationID)
-		binary.LittleEndian.PutUint16(getReq[2:4], nextRecordID)
-		getReq[4] = 0    // Offset
-		getReq[5] = 0xFF // Read all bytes
-
-		getResp, err := c.session.Send(netFnStorage, cmdGetSDR, getReq)
-		if sessionLost(err) {
-			return nil, ErrGetSDRRepoInfo{Cause: err}
-		}
+		getResp, err := c.readSDRRecord(reservationID, nextRecordID)
 		if err != nil {
-			// Some BMCs reject 0xFF reads. Stop iteration on error.
-			c.logger.Debug("bmc: get SDR failed, stopping iteration",
-				slog.Uint64("record_id", uint64(nextRecordID)),
-				slog.String("error", err.Error()))
-			break
+			return nil, errGetSDR{recordID: nextRecordID, cause: err}
 		}
 
 		if len(getResp) < 2 {
