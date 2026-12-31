@@ -2247,7 +2247,7 @@ func TestSDNServiceUnit_StreamFlowLogs_BridgeNotFound(t *testing.T) {
 
 	req := &platformv1.StreamFlowLogsRequest{BridgeId: "nonexistent"}
 
-	err := svc.StreamFlowLogs(req, nil)
+	err := svc.StreamFlowLogs(req, newMockFlowLogsServer())
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "bridge not found")

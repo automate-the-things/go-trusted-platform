@@ -1256,23 +1256,16 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 		return status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
 
-	s.mu.RLock()
-	// Find bridge name from ID
-	var bridgeName string
-	for name, res := range s.bridges {
-		if res.id == req.GetBridgeId() || name == req.GetBridgeId() {
-			bridgeName = name
-			break
-		}
+	ctx := stream.Context()
+	bridgeName, found, err := s.lookupBridgeName(ctx, req.GetBridgeId())
+	if err != nil {
+		return ovsCallError("failed to look up bridge", err)
 	}
-	s.mu.RUnlock()
-
-	if bridgeName == "" {
+	if !found {
 		return status.Error(codes.NotFound, "bridge not found")
 	}
 
 	client := s.getOVSClient()
-	ctx := stream.Context()
 
 	// Poll for flow updates periodically
 	ticker := time.NewTicker(1 * time.Second)
@@ -1285,8 +1278,11 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 		case <-ticker.C:
 			// Get current flows
 			flows, err := client.ListFlows(ctx, bridgeName)
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err != nil {
-				continue
+				return ovsCallError("failed to list flows", err)
 			}
 
 			// Send flow log entries for each flow
@@ -1294,7 +1290,7 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 				entry := &platformv1.FlowLogEntry{
 					Timestamp: timestamppb.New(time.Now()),
 					BridgeId:  req.GetBridgeId(),
-					FlowId:    flow.Cookie,
+					FlowId:    ovs.FlowIDPrefix + flow.Cookie,
 					Action:    flow.Actions,
 					Bytes:     uint64(flow.ByteCount),
 				}

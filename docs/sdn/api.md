@@ -71,7 +71,10 @@ The Unix listener reads the caller's kernel peer credentials
 body, which is why it is not a path-parameter route.
 
 `StreamFlowLogs` reads the bridge's flows once a second and sends one entry per
-flow.
+flow; `flow_id` is the ID `ListFlows` gives the flow. It serves every bridge the
+switch has, also one the daemon did not create. When the switch cannot be read,
+the stream ends with the error: `Unavailable` when the switch is not reachable,
+`Internal` otherwise.
 
 **Create bridge takes the fail mode in `config.options["fail_mode"]`:** `secure`,
 `standalone` or empty. Any other value is refused (`InvalidArgument`). The bridge
