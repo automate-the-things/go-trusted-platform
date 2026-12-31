@@ -85,6 +85,12 @@ func adminTemplates(templates device.DeviceTemplateService) device.DeviceTemplat
 		func(context.Context) (string, error) { return "system", nil })
 }
 
+// adminProfiles is adminTemplates for the profiles.
+func adminProfiles(profiles device.DeviceProfileService) device.DeviceProfileService {
+	return v1device.NewTenantProfileService(profiles, "system",
+		func(context.Context) (string, error) { return "system", nil })
+}
+
 // newSeederContractRouter builds the real device REST router over an
 // in-memory datastore, the routes the seeder calls on the control plane.
 func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService, *device.ProfileService) {
@@ -102,7 +108,7 @@ func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService
 
 	root := mux.NewRouter()
 	writer := response.NewResponseWriter(logger, nil)
-	restdevice.NewDeviceRouter(logger, writer, templates, profiles).
+	restdevice.NewDeviceRouter(logger, writer, adminTemplates(templates), adminProfiles(profiles)).
 		RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
 	// The admin-gated route the seeder creates profiles through. The scope
 	// gate in front of it (router.DeviceRouter.requireScope) is not under
@@ -206,6 +212,74 @@ func TestSeederContract_CreateProfile_Idempotent(t *testing.T) {
 	count, err := cp.profiles.Count(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, 1, count)
+}
+
+// TestSeederContract_LeavesAnotherTenantsRecords seeds a control plane where
+// another tenant holds a template under the ID of a seeded role, and then one
+// where it holds a profile under the ID of a seeded host. The first seeding
+// succeeds in the system tenant, the second is refused with 409, and the other
+// tenant's records stay as they were stored.
+func TestSeederContract_LeavesAnotherTenantsRecords(t *testing.T) {
+	const foreignTenant = "tenant-b"
+	ctx := context.Background()
+
+	cfg := minimalConfig()
+	cfg.Templates = map[string]string{
+		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+	}
+	discovered := []DiscoveredNode{
+		{
+			NodeConfig:     NodeConfig{Hostname: "node-02", Role: RoleControlPlane, MACs: []string{"00:25:90:00:02:aa"}},
+			DiscoveredMACs: []string{"00:25:90:00:02:aa"},
+		},
+	}
+	templateID := util.NewID([]byte(RoleControlPlane))
+	profileID := util.NewID([]byte("node-02"))
+
+	t.Run("template", func(t *testing.T) {
+		cp := newSeederContractServer(t)
+		require.NoError(t, cp.templates.Save(ctx, &entities.DeviceTemplate{
+			ID: templateID, TenantID: foreignTenant, Name: "theirs", Role: entities.DeviceRoleEdge,
+			Config: []byte("hostname: theirs\n"),
+		}))
+		before, err := cp.templates.Get(ctx, templateID)
+		require.NoError(t, err)
+
+		s := cp.seeder(cfg, discovered)
+		require.NoError(t, s.Seed(ctx))
+
+		after, err := cp.templates.Get(ctx, templateID)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		seeded, err := adminTemplates(cp.templates).Get(ctx, templateID)
+		require.NoError(t, err)
+		assert.Equal(t, RoleControlPlane, seeded.Name)
+		assert.Equal(t, "system", seeded.TenantID)
+
+		profile, err := cp.profiles.Get(ctx, profileID)
+		require.NoError(t, err)
+		assert.Equal(t, "system", profile.TenantID)
+		assert.Equal(t, entities.DeviceRole(RoleControlPlane), profile.Role)
+	})
+
+	t.Run("profile", func(t *testing.T) {
+		cp := newSeederContractServer(t)
+		require.NoError(t, cp.profiles.Save(ctx, &entities.DeviceProfile{
+			ID: profileID, TenantID: foreignTenant, Name: "theirs", Role: entities.DeviceRoleEdge,
+		}))
+		before, err := cp.profiles.Get(ctx, profileID)
+		require.NoError(t, err)
+
+		s := cp.seeder(cfg, discovered)
+		var failed ErrProfileCreateFailed
+		require.ErrorAs(t, s.Seed(ctx), &failed)
+		assert.Equal(t, "node-02", failed.Hostname)
+		assert.Equal(t, http.StatusConflict, failed.StatusCode)
+
+		after, err := cp.profiles.Get(ctx, profileID)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	})
 }
 
 // TestSeeder_WritesOnlyTemplatesAndProfiles records every request the real
