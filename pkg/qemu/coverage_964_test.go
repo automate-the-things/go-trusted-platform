@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -32,6 +33,15 @@ const qmpGreeting = `{"QMP":{"version":{"qemu":{"major":8,"minor":2,"micro":1},"
 type qmpRequest struct {
 	Execute   string                 `json:"execute"`
 	Arguments map[string]interface{} `json:"arguments"`
+	ID        json.RawMessage        `json:"id"`
+}
+
+// withID copies the id of the command into its reply, as QEMU does.
+func (r qmpRequest) withID(reply string) string {
+	if body, ok := strings.CutPrefix(reply, "{"); ok && len(r.ID) > 0 {
+		return `{"id":` + string(r.ID) + `,` + body
+	}
+	return reply
 }
 
 // fakeQMP is an in-process QMP server on a temporary unix socket. It answers
@@ -115,7 +125,11 @@ func (f *fakeQMP) handle(conn net.Conn) {
 		reply := f.handshake
 		if req.Execute != "qmp_capabilities" {
 			f.mu.Lock()
-			f.requests = append(f.requests, req)
+			// Only the check of a new connection has an id; it is no command
+			// of the test.
+			if len(req.ID) == 0 {
+				f.requests = append(f.requests, req)
+			}
 			r, ok := f.replies[req.Execute]
 			onCommand := f.onCommand
 			f.mu.Unlock()
@@ -127,7 +141,7 @@ func (f *fakeQMP) handle(conn net.Conn) {
 				reply = r
 			}
 		}
-		if _, err := io.WriteString(conn, reply+"\n"); err != nil {
+		if _, err := io.WriteString(conn, req.withID(reply)+"\n"); err != nil {
 			return
 		}
 	}

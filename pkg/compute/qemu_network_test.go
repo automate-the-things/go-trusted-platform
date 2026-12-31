@@ -440,12 +440,18 @@ func TestFakeQEMUProcess(t *testing.T) {
 			// The client ends no command with a newline, so read values, not lines.
 			for in := json.NewDecoder(conn); ; {
 				var cmd struct {
-					Execute string `json:"execute"`
+					Execute string          `json:"execute"`
+					ID      json.RawMessage `json:"id"`
 				}
 				if in.Decode(&cmd) != nil {
 					return
 				}
-				fmt.Fprintln(conn, `{"return":{}}`)
+				// As QEMU does, copy the id of the command into its reply.
+				reply := `{"return":{}}`
+				if len(cmd.ID) > 0 {
+					reply = `{"return":{},"id":` + string(cmd.ID) + `}`
+				}
+				fmt.Fprintln(conn, reply)
 				if cmd.Execute == "system_powerdown" || cmd.Execute == "quit" {
 					os.Exit(0)
 				}
