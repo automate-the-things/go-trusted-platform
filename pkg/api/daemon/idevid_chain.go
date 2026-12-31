@@ -290,21 +290,29 @@ func noAnchorYet(err error) bool {
 	return errors.As(err, &unavailable) && unavailable.Cause == nil
 }
 
-// idevidCertificateNotFoundText is what the TPM library's error says when its
-// certificate store holds no IDevID certificate. The SDK does not export that
-// error value.
-const idevidCertificateNotFoundText = "tpm: IDevID certificate not found"
+// The TPM library's two answers for a device without an IDevID certificate, by
+// their texts: the SDK does not export the error values.
+const (
+	// idevidCertificateNotFoundText is the answer when the certificate store
+	// holds no IDevID certificate.
+	idevidCertificateNotFoundText = "tpm: IDevID certificate not found"
+	// idevidNotConfiguredText is the answer when the TPM was set up without an
+	// IDevID.
+	idevidNotConfiguredText = "tpm: IDevID not configured"
+)
 
 // idevidCertificateAbsent reports whether err of the TPM's IDevIDCertificate
-// says that the device holds none: the certificate store has no such entry, or
-// the TPM has nothing at the certificate's handle. Any other error is a failed
-// read, also when its text says that something else was not found.
+// says that the device holds none: the TPM was set up without an IDevID, the
+// certificate store has no such entry, or the TPM has nothing at the
+// certificate's handle. Any other error is a failed read, also when its text
+// says that something else was not found or not configured.
 func idevidCertificateAbsent(err error) bool {
 	if errors.Is(err, xkmssdk.ErrTPMStoreCertNotFound) || errors.Is(err, tpmgo.TPMRCHandle) {
 		return true
 	}
 	for ; err != nil; err = errors.Unwrap(err) {
-		if err.Error() == idevidCertificateNotFoundText {
+		switch err.Error() {
+		case idevidCertificateNotFoundText, idevidNotConfiguredText:
 			return true
 		}
 	}

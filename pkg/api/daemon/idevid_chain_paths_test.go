@@ -123,6 +123,8 @@ func TestInstallIDevIDCertificate_EveryTransportKeepsTheIssuers(t *testing.T) {
 }
 
 func TestGetIDevIDChain_OnlyAbsenceIsNotFound(t *testing.T) {
+	// The TPM library's error for a TPM whose configuration names no IDevID.
+	errNotSetUp := errors.New("tpm: IDevID not configured")
 	for name, tt := range map[string]struct {
 		err  error
 		want codes.Code
@@ -131,6 +133,10 @@ func TestGetIDevIDChain_OnlyAbsenceIsNotFound(t *testing.T) {
 		"the library's absence wrapped": {fmt.Errorf("read: %w", errNoIDevIDCertificate), codes.NotFound},
 		"an empty store":                {fmt.Errorf("read: %w", xkmssdk.ErrTPMStoreCertNotFound), codes.NotFound},
 		"an empty NV index":             {fmt.Errorf("read: %w", tpmgo.TPMRCHandle), codes.NotFound},
+		"no IDevID set up":              {errNotSetUp, codes.NotFound},
+		"no IDevID set up wrapped":      {fmt.Errorf("read: %w", errNotSetUp), codes.NotFound},
+		"no certificate store":          {errors.New("tpm: certificate store not configured"), codes.Internal},
+		"its text inside another error": {errors.New("read: " + errNotSetUp.Error()), codes.Internal},
 		"a store that cannot be read":   {errors.New("input/output error"), codes.Internal},
 		"another thing not found":       {errors.New("storage backend not found"), codes.Internal},
 	} {
