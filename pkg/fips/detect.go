@@ -14,6 +14,7 @@
 package fips
 
 import (
+	"crypto/fips140"
 	"errors"
 	"io/fs"
 	"os"
@@ -40,8 +41,8 @@ const (
 	HashSHA512 = "sha512"
 	HashSHA384 = "sha384"
 	// HashSHA1 is accepted by LUKS2 and therefore selectable, but it is NOT
-	// FIPS 140-3 approved. ValidateHash refuses it whenever the kernel is
-	// FIPS-activated.
+	// FIPS 140-3 approved. ValidateHash refuses it whenever the keyslot
+	// policy is active (KeyslotPolicyActive).
 	HashSHA1 = "sha1"
 )
 
@@ -107,13 +108,24 @@ func DetectActivation() (bool, error) {
 	}
 }
 
-// GetKDF returns the appropriate KDF algorithm based on FIPS mode.
-// Returns "pbkdf2" if FIPS is enabled, "argon2id" otherwise.
+// KeyslotPolicyActive reports whether a LUKS2 keyslot this process writes must
+// use an approved KDF and hash: the kernel's FIPS indicator is set
+// (IsEnabled), or the Go cryptographic module runs in FIPS 140-3 mode
+// (GODEBUG=fips140=on or only). The second holds on a host whose kernel is not
+// in FIPS mode; go-luks2 consults neither, and would create argon2id there.
+//
+// It governs the keyslot selectors, validators and resolvers of this package.
+func KeyslotPolicyActive() bool {
+	return IsEnabled() || fips140.Enabled()
+}
+
+// GetKDF returns the KDF for a new LUKS2 keyslot: "pbkdf2" when the keyslot
+// policy is active (KeyslotPolicyActive), "argon2id" otherwise.
 //
 // FIPS 140-3 does not approve Argon2id, so PBKDF2 must be used
 // for all key derivation operations in FIPS mode.
 func GetKDF() string {
-	if IsEnabled() {
+	if KeyslotPolicyActive() {
 		return DefaultKDFFIPS
 	}
 	return DefaultKDF
@@ -127,7 +139,7 @@ func GetKDFWithDefault(preferred string) string {
 	}
 	// Outside FIPS the preference passes through unchanged — existing
 	// deployments must behave byte-identically.
-	if !IsEnabled() {
+	if !KeyslotPolicyActive() {
 		return preferred
 	}
 	// FIPS-activated: defer to the validator rather than enumerating
@@ -162,7 +174,7 @@ func GetHashWithDefault(preferred string) string {
 	}
 	// Outside FIPS the preference passes through unchanged — existing
 	// deployments must behave byte-identically.
-	if !IsEnabled() {
+	if !KeyslotPolicyActive() {
 		return preferred
 	}
 	// FIPS-activated: never hand back a value ValidateHash would reject, or the
@@ -188,15 +200,15 @@ var ApprovedHashes = []string{HashSHA256, HashSHA384, HashSHA512}
 // would hand the caller a different security posture than it asked for with no
 // signal that it happened.
 func ValidateKDF(kdfType string) error {
-	return ValidateKDFForMode(kdfType, IsEnabled())
+	return ValidateKDFForMode(kdfType, KeyslotPolicyActive())
 }
 
 // ValidateKDFForMode is ValidateKDF against an explicitly supplied activation
 // state.
 //
-// The installer needs this: it treats `--fips` as activating even on a
-// non-FIPS kernel, so a caller that gates on `config.FIPS || IsEnabled()` and
-// then calls a validator that consults only IsEnabled() would apply the
+// The installer needs this: it treats `--fips` as activating even when neither
+// switch is on, so a caller that gates on `config.FIPS || KeyslotPolicyActive()`
+// and then calls a validator that consults only the latter would apply the
 // restriction inconsistently — precisely the config-only case where SHA-1 would
 // otherwise slip through.
 func ValidateKDFForMode(kdfType string, fipsActive bool) error {
@@ -235,7 +247,7 @@ func ValidateKDFForMode(kdfType string, fipsActive bool) error {
 // LUKS2 accepts SHA-1, so it is a reachable selection that nothing else in the
 // stack would reject; under FIPS activation this is where it is refused.
 func ValidateHash(hash string) error {
-	return ValidateHashForMode(hash, IsEnabled())
+	return ValidateHashForMode(hash, KeyslotPolicyActive())
 }
 
 // ValidateHashForMode is ValidateHash against an explicitly supplied activation
@@ -261,7 +273,7 @@ func ValidateHashForMode(hash string, fipsActive bool) error {
 // other. Empty values mean "use the platform default" and are accepted; the
 // defaults are FIPS-safe by construction (see GetKDF and GetHash).
 func ValidateKeyslot(kdfType, hash string) error {
-	return ValidateKeyslotForMode(kdfType, hash, IsEnabled())
+	return ValidateKeyslotForMode(kdfType, hash, KeyslotPolicyActive())
 }
 
 // ValidateKeyslotForMode is ValidateKeyslot against an explicitly supplied
@@ -286,9 +298,9 @@ func ValidateKeyslotForMode(kdfType, hash string, fipsActive bool) error {
 //
 // Resolution rather than validation is the point: go-luks2 documents an unset
 // KDF as defaulting to argon2id and does not consult
-// /proc/sys/crypto/fips_enabled itself, so a check that only inspected what a
-// caller passed left every default path creating a non-approved keyslot on a
-// FIPS-activated host.
+// /proc/sys/crypto/fips_enabled or the Go module's mode itself, so a check that
+// only inspected what a caller passed left every default path creating a
+// non-approved keyslot while the policy is active (KeyslotPolicyActive).
 //
 // On this path the hash is ONLY the PBKDF2 PRF: go-luks2's AddKey calls
 // AFSplit with its own DefaultHashAlgo (keyslot.go), so the anti-forensic
@@ -298,7 +310,7 @@ func ValidateKeyslotForMode(kdfType, hash string, fipsActive bool) error {
 // Outside FIPS nothing is changed: empty stays empty and go-luks2's own
 // defaults apply.
 func ResolveKeyslotPolicy(kdfType, hash *string) error {
-	active := IsEnabled()
+	active := KeyslotPolicyActive()
 
 	if active && *kdfType == "" {
 		// Never leave this to the library default, which is argon2id.
@@ -332,7 +344,7 @@ func ResolveFormatKeyslotPolicy(kdfType, hashAlgo *string) error {
 	// LUKS-specific checks first meant HashAlgo "sha1" under FIPS returned
 	// ErrHashUnsupportedByLUKS, whose message names only the LUKS limit and
 	// not that SHA-1 is unapproved.
-	if err := ValidateKeyslotForMode(*kdfType, *hashAlgo, IsEnabled()); err != nil {
+	if err := ValidateKeyslotForMode(*kdfType, *hashAlgo, KeyslotPolicyActive()); err != nil {
 		return err
 	}
 
