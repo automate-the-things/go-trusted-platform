@@ -16,7 +16,9 @@ package vm
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -188,7 +190,8 @@ func (a *vmAttestor) GenerateQuote(ctx context.Context, request *QuoteRequest) (
 			}
 		}
 		if !hasWorkloadPCR {
-			pcrIndices = append(pcrIndices, workloadPCRIndex)
+			// The slice belongs to the caller: append to a copy.
+			pcrIndices = append(slices.Clone(pcrIndices), workloadPCRIndex)
 		}
 	}
 
@@ -406,5 +409,5 @@ func (a *vmAttestor) computePCRDigest(pcrs []PCRValue, algorithm HashAlgorithm) 
 func generateAttestationID(vmID string, timestamp time.Time) string {
 	data := vmID + timestamp.Format(time.RFC3339Nano)
 	hash := sha256.Sum256([]byte(data))
-	return string(hash[:16])
+	return hex.EncodeToString(hash[:16])
 }
