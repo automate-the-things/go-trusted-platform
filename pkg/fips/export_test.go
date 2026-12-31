@@ -7,15 +7,27 @@
 package fips
 
 import (
+	"crypto/fips140"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// withFIPSActivation points the kernel indicator at a fixture for one test and
+// withFIPSActivation puts the keyslot policy in the wanted state for one test
+// through the kernel indicator. A test of the inactive policy is skipped in a
+// process whose Go module runs in FIPS mode, where the policy is always active.
+func withFIPSActivation(t *testing.T, enabled bool) {
+	t.Helper()
+	if !enabled && fips140.Enabled() {
+		t.Skip("the Go cryptographic module is in FIPS mode, so the keyslot policy cannot be inactive")
+	}
+	withKernelIndicator(t, enabled)
+}
+
+// withKernelIndicator points the kernel indicator at a fixture for one test and
 // restores it afterwards. Test-only: the variable is unexported and this file
 // is _test.go, so production has no way to reach it.
-func withFIPSActivation(t *testing.T, enabled bool) {
+func withKernelIndicator(t *testing.T, enabled bool) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "fips_enabled")

@@ -100,10 +100,10 @@ func TestGetKDF(t *testing.T) {
 	}
 
 	// Verify return is consistent with FIPS mode
-	if IsEnabled() && kdf != KDFPBKDF2 {
+	if KeyslotPolicyActive() && kdf != KDFPBKDF2 {
 		t.Errorf("GetKDF should return %s in FIPS mode, got %s", KDFPBKDF2, kdf)
 	}
-	if !IsEnabled() && kdf != KDFArgon2id {
+	if !KeyslotPolicyActive() && kdf != KDFArgon2id {
 		t.Errorf("GetKDF should return %s in non-FIPS mode, got %s", KDFArgon2id, kdf)
 	}
 }
@@ -135,7 +135,7 @@ func TestGetKDFWithDefault(t *testing.T) {
 				t.Errorf("expected 'pbkdf2' when preferred is 'pbkdf2', got '%s'", result)
 			}
 			// If preferred is custom, should return custom (unless FIPS)
-			if tt.preferred == "scrypt" && !IsEnabled() && result != "scrypt" {
+			if tt.preferred == "scrypt" && !KeyslotPolicyActive() && result != "scrypt" {
 				t.Errorf("expected 'scrypt' when preferred is 'scrypt', got '%s'", result)
 			}
 		})
@@ -144,7 +144,7 @@ func TestGetKDFWithDefault(t *testing.T) {
 
 func TestGetKDFWithDefaultFIPSOverride(t *testing.T) {
 	// Test FIPS mode overrides for non-compliant KDFs
-	fipsMode := IsEnabled()
+	fipsMode := KeyslotPolicyActive()
 
 	tests := []struct {
 		name      string
