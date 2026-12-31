@@ -143,7 +143,7 @@ func TestServiceLock_StartRefusedWhileTheCleanupWorks(t *testing.T) {
 			return nil
 		}
 
-		require.NoError(t, cleanupProcess(context.Background(), process.WireGuardProcess, opts, deps, testLogger()))
+		require.NoError(t, cleanupProcess(context.Background(), process.WireGuardProcess, cleanupOptions{serviceOptions: opts}, deps, testLogger()))
 		requireLocked(t, refused, process.WireGuardProcess, dir)
 		assert.Zero(t, removals, "the refused start changes nothing in the kernel")
 	})
@@ -159,7 +159,7 @@ func TestServiceLock_StartRefusedWhileTheCleanupWorks(t *testing.T) {
 			refused = serve(v, testLogger(), signals, (&sweepRecorder{}).sweep)
 			return nil
 		}
-		opts := serviceOptions{socket: filepath.Join(dir, process.RIBProcess+".sock")}
+		opts := cleanupOptions{serviceOptions: serviceOptions{socket: filepath.Join(dir, process.RIBProcess+".sock")}}
 
 		require.NoError(t, cleanupProcess(context.Background(), process.RIBProcess, opts, deps, testLogger()))
 		requireLocked(t, refused, process.RIBProcess, dir)

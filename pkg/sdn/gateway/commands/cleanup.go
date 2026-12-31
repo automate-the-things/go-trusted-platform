@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
@@ -67,11 +68,14 @@ hostfw, what it leaves must stay.`,
 }
 
 func init() {
-	flags := serviceCleanupCmd.Flags()
+	addCleanupFlags(serviceCleanupCmd.Flags())
+	serviceCmd.AddCommand(serviceCleanupCmd)
+}
+
+func addCleanupFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&serviceIPCSocket, "ipc-socket", "", "control socket of the process (default <process>.sock in the runtime directory)")
 	flags.Uint32Var(&serviceUID, "uid", 0, "uid an unprivileged process drops to")
 	flags.Uint32Var(&serviceGID, "gid", 0, "gid an unprivileged process drops to")
-	serviceCmd.AddCommand(serviceCleanupCmd)
 }
 
 // cleanupDeps are the parts of a clean-up step that touch the operating
@@ -93,7 +97,7 @@ type cleanupDeps struct {
 	cleanRoutes func(cfg rib.Config) error
 }
 
-func runCleanup(_ *cobra.Command, args []string) error {
+func runCleanup(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	deps := cleanupDeps{
@@ -106,14 +110,28 @@ func runCleanup(_ *cobra.Command, args []string) error {
 		sweepIPsec:    netlinkIPsecSweep,
 		cleanRoutes:   rib.Cleanup,
 	}
-	opts := serviceOptions{socket: serviceIPCSocket, uid: serviceUID, gid: serviceGID}
-	return cleanupProcess(ctx, args[0], opts, deps, buildServeLogger())
+	return cleanupProcess(ctx, args[0], cleanupFlags(cmd.Flags()), deps, buildServeLogger())
+}
+
+// cleanupOptions are the service cleanup flags.
+type cleanupOptions struct {
+	serviceOptions
+	// gidGiven tells a given group 0 from a group not given.
+	gidGiven bool
+}
+
+// cleanupFlags reads the options off the parsed flags of service cleanup.
+func cleanupFlags(flags *pflag.FlagSet) cleanupOptions {
+	return cleanupOptions{
+		serviceOptions: serviceOptions{socket: serviceIPCSocket, uid: serviceUID, gid: serviceGID},
+		gidGiven:       flags.Changed("gid"),
+	}
 }
 
 // cleanupProcess runs the clean-up step of one process: it drops to the
 // process's class, reads the configuration, refuses while the process
 // answers on its control socket, and removes what the process left.
-func cleanupProcess(ctx context.Context, name string, opts serviceOptions, deps cleanupDeps, logger *slog.Logger) error {
+func cleanupProcess(ctx context.Context, name string, opts cleanupOptions, deps cleanupDeps, logger *slog.Logger) error {
 	def, err := process.DefinitionByName(name)
 	if err != nil {
 		return err
@@ -121,7 +139,8 @@ func cleanupProcess(ctx context.Context, name string, opts serviceOptions, deps 
 	if !def.HasCleanup {
 		return &ErrNoCleanupStep{Process: def.Name}
 	}
-	if def.Unprivileged && opts.uid == 0 {
+	// Without --gid the step would run in group 0.
+	if def.Unprivileged && (opts.uid == 0 || !opts.gidGiven) {
 		return &ErrCleanupAsRoot{Process: def.Name}
 	}
 	if err := deps.enterHardened(def, opts.uid, opts.gid); err != nil {
