@@ -20,7 +20,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/rmcpsim"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
-	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 )
@@ -81,7 +80,11 @@ func newEmbeddedBMC(t *testing.T) (*bmcsvc.Client, *consoleTrail) {
 	if err != nil {
 		t.Fatalf("embedded.New: %v", err)
 	}
-	return bmcsvc.NewClientFromGRPC(pb.NewBMCServiceClient(adapter.Conn())), trail
+	client, err := bmcsvc.NewClient(adapter)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	return client, trail
 }
 
 // expectConsole reads console output until it holds all of want.
