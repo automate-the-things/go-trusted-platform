@@ -200,6 +200,9 @@ func postOnBoundConnection(
 			return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
 		}
 	}
+	// The deadline above does not see a cancel: an ended context expires
+	// every read and write at once.
+	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })()
 
 	state := conn.ConnectionState()
 	nonce, err := BootChannelNonce(&state)
@@ -223,14 +226,30 @@ func postOnBoundConnection(
 	req.Header.Set("Content-Type", "application/json")
 	req.Close = true
 	if err := req.Write(conn); err != nil {
-		return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
+		return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: endedOr(ctx, err)}
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
+		return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: endedOr(ctx, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return decodeBootResponse(resp, out)
+	if err := decodeBootResponse(resp, out); err != nil {
+		// A body cut off by the context is no invalid response.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: ctxErr}
+		}
+		return err
+	}
+	return nil
+}
+
+// endedOr returns the context's error when it has ended, because the
+// connection then only reports the deadline that ended it, and err otherwise.
+func endedOr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 // BootCertificateProofDigest is the SHA-256 a node signs to fetch its boot
