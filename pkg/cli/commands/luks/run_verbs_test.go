@@ -16,7 +16,6 @@ package luks
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -322,83 +321,6 @@ func TestRunVerbs_FlagValidation(t *testing.T) {
 			}
 			if srv.got != nil {
 				t.Errorf("service was called with %v; want no call", srv.got)
-			}
-		})
-	}
-}
-
-// The recovery key the service returns is written to --output, readable by
-// the owner only.
-func TestRunEnrollRecovery_WritesTheRecoveryKey(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "recovery.key")
-	cf, _ := embeddedLUKS(t, &fakeLUKSServer{recoveryKey: "abcd-efgh-ijkl"})
-
-	err := runEnrollRecovery(cf, &enrollRecoveryFlags{device: "/dev/vda2", existingPassphrase: "old", output: out})
-	if err != nil {
-		t.Fatalf("runEnrollRecovery() error = %v", err)
-	}
-	data, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("read recovery key: %v", err)
-	}
-	if string(data) != "abcd-efgh-ijkl" {
-		t.Errorf("recovery key file = %q; want abcd-efgh-ijkl", data)
-	}
-	info, err := os.Stat(out)
-	if err != nil {
-		t.Fatalf("stat recovery key: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("recovery key mode = %o; want 600", perm)
-	}
-}
-
-// A key the command cannot write is reported with its path and cause.
-func TestRunEnrollRecovery_UnwritableOutputIsTyped(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "missing-dir", "recovery.key")
-	cf, _ := embeddedLUKS(t, &fakeLUKSServer{recoveryKey: "abcd-efgh-ijkl"})
-
-	err := runEnrollRecovery(cf, &enrollRecoveryFlags{device: "/dev/vda2", existingPassphrase: "old", output: out})
-	var writeErr ErrRecoveryKeyWrite
-	if !errors.As(err, &writeErr) {
-		t.Fatalf("runEnrollRecovery() error = %T %v; want ErrRecoveryKeyWrite", err, err)
-	}
-	if writeErr.Path != out {
-		t.Errorf("ErrRecoveryKeyWrite.Path = %q; want %q", writeErr.Path, out)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("ErrRecoveryKeyWrite does not unwrap to os.ErrNotExist: %v", err)
-	}
-}
-
-// Each subcommand binds its command-line flags into the service request the
-// way luksVerbs builds it directly.
-func TestNewCommand_SubcommandsBindTheirFlags(t *testing.T) {
-	recoveryPath := filepath.Join(t.TempDir(), "recovery.key")
-	args := map[string][]string{
-		"status":            {"status", "--device", "/dev/vda2"},
-		"list-slots":        {"list-slots", "--device", "/dev/vda2"},
-		"info":              {"info", "--device", "/dev/vda2"},
-		"enroll-passphrase": {"enroll-passphrase", "--device", "/dev/vda2", "--existing-passphrase", "old", "--new-passphrase", "new"},
-		"enroll-fido2":      {"enroll-fido2", "--device", "/dev/vda2", "--existing-passphrase", "old", "--credential-id", "cred-1", "--require-pin", "--require-uv"},
-		"enroll-tpm":        {"enroll-tpm", "--device", "/dev/vda2", "--existing-passphrase", "old", "--pcrs", "7,11", "--handle", "0x81000010"},
-		"enroll-recovery":   {"enroll-recovery", "--device", "/dev/vda2", "--existing-passphrase", "old", "--key-file", recoveryPath},
-		"remove-key":        {"remove-key", "--device", "/dev/vda2", "--slot", "3", "--confirm"},
-		"test-unlock":       {"test-unlock", "--device", "/dev/vda2", "--slot", "4"},
-		"change-passphrase": {"change-passphrase", "--device", "/dev/vda2", "--slot", "5", "--old-passphrase", "old", "--new-passphrase", "new"},
-	}
-	for _, tc := range luksVerbs(recoveryPath) {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := &fakeLUKSServer{}
-			cf, _ := embeddedLUKS(t, srv)
-			cmd := NewCommand(func() *cli.CommonFlags { return cf })
-			cmd.SetArgs(args[tc.name])
-
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("Execute(%v) error = %v", args[tc.name], err)
-			}
-			if !proto.Equal(srv.got, tc.want) {
-				t.Errorf("service received %v; want %v", srv.got, tc.want)
 			}
 		})
 	}

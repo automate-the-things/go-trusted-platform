@@ -40,7 +40,7 @@ const netplanBaseReason = "netplan derives zone subnets from an IPv4 /8 base (pk
 // addresses, each with the reason. An entry must name a file that exists
 // and still has a finding, so it is removed when its file is fixed.
 var webInstallAddressExempt = map[string]string{
-	"pkg/webservice/v1/rest/iam/coverage_964_test.go":         "edited by an open pull request; fixed in a later slice of #2350",
+	"pkg/webservice/v1/rest/iam/adapter_policy_test.go":       "edited by an open pull request; fixed in a later slice of #2350",
 	"pkg/webservice/v1/rest/iam/handlers_test.go":             "edited by an open pull request; fixed in a later slice of #2350",
 	"pkg/webservice/v1/rest/iam/permission_check_sdk_test.go": "edited by an open pull request; fixed in a later slice of #2350",
 	"pkg/webservice/v1/router_authz_test.go":                  "edited by an open pull request; fixed in a later slice of #2350",

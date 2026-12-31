@@ -198,3 +198,10 @@ func TestGetSimulatorTPM(t *testing.T) {
 	assert.Same(t, tpm, again)
 	require.NoError(t, provider.CloseTPM(simulatorCacheKey))
 }
+
+func TestCoverage964_ResolveTPMTargetCharDevice(t *testing.T) {
+	resolved, err := ResolveTPMTarget(&xkmssdk.TPMConfig{Device: os.DevNull}, nil)
+
+	require.NoError(t, err)
+	require.Equal(t, &ResolvedTPMTarget{Target: TPMTargetHardware, Device: os.DevNull}, resolved)
+}
