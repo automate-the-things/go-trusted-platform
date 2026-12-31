@@ -64,7 +64,6 @@ const (
 	BackendTypeS3          = upstream.BackendTypeS3
 	BackendTypeGCS         = upstream.BackendTypeGCS
 	BackendTypeAzure       = upstream.BackendTypeAzure
-	BackendTypeMinio       = upstream.BackendTypeMinio
 	BackendTypePebble      = upstream.BackendTypePebble
 	BackendTypeRaft        = upstream.BackendTypeRaft
 )

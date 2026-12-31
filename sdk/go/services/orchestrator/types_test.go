@@ -186,7 +186,6 @@ func TestConstants_MatchUpstream(t *testing.T) {
 		{"SpendPolicyUnknown", SpendPolicyUnknown, upstream.SpendPolicyUnknown},
 		{"SpendPolicyNone", SpendPolicyNone, upstream.SpendPolicyNone},
 		{"SpendPolicyMetered", SpendPolicyMetered, upstream.SpendPolicyMetered},
-		{"WorkflowModeCanned", WorkflowModeCanned, upstream.WorkflowModeCanned},
 		{"WorkflowModeConstrained", WorkflowModeConstrained, upstream.WorkflowModeConstrained},
 		{"WorkflowModeAutonomous", WorkflowModeAutonomous, upstream.WorkflowModeAutonomous},
 	}

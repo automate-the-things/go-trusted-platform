@@ -219,9 +219,8 @@ const (
 	SpendPolicyMetered = upstream.SpendPolicyMetered
 )
 
-// Workflow modes, from fully predetermined to fully autonomous.
+// Workflow modes, from constrained to fully autonomous.
 const (
-	WorkflowModeCanned      = upstream.WorkflowModeCanned
 	WorkflowModeConstrained = upstream.WorkflowModeConstrained
 	WorkflowModeAutonomous  = upstream.WorkflowModeAutonomous
 )

@@ -50,10 +50,10 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/mux v1.8.1
 	github.com/insomniacslk/dhcp v0.0.0-20260719225207-c76316d4aa82
-	github.com/jeremyhahn/go-codec v1.5.1-alpha // lifted by go-quicbaas v0.16.2-alpha (#2735)
+	github.com/jeremyhahn/go-codec v1.5.1-alpha // lifted by go-quicbaas v0.16.180-alpha (#2735)
 	github.com/jeremyhahn/go-luks2 v0.2.0-alpha // held: v1.0.0-rc.4 lifts go-enclave to v0.8.0-alpha under go-qrdb, go-xkms and go-quicbaas (all on v0.5.0-alpha); later tags cannot be fetched offline in #933
-	github.com/jeremyhahn/go-quicbaas v0.16.8-alpha
-	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.8-alpha
+	github.com/jeremyhahn/go-quicbaas v0.16.180-alpha
+	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.180-alpha
 	github.com/jeremyhahn/go-trusted-platform/sdk/go v0.1.0-alpha
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/klauspost/compress v1.21.0
@@ -66,7 +66,7 @@ require (
 	github.com/ovn-org/libovsdb v0.0.0-20250702120510-8a0705fef3ad
 	github.com/pin/tftp/v3 v3.1.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/prometheus/client_golang v1.25.0
-	github.com/quic-go/connect-ip-go v0.7.0 // held: v0.7.0 is the release built on quic-go v0.65.0, the version go-quicbaas v0.16.8-alpha requires; v0.8.0 and later lift quic-go
+	github.com/quic-go/connect-ip-go v0.7.0 // held: v0.7.0 is the release built on quic-go v0.65.0, the version go-quicbaas v0.16.180-alpha requires; v0.8.0 and later lift quic-go
 	github.com/quic-go/quic-go v0.65.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
@@ -77,7 +77,7 @@ require (
 	github.com/vishvananda/netns v0.0.5
 	github.com/wailsapp/wails/v2 v2.14.0 // held: v2.14.0 clears CVE-2026-34157 (fixed in v2.13.0) and is the newest release in the offline module cache; later releases cannot be fetched offline
 	github.com/yosida95/uritemplate/v3 v3.0.2
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
@@ -310,7 +310,7 @@ require (
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/fasthash v1.0.3 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
-	github.com/spf13/afero v1.15.0 // indirect
+	github.com/spf13/afero v1.16.1 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
 	github.com/stretchr/objx v0.8.0 // indirect

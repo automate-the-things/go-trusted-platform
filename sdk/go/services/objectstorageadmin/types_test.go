@@ -75,7 +75,6 @@ func TestConstants_MatchUpstream(t *testing.T) {
 		{"BackendTypeS3", BackendTypeS3, upstream.BackendTypeS3},
 		{"BackendTypeGCS", BackendTypeGCS, upstream.BackendTypeGCS},
 		{"BackendTypeAzure", BackendTypeAzure, upstream.BackendTypeAzure},
-		{"BackendTypeMinio", BackendTypeMinio, upstream.BackendTypeMinio},
 		{"BackendTypePebble", BackendTypePebble, upstream.BackendTypePebble},
 		{"BackendTypeRaft", BackendTypeRaft, upstream.BackendTypeRaft},
 		{"StorageTierUnspecified", StorageTierUnspecified, upstream.StorageTierUnspecified},
