@@ -138,9 +138,19 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
 - **`reload` reads the daemon's own configuration file**, not the body you
   validated. It takes a snapshot first and returns its ID as
   `pre_reload_snapshot`.
-- **`rollback` writes the snapshot back to the configuration file** and reads it
-  again. It returns the ID of a snapshot of the state before the rollback, so a
-  rollback can be undone.
+- **`rollback` restores the content the configuration file had** when the
+  snapshot was taken, in the file's own format, and reads it again. For the
+  snapshot of a `reload` that is the content before the new file was installed.
+  Defaults, flags and environment values are not written to the file. A change
+  made with `persist` off is not part of the file, so a rollback does not bring
+  it back. It returns the ID of a snapshot of the state before the rollback, so
+  a rollback can be undone.
+- **`rollback` keeps the current file** beside the configuration file as
+  `<file>.rolled-back-<time>`. When it cannot save that copy, it stops with an
+  error and leaves the configuration file as it is.
+- **A snapshot taken before snapshots recorded the file's content cannot be
+  rolled back to.** The rollback is refused with an error that says so. Read
+  the snapshot and change the file by hand.
 - A listener reads its address when it starts. Restart `platformd` after a change
   to a bind host or port.
 

@@ -218,6 +218,7 @@ func reloadFromDisk(target interface{}) ([]string, error) {
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
+	recordLoadedFile()
 	if target != nil {
 		if err := unmarshalWithHooks(target); err != nil {
 			return nil, ErrReloadFailed{Cause: err}
@@ -339,6 +340,9 @@ func applySection(target interface{}, section string, values map[string]string, 
 	if err := viper.MergeConfigMap(nestSectionValues(section, values)); err != nil {
 		return nil, ErrApplySectionFailed{Cause: err}
 	}
+	if persist {
+		recordLoadedFile()
+	}
 
 	if target != nil {
 		if err := unmarshalWithHooks(target); err != nil {
@@ -437,7 +441,7 @@ func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor s
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 	if store != nil {
-		snap, err := captureCurrent(store, "pre-reload", actor)
+		snap, err := captureLoaded(store, "pre-reload", actor)
 		if err != nil {
 			snapErr = err
 		} else {

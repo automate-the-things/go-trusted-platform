@@ -126,6 +126,15 @@ programs a datapath and enforces attestation policy are the changes most likely
 to lock you out, and this is the undo. There is **no gRPC or QUIC equivalent** —
 it is REST-only.
 
+A snapshot holds the merged settings (`tree`) and the content of the
+configuration file. A rollback restores that content; it never writes the merged
+settings. The content is kept only in the snapshot's file (mode 0600): no answer
+carries it. The snapshot of a reload records the content that the running
+configuration was read from, because the file on disk is already the new one;
+`config.RecordLoadedFile` records it at start. A snapshot without the content is
+refused with `ErrSnapshotWithoutFileContent`. The new file is written beside the
+old one with mode 0600 and renamed.
+
 `ValidateConfig` before `UpdateConfig` is the intended order.
 
 ## 5. Invariants
