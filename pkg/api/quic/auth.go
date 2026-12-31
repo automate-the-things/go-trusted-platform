@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -269,8 +270,43 @@ func (m *AuthMiddleware) AuthenticateRequest(ctx context.Context, req *quicwire.
 		}
 	}
 
+	ctx, err = bindLegacyPrincipal(ctx, m.tokenValidator, req.Token)
+	if err != nil {
+		return ctx, &quicwire.Response{
+			Status:  quicwire.StatusUnauthorized,
+			Payload: []byte(ErrTokenValidationFailed{Cause: err}.Error()),
+		}
+	}
+
 	// Add validated token to context
 	return ContextWithToken(ctx, req.Token), nil
+}
+
+// principalTokenValidator is an optional TokenValidator extension for the
+// legacy path: it names the principal and tenant of a valid token, as
+// grpc.PrincipalTokenValidator does on the gRPC server.
+type principalTokenValidator interface {
+	TokenPrincipal(ctx context.Context, token string) (*platformtoken.AuthorizedContext, error)
+}
+
+// legacyPrincipalKey marks an AuthorizedContext that a legacy-path token
+// named. It carries no scope claims, so AuthorizeRequest leaves its decision
+// to the authorization checker.
+type legacyPrincipalKey struct{}
+
+// bindLegacyPrincipal stores the principal a legacy-path token names, so a
+// handler sees the tenant of its caller. A validator that cannot name one
+// leaves ctx unchanged.
+func bindLegacyPrincipal(ctx context.Context, validator TokenValidator, token string) (context.Context, error) {
+	pv, ok := validator.(principalTokenValidator)
+	if !ok {
+		return ctx, nil
+	}
+	authCtx, err := pv.TokenPrincipal(ctx, token)
+	if err != nil || authCtx == nil {
+		return ctx, err
+	}
+	return context.WithValue(ContextWithAuthorizedContext(ctx, authCtx), legacyPrincipalKey{}, true), nil
 }
 
 // AuthorizeRequest checks if the authenticated user has permission for the operation.
@@ -303,7 +339,8 @@ func (m *AuthMiddleware) authorizeRequest(ctx context.Context, resource, action 
 	// AuthorizedContext is present: enforce scp -> RBAC against it directly
 	// (the resource/action pair projects to the "resource:action" scope). This
 	// is the canonical authorization path for broker-issued tokens.
-	if authCtx, ok := AuthorizedContextFromContext(ctx); ok {
+	legacy, _ := ctx.Value(legacyPrincipalKey{}).(bool)
+	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && !legacy {
 		if err := authCtx.RequireScope(scope); err != nil {
 			return ctx, permissionDenied(resource, action)
 		}

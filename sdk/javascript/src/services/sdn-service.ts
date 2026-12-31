@@ -38,6 +38,8 @@ import type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  GetNetworkTopologyRequest,
+  GetNetworkTopologyResponse,
   SDNLabelSelector,
 } from '../types/sdn.js';
 import type {
@@ -409,6 +411,32 @@ export class SDNService extends BaseService {
   async deleteVLAN(bridgeId: string, vlanId: number): Promise<ApiResponse<DeleteVLANResponse>> {
     return this.client.delete<DeleteVLANResponse>(
       this.buildUrl(`/bridges/${this.encodePathSegment(bridgeId)}/vlans/${vlanId}`)
+    );
+  }
+
+  // =========================================================================
+  // Network Topology Operations
+  // =========================================================================
+
+  /**
+   * Get the network as it is built: GET /api/v1/sdn/topology. The answer has
+   * the hosts with their bridges and ports, and the links between them. A
+   * host that does not answer is listed with that state.
+   *
+   * @param request - Page and order of the hosts; every host when absent
+   * @returns Topology
+   */
+  async getNetworkTopology(
+    request: GetNetworkTopologyRequest = {}
+  ): Promise<ApiResponse<GetNetworkTopologyResponse>> {
+    return this.client.get<GetNetworkTopologyResponse>(
+      this.buildUrl('/topology', {
+        filters: {
+          ...listQuery(undefined, request.page, request.pageSize),
+          'pagination.sortBy': request.sortBy,
+          'pagination.ascending': request.ascending?.toString(),
+        },
+      })
     );
   }
 

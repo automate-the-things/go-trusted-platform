@@ -595,6 +595,14 @@ func (s *mockOVSDBServer) evaluateCondition(rowVal interface{}, function string,
 		return s.valuesEqual(rowVal, expected)
 	case "!=":
 		return !s.valuesEqual(rowVal, expected)
+	case "includes":
+		// One UUID in a set of them, or in a column that holds only it.
+		for _, member := range append(s.parseSet(rowVal), rowVal) {
+			if id := s.extractUUID(member); id != "" && id == s.extractUUID(expected) {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}

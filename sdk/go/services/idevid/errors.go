@@ -177,6 +177,16 @@ func (e *ErrGetIDevIDCertFailed) Error() string {
 
 func (e *ErrGetIDevIDCertFailed) Unwrap() error { return e.Cause }
 
+type ErrGetIDevIDChainFailed struct {
+	Cause error
+}
+
+func (e *ErrGetIDevIDChainFailed) Error() string {
+	return fmt.Sprintf("failed to get IDevID certificate chain: %v", e.Cause)
+}
+
+func (e *ErrGetIDevIDChainFailed) Unwrap() error { return e.Cause }
+
 type ErrGetIAKCertFailed struct {
 	Cause error
 }

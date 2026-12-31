@@ -251,6 +251,17 @@ swtpm. `make test` runs them. The tests that need the real binaries
 4. Handle graceful shutdown with SIGTERM
 5. Force kill with SIGKILL if graceful shutdown fails
 
+swtpm can end by itself: QEMU tells its TPM emulator to shut down when it
+quits. `IsRunning` is false from then on, but the clean-up is still to be done.
+`Stop` does it and returns no error, and so does the next `Start`. Call `Stop`
+whatever `IsRunning` says; it returns `ErrNotRunning` when nothing is left to do.
+
+A socket path past the Unix limit makes swtpm run from a short run directory
+that holds a copy of the state. The clean-up copies the state back and removes
+that directory. When the copy fails, `Stop` and `Start` return the error, the run
+directory stays because it holds the only copy of the newest state, and no
+daemon starts until the copy succeeds.
+
 ### Process Cleanup
 
 - Process group management for clean shutdown

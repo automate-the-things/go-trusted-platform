@@ -101,6 +101,7 @@ type Server struct {
 	// while it is set no peer withdrawal is confirmed without planes.
 	planesFailed atomic.Pointer[string]
 	services     atomic.Pointer[Services]
+	routes       routeSessions
 	// chown is os.Chown; a test replaces it to stand for a process that
 	// holds neither CAP_CHOWN nor membership of the socket group.
 	chown func(name string, uid, gid int) error

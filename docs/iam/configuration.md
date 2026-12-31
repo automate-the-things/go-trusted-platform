@@ -68,7 +68,20 @@ quicbaas:
   raft-tls-ca-file: /etc/trusted-platform/raft/ca.crt
 ```
 
-A remote transport takes `address`, or `unix-socket` for `unix`. The embedded
+A remote transport takes `address`, or `unix-socket` for `unix`. The `grpc`
+transport also takes a connection pool, which needs both counts:
+
+```yaml
+quicbaas:
+  transport: grpc
+  address: "db.example.com:10443"
+  pool:
+    min-connections: 1
+    max-connections: 4
+```
+
+A `pool` section on any other transport is refused at start, and so is
+`max-idle-time` in it: the go-quicbaas SDK has no idle limit. The embedded
 backend refuses some IAM operations that a remote go-quicbaas serves; see
 [architecture.md](architecture.md#what-the-embedded-backend-refuses).
 

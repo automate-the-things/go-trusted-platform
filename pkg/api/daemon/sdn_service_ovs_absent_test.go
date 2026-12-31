@@ -45,6 +45,36 @@ func TestSDNService_ListBridges_AbsentSocketIsUnavailable(t *testing.T) {
 	}
 }
 
+// A daemon without a switch knows the system tenant: its caller gets
+// Unavailable from the RPCs that change a port, and another tenant's is refused.
+func TestSDNService_HostPorts_NoOVSClientKnowsTheSystemTenant(t *testing.T) {
+	config := testConfig(filepath.Join(t.TempDir(), "platformd.sock"))
+	config.PlatformTenantID = "system"
+	d, err := New(config)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = d.ForceStop() }()
+
+	calls := map[string]func(context.Context) error{
+		"DeletePort": func(ctx context.Context) error {
+			_, err := d.sdnService.DeletePort(ctx, &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
+			return err
+		},
+		"SetPortState": func(ctx context.Context) error {
+			_, err := d.sdnService.SetPortState(ctx, &platformv1.SetPortStateRequest{BridgeId: "br0", PortId: "port0", AdminState: "up"})
+			return err
+		},
+	}
+	for name, call := range calls {
+		for caller, want := range map[string]codes.Code{"system": codes.Unavailable, "acme": codes.PermissionDenied} {
+			if got := status.Code(call(tenantCallerCtx(caller))); got != want {
+				t.Errorf("%s by tenant %s: code %v, want %v", name, caller, got, want)
+			}
+		}
+	}
+}
+
 // A disabled policy installs no flows, so it is recorded without OVS.
 func TestSDNService_ApplyPolicy_DisabledNeedsNoOVS(t *testing.T) {
 	s := &SDNService{}
