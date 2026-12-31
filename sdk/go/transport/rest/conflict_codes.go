@@ -31,8 +31,9 @@ const dnsRegistrationDisallowed = "disallowed"
 // A 409 from VerifyManifest is a request whose signature the node does not
 // check, and one from CollectHostAttestation is a connection a quote cannot be
 // bound to (FailedPrecondition over gRPC).
-// A 409 from ListManifests or GetIDevIDInfo, which create nothing, is a node
-// without the attestation backend or the TPM that the read needs.
+// A 409 from ListManifests, GetIDevIDInfo or GetIDevIDChain, which create
+// nothing, is a node without the attestation backend or the TPM that the read
+// needs.
 // A 409 from DNS Register is a taken name or a disallowed registration.
 func init() {
 	restConflictCodes[platformv1.NTPService_Step_FullMethodName] = alwaysAborted
@@ -41,6 +42,7 @@ func init() {
 	restConflictCodes[platformv1.AttestationService_CollectHostAttestation_FullMethodName] = alwaysFailedPrecondition
 	restConflictCodes[platformv1.AttestationService_ListManifests_FullMethodName] = alwaysFailedPrecondition
 	restConflictCodes[platformv1.IDevIDService_GetIDevIDInfo_FullMethodName] = alwaysFailedPrecondition
+	restConflictCodes[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = alwaysFailedPrecondition
 }
 
 // alwaysAborted is the conflict code of a route whose every 409 is an action
