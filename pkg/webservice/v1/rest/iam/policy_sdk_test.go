@@ -105,6 +105,10 @@ func TestPolicyMethodsOverSDKREST_RoundTrip(t *testing.T) {
 	assert.Equal(t, "p1", tested.GetMatchedPolicy())
 	assert.Equal(t, "r1", tested.GetMatchedRule())
 	assert.Equal(t, int64(4200), tested.GetEvaluationTimeNs())
+	for _, name := range []string{".", ".."} {
+		_, err = client.DeletePolicy(ctx, &platformv1.DeleteIAMPolicyRequest{TenantId: tenant, PolicyName: name})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
 	deleted, err := client.DeletePolicy(ctx, &platformv1.DeleteIAMPolicyRequest{TenantId: tenant, PolicyName: "p1"})
 	require.NoError(t, err)
 	assert.True(t, deleted.GetStatus().GetSuccess())

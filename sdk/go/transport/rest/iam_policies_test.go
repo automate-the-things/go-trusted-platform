@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,5 +144,43 @@ func TestIAMPolicyMalformedReply_Rejected(t *testing.T) {
 	err := a.Connection().Invoke(context.Background(), platformv1.PlatformIAMService_GetPolicy_FullMethodName, &platformv1.GetIAMPolicyRequest{TenantId: "t1", PolicyName: "p1"}, &reply)
 	if err == nil {
 		t.Fatal("invalid spec_yaml accepted")
+	}
+}
+func TestIAMPolicyPaginationBounds(t *testing.T) {
+	for _, tc := range []struct {
+		page, size uint32
+		query      string
+	}{
+		{2, 2147483648, "limit=1000&offset=1000"},
+		{2147484, 1000, "limit=1000&offset=2147483000"},
+		{2147485, 1000, ""},
+	} {
+		pagination := &platformv1.PaginationRequest{Page: tc.page, PageSize: tc.size}
+		for method, req := range map[string]proto.Message{
+			platformv1.PlatformIAMService_ListPolicies_FullMethodName: &platformv1.ListIAMPoliciesRequest{TenantId: "t1", Pagination: pagination},
+			platformv1.PlatformIAMService_ListTenants_FullMethodName:  &platformv1.ListIAMTenantsRequest{Pagination: pagination},
+		} {
+			_, path, _, err := route(method, req)
+			if tc.query == "" {
+				if status.Code(err) != codes.InvalidArgument {
+					t.Errorf("%s overflow returned %v", method, err)
+				}
+			} else if err != nil || !strings.HasSuffix(path, "?"+tc.query) {
+				t.Errorf("%s: got %q, %v, want query %q", method, path, err, tc.query)
+			}
+		}
+	}
+}
+
+func TestIAMPolicyInvalidDocument(t *testing.T) {
+	for _, tc := range iamPolicyRouteCases() {
+		if !tc.yaml {
+			continue
+		}
+		m := tc.req.ProtoReflect()
+		m.Set(m.Descriptor().Fields().ByName("spec_yaml"), protoreflect.ValueOfBytes([]byte{0xff}))
+		if _, _, _, err := route(tc.method, tc.req); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s invalid UTF-8 returned %v", tc.method, err)
+		}
 	}
 }

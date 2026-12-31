@@ -753,9 +753,10 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 // fields are omitted from the URL so "absent" and "no filter" coincide.
 // encode, when set, replaces the default rendering of a single value.
 type queryParam struct {
-	name   string
-	field  string
-	encode fieldEncoder
+	validate func(protoreflect.Value) error
+	name     string
+	field    string
+	encode   fieldEncoder
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -767,6 +768,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.validate != nil {
+		if err := q.validate(v); err != nil {
+			return nil, err
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil
@@ -1531,7 +1537,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	// and CheckPermission are templated routes above: the daemon's tenant
 	// guard reads the tenant from the path, never the body.
 	"/platform.v1.PlatformIAMService/CreateTenant": {"/api/v1/iam/tenants", http.MethodPost},
-	"/platform.v1.PlatformIAMService/ListTenants":  {"/api/v1/iam/tenants", http.MethodGet},
 
 	// GetCurrentUser was removed (#415): iam.proto declares no such rpc, and
 	// its path /iam/users/current routed to GetUser with id="current".
