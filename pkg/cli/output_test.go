@@ -638,3 +638,54 @@ func TestPrinter_MultilineContent(t *testing.T) {
 	lines := strings.Split(output, "\n")
 	assert.True(t, len(lines) > 2)
 }
+
+func TestCov964OutputWritesInPrinterFormat(t *testing.T) {
+	var buf bytes.Buffer
+	cmd := &BaseCommand{printer: NewPrinterWithWriter(OutputFormatJSON, true, &buf)}
+
+	if err := cmd.Output(map[string]string{"name": "cov964"}); err != nil {
+		t.Fatalf("Output() error = %v", err)
+	}
+	want := "{\n  \"name\": \"cov964\"\n}\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Output() wrote %q, want %q", got, want)
+	}
+}
+
+func TestCov964OutputRejectsUnknownFormat(t *testing.T) {
+	var buf bytes.Buffer
+	cmd := &BaseCommand{printer: NewPrinterWithWriter(OutputFormat("xml"), true, &buf)}
+
+	err := cmd.Output("value")
+	var formatErr ErrInvalidOutputFormat
+	if !errors.As(err, &formatErr) {
+		t.Fatalf("Output() error = %v, want ErrInvalidOutputFormat", err)
+	}
+	if formatErr.Format != "xml" {
+		t.Errorf("Format = %q, want %q", formatErr.Format, "xml")
+	}
+	if buf.Len() != 0 {
+		t.Errorf("Output() wrote %q on error, want nothing", buf.String())
+	}
+}
+
+func TestCov964PrintlnWritesRawLine(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "multi-line report kept verbatim", in: "TPM\n  vendor: x", want: "TPM\n  vendor: x\n"},
+		{name: "empty line", in: "", want: "\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			NewPrinterWithWriter(OutputFormatTable, true, &buf).Println(tt.in)
+			if got := buf.String(); got != tt.want {
+				t.Errorf("Println() wrote %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

@@ -16,7 +16,7 @@ package quic
 // LUKS wire support for the QUIC transport.
 //
 // The LUKS sub-operations multiplex under OpLUKSCategory (0x9C). The daemon
-// dispatcher (pkg/api/daemon/phase35_quic.go::luksQUICDispatch) decodes each
+// dispatcher (pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::luksQUICDispatch) decodes each
 // request into a quicwire.LUKS*Req struct and answers with a quicwire.LUKS*Resp
 // struct, which carries the keyslot type as a string rather than the
 // LUKSKeyType enum.

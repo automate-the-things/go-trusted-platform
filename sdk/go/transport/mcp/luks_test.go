@@ -30,7 +30,7 @@ import (
 )
 
 // luksMCPCase drives one LUKSService method through the platform_luks_*
-// tool: the arguments the server reads (pkg/api/daemon/mcp_phase35.go) and
+// tool: the arguments the server reads (pkg/api/daemon/mcp_ceremony_piv_luks_fido2.go) and
 // the result it renders, which for status, slots, info and enroll is the
 // daemon's untagged domain struct with Go-named keys.
 type luksMCPCase struct {

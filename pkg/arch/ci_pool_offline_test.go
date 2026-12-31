@@ -506,6 +506,7 @@ func TestCIImageCacheForgeToolsAndModcache(t *testing.T) {
 // image: the tools-fetch stage's text and GO_IMAGE (scripts/tool-pins.sh is
 // hashed whole), and not with the rest of the Dockerfile.
 func TestToolsImageKeyCoversItsBuild(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	df, err := os.ReadFile(filepath.Join(root, "build", "docker", "devcontainer", "Dockerfile"))
 	if err != nil {
@@ -568,11 +569,15 @@ func TestDockerBuildToolchainTrustsOnlyTheVerifiedToolsImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci-image-cache.sh: %v", err)
 	}
-	if n := strings.Count(string(script), `printf '%s\n' "$got" > "$PULL_ID_FILE"`); n != 2 {
+	if n := strings.Count(string(script), `note_id "$got"`); n != 2 {
 		t.Errorf("ci-image-cache.sh pull writes the verified id to PULL_ID_FILE %d times; want 2 (the handed-over load and main's digest)", n)
 	}
-	if !strings.Contains(string(script), `[ "$class" = pr ] && [ -z "${PULL_ID_FILE:-}" ]`) {
-		t.Error("ci-image-cache.sh pull takes a held tag on trust when the caller asks for the verified id")
+	if n := strings.Count(string(script), `has_run_image; then note_id; exit 0`); n != 4 {
+		t.Errorf("ci-image-cache.sh pull takes this run's image and writes its id %d times; want 4", n)
+	}
+	// The run's own image, the shared tag, and a record without a digest.
+	if n := strings.Count(string(script), `[ "$class" = pr ] && [ -z "${PULL_ID_FILE:-}" ]`); n != 3 {
+		t.Errorf("ci-image-cache.sh pull refuses an unverified image in %d places when the caller asks for the verified id; want 3", n)
 	}
 }
 

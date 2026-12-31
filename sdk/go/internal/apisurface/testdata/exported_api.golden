@@ -811,6 +811,7 @@ sdk/go/services/bmc.Client type struct
 sdk/go/services/bmc.Client.CreateUser method (*Client) func(context.Context, uint64, *User, string) (uint32, error)
 sdk/go/services/bmc.Client.DeleteUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.DisableUser method (*Client) func(context.Context, uint64, uint32) error
+sdk/go/services/bmc.Client.DiscoverMACs method (*Client) func(context.Context, uint64) ([]string, error)
 sdk/go/services/bmc.Client.EnableUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.EnrollBMC method (*Client) func(context.Context, uint64, *EnrollOptions) (*EnrollResult, error)
 sdk/go/services/bmc.Client.GetBootDevice method (*Client) func(context.Context, uint64) (BootDevice, error)
@@ -833,6 +834,7 @@ sdk/go/services/bmc.Client.SetUserPassword method (*Client) func(context.Context
 sdk/go/services/bmc.Client.SetUserPrivilege method (*Client) func(context.Context, uint64, uint32, uint32, Privilege) error
 sdk/go/services/bmc.Client.UnmountISO method (*Client) func(context.Context, uint64) error
 sdk/go/services/bmc.Client.VirtualMediaStatus method (*Client) func(context.Context, uint64) (*VirtualMediaInfo, error)
+sdk/go/services/bmc.DiscoverMACsReplyWindow const = 15 * time.Minute
 sdk/go/services/bmc.EnrollOptions type struct
 sdk/go/services/bmc.EnrollOptions.DANEPublish field *bool
 sdk/go/services/bmc.EnrollOptions.DNSRegister field *bool
@@ -865,6 +867,11 @@ sdk/go/services/bmc.ErrCertificateFailed.Cause field error
 sdk/go/services/bmc.ErrCertificateFailed.Error method (*ErrCertificateFailed) func() string
 sdk/go/services/bmc.ErrCertificateFailed.ProfileID field uint64
 sdk/go/services/bmc.ErrCertificateFailed.Unwrap method (*ErrCertificateFailed) func() error
+sdk/go/services/bmc.ErrDiscoverMACsFailed type struct
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Cause field error
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Error method (*ErrDiscoverMACsFailed) func() string
+sdk/go/services/bmc.ErrDiscoverMACsFailed.ProfileID field uint64
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Unwrap method (*ErrDiscoverMACsFailed) func() error
 sdk/go/services/bmc.ErrEnrollFailed type struct
 sdk/go/services/bmc.ErrEnrollFailed.Cause field error
 sdk/go/services/bmc.ErrEnrollFailed.Error method (*ErrEnrollFailed) func() string
@@ -1621,6 +1628,8 @@ sdk/go/services/compute.Client.ListVMs method (*Client) func(context.Context, *p
 sdk/go/services/compute.Client.ListVMsDomain method (*Client) func(context.Context, *ListVMsParams) (*ListVMsResult, error)
 sdk/go/services/compute.Client.MigrateVM method (*Client) func(context.Context, string, string, bool, uint64) error
 sdk/go/services/compute.Client.PrepareMigration method (*Client) func(context.Context, *platformv1.PrepareMigrationRequest) (*platformv1.PrepareMigrationResponse, error)
+sdk/go/services/compute.Client.ReadContainerLogs method (*Client) func(context.Context, *ReadContainerLogsParams) (*LogPage, error)
+sdk/go/services/compute.Client.ReadVMLogs method (*Client) func(context.Context, *ReadVMLogsParams) (*LogPage, error)
 sdk/go/services/compute.Client.RebootVM method (*Client) func(context.Context, string, bool) error
 sdk/go/services/compute.Client.RebootVMDomain method (*Client) func(context.Context, string, bool) (*VMStatus, error)
 sdk/go/services/compute.Client.ResizeDisk method (*Client) func(context.Context, string, string, uint64) error
@@ -1881,6 +1890,11 @@ sdk/go/services/compute.ErrListVMsFailed type struct
 sdk/go/services/compute.ErrListVMsFailed.Cause field error
 sdk/go/services/compute.ErrListVMsFailed.Error method (*ErrListVMsFailed) func() string
 sdk/go/services/compute.ErrListVMsFailed.Unwrap method (*ErrListVMsFailed) func() error
+sdk/go/services/compute.ErrLogPositionGone type struct
+sdk/go/services/compute.ErrLogPositionGone.Cause field error
+sdk/go/services/compute.ErrLogPositionGone.Error method (*ErrLogPositionGone) func() string
+sdk/go/services/compute.ErrLogPositionGone.Oldest field string
+sdk/go/services/compute.ErrLogPositionGone.Unwrap method (*ErrLogPositionGone) func() error
 sdk/go/services/compute.ErrMigrateVMFailed type struct
 sdk/go/services/compute.ErrMigrateVMFailed.Cause field error
 sdk/go/services/compute.ErrMigrateVMFailed.Error method (*ErrMigrateVMFailed) func() string
@@ -1891,6 +1905,16 @@ sdk/go/services/compute.ErrPrepareMigrationFailed.Cause field error
 sdk/go/services/compute.ErrPrepareMigrationFailed.Error method (*ErrPrepareMigrationFailed) func() string
 sdk/go/services/compute.ErrPrepareMigrationFailed.Unwrap method (*ErrPrepareMigrationFailed) func() error
 sdk/go/services/compute.ErrPrepareMigrationFailed.VMName field string
+sdk/go/services/compute.ErrReadContainerLogsFailed type struct
+sdk/go/services/compute.ErrReadContainerLogsFailed.Cause field error
+sdk/go/services/compute.ErrReadContainerLogsFailed.Error method (*ErrReadContainerLogsFailed) func() string
+sdk/go/services/compute.ErrReadContainerLogsFailed.ID field string
+sdk/go/services/compute.ErrReadContainerLogsFailed.Unwrap method (*ErrReadContainerLogsFailed) func() error
+sdk/go/services/compute.ErrReadVMLogsFailed type struct
+sdk/go/services/compute.ErrReadVMLogsFailed.Cause field error
+sdk/go/services/compute.ErrReadVMLogsFailed.Error method (*ErrReadVMLogsFailed) func() string
+sdk/go/services/compute.ErrReadVMLogsFailed.ID field string
+sdk/go/services/compute.ErrReadVMLogsFailed.Unwrap method (*ErrReadVMLogsFailed) func() error
 sdk/go/services/compute.ErrRebootVMFailed type struct
 sdk/go/services/compute.ErrRebootVMFailed.Cause field error
 sdk/go/services/compute.ErrRebootVMFailed.Error method (*ErrRebootVMFailed) func() string
@@ -1938,6 +1962,7 @@ sdk/go/services/compute.ErrSuspendVMFailed.Cause field error
 sdk/go/services/compute.ErrSuspendVMFailed.Error method (*ErrSuspendVMFailed) func() string
 sdk/go/services/compute.ErrSuspendVMFailed.ID field string
 sdk/go/services/compute.ErrSuspendVMFailed.Unwrap method (*ErrSuspendVMFailed) func() error
+sdk/go/services/compute.ErrVMIDRequired var = errors.New("VM ID is required")
 sdk/go/services/compute.ErrVerifyVMAttestationFailed type struct
 sdk/go/services/compute.ErrVerifyVMAttestationFailed.Cause field error
 sdk/go/services/compute.ErrVerifyVMAttestationFailed.Error method (*ErrVerifyVMAttestationFailed) func() string
@@ -1980,9 +2005,15 @@ sdk/go/services/compute.ListVMsResult.TotalItems field uint32
 sdk/go/services/compute.ListVMsResult.TotalPages field uint32
 sdk/go/services/compute.ListVMsResult.VMs field []*VM
 sdk/go/services/compute.LogEntry type struct
+sdk/go/services/compute.LogEntry.Level field string
 sdk/go/services/compute.LogEntry.Message field string
+sdk/go/services/compute.LogEntry.Metadata field map[string]string
 sdk/go/services/compute.LogEntry.Stream field string
 sdk/go/services/compute.LogEntry.Timestamp field time.Time
+sdk/go/services/compute.LogPage type struct
+sdk/go/services/compute.LogPage.End field bool
+sdk/go/services/compute.LogPage.Entries field []LogEntry
+sdk/go/services/compute.LogPage.NextCursor field string
 sdk/go/services/compute.LogStreamCallback type func(entry *LogEntry) error
 sdk/go/services/compute.MemoryConfig type struct
 sdk/go/services/compute.MemoryConfig.Hugepages field bool
@@ -2014,6 +2045,20 @@ sdk/go/services/compute.PortMapping.ContainerPort field uint32
 sdk/go/services/compute.PortMapping.HostIP field string
 sdk/go/services/compute.PortMapping.HostPort field uint32
 sdk/go/services/compute.PortMapping.Protocol field string
+sdk/go/services/compute.ReadContainerLogsParams type struct
+sdk/go/services/compute.ReadContainerLogsParams.Cursor field string
+sdk/go/services/compute.ReadContainerLogsParams.ID field string
+sdk/go/services/compute.ReadContainerLogsParams.Lines field uint32
+sdk/go/services/compute.ReadContainerLogsParams.Since field time.Time
+sdk/go/services/compute.ReadContainerLogsParams.Stderr field bool
+sdk/go/services/compute.ReadContainerLogsParams.Stdout field bool
+sdk/go/services/compute.ReadContainerLogsParams.Until field time.Time
+sdk/go/services/compute.ReadVMLogsParams type struct
+sdk/go/services/compute.ReadVMLogsParams.Cursor field string
+sdk/go/services/compute.ReadVMLogsParams.ID field string
+sdk/go/services/compute.ReadVMLogsParams.Lines field uint32
+sdk/go/services/compute.ReadVMLogsParams.Since field time.Time
+sdk/go/services/compute.ReadVMLogsParams.Until field time.Time
 sdk/go/services/compute.ResourceLimits type struct
 sdk/go/services/compute.ResourceLimits.MaxCPUs field uint32
 sdk/go/services/compute.ResourceLimits.MaxMemoryMB field uint64
@@ -7396,6 +7441,7 @@ sdk/go/wire/quicwire.BGPStatusInfo.Uptime field int64
 sdk/go/wire/quicwire.BMCSubCreateUser const byte = 0x14
 sdk/go/wire/quicwire.BMCSubDeleteUser const byte = 0x15
 sdk/go/wire/quicwire.BMCSubDisableUser const byte = 0x19
+sdk/go/wire/quicwire.BMCSubDiscoverMACs const byte = 0x1A
 sdk/go/wire/quicwire.BMCSubEnableUser const byte = 0x18
 sdk/go/wire/quicwire.BMCSubEnroll const byte = 0x01
 sdk/go/wire/quicwire.BMCSubGetBootDevice const byte = 0x09
@@ -8244,6 +8290,7 @@ sdk/go/wire/quicwire.OpVMExtendedCategory const byte = 0x69
 sdk/go/wire/quicwire.OpVMFinalizeMigration const byte = 0xD2
 sdk/go/wire/quicwire.OpVMGet const byte = 0x64
 sdk/go/wire/quicwire.OpVMList const byte = 0x65
+sdk/go/wire/quicwire.OpVMLogs const byte = 0xD6
 sdk/go/wire/quicwire.OpVMMetrics const byte = 0xCC
 sdk/go/wire/quicwire.OpVMMigrate const byte = 0xD0
 sdk/go/wire/quicwire.OpVMPrepareMigration const byte = 0xD1
@@ -8523,6 +8570,7 @@ sdk/go/wire/quicwire.StatusInvalidRequest const byte = 0x01
 sdk/go/wire/quicwire.StatusNotFound const byte = 0x02
 sdk/go/wire/quicwire.StatusNotImplemented const byte = 0x0B
 sdk/go/wire/quicwire.StatusOK const byte = 0x00
+sdk/go/wire/quicwire.StatusOutOfRange const byte = 0x0D
 sdk/go/wire/quicwire.StatusPermissionDenied const byte = 0x07
 sdk/go/wire/quicwire.StatusResourceExhausted const byte = 0x08
 sdk/go/wire/quicwire.StatusTimeout const byte = 0x05

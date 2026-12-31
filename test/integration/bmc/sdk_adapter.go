@@ -169,6 +169,15 @@ func (a *SDKAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmcs
 	return info, nil
 }
 
+// DiscoverMACs queries the host MAC addresses.
+func (a *SDKAdapter) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	macs, err := a.bmc.DiscoverMACs(ctx, profileID)
+	if err != nil {
+		return nil, a.callFailed("DiscoverMACs", err)
+	}
+	return macs, nil
+}
+
 // GetWebCertificate queries the BMC web certificate.
 func (a *SDKAdapter) GetWebCertificate(ctx context.Context, profileID uint64) (*bmcsvc.CertificateInfo, error) {
 	info, err := a.bmc.GetWebCertificate(ctx, profileID)

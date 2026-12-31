@@ -28,6 +28,9 @@ service BMCService {
   // Monitoring
   rpc GetSensors(BMCGetSensorsRequest) returns (BMCGetSensorsResponse);
   rpc GetSystemInfo(BMCGetSystemInfoRequest) returns (BMCGetSystemInfoResponse);
+  // DiscoverMACs reads the MAC addresses of the machine's network interfaces
+  // from its controller. It changes nothing.
+  rpc DiscoverMACs(BMCDiscoverMACsRequest) returns (BMCDiscoverMACsResponse);
 
   // Orchestrated provisioning
   rpc Provision(BMCProvisionRequest) returns (BMCProvisionResponse);
@@ -216,6 +219,19 @@ message BMCGetSystemInfoResponse {
   // Health of the machine: "ok", "warning", "critical", or "unknown" when the
   // controller reports none.
   string health = 7;
+}
+
+// MAC discovery messages
+
+// BMCDiscoverMACsRequest asks for the MAC addresses of a device profile's
+// machine.
+message BMCDiscoverMACsRequest {
+  uint64 profile_id = 1;
+}
+
+// BMCDiscoverMACsResponse lists every address found, the primary first.
+message BMCDiscoverMACsResponse {
+  repeated string macs = 1;
 }
 
 // Provisioning messages

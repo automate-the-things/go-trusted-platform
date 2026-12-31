@@ -270,14 +270,14 @@ func (s *FIDO2Strategy) Install(ctx context.Context, volume *luks.VolumeConfig, 
 	}
 
 	// Add the key to the LUKS key slot
-	// Use FIPS-appropriate PBKDF (auto-detected from kernel)
+	// PBKDF2 when the keyslot policy is active (fips.KeyslotPolicyActive)
 	addOpts := &luks.AddKeyOptions{
 		KeySlot: &targetSlot.Index,
 		KDFType: fips.GetKDF(),
 		Hash:    fips.GetHash(),
 	}
 
-	s.logger.Info("Adding FIDO2 key to LUKS", "slot", targetSlot.Index, "fips", fips.IsEnabled(), "kdf", addOpts.KDFType)
+	s.logger.Info("Adding FIDO2 key to LUKS", "slot", targetSlot.Index, "fips", fips.KeyslotPolicyActive(), "kdf", addOpts.KDFType)
 	err = s.platform.LUKS.AddKey(ctx, volume.DevicePath, password, key, addOpts)
 	// The keyslot now holds the key; this copy is not needed on either path.
 	clear(key)

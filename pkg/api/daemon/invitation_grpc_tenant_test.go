@@ -17,7 +17,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
 	"google.golang.org/grpc/codes"
@@ -26,12 +25,12 @@ import (
 
 // TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced pins
 // the own-tenant rule (#2056): a caller bound to another tenant cannot revoke
-// or delete the invitation, while an own-tenant caller or the Unix operator can; an unbound caller
+// or delete the invitation, while an own-tenant caller or the Unix operator of the system tenant can; an unbound caller
 // without peer credentials is refused.
 func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *testing.T) {
 	t.Run("other tenant is refused", func(t *testing.T) {
 		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-		svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+		svc := newTestInvitationService(fake)
 		ctx := tokenCallerContext("tenant-a")
 
 		revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
@@ -61,7 +60,7 @@ func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *te
 
 	t.Run("unbound caller without credentials is refused", func(t *testing.T) {
 		fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-		svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+		svc := newTestInvitationService(fake)
 		ctx := context.Background()
 
 		revokeResp, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
@@ -96,7 +95,7 @@ func TestInvitationGRPCService_RevokeDeleteInvitation_CallerTenantEnforced(t *te
 	for name, ctx := range allowed {
 		t.Run(name+" is allowed", func(t *testing.T) {
 			fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-			svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+			svc := newTestInvitationService(fake)
 
 			if _, err := svc.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7}); err != nil {
 				t.Fatalf("RevokeInvitation: %v", err)

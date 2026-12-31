@@ -104,6 +104,10 @@
 # (GOFLAGS=-mod=readonly). A pool runner that cannot
 # get the image fails naming the key; a GitHub-hosted runner or a developer
 # host builds it (`make docker-build-modcache`). `--modcache-key` prints <key>.
+# v8 (#4517): with run tags (CI_IMAGE_RUN_TAG=1) on a pool runner the module
+# cache image is used under the job's own name (scripts/ci-image-once.sh
+# `tag`), never under the shared one, which another run's job can set. The
+# volume stays shared: its files are checked before .complete is written.
 #
 set -euo pipefail
 
@@ -265,15 +269,26 @@ modcache_volume() {
   printf 'go-trusted-platform-ci-mod-%s\n' "$(modcache_key)"
 }
 
+# modcache_image <key>: the module cache image's name in this job: the shared
+# go-trusted-platform-modcache:<key>, or with run tags on a pool runner this
+# job's own name for it (v8, #4517).
+modcache_image() {
+  if [ "${CI_IMAGE_RUN_TAG:-}" = 1 ]; then
+    scripts/ci-image-once.sh tag "go-trusted-platform-modcache:$1"
+  else
+    printf 'go-trusted-platform-modcache:%s\n' "$1"
+  fi
+}
+
 # modcache_image_get <key>: make sure the daemon holds the module cache image
-# go-trusted-platform-modcache:<key> (v7, #3134). The daemon's copy, else the
+# modcache_image names (v7, #3134; v8). The daemon's copy, else the
 # one scripts/ci-image-cache.sh pulls (MODCACHE_REF when preflight resolved
 # it). A pool runner never builds it: a miss fails naming the key. A
 # GitHub-hosted runner or a developer host builds it with the Dockerfile's
 # modules stage.
 modcache_image_get() {
   local key=$1 src envf
-  src="go-trusted-platform-modcache:$key"
+  src=$(modcache_image "$key") || exit 1
   docker image inspect "$src" >/dev/null 2>&1 && return 0
   if [ -n "${GITHUB_SERVER_URL:-}" ]; then
     IMAGE_REF=${MODCACHE_REF:-} IMAGE_TAR='' IMAGE_ID='' scripts/ci-image-cache.sh pull modcache >&2 || true
@@ -288,7 +303,7 @@ modcache_image_get() {
   for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
     if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$envf"; fi
   done
-  if ! make --no-print-directory docker-build-modcache MODULE_ENV_FILE="$envf" >&2; then
+  if ! make --no-print-directory docker-build-modcache MODULE_ENV_FILE="$envf" MODCACHE_IMAGE="$src" >&2; then
     rm -f "$envf"
     echo "in-toolchain-image: module cache image for key $key: build failed" >&2
     exit 1
@@ -362,7 +377,7 @@ modcache_populate() {
     return 0
   fi
   key=${vol#go-trusted-platform-ci-mod-}
-  src="go-trusted-platform-modcache:$key"
+  src=$(modcache_image "$key") || exit 1
   modcache_image_get "$key"
   echo "in-toolchain-image: populating module cache volume $vol from $src (no module proxy)" >&2
   srcname="${name}-modsrc"

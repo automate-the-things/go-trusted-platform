@@ -79,7 +79,7 @@ func TestKnownGap_PassingRowFails(t *testing.T) {
 			t.Fatalf("%s: recorded %d failures %q, want 1", method, len(rec.failures), rec.failures)
 		}
 		msg := rec.failures[0]
-		for _, want := range []string{method, "now passes", "delete its row from helpers.KnownGaps (ruling 1234)"} {
+		for _, want := range []string{method, "now passes", "delete its row from helpers.KnownGaps and the KnownGap call"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("%s: failure %q does not contain %q", method, msg, want)
 			}
@@ -131,7 +131,7 @@ func TestKnownGap_UnlistedMethodFails(t *testing.T) {
 
 func TestKnownGaps_ExactlyTheFiveRulingRows(t *testing.T) {
 	if len(KnownGaps) != 5 {
-		t.Fatalf("len(KnownGaps) = %d, want 5 (ruling 1234 and the Tenant's fifth row)", len(KnownGaps))
+		t.Fatalf("len(KnownGaps) = %d, want 5", len(KnownGaps))
 	}
 	for _, method := range knownGapMethods {
 		row, ok := KnownGaps[method]

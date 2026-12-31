@@ -16,9 +16,11 @@ package secrets
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -151,5 +153,94 @@ func TestFileResolver_Resolve_ContextCanceled(t *testing.T) {
 	var canceled ErrContextCanceled
 	if !errors.As(err, &canceled) {
 		t.Fatalf("expected ErrContextCanceled, got %T: %v", err, err)
+	}
+}
+
+// TestCov964_FileResolverErrorMessages resolves malformed, missing and
+// empty file:// secrets and asserts the typed error and its message.
+func TestCov964_FileResolverErrorMessages(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatalf("write empty file: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		raw     string
+		check   func(t *testing.T, err error)
+		message string
+	}{
+		{
+			name: "malformed scheme",
+			raw:  "notfile:///etc/secret",
+			check: func(t *testing.T, err error) {
+				var e ErrInvalidFileURI
+				if !errors.As(err, &e) {
+					t.Fatalf("expected ErrInvalidFileURI, got %T: %v", err, err)
+				}
+				if e.Raw != "notfile:///etc/secret" {
+					t.Errorf("Raw = %q", e.Raw)
+				}
+			},
+			message: `secrets: invalid file URI "notfile:///etc/secret": does not match file:// scheme`,
+		},
+		{
+			name: "empty path",
+			raw:  "file://",
+			check: func(t *testing.T, err error) {
+				var e ErrInvalidFileURI
+				if !errors.As(err, &e) {
+					t.Fatalf("expected ErrInvalidFileURI, got %T: %v", err, err)
+				}
+			},
+			message: `secrets: invalid file URI "file://": empty path after file:// scheme`,
+		},
+		{
+			name: "missing file",
+			raw:  "file://" + missing,
+			check: func(t *testing.T, err error) {
+				var e ErrFileReadFailed
+				if !errors.As(err, &e) {
+					t.Fatalf("expected ErrFileReadFailed, got %T: %v", err, err)
+				}
+				if e.Path != missing {
+					t.Errorf("Path = %q, want %q", e.Path, missing)
+				}
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("expected errors.Is(err, fs.ErrNotExist) through Unwrap")
+				}
+			},
+			message: `secrets: failed to read file secret "` + missing + `"`,
+		},
+		{
+			name: "empty file",
+			raw:  "file://" + empty,
+			check: func(t *testing.T, err error) {
+				var e ErrFileEmpty
+				if !errors.As(err, &e) {
+					t.Fatalf("expected ErrFileEmpty, got %T: %v", err, err)
+				}
+				if e.Path != empty {
+					t.Errorf("Path = %q, want %q", e.Path, empty)
+				}
+			},
+			message: `secrets: file secret "` + empty + `" is empty`,
+		},
+	}
+
+	r := NewFileResolver(nil)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := r.Resolve(context.Background(), tc.raw)
+			if err == nil {
+				t.Fatalf("expected an error, got value %v", v)
+			}
+			tc.check(t, err)
+			if !strings.HasPrefix(err.Error(), tc.message) {
+				t.Errorf("Error() = %q, want prefix %q", err.Error(), tc.message)
+			}
+		})
 	}
 }

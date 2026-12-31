@@ -229,6 +229,14 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 		return err
 	}
 
+	// Held from before the first kernel change until everything has stopped:
+	// the clean-up step of a service must not run beside it.
+	unlock, err := lockHostedServices(cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// A killed predecessor's hub and peers pass traffic past their leases
 	// until removed. When the WireGuard child does not launch, it never
 	// removes them, so the start does, before deciding what launches

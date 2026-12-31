@@ -292,7 +292,7 @@ func TestAppliedDesired_KeptSectionsReachTheNextGateway(t *testing.T) {
 // newRelaunchSupervisor is a supervisor over launcher that relaunches a dead
 // child at once. The children drop to this test's own credentials, and
 // inherit the data directory in inherited.
-func newRelaunchSupervisor(t *testing.T, launcher *gatewayLauncher, inherited process.Inherited) *process.Supervisor {
+func newRelaunchSupervisor(t *testing.T, launcher process.Launcher, inherited process.Inherited) *process.Supervisor {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "gwrl")
 	require.NoError(t, err)
@@ -400,11 +400,13 @@ func awaitRelaunch(t *testing.T, supervisor *process.Supervisor, launcher *gatew
 		return b.String()
 	}
 	deadline := time.Now().Add(15 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for !up() {
 		if time.Now().After(deadline) {
 			require.FailNow(t, "Condition never satisfied", describe())
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 	return latest()
 }

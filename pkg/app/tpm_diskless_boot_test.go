@@ -32,16 +32,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
 	libtpm2 "github.com/google/go-tpm/tpm2"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/hostquote"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
@@ -511,4 +512,186 @@ func TestRecoverDisklessIdentity_UnconfiguredFailsBeforeTouchingAnything(t *test
 	require.ErrorAs(t, err, &unavailable)
 	var unconfigured ErrDisklessBootUnconfigured
 	assert.ErrorAs(t, err, &unconfigured)
+}
+
+// bootServer is a loopback control plane for the diskless fetch. It answers
+// the boot certificate request with chainPEM and refuses the delivery, and
+// records what each request carried.
+type bootServer struct {
+	mu        sync.Mutex
+	certReqs  []provisioning.BootCertificateRequest
+	delivered int
+}
+
+func startBootServer(t *testing.T, chainPEM string) (*bootServer, *httptest.Server, *x509.CertPool) {
+	t.Helper()
+	recorder := &bootServer{}
+	bundle := testutil.GenerateTestTLSBundle(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.mu.Lock()
+		defer recorder.mu.Unlock()
+		switch r.URL.Path {
+		case provisioning.BootCertificatePath:
+			var req provisioning.BootCertificateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			recorder.certReqs = append(recorder.certReqs, req)
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(provisioning.BootCertificateResponse{Identity: req.Identity, IDevIDChain: chainPEM}); err != nil {
+				t.Errorf("encode: %v", err)
+			}
+		case provisioning.BootDeliveryPath:
+			recorder.delivered++
+			http.Error(w, "quote not accepted", http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{bundle.ServerCert}, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return recorder, server, bundle.CAPool
+}
+
+func TestCoverage964c_FetchDisklessIdentity(t *testing.T) {
+	app := newIDevIDApp(t, newSimulatedIDevID(t))
+	idevidPub, err := residentPublicKey(app.TPM, app.TPMConfig.IDevID.Handle)
+	require.NoError(t, err)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	issuer := issueTestCert(t, 1, "cp-intermediate", true, caKey.Public(), nil, caKey)
+	leaf := issueTestCert(t, 2, "node-1-idevid", false, idevidPub, issuer, caKey)
+
+	cases := map[string]struct {
+		chainPEM  string
+		sentinel  error
+		delivered int
+	}{
+		"the recorded chain is not a certificate": {
+			chainPEM: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+			sentinel: provisioning.ErrCertificateChainInvalid,
+		},
+		"the attested delivery is refused": {
+			chainPEM:  string(pemChain(leaf, issuer)),
+			sentinel:  provisioning.ErrServerError,
+			delivered: 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			recorder, server, roots := startBootServer(t, tc.chainPEM)
+			target := disklessBootTarget{serverURL: server.URL, identity: "node-1.example"}
+
+			resp, err := app.fetchDisklessIdentity(context.Background(), target, roots)
+			assert.Nil(t, resp)
+			require.ErrorIs(t, err, tc.sentinel)
+			recorder.mu.Lock()
+			defer recorder.mu.Unlock()
+			require.Len(t, recorder.certReqs, 1)
+			assert.Equal(t, "node-1.example", recorder.certReqs[0].Identity)
+			assert.NotEmpty(t, recorder.certReqs[0].Signature, "the request proves possession of the IDevID key")
+			assert.Equal(t, tc.delivered, recorder.delivered, "delivery is attempted only with a valid chain")
+		})
+	}
+}
+
+func TestCoverage964c_RecoverDisklessIdentity(t *testing.T) {
+	ctx := context.Background()
+	configure := func(a *App) {
+		a.nodeIdentity = "ek-00112233445566778899aabbccddeeff"
+		a.ACMEConfig = &trustedca.ACMEConfig{Client: &trustedca.ACMEClientYAMLConfig{DirectoryURL: "https://127.0.0.1:1/acme/directory"}}
+		a.ConfigDir = filepath.Join(os.TempDir(), "absent-config-dir")
+	}
+	outer := func(t *testing.T, err error) ErrDisklessIdentityUnavailable {
+		t.Helper()
+		var unavailable ErrDisklessIdentityUnavailable
+		require.ErrorAs(t, err, &unavailable)
+		return unavailable
+	}
+
+	t.Run("an image bundle without certificates", func(t *testing.T) {
+		a := disklessApp(newBootingDisklessTPM(t).strictDisklessTPM)
+		configure(a)
+		a.ConfigDir = t.TempDir()
+		a.PlatformDir = t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(a.ConfigDir, "ca-bundle.pem"), []byte("not a certificate"), 0o600))
+
+		err := a.recoverDisklessIdentity(ctx, nil, nil, &AppInitParams{})
+		assert.Equal(t, "no trust anchor for the control plane", outer(t, err).Reason)
+		require.ErrorAs(t, err, &ErrDisklessBootMaterialInvalid{})
+	})
+
+	t.Run("a CA section without identities", func(t *testing.T) {
+		a := disklessApp(newBootingDisklessTPM(t).strictDisklessTPM)
+		configure(a)
+		a.ConfigDir, a.PlatformDir = t.TempDir(), t.TempDir()
+		a.CAConfig = &trustedca.CAConfig{}
+
+		err := a.recoverDisklessIdentity(ctx, nil, nil, &AppInitParams{})
+		assert.Equal(t, "platform CA did not initialize", outer(t, err).Reason)
+		require.ErrorIs(t, err, trustedca.CAErrInvalidConfig)
+	})
+
+	t.Run("the delivery fails once the CA is up", func(t *testing.T) {
+		a := newCAHarness(t)
+		configure(a)
+		a.ConfigDir = t.TempDir()
+		a.TPMConfig.IDevID = nil
+		so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
+		require.NoError(t, err)
+
+		err = a.recoverDisklessIdentity(ctx, so, user, &AppInitParams{PlatformCA: 1})
+		unavailable := outer(t, err)
+		assert.Equal(t, "attested boot delivery failed", unavailable.Reason)
+		var inner ErrDisklessIdentityUnavailable
+		require.ErrorAs(t, unavailable.Cause, &inner)
+		assert.Equal(t, "the TPM configuration has no IDevID section", inner.Reason)
+	})
+}
+
+func TestCoverage964d_FetchDisklessIdentity(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the IDevID handle holds no key", func(t *testing.T) {
+		app := newIDevIDApp(t, newSimulatedIDevID(t))
+		idevid := *app.TPMConfig.IDevID
+		idevid.Handle = 0x81000FF0
+		app.TPMConfig.IDevID = &idevid
+
+		resp, err := app.fetchDisklessIdentity(ctx, disklessBootTarget{serverURL: "https://127.0.0.1:1"}, nil)
+		assert.Nil(t, resp)
+		var unavailable ErrDisklessIdentityUnavailable
+		require.ErrorAs(t, err, &unavailable)
+		assert.Equal(t, "the IDevID key cannot be read", unavailable.Reason)
+		assert.Error(t, unavailable.Cause)
+	})
+	t.Run("the control plane has no recorded certificate", func(t *testing.T) {
+		app := newIDevIDApp(t, newSimulatedIDevID(t))
+		_, server, roots := startBootServer(t, "")
+		var (
+			mu    sync.Mutex
+			paths []string
+		)
+		missing := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			http.Error(w, "no such node", http.StatusInternalServerError)
+		}))
+		missing.TLS = server.TLS
+		missing.StartTLS()
+		t.Cleanup(missing.Close)
+
+		target := disklessBootTarget{serverURL: missing.URL, identity: "node-1.example"}
+		resp, err := app.fetchDisklessIdentity(ctx, target, roots)
+		assert.Nil(t, resp)
+		require.ErrorIs(t, err, provisioning.ErrServerError)
+		mu.Lock()
+		recorded := append([]string(nil), paths...)
+		mu.Unlock()
+		assert.Equal(t, []string{provisioning.BootCertificatePath}, recorded,
+			"no delivery is attempted without a recorded certificate")
+	})
 }

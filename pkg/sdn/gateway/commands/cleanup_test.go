@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -89,7 +90,10 @@ func (r *cleanupRun) deps() cleanupDeps {
 // clean runs the step of one process, whose sockets are in dir.
 func (r *cleanupRun) clean(t *testing.T, name, dir string) error {
 	t.Helper()
-	opts := serviceOptions{socket: filepath.Join(dir, name+".sock"), uid: 4242, gid: 4343}
+	opts := cleanupOptions{
+		serviceOptions: serviceOptions{socket: filepath.Join(dir, name+".sock"), uid: 4242, gid: 4343},
+		gidGiven:       true,
+	}
 	return cleanupProcess(context.Background(), name, opts, r.deps(), testLogger())
 }
 
@@ -234,10 +238,58 @@ func TestCleanup_VPNWithoutTheWireguardProcess(t *testing.T) {
 
 func TestCleanup_VPNNeedsItsAccount(t *testing.T) {
 	run := newCleanupRun()
-	opts := serviceOptions{socket: filepath.Join(shortSocketDir(t), "vpn.sock")}
+	opts := cleanupOptions{serviceOptions: serviceOptions{socket: filepath.Join(shortSocketDir(t), "vpn.sock")}}
 	var asRoot *ErrCleanupAsRoot
 	require.ErrorAs(t, cleanupProcess(context.Background(), "vpn", opts, run.deps(), testLogger()), &asRoot)
 	assert.Empty(t, run.hardened)
+}
+
+// The vpn step runs only as an account whose user and group were both given
+// on the command line. A process of a kernel class drops to no account.
+func TestCleanup_AccountFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		refused  bool
+		uid, gid uint32
+	}{
+		{name: "neither", refused: true},
+		{name: "uid alone", args: []string{"--uid=4242"}, refused: true},
+		{name: "gid alone", args: []string{"--gid=4343"}, refused: true},
+		{name: "both", args: []string{"--uid=4242", "--gid=4343"}, uid: 4242, gid: 4343},
+		{name: "root", args: []string{"--uid=0", "--gid=4343"}, refused: true},
+		{name: "a given group 0", args: []string{"--uid=4242", "--gid=0"}, uid: 4242},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uid, gid := serviceUID, serviceGID
+			t.Cleanup(func() { serviceUID, serviceGID = uid, gid })
+			flags := pflag.NewFlagSet(tc.name, pflag.ContinueOnError)
+			addCleanupFlags(flags)
+			require.NoError(t, flags.Parse(tc.args))
+			opts := cleanupFlags(flags)
+
+			run := newCleanupRun()
+			loaded := false
+			deps := run.deps()
+			deps.readConfig = func() error { loaded = true; return nil }
+			opts.socket = filepath.Join(shortSocketDir(t), "vpn.sock")
+			err := cleanupProcess(context.Background(), "vpn", opts, deps, testLogger())
+			if tc.refused {
+				var asRoot *ErrCleanupAsRoot
+				require.ErrorAs(t, err, &asRoot)
+				assert.Empty(t, run.hardened, "refused before anything is done")
+				assert.False(t, loaded)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, run.hardened, 1)
+				assert.Equal(t, tc.uid, run.uid)
+				assert.Equal(t, tc.gid, run.gid)
+			}
+
+			opts.socket = filepath.Join(shortSocketDir(t), process.WireGuardProcess+".sock")
+			require.NoError(t, cleanupProcess(context.Background(), process.WireGuardProcess, opts, deps, testLogger()))
+		})
+	}
 }
 
 func TestCleanup_DatapathRemovesOnlyInventoriedState(t *testing.T) {

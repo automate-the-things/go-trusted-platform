@@ -260,7 +260,9 @@ A socket path past the Unix limit makes swtpm run from a short run directory
 that holds a copy of the state. The clean-up copies the state back and removes
 that directory. When the copy fails, `Stop` and `Start` return the error, the run
 directory stays because it holds the only copy of the newest state, and no
-daemon starts until the copy succeeds.
+daemon starts until the copy succeeds. A virtual machine of `pkg/compute` stays
+stopped meanwhile: its start and its delete return the error, remove nothing, and
+work once the copy succeeds.
 
 ### Process Cleanup
 

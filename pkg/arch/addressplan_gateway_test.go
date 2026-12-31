@@ -226,6 +226,7 @@ func gatewayFixtureFindings(t *testing.T, root string, dirs []string, exempt map
 // cluster, DHCP, IPAM and netplan test fixtures to carry no RFC 1918 address
 // outside the exempt lines: the repository is public.
 func TestGatewayFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	for name, exemption := range gatewayFixtureExempt {
 		require.NotEmpty(t, exemption.reason, name)
 		require.NotEmpty(t, exemption.lines, name)

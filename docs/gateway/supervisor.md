@@ -245,6 +245,12 @@ stale when the deadline passes.
   none.
 - While `rib` is down, the routes stay. It removes those whose deadline has
   passed at its next start.
+- When no enabled service produces routes, no `rib` process runs. If the kernel
+  still holds routes or rules that `rib` marked, the supervisor process, or the
+  one `gatewayd` that runs every service, removes them by the same record: at
+  its start where the deadline has passed, and otherwise at the deadline. The
+  restart time is then 120 seconds for `bgp` too. Where the kernel holds none, it
+  does nothing and writes no record.
 - The deadlines are times of the boot clock, which counts suspended time and
   does not follow the wall clock.
 - `rib` writes the record to `rib-record.json` in the runtime directory on every

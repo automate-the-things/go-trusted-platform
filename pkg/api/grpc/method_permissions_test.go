@@ -482,6 +482,15 @@ func TestMethodPermissions_NetworkTopology(t *testing.T) {
 	}
 }
 
+// TestMethodPermissions_DiscoverMACs pins that reading the host MAC addresses
+// needs bmc:read and nothing more.
+func TestMethodPermissions_DiscoverMACs(t *testing.T) {
+	const method = platformv1.BMCService_DiscoverMACs_FullMethodName
+	if got := ScopeForMethod(method); got != "bmc:read" {
+		t.Fatalf("ScopeForMethod(%q) = %q, want bmc:read", method, got)
+	}
+}
+
 // TestMethodPermissions_ReadLogs pins that a page of a log needs the scope
 // the stream of the same log needs, and nothing more.
 func TestMethodPermissions_ReadLogs(t *testing.T) {

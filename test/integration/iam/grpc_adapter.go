@@ -19,6 +19,7 @@ package iam
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 
 	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -66,8 +67,10 @@ func (e ErrGRPCCallFailed) Unwrap() error {
 // GRPCAdapter implements IAMCommands using gRPC API
 type GRPCAdapter struct {
 	endpoint string
-	conn     *grpc.ClientConn
-	client   pb.PlatformIAMServiceClient
+	// tlsConfig is the caller's credential; nil is the harness admin's.
+	tlsConfig *tls.Config
+	conn      *grpc.ClientConn
+	client    pb.PlatformIAMServiceClient
 }
 
 // NewGRPCAdapter creates a new gRPC adapter
@@ -79,7 +82,10 @@ func NewGRPCAdapter() *GRPCAdapter {
 
 // Setup prepares the adapter for testing
 func (a *GRPCAdapter) Setup(ctx context.Context) error {
-	tlsConfig := helpers.TLSConfigOrInsecure()
+	tlsConfig := a.tlsConfig
+	if tlsConfig == nil {
+		tlsConfig = helpers.TLSConfigOrInsecure()
+	}
 
 	conn, err := grpc.NewClient(a.endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),

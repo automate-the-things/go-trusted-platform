@@ -492,7 +492,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 // untyped nil when the App has no secrets service, so a caller's nil check
 // holds.
 func (app *App) BMCCredentialStore() bmc.CredentialStore {
-	svc := app.Secrets()
+	svc := app.platformSecrets()
 	if svc == nil {
 		return nil
 	}

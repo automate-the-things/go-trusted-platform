@@ -67,6 +67,7 @@ var formatFixtureTestPackage = map[string]string{
 //
 // Public surface guard: format-fixtures.
 func TestFormatFixtures_EveryListedFormatIsRead(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	formats := 0

@@ -324,7 +324,12 @@ command platformctl bmc mac
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
   flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
 
 command platformctl bmc media-status
   flag --bmc-ca-file string default=""
@@ -910,6 +915,13 @@ command platformctl compute list aliases=ls
   flag --help -h bool default="false"
   flag --limit -l int32 default="100"
 
+command platformctl compute logs
+  flag --follow -f bool default="false"
+  flag --help -h bool default="false"
+  flag --since string default=""
+  flag --tail -n uint32 default="0"
+  flag --until string default=""
+
 command platformctl compute migrate
   flag --bandwidth uint64 default="0"
   flag --destination -d string default=""
@@ -1001,10 +1013,12 @@ command platformctl container list aliases=ls,ps
 command platformctl container logs
   flag --follow -f bool default="false"
   flag --help -h bool default="false"
+  flag --since string default=""
   flag --stderr bool default="true"
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+  flag --until string default=""
 
 command platformctl container metrics
   flag --help -h bool default="false"
@@ -1325,6 +1339,7 @@ command platformctl diskimage create
   flag --register bool default="false"
   flag --role string default=""
   flag --secure-boot bool default="true"
+  flag --seed-trust-key string default=""
   flag --size int default="4096"
   flag --skip-preflight bool default="false"
   flag --target string default="rpi"

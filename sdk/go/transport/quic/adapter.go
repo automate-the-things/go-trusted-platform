@@ -494,7 +494,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.DNSService/UpdateZone": quicwire.OpDNSUpdateZone,
 
 	// Ceremony Service — OpCeremonyCategory (0x9A)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::ceremonyQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::ceremonyQUICDispatch
 	"/platform.v1.CeremonyService/Init":               quicwire.CeremonySubInit,
 	"/platform.v1.CeremonyService/Status":             quicwire.CeremonySubStatus,
 	"/platform.v1.CeremonyService/ClaimCertBegin":     quicwire.CeremonySubClaimCertBegin,
@@ -519,7 +519,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.TPMService/GetAK":                 quicwire.SubOpTPM2GetIAK,
 
 	// PIV Service — OpPIVCategory (0x9B)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::pivQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::pivQUICDispatch
 	"/platform.v1.PIVService/ListDevices": quicwire.PIVSubListDevices,
 	"/platform.v1.PIVService/ListSlots":   quicwire.PIVSubListSlots,
 	"/platform.v1.PIVService/SlotInfo":    quicwire.PIVSubSlotInfo,
@@ -530,7 +530,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.PIVService/Reset":       quicwire.PIVSubReset,
 
 	// LUKS Service — OpLUKSCategory (0x9C)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::luksQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::luksQUICDispatch
 	"/platform.v1.LUKSService/Status":           quicwire.LUKSSubStatus,
 	"/platform.v1.LUKSService/ListSlots":        quicwire.LUKSSubListSlots,
 	"/platform.v1.LUKSService/Info":             quicwire.LUKSSubInfo,
@@ -543,7 +543,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.LUKSService/ChangePassphrase": quicwire.LUKSSubChangePassphrase,
 
 	// FIDO2 Service — OpFIDO2Category (0x9D)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::fido2QUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::fido2QUICDispatch
 	"/platform.v1.FIDO2Service/ListDevices":  quicwire.FIDO2SubListDevices,
 	"/platform.v1.FIDO2Service/WaitDevice":   quicwire.FIDO2SubWaitDevice,
 	"/platform.v1.FIDO2Service/Info":         quicwire.FIDO2SubInfo,
@@ -567,6 +567,8 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/GetContainer":    quicwire.OpContainerGet,
 	"/platform.v1.ComputeService/ListContainers":  quicwire.OpContainerList,
 
+	"/platform.v1.ComputeService/ReadContainerLogs": quicwire.OpContainerLogs,
+
 	// Compute Service VM verbs — OpVMExtendedCategory (0x69) sub-opcodes.
 	// Server dispatcher: pkg/api/daemon/quic_vm_pb.go::handleVMPB
 	"/platform.v1.ComputeService/CreateVM":            quicwire.OpVMCreate,
@@ -582,6 +584,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/MigrateVM":           quicwire.OpVMMigrate,
 	"/platform.v1.ComputeService/PrepareMigration":    quicwire.OpVMPrepareMigration,
 	"/platform.v1.ComputeService/FinalizeMigration":   quicwire.OpVMFinalizeMigration,
+	"/platform.v1.ComputeService/ReadVMLogs":          quicwire.OpVMLogs,
 	"/platform.v1.ComputeService/RebootVM":            quicwire.OpVMRestart,
 	"/platform.v1.ComputeService/SuspendVM":           quicwire.OpVMSuspend,
 	"/platform.v1.ComputeService/ResumeVM":            quicwire.OpVMResume,
@@ -1026,7 +1029,8 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	"/platform.v1.ComputeService/StopContainer":       quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/ListContainers":      quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/GetContainer":        quicwire.OpVMExtendedCategory,
-	"/platform.v1.ComputeService/GetContainerLogs":    quicwire.OpContainerLogs,
+	"/platform.v1.ComputeService/ReadContainerLogs":   quicwire.OpVMExtendedCategory,
+	"/platform.v1.ComputeService/ReadVMLogs":          quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/CreateVM":            quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/GetVM":               quicwire.OpVMExtendedCategory,
 	"/platform.v1.ComputeService/ListVMs":             quicwire.OpVMExtendedCategory,
@@ -1139,6 +1143,7 @@ var quicStatusToGRPCMap = map[byte]codes.Code{
 	quicwire.StatusUnavailable:        codes.Unavailable,
 	quicwire.StatusNotImplemented:     codes.Unimplemented,
 	quicwire.StatusFailedPrecondition: codes.FailedPrecondition,
+	quicwire.StatusOutOfRange:         codes.OutOfRange,
 }
 
 // translateQUICErrorToGRPC translates QUIC errors to gRPC status errors.

@@ -132,6 +132,7 @@ func docsPushCommit(t *testing.T, dir string, write, remove []string) string {
 }
 
 func TestDocsPushDiffStep(t *testing.T) {
+	t.Parallel()
 	wf := loadDocsPushWorkflow(t, ciWorkflowFile)
 	preflight := wf.Jobs[scheduleGuardJobID]
 	step := docsPushStepOf(t, preflight, docsPushStepID("diff"))
@@ -179,6 +180,7 @@ func TestDocsPushDiffStep(t *testing.T) {
 		{name: "another branch", commits: docs, ref: "refs/heads/release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			origin, work, clone := filepath.Join(root, "origin.git"), filepath.Join(root, "work"), filepath.Join(root, "clone")
 			releaseGit(t, root, "init", "-q", "--bare", "-b", "main", origin)
@@ -261,6 +263,7 @@ func TestDocsPushDiffStep(t *testing.T) {
 var docsPushJobs = []string{scheduleGuardJobID, "lint", "lint-gates", "signatures"}
 
 func TestCIGateScriptOnADocsPush(t *testing.T) {
+	t.Parallel()
 	step, checks := loadGateStep(t)
 	bash, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -427,6 +430,7 @@ func TestDocsPushPathsIgnore(t *testing.T) {
 }
 
 func TestReleaseOnPushPublishesNothingForADocsPush(t *testing.T) {
+	t.Parallel()
 	wf := loadDocsPushWorkflow(t, releaseOnPushWorkflowFile)
 	step := docsPushStepOf(t, wf.Jobs["tag"], docsPushStepID("tag"))
 	require.Equal(t, "${{ github.event.workflow_run.id }}", step.Env["CI_RUN_ID"])
@@ -462,7 +466,7 @@ func TestReleaseOnPushPublishesNothingForADocsPush(t *testing.T) {
 			script, err := os.ReadFile(filepath.Join(repoRoot(t), releaseAlphaNextScript))
 			require.NoError(t, err)
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(releaseAlphaNextScript)), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, releaseAlphaNextScript), script, 0o700))
+			require.NoError(t, writeExecutable(filepath.Join(dir, releaseAlphaNextScript), script, 0o700))
 			origin := filepath.Join(t.TempDir(), "origin.git")
 			releaseGit(t, dir, "init", "-q", "--bare", origin)
 			releaseGit(t, dir, "remote", "add", "origin", origin)
@@ -470,7 +474,7 @@ func TestReleaseOnPushPublishesNothingForADocsPush(t *testing.T) {
 			bin := t.TempDir()
 			args := filepath.Join(bin, "args")
 			stub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_ARGS\"\nprintf '%s' \"$STUB_REPLY\"\nexit \"$STUB_EXIT\"\n"
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(stub), 0o700))
+			require.NoError(t, writeExecutable(filepath.Join(bin, "gh"), []byte(stub), 0o700))
 			out, outputs, err := runDocsPushStep(t, dir, step.Run, []string{
 				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 				"STUB_ARGS=" + args, "STUB_REPLY=" + tc.reply, "STUB_EXIT=" + tc.exit,

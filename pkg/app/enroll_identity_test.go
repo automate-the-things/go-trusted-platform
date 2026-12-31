@@ -24,12 +24,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // enrollmentRefused is a typed refusal from the enrollment server.
@@ -376,4 +377,55 @@ func TestErrEnrollmentUnavailable_Error(t *testing.T) {
 	err := ErrEnrollmentUnavailable{Missing: "an open TPM"}
 	assert.Equal(t, "app: device enrollment is unavailable: an open TPM is missing", err.Error())
 	assert.NotEqual(t, err.Error(), ErrEnrollmentUnavailable{Missing: "the platform CA"}.Error())
+}
+
+func TestCoverage964c_EnrollIdentity(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("CA import refusals are logged, the TPM store still receives both", func(t *testing.T) {
+		platform, tpm, ca := enrollingApp(t, "enroll-01")
+		ca.refuse = errCARefused{op: "import"}
+		issued := enrolledCerts(t)
+		platform.enrollDevice = func(context.Context, *trustedca.ACMEEnrollmentConfig) (*enrolledIdentity, error) {
+			return issued, nil
+		}
+
+		idevid, err := platform.EnrollIdentity(ctx)
+		require.NoError(t, err)
+		assert.Same(t, issued.idevid, idevid)
+		assert.Equal(t, []*x509.Certificate{issued.chain[0], issued.iak, issued.idevid}, ca.imported)
+		assert.Same(t, issued.iak, tpm.storedIAK)
+		assert.Same(t, issued.idevid, tpm.storedIDevID)
+	})
+
+	t.Run("no chain and no IAK still stores the IDevID", func(t *testing.T) {
+		platform, tpm, ca := enrollingApp(t, "enroll-01")
+		issued := enrolledCerts(t)
+		issued.chain, issued.iak = nil, nil
+		platform.enrollDevice = func(context.Context, *trustedca.ACMEEnrollmentConfig) (*enrolledIdentity, error) {
+			return issued, nil
+		}
+
+		idevid, err := platform.EnrollIdentity(ctx)
+		require.NoError(t, err)
+		assert.Same(t, issued.idevid, idevid)
+		assert.Equal(t, []*x509.Certificate{issued.idevid}, ca.imported)
+		assert.Nil(t, tpm.storedIAK)
+	})
+
+	t.Run("the preferred-IP macro is resolved before enrollment", func(t *testing.T) {
+		platform, _, _ := enrollingApp(t, "enroll-01")
+		platform.ACMEConfig.Client.Enrollment.IPAddress = "${PREFERRED_IP}"
+		var asked *trustedca.ACMEEnrollmentConfig
+		platform.enrollDevice = func(_ context.Context, cfg *trustedca.ACMEEnrollmentConfig) (*enrolledIdentity, error) {
+			asked = cfg
+			return nil, enrollmentRefused{reason: "stop after the request"}
+		}
+
+		_, err := platform.EnrollIdentity(ctx)
+		require.ErrorAs(t, err, &enrollmentRefused{})
+		require.NotNil(t, asked)
+		assert.Equal(t, util.PreferredIPv4().String(), asked.IPAddress)
+		assert.NotEqual(t, "${PREFERRED_IP}", asked.IPAddress)
+	})
 }

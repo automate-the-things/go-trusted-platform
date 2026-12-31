@@ -266,7 +266,7 @@ type mockServiceProvider struct {
 	containerRemoveFunc func(ctx context.Context, id string, force bool) error
 	containerGetFunc    func(ctx context.Context, id string) (interface{}, error)
 	containerListFunc   func(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)
-	containerLogsFunc   func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error)
+	containerLogsFunc   func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error)
 	containerAttestFunc func(ctx context.Context, id string) (interface{}, error)
 
 	// KMS Data Key
@@ -2126,11 +2126,11 @@ func (m *mockServiceProvider) ContainerList(ctx context.Context, all bool, filte
 	}, nil
 }
 
-func (m *mockServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+func (m *mockServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error) {
 	if m.containerLogsFunc != nil {
 		return m.containerLogsFunc(ctx, id, follow, stdout, stderr, tail, timestamps)
 	}
-	return "container log output line 1\ncontainer log output line 2\n", nil
+	return &ContainerLogTail{Text: "container log output line 1\ncontainer log output line 2\n", Page: &platformv1.ReadLogsResponse{End: true}}, nil
 }
 
 func (m *mockServiceProvider) ContainerAttest(ctx context.Context, id string) (interface{}, error) {

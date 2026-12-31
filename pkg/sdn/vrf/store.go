@@ -116,10 +116,12 @@ func (s *ClientStore) Delete(ctx context.Context, l3vni uint32) error {
 	return nil
 }
 
-// List returns every record, following the page marker to the end.
+// List returns every record, following the page marker to the end. A marker
+// that comes back a second time is an ErrPageToken, never a partial list.
 func (s *ClientStore) List(ctx context.Context) ([]VRF, error) {
 	var out []VRF
 	var token string
+	seen := map[string]struct{}{}
 	for {
 		entities, next, err := s.client.List(ctx, entityType, listPageSize, token)
 		if err != nil {
@@ -141,6 +143,10 @@ func (s *ClientStore) List(ctx context.Context) ([]VRF, error) {
 		if next == "" {
 			return out, nil
 		}
+		if _, dup := seen[next]; dup {
+			return nil, ErrPageToken{Token: next}
+		}
+		seen[next] = struct{}{}
 		token = next
 	}
 }

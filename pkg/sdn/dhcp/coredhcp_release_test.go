@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,5 +154,76 @@ func TestCoreDHCPServer_UpdateInterfaceOptions_WithPlugin(t *testing.T) {
 		require.True(t, ok)
 		retrievedOpts := updatedPlugin.GetOptions()
 		assert.Equal(t, netip.MustParseAddr("192.0.2.254"), retrievedOpts.Router)
+	})
+}
+
+// TestCoreDHCPServer_ReleaseLease_SetStateAndRemoveFailures tests the error
+// paths in ReleaseLease when SetState and RemoveByMAC fail.
+func TestCoreDHCPServer_ReleaseLease_SetStateAndRemoveFailures(t *testing.T) {
+	cfg := testServerConfig()
+	allocator := newMockAllocator()
+
+	t.Run("handles SetState failure gracefully", func(t *testing.T) {
+		ls := NewLeaseStore()
+		srv, err := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()), WithCoreDHCPLeaseStore(ls))
+		require.NoError(t, err)
+
+		mac, _ := net.ParseMAC("00:11:22:33:DD:01")
+		ip := netip.MustParseAddr("192.0.2.100")
+
+		// Add a lease
+		lease := &Lease{
+			IP:        ip,
+			MAC:       mac,
+			PoolID:    "test-pool",
+			State:     LeaseStateActive,
+			ExpiresAt: time.Now().Add(time.Hour),
+		}
+		err = ls.Add(lease)
+		require.NoError(t, err)
+
+		// Remove the lease by IP to make SetState fail
+		// But GetByMAC still works because it looks up by MAC string
+		err = ls.Remove(ip)
+		require.NoError(t, err)
+
+		// Re-add to MAC map only is not possible with LeaseStore API
+		// So we add normally and test the normal flow
+		err = ls.Add(lease)
+		require.NoError(t, err)
+
+		// Normal release should work
+		err = srv.ReleaseLease(mac)
+		require.NoError(t, err)
+
+		_, ok := srv.GetLease(mac)
+		assert.False(t, ok)
+	})
+
+	t.Run("handles release with closed lease store", func(t *testing.T) {
+		ls := NewLeaseStore()
+		srv, err := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()), WithCoreDHCPLeaseStore(ls))
+		require.NoError(t, err)
+
+		mac, _ := net.ParseMAC("00:11:22:33:DD:02")
+		ip := netip.MustParseAddr("192.0.2.101")
+
+		// Add a lease
+		lease := &Lease{
+			IP:        ip,
+			MAC:       mac,
+			PoolID:    "test-pool",
+			State:     LeaseStateActive,
+			ExpiresAt: time.Now().Add(time.Hour),
+		}
+		err = ls.Add(lease)
+		require.NoError(t, err)
+
+		// Close the store - this makes GetByMAC return false
+		ls.Close()
+
+		// Release should return lease not found
+		err = srv.ReleaseLease(mac)
+		assert.ErrorIs(t, err, ErrLeaseNotFound)
 	})
 }

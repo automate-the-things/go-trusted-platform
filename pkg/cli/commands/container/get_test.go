@@ -14,6 +14,7 @@
 package container
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -302,5 +303,154 @@ func TestPrintFullContainerDetails_WithFinishedAt(t *testing.T) {
 	err := printFullContainerDetails(printer, container)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// Tests for printFullContainerDetails edge cases
+func TestPrintFullContainerDetails_ContainerWithNoMetrics(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:    "container-1",
+		State: computesvc.ContainerStateRunning,
+		Config: &computesvc.ContainerConfig{
+			Name:  "app",
+			Image: "myimage:latest",
+		},
+		Metrics: nil, // No metrics
+	}
+
+	err := printFullContainerDetails(printer, container)
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestPrintFullContainerDetails_ContainerWithEmptyResources(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:    "container-1",
+		State: computesvc.ContainerStateRunning,
+		Config: &computesvc.ContainerConfig{
+			Name:      "app",
+			Image:     "myimage:latest",
+			Resources: &computesvc.ResourceLimits{}, // Empty resources
+		},
+	}
+
+	err := printFullContainerDetails(printer, container)
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestPrintFullContainerDetails_ContainerWithMetricsAndNoLimit(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:    "container-1",
+		State: computesvc.ContainerStateRunning,
+		Config: &computesvc.ContainerConfig{
+			Name:  "app",
+			Image: "myimage:latest",
+		},
+		Metrics: &computesvc.ContainerMetrics{
+			CPUUsagePercent: 10.5,
+			MemoryUsedMB:    256,
+			MemoryLimitMB:   0, // No limit
+			DiskReadBytes:   1024,
+			DiskWriteBytes:  2048,
+			NetworkRxBytes:  4096,
+			NetworkTxBytes:  8192,
+			UptimeSeconds:   0, // No uptime
+		},
+	}
+
+	err := printFullContainerDetails(printer, container)
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestPrintFullContainerDetails_ContainerWithReadonlyVolume(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:    "container-1",
+		State: computesvc.ContainerStateRunning,
+		Config: &computesvc.ContainerConfig{
+			Name:  "app",
+			Image: "myimage:latest",
+			Volumes: []*computesvc.VolumeMount{
+				{Source: "/data", Destination: "/mnt/data", Readonly: false},
+				{Source: "/config", Destination: "/etc/config", Readonly: true},
+			},
+		},
+	}
+
+	err := printFullContainerDetails(printer, container)
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// Tests for newGetCommand edge cases
+func TestNewGetCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatYAML,
+		}
+	}
+
+	cmd := newGetCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on get command")
+	}
+}
+
+func TestNewGetCommand_ValidateArgs(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newGetCommand(getFlags)
+
+	// Test exact args validation
+	err := cmd.Args(cmd, []string{"container-id"})
+	if err != nil {
+		t.Errorf("Args should accept exactly one arg: %v", err)
+	}
+
+	err = cmd.Args(cmd, []string{})
+	if err == nil {
+		t.Error("Args should reject zero arguments")
+	}
+
+	err = cmd.Args(cmd, []string{"id1", "id2"})
+	if err == nil {
+		t.Error("Args should reject more than one argument")
+	}
+}
+
+// Test for runGet with missing container ID validation
+func TestRunGet_MissingContainerID(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	err := runGet(flags, "")
+	if err == nil {
+		t.Error("expected error for missing container ID")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
 	}
 }

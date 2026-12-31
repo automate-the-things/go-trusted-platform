@@ -2307,7 +2307,7 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	$(wildcard build/tools-src/*/go.mod build/tools-src/*/go.sum)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
-TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
+TOOLCHAIN_IMAGE ?= go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
 # The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
 # tools-bin stage), content-addressed by everything that builds it: the pin
@@ -2317,14 +2317,14 @@ TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 # docker-build-toolchain` copies its /out into the build context `tools`, so a
 # toolchain build never downloads either tool.
 TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
-TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+TOOLS_IMAGE ?= go-trusted-platform-tools:$(TOOLS_TAG)
 
 # The module cache image (#3134): the Dockerfile's modcache stage, tagged with
 # the key of the CI module cache volume (scripts/in-toolchain-image.sh
 # --modcache-key: a sha256 over the go.sum files), which that script fills a
 # cold volume from instead of a module proxy.
 MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
-MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+MODCACHE_IMAGE ?= go-trusted-platform-modcache:$(MODCACHE_KEY)
 
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
@@ -4544,6 +4544,20 @@ RPI_SDCARD_CONFIRM    ?=
 # before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
 DISKIMAGE_MANIFEST_KEY ?=
 DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
+# The public key file each image's nodes check their seed against. Empty
+# gives the image a new test key: its public half is written beside the image
+# as <image>.seed-trust.pem, where the diskimage suite reads it, and its
+# private half is never written, so no seed can be signed for that image. An
+# image for real nodes names the operator's file.
+DISKIMAGE_SEED_TRUST_KEY ?=
+
+# diskimage-seed-trust-key writes the test key of the image $(1).
+define diskimage-seed-trust-key
+$(if $(strip $(DISKIMAGE_SEED_TRUST_KEY)),,@mkdir -p $(dir $(1)) && \
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 | openssl pkey -pubout -out $(1).seed-trust.pem)
+endef
+# diskimage-seed-trust-flag names the key file of the image $(1).
+diskimage-seed-trust-flag = --seed-trust-key $(or $(strip $(DISKIMAGE_SEED_TRUST_KEY)),$(1).seed-trust.pem)
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4553,17 +4567,21 @@ docker-diskimage-builder-load:
 .PHONY: image-rpi
 ## image-rpi: Build the Raspberry Pi SD-card image (DISKIMAGE_MODEL=rpi4, DISKIMAGE_OUTPUT=bin/trusted-platform-rpi.img)
 image-rpi: build rpi-binaries
+	$(call diskimage-seed-trust-key,$(DISKIMAGE_OUTPUT))
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(call diskimage-seed-trust-flag,$(DISKIMAGE_OUTPUT)) \
+		$(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
 image-rpi-qemu: build rpi-binaries
+	$(call diskimage-seed-trust-key,$(DISKIMAGE_QEMU_IMG))
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_QEMU_IMG) $(call diskimage-seed-trust-flag,$(DISKIMAGE_QEMU_IMG)) \
+		$(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 and x86-64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
