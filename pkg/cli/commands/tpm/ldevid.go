@@ -152,10 +152,10 @@ func runLDevIDCreateWithClient(base BaseCommandInterface, f *ldevidCreateFlags) 
 		return printer.Print(output)
 
 	case cli.OutputFormatTable:
-		printer.PrintSuccess("LDevID certificate issued successfully")
 		if err := writeLDevIDArtifacts(f, csrPEM, certPEM); err != nil {
 			return err
 		}
+		printer.PrintSuccess("LDevID certificate issued successfully")
 		if f.out == "" {
 			fmt.Println()
 			fmt.Print(certPEM)
