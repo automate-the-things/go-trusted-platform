@@ -512,7 +512,7 @@ func TestManager_Close(t *testing.T) {
 	require.NoError(t, err)
 
 	// Close should remove all tunnels
-	err = mgr.Close()
+	err = mgr.Close(t.Context())
 	require.NoError(t, err)
 
 	// All links should be gone
@@ -557,7 +557,7 @@ func TestManager_Close_ReportsEveryFailure(t *testing.T) {
 	wgErr := errors.New("wireguard client close")
 	mgr.wg = &closeFailingWG{closeErr: wgErr}
 
-	err := mgr.Close()
+	err := mgr.Close(t.Context())
 
 	assert.ErrorIs(t, err, stuck[first.Name])
 	assert.ErrorIs(t, err, stuck[second.Name])

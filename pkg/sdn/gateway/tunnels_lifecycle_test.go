@@ -16,6 +16,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -103,11 +104,11 @@ func (o *sessionOwner) EndOfSync(context.Context) error { return o.call(o.endErr
 func TestTunnelsBackend_FailedStartLeavesNoFollower(t *testing.T) {
 	refused := errors.New("refused")
 	tests := []struct {
-		name            string
-		endErr, swepErr error
+		name             string
+		endErr, sweepErr error
 	}{
 		{name: "the end of the synchronization", endErr: refused},
-		{name: "the sweep", swepErr: refused},
+		{name: "the sweep", sweepErr: refused},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -115,7 +116,7 @@ func TestTunnelsBackend_FailedStartLeavesNoFollower(t *testing.T) {
 				owner := newSessionOwner()
 				owner.endErr = tt.endErr
 				backend := &tunnelsBackend{
-					manager: &fakeTunnelManager{sweepErr: tt.swepErr},
+					manager: &fakeTunnelManager{sweepErr: tt.sweepErr},
 					uplinks: tunnel.NewUplinkManagerWithRoutes(slog.New(slog.DiscardHandler), owner),
 					configs: []tunnel.TunnelConfig{{Name: "gre1"}},
 					uplinkConfigs: []tunnel.UplinkConfig{{
@@ -132,4 +133,62 @@ func TestTunnelsBackend_FailedStartLeavesNoFollower(t *testing.T) {
 			})
 		})
 	}
+}
+
+// slowTunnels and slowUplinks need a route owner that is away: every call
+// waits until its context ends and fails with an error of its own.
+type slowTunnels struct{ fakeTunnelManager }
+
+func (*slowTunnels) RemoveTunnel(ctx context.Context, name string) error {
+	<-ctx.Done()
+	return fmt.Errorf("remove %s: %w", name, ctx.Err())
+}
+
+func (*slowTunnels) Close(ctx context.Context) error {
+	<-ctx.Done()
+	return fmt.Errorf("close the tunnels: %w", ctx.Err())
+}
+
+type slowUplinks struct{ fakeUplinkManager }
+
+func (*slowUplinks) Close(ctx context.Context) error {
+	<-ctx.Done()
+	return fmt.Errorf("close the uplinks: %w", ctx.Err())
+}
+
+// One deadline holds for the whole stop, below the time the supervisor gives
+// the child. Every step runs and every error comes back.
+func TestTunnelsBackend_StopHasOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &tunnelsBackend{
+			manager: &slowTunnels{}, uplinks: &slowUplinks{},
+			configs: []tunnel.TunnelConfig{{Name: "gre1"}, {Name: "gre2"}, {Name: "gre3"}},
+			logger:  slog.New(slog.DiscardHandler),
+		}
+		start := time.Now()
+		err := backend.Stop(t.Context())
+		assert.Equal(t, tunnelsStopPatience, time.Since(start))
+		for _, step := range []string{"remove gre1", "remove gre2", "remove gre3", "close the tunnels", "close the uplinks"} {
+			assert.ErrorContains(t, err, step)
+		}
+	})
+}
+
+// A start whose context ended still removes what it made, under a deadline.
+func TestTunnelsBackend_CancelledStartStillUndoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("refused")
+		backend := &tunnelsBackend{
+			manager: &fakeTunnelManager{ensureErr: map[string]error{"gre1": refused}}, uplinks: &slowUplinks{},
+			configs: []tunnel.TunnelConfig{{Name: "gre1"}},
+			logger:  slog.New(slog.DiscardHandler),
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		err := backend.Start(ctx)
+		require.ErrorIs(t, err, refused)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, tunnelsStopPatience, time.Since(start))
+	})
 }

@@ -30,6 +30,9 @@ type managedTunnel struct {
 	config    TunnelConfig
 	bound     bool      // outer endpoints pinned to an uplink table
 	lastRekey time.Time // when Rekey last succeeded; zero until then
+	// removing says that a removal began and did not finish. The interface may
+	// be gone already, so the entry no longer stands for a working tunnel.
+	removing bool
 }
 
 // Manager creates, updates, and removes tunnels via Linux netlink under a
@@ -112,13 +115,14 @@ func (m *Manager) EnsureTunnel(ctx context.Context, config TunnelConfig) error {
 
 	// Check if already managed with identical config
 	if existing, ok := m.tunnels[config.Name]; ok {
-		if tunnelConfigEqual(existing.config, config) {
+		if !existing.removing && tunnelConfigEqual(existing.config, config) {
 			m.logger.Debug("tunnel already exists with identical config",
 				slog.String("name", config.Name))
 			return nil
 		}
-		// Config changed: remove old tunnel and recreate
-		m.logger.Info("tunnel config changed, recreating",
+		// Config changed, or the last removal did not finish: remove what is
+		// left of the old tunnel and recreate
+		m.logger.Info("recreating the tunnel",
 			slog.String("name", config.Name))
 		if err := m.removeTunnelLocked(ctx, config.Name); err != nil {
 			return err
@@ -393,12 +397,14 @@ func (m *Manager) Uplinks() []UplinkStatus {
 	return m.uplinks.List()
 }
 
-// Close removes all managed tunnels.
-func (m *Manager) Close() error {
+// Close removes all managed tunnels. The deadline of ctx holds for all of them
+// together. It bounds the wait for the route owner of the uplinks: past it the
+// interfaces and the XFRM state still go, and a pin that could not be withdrawn
+// is returned and tried again by the next Close.
+func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	ctx := context.Background()
 	// Every tunnel that would not go is reported, not only the last one.
 	var errs []error
 	for name := range m.tunnels {
@@ -606,30 +612,30 @@ func sameAddresses(addrs []vnl.Addr, want []string) bool {
 }
 
 // removeTunnelLocked removes a tunnel: the uplink pin, the interface, then
-// (for ipsec) the XFRM policies and SAs. Caller must hold m.mu.
+// (for ipsec) the XFRM policies and SAs. A pin that cannot be withdrawn does
+// not keep the interface and its protection in place. The tunnel stays managed
+// until every part is gone, so a later removal tries the rest. Caller must hold
+// m.mu.
 func (m *Manager) removeTunnelLocked(ctx context.Context, name string) error {
 	managed, ok := m.tunnels[name]
 	if !ok {
 		return &ErrTunnelNotFound{Name: name}
 	}
 
+	managed.removing = true
+	var errs []error
 	if managed.bound && m.uplinks != nil {
 		if err := m.uplinks.UnbindTunnel(ctx, managed.config.Uplink, name); err != nil {
-			return &ErrTunnelRemoveFailed{Name: name, Cause: err}
-		}
-		managed.bound = false
-	}
-
-	if link, err := m.nl.LinkByName(name); err == nil {
-		if err := m.nl.LinkDel(link); err != nil {
-			return &ErrTunnelRemoveFailed{Name: name, Cause: err}
+			errs = append(errs, &ErrTunnelRemoveFailed{Name: name, Cause: err})
+		} else {
+			managed.bound = false
 		}
 	}
-
-	if managed.config.effectiveTransport() == TransportIPsec {
-		if err := m.removeIPsec(managed.config); err != nil {
-			return err
-		}
+	if err := m.teardownTransport(managed.config); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 
 	delete(m.tunnels, name)

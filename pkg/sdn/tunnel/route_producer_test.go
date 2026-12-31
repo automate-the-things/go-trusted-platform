@@ -233,7 +233,7 @@ func producedUplinks(t *testing.T, owner RouteOwner) (*UplinkManager, *mockNetli
 	producer := newRouteProducer(testLogger(), owner)
 	producer.patience, producer.retry, producer.check = 200*time.Millisecond, 5*time.Millisecond, 20*time.Millisecond
 	uplinks := newUplinkManager(testLogger(), mock, producer)
-	t.Cleanup(func() { _ = uplinks.Close() })
+	t.Cleanup(func() { _ = uplinks.Close(context.Background()) })
 	return uplinks, mock
 }
 
@@ -279,7 +279,7 @@ func TestUplink_RouteOwnerErrorReachesTheCaller(t *testing.T) {
 		}},
 		{"WithdrawRoutes", func(u *UplinkManager) error { return u.UnbindTunnel(t.Context(), "isp-a", "bound") }},
 		{"WithdrawRoutes", func(u *UplinkManager) error { return u.RemoveUplink(t.Context(), "isp-a") }},
-		{"WithdrawRoutes", func(u *UplinkManager) error { return u.Close() }},
+		{"WithdrawRoutes", func(u *UplinkManager) error { return u.Close(t.Context()) }},
 		{"EndOfSync", func(u *UplinkManager) error { return u.EndOfSync(t.Context()) }},
 		{"SyncRoutes", func(u *UplinkManager) error { return u.EndOfSync(t.Context()) }},
 	}
@@ -444,7 +444,7 @@ func TestUplink_CloseWithdrawsEverythingAndEndsTheProducer(t *testing.T) {
 	uplinks, _ := producedUplinks(t, owner)
 	require.NoError(t, uplinks.EnsureUplink(t.Context(), attUplink()))
 	require.NoError(t, uplinks.EndOfSync(t.Context()))
-	require.NoError(t, uplinks.Close())
+	require.NoError(t, uplinks.Close(t.Context()))
 	routes, rules, _ := owner.state()
 	assert.Empty(t, routes)
 	assert.Empty(t, rules)
@@ -480,12 +480,12 @@ func TestUplink_FailedCloseIsTriedAgain(t *testing.T) {
 				require.NoError(t, uplinks.EndOfSync(t.Context()))
 			}
 			owner.set(func() { owner.fail["WithdrawRoutes"], owner.fail["SyncRoutes"] = refused, refused })
-			require.ErrorIs(t, uplinks.Close(), refused)
+			require.ErrorIs(t, uplinks.Close(t.Context()), refused)
 			require.ErrorIs(t, uplinks.RoutesErr(), refused)
-			require.ErrorIs(t, uplinks.Close(), refused, "the routes are still there")
+			require.ErrorIs(t, uplinks.Close(t.Context()), refused, "the routes are still there")
 
 			owner.set(func() { clear(owner.fail) })
-			require.NoError(t, uplinks.Close())
+			require.NoError(t, uplinks.Close(t.Context()))
 			require.NoError(t, uplinks.RoutesErr())
 			routes, rules, _ := owner.state()
 			assert.Empty(t, routes)
@@ -497,9 +497,9 @@ func TestUplink_FailedCloseIsTriedAgain(t *testing.T) {
 		uplinks, _ := producedUplinks(t, owner)
 		require.NoError(t, uplinks.EnsureUplink(t.Context(), attUplink()))
 		require.NoError(t, uplinks.EndOfSync(t.Context()))
-		require.ErrorIs(t, uplinks.Close(), refused)
+		require.ErrorIs(t, uplinks.Close(t.Context()), refused)
 		owner.err = nil
-		require.NoError(t, uplinks.Close())
+		require.NoError(t, uplinks.Close(t.Context()))
 		assert.Equal(t, 2, owner.stops)
 	})
 }

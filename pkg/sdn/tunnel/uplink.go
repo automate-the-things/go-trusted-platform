@@ -350,12 +350,14 @@ func (u *UplinkManager) Has(name string) bool {
 	return ok
 }
 
-// Close removes every managed uplink.
-func (u *UplinkManager) Close() error {
+// Close removes every managed uplink. ctx bounds the wait for the route owner.
+// What the owner did not confirm by then stays outstanding, and a second Close
+// tries it again.
+func (u *UplinkManager) Close(ctx context.Context) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.uplinks = make(map[string]*managedUplink)
-	return u.producer.Close(context.Background())
+	return u.producer.Close(ctx)
 }
 
 // kernelRoutes is the route owner of a process without rib: it writes the
