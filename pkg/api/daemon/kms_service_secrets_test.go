@@ -190,6 +190,9 @@ func (c *jsonSecretsClient) List(_ context.Context, prefix string) (*secrets.Lis
 }
 
 func (c *jsonSecretsClient) Delete(_ context.Context, path string) error {
+	if _, ok := c.store[path]; !ok {
+		return sdkerrors.NewNotFound("secrets.Delete", "secret not found")
+	}
 	delete(c.store, path)
 	return nil
 }
@@ -390,6 +393,17 @@ func TestSecretsServerAdapter_DeleteSecret_ReportsDeleted(t *testing.T) {
 	assert.True(t, resp.GetDeleted())
 	assert.Equal(t, "gone", resp.GetSecretId())
 	assert.NotContains(t, client.store, "gone")
+}
+
+func TestSecretsServerAdapter_DeleteSecret_MissingNameIsNotFound(t *testing.T) {
+	client := newJSONSecretsClient()
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+	storeTestSecrets(t, adapter, "kept")
+
+	_, err := adapter.DeleteSecret(tokenCallerContext("tenant-a"), &pb.DeleteSecretRequest{SecretId: "missing"})
+
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	assert.Contains(t, client.store, "kept")
 }
 
 func TestSecretsServerAdapter_GetSecretsByPrefix(t *testing.T) {

@@ -721,7 +721,7 @@ func (a *SecretsServerAdapter) DeleteSecret(ctx context.Context, req *pb.DeleteS
 
 	err := a.client.Delete(ctx, req.GetSecretId())
 	if err != nil {
-		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret deletion failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, errclass.Code(err)), "secret deletion failed: %v", err)
 	}
 
 	return &pb.DeleteSecretResponse{

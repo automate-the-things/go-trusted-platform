@@ -444,11 +444,13 @@ func (f *secretsFixture) stored(tenantID, id string) ([]byte, error) {
 	return resp.Data, nil
 }
 
-// put stores a secret with a rotation policy in the tenant's namespace.
+// put stores a secret with a rotation policy in the tenant's namespace. The
+// metadata records the spec an enabled policy needs to make a new value.
 func (f *secretsFixture) put(t *testing.T, tenantID, id, data string) {
 	t.Helper()
 	ctx := bindTenant(context.Background(), tenantID)
-	_, err := f.service.StoreSecret(ctx, &baasservice.StoreSecretRequest{SecretID: id, Name: id, Data: []byte(data)})
+	_, err := f.service.StoreSecret(ctx, &baasservice.StoreSecretRequest{SecretID: id, Name: id, Data: []byte(data),
+		Metadata: map[string]string{"auto_generated": "true", "spec_length": "32", "spec_encoding": "base64"}})
 	require.NoError(t, err)
 	_, err = f.service.SetRotationPolicy(ctx, &baasservice.SetRotationPolicyRequest{
 		SecretID: id,

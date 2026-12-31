@@ -30,8 +30,8 @@ import (
 )
 
 // TestPlatformSecrets_ReadUnderTheSystemTenant reads the platform's own secrets
-// with a context that carries another tenant: those stored with no tenant on
-// the context and those stored under the system tenant.
+// with a context that carries another tenant. They are stored under the system
+// tenant; a store with no tenant on the context is refused.
 func TestPlatformSecrets_ReadUnderTheSystemTenant(t *testing.T) {
 	a := &app.App{
 		Logger:         logging.DefaultLogger(),
@@ -52,8 +52,11 @@ func TestPlatformSecrets_ReadUnderTheSystemTenant(t *testing.T) {
 	require.NotNil(t, service)
 	otherTenant := bindTenant(context.Background(), "tenant-b")
 
+	_, err = service.StoreSecret(context.Background(), &baasservice.StoreSecretRequest{
+		SecretID: "platform/nts-key", Name: "platform/nts-key", Data: []byte("no tenant")})
+	require.ErrorContains(t, err, "no tenant is bound to the request")
+
 	stores := map[string]context.Context{
-		"no tenant":     context.Background(),
 		"system tenant": bindTenant(context.Background(), "system"),
 	}
 	for name, ctx := range stores {
