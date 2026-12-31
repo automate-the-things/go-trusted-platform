@@ -50,7 +50,9 @@ func TestManager_StopWithoutARouteOwnerKeepsItsDeadline(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				owner := newFakeRouteOwner()
 				mock := uplinkMock()
-				uplinks := newUplinkManager(testLogger(), mock, newRouteProducer(testLogger(), owner))
+				producer := newRouteProducer(testLogger(), owner)
+				producer.openKernel = owner.openKernel
+				uplinks := newUplinkManager(testLogger(), mock, producer)
 				manager := newManagerWithOps(testLogger(), mock, WithUplinks(uplinks), WithKeyProvider(keysFor(ipsecConfig())))
 				require.NoError(t, uplinks.EnsureUplink(t.Context(), attUplink()))
 				tunnels := pinnedTunnels()

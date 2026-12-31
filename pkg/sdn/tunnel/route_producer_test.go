@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +45,17 @@ type fakeRouteOwner struct {
 	calls  []string
 	fail   map[string]error
 	reason map[netip.Prefix]string // why a prefix is not installed
+
+	// kernelRoutes and kernelRules are what the kernel has. The kernel keeps
+	// them over a restart of the owner.
+	kernelRoutes map[rib.RouteKey]rib.Route
+	kernelRules  map[rib.Rule]struct{}
+	// readOnly makes the kernel ignore what the owner writes.
+	readOnly bool
+	// readErr is why the kernel cannot be read.
+	readErr error
+	// readers counts the open kernel readers.
+	readers int
 }
 
 func newFakeRouteOwner() *fakeRouteOwner {
@@ -51,6 +63,7 @@ func newFakeRouteOwner() *fakeRouteOwner {
 		changed: make(chan struct{}), session: 1, next: 1,
 		routes: make(map[rib.RouteKey]rib.Route), rules: make(map[rib.Rule]struct{}),
 		left: make(map[rib.RouteKey]struct{}), fail: make(map[string]error), reason: make(map[netip.Prefix]string),
+		kernelRoutes: make(map[rib.RouteKey]rib.Route), kernelRules: make(map[rib.Rule]struct{}),
 	}
 }
 
@@ -137,11 +150,15 @@ func (f *fakeRouteOwner) SyncRoutes(_ context.Context, table int, routes []rib.R
 	for key := range f.routes {
 		if key.Table == table {
 			delete(f.routes, key)
+			if !slices.ContainsFunc(routes, func(route rib.Route) bool { return routeKey(route) == key }) {
+				delete(f.kernelRoutes, key)
+			}
 		}
 	}
 	for rule := range f.rules {
-		if rule.Table == table {
+		if rule.Table == table && !slices.Contains(rules, rule) {
 			delete(f.rules, rule)
+			delete(f.kernelRules, rule)
 		}
 	}
 	return f.addLocked(routes, rules), nil
@@ -163,9 +180,15 @@ func (f *fakeRouteOwner) addLocked(routes []rib.Route, rules []rib.Rule) []rib.R
 		delete(f.left, routeKey(route))
 		if reason, ok := f.reason[route.Prefix]; ok {
 			missing = append(missing, rib.RouteStatus{Producer: rib.Tunnels, Route: route, Reason: reason})
+		} else if !f.readOnly {
+			f.kernelRoutes[routeKey(route)] = route
 		}
 	}
 	for _, rule := range rules {
+		// Like rib, the owner does not write a rule it has already.
+		if _, held := f.rules[rule]; !held && !f.readOnly {
+			f.kernelRules[rule] = struct{}{}
+		}
 		f.rules[rule] = struct{}{}
 	}
 	return missing
@@ -179,12 +202,62 @@ func (f *fakeRouteOwner) WithdrawRoutes(_ context.Context, keys []rib.RouteKey, 
 	}
 	for _, key := range keys {
 		delete(f.routes, key)
+		delete(f.kernelRoutes, key)
 	}
 	for _, rule := range rules {
 		delete(f.rules, rule)
+		delete(f.kernelRules, rule)
 	}
 	return nil
 }
+
+// openKernel returns a reader of the kernel the owner writes to.
+func (f *fakeRouteOwner) openKernel() (kernelReader, error) {
+	f.set(func() { f.readers++ })
+	return &fakeKernel{owner: f}, nil
+}
+
+// kernelState is what the kernel has.
+func (f *fakeRouteOwner) kernelState() (routes []rib.Route, rules []rib.Rule) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	has := routeSet{routes: f.kernelRoutes, rules: f.kernelRules}
+	return has.sortedRoutes(), has.sortedRules()
+}
+
+// fakeKernel reads the kernel of a fakeRouteOwner the way netlink does.
+type fakeKernel struct{ owner *fakeRouteOwner }
+
+func (k *fakeKernel) RuleList(fam int) ([]vnl.Rule, error) {
+	k.owner.mu.Lock()
+	defer k.owner.mu.Unlock()
+	var out []vnl.Rule
+	for rule := range k.owner.kernelRules {
+		if kernel := kernelRule(rule); kernel.Family == fam {
+			out = append(out, *kernel)
+		}
+	}
+	return out, k.owner.readErr
+}
+
+func (k *fakeKernel) RouteListFiltered(fam int, filter *vnl.Route, _ uint64) ([]vnl.Route, error) {
+	k.owner.mu.Lock()
+	defer k.owner.mu.Unlock()
+	var out []vnl.Route
+	for key, route := range k.owner.kernelRoutes {
+		if key.Table != filter.Table || family(key.Prefix.Addr().AsSlice()) != fam {
+			continue
+		}
+		kernel := vnl.Route{Table: key.Table, Gw: route.NextHops[0].Gateway.AsSlice()}
+		if key.Prefix.Bits() != 0 {
+			kernel.Dst = ipNet(key.Prefix)
+		}
+		out = append(out, kernel)
+	}
+	return out, k.owner.readErr
+}
+
+func (k *fakeKernel) Close() { k.owner.set(func() { k.owner.readers-- }) }
 
 func (f *fakeRouteOwner) EndOfSync(context.Context) error {
 	f.mu.Lock()
@@ -232,6 +305,11 @@ func producedUplinks(t *testing.T, owner RouteOwner) (*UplinkManager, *mockNetli
 	mock := uplinkMock()
 	producer := newRouteProducer(testLogger(), owner)
 	producer.patience, producer.retry, producer.check = 200*time.Millisecond, 5*time.Millisecond, 20*time.Millisecond
+	if fake, ok := owner.(interface {
+		openKernel() (kernelReader, error)
+	}); ok {
+		producer.openKernel = fake.openKernel
+	}
 	uplinks := newUplinkManager(testLogger(), mock, producer)
 	t.Cleanup(func() { _ = uplinks.Close(context.Background()) })
 	return uplinks, mock
