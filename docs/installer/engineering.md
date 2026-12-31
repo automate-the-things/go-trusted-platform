@@ -466,7 +466,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `disk.encryption.cipher` | string | `aes-xts-plain64` |
 | `disk.encryption.key-size` | int (bits) | `512` |
 | `disk.encryption.hash` | string | `sha256` |
-| `disk.encryption.pbkdf` | string | **empty** — `fips.GetKDF()` auto-detects from `/proc/sys/crypto/fips_enabled` |
+| `disk.encryption.pbkdf` | string | **empty** — `pbkdf2` with `--fips` or when `fips.KeyslotPolicyActive()` is true (the kernel indicator or the Go module's FIPS mode), else `argon2id`; the install-time keyslot is always PBKDF2 |
 | `disk.encryption.mapped-name` | string | `cryptroot` — `Validate` checks it with `luks2.ValidateMappingName` (`[A-Za-z0-9]` first, then `[A-Za-z0-9_.+-]`, at most 127 bytes) and refuses a bad name as `ErrorTypeInvalidConfig` before the disk is formatted, since `Unlock` would refuse it only after the wipe |
 | `disk.encryption.password` / `passphrase` | string, `secret:"true"` | — |
 | `disk.encryption.tpm.enabled` | bool | — |
