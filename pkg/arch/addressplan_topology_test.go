@@ -34,6 +34,7 @@ var sdnTopologyAddressPaths = []string{
 // files to carry no RFC 1918 address: the repository is public, and the
 // topology uses RFC 5737 or 198.18/15 networks.
 func TestSDNTopologyFilesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, rel := range sdnTopologyAddressPaths {

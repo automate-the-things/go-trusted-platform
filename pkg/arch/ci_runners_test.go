@@ -575,6 +575,7 @@ func TestCIJobsReadThePreflightRunnerSelection(t *testing.T) {
 // TestGosecRunsNightly pins ci-template v1.80's move of gosec from a ci.yml
 // job to nightly.yml's scans, and that each way of losing it is refused.
 func TestGosecRunsNightly(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", name))
 		if err != nil {

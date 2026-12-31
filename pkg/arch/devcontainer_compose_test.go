@@ -140,6 +140,7 @@ func TestComposeServicesUseTheImageModuleCache(t *testing.T) {
 // passes; with nothing selecting the image both skips pass. IMAGE_SEL is
 // the integration-image job's own selection clause.
 func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
+	t.Parallel()
 	// The image job's if: has a tier clause (any event but a PR, a ci:full PR,
 	// or a PR whose it_scan is true) and a paths clause; IMAGE_SEL is both.
 	const tierSel = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || " + itScanExpr

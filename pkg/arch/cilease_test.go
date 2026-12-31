@@ -439,6 +439,7 @@ func TestCILegsLeaseTheImageTheirLoadRestored(t *testing.T) {
 }
 
 func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 	workflow := string(data)
@@ -1134,6 +1135,7 @@ func TestCIPublishJobReceivesTheImageArtifactBesideTheRegistry(t *testing.T) {
 // TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact reverts the
 // save and the upload to their conditions before #4043, one and both.
 func TestPublishArtifactFindingsRejectAMainPushWithoutTheArtifact(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 

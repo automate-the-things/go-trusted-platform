@@ -134,6 +134,7 @@ func TestFeatureTableFindingsTestDirInNoFeature(t *testing.T) {
 // directory belongs to a feature of the one table, and every feature of the
 // table has its make integration-test-<feature> target.
 func TestIntegrationFeatureTableMatchesTargetsAndTests(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	script, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(featureTableRunner)))
 	require.NoError(t, err)

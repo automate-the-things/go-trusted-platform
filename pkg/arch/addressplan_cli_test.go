@@ -69,6 +69,7 @@ var cliAddressFiles = []string{
 // fixtures use the RFC 5737 documentation ranges or the RFC 2544
 // benchmark range.
 func TestCLICarriesNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range cliAddressFiles {
