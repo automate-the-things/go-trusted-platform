@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -170,6 +171,10 @@ type Supervisor struct {
 	// a file's owner on the host.
 	fchown func(fd, uid, gid int) error
 
+	// claimSocket is claimSocket; replaced in tests whose children run in
+	// the test process.
+	claimSocket func(path string, pid int) error
+
 	// rootCredentials reports the credentials a child that is not
 	// Unprivileged keeps (ensureStateDir); os.Geteuid and os.Getegid,
 	// replaced in tests so none needs root.
@@ -199,12 +204,13 @@ type identifiedChild interface {
 }
 
 // peersOfLocked returns the services proc admits by registered identity:
-// the live processes that follow it, by their children's pidfs identity.
+// the live processes its definition admits, by their children's pidfs
+// identity.
 // s.mu must be held.
 func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
 	peers := make(map[string]peercred.PidfdIdentity)
 	for _, other := range s.processes {
-		if other.def.Follows != proc.def.Name || other.child == nil {
+		if other.child == nil || !slices.Contains(proc.def.Admits, other.def.Name) {
 			continue
 		}
 		ic, ok := other.child.(identifiedChild)
@@ -381,10 +387,11 @@ type withdrawal struct {
 // New builds a supervisor. Nothing is launched until StartService.
 func New(cfg Config) *Supervisor {
 	return &Supervisor{
-		cfg:       cfg.withDefaults(),
-		processes: make(map[string]*supervised),
-		applying:  make(chan struct{}, 1),
-		fchown:    unix.Fchown,
+		cfg:         cfg.withDefaults(),
+		processes:   make(map[string]*supervised),
+		applying:    make(chan struct{}, 1),
+		fchown:      unix.Fchown,
+		claimSocket: claimSocket,
 		rootCredentials: func() (uint32, uint32) {
 			return uint32(os.Geteuid()), uint32(os.Getegid())
 		},
@@ -652,7 +659,9 @@ func (s *Supervisor) ensureRuntimeDir() error {
 		return &ErrSocketDir{Path: dir, Op: "create", Cause: err}
 	}
 	if s.cfg.SocketGID >= 0 {
-		if err := os.Chown(dir, -1, s.cfg.SocketGID); err != nil {
+		// The directory is the supervisor's own: its owner may replace any
+		// socket in it whatever the sticky bit says.
+		if err := os.Chown(dir, os.Geteuid(), s.cfg.SocketGID); err != nil {
 			// A supervisor without the privilege to chown is a developer
 			// run, not a fleet one; the sockets it creates are its own.
 			s.cfg.Logger.Warn("gatewayd supervisor: setting the control-socket directory group",
@@ -809,6 +818,9 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	s.mu.Unlock()
 	notifyPath := filepath.Join(s.cfg.RuntimeDir, proc.def.Name+".notify")
 	if err := os.Remove(notifyPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := clearClaimedSocket(proc.def, proc.socket); err != nil {
 		return err
 	}
 	notify, err := ListenNotify(notifyPath, 0, s.cfg.SocketGID)
@@ -1814,6 +1826,9 @@ func (s *Supervisor) awaitProcess(ctx context.Context, proc *supervised) error {
 // stopped, and the reason returned.
 func (s *Supervisor) serveLaunched(ctx context.Context, proc *supervised) error {
 	ready := s.awaitProcess(ctx, proc)
+	if ready == nil {
+		ready = s.claimLaunched(proc)
+	}
 	if ready == nil {
 		ready = s.restoreDesired(ctx, proc)
 	}

@@ -29,7 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anatol/devmapper.go"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
@@ -40,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/seedtrust"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 	"golang.org/x/sys/unix"
@@ -263,6 +263,11 @@ func (i *installer) Install(ctx context.Context) (err error) {
 		return err
 	}
 	i.bootModel = bootModel
+	// A seed trust key that cannot be read ends the install here too, before
+	// the TPM is cleared and the disk is partitioned.
+	if _, err := i.seedTrustParam(); err != nil {
+		return err
+	}
 	if bootModel == disklessroot.BootModelNBD {
 		if err := i.attachNBDExport(ctx); err != nil {
 			return err
@@ -558,10 +563,8 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	unix.Sync()
 
 	// Flush dm-crypt device buffers explicitly
-	if diskInfo.MappedDevice != "" {
-		if err := i.flushBuffers(ctx, "/dev/mapper/cryptroot", runCommand); err != nil {
-			return err
-		}
+	if err := i.flushMappedRoot(ctx, diskInfo, runCommand); err != nil {
+		return err
 	}
 
 	// Flush backend device buffers
@@ -576,7 +579,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	// DEBUG: Verify LVM data exists before cleanup
 	if diskInfo.MappedDevice != "" {
 		// Check decrypted view
-		cryptrootPath := "/dev/mapper/cryptroot"
+		cryptrootPath := diskInfo.MappedDevice
 		if f, err := os.Open(cryptrootPath); err == nil {
 			buf := make([]byte, 1024)
 			if _, err := f.Read(buf); err == nil {
@@ -630,24 +633,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	if diskInfo.LVMDevice != "" {
 		i.logger.Info("[INSTALLER] Deactivating LVM devices using devmapper")
 
-		// Remove LVM devices in order: LV first, then VG internal devices
-		lvmDevices := []string{"vg0-root"}
-		for _, dev := range lvmDevices {
-			i.logger.Info("[INSTALLER] Removing device-mapper device", "name", dev)
-			if err := devmapper.Remove(dev); err != nil {
-				i.logger.Warn("[INSTALLER] devmapper.Remove failed", "device", dev, "error", err)
-			} else {
-				i.logger.Info("[INSTALLER] Device removed successfully", "name", dev)
-			}
-		}
-
-		// Wait for device-mapper to drop the mappings rather than sleeping
-		// and assuming (waitForMappingRemoval, release.go).
-		for _, dev := range lvmDevices {
-			if err := waitForMappingRemoval(ctx, dev, i.release.mappingExists); err != nil {
-				i.logger.Warn("[INSTALLER] device-mapper mapping still present after removal", "name", dev, "error", err)
-			}
-		}
+		i.deactivateInstalledLVM(ctx, diskInfo, i.release)
 		unix.Sync()
 	}
 
@@ -827,7 +813,9 @@ func (i *installer) loadTPMModules() {
 	}
 }
 
-// setupDisk handles disk partitioning, LUKS encryption, and mounting
+// setupDisk handles disk partitioning, LUKS encryption, and mounting.
+// It returns a non-nil DiskInfo together with an error when the failure came
+// after the LUKS step: the DiskInfo then names what is still open.
 func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 	i.logger.Info("[DISK] Setting up disk", "device", i.config.Disk.Device)
 
@@ -846,16 +834,25 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		return nil, ErrDiskOperation("failed to create root partition", err)
 	}
 
+	// From here on the setup opens mappings and mounts. Every later failure
+	// returns what is open so far, so that a failed install can release it.
+	diskInfo := &DiskInfo{
+		Device:         i.config.Disk.Device,
+		EFIPartition:   partition.Path(i.config.Disk.Device, 1),
+		RootPartition:  partition.Path(i.config.Disk.Device, 2),
+		PartitionTable: i.config.Disk.PartitionTable,
+		rootNotMounted: true,
+	}
+
 	// Setup LUKS encryption (if configured)
-	var mappedDevice string
 	var baseDevice string
 	if i.config.Disk.Encryption != nil {
 		device, err := i.diskManager.SetupLUKS(ctx, "", i.config.Disk.Encryption)
 		if err != nil {
 			return nil, ErrEncryption("failed to setup LUKS", err)
 		}
-		mappedDevice = device
 		baseDevice = device
+		diskInfo.MappedDevice = device
 	} else {
 		baseDevice = partition.Path(i.config.Disk.Device, 2)
 	}
@@ -865,9 +862,9 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 	if fsType == "" {
 		fsType = FilesystemLVM
 	}
+	diskInfo.FilesystemType = fsType
 
 	var rootDevice string
-	var lvmVG, lvmLV, lvmDevice string
 
 	// Setup filesystem based on type
 	switch fsType {
@@ -876,22 +873,22 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 
 		// Create LVM Physical Volume
 		if err := i.diskManager.CreateLVMPhysicalVolume(ctx, baseDevice); err != nil {
-			return nil, ErrDiskOperation("failed to create LVM physical volume", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM physical volume", err)
 		}
 
 		// Determine volume group name (default: vg0)
-		lvmVG = i.config.Disk.LVMVolumeGroup
+		lvmVG := i.config.Disk.LVMVolumeGroup
 		if lvmVG == "" {
 			lvmVG = "vg0"
 		}
 
 		// Create LVM Volume Group
 		if err := i.diskManager.CreateLVMVolumeGroup(ctx, lvmVG, []string{baseDevice}); err != nil {
-			return nil, ErrDiskOperation("failed to create LVM volume group", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM volume group", err)
 		}
 
 		// Determine logical volume name (default: root)
-		lvmLV = i.config.Disk.LVMLogicalVolume
+		lvmLV := i.config.Disk.LVMLogicalVolume
 		if lvmLV == "" {
 			lvmLV = "root"
 		}
@@ -899,15 +896,17 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		// Create LVM Logical Volume using 100% of free space
 		lvPath, err := i.diskManager.CreateLVMLogicalVolume(ctx, lvmVG, lvmLV, "100%FREE")
 		if err != nil {
-			return nil, ErrDiskOperation("failed to create LVM logical volume", err)
+			return diskInfo, ErrDiskOperation("failed to create LVM logical volume", err)
 		}
-		lvmDevice = lvPath
 		rootDevice = lvPath
+		diskInfo.LVMVolumeGroup = lvmVG
+		diskInfo.LVMLogicalVolume = lvmLV
+		diskInfo.LVMDevice = lvPath
 
 		// Format the LV as ext4
 		i.logger.Info("[DISK] Formatting LVM logical volume", "device", rootDevice)
 		if err := i.diskManager.FormatFilesystem(ctx, rootDevice, "ext4", "root"); err != nil {
-			return nil, ErrDiskOperation("failed to format LVM logical volume", err)
+			return diskInfo, ErrDiskOperation("failed to format LVM logical volume", err)
 		}
 
 	case FilesystemExt4:
@@ -917,60 +916,46 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 		// Format root filesystem as ext4
 		i.logger.Info("[DISK] Formatting root filesystem", "device", rootDevice)
 		if err := i.diskManager.FormatFilesystem(ctx, rootDevice, "ext4", "root"); err != nil {
-			return nil, ErrDiskOperation("failed to format root filesystem", err)
+			return diskInfo, ErrDiskOperation("failed to format root filesystem", err)
 		}
 
 	default:
-		return nil, ErrInvalidConfig(fmt.Sprintf("unsupported filesystem type: %s", fsType))
+		return diskInfo, ErrInvalidConfig(fmt.Sprintf("unsupported filesystem type: %s", fsType))
 	}
 
 	// Mount root filesystem to /mnt
 	mountPoint := "/mnt"
 	i.logger.Info("[DISK] Mounting root filesystem", "device", rootDevice, "mountpoint", mountPoint)
 	if err := i.diskManager.Mount(ctx, rootDevice, mountPoint, "ext4", 0); err != nil {
-		return nil, ErrDiskOperation("failed to mount root filesystem", err)
+		return diskInfo, ErrDiskOperation("failed to mount root filesystem", err)
 	}
+	diskInfo.rootNotMounted = false
 
 	// Mount EFI partition to /mnt/boot/efi (matching reference Alpine architecture)
-	efiPartition := partition.Path(i.config.Disk.Device, 1)
+	efiPartition := diskInfo.EFIPartition
 	efiMountPoint := fmt.Sprintf("%s/boot/efi", mountPoint)
 
 	// Ensure EFI partition device node exists before mounting
 	// (it may have disappeared when vda2 was created)
 	if err := i.diskManager.EnsureDeviceNode(ctx, efiPartition, 10*time.Second); err != nil {
-		return nil, ErrDiskOperation("EFI partition device node not available", err)
+		return diskInfo, ErrDiskOperation("EFI partition device node not available", err)
 	}
 
 	i.logger.Info("[DISK] Mounting EFI partition", "device", efiPartition, "mountpoint", efiMountPoint)
 	if err := i.diskManager.Mount(ctx, efiPartition, efiMountPoint, "vfat", 0); err != nil {
-		return nil, ErrDiskOperation("failed to mount EFI partition", err)
+		return diskInfo, ErrDiskOperation("failed to mount EFI partition", err)
 	}
 
 	// Get LUKS UUID from volume if LUKS encryption is enabled
-	var luksUUID string
-	if mappedDevice != "" {
+	if diskInfo.MappedDevice != "" {
 		// Get LUKS UUID using pure Go luks2 library
-		rootPartition := partition.Path(i.config.Disk.Device, 2)
-		volumeInfo, err := luks2.GetVolumeInfo(rootPartition)
+		volumeInfo, err := luks2.GetVolumeInfo(diskInfo.RootPartition)
 		if err == nil {
-			luksUUID = volumeInfo.UUID
-			i.logger.Debug("[DISK] Retrieved LUKS UUID for diskInfo", "uuid", luksUUID)
+			diskInfo.LUKSUUID = volumeInfo.UUID
+			i.logger.Debug("[DISK] Retrieved LUKS UUID for diskInfo", "uuid", diskInfo.LUKSUUID)
 		} else {
 			i.logger.Warn("[DISK] Failed to get LUKS UUID", "error", err)
 		}
-	}
-
-	diskInfo := &DiskInfo{
-		Device:           i.config.Disk.Device,
-		EFIPartition:     efiPartition,
-		RootPartition:    partition.Path(i.config.Disk.Device, 2),
-		MappedDevice:     mappedDevice,
-		LUKSUUID:         luksUUID,
-		PartitionTable:   i.config.Disk.PartitionTable,
-		FilesystemType:   fsType,
-		LVMVolumeGroup:   lvmVG,
-		LVMLogicalVolume: lvmLV,
-		LVMDevice:        lvmDevice,
 	}
 
 	return diskInfo, nil
@@ -980,9 +965,15 @@ func (i *installer) setupDisk(ctx context.Context) (*DiskInfo, error) {
 // package: the part after "linux-" (linux-lts -> lts, linux-rpi -> rpi),
 // which names /boot/vmlinuz-<flavor>. The default package is linux-lts.
 func (i *installer) kernelFlavor() string {
+	return kernelFlavorOf(i.config)
+}
+
+// kernelFlavorOf is kernelFlavor for a configuration without an installer; the
+// UKI rebuild after a kernel upgrade uses it too.
+func kernelFlavorOf(config *Config) string {
 	pkg := ""
-	if i.config != nil && i.config.OS != nil {
-		pkg = i.config.OS.KernelPackage
+	if config != nil && config.OS != nil {
+		pkg = config.OS.KernelPackage
 	}
 	if pkg == "" {
 		pkg = defaultKernelPackage
@@ -1149,87 +1140,10 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 		return err
 	}
 
-	// Build kernel command line
-	cmdlineParts := i.ukiRootCmdlineParams(diskInfo, disklessParams)
-
-	hwQuirk := i.resolveHardwareQuirk()
-
-	cmdlineParts = append(cmdlineParts, "ro")
-	// Append vendor-specific console/earlycon parameters from the quirk
-	// table.  These cover SOL UART wiring, early console binding, and VGA
-	// mirroring for the resolved hardware platform.
-	cmdlineParts = append(cmdlineParts, hwQuirk.KernelCmdline...)
-
-	// Add security parameters based on configuration
-	if i.config.OS != nil {
-		// Add kernel lockdown mode if enabled
-		if i.config.OS.Lockdown {
-			// Determine lockdown mode: integrity or confidentiality
-			// - integrity: allows loading of signed modules, firmware
-			// - confidentiality: prevents loading of any modules, firmware, kexec (strongest)
-			lockdownMode := i.config.OS.LockdownMode
-			if lockdownMode == "" {
-				lockdownMode = "confidentiality" // Default to strongest mode
-			}
-			// Validate mode
-			if lockdownMode != "integrity" && lockdownMode != "confidentiality" {
-				i.logger.Warn("[UKI] Invalid lockdown mode, using confidentiality", "mode", lockdownMode)
-				lockdownMode = "confidentiality"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("lockdown=%s", lockdownMode))
-			i.logger.Info("[UKI] Kernel lockdown enabled", "mode", lockdownMode)
-		}
-
-		// Add FIPS mode if enabled
-		if i.config.OS.FIPS {
-			cmdlineParts = append(cmdlineParts, "fips=1")
-			i.logger.Info("[UKI] FIPS mode enabled")
-		}
-
-		// Add IMA (Integrity Measurement Architecture) parameters if enabled
-		if i.config.OS.IMA != nil && i.config.OS.IMA.Enabled {
-			// Enable IMA
-			cmdlineParts = append(cmdlineParts, "ima=on")
-
-			// Set IMA policy (tcb is the standard Trusted Computing Base policy)
-			imaPolicy := i.config.OS.IMA.Policy
-			if imaPolicy == "" {
-				imaPolicy = "tcb"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_policy=%s", imaPolicy))
-
-			// Set IMA hash algorithm
-			imaHash := i.config.OS.IMA.HashAlgorithm
-			if imaHash == "" {
-				imaHash = "sha256"
-			}
-			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_hash=%s", imaHash))
-
-			// Enable IMA audit if configured
-			if i.config.OS.IMA.AuditEnabled {
-				cmdlineParts = append(cmdlineParts, "ima_audit=1")
-			}
-
-			// Set IMA appraisal mode if not "off"
-			if i.config.OS.IMA.AppraiseMode != "" && i.config.OS.IMA.AppraiseMode != "off" {
-				cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_appraise=%s", i.config.OS.IMA.AppraiseMode))
-			}
-
-			// Enable EVM if configured
-			if i.config.OS.IMA.EVM {
-				cmdlineParts = append(cmdlineParts, "evm=fix")
-			}
-
-			i.logger.Info("[UKI] IMA enabled", "policy", imaPolicy, "hash", imaHash)
-		}
+	cmdline, err := i.ukiCmdline(diskInfo, disklessParams, liveCmdline)
+	if err != nil {
+		return err
 	}
-
-	cmdlineParts = append(cmdlineParts, hostUKICmdlineParams(liveCmdline, i.config.Debug)...)
-	if i.config.Debug {
-		i.logger.Info("[UKI] Debug mode: baked platform_debug params into UKI cmdline")
-	}
-
-	cmdline := strings.Join(cmdlineParts, " ")
 	i.logger.Debug("[UKI] Kernel command line", "cmdline", cmdline)
 
 	// Create output directory for UKI at the UEFI spec removable media boot path.
@@ -1340,6 +1254,120 @@ func (i *installer) buildUKI(ctx context.Context, diskInfo *DiskInfo) error {
 
 	i.logger.Info("[UKI] UKI built and synced successfully", "path", ukiPath, "size", ukiInfo.Size(), "cmdline", cmdline)
 	return nil
+}
+
+// ukiCmdline is the kernel command line signed into the UKI. Of the live
+// command line only the debug sink is taken (hostUKICmdlineParams); what
+// disklessParams holds was checked against the media set's signed manifest.
+func (i *installer) ukiCmdline(diskInfo *DiskInfo, disklessParams []string, liveCmdline string) (string, error) {
+	// Build kernel command line
+	cmdlineParts := i.ukiRootCmdlineParams(diskInfo, disklessParams)
+
+	hwQuirk := i.resolveHardwareQuirk()
+
+	cmdlineParts = append(cmdlineParts, "ro")
+	// Append vendor-specific console/earlycon parameters from the quirk
+	// table.  These cover SOL UART wiring, early console binding, and VGA
+	// mirroring for the resolved hardware platform.
+	cmdlineParts = append(cmdlineParts, hwQuirk.KernelCmdline...)
+
+	// Add security parameters based on configuration
+	if i.config.OS != nil {
+		// Add kernel lockdown mode if enabled
+		if i.config.OS.Lockdown {
+			// Determine lockdown mode: integrity or confidentiality
+			// - integrity: allows loading of signed modules, firmware
+			// - confidentiality: prevents loading of any modules, firmware, kexec (strongest)
+			lockdownMode := i.config.OS.LockdownMode
+			if lockdownMode == "" {
+				lockdownMode = "confidentiality" // Default to strongest mode
+			}
+			// Validate mode
+			if lockdownMode != "integrity" && lockdownMode != "confidentiality" {
+				i.logger.Warn("[UKI] Invalid lockdown mode, using confidentiality", "mode", lockdownMode)
+				lockdownMode = "confidentiality"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("lockdown=%s", lockdownMode))
+			i.logger.Info("[UKI] Kernel lockdown enabled", "mode", lockdownMode)
+		}
+
+		// Add FIPS mode if enabled
+		if i.config.OS.FIPS {
+			cmdlineParts = append(cmdlineParts, "fips=1")
+			i.logger.Info("[UKI] FIPS mode enabled")
+		}
+
+		// Add IMA (Integrity Measurement Architecture) parameters if enabled
+		if i.config.OS.IMA != nil && i.config.OS.IMA.Enabled {
+			// Enable IMA
+			cmdlineParts = append(cmdlineParts, "ima=on")
+
+			// Set IMA policy (tcb is the standard Trusted Computing Base policy)
+			imaPolicy := i.config.OS.IMA.Policy
+			if imaPolicy == "" {
+				imaPolicy = "tcb"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_policy=%s", imaPolicy))
+
+			// Set IMA hash algorithm
+			imaHash := i.config.OS.IMA.HashAlgorithm
+			if imaHash == "" {
+				imaHash = "sha256"
+			}
+			cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_hash=%s", imaHash))
+
+			// Enable IMA audit if configured
+			if i.config.OS.IMA.AuditEnabled {
+				cmdlineParts = append(cmdlineParts, "ima_audit=1")
+			}
+
+			// Set IMA appraisal mode if not "off"
+			if i.config.OS.IMA.AppraiseMode != "" && i.config.OS.IMA.AppraiseMode != "off" {
+				cmdlineParts = append(cmdlineParts, fmt.Sprintf("ima_appraise=%s", i.config.OS.IMA.AppraiseMode))
+			}
+
+			// Enable EVM if configured
+			if i.config.OS.IMA.EVM {
+				cmdlineParts = append(cmdlineParts, "evm=fix")
+			}
+
+			i.logger.Info("[UKI] IMA enabled", "policy", imaPolicy, "hash", imaHash)
+		}
+	}
+
+	cmdlineParts = append(cmdlineParts, hostUKICmdlineParams(liveCmdline, i.config.Debug)...)
+	if i.config.Debug {
+		i.logger.Info("[UKI] Debug mode: baked platform_debug params into UKI cmdline")
+	}
+
+	seedTrust, err := i.seedTrustParam()
+	if err != nil {
+		return "", err
+	}
+	if seedTrust != "" {
+		cmdlineParts = append(cmdlineParts, seedTrust)
+	}
+	return strings.Join(cmdlineParts, " "), nil
+}
+
+// seedTrustParam is the kernel parameter that pins the keys of
+// Config.SeedTrustKey by their SHA-384 digests, or "" when no key is named.
+// The error of a key file that cannot be used names the file.
+func (i *installer) seedTrustParam() (string, error) {
+	if i.config.SeedTrustKey == "" {
+		return "", nil
+	}
+	spkis, err := seedtrust.ReadKeyFile(i.config.SeedTrustKey)
+	if err != nil {
+		return "", ErrUKIBuild("seed trust key", err)
+	}
+	pin := make(seedtrust.Pin, len(spkis))
+	for n, spki := range spkis {
+		if pin[n], err = seedtrust.DigestOfSPKI(crypto.SHA384, spki); err != nil {
+			return "", ErrUKIBuild("seed trust key "+i.config.SeedTrustKey, err)
+		}
+	}
+	return pin.Arg(), nil
 }
 
 // hostUKICmdlineParams are the live-boot parameters a debug install carries

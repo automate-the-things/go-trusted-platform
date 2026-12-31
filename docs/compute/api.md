@@ -232,7 +232,10 @@ The client waits as long. The SDK owns the window
 MCP transport sends `vm_stop` and `vm_reboot` with that window as the
 request's HTTP timeout when it is longer than the client's own
 (`platform.WithTimeout`, 5 seconds by default; `sdk/go/transport/mcp/compute_vm.go`,
-`mcpwire.Client.CallToolWithin`). Every other call keeps the client's timeout.
+`mcpwire.Client.CallToolWithin`). It sends `vm_create` with a window of two
+minutes, because a create answers only once the VM's disk image is written.
+Every other call keeps the client's timeout. A shorter deadline on the caller's
+own context still ends any of these calls.
 
 **List honours `states`, `selector` and `pagination`**
 (`ComputeService.ListVMs`, `pkg/api/daemon/compute_vm_list.go`). `states`
@@ -562,7 +565,7 @@ A verb's failure keeps its class: a missing id or VM config is
 `StatusInvalidArgument`, an unknown VM or snapshot `StatusNotFound`, and a VM
 in the wrong state `StatusFailedPrecondition`.
 
-The top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned; `0x66`/`0x67`
+The top-level bytes `0x62`–`0x65` and `0x68` are unassigned; `0x66`/`0x67`
 are the attestation manifest list/delete opcodes, `0x61` is the DNS category,
 and `0x60` is object storage's category. `0x60`–`0x65` are VM verbs only as
 sub-opcodes under `0x69`. The container sub-opcodes (§4) are answered under

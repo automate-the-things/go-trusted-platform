@@ -109,3 +109,40 @@ func TestSDKJSGetVIPEscapedIPv6Path(t *testing.T) {
 	assert.Equal(t, uint32(443), got.GetPort())
 	assert.Equal(t, "2001:db8::5", decodeVIP(t, rec).Address)
 }
+
+// TestSDKJSPerfFlowsBody feeds the router the exact bodies the JavaScript
+// SDK's getPerfFlows builds: every field, a part of them, and the empty object
+// it sends when the caller gives nothing.
+func TestSDKJSPerfFlowsBody(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		count  uint32
+		batch  bool
+		bridge string
+	}{
+		{name: "every field", body: `{"count":5000,"batch":true,"bridge":"br-example"}`, count: 5000, batch: true, bridge: "br-example"},
+		{name: "one field", body: `{"batch":false}`},
+		{name: "nothing", body: `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *platformv1.GetPerfFlowsRequest
+			svc := &mockPerfFlowsService{
+				flowsFunc: func(_ context.Context, req *platformv1.GetPerfFlowsRequest) (*platformv1.GetPerfFlowsResponse, error) {
+					got = req
+					return &platformv1.GetPerfFlowsResponse{Installed: 1000}, nil
+				},
+			}
+
+			rec := postPerfFlows(t, svc, tc.body)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NotNil(t, got, "the service was not called")
+			assert.Equal(t, int64(1), svc.calls.Load())
+			assert.Equal(t, tc.count, got.GetCount())
+			assert.Equal(t, tc.batch, got.GetBatch())
+			assert.Equal(t, tc.bridge, got.GetBridge())
+		})
+	}
+}

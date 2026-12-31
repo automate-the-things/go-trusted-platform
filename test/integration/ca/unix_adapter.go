@@ -143,11 +143,7 @@ func (u *UnixAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, 
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "Unix", Method: "InitCA", Err: err}
 	}
-	return &InitResult{
-		Success:       resp.GetStatus().GetSuccess(),
-		IsInitialized: resp.GetCaInfo().GetIsInitialized(),
-		Message:       resp.GetStatus().GetMessage(),
-	}, nil
+	return initResult(resp), nil
 }
 
 // =============================================================================
@@ -475,12 +471,7 @@ func (u *UnixAdapter) InstallCACertificates(ctx context.Context) (*InstallCACert
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "Unix", Method: "InstallCACertificates", Err: err}
 	}
-	return &InstallCACertificatesResult{
-		Success:               resp.GetStatus().GetSuccess(),
-		CertificatesInstalled: resp.GetCertificatesInstalled(),
-		InstallPath:           resp.GetInstallPath(),
-		Message:               resp.GetStatus().GetMessage(),
-	}, nil
+	return installResult(resp), nil
 }
 
 // UninstallCACertificates removes the root and intermediate certificates via
@@ -490,11 +481,7 @@ func (u *UnixAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCA
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "Unix", Method: "UninstallCACertificates", Err: err}
 	}
-	return &UninstallCACertificatesResult{
-		Success:             resp.GetStatus().GetSuccess(),
-		CertificatesRemoved: resp.GetCertificatesRemoved(),
-		Message:             resp.GetStatus().GetMessage(),
-	}, nil
+	return uninstallResult(resp), nil
 }
 
 // Ensure UnixAdapter implements CACommands interface.

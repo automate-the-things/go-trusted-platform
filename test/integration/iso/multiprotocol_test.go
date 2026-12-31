@@ -293,10 +293,10 @@ func TestSeededISOKeptDetectsReplacement(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, kept, "an untouched seeded ISO must count as kept")
 
+	// A second link keeps the old inode in use after the remove, so the file
+	// system cannot give its number to the rewritten file.
+	require.NoError(t, os.Link(path, filepath.Join(dir, "holder")))
 	require.NoError(t, os.Remove(path))
-	// Hold a file on the old inode's slot so the rewrite gets a new inode.
-	holder := filepath.Join(dir, "holder")
-	require.NoError(t, os.WriteFile(holder, []byte("x"), 0o644))
 	require.NoError(t, os.WriteFile(path, []byte("refetched"), 0o644))
 
 	kept, err = seededISOKept(before, dir)
@@ -698,8 +698,7 @@ func testDownloadOperations(t *testing.T, ctx context.Context, cmd ISOCommands, 
 	// failed or skipped fetch cannot pass here, as the inode check alone
 	// could.
 	t.Run("DownloadSeededMakesNoMirrorRequests", func(t *testing.T) {
-		dir := filepath.Join(workDir, "download-seeded")
-		require.NoError(t, os.MkdirAll(dir, 0o755))
+		dir := SubtestWorkDir(t, workDir, "download-seeded")
 		seedAlpineISO(t, testCtx, cmd, dir)
 		seeded := statSeededISO(t, dir)
 		mirror := newAlpineMirror(t)
@@ -748,7 +747,7 @@ func testExtractOperations(t *testing.T, ctx context.Context, cmd ISOCommands, w
 
 	t.Run("ExtractValidISO", func(t *testing.T) {
 		isoPath := ensureAlpineISO(t, testCtx, cmd, workDir)
-		outputDir := filepath.Join(workDir, "extracted-iso-verb")
+		outputDir := filepath.Join(SubtestWorkDir(t, workDir, "extract-valid"), "extracted-iso-verb")
 
 		result, err := cmd.Extract(testCtx, ExtractOptions{ISO: isoPath, OutputDir: outputDir})
 		require.NoError(t, err)
@@ -784,7 +783,8 @@ func testCustomizeOperations(t *testing.T, ctx context.Context, cmd ISOCommands,
 	t.Run("CustomizeWithOverlay", func(t *testing.T) {
 		isoDir := ensureExtractedISO(t, testCtx, cmd, workDir)
 
-		overlayDir := filepath.Join(workDir, "overlay")
+		ownDir := SubtestWorkDir(t, workDir, "customize-overlay")
+		overlayDir := filepath.Join(ownDir, "overlay")
 		require.NoError(t, os.MkdirAll(filepath.Join(overlayDir, "etc"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(overlayDir, "etc", "test-overlay"), []byte("test content\n"), 0o644))
 
@@ -798,7 +798,7 @@ func testCustomizeOperations(t *testing.T, ctx context.Context, cmd ISOCommands,
 			PlatformdPath:         platformdPath,
 			PlatformctlStaticPath: platformctlStaticPath,
 			PlatformConfig:        platformConfig,
-			ConfigFile:            mirror.writeBuildConfig(t, workDir),
+			ConfigFile:            mirror.writeBuildConfig(t, ownDir),
 			WorkDir:               workDir,
 		})
 		require.NoError(t, err)
@@ -820,14 +820,14 @@ func testBuildOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wor
 	t.Run("BuildNonExistentDir", func(t *testing.T) {
 		_, err := cmd.Build(testCtx, BuildOptions{
 			SourceDir: "/nonexistent/path/iso",
-			Output:    filepath.Join(workDir, "missing-source.iso"),
+			Output:    filepath.Join(SubtestWorkDir(t, workDir, "build-missing-source"), "missing-source.iso"),
 		})
 		require.Error(t, err)
 	})
 
 	t.Run("BuildValidDir", func(t *testing.T) {
 		isoDir := ensureExtractedISO(t, testCtx, cmd, workDir)
-		outputISO := filepath.Join(workDir, "custom-label.iso")
+		outputISO := filepath.Join(SubtestWorkDir(t, workDir, "build-valid"), "custom-label.iso")
 
 		result, err := cmd.Build(testCtx, BuildOptions{
 			SourceDir:   isoDir,
@@ -845,7 +845,7 @@ func testBuildOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wor
 
 	t.Run("BuildLabelTooLong", func(t *testing.T) {
 		isoDir := ensureExtractedISO(t, testCtx, cmd, workDir)
-		outputISO := filepath.Join(workDir, "long-label.iso")
+		outputISO := filepath.Join(SubtestWorkDir(t, workDir, "build-long-label"), "long-label.iso")
 
 		_, err := cmd.Build(testCtx, BuildOptions{
 			SourceDir: isoDir,
@@ -866,9 +866,8 @@ func testCreateOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wo
 	defer cancel()
 
 	t.Run("CreateWithDefaults", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-default")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
+		RemoveCreatedImages(t)
+		createWorkDir := SubtestWorkDir(t, workDir, "create-default")
 		seedAlpineISO(t, testCtx, cmd, createWorkDir)
 		seeded := statSeededISO(t, createWorkDir)
 
@@ -903,9 +902,8 @@ func testCreateOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wo
 	})
 
 	t.Run("CreateWithFIPS", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-fips")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
+		RemoveCreatedImages(t)
+		createWorkDir := SubtestWorkDir(t, workDir, "create-fips")
 		seedAlpineISO(t, testCtx, cmd, createWorkDir)
 		seeded := statSeededISO(t, createWorkDir)
 
@@ -941,9 +939,8 @@ func testCreateOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wo
 	})
 
 	t.Run("CreateServerType", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-server")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
+		RemoveCreatedImages(t)
+		createWorkDir := SubtestWorkDir(t, workDir, "create-server")
 		seedAlpineISO(t, testCtx, cmd, createWorkDir)
 		seeded := statSeededISO(t, createWorkDir)
 
@@ -973,9 +970,8 @@ func testCreateOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wo
 	})
 
 	t.Run("CreateClientType", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-client")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
+		RemoveCreatedImages(t)
+		createWorkDir := SubtestWorkDir(t, workDir, "create-client")
 		seedAlpineISO(t, testCtx, cmd, createWorkDir)
 		seeded := statSeededISO(t, createWorkDir)
 

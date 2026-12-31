@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -299,6 +300,17 @@ func TestPortActions_PostAndReport(t *testing.T) {
 			assert.Equal(t, "Eth1/3", got["port"])
 			assert.Equal(t, a.jsonValue, got[a.jsonKey])
 			assert.Equal(t, "ok", got["status"])
+		})
+		t.Run(a.name+"/yaml", func(t *testing.T) {
+			api := &fakeSwitchAPI{status: http.StatusOK}
+			srv := api.start(t)
+
+			out, err := captureStdout(t, func() error { return a.run(actionFlags(srv.URL), flagsFor(cli.OutputFormatYAML)) })
+			require.NoError(t, err)
+			assert.Contains(t, out, "switch: core-01\n")
+			assert.Contains(t, out, "port: Eth1/3\n")
+			assert.Contains(t, out, fmt.Sprintf("%s: %v\n", a.jsonKey, a.jsonValue))
+			assert.Contains(t, out, "status: ok\n")
 		})
 	}
 }

@@ -1,6 +1,6 @@
 # Factory Image — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`), `pkg/cli/commands/diskimage/`, `pkg/qemu` (aarch64 profile), `pkg/qemu/harness/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/`, `test/integration/diskimage/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `guestfirmware`, `runner`), `pkg/cli/commands/diskimage/`, `pkg/qemu` (aarch64 profile), `pkg/qemu/harness/`, `build/docker/uboot-builder/`, `build/docker/guest-firmware-builder/`, `build/docker/diskimage-builder/`, `test/integration/diskimage/` · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -24,10 +24,12 @@
 | `pkg/diskimage/qemuvirt/` | `Name`, `KernelPackage`, `New`, `Target` |
 | `pkg/diskimage/uboot/` | `Board`, `Boards`, `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate`; `errors.go` |
 | `pkg/diskimage/virtkernel/` | `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate`, `DefaultVersion`/`DefaultTarballSHA256`/`DefaultLocalVersion`/`DefaultFlavor`; `ManifestError`, `InputError`, `BuildError` — the stand-in's kernel builder driver |
+| `pkg/diskimage/guestfirmware/` | `Source`, `Sources`, `DefaultSources`, `Manifest`, `Artifacts`, `Options`, `CacheKey`, `Build`, `ReadManifest`, `Locate` — the guest firmware builder driver; `Open`, `Parse`, `Firmware` (`HashPage`, `Bytes`, `WithKeys`), `HashPage`, `Keys` — the built-in Secure Boot keys; `errors.go` (§4) |
 | `pkg/diskimage/artifacts/` | `VerifyChecksums`, `FileSHA256`, `AbsPath`, `ExtractTarGz`; `MissingError`, `ChecksumMismatchError`, `ExtractError` — what the U-Boot and kernel outputs share, and gzip-tar extraction (apks, Alpine netboot tarballs) |
 | `pkg/diskimage/netboot/` | `Stage`, `StageFromImage` (the Pi TFTP tree); `Build`, `Config`, `Set`, `RaspberryPiSet`, `Result`, `CDROMDir`/`TFTPTreeDir`/`ARM64IPXEFile` (the netboot media build, see §6); `alpine.go` (pinned Alpine netboot tarballs); `httpboot.go` (`StageHTTPBoot`, `VerifyHTTPBoot`); `BuildError`, `PrivateKeyMaterialError`, `UnpinnedReleaseError`, `MissingFileError` |
 | `pkg/diskimage/diskimagetest/` | `WriteELF`, `Binaries`, `UBootOutput`, `VirtKernelOutput`, `PlatformConfig` — the build inputs every image-building package's tests lay out |
 | `build/docker/virt-kernel-builder/` | `Dockerfile`, `Makefile`, `build-virt-kernel.sh`, `configs/virt.config`, `README.md` |
+| `build/docker/guest-firmware-builder/` | `Dockerfile`, `Makefile`, `build-guest-firmware.sh`, `platform/` (`GuestSev.dsc`, `GuestSev.fdf`, `UkiLoadImageLib/`), `README.md` — every file but the Makefile and the README is a cache-key input; the Makefile's source pins are in the key too |
 | `pkg/diskimage/runner/` | `Runner`, `Exec`, `CommandError` |
 | `pkg/diskimage/fatimage/` | `Build`, `Options` (the FAT16 `boot.img` writer), `Open`, `Image` (its reader); `NameError`, `ReadError`, `NotRegularError`, `TooLargeError`, `FormatError`, `GeometryError`, `NotFoundError` — see §6 signed HTTP boot |
 | `pkg/cli/commands/diskimage/` | `NewCommand` (`diskimage.go`); `create.go`, `inspect.go`, `test.go` (`test boot`, `ErrInvalidPortForward`), `assemble.go`, `netboot.go`, `netboot_initfs.go`, `diskless_root.go`, `eeprom_hsm.go` (`rpi-eeprom-hsm`), `merge.go`, `errors.go` |
@@ -40,7 +42,7 @@
 | `configs/platform/templates/dedicated/raspberrypi/rpi5/compute.yaml` | the same compute node on a Raspberry Pi 5, **experimental** (`create --target rpi --model rpi5 --role compute`); its header and `dedicated/raspberrypi/README.md` list what is unvalidated |
 | `configs/platform/templates/dedicated/raspberrypi/rpi4/gateway.yaml`, `rpi4/gatewayd.yaml` | the Raspberry Pi 4 gateway of the dedicated profile (`create --target rpi --model rpi4 --role gateway`): the built-in port is a one-member `ovs` trunk on `br-fabric`, a USB 3 adapter the one WAN uplink (`dedicated/raspberrypi/README.md` lists what differs from the x10 gateway template) |
 | `configs/platform/templates/dedicated/raspberrypi/{rpi4,cm4,rpi5}/control-plane.yaml` | the control-plane node of the dedicated profile on each board (`--role control-plane`); the `rpi5` one is **experimental** |
-| `test/integration/diskimage/` | `suite_test.go` (inputs from `DISKIMAGE_IMAGE`, `DISKIMAGE_RPI_IMAGE`, `DISKIMAGE_UBOOT`, `DISKIMAGE_WORK_DIR`; `MissingInputError`), `image_test.go`, `uboot_test.go`, `firstboot_test.go`; the `eventlog_*` files (the live event log checks); `userspace/` (the arm64 container suite) |
+| `test/integration/diskimage/` | `suite_test.go` (inputs from `DISKIMAGE_IMAGE`, `DISKIMAGE_RPI_IMAGE`, `DISKIMAGE_UBOOT`, `DISKIMAGE_WORK_DIR`; `MissingInputError`), `image_test.go`, `uboot_test.go`, `firstboot_test.go`, `guest_firmware_test.go` (input `DISKIMAGE_GUEST_FIRMWARE`); the `eventlog_*` files (the live event log checks); `userspace/` (the arm64 container suite) |
 | `pkg/installer/boot_firmware.go` | `InstallTarget`, `BootFirmwareType`, `BootConfig`, `bootFirmwares`, `imageTargetSkips` (contract in [installer engineering.md](../installer/engineering.md) §2, invariant 3) |
 | `pkg/iso/types.go` | `InstallerOverrides` |
 | `build/docker/uboot-builder/` | `Dockerfile`, `Makefile`, `build-uboot.sh`, `mkesl.py`, `configs/{common-efi.config,rpi_arm64-tpm.config,qemu_arm64-tpm.config,tpm-soft-spi.dts}`, `patches/0001-mbedtls-glue-return-errno-for-parse-failures.patch`, `README.md` — every file but the README is a cache-key input |
@@ -282,6 +284,8 @@ platform root are errors without an exported type.
 | `DisklessBootPartError{Part, Err}` | `diskimage` | the installed root gave no kernel, initramfs, EFI stub or release file, or the container did not hand it over (invariant 7) |
 | `InitramfsFormatError{Reason}` | `installer` | the initramfs dracut left cannot be written again whole: cut short, not newc, more than one archive, no `/bin`, or lzop-compressed |
 | `ManifestError`; `InputError`; `BuildError` | `virtkernel` | the kernel builder's manifest, inputs or build, as for `uboot` |
+| `UnpinnedSourceError{Source, Reason}`; `ManifestError{Path, Err}`; `InputError{Path, Err}`; `BuildError{Step, Err}` | `guestfirmware` | a source without a full commit and archive SHA-256; the builder's manifest, inputs or build, as for `uboot` |
+| `ReadError{Path, Err}`; `FormatError{Reason}`; `NoHashPageError`; `MissingKeyError{Key}`; `StoreError{Err}` | `guestfirmware` | an unreadable firmware file; a file that is not a guest firmware; a firmware that names no page for the image hashes, which would start any image; a key set without PK, KEK or db; a variable store the keys do not go into |
 | `BuildError`, `PrivateKeyMaterialError`, `UnpinnedReleaseError`, `MissingFileError`, `UnsupportedDisklessSetError`; `HTTPBootError`, `NoPiSetError`, `NoEEPROMError`, `FleetKeyRefError` | `netboot` | the netboot media build and its signed HTTP boot (§6) |
 | `UnknownModelError{Model, Models}`; `PackageMissingError{Package, Dir}`; `PackageError{Package, Err}`; `FirmwareMissingError{File}`; `StageError{Step, Err}` | `rpi` | unknown `--model`; a required apk not prefetched; a malformed apk; a required boot file not produced; the staging directory could not be laid out |
 | `ArtifactMissingError{Path, Hint}`; `ChecksumMismatchError{Path, Reason}`; `ManifestError{Path, Err}` | `uboot` | `u-boot.bin`, `SHA256SUMS` or the overlay absent; a digest mismatch, a file with no entry or a malformed sums line; `manifest.json` unreadable, incomplete or carrying the wrong cache key |
@@ -363,7 +367,7 @@ Makefile variables: `UBOOT_KEYS_DIR` (default `$HOME/.trusted-platform/secure-bo
 must hold `PK.crt`, `KEK.crt`, `DB.crt`), `UBOOT_OUTPUT_DIR`, `DISKIMAGE_TARGET`,
 `DISKIMAGE_MODEL`, `DISKIMAGE_SIZE_MB`, `DISKIMAGE_OUTPUT`, `DISKIMAGE_BUILDER_IMG`,
 `DISKIMAGE_HOST_ARCH`, `DISKIMAGE_MANIFEST_KEY` (passed as `--manifest-key`),
-`DISKIMAGE_FLAGS`, `VIRT_KERNEL_OUTPUT_DIR`, `NETBOOT_MEDIA_DIR`,
+`DISKIMAGE_FLAGS`, `VIRT_KERNEL_OUTPUT_DIR`, `GUEST_FIRMWARE_OUTPUT_DIR`, `NETBOOT_MEDIA_DIR`,
 `NETBOOT_MEDIA_FLAGS`, `RPI_SDCARD`, `RPI_SDCARD_CONFIRM`; in the U-Boot builder,
 `UBOOT_VERSION`, `UBOOT_SHA256`, `UBOOT_BOARDS`, `UBOOT_OWNER_GUID`, `KEYS_DIR`,
 `OUTPUT_DIR`, `CACHE_VOLUME` (mirrored by `uboot.Options`; the docker volume
@@ -386,10 +390,10 @@ same way, with data moved by `docker cp` and no `-v <host path>`:
 - the container is always removed, with its anonymous volumes.
 
 `build/docker/run-builder.sh [-i HOST:CTR]... [-o CTR:HOST]... -- <docker create
-args>` does this for every Makefile builder (iPXE, U-Boot, virt kernel, FIPS
+args>` does this for every Makefile builder (iPXE, U-Boot, virt kernel, guest firmware, FIPS
 kernel, OpenSSL FIPS provider, strongSwan); `runner.Container`
 (`pkg/diskimage/runner`) does it for the Go callers (`uboot.Build`,
-`virtkernel.Build`, the assemble and netboot-initfs containers, the FIPS
+`virtkernel.Build`, `guestfirmware.Build`, the assemble and netboot-initfs containers, the FIPS
 artifact containers in `pkg/iso`). It behaves identically on a developer host.
 `diskimagetest.Runner` is a fake daemon with a private filesystem per
 container; it rejects `run` and any host bind mount, so a regression fails the
@@ -406,6 +410,11 @@ unit tests.
 - `build/docker/uboot-builder/output/{rpi_arm64,qemu_arm64}/` (`u-boot.bin`,
   `u-boot.config`, `SHA256SUMS`, `overlays/tpm-soft-spi.dtbo` for rpi) and
   `output/manifest.json`.
+- `build/docker/guest-firmware-builder/output/` (`GUEST_SEV.fd`, `SHA256SUMS`,
+  `manifest.json`). The file holds no Secure Boot keys; `Firmware.WithKeys`
+  returns a copy with PK, KEK and db in the variable store and changes nothing
+  else. The same inputs in the same builder image give the same file:
+  `make guest-firmware-compare` builds it twice and compares.
 - The image: [architecture.md §2](architecture.md#the-image); the ESP is the
   installer's 538 MB default, the root takes the rest. No compatibility
   promise covers the media or U-Boot output layouts.
@@ -551,6 +560,13 @@ runs once a night and on `workflow_dispatch`.
 - **U-Boot alone** (`uboot_test.go`): the qemu_arm64 U-Boot with a swtpm
   and an empty disk, driven at its prompt through `harness.Console`:
   `tpm2 info` finds the TIS device, `SecureBoot` reads `01`, `db` exists.
+- **Guest firmware alone** (`guest_firmware_test.go`, part of
+  `make integration-test-diskimage`): the x86_64 firmware under QEMU, without
+  an SEV guest. It starts an image whose hash is in the page and whose signer
+  is in db, and it refuses an unsigned image, an image signed by another key,
+  an image of another hash and a firmware file with an empty hash page. With no
+  image it stops. What only an SNP host shows is in the
+  [threat model](../confidential-node/threat-model.md).
 - **Emulated first boot** (`firstboot_test.go`, `make integration-test-diskimage`,
   30-60 minutes under TCG): `pkg/diskimage.Boot` boots the `qemu-virt`
   image and waits for the serial milestones in order — U-Boot's bootflow,
@@ -581,7 +597,8 @@ runs once a night and on `workflow_dispatch`.
   [user.md](user.md); no `make` target or CI job covers it.
 
 `make integration-test-diskimage-only` runs the image suite against images
-already in `bin/`; `make integration-test-diskimage-eventlog` adds the live
+already in `bin/`, and builds the guest firmware if its output is missing or
+old; `make integration-test-diskimage-eventlog` adds the live
 event log checks against the signed manifest and needs
 `DISKIMAGE_MANIFEST_KEY`; `make integration-test-netboot` boots the aarch64
 network-boot path.

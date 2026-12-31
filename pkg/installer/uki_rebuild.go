@@ -374,8 +374,10 @@ func (r *UKIRebuilder) removeStaging(stagingPath string) {
 }
 
 // resolveKernelPath locates the kernel image for kver under bootDir, preferring
-// the FIPS kernel when FIPS mode is enabled and falling back to the generic
-// vmlinuz-lts, mirroring buildUKI's selection.
+// the FIPS kernel when FIPS mode is enabled, then the version-named kernel, then
+// the kernel of the configured package (linux-rpi -> vmlinuz-rpi, linux-lts when
+// unset), mirroring buildUKI's selection. A kernel of another package is never
+// taken: its modules would not match kver.
 func (r *UKIRebuilder) resolveKernelPath(kver string) (string, error) {
 	var candidates []string
 	if r.config.OS != nil && r.config.OS.FIPS {
@@ -383,14 +385,14 @@ func (r *UKIRebuilder) resolveKernelPath(kver string) (string, error) {
 	}
 	candidates = append(candidates,
 		filepath.Join(r.bootDir, "vmlinuz-"+kver),
-		filepath.Join(r.bootDir, "vmlinuz-lts"),
+		filepath.Join(r.bootDir, "vmlinuz-"+kernelFlavorOf(r.config)),
 	)
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
 			return c, nil
 		}
 	}
-	return "", &ErrKernelImageNotFound{Kver: kver, BootDir: r.bootDir}
+	return "", &ErrKernelImageNotFound{Kver: kver, Flavor: kernelFlavorOf(r.config), BootDir: r.bootDir}
 }
 
 // readKernelCmdline reads the persisted kernel command line. A missing or empty

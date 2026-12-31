@@ -156,7 +156,7 @@ A released key is wrapped to a public key the evidence binds and is unwrapped in
 
 ### 4.5 Isolation: per-node confidential VMs by default
 
-The default for native units and for Pods is **one confidential VM per node, each node dedicated to one tenant**. A per-unit confidential VM is the `confidential-vm` isolation class on the same unit model, behind a sandbox-provider seam (go-quicbaas `unit-isolation`); the descriptor carries the class. A node is a local QEMU/KVM guest or a cloud confidential VM instance.
+The default for native units and for Pods is **one confidential VM per node, each node dedicated to one tenant**. The tenant may be the system tenant: its store and the platform's own units then run in confidential VMs of their own, closed to the host and to every customer tenant. A per-unit confidential VM is the `confidential-vm` isolation class on the same unit model, behind a sandbox-provider seam (go-quicbaas `unit-isolation`); the descriptor carries the class. A node is a local QEMU/KVM guest or a cloud confidential VM instance.
 
 | | Per-node CVM, tenant-dedicated (default) | Per-unit CVM (`confidential-vm` class) |
 |---|---|---|
@@ -168,6 +168,17 @@ The default for native units and for Pods is **one confidential VM per node, eac
 | Key release bound to workload evidence | yes | yes |
 | Cost | one guest per node | one guest per unit, in memory and start time |
 | Kubernetes semantics | complete | node-level features (host paths, host access for DaemonSets) lost |
+
+On a node that is not confidential, two tenants may have their stores open at the same time; that is the default. A tenant that must be kept apart says so in its own signed placement policy, with `dedicated_node` (go-qrdb `serving-set-placement`), and takes one of these forms:
+
+| Form | How it is asked for | What it keeps out |
+|---|---|---|
+| A node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores and keys, the system tenant's own included |
+| A container on that node | The same, with units of class `node`; the tenant's own go-quicbaas node may itself be a measured container (go-quicbaas `tenant-node-container`) | the same. The node's operator is not kept out |
+| A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | every other tenant, the host and its operator |
+| A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest, which says whether the host under it is `declared` or `verified` (`host-guest-linkage`) |
+
+In a cluster a dedicated node does not hold the system tenant's home either, once that home is a store of its own; a standalone node keeps it, since there is no other node. A dedicated node still holds what every node of the cluster holds of a tenant, the residual list of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run). The node names its tenant in its own measured configuration too (`tenant.dedicated_to`), so its evidence shows for whom it runs.
 
 Rejected: per-unit CVMs as the default (cost, and lost Kubernetes semantics, for a threat, the tenant's own administrator, that signed policy already bounds); shared multi-tenant confidential nodes (a kernel escape would cross tenants).
 
@@ -322,9 +333,11 @@ The platform supports the three newest upstream minors, none older than 1.36, as
 
 ### 6.5 Where a tenant's control plane and datastore run
 
-A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
+A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The tenant's policy names them with `dedicated_node`, so no other tenant's group, store or key rests on them. The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes. They vote in the tenant's own groups. In the group that holds the cluster's metadata only the system tenant's nodes vote; a tenant's control node keeps a copy of it and follows (go-qrdb `raft-operator`).
 
 A node of the same cluster outside a tenant's serving set holds the residual list go-qrdb `serving-set-placement` states: the tenant's identifier and display name, its isolation type, plan and usage counters, the placement of its groups, its public CA certificate, and the tenant name in relayed connections. That is the shared-network isolation class. A tenant for which the residual is not acceptable takes the `dedicated-cluster` class: a cluster engine of its own with no shared system store (`tenant-isolation-class`).
+
+The system tenant can have nodes of its own in the same way: a placement policy of its own keeps its home store on them and every customer tenant's off them, and they may be confidential nodes ([§4.5](#45-isolation-per-node-confidential-vms-by-default)). What every node of the cluster replicates is go-qrdb's to state and does not follow from this.
 
 Rejected: the provider's nodes holding the tenant's groups (plaintext outside the boundary); a separate go-qrdb cluster per tenant as the default (a second engine per deployment; it is the `dedicated-cluster` class).
 

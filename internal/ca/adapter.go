@@ -124,19 +124,19 @@ func (a *Adapter) Start(ctx context.Context, embeddedCA CertificateAuthority) er
 	return nil
 }
 
-// Stop closes the adapter and releases resources.
+// Stop closes the adapter and releases resources. The adapter counts as closed
+// only once its client is: after a failed close, the next Stop tries again.
 func (a *Adapter) Stop(ctx context.Context) error {
 	if !a.started.Load() {
-		return nil
-	}
-	if a.closed.Load() {
 		return nil
 	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	if a.closed.Load() {
+		return nil
+	}
 
 	if a.client != nil {
 		if err := a.client.Close(); err != nil {
@@ -144,6 +144,8 @@ func (a *Adapter) Stop(ctx context.Context) error {
 			return err
 		}
 	}
+
+	a.closed.Store(true)
 
 	a.logger.Info("CA adapter stopped")
 	return nil

@@ -829,14 +829,9 @@ func (o *Orchestrator) Logs(ctx context.Context, id string, opts LogOptions) (io
 		return nil, err
 	}
 
-	var since *time.Time
-	if !opts.Since.IsZero() {
-		since = &opts.Since
-	}
-
-	logs, err := o.podman.GetContainerLogs(ctx, id, opts.Follow, since)
+	logs, err := o.openLog(ctx, container, opts.Follow, opts.Since)
 	if err != nil {
-		return nil, NewContainerError(id, container.Name, "logs", err)
+		return nil, err
 	}
 
 	// Combine stdout and stderr into a single reader

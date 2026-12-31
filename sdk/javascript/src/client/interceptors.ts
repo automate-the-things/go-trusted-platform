@@ -128,8 +128,8 @@ export class InterceptorManager<T> {
   }
 }
 
-/** Paths whose request body is an unseal key, or carries one. */
-const UNSEAL_PATH = /\/unseal\/?(?:[?#]|$)/;
+/** Paths whose request body is an unseal key, or carries one: a barrier's init takes the passphrase that unseals it. */
+const UNSEAL_SECRET_PATH = /\/(?:unseal|barrier\/init)\/?(?:[?#]|$)/;
 
 /** Headers whose value is a credential, in any letter case. */
 const CREDENTIAL_HEADER = /^(?:proxy-)?authorization$|^cookie$|^x-auth-token$|api[-_]?key/i;
@@ -156,9 +156,9 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
 /**
  * Creates a logging request interceptor.
  *
- * The body of an unseal request is logged as '[REDACTED]': it holds the key
- * that opens the barrier. So are the values of the headers that carry a
- * credential.
+ * The body of an unseal request and of a barrier init is logged as
+ * '[REDACTED]': it holds the key that opens the barrier. So are the values
+ * of the headers that carry a credential.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
@@ -166,7 +166,7 @@ export function createLoggingRequestInterceptor(
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
       headers: redactHeaders(context.headers),
-      body: context.body !== undefined && UNSEAL_PATH.test(context.url) ? '[REDACTED]' : context.body,
+      body: context.body !== undefined && UNSEAL_SECRET_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
     return config;
@@ -191,20 +191,27 @@ export function createLoggingResponseInterceptor(
 }
 
 /**
+ * Returns headers, in any form fetch accepts, as a record with name set to
+ * value. An earlier value of name is dropped, whatever the case of its key:
+ * fetch would join the two into one header.
+ */
+function withHeader(headers: HeadersInit | undefined, name: string, value: string): Record<string, string> {
+  // A Headers object joins repeated pairs, as fetch does; a record keeps its keys as written.
+  const record: Headers | Record<string, string> = Array.isArray(headers) ? new Headers(headers) : headers ?? {};
+  const entries: Array<[string, string]> = record instanceof Headers ? Array.from(record) : Object.entries(record);
+  const rest = entries.filter(([key]) => key.toLowerCase() !== name.toLowerCase());
+
+  return { ...Object.fromEntries(rest), [name]: value };
+}
+
+/**
  * Creates an authorization header interceptor
  */
 export function createAuthInterceptor(getToken: () => string | Promise<string>): RequestInterceptor {
   return async (config, _context) => {
     const token = await getToken();
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
 
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        Authorization: `Bearer ${token}`,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'Authorization', `Bearer ${token}`) };
   };
 }
 
@@ -216,15 +223,7 @@ export function createRequestIdInterceptor(generateId: () => string = () => cryp
     const requestId = generateId();
     context.metadata['requestId'] = requestId;
 
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
-
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        'X-Request-ID': requestId,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'X-Request-ID', requestId) };
   };
 }
 
@@ -238,12 +237,13 @@ export function createRetryAfterInterceptor(): ResponseInterceptor {
     if (context.rawResponse !== undefined) {
       const retryAfter = context.rawResponse.headers.get('Retry-After');
       if (retryAfter !== null) {
+        const seconds = parseInt(retryAfter, 10);
         if (response.error !== undefined) {
           response.error.details = {
             ...response.error.details,
             context: {
               ...response.error.details?.context,
-              retryAfterSeconds: parseInt(retryAfter, 10) || retryAfter,
+              retryAfterSeconds: Number.isNaN(seconds) ? retryAfter : seconds,
             },
           };
         }

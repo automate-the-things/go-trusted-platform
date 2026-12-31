@@ -1147,8 +1147,11 @@ type BMCGetSystemInfoResponse struct {
 	FirmwareVersion string                 `protobuf:"bytes,4,opt,name=firmware_version,json=firmwareVersion,proto3" json:"firmware_version,omitempty"`
 	BiosVersion     string                 `protobuf:"bytes,5,opt,name=bios_version,json=biosVersion,proto3" json:"bios_version,omitempty"`
 	PowerState      BMCPowerState          `protobuf:"varint,6,opt,name=power_state,json=powerState,proto3,enum=platform.v1.BMCPowerState" json:"power_state,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Health of the machine: "ok", "warning", "critical", or "unknown" when the
+	// controller reports none.
+	Health        string `protobuf:"bytes,7,opt,name=health,proto3" json:"health,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BMCGetSystemInfoResponse) Reset() {
@@ -1221,6 +1224,13 @@ func (x *BMCGetSystemInfoResponse) GetPowerState() BMCPowerState {
 		return x.PowerState
 	}
 	return BMCPowerState_BMC_POWER_STATE_UNSPECIFIED
+}
+
+func (x *BMCGetSystemInfoResponse) GetHealth() string {
+	if x != nil {
+		return x.Health
+	}
+	return ""
 }
 
 // BMCProvisionRequest initiates an orchestrated bare metal provisioning workflow.
@@ -3069,7 +3079,7 @@ const file_bmc_proto_rawDesc = "" +
 	"\asensors\x18\x01 \x03(\v2\x1d.platform.v1.BMCSensorReadingR\asensors\"8\n" +
 	"\x17BMCGetSystemInfoRequest\x12\x1d\n" +
 	"\n" +
-	"profile_id\x18\x01 \x01(\x04R\tprofileId\"\x88\x02\n" +
+	"profile_id\x18\x01 \x01(\x04R\tprofileId\"\xa0\x02\n" +
 	"\x18BMCGetSystemInfoResponse\x12\"\n" +
 	"\fmanufacturer\x18\x01 \x01(\tR\fmanufacturer\x12\x18\n" +
 	"\aproduct\x18\x02 \x01(\tR\aproduct\x12#\n" +
@@ -3077,7 +3087,8 @@ const file_bmc_proto_rawDesc = "" +
 	"\x10firmware_version\x18\x04 \x01(\tR\x0ffirmwareVersion\x12!\n" +
 	"\fbios_version\x18\x05 \x01(\tR\vbiosVersion\x12;\n" +
 	"\vpower_state\x18\x06 \x01(\x0e2\x1a.platform.v1.BMCPowerStateR\n" +
-	"powerState\"M\n" +
+	"powerState\x12\x16\n" +
+	"\x06health\x18\a \x01(\tR\x06health\"M\n" +
 	"\x13BMCProvisionRequest\x12\x1d\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\x04R\tprofileId\x12\x17\n" +

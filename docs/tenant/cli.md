@@ -306,14 +306,30 @@ barrier has its own verbs, `platformctl barrier`
 
 | Verb | Positional | Flag | Type | Default | Meaning |
 |---|---|---|---|---|---|
-| `init` | `<tenant-name>` | `--threshold` | int32 | `0` | Leave at `0`; any other value is refused with `InvalidArgument`, since the service cannot split the barrier into shares |
+| `init` | `<tenant-name>` | `--passphrase-file` | string | | File that holds the passphrase, or `-` for standard input |
+| | | `--threshold` | int32 | `0` | Leave at `0`; any other value is refused with `InvalidArgument`, since the service cannot split the barrier into shares |
 | | | `--shares` | int32 | `0` | As `--threshold` |
-| `unseal` | `<tenant-name>` | `--key-hex` | string | | Unseal key in hex, with or without `0x` |
-| | | `--key-base64` | string | | Unseal key in base64; not together with `--key-hex` |
+| `unseal` | `<tenant-name>` | `--passphrase-file` | string | | File that holds the passphrase, or `-` for standard input |
+| | | `--key-file` | string | | File whose every byte is the unseal key, or `-` for standard input |
+| | | `--key-hex` | string | | Unseal key in hex, with or without `0x` |
+| | | `--key-base64` | string | | Unseal key in base64 |
 | `seal` | `<tenant-name>` | — | | | |
 | `status` | `<tenant-name>` | — | | | |
 
-`unseal` needs one of the two keys: the server refuses an empty one.
+`init` and `unseal` take their secret from one source:
+
+- With `--passphrase-file`, one line end (`\n` or `\r\n`) at the end of the file
+  is not part of the passphrase.
+- With `--key-file`, every byte is part of the key, a line end too.
+- With no source, the command asks for the passphrase at the terminal, without
+  echo. `init` asks twice and refuses two answers that differ. Without a
+  terminal the command fails and names `--passphrase-file`.
+
+An empty secret, a file longer than 64 KiB and two sources in one call are
+refused before the daemon is called.
+
+**Keep the passphrase.** The platform stores none, and a lost passphrase loses
+the tenant's data.
 
 JSON/YAML: `init` prints `{tenant_id, tenant_name, threshold, shares, success}`,
 and `status` prints `{tenant_id, tenant_name, sealed, initialized, strategy,
@@ -321,7 +337,8 @@ hardware_backed}`.
 
 ```bash
 platformctl tenant barrier init tenant-a
-platformctl tenant barrier unseal tenant-a --key-base64 "$UNSEAL_KEY"
+platformctl tenant barrier unseal tenant-a --passphrase-file tenant-a.passphrase
+platformctl tenant barrier unseal tenant-a --key-file tenant-a.key
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
 ```
@@ -329,7 +346,8 @@ platformctl tenant barrier seal tenant-a
 **Do not type an unseal key as a command-line argument in an interactive
 shell.** `--key-hex` and `--key-base64` take the key material directly, and a
 shell with history recording will record it. A variable keeps the key out of the
-history, but the process table still shows it while the command runs.
+history, but the process table still shows it while the command runs. The
+prompt, `--passphrase-file` and `--key-file` keep the secret out of both.
 
 **platformd has no per-tenant barrier configured, so all four verbs fail
 there.** `init` and `unseal` are refused with `InvalidArgument`; `seal` and

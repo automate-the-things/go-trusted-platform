@@ -31,6 +31,7 @@ func TestNodeConfig_IsDiskless(t *testing.T) {
 	}
 	assert.False(t, (&NodeConfig{Platform: PlatformRaspberryPi}).IsDiskless(), "a Pi defaults to sd")
 	assert.False(t, (&NodeConfig{}).IsDiskless(), "a generic server installs to disk")
+	assert.True(t, (&NodeConfig{BootModel: BootModelDisklessNBD}).IsDiskless(), "a generic server whose root is an NBD export")
 }
 
 func TestRefuseDisklessImageTarget(t *testing.T) {
@@ -40,6 +41,9 @@ func TestRefuseDisklessImageTarget(t *testing.T) {
 	err := refuseDisklessImageTarget(image, diskless)
 	assert.Equal(t, ErrDisklessImageTarget{Hostname: "pi", BootModel: BootModelDisklessNBD}, err)
 	assert.Contains(t, err.Error(), "install-target: disk")
+
+	generic := &NodeConfig{Hostname: "x86", BootModel: BootModelDisklessNBD}
+	assert.Equal(t, ErrDisklessImageTarget{Hostname: "x86", BootModel: BootModelDisklessNBD}, refuseDisklessImageTarget(image, generic))
 
 	assert.NoError(t, refuseDisklessImageTarget(map[string]interface{}{installTargetKey: "disk"}, diskless))
 	assert.NoError(t, refuseDisklessImageTarget(map[string]interface{}{}, diskless), "no target is the installer's default, disk")
@@ -121,6 +125,7 @@ func TestKeepsConfigSerial(t *testing.T) {
 		assert.Equal(t, want, keepsConfigSerial(n), model)
 	}
 	assert.True(t, keepsConfigSerial(&NodeConfig{}), "a generic server keeps its config's serial")
+	assert.True(t, keepsConfigSerial(&NodeConfig{BootModel: BootModelDisklessNBD}), "and so does one with an NBD root of its own")
 }
 
 func TestParseNodeAddress(t *testing.T) {

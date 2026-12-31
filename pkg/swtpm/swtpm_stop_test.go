@@ -15,7 +15,11 @@ package swtpm
 
 import (
 	"bufio"
+	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -101,4 +105,120 @@ func TestStop_WithoutProcessReportsNotRunning(t *testing.T) {
 	}
 
 	require.ErrorIs(t, s.Stop(), ErrNotRunning)
+}
+
+// stateFile is the file swtpm keeps the permanent TPM state in.
+const stateFile = "tpm2-00.permall"
+
+// selfEndingSWTPM is a stand-in swtpm that changes the state "old" to "new" in
+// the directory it runs in and ends by itself, as swtpm does when QEMU quits.
+// On any other state it idles until it is signalled.
+const selfEndingSWTPM = `#!/bin/sh
+state="${3#dir=}/` + stateFile + `"
+if [ "$(cat "$state")" = old ]; then
+	printf new > "$state"
+	exit 0
+fi
+exec sleep 300
+`
+
+// newRelocatedSWTPM returns an SWTPM with the state "old" whose socket path is
+// past the Unix limit, so Start runs it from a run directory.
+func newRelocatedSWTPM(t *testing.T) *SWTPM {
+	t.Helper()
+
+	root, err := os.MkdirTemp("/tmp", "swtpm-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(root)) })
+	stateDir := filepath.Join(root, "bundle", "tpm")
+	require.NoError(t, os.MkdirAll(stateDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, stateFile), []byte("old"), 0o600))
+	return &SWTPM{
+		config: &Config{StateDir: stateDir, SocketPath: filepath.Join(stateDir, strings.Repeat("s", unixSocketPathMax), "swtpm.sock")},
+		logger: logging.DefaultLogger(),
+	}
+}
+
+func readState(t *testing.T, dir string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(dir, stateFile))
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestStop_ProcessEndedByItself(t *testing.T) {
+	fakeSWTPMScriptOnPath(t, selfEndingSWTPM)
+	s := newRelocatedSWTPM(t)
+	configured := s.SocketPath()
+	require.NoError(t, s.Start(context.Background()))
+	runDir := filepath.Dir(s.SocketPath())
+	<-s.exitCh
+	require.False(t, s.IsRunning())
+
+	require.NoError(t, s.Stop())
+
+	assert.Equal(t, "new", readState(t, s.StateDir()))
+	assert.NoDirExists(t, runDir)
+	assert.Equal(t, configured, s.SocketPath())
+	require.ErrorIs(t, s.Stop(), ErrNotRunning)
+}
+
+// A daemon that ended by itself leaves nothing to stop, so the next Start does
+// the clean-up and begins with the state the ended daemon left.
+func TestStart_AfterProcessEndedByItself(t *testing.T) {
+	fakeSWTPMScriptOnPath(t, selfEndingSWTPM)
+	s := newRelocatedSWTPM(t)
+	require.NoError(t, s.Start(context.Background()))
+	ended := filepath.Dir(s.SocketPath())
+	<-s.exitCh
+
+	require.NoError(t, s.Start(context.Background()))
+	t.Cleanup(func() { assert.NoError(t, s.Stop()) })
+
+	assert.Equal(t, "new", readState(t, filepath.Dir(s.SocketPath())))
+	assert.NoDirExists(t, ended)
+	assert.True(t, s.IsRunning())
+	require.ErrorIs(t, s.Start(context.Background()), ErrAlreadyRunning)
+}
+
+// The process can end after Stop saw it running and before Stop signals it.
+func TestStop_ProcessEndsBeforeTheSignal(t *testing.T) {
+	fakeSWTPMScriptOnPath(t, selfEndingSWTPM)
+	s := newRelocatedSWTPM(t)
+	require.NoError(t, s.Start(context.Background()))
+	<-s.exitCh
+	s.exited.Store(false)
+	require.ErrorIs(t, s.cmd.Process.Signal(syscall.SIGTERM), os.ErrProcessDone)
+
+	require.NoError(t, s.Stop())
+
+	assert.Equal(t, "new", readState(t, s.StateDir()))
+	assert.Nil(t, s.cmd)
+}
+
+// While the newest state cannot be copied back, the run directory holds its
+// only copy: it stays, and no daemon starts on the older state.
+func TestStart_RefusesWhileTheStateCannotBeCopiedBack(t *testing.T) {
+	fakeSWTPMScriptOnPath(t, selfEndingSWTPM)
+	s := newRelocatedSWTPM(t)
+	require.NoError(t, s.Start(context.Background()))
+	runDir := filepath.Dir(s.SocketPath())
+	<-s.exitCh
+
+	// A state file that is a symbolic link is never written.
+	target := filepath.Join(s.StateDir(), stateFile)
+	require.NoError(t, os.Rename(target, target+".old"))
+	require.NoError(t, os.Symlink(target+".old", target))
+
+	require.ErrorIs(t, s.Stop(), ErrNotOwned)
+	require.ErrorIs(t, s.Start(context.Background()), ErrNotOwned)
+	assert.False(t, s.IsRunning())
+	assert.Equal(t, "new", readState(t, runDir))
+
+	require.NoError(t, os.Remove(target))
+	require.NoError(t, s.Start(context.Background()))
+	t.Cleanup(func() { assert.NoError(t, s.Stop()) })
+	assert.Equal(t, "new", readState(t, filepath.Dir(s.SocketPath())))
+	assert.NoDirExists(t, runDir)
 }

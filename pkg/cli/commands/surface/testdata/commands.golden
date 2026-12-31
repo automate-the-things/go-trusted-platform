@@ -550,11 +550,11 @@ command platformctl bmc user create
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
-  flag --slot uint32 default="0"
+  flag --slot uint8 default="0"
   flag --username string default=""
 
 command platformctl bmc user delete
@@ -591,7 +591,7 @@ command platformctl bmc user update-access
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
@@ -952,6 +952,12 @@ command platformctl config set
   flag --help -h bool default="false"
   flag --persist -p bool default="false"
 
+command platformctl conformance
+  flag --help -h bool default="false"
+
+command platformctl conformance provider
+  flag --help -h bool default="false"
+
 command platformctl container
   flag --help -h bool default="false"
 
@@ -978,6 +984,11 @@ command platformctl container create
   flag --tpm-access bool default="false"
   flag --workdir -w string default=""
 
+command platformctl container exec
+  flag --env -e stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --workdir -w string default=""
+
 command platformctl container get aliases=describe,inspect
   flag --help -h bool default="false"
 
@@ -994,6 +1005,9 @@ command platformctl container logs
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+
+command platformctl container metrics
+  flag --help -h bool default="false"
 
 command platformctl container remove aliases=delete,rm
   flag --force -f bool default="false"
@@ -1650,6 +1664,20 @@ command platformctl iam group update
   flag --name -n string default=""
   flag --tenant -t string default="" required
 
+command platformctl iam permission
+  flag --help -h bool default="false"
+
+command platformctl iam permission check
+  flag --action string default=""
+  flag --attributes string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --request-context string default=""
+  flag --resource string default=""
+  flag --roles string default=""
+  flag --subject string default=""
+  flag --tenant string default=""
+
 command platformctl iam policy
   flag --help -h bool default="false"
 
@@ -1754,6 +1782,13 @@ command platformctl iam tenant update
   flag --max-users int32 default="0"
   flag --mfa-required bool default="false"
   flag --name string default=""
+
+command platformctl iam token
+  flag --help -h bool default="false"
+
+command platformctl iam token verify
+  flag --help -h bool default="false"
+  flag --token-file string default=""
 
 command platformctl iam user
   flag --help -h bool default="false"
@@ -3390,6 +3425,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 
@@ -3531,6 +3570,7 @@ command platformctl tenant barrier
 
 command platformctl tenant barrier init
   flag --help -h bool default="false"
+  flag --passphrase-file string default=""
   flag --shares int32 default="0"
   flag --threshold int32 default="0"
 
@@ -3543,7 +3583,9 @@ command platformctl tenant barrier status
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
   flag --key-base64 string default=""
+  flag --key-file string default=""
   flag --key-hex string default=""
+  flag --passphrase-file string default=""
 
 command platformctl tenant create
   flag --display-name string default=""
@@ -3710,6 +3752,9 @@ command platformctl tpm idevid
   flag --help -h bool default="false"
 
 command platformctl tpm idevid certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid chain
   flag --help -h bool default="false"
 
 command platformctl tpm idevid csr

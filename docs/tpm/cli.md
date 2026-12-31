@@ -426,6 +426,21 @@ Identical shape: `generate`, `info`, `delete`, `csr`, `install`,
 `--algorithm` on both accepts `ECDSA-P256` (default, TCG-preferred),
 `ECDSA-P384`, `RSA-2048`, `RSA-3072`.
 
+### `platformctl tpm idevid chain`
+
+Prints the server's verdict on the device's IDevID certificate chain, then every
+known certificate, the device's first. It takes no flags of its own.
+
+| Verdict | Meaning |
+|---|---|
+| `valid` | The chain ends at a root the platform trusts and every certificate is in force |
+| `invalid` | `Position`, `Certificate` and `Reason` name the first certificate that fails |
+| `incomplete` | The same three lines name the certificate that is missing |
+
+The command exits `0` for each of these verdicts: a script reads
+`.verdict.status` from `-o json`. It fails when the device holds no IDevID
+certificate.
+
 ### `platformctl tpm idevid ldevid create`
 
 An LDevID (IEEE 802.1AR) is a locally significant, CA-issued **operational**
@@ -452,6 +467,7 @@ platformctl tpm idevid generate
 platformctl tpm idevid csr
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
+platformctl tpm idevid chain
 
 platformctl tpm iak generate
 platformctl tpm iak csr
@@ -507,7 +523,7 @@ The parity suite is `test/integration/tpm/`, run with
 
 | Interface | Test | Covers |
 |---|---|---|
-| `TPMCommands` (`commands.go`) | `TestTPMMultiProtocol` | `Info`, `Provision`, `Clear`, EK create, info, certificate and delete, SRK create, info and delete, `Seal`, `Unseal`, `EventLog`, through six protocol adapters |
+| `TPMCommands` (`commands.go`) | `TestTPMMultiProtocol` | `Info`, `Provision`, `Clear`, EK create, info, certificate and delete, SRK create, info and delete, `Seal`, `Unseal`, `EventLog`, the refused `idevid chain`, through six protocol adapters |
 | `TPMAttrCommands` (`attrs_commands.go`) | `TestTPMAttrMultiProtocol` | `Capabilities`, `PlatformAttributes`, `ExtendPCR`, `MakeCredential`, `ActivateCredential` over the RPC transports; none has a CLI verb |
 | `IdentityCommands` (`identity_commands.go`) | `TestIdentityCLI` | `status`, `device attributes`, `flush`, `iak info`, `iak csr`, `iak certificate`, `iak install`, the refused `iak delete`, `idevid certificate`, `idevid install` and `idevid ldevid create`, through `platformctl` |
 

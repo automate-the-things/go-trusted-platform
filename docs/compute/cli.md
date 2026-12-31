@@ -92,8 +92,9 @@ configured as one thing. Secure Boot also needs `ovmfcodesecure` in the
 daemon's compute configuration.
 
 **`--tpm` is what makes a VM attestable.** Without a virtual TPM the VM cannot
-produce a quote, so there is nothing to attest. (`compute` has no `attest`
-verb; see §4.) It is on by default; `--tpm=false` is the way to leave it off.
+produce a quote, so there is nothing to attest with
+[`compute attest`](#compute-attest). It is on by default; `--tpm=false` is the
+way to leave it off.
 
 ```bash
 platformctl compute create --name web-01 \
@@ -246,11 +247,13 @@ platformctl compute verify-attestation "$VM_ID" --evidence evidence.json --nonce
 | `stop` | `<container-id>` | Stop |
 | `remove` | `<container-id>` | Remove |
 | `logs` | `<container-id>` | Get logs |
-| `attest` | `<container-id>` | Show a container's identity record |
+| `exec` | `<container-id> -- <command> [args...]` | Run a command in a running container |
+| `metrics` | `<container-id>` | Show a container's resource usage |
+| `attest` | `<container-id>` | Print a container's quote, signature and PCR values |
 
 `list` is also `ls` and `ps`; `get` is also `inspect` and `describe`; `remove`
-is also `rm` and `delete`. `get` and `start` have no flags beyond the global
-ones. **`<container-id>` is the ID that `create` and `list` print, not the
+is also `rm` and `delete`. `get`, `start` and `metrics` have no flags beyond the
+global ones. **`<container-id>` is the ID that `create` and `list` print, not the
 container's name.** The daemon names a container `<name>-<suffix>` in Podman.
 
 ### `container create`
@@ -341,6 +344,46 @@ platformctl container stop "$CONTAINER_ID"
 platformctl container remove "$CONTAINER_ID"
 ```
 
+### `container exec`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--env` | `-e` | string array | | Environment variable of the command (`KEY=value`), repeatable |
+| `--workdir` | `-w` | string | | Working directory of the command |
+
+The command follows two dashes, and everything after them reaches it unchanged.
+Put the flags of `exec` before the dashes. The command gets no input and no
+terminal, and its output is printed when it has ended.
+
+What the command wrote to standard output and to standard error is printed to
+the same two streams, with nothing added. **`platformctl` exits with the
+command's own status.** When the command did not run, for example because the
+daemon refused, `platformctl` prints the error and exits with 1.
+
+With `--output json` or `yaml`, standard output holds one document with
+`container_id`, `exit_code`, `stdout` and `stderr`, and the exit status is the
+same.
+
+```bash
+platformctl container exec "$CONTAINER_ID" -- ls -l /srv
+platformctl container exec "$CONTAINER_ID" --env MODE=check --workdir /srv -- sh -c 'echo "$MODE"'
+```
+
+### `container metrics`
+
+Prints the figures the daemon reads when it answers: CPU usage in percent,
+memory used and its limit in MB, bytes read from and written to disk, bytes
+received and sent on the network, and uptime in seconds. The table leaves out a
+memory limit or an uptime of 0. The fields of the JSON and YAML document are
+`cpu_usage_percent`, `memory_used_mb`, `memory_limit_mb` (left out when 0),
+`disk_read_bytes`, `disk_write_bytes`, `network_rx_bytes`, `network_tx_bytes`
+and `uptime_seconds`.
+
+```bash
+platformctl container metrics "$CONTAINER_ID"
+platformctl container metrics "$CONTAINER_ID" --output json
+```
+
 ### `container attest`
 
 | Flag | Short | Type | Default | Meaning |
@@ -348,9 +391,15 @@ platformctl container remove "$CONTAINER_ID"
 | `--nonce` | | string | generated | Hex-encoded nonce |
 | `--pcrs` | | string | | Comma-separated PCR indices, 0 to 23 |
 
-Prints the container's ID, name, image, image digest, state and the nonce and
-PCR indices given. The TPM quote and the PCR values come from the
-`AttestContainer` operation ([api.md §5](api.md#5-attestation-of-workloads)).
+Calls the `AttestContainer` operation
+([api.md §5](api.md#5-attestation-of-workloads)) and prints the TPM quote, its
+signature, the PCR values and the attestation key that the daemon answers, with
+the container's ID, name, image, image and configuration digest, state, and the
+nonce and PCR indices given. Binary values are hex-encoded.
+
+The command fails when the daemon refuses, or answers without a quote or a
+signature. It also fails when the daemon did not verify the evidence; the
+evidence is still printed, with `verified` false.
 The platform's other attestation verbs are in
 [`docs/attestation/cli.md`](../attestation/cli.md).
 
@@ -366,10 +415,8 @@ platformctl container attest "$CONTAINER_ID" --pcrs 0,7
 |---|---|
 | VM snapshots (create, list, get, delete, restore) | REST, gRPC, QUIC, MCP |
 | Disk attach / detach / resize | REST, gRPC, QUIC, MCP |
-| VM metrics, container metrics | REST, gRPC, QUIC, MCP |
+| VM metrics | REST, gRPC, QUIC, MCP |
 | VM logs | gRPC, MCP |
-| Exec in a container | REST, gRPC, QUIC, MCP |
-| Attest a container (quote and PCR values) | REST, gRPC, QUIC, MCP |
 | Console attach | gRPC streaming only |
 | Two-phase migration (`Prepare` / `Finalize`) | REST, gRPC, QUIC, MCP |
 

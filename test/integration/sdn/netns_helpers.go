@@ -111,7 +111,7 @@ func createNSEndpoint(t *testing.T, bridge, ns, cidr string, vlan int, extraRout
 			"name", dataIf, "type", "vlan", "id", fmt.Sprintf("%d", vlan))
 		runCmd(t, "ip", "netns", "exec", ns, "ip", "link", "set", dataIf, "up")
 	}
-	runCmd(t, "ip", "netns", "exec", ns, "ip", "addr", "add", cidr, "dev", dataIf)
+	runCmd(t, "ip", append([]string{"-n", ns}, addrAddArgs(cidr, dataIf)...)...)
 	for _, route := range extraRoutes {
 		runCmd(t, "ip", "netns", "exec", ns, "ip", "route", "add", route, "dev", dataIf)
 	}
@@ -121,6 +121,26 @@ func createNSEndpoint(t *testing.T, bridge, ns, cidr string, vlan int, extraRout
 	ofPort := lookupOFPort(t, hostIf)
 
 	return &nsEndpoint{NS: ns, HostIf: hostIf, PeerIf: peerIf, DataIf: dataIf, MAC: mac, OFPort: ofPort}
+}
+
+// addrAddArgs returns the arguments of the `ip` command that adds the address
+// to the interface. An IPv6 address is added without duplicate address
+// detection: until detection ends the address is tentative, and a socket
+// cannot bind to it.
+func addrAddArgs(cidr, dev string) []string {
+	args := []string{"addr", "add", cidr, "dev", dev}
+	if strings.Contains(cidr, ":") {
+		args = append(args, "nodad")
+	}
+	return args
+}
+
+// enableIPv6 turns IPv6 on for an interface of the root namespace. Docker
+// starts a container with IPv6 off on every interface, and one created later
+// inherits that. A kernel without IPv6 has no such setting: the test fails.
+func enableIPv6(t *testing.T, dev string) {
+	t.Helper()
+	runCmd(t, "sysctl", "-qw", "net.ipv6.conf."+dev+".disable_ipv6=0")
 }
 
 // addNSAddress adds a second address (typically the IPv6 leg of a dual-stack

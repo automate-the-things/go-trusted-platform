@@ -369,9 +369,9 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		},
 	}
 	names := cfg.EnabledServices()
-	require.Len(t, names, 13)
+	require.Len(t, names, 14)
 	assert.Equal(t, []string{
-		ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceTunnels, ServiceTransit,
+		ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceRIB, ServiceTunnels, ServiceTransit,
 		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceInspection, ServiceManagementVPN,
 	}, names, "datapath services first, then host services, then the edge sections")
 
@@ -387,7 +387,7 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 			refused[name] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceInspection: true, ServiceEdge: true}, built)
+	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceRIB: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceInspection: true, ServiceEdge: true}, built)
 	assert.Empty(t, refused, "every section the row names is a running backend")
 	assert.Empty(t, serviceRefusals, "the refusal table stays, empty")
 	for name := range refused {
@@ -410,7 +410,7 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 	cfg.Tunnels = tunnels
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, []string{ServiceFirewall, ServiceTunnels}, gw.serviceOrder)
+	assert.Equal(t, []string{ServiceFirewall, ServiceRIB, ServiceTunnels}, gw.serviceOrder)
 	_, isBacked := gw.serviceHandlers[ServiceFirewall].(*backedServiceHandler)
 	assert.True(t, isBacked)
 
@@ -420,7 +420,7 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 	cfg.Overlay = validOverlayServiceConfig()
 	gw, err = NewGateway(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, []string{ServiceTunnels, ServiceOverlay}, gw.serviceOrder)
+	assert.Equal(t, []string{ServiceRIB, ServiceTunnels, ServiceOverlay}, gw.serviceOrder)
 	_, isBacked = gw.serviceHandlers[ServiceOverlay].(*backedServiceHandler)
 	assert.True(t, isBacked)
 }
