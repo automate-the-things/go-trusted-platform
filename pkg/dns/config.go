@@ -367,10 +367,10 @@ func (c *DNSSECConfig) Validate() error {
 // cannot be toggled from a test. It mirrors the ValidateKDFForMode convention
 // in pkg/fips.
 //
-// The check is a RUNTIME one rather than a build tag because doc 04 ruling 1
-// makes FIPS activation a deployment decision — one artifact serves both
-// markets — so a binary built without the fips tag can still be run under
-// GODEBUG=fips140=only, where crypto/sha1 panics.
+// The check is a RUNTIME one rather than a build tag because FIPS mode is
+// turned on where the binary is deployed, not only where it is built: a binary
+// built without the fips tag can still be run under GODEBUG=fips140=only,
+// where crypto/sha1 panics.
 func (c *DNSSECConfig) validateForMode(fipsActive bool) error {
 	if c == nil || !c.Enabled {
 		return nil

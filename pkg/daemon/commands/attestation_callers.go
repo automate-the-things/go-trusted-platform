@@ -66,8 +66,8 @@ type callerPolicyInputs struct {
 // buildCallerPolicy compiles the node's caller-admission policy.
 //
 // Identity list: an operator-set `reporting-servers` list REPLACES the
-// derived default entirely (owner ruling 2026-09-05) — it never unions with
-// it, so an operator who names one server has named exactly one server.
+// derived default entirely. It never unions with it, so an operator who names
+// one server has named exactly one server.
 // Anchors, in order: `callers.ca-file`, then `heartbeat.ca-file`, then the
 // platform anchor. Whatever is used is logged and reported.
 func buildCallerPolicy(in callerPolicyInputs) (*calleradmission.Policy, error) {

@@ -64,7 +64,7 @@ type ControlPlaneRegistrarConfig struct {
 }
 
 // ControlPlaneRegistrar enrolls the control plane as a device in its own
-// registry (#472, owner ruling 2026-09-06).
+// registry (#472).
 //
 // # Why the control plane is an ordinary device record
 //
