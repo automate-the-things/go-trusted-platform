@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -291,6 +292,55 @@ func TestRibNetns_RibRestartKeepsRoutes(t *testing.T) {
 
 	inNS(t, hostNS, func() { require.NoError(t, uplinks.Close()) })
 	requireUplinkGone(t, hh)
+}
+
+// TestRibNetns_UnmarkedEntriesRetired starts the uplink over what a killed
+// gateway of the version before rib left. That version named no protocol and no
+// metric. Its entries go, an operator's route with a metric stays, and a second
+// start changes nothing.
+func TestRibNetns_UnmarkedEntriesRetired(t *testing.T) {
+	require.Equal(t, 0, os.Geteuid(), "the rib test needs root (NET_ADMIN); run it in the devcontainer")
+	hostNS, _, hh, ph := twoNamespaces(t, "ribu")
+	defer hh.Close()
+	defer ph.Close()
+	link, err := hh.LinkByName("tun0")
+	require.NoError(t, err)
+	host := func(ip string) *net.IPNet { return &net.IPNet{IP: net.ParseIP(ip).To4(), Mask: net.CIDRMask(32, 32)} }
+	route := func(metric int) *netlink.Route {
+		return &netlink.Route{
+			LinkIndex: link.Attrs().Index, Table: tunTable, Gw: net.ParseIP(tunPeerOuter), Priority: metric,
+			Dst: &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}, Scope: netlink.SCOPE_UNIVERSE,
+		}
+	}
+	const operatorMetric = 50
+	require.NoError(t, hh.RouteReplace(route(0)))
+	require.NoError(t, hh.RouteAdd(route(operatorMetric)))
+	source := netlink.NewRule()
+	source.Priority, source.Table, source.Src, source.Family = 1000, tunTable, host(tunHostOuter), netlink.FAMILY_V4
+	require.NoError(t, hh.RuleAdd(source))
+	pin := netlink.NewRule()
+	pin.Priority, pin.Table, pin.Src, pin.Dst, pin.Family = 900, tunTable, host(tunHostOuter), host(tunPeerOuter), netlink.FAMILY_V4
+	require.NoError(t, hh.RuleAdd(pin))
+
+	dir := ribDir(t)
+	process := startRIB(t, hostNS, dir)
+	t.Cleanup(func() { process.stop(t) })
+	for range 2 {
+		routes := dialRIB(t, dir)
+		ensureRIBUplink(t, hostNS, routes)
+		held, err := hh.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: tunTable}, netlink.RT_FILTER_TABLE)
+		require.NoError(t, err)
+		metrics := map[int]int{}
+		for _, r := range held {
+			metrics[r.Priority] = int(r.Protocol)
+		}
+		assert.Equal(t, map[int]int{1: ribProtoTunnels, operatorMetric: unix.RTPROT_BOOT}, metrics)
+		sources, pins := uplinkRules(t, hh)
+		assert.Equal(t, 1, sources, "source rules of the uplink")
+		assert.Equal(t, 1, pins, "pin rules of the tunnel")
+		// The process is killed: its connection ends without a stop.
+		require.NoError(t, routes.Close())
+	}
 }
 
 func requireUplinkGone(t *testing.T, hh *netlink.Handle) {
