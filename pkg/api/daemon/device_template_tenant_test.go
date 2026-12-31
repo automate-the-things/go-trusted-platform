@@ -72,6 +72,8 @@ type templateCall struct {
 	id     uint64
 	tenant string
 	name   string
+	// profile is the ID a create-profile request picks for the profile.
+	profile uint64
 }
 
 // templateAnswer is a transport's answer to a template request. class is OK
@@ -125,6 +127,12 @@ var commonTemplateVerbs = []string{
 func newTemplateTransports(t *testing.T, systemTenantID string) ([]templateTransport, realTemplateServices) {
 	t.Helper()
 	svcs := newRealTemplateServices(t)
+	return templateTransportsOver(t, systemTenantID, svcs), svcs
+}
+
+// templateTransportsOver serves the store of svcs on every transport.
+func templateTransportsOver(t *testing.T, systemTenantID string, svcs realTemplateServices) []templateTransport {
+	t.Helper()
 	held := tenantDeviceTemplates(svcs.templates, systemTenantID)
 
 	grpcService := NewDeviceGRPCService(newMockDeviceService(), svcs.profiles, nil, WithDeviceTemplateService(held))
@@ -171,7 +179,7 @@ func newTemplateTransports(t *testing.T, systemTenantID string) ([]templateTrans
 		{name: "REST", overridesNoTenant: true, verbs: append([]string{templateFind}, commonTemplateVerbs...), call: func(t *testing.T, caller, verb string, req templateCall) templateAnswer {
 			return callTemplateREST(t, rest, caller, verb, req)
 		}},
-	}, svcs
+	}
 }
 
 // templateRPCs are the template RPCs of DeviceService, called in process or
@@ -228,7 +236,7 @@ func templateMessage(req templateCall) *platformv1.DeviceTemplate {
 
 // profileOverrides are the overrides a create-profile request carries.
 func profileOverrides(req templateCall) *platformv1.DeviceProfile {
-	return &platformv1.DeviceProfile{TenantId: req.tenant, Name: "from-template"}
+	return &platformv1.DeviceProfile{Id: req.profile, TenantId: req.tenant, Name: "from-template"}
 }
 
 func templateListAnswer(templates []*platformv1.DeviceTemplate, total uint64) templateAnswer {
@@ -280,6 +288,7 @@ var quicTemplateClass = map[byte]codes.Code{
 	quicwire.StatusNotFound:         codes.NotFound,
 	quicwire.StatusPermissionDenied: codes.PermissionDenied,
 	quicwire.StatusAlreadyExists:    codes.AlreadyExists,
+	quicwire.StatusInternalError:    codes.Internal,
 }
 
 func callTemplateQUIC(t *testing.T, ctx context.Context, handler *QUICServiceHandler, verb string, req templateCall) templateAnswer {
@@ -382,9 +391,10 @@ func callTemplateMCP(t *testing.T, ctx context.Context, registry *mcp.ToolRegist
 // restTemplateClass maps the HTTP statuses of a refused template request to
 // their gRPC class.
 var restTemplateClass = map[int]codes.Code{
-	http.StatusNotFound:  codes.NotFound,
-	http.StatusForbidden: codes.PermissionDenied,
-	http.StatusConflict:  codes.AlreadyExists,
+	http.StatusNotFound:            codes.NotFound,
+	http.StatusForbidden:           codes.PermissionDenied,
+	http.StatusConflict:            codes.AlreadyExists,
+	http.StatusInternalServerError: codes.Internal,
 }
 
 func callTemplateREST(t *testing.T, server *RESTServer, token, verb string, req templateCall) templateAnswer {
@@ -415,6 +425,9 @@ func callTemplateREST(t *testing.T, server *RESTServer, token, verb string, req 
 		}
 	case templateProfile:
 		overrides := map[string]any{"name": "from-template"}
+		if req.profile != 0 {
+			overrides["id"] = strconv.FormatUint(req.profile, 10)
+		}
 		if req.tenant != "" {
 			overrides["tenant_id"] = req.tenant
 		}
