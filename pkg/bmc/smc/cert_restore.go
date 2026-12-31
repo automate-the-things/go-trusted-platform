@@ -24,7 +24,6 @@ package smc
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
 	"net/http"
@@ -79,7 +78,7 @@ func (m *CertManager) RestoreFactoryCertificate(ctx context.Context) (*x509.Cert
 	if err != nil {
 		return nil, ErrTransport{Op: "restore pre-cert capture", Cause: err}
 	}
-	preFingerprint := certDERSHA256Hex(preCert)
+	preFingerprint := bmc.CertDERSHA256Hex(preCert)
 
 	// Step 2: login.
 	sid, err := m.login(ctx)
@@ -110,7 +109,7 @@ func (m *CertManager) RestoreFactoryCertificate(ctx context.Context) (*x509.Cert
 	}
 
 	// Step 7: verify the certificate actually changed.
-	if certDERSHA256Hex(postCert) == preFingerprint {
+	if bmc.CertDERSHA256Hex(postCert) == preFingerprint {
 		return nil, ErrRestoreUnchanged{DERFingerprint: preFingerprint}
 	}
 	return postCert, nil
@@ -159,13 +158,6 @@ func (m *CertManager) defaultSSL(ctx context.Context, sid string) error {
 		return ErrDefaultSSLFailed{StatusCode: resp.StatusCode, Body: body}
 	}
 	return nil
-}
-
-// certDERSHA256Hex returns the hex-encoded SHA-256 of a certificate's DER bytes.
-// Kept local to avoid importing the parent bmc package unexported helper.
-func certDERSHA256Hex(cert *x509.Certificate) string {
-	sum := sha256.Sum256(cert.Raw)
-	return fmt.Sprintf("%x", sum)
 }
 
 // compile-time check: CertManager implements bmc.FactoryCertRestorer.
