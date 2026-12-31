@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package app
+package testutil
 
 import (
 	"crypto/ecdsa"
@@ -19,18 +19,20 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"testing"
 )
 
-// genTestKeyPEM returns a fresh P-256 PKCS#8 private key in PEM, made at test
-// time so the repository carries no key material. Each call is a new key.
-func genTestKeyPEM() string {
+// GenerateTestKeyPEM returns a fresh P-256 PKCS#8 private key in PEM, made at
+// test time so the repository carries no key material. Each call is a new key.
+func GenerateTestKeyPEM(t testing.TB) string {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		panic(err)
+		t.Fatalf("testutil: failed to generate a key: %v", err)
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		panic(err)
+		t.Fatalf("testutil: failed to encode the key: %v", err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }

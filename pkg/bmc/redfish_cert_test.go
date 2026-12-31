@@ -28,6 +28,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 // fakeCertBMC is an httptest-backed Redfish CertificateService stub.
@@ -221,7 +223,7 @@ func TestRedfishCert_ReplaceWebCertificate_HappyPath(t *testing.T) {
 	m := newFastCertManager(t, bmc.cfg())
 	defer m.Close()
 
-	key := NewSecret([]byte(genTestKeyPEM()))
+	key := NewSecret([]byte(testutil.GenerateTestKeyPEM(t)))
 	defer key.Destroy()
 	cert := []byte("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n")
 
