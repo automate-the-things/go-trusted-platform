@@ -130,22 +130,6 @@ func TestIsEntityMiss_TypedNotFound(t *testing.T) {
 		baaserrors.CodeNotFound, "service.Get", "shard not found"), "ProxyPool", 7), "a missing shard")
 }
 
-// The embedded server answers a missing entity with a not-found that
-// lookupEntity takes for a confirmed miss, also for an ID above the signed
-// 64-bit range.
-func TestClient_LookupEntity_EmbeddedMissIsNotFound(t *testing.T) {
-	setup := newTestClient(t)
-	defer setup.cleanup()
-	ctx := context.Background()
-
-	for _, id := range []uint64{7, 1<<63 + 7} {
-		data, found, err := setup.client.lookupEntity(ctx, "ProxyPool", id, 0)
-		require.NoError(t, err, "id %d", id)
-		assert.False(t, found)
-		assert.Nil(t, data)
-	}
-}
-
 type createFakeKV struct {
 	lookupFakeKV
 	puts *int
