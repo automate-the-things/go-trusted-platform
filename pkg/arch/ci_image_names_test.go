@@ -129,7 +129,7 @@ func imageNamesJobProblems(job poolJob) (problems []string, uses int) {
 					continue
 				}
 				h := imageNamesHeld.FindStringSubmatch(line)
-				if h == nil || !strings.Contains(strings.Join(lines, "\n"), `$(scripts/ci-image-once.sh tag "$`+h[1]+`")`) {
+				if len(h) < 2 || !strings.Contains(strings.Join(lines, "\n"), `$(scripts/ci-image-once.sh tag "$`+h[1]+`")`) {
 					bad(line, "takes the shared name")
 				}
 			}
@@ -176,7 +176,7 @@ func imageNamesBuildProblems(step, line, target string, own map[string]string, t
 	}
 	if target == "toolchain" && toolsPulled {
 		t := regexp.MustCompile(` TOOLS_IMAGE="\$(\w+)"`).FindStringSubmatch(line)
-		if t == nil || !strings.Contains(own[t[1]], "make -s tools-image") {
+		if len(t) < 2 || !strings.Contains(own[t[1]], "make -s tools-image") {
 			bad("does not read the tools image this step pulled (TOOLS_IMAGE)")
 		}
 	}
@@ -232,7 +232,7 @@ func TestCIWorkflowImageNameCheckFindsEachShape(t *testing.T) {
 	} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", c.file))
 		require.NoError(t, err)
-		text := strings.Replace(string(data), c.old, c.new, -1)
+		text := strings.ReplaceAll(string(data), c.old, c.new)
 		require.NotEqual(t, string(data), text, "%s: %s has no %q", c.name, c.file, c.old)
 		problems, _, err := imageNamesProblems([]byte(text))
 		require.NoError(t, err, c.name)
