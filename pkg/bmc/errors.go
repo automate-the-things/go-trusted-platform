@@ -394,6 +394,24 @@ func (e ErrUnsupportedOperation) Error() string {
 	return fmt.Sprintf("bmc: unsupported operation: %s", e.Operation)
 }
 
+// ErrConsoleInUse indicates that the serial console of the machine is already
+// open. It does not say by whom.
+type ErrConsoleInUse struct{}
+
+func (e ErrConsoleInUse) Error() string {
+	return "bmc: the serial console of this machine is already open"
+}
+
+// ErrNoConsole indicates that the controller has no serial console over the
+// protocol its profile names.
+type ErrNoConsole struct {
+	Protocol Protocol
+}
+
+func (e ErrNoConsole) Error() string {
+	return fmt.Sprintf("bmc: the controller has no serial console over %s", e.Protocol)
+}
+
 // ErrSensorRead indicates a failure reading sensor data from the BMC.
 type ErrSensorRead struct {
 	Cause error
