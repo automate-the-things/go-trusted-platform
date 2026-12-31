@@ -70,7 +70,7 @@ func lbVIPTargetProperties() map[string]interface{} {
 		},
 		"address": map[string]interface{}{
 			"type":        "string",
-			"description": "Virtual IPv4 address",
+			"description": "Virtual IPv4 or IPv6 address",
 		},
 		"port": map[string]interface{}{
 			"type":        "integer",
@@ -87,7 +87,7 @@ func lbBackendsProperty() map[string]interface{} {
 		"items": map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"address": map[string]interface{}{"type": "string", "description": "Backend IPv4 address"},
+				"address": map[string]interface{}{"type": "string", "description": "Backend IPv4 or IPv6 address, of the IP version of the virtual address"},
 				"port":    map[string]interface{}{"type": "integer", "description": "Backend L4 port"},
 				"weight":  map[string]interface{}{"type": "integer", "description": "Relative selection weight (0 means 1)"},
 			},

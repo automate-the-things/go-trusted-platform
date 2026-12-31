@@ -15,6 +15,8 @@ package sdn
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -33,7 +35,11 @@ type ErrInvalidBackendSpec struct {
 
 // Error implements the error interface.
 func (e *ErrInvalidBackendSpec) Error() string {
-	return fmt.Sprintf("invalid backend %q: expected address:port[:weight]", e.Spec)
+	msg := fmt.Sprintf("invalid backend %q: expected address:port[:weight]", e.Spec)
+	if strings.HasPrefix(e.Spec, "[") || strings.Contains(e.Spec, "::") || strings.Count(e.Spec, ":") > 2 {
+		msg += ", with an IPv6 address in brackets, as [2001:db8::5]:8443"
+	}
+	return msg
 }
 
 // newGatewayLBCommand creates the load balancer subcommand tree.
@@ -95,7 +101,7 @@ type vipTargetFlags struct {
 // register adds the target flags to a command and marks them required.
 func (f *vipTargetFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.protocol, "protocol", "tcp", "VIP protocol: tcp or udp")
-	cmd.Flags().StringVar(&f.address, "address", "", "Virtual IPv4 address (required)")
+	cmd.Flags().StringVar(&f.address, "address", "", "Virtual IPv4 or IPv6 address (required)")
 	cmd.Flags().Uint16Var(&f.port, "port", 0, "Virtual L4 port (required)")
 	requireFlag(cmd, "address")
 	requireFlag(cmd, "port")
@@ -133,16 +139,24 @@ to 1). Selection is hash-based ("hash" and "round-robin" both map to
 select-group dp_hash balancing); "least-conn" is not supported by the OVS
 datapath.
 
+A VIP has one address, and its backends are of the same IP version. A
+service with an IPv4 and an IPv6 address is two VIPs. An IPv6 backend is
+written in brackets: [address]:port or [address]:port:weight.
+
 Examples:
   platformctl sdn gateway lb vip add --protocol tcp --address 203.0.113.10 --port 443 \
-    --backend 198.51.100.5:8443:2 --backend 198.51.100.6:8443`,
+    --backend 198.51.100.5:8443:2 --backend 198.51.100.6:8443
+
+  # The IPv6 address of the same service
+  platformctl sdn gateway lb vip add --protocol tcp --address 2001:db8:1::10 --port 443 \
+    --backend '[2001:db8:2::5]:8443:2' --backend '[2001:db8:2::6]:8443'`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLBVIPAdd(getFlags(), addTarget, algorithm, addBackends)
 		},
 	}
 	addTarget.register(addCmd)
 	addCmd.Flags().StringVar(&algorithm, "algorithm", "", "Balancing algorithm: hash or round-robin (default: service algorithm)")
-	addCmd.Flags().StringArrayVar(&addBackends, "backend", nil, "Backend as address:port[:weight]; repeatable (required)")
+	addCmd.Flags().StringArrayVar(&addBackends, "backend", nil, "Backend as address:port[:weight], an IPv6 address in brackets; repeatable (required)")
 	requireFlag(addCmd, "backend")
 
 	// vip remove
@@ -205,32 +219,49 @@ Examples:
 		},
 	}
 	setTarget.register(setCmd)
-	setCmd.Flags().StringArrayVar(&setBackends, "backend", nil, "Backend as address:port[:weight]; repeatable (required)")
+	setCmd.Flags().StringArrayVar(&setBackends, "backend", nil, "Backend as address:port[:weight], an IPv6 address in brackets; repeatable (required)")
 	requireFlag(setCmd, "backend")
 
 	cmd.AddCommand(addCmd, removeCmd, getCmd, listCmd, setCmd)
 	return cmd
 }
 
-// parseBackendSpecs converts --backend flag values (address:port[:weight])
-// into proto backends.
+// cutBackendAddress splits a --backend value into the address and the
+// port[:weight] after it. An IPv6 address must be in brackets, which are
+// taken off: without them its last group cannot be told from the port.
+func cutBackendAddress(spec string) (address, rest string, ok bool) {
+	bracketed, ok := strings.CutPrefix(spec, "[")
+	if !ok {
+		return strings.Cut(spec, ":")
+	}
+	address, rest, ok = strings.Cut(bracketed, "]:")
+	if !ok {
+		return "", "", false
+	}
+	addr, err := netip.ParseAddr(address)
+	return address, rest, err == nil && addr.Is6()
+}
+
+// parseBackendSpecs converts --backend flag values (address:port[:weight],
+// with an IPv6 address in brackets) into proto backends.
 func parseBackendSpecs(specs []string) ([]*platformv1.VIPBackend, error) {
 	backends := make([]*platformv1.VIPBackend, 0, len(specs))
 	for _, spec := range specs {
-		parts := strings.Split(spec, ":")
-		if len(parts) < 2 || len(parts) > 3 {
+		address, rest, ok := cutBackendAddress(spec)
+		if !ok {
 			return nil, &ErrInvalidBackendSpec{Spec: spec}
 		}
-		port, err := strconv.ParseUint(parts[1], 10, 16)
+		portText, weightText, weighted := strings.Cut(rest, ":")
+		port, err := strconv.ParseUint(portText, 10, 16)
 		if err != nil || port == 0 {
 			return nil, &ErrInvalidBackendSpec{Spec: spec}
 		}
 		backend := &platformv1.VIPBackend{
-			Address: parts[0],
+			Address: address,
 			Port:    uint32(port),
 		}
-		if len(parts) == 3 {
-			weight, err := strconv.ParseUint(parts[2], 10, 16)
+		if weighted {
+			weight, err := strconv.ParseUint(weightText, 10, 16)
 			if err != nil {
 				return nil, &ErrInvalidBackendSpec{Spec: spec}
 			}
@@ -308,7 +339,8 @@ func runLBVIPRemove(flags *cli.CommonFlags, target *vipTargetFlags) error {
 		return &WrappedError{Msg: "failed to remove VIP", Err: err}
 	}
 
-	fmt.Printf("VIP %s/%s:%d removed successfully\n", target.protocol, target.address, target.port)
+	fmt.Printf("VIP %s/%s removed successfully\n", target.protocol,
+		net.JoinHostPort(target.address, strconv.FormatUint(uint64(target.port), 10)))
 	return nil
 }
 
