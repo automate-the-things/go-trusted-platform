@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaasservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vrf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
@@ -54,14 +56,28 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if a == nil {
 		return nil
 	}
-	return tenantManagerOverSDK(logger, a.QuicBaaSSDKClient(), a.QuicBaaSService(), platformTenantID(a), a.SDNConfig)
+	return tenantManagerOverSDK(logger, a.QuicBaaSSDKClient(), a.QuicBaaSService(), embeddedVRFClaims(a.DAOFactory()), platformTenantID(a), a.SDNConfig)
+}
+
+// embeddedVRFClaims returns the conditional writes of the embedded QuicBaaS
+// server behind factory, or a nil interface on any other backend.
+func embeddedVRFClaims(factory datastore.Factory) vrfClaims {
+	quicbaasFactory, ok := factory.(*platformquicbaas.Factory)
+	if !ok || quicbaasFactory == nil {
+		return nil
+	}
+	if claims := platformquicbaas.NewEntityClaims(quicbaasFactory.EmbeddedServer()); claims != nil {
+		return claims
+	}
+	return nil
 }
 
 // tenantManagerOverSDK builds the manager of platformTenantManager over the
 // platform's SDK client, embedded service, system tenant and SDN
 // configuration. The tenants' limits are kept through svc; a nil svc keeps
-// them in memory.
-func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, svc quicbaasservice.QuicBaaS, systemTenant string, sdnConfig *sdn.Config) *tenant.Manager {
+// them in memory. The VRF numbers are claimed through claims; see vrfKVClient
+// for a nil one.
+func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, svc quicbaasservice.QuicBaaS, claims vrfClaims, systemTenant string, sdnConfig *sdn.Config) *tenant.Manager {
 	if sdk == nil {
 		logger.Warn("platform tenant manager not wired: QuicBaaS SDK client unavailable")
 		return nil
@@ -71,7 +87,7 @@ func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, svc qu
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	network, err := tenantNetworkIdentity(sdk, systemTenant, sdnConfig)
+	network, err := tenantNetworkIdentity(sdk, claims, systemTenant, sdnConfig)
 	if err != nil {
 		// A tenant created without its VRF would not be isolated, so a
 		// broken network configuration serves no tenants at all.
@@ -107,7 +123,7 @@ var errPlatformTenantUnknown = errors.New("the platform tenant is not known, so 
 // no environment configured there is no plan to number VRFs from, and it
 // returns a nil interface. With a plan and no systemTenant it returns
 // errPlatformTenantUnknown: the records would have no tenant to be kept in.
-func tenantNetworkIdentity(sdk quicbaassdk.Client, systemTenant string, cfg *sdn.Config) (tenant.NetworkIdentity, error) {
+func tenantNetworkIdentity(sdk quicbaassdk.Client, claims vrfClaims, systemTenant string, cfg *sdn.Config) (tenant.NetworkIdentity, error) {
 	plan, err := tenantNetworkPlan(cfg)
 	if err != nil || plan == nil {
 		return nil, err
@@ -115,7 +131,7 @@ func tenantNetworkIdentity(sdk quicbaassdk.Client, systemTenant string, cfg *sdn
 	if systemTenant == "" {
 		return nil, errPlatformTenantUnknown
 	}
-	store, err := vrf.NewStore(vrfKVClient{sdk: sdk, systemTenant: systemTenant})
+	store, err := vrf.NewStore(vrfKVClient{sdk: sdk, claims: claims, systemTenant: systemTenant})
 	if err != nil {
 		return nil, err
 	}
@@ -185,42 +201,59 @@ func vrfError(err error) error {
 	return err
 }
 
-// vrfKVClient serves vrf.Client from the platform's SDK client. The
-// allocator's own lock serialises attach and detach inside one daemon, and
-// linearizable reads and writes let the next attach see the last write. That
-// does not cover two daemons over one store: until the store has a
-// conditional write, both can list the same records and pick the same free
-// number.
+// vrfClaims creates and removes the platform's own entities under a condition
+// the store decides, so it holds between daemons.
+type vrfClaims interface {
+	Create(ctx context.Context, entityType string, id uint64, data []byte) (bool, error)
+	CompareAndDelete(ctx context.Context, entityType string, id uint64, expected []byte) (bool, error)
+}
+
+// vrfKVClient serves vrf.Client from the platform's store. It reads through
+// the SDK client, linearizable, and writes through claims, so two daemons
+// over one store never take one number.
+//
+// claims is nil over a remote store, whose transports have no conditional
+// write. The writes then go through the SDK client without a condition: the
+// allocator's own lock covers one daemon, and its reads before and after a
+// create only narrow the time in which two daemons can take one number.
 type vrfKVClient struct {
 	sdk          quicbaassdk.Client
+	claims       vrfClaims
 	systemTenant string
 }
 
 // scoped puts the system tenant in ctx, in place of a tenant the request
-// carries, so every VRF record is in one place.
+// carries, so every VRF record is in one place. The embedded service reads its
+// own tenant key instead and keeps the platform's records under no tenant.
 func (c vrfKVClient) scoped(ctx context.Context) context.Context {
-	return sdktransport.ContextWithTenant(ctx, c.systemTenant)
+	return sdktransport.ContextWithTenant(qbiam.ContextWithTenant(ctx, ""), c.systemTenant)
 }
 
-// Put implements vrf.Client.
-func (c vrfKVClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
+// Create implements vrf.Client.
+func (c vrfKVClient) Create(ctx context.Context, entityType string, id uint64, data []byte) (bool, error) {
+	if c.claims != nil {
+		return c.claims.Create(c.scoped(ctx), entityType, id, data)
+	}
 	_, err := c.sdk.KV().Put(c.scoped(ctx), &service.PutRequest{
 		EntityType:  entityType,
 		ID:          id,
 		Data:        data,
 		Consistency: service.ConsistencyLevelLinearizable,
 	})
-	return err
+	return err == nil, err
 }
 
-// Delete implements vrf.Client.
-func (c vrfKVClient) Delete(ctx context.Context, entityType string, id uint64) error {
+// CompareAndDelete implements vrf.Client.
+func (c vrfKVClient) CompareAndDelete(ctx context.Context, entityType string, id uint64, expected []byte) (bool, error) {
+	if c.claims != nil {
+		return c.claims.CompareAndDelete(c.scoped(ctx), entityType, id, expected)
+	}
 	_, err := c.sdk.KV().Delete(c.scoped(ctx), &service.DeleteRequest{
 		EntityType:  entityType,
 		ID:          id,
 		Consistency: service.ConsistencyLevelLinearizable,
 	})
-	return err
+	return err == nil, err
 }
 
 // List implements vrf.Client.

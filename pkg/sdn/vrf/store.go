@@ -30,25 +30,30 @@ const (
 	listPageSize = 100
 )
 
-// Store keeps the VRF records. A record's key is its L3VNI, so one Put is
-// the commit point of an assignment and there is no second index to drift.
+// Store keeps the VRF records. A record's key is its L3VNI, so the record
+// itself is the claim of its number: one Create is the commit point of an
+// assignment, and no claim can be left behind without its record.
 type Store interface {
-	// Put writes a record under its L3VNI.
-	Put(ctx context.Context, v VRF) error
-	// Delete removes the record of an L3VNI.
-	Delete(ctx context.Context, l3vni uint32) error
+	// Create writes a record under its L3VNI only when that L3VNI has no
+	// record, and reports whether it did. The store decides it, so of two
+	// daemons that create one L3VNI, one is refused.
+	Create(ctx context.Context, v VRF) (bool, error)
+	// Delete removes the record v only while it is stored as v, and reports
+	// whether it did: an L3VNI another tenant holds by now is left alone.
+	Delete(ctx context.Context, v VRF) (bool, error)
 	// List returns every record, of every environment. A record that does
 	// not decode or does not fit is an ErrRecord, never skipped.
 	List(ctx context.Context) ([]VRF, error)
 }
 
 // Client is the narrow set of entity calls the stored implementation needs.
-// The go-quicbaas client satisfies it.
 type Client interface {
-	// Put stores a value with the given entity type and ID.
-	Put(ctx context.Context, entityType string, id uint64, data []byte) error
-	// Delete removes an entity by type and ID.
-	Delete(ctx context.Context, entityType string, id uint64) error
+	// Create stores a value under the entity type and ID only when nothing
+	// is stored there, and reports whether it did.
+	Create(ctx context.Context, entityType string, id uint64, data []byte) (bool, error)
+	// CompareAndDelete removes an entity only while its value is expected,
+	// and reports whether it did.
+	CompareAndDelete(ctx context.Context, entityType string, id uint64, expected []byte) (bool, error)
 	// List retrieves entities a page at a time; an empty next token ends
 	// the list.
 	List(ctx context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error)
@@ -93,27 +98,33 @@ func tenantL3VNI(e uint16, n uint32) (uint32, error) {
 	return p.TenantL3VNI(n)
 }
 
-// Put writes v under its L3VNI.
-func (s *ClientStore) Put(ctx context.Context, v VRF) error {
+// Create writes v under its L3VNI unless that L3VNI has a record.
+func (s *ClientStore) Create(ctx context.Context, v VRF) (bool, error) {
 	if err := s.checkRecord(uint64(v.L3VNI), v); err != nil {
-		return err
+		return false, err
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("vrf: encode record %d: %w", v.L3VNI, err)
+		return false, fmt.Errorf("vrf: encode record %d: %w", v.L3VNI, err)
 	}
-	if err := s.client.Put(ctx, entityType, uint64(v.L3VNI), data); err != nil {
-		return fmt.Errorf("vrf: put record %d: %w", v.L3VNI, err)
+	created, err := s.client.Create(ctx, entityType, uint64(v.L3VNI), data)
+	if err != nil {
+		return false, fmt.Errorf("vrf: create record %d: %w", v.L3VNI, err)
 	}
-	return nil
+	return created, nil
 }
 
-// Delete removes the record of l3vni.
-func (s *ClientStore) Delete(ctx context.Context, l3vni uint32) error {
-	if err := s.client.Delete(ctx, entityType, uint64(l3vni)); err != nil {
-		return fmt.Errorf("vrf: delete record %d: %w", l3vni, err)
+// Delete removes the record v while it is stored as v.
+func (s *ClientStore) Delete(ctx context.Context, v VRF) (bool, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return false, fmt.Errorf("vrf: encode record %d: %w", v.L3VNI, err)
 	}
-	return nil
+	deleted, err := s.client.CompareAndDelete(ctx, entityType, uint64(v.L3VNI), data)
+	if err != nil {
+		return false, fmt.Errorf("vrf: delete record %d: %w", v.L3VNI, err)
+	}
+	return deleted, nil
 }
 
 // List returns every record, following the page marker to the end. A marker
