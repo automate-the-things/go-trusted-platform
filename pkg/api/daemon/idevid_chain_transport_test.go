@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -79,8 +80,22 @@ func TestREST_IDevIDGetChain(t *testing.T) {
 	w := get(f.svc)
 	require.Equal(t, http.StatusOK, w.Code)
 	var resp platformv1.GetIDevIDChainResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NoError(t, protojson.Unmarshal(w.Body.Bytes(), &resp), w.Body.String())
 	f.assertValidChain(t, &resp)
+
+	// The JavaScript SDK reads the fields and the status by these names.
+	var fields struct {
+		Certificates []struct {
+			SubjectCn string `json:"subjectCn"`
+		} `json:"certificates"`
+		Verdict struct {
+			Status string `json:"status"`
+		} `json:"verdict"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &fields))
+	require.Len(t, fields.Certificates, 3)
+	assert.Equal(t, f.device.Subject.CommonName, fields.Certificates[0].SubjectCn)
+	assert.Equal(t, "IDEVID_CHAIN_STATUS_VALID", fields.Verdict.Status)
 
 	assert.Equal(t, http.StatusNotFound, get(newChainFixture(t).svc).Code)
 	assert.Equal(t, http.StatusServiceUnavailable, get(nil).Code)
