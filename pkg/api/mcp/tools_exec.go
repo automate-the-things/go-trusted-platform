@@ -19,8 +19,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
+	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
 
@@ -264,7 +270,21 @@ func (r *ToolRegistry) executeDNSListZones(ctx context.Context, args map[string]
 
 // Device tool execution handlers
 
+// checkNetworkPortArgument refuses a supplied network_port_id that is not a
+// string. The device service decides about strings, so a value it would never
+// see must not pass as an omitted one.
+func checkNetworkPortArgument(args map[string]interface{}) error {
+	value, supplied := args["network_port_id"]
+	if _, ok := value.(string); supplied && !ok {
+		return status.Error(codes.InvalidArgument, "network_port_id must be a string")
+	}
+	return nil
+}
+
 func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 	req := &DeviceRegisterRequest{
 		Serial:     getString(args, "serial"),
 		Model:      getString(args, "model"),
@@ -272,6 +292,8 @@ func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[strin
 		AttestPub:  getString(args, "attest_pub"),
 		AttestCert: getString(args, "attest_cert"),
 		SigningPub: getString(args, "signing_pub"),
+
+		NetworkPortID: getString(args, "network_port_id"),
 	}
 	if req.Serial == "" {
 		return nil, ErrDeviceSerialRequired
@@ -347,6 +369,9 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	if deviceID == "" {
 		return nil, ErrDeviceIDRequired
 	}
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 
 	updates := make(map[string]interface{}, len(deviceUpdateFields))
 	for _, field := range deviceUpdateFields {
@@ -365,10 +390,11 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	return marshalResult(device)
 }
 
-// deviceUpdateFields are the device_update arguments a caller may change.
-// The identity and enrollment set (ek_cert, attest_pub, attest_cert,
-// signing_pub) is server-owned on update — docs/device/api.md §3.3.
-var deviceUpdateFields = []string{"model", "serial"}
+// deviceUpdateFields are the device_update arguments handed to the device
+// service. It refuses a network_port_id other than the stored one. The identity
+// and enrollment set (ek_cert, attest_pub, attest_cert, signing_pub) is
+// server-owned on update — docs/device/api.md §3.3.
+var deviceUpdateFields = []string{"model", "serial", "network_port_id"}
 
 func (r *ToolRegistry) executeDeviceAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	deviceID := getString(args, "device_id")
@@ -841,16 +867,40 @@ func (r *ToolRegistry) executeCAGet(ctx context.Context, args map[string]interfa
 	return marshalResult(cert)
 }
 
-func (r *ToolRegistry) executeCAList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	limit := getInt(args, "limit")
-	cursor := getString(args, "cursor")
-	status := getString(args, "status")
+// caListParams pairs each ca_list argument with the REST query parameter of
+// the same meaning, which certlist reads and, where it must, refuses.
+var caListParams = map[string]string{
+	"page":     "page",
+	"limit":    "limit",
+	"cursor":   "cursor",
+	"status":   "status_filter",
+	"type":     "type_filter",
+	"issuer":   "issuer_filter",
+	"selector": "selector",
+}
 
-	if limit == 0 {
-		limit = 50
+func (r *ToolRegistry) executeCAList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	query := url.Values{}
+	for arg, param := range caListParams {
+		var value string
+		switch v := args[arg].(type) {
+		case nil:
+		case float64:
+			// A JSON number: 'f' keeps a large page out of the exponent form.
+			value = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			value = fmt.Sprint(v)
+		}
+		if value != "" {
+			query.Set(param, value)
+		}
+	}
+	req, err := certlist.RequestFromQuery(query)
+	if err != nil {
+		return nil, err
 	}
 
-	certs, err := r.service.CAList(ctx, limit, cursor, status)
+	certs, err := r.service.CAList(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -1575,7 +1625,7 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 	follow := false
 	stdout := true
 	stderr := true
-	tail := "100"
+	tail := strconv.Itoa(defaultLogTail)
 	timestamps := false
 
 	if _, ok := args["stdout"]; ok {
@@ -1591,11 +1641,24 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 		timestamps = getBool(args, "timestamps")
 	}
 
+	paged, err := logPageAsked(args, "tail")
+	if err != nil {
+		return nil, err
+	}
+	if paged {
+		return r.readContainerLogPage(ctx, id, stdout, stderr, args)
+	}
+
 	logs, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"logs": logs}, nil
+	result, err := encodeLogPage(logs.Page)
+	if err != nil {
+		return nil, err
+	}
+	result["logs"] = logs.Text
+	return result, nil
 }
 
 func (r *ToolRegistry) executeContainerAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {

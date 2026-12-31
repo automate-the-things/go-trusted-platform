@@ -158,10 +158,11 @@ func runTouchedCases(t *testing.T, script string, cases []touchedCase) {
 	}
 }
 
-// TestTouchedFeatures: handbook testing-guidelines.md section 4, ruling 1171.
+// TestTouchedFeatures: handbook testing-guidelines.md section 4.
 // The script names the features of the one table a range touches: nothing
 // for docs, ALL for a shared change or a test directory in no feature.
 func TestTouchedFeatures(t *testing.T) {
+	t.Parallel()
 	runTouchedCases(t, "touched-features.sh", []touchedCase{
 		{name: "docs only", files: map[string]string{"README.md": "# m2\n", "docs/guide.txt": "guide 2\n"}},
 		{name: "alpha only", files: map[string]string{"test/integration/alpha/alpha.go": "package alpha\n\nfunc A() int { return 2 }\n"}, want: []string{"alpha"}},
@@ -221,6 +222,7 @@ func touchedNAT64Setup(t *testing.T) map[string]string {
 // Today the table's nat64 row covers only the host harness, so the script
 // prints lb and sdn and the NAT64 guest tests never run.
 func TestTouchedFeaturesSelectsNAT64GuestSuite(t *testing.T) {
+	t.Parallel()
 	dir, commit := touchedRepo(t)
 	commit(touchedNAT64Setup(t), nil)
 	for _, c := range []touchedCase{
@@ -245,6 +247,7 @@ func TestTouchedFeaturesSelectsNAT64GuestSuite(t *testing.T) {
 // TestTouchedPackages: the script names the changed packages and their
 // direct importers in the module, one ./dir per line for make test-pkg.
 func TestTouchedPackages(t *testing.T) {
+	t.Parallel()
 	runTouchedCases(t, "touched-packages.sh", []touchedCase{
 		{name: "pkg/a and its importer", files: map[string]string{"pkg/a/a.go": "package a\n\nfunc A() int { return 2 }\n"}, want: []string{"./pkg/a", "./pkg/b"}},
 		{name: "pkg/b alone", files: map[string]string{"pkg/b/b.go": "package b\n\nimport \"example.com/m/pkg/a\"\n\nfunc B() int { return a.A() + 1 }\n"}, want: []string{"./pkg/b"}},
@@ -273,6 +276,7 @@ func TestTouchedPackages(t *testing.T) {
 // the importers it has under it; ./... on go.mod, .golangci* or Makefile;
 // nothing on docs only.
 func TestTouchedPackagesScopedTags(t *testing.T) {
+	t.Parallel()
 	const tagged = "//go:build integration\n\npackage tg\n\nimport \"example.com/m/pkg/a\"\n\nfunc T() int { return a.A() }\n"
 	vet := []string{"TOUCHED_TAGS=integration"}
 	lint := []string{"TOUCHED_TAGS="}

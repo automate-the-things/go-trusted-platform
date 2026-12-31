@@ -711,6 +711,151 @@ func TestFilterRemove(t *testing.T) {
 	}
 }
 
+// portConfig is the port form of a node at local4 with the one peer peer4,
+// for TCP port 10809 of server.
+func portConfig(server string) *config.Config {
+	cfg := validConfig()
+	cfg.StaticPeers = []string{peer4}
+	cfg.SinglePort = &config.SinglePortConfig{Server: server, Port: 10809}
+	return cfg
+}
+
+// checkVerdict runs p through chain with no IKE counted so far.
+func (n *fakeNFT) checkVerdict(t *testing.T, name, chain string, p packet, want expr.VerdictKind) {
+	t.Helper()
+	if got := n.verdict(t, chain, p, map[string]int{}); got != want {
+		t.Errorf("%s: %s verdict = %v, want %v", name, chain, got, want)
+	}
+}
+
+// TestFilter_PortFormPassesTheRestOfTheInterface sends what two hosts say
+// to each other beside the port: all of it passes in cleartext, in every
+// chain, on the server and on a client.
+func TestFilter_PortFormPassesTheRestOfTheInterface(t *testing.T) {
+	const beyond = "203.0.113.5"
+	for role, server := range map[string]string{"server": local4, "client": peer4} {
+		_, conn := appliedFilter(t, portConfig(server))
+		for _, tt := range []struct {
+			name string
+			p    packet
+		}{
+			{"DHCP", udp(peer4, local4, 67, 68)},
+			{"HTTP request", tcp(peer4, local4, 40000, 80)},
+			{"HTTP answer", tcp(peer4, local4, 80, 40000)},
+			{"UDP to the port's number", udp(peer4, local4, 40000, 10809)},
+			{"UDP from the port's number", udp(peer4, local4, 10809, 40000)},
+			{"the next port", tcp(peer4, local4, 40000, 10810)},
+			{"ESP", esp(peer4, local4)},
+			{"IKE", udp(peer4, local4, 500, 500)},
+			{"ICMPv6 router advertisement", icmpv6(icmpv6RouterAdv)},
+			{"IPv6 HTTP", tcp("fd00:20::30", "fd00:20::11", 40000, 80)},
+		} {
+			back := tt.p
+			back.src, back.dst, back.sport, back.dport = tt.p.dst, tt.p.src, tt.p.dport, tt.p.sport
+			conn.checkVerdict(t, role+"/"+tt.name, chainInput, tt.p.on("bond0"), expr.VerdictAccept)
+			conn.checkVerdict(t, role+"/"+tt.name, chainOutput, back.out("bond0"), expr.VerdictAccept)
+			conn.checkVerdict(t, role+"/"+tt.name, chainForward, tt.p.on("bond0").out("eth9"), expr.VerdictAccept)
+			conn.checkVerdict(t, role+"/"+tt.name, chainForward, back.on("eth9").out("bond0"), expr.VerdictAccept)
+		}
+		conn.checkVerdict(t, role+"/the port on another interface", chainInput,
+			tcp(peer4, local4, 40000, 10809).on("eth9"), expr.VerdictAccept)
+	}
+
+	// A client's own connections may use the number, and so may other hosts.
+	_, conn := appliedFilter(t, portConfig(peer4))
+	conn.checkVerdict(t, "client/its own port of that number", chainOutput, tcp(local4, peer4, 10809, 443).out("bond0"), expr.VerdictAccept)
+	conn.checkVerdict(t, "client/another host's port", chainOutput, tcp(local4, beyond, 40000, 10809).out("bond0"), expr.VerdictAccept)
+	conn.checkVerdict(t, "client/another host's answer", chainInput, tcp(beyond, local4, 10809, 40000).on("bond0"), expr.VerdictAccept)
+	_, conn = appliedFilter(t, portConfig(local4))
+	conn.checkVerdict(t, "server/a peer's answer from that number", chainInput, tcp(peer4, local4, 10809, 40000).on("bond0"), expr.VerdictAccept)
+}
+
+// TestFilter_PortFormDropsCleartext is the fail-closed contract of the port
+// form: with no SA, as before charon starts and after it stops, no packet of
+// the port passes either way. With one, only what the SA carries does.
+func TestFilter_PortFormDropsCleartext(t *testing.T) {
+	const beyond = "203.0.113.5"
+	accept, drop := expr.VerdictAccept, expr.VerdictDrop
+	request := func(src, dst string) packet { return tcp(src, dst, 40000, 10809) }
+	answer := func(src, dst string) packet { return tcp(src, dst, 10809, 40000) }
+
+	for _, tt := range []struct {
+		name   string
+		server string
+		chain  string
+		p      packet
+	}{
+		{"server/request", local4, chainInput, request(peer4, local4).on("bond0")},
+		{"server/answer", local4, chainOutput, answer(local4, peer4).out("bond0")},
+		{"server/request to another of its addresses", local4, chainInput, request(peer4, "198.51.100.12").on("bond0")},
+		{"server/IPv6 request", local4, chainInput, request("fd00:20::30", "fd00:20::11").on("bond0")},
+		{"server/IPv6 answer", local4, chainOutput, answer("fd00:20::11", "fd00:20::30").out("bond0")},
+		{"server/request routed to a container", local4, chainForward, request(peer4, "172.17.0.2").on("bond0").out("docker0")},
+		{"server/answer routed from a container", local4, chainForward, answer("172.17.0.2", peer4).on("docker0").out("bond0")},
+		{"client/request", peer4, chainOutput, request(local4, peer4).out("bond0")},
+		{"client/request from another of its addresses", peer4, chainOutput, request("198.51.100.12", peer4).out("bond0")},
+		{"client/answer", peer4, chainInput, answer(peer4, local4).on("bond0")},
+		{"client/request routed through it", peer4, chainForward, request(beyond, peer4).on("eth9").out("bond0")},
+		{"client/answer routed through it", peer4, chainForward, answer(peer4, beyond).on("bond0").out("eth9")},
+	} {
+		f, conn := appliedFilter(t, portConfig(tt.server))
+		conn.checkVerdict(t, tt.name, tt.chain, tt.p, drop)
+		conn.checkVerdict(t, tt.name+" in an SA", tt.chain, tt.p.decrypted().encrypted(), accept)
+
+		// An evicted peer's packets are dropped in an SA too.
+		peer := tt.p.dst
+		if tt.p.iif == "bond0" {
+			peer = tt.p.src
+		}
+		if peer.Is4() {
+			if err := f.Drop(context.Background(), peer); err != nil {
+				t.Fatalf("Drop: %v", err)
+			}
+			conn.checkVerdict(t, tt.name+" of an evicted peer", tt.chain, tt.p.decrypted().encrypted(), drop)
+		}
+	}
+
+	// In and out by the fabric: having been decrypted does not excuse
+	// leaving in cleartext.
+	_, conn := appliedFilter(t, portConfig(peer4))
+	conn.checkVerdict(t, "decrypted, then routed out in cleartext", chainForward,
+		request("198.51.100.77", peer4).on("bond0").out("bond0").decrypted(), drop)
+
+	f, conn := appliedFilter(t, portConfig(local4))
+	if err := f.Drop(context.Background(), addr(peer4)); err != nil {
+		t.Fatalf("Drop: %v", err)
+	}
+	for _, tt := range []struct {
+		name string
+		p    packet
+		want expr.VerdictKind
+	}{
+		{"ESP", esp(peer4, local4), drop},
+		{"IKE", udp(peer4, local4, 500, 500), drop},
+		{"IKE NAT-T port", udp(peer4, local4, 4500, 4500), drop},
+		{"HTTP", tcp(peer4, local4, 40000, 80), accept},
+	} {
+		back := tt.p
+		back.src, back.dst, back.sport, back.dport = tt.p.dst, tt.p.src, tt.p.dport, tt.p.sport
+		conn.checkVerdict(t, "evicted/"+tt.name, chainInput, tt.p.on("bond0"), tt.want)
+		conn.checkVerdict(t, "evicted/"+tt.name, chainOutput, back.out("bond0"), tt.want)
+	}
+
+	// IKE keeps its rate, and no other source port gets around it.
+	_, conn = appliedFilter(t, portConfig(local4))
+	meters := map[string]int{}
+	ike := udp(peer4, local4, 500, 500).on("bond0")
+	for i := range 2 * config.DefaultIKERate {
+		if got := conn.verdict(t, chainInput, ike, meters); got != accept {
+			t.Fatalf("IKE packet %d within the burst: verdict = %v", i, got)
+		}
+	}
+	if got := conn.verdict(t, chainInput, ike, meters); got != drop {
+		t.Errorf("IKE over the burst: verdict = %v, want drop", got)
+	}
+	conn.checkVerdict(t, "IKE from another port", chainInput, udp(peer4, local4, 40000, 500).on("bond0"), drop)
+}
+
 func TestNewFilterRejects(t *testing.T) {
 	invalid := validConfig()
 	invalid.FabricInterface = ""

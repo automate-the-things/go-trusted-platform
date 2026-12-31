@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/publicnames"
 )
 
@@ -52,16 +53,74 @@ var publicNamesOwners = []publicNamesOwner{
 
 // TestPublicNames_EachKindMatchesItsFile keeps the files of public names
 // and the tests that compare them with the code together: each kind has a
-// file, each file an owner whose test CI runs, and each owner its file.
+// file, each file an owner whose test CI runs, and each owner its file. After
+// the freeze it also compares each file with the one of the last release.
 //
 // Public surface guard: public-names.
 func TestPublicNames_EachKindMatchesItsFile(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	ci, err := loadCITestFilter(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reportProblems(t, checkPublicNames(root, publicNamesOwners, ci))
+	testutil.CheckReleasedGolden(t, "public-names", publicNamesFacts, publicnames.Dir+"/*/*.golden")
+}
+
+// publicNamesFacts reads a file of public names: each name keeps its type. A
+// default promises nothing.
+func publicNamesFacts(text string) (testutil.SurfaceFacts, error) {
+	facts := testutil.SurfaceFacts{Keeps: map[string]string{}}
+	for _, e := range publicnames.Parse(text) {
+		facts.Keeps[e.Name] = e.Type
+	}
+	return facts, nil
+}
+
+// TestReleasedNames compares files of public names with those of the last
+// release after the freeze: a removed name, a changed type and a removed file
+// fail; an added name and a changed default pass.
+func TestReleasedNames(t *testing.T) {
+	names := func(entries ...publicnames.Entry) string {
+		text, err := publicnames.Render(publicnames.KindConfigKeys, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	port := publicnames.Entry{Name: "a.port", Type: "int", Default: "1"}
+	host := publicnames.Entry{Name: "a.host", Type: "string"}
+	const golden = publicnames.Dir + "/configuration-keys/x.golden"
+	for _, tc := range []struct {
+		name, now, want string
+	}{
+		{"unchanged", names(port, host), ""},
+		{"added", names(port, host, publicnames.Entry{Name: "a.path", Type: "string"}), ""},
+		{"default", names(publicnames.Entry{Name: "a.port", Type: "int", Default: "2"}, host), ""},
+		{"removed", names(port), "removed: a.host string"},
+		{"type", names(publicnames.Entry{Name: "a.port", Type: "string", Default: "1"}, host), `changed: a.port: was "int", is "string"`},
+		{"file removed", "", "the last release has it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				publicSurfaceListPath:               "frozen: true\nguards:\n  - id: public-names\n",
+				testutil.ReleasedGoldenPath(golden): names(port, host),
+			}
+			if tc.now != "" {
+				files[golden] = tc.now
+			}
+			problems, err := testutil.CompareReleasedGolden(writeFixture(t, files), "public-names", publicNamesFacts, publicnames.Dir+"/*/*.golden")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				reportProblems(t, problems)
+				return
+			}
+			requireProblem(t, problems, golden+": "+tc.want)
+		})
+	}
 }
 
 func TestPublicNames_ReportsAMissingFileOrTest(t *testing.T) {
@@ -116,6 +175,7 @@ func TestPublicNames_ReportsAMissingFileOrTest(t *testing.T) {
 // builds an audit event for the go-quicbaas SDK. The owner's test lists the
 // one event its package builds, so another builder needs a listed name too.
 func TestPublicNames_EveryAuditRecordHasAnOwner(t *testing.T) {
+	t.Parallel()
 	literals, err := publicnames.Literals("github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam", "AuditEvent")
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +289,10 @@ func checkPublicNames(root string, owners []publicNamesOwner, ci ciTestFilter) [
 	}
 	for _, f := range files {
 		rel := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
+		// The last release's file is compared by the guard, not by an owner.
+		if testutil.IsReleasedGolden(rel) {
+			continue
+		}
 		if !owned[rel] {
 			problems = append(problems, rel+": no owner's test compares it with the code")
 		}

@@ -128,6 +128,12 @@ platformctl kms secrets store db-password --value "$(openssl rand -base64 32)" \
 platformctl kms secrets policy set db-password --interval 24h --retain-versions 10
 ```
 
+**A secret belongs to your tenant.** You read, list, change and delete the
+secrets of the tenant you signed in to, and another tenant can use the same name
+for a secret of its own. A name that only another tenant holds answers
+`NotFound`. The REST routes above are for administrators of the system tenant;
+callers of other tenants use gRPC, QUIC or MCP.
+
 ---
 
 ## Data encryption keys

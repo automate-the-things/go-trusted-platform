@@ -12,8 +12,9 @@
 // over that socket with SO_PEERCRED as the only authentication: the child
 // admits the supervisor (uid 0) on ProcessControlService and DatapathService,
 // the supervisor plus the parser uid on VPNPlaneService (the `wireguard`
-// process only), and the supervisor plus the platform uids on
-// GatewayServicesService.
+// process only), the supervisor plus the platform uids on
+// GatewayServicesService, and on RouteService (the `rib` process only) the
+// route producers, with the supervisor for ListRoutes alone.
 //
 // Structured gateway documents ride as JSON: gwstate.Snapshot and
 // gwstate.DesiredConfig (pkg/sdn/gateway/state) are the one schema the
@@ -604,6 +605,12 @@ const (
 	GatewayServicesService_PerfFlows_FullMethodName      = "/gatewayd.ipc.v1.GatewayServicesService/PerfFlows"
 	GatewayServicesService_PerfDatapath_FullMethodName   = "/gatewayd.ipc.v1.GatewayServicesService/PerfDatapath"
 	GatewayServicesService_PerfConntrack_FullMethodName  = "/gatewayd.ipc.v1.GatewayServicesService/PerfConntrack"
+	GatewayServicesService_BGPStatus_FullMethodName      = "/gatewayd.ipc.v1.GatewayServicesService/BGPStatus"
+	GatewayServicesService_BGPPeers_FullMethodName       = "/gatewayd.ipc.v1.GatewayServicesService/BGPPeers"
+	GatewayServicesService_BGPPrefixes_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPPrefixes"
+	GatewayServicesService_BGPAnnounce_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPAnnounce"
+	GatewayServicesService_BGPWithdraw_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPWithdraw"
+	GatewayServicesService_RoutingProcess_FullMethodName = "/gatewayd.ipc.v1.GatewayServicesService/RoutingProcess"
 )
 
 // GatewayServicesServiceClient is the client API for GatewayServicesService service.
@@ -611,7 +618,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -640,6 +648,24 @@ type GatewayServicesServiceClient interface {
 	PerfDatapath(ctx context.Context, in *PerfDatapathRequest, opts ...grpc.CallOption) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(ctx context.Context, in *PerfConntrackRequest, opts ...grpc.CallOption) (*PerfConntrackResponse, error)
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
+	BGPStatus(ctx context.Context, in *BGPStatusRequest, opts ...grpc.CallOption) (*BGPStatusResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error)
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error)
+	// BGPAnnounce originates a prefix from the speaker.
+	BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error)
+	// BGPWithdraw withdraws a prefix the speaker originates.
+	BGPWithdraw(ctx context.Context, in *BGPWithdrawRequest, opts ...grpc.CallOption) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error)
 }
 
 type gatewayServicesServiceClient struct {
@@ -750,12 +776,91 @@ func (c *gatewayServicesServiceClient) PerfConntrack(ctx context.Context, in *Pe
 	return out, nil
 }
 
+func (c *gatewayServicesServiceClient) BGPStatus(ctx context.Context, in *BGPStatusRequest, opts ...grpc.CallOption) (*BGPStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPStatusResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[0], GatewayServicesService_BGPPeers_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BGPPeersRequest, BGPPeersResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersClient = grpc.ServerStreamingClient[BGPPeersResponse]
+
+func (c *gatewayServicesServiceClient) BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[1], GatewayServicesService_BGPPrefixes_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BGPPrefixesRequest, BGPPrefixesResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesClient = grpc.ServerStreamingClient[BGPPrefixesResponse]
+
+func (c *gatewayServicesServiceClient) BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPAnnounceResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPAnnounce_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) BGPWithdraw(ctx context.Context, in *BGPWithdrawRequest, opts ...grpc.CallOption) (*BGPWithdrawResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BGPWithdrawResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_BGPWithdraw_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *gatewayServicesServiceClient) RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingProcessResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_RoutingProcess_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GatewayServicesServiceServer is the server API for GatewayServicesService service.
 // All implementations must embed UnimplementedGatewayServicesServiceServer
 // for forward compatibility.
 //
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -784,6 +889,24 @@ type GatewayServicesServiceServer interface {
 	PerfDatapath(context.Context, *PerfDatapathRequest) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(context.Context, *PerfConntrackRequest) (*PerfConntrackResponse, error)
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
+	BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error
+	// BGPAnnounce originates a prefix from the speaker.
+	BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error)
+	// BGPWithdraw withdraws a prefix the speaker originates.
+	BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error)
 	mustEmbedUnimplementedGatewayServicesServiceServer()
 }
 
@@ -823,6 +946,24 @@ func (UnimplementedGatewayServicesServiceServer) PerfDatapath(context.Context, *
 }
 func (UnimplementedGatewayServicesServiceServer) PerfConntrack(context.Context, *PerfConntrackRequest) (*PerfConntrackResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PerfConntrack not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPStatus not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPeers not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPrefixes not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPAnnounce not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BGPWithdraw not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RoutingProcess not implemented")
 }
 func (UnimplementedGatewayServicesServiceServer) mustEmbedUnimplementedGatewayServicesServiceServer() {
 }
@@ -1026,6 +1167,100 @@ func _GatewayServicesService_PerfConntrack_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _GatewayServicesService_BGPStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPStatus(ctx, req.(*BGPStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_BGPPeers_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPeersRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(GatewayServicesServiceServer).BGPPeers(m, &grpc.GenericServerStream[BGPPeersRequest, BGPPeersResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersServer = grpc.ServerStreamingServer[BGPPeersResponse]
+
+func _GatewayServicesService_BGPPrefixes_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPrefixesRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(GatewayServicesServiceServer).BGPPrefixes(m, &grpc.GenericServerStream[BGPPrefixesRequest, BGPPrefixesResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesServer = grpc.ServerStreamingServer[BGPPrefixesResponse]
+
+func _GatewayServicesService_BGPAnnounce_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPAnnounceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPAnnounce(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPAnnounce_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPAnnounce(ctx, req.(*BGPAnnounceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_BGPWithdraw_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BGPWithdrawRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).BGPWithdraw(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_BGPWithdraw_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).BGPWithdraw(ctx, req.(*BGPWithdrawRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _GatewayServicesService_RoutingProcess_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutingProcessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_RoutingProcess_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, req.(*RoutingProcessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // GatewayServicesService_ServiceDesc is the grpc.ServiceDesc for GatewayServicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1073,7 +1308,402 @@ var GatewayServicesService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "PerfConntrack",
 			Handler:    _GatewayServicesService_PerfConntrack_Handler,
 		},
+		{
+			MethodName: "BGPStatus",
+			Handler:    _GatewayServicesService_BGPStatus_Handler,
+		},
+		{
+			MethodName: "BGPAnnounce",
+			Handler:    _GatewayServicesService_BGPAnnounce_Handler,
+		},
+		{
+			MethodName: "BGPWithdraw",
+			Handler:    _GatewayServicesService_BGPWithdraw_Handler,
+		},
+		{
+			MethodName: "RoutingProcess",
+			Handler:    _GatewayServicesService_RoutingProcess_Handler,
+		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "BGPPeers",
+			Handler:       _GatewayServicesService_BGPPeers_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "BGPPrefixes",
+			Handler:       _GatewayServicesService_BGPPrefixes_Handler,
+			ServerStreams: true,
+		},
+	},
+	Metadata: "ipc.proto",
+}
+
+const (
+	RouteService_Register_FullMethodName       = "/gatewayd.ipc.v1.RouteService/Register"
+	RouteService_SyncRoutes_FullMethodName     = "/gatewayd.ipc.v1.RouteService/SyncRoutes"
+	RouteService_AddRoutes_FullMethodName      = "/gatewayd.ipc.v1.RouteService/AddRoutes"
+	RouteService_WithdrawRoutes_FullMethodName = "/gatewayd.ipc.v1.RouteService/WithdrawRoutes"
+	RouteService_EndOfSync_FullMethodName      = "/gatewayd.ipc.v1.RouteService/EndOfSync"
+	RouteService_WatchInstalled_FullMethodName = "/gatewayd.ipc.v1.RouteService/WatchInstalled"
+	RouteService_ListRoutes_FullMethodName     = "/gatewayd.ipc.v1.RouteService/ListRoutes"
+)
+
+// RouteServiceClient is the client API for RouteService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// RouteService is how the route producers hand their routes to the `rib`
+// process, the only one that writes kernel routes and rules
+// (pkg/sdn/gateway/rib). The producer is the registered identity of the
+// connection, looked up in the class table, and no request names one. A
+// producer reads and changes only its own routes.
+type RouteServiceClient interface {
+	// Register opens the producer's session: every route and rule rib holds
+	// for it is stale until the producer sends it again.
+	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
+	// SyncRoutes makes the request the producer's whole set of one table. A
+	// set too large for one message goes in several AddRoutes, then EndOfSync.
+	SyncRoutes(ctx context.Context, in *SyncRoutesRequest, opts ...grpc.CallOption) (*SyncRoutesResponse, error)
+	// AddRoutes adds or changes routes and rules.
+	AddRoutes(ctx context.Context, in *AddRoutesRequest, opts ...grpc.CallOption) (*AddRoutesResponse, error)
+	// WithdrawRoutes removes routes and rules. One the producer does not hold
+	// is left alone, another producer's included.
+	WithdrawRoutes(ctx context.Context, in *WithdrawRoutesRequest, opts ...grpc.CallOption) (*WithdrawRoutesResponse, error)
+	// EndOfSync removes the producer's routes and rules that are still stale.
+	EndOfSync(ctx context.Context, in *EndOfSyncRequest, opts ...grpc.CallOption) (*EndOfSyncResponse, error)
+	// WatchInstalled sends every route rib holds for the producer, then an end
+	// marker, then each change.
+	WatchInstalled(ctx context.Context, in *WatchInstalledRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchInstalledResponse], error)
+	// ListRoutes returns the routes of every producer. Supervisor-only.
+	ListRoutes(ctx context.Context, in *ListRoutesRequest, opts ...grpc.CallOption) (*ListRoutesResponse, error)
+}
+
+type routeServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewRouteServiceClient(cc grpc.ClientConnInterface) RouteServiceClient {
+	return &routeServiceClient{cc}
+}
+
+func (c *routeServiceClient) Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterResponse)
+	err := c.cc.Invoke(ctx, RouteService_Register_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routeServiceClient) SyncRoutes(ctx context.Context, in *SyncRoutesRequest, opts ...grpc.CallOption) (*SyncRoutesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncRoutesResponse)
+	err := c.cc.Invoke(ctx, RouteService_SyncRoutes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routeServiceClient) AddRoutes(ctx context.Context, in *AddRoutesRequest, opts ...grpc.CallOption) (*AddRoutesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddRoutesResponse)
+	err := c.cc.Invoke(ctx, RouteService_AddRoutes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routeServiceClient) WithdrawRoutes(ctx context.Context, in *WithdrawRoutesRequest, opts ...grpc.CallOption) (*WithdrawRoutesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WithdrawRoutesResponse)
+	err := c.cc.Invoke(ctx, RouteService_WithdrawRoutes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routeServiceClient) EndOfSync(ctx context.Context, in *EndOfSyncRequest, opts ...grpc.CallOption) (*EndOfSyncResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndOfSyncResponse)
+	err := c.cc.Invoke(ctx, RouteService_EndOfSync_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *routeServiceClient) WatchInstalled(ctx context.Context, in *WatchInstalledRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchInstalledResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &RouteService_ServiceDesc.Streams[0], RouteService_WatchInstalled_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchInstalledRequest, WatchInstalledResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RouteService_WatchInstalledClient = grpc.ServerStreamingClient[WatchInstalledResponse]
+
+func (c *routeServiceClient) ListRoutes(ctx context.Context, in *ListRoutesRequest, opts ...grpc.CallOption) (*ListRoutesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRoutesResponse)
+	err := c.cc.Invoke(ctx, RouteService_ListRoutes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RouteServiceServer is the server API for RouteService service.
+// All implementations must embed UnimplementedRouteServiceServer
+// for forward compatibility.
+//
+// RouteService is how the route producers hand their routes to the `rib`
+// process, the only one that writes kernel routes and rules
+// (pkg/sdn/gateway/rib). The producer is the registered identity of the
+// connection, looked up in the class table, and no request names one. A
+// producer reads and changes only its own routes.
+type RouteServiceServer interface {
+	// Register opens the producer's session: every route and rule rib holds
+	// for it is stale until the producer sends it again.
+	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
+	// SyncRoutes makes the request the producer's whole set of one table. A
+	// set too large for one message goes in several AddRoutes, then EndOfSync.
+	SyncRoutes(context.Context, *SyncRoutesRequest) (*SyncRoutesResponse, error)
+	// AddRoutes adds or changes routes and rules.
+	AddRoutes(context.Context, *AddRoutesRequest) (*AddRoutesResponse, error)
+	// WithdrawRoutes removes routes and rules. One the producer does not hold
+	// is left alone, another producer's included.
+	WithdrawRoutes(context.Context, *WithdrawRoutesRequest) (*WithdrawRoutesResponse, error)
+	// EndOfSync removes the producer's routes and rules that are still stale.
+	EndOfSync(context.Context, *EndOfSyncRequest) (*EndOfSyncResponse, error)
+	// WatchInstalled sends every route rib holds for the producer, then an end
+	// marker, then each change.
+	WatchInstalled(*WatchInstalledRequest, grpc.ServerStreamingServer[WatchInstalledResponse]) error
+	// ListRoutes returns the routes of every producer. Supervisor-only.
+	ListRoutes(context.Context, *ListRoutesRequest) (*ListRoutesResponse, error)
+	mustEmbedUnimplementedRouteServiceServer()
+}
+
+// UnimplementedRouteServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedRouteServiceServer struct{}
+
+func (UnimplementedRouteServiceServer) Register(context.Context, *RegisterRequest) (*RegisterResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Register not implemented")
+}
+func (UnimplementedRouteServiceServer) SyncRoutes(context.Context, *SyncRoutesRequest) (*SyncRoutesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncRoutes not implemented")
+}
+func (UnimplementedRouteServiceServer) AddRoutes(context.Context, *AddRoutesRequest) (*AddRoutesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddRoutes not implemented")
+}
+func (UnimplementedRouteServiceServer) WithdrawRoutes(context.Context, *WithdrawRoutesRequest) (*WithdrawRoutesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WithdrawRoutes not implemented")
+}
+func (UnimplementedRouteServiceServer) EndOfSync(context.Context, *EndOfSyncRequest) (*EndOfSyncResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EndOfSync not implemented")
+}
+func (UnimplementedRouteServiceServer) WatchInstalled(*WatchInstalledRequest, grpc.ServerStreamingServer[WatchInstalledResponse]) error {
+	return status.Error(codes.Unimplemented, "method WatchInstalled not implemented")
+}
+func (UnimplementedRouteServiceServer) ListRoutes(context.Context, *ListRoutesRequest) (*ListRoutesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRoutes not implemented")
+}
+func (UnimplementedRouteServiceServer) mustEmbedUnimplementedRouteServiceServer() {}
+func (UnimplementedRouteServiceServer) testEmbeddedByValue()                      {}
+
+// UnsafeRouteServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to RouteServiceServer will
+// result in compilation errors.
+type UnsafeRouteServiceServer interface {
+	mustEmbedUnimplementedRouteServiceServer()
+}
+
+func RegisterRouteServiceServer(s grpc.ServiceRegistrar, srv RouteServiceServer) {
+	// If the following call panics, it indicates UnimplementedRouteServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&RouteService_ServiceDesc, srv)
+}
+
+func _RouteService_Register_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).Register(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_Register_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).Register(ctx, req.(*RegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RouteService_SyncRoutes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncRoutesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).SyncRoutes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_SyncRoutes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).SyncRoutes(ctx, req.(*SyncRoutesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RouteService_AddRoutes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddRoutesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).AddRoutes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_AddRoutes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).AddRoutes(ctx, req.(*AddRoutesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RouteService_WithdrawRoutes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WithdrawRoutesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).WithdrawRoutes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_WithdrawRoutes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).WithdrawRoutes(ctx, req.(*WithdrawRoutesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RouteService_EndOfSync_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndOfSyncRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).EndOfSync(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_EndOfSync_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).EndOfSync(ctx, req.(*EndOfSyncRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RouteService_WatchInstalled_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchInstalledRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(RouteServiceServer).WatchInstalled(m, &grpc.GenericServerStream[WatchInstalledRequest, WatchInstalledResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RouteService_WatchInstalledServer = grpc.ServerStreamingServer[WatchInstalledResponse]
+
+func _RouteService_ListRoutes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRoutesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RouteServiceServer).ListRoutes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RouteService_ListRoutes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RouteServiceServer).ListRoutes(ctx, req.(*ListRoutesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// RouteService_ServiceDesc is the grpc.ServiceDesc for RouteService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var RouteService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "gatewayd.ipc.v1.RouteService",
+	HandlerType: (*RouteServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Register",
+			Handler:    _RouteService_Register_Handler,
+		},
+		{
+			MethodName: "SyncRoutes",
+			Handler:    _RouteService_SyncRoutes_Handler,
+		},
+		{
+			MethodName: "AddRoutes",
+			Handler:    _RouteService_AddRoutes_Handler,
+		},
+		{
+			MethodName: "WithdrawRoutes",
+			Handler:    _RouteService_WithdrawRoutes_Handler,
+		},
+		{
+			MethodName: "EndOfSync",
+			Handler:    _RouteService_EndOfSync_Handler,
+		},
+		{
+			MethodName: "ListRoutes",
+			Handler:    _RouteService_ListRoutes_Handler,
+		},
+	},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "WatchInstalled",
+			Handler:       _RouteService_WatchInstalled_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "ipc.proto",
 }

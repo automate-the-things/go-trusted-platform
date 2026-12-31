@@ -917,6 +917,7 @@ func TestNewInstaller_FIPSPropagation(t *testing.T) {
 			OS:   OSAlpine,
 			FIPS: true,
 		},
+		SeedTrustKey: "/etc/platform/seed-trust.pem",
 	}
 
 	inst, err := NewInstaller(logger, config)

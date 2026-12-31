@@ -41,6 +41,7 @@ import (
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
@@ -725,8 +726,8 @@ func TestCAGRPCService_ListCertificates_Pagination(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if resp.Pagination.PageSize != caMaxPageSize {
-			t.Errorf("expected page size %d, got %d", caMaxPageSize, resp.Pagination.PageSize)
+		if resp.Pagination.PageSize != certlist.MaxPageSize {
+			t.Errorf("expected page size %d, got %d", certlist.MaxPageSize, resp.Pagination.PageSize)
 		}
 	})
 }

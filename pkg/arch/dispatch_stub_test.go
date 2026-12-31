@@ -62,8 +62,8 @@ type stubException struct {
 // and lower stubExceptionCeiling to the new length. Never add an entry for a
 // new stub — implement the operation instead.
 var stubExceptions = []stubException{
-	{"gRPC PlatformIAMService/CreateToken", "pkg/api/daemon/iam_grpc_service.go:1008", "token issuance runs through go-quicbaas OIDC flows; RPC answers Unimplemented"},
-	{"gRPC PlatformIAMService/RevokeToken", "pkg/api/daemon/iam_grpc_service.go:1015", "token revocation runs through go-quicbaas OIDC flows; RPC answers Unimplemented"},
+	{"gRPC PlatformIAMService/CreateToken", "pkg/api/daemon/iam_grpc_service.go:1144", "token issuance runs through go-quicbaas OIDC flows; RPC answers Unimplemented"},
+	{"gRPC PlatformIAMService/RevokeToken", "pkg/api/daemon/iam_grpc_service.go:1151", "token revocation runs through go-quicbaas OIDC flows; RPC answers Unimplemented"},
 	{"QUIC quicwire.OpIAMTokenCreate", "pkg/api/daemon/quic_iam.go:137", "QUIC parity with the OIDC-only gRPC CreateToken"},
 	{"QUIC quicwire.OpIAMTokenRevoke", "pkg/api/daemon/quic_iam.go:139", "QUIC parity with the OIDC-only gRPC RevokeToken"},
 }
@@ -385,6 +385,7 @@ func findingAt(findings []dispatchFinding, op, at string) bool {
 
 // TestDispatchedOperationsReachRealImplementations is the check itself.
 func TestDispatchedOperationsReachRealImplementations(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	cfg := servedDispatchConfig(root, modulePath(t, root), servedBuildTags(t))
 	rep := runDispatchCheck(cfg)
@@ -836,6 +837,7 @@ func probeModule(t *testing.T, root string) {
 // changes, and never replays a run that read a makefile outside the module
 // root.
 func TestMakeRun_CacheRerunsOnMakefileEdit(t *testing.T) {
+	t.Parallel()
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("go not on PATH: %v", err)

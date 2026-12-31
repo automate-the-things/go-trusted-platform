@@ -197,7 +197,7 @@ func (c *jsonSecretsClient) Delete(_ context.Context, path string) error {
 func storeTestSecrets(t *testing.T, adapter *SecretsServerAdapter, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		_, err := adapter.StoreSecret(context.Background(), &pb.StoreSecretRequest{SecretId: id, Data: []byte("value-" + id)})
+		_, err := adapter.StoreSecret(tokenCallerContext("tenant-a"), &pb.StoreSecretRequest{SecretId: id, Data: []byte("value-" + id)})
 		require.NoError(t, err)
 	}
 }
@@ -237,7 +237,7 @@ func TestSecretsServerAdapter_GetSecret_JSONTransportRoundTrip(t *testing.T) {
 	adapter := NewSecretsServerAdapter(newJSONSecretsClient(), slog.Default())
 	storeTestSecrets(t, adapter, "db/password")
 
-	resp, err := adapter.GetSecret(context.Background(), &pb.GetSecretRequest{SecretId: "db/password"})
+	resp, err := adapter.GetSecret(tokenCallerContext("tenant-a"), &pb.GetSecretRequest{SecretId: "db/password"})
 
 	require.NoError(t, err)
 	assert.Equal(t, []byte("value-db/password"), resp.GetData())
@@ -249,7 +249,7 @@ func TestSecretsServerAdapter_GetSecret_UndecodableData(t *testing.T) {
 	client.store["bad"] = []byte(`{"_raw":"%%%"}`)
 	adapter := NewSecretsServerAdapter(client, slog.Default())
 
-	_, err := adapter.GetSecret(context.Background(), &pb.GetSecretRequest{SecretId: "bad"})
+	_, err := adapter.GetSecret(tokenCallerContext("tenant-a"), &pb.GetSecretRequest{SecretId: "bad"})
 
 	assert.Equal(t, codes.DataLoss, status.Code(err))
 }
@@ -349,7 +349,7 @@ func TestSecretsServerAdapter_GetSecret_StoredPayloadReadError(t *testing.T) {
 func TestSecretsServerAdapter_ListSecrets_Pages(t *testing.T) {
 	adapter := NewSecretsServerAdapter(newJSONSecretsClient(), slog.Default())
 	storeTestSecrets(t, adapter, "c", "a", "b")
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	first, err := adapter.ListSecrets(ctx, &pb.ListSecretsRequest{Limit: 2})
 	require.NoError(t, err)
@@ -371,11 +371,11 @@ func TestSecretsServerAdapter_ListSecrets_Errors(t *testing.T) {
 	client := newJSONSecretsClient()
 	adapter := NewSecretsServerAdapter(client, slog.Default())
 
-	_, err := adapter.ListSecrets(context.Background(), &pb.ListSecretsRequest{Cursor: "not-a-number"})
+	_, err := adapter.ListSecrets(tokenCallerContext("tenant-a"), &pb.ListSecretsRequest{Cursor: "not-a-number"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 
 	client.listErr = errJSONSecretsList
-	_, err = adapter.ListSecrets(context.Background(), &pb.ListSecretsRequest{})
+	_, err = adapter.ListSecrets(tokenCallerContext("tenant-a"), &pb.ListSecretsRequest{})
 	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
@@ -384,7 +384,7 @@ func TestSecretsServerAdapter_DeleteSecret_ReportsDeleted(t *testing.T) {
 	adapter := NewSecretsServerAdapter(client, slog.Default())
 	storeTestSecrets(t, adapter, "gone")
 
-	resp, err := adapter.DeleteSecret(context.Background(), &pb.DeleteSecretRequest{SecretId: "gone"})
+	resp, err := adapter.DeleteSecret(tokenCallerContext("tenant-a"), &pb.DeleteSecretRequest{SecretId: "gone"})
 
 	require.NoError(t, err)
 	assert.True(t, resp.GetDeleted())
@@ -395,7 +395,7 @@ func TestSecretsServerAdapter_DeleteSecret_ReportsDeleted(t *testing.T) {
 func TestSecretsServerAdapter_GetSecretsByPrefix(t *testing.T) {
 	adapter := NewSecretsServerAdapter(newJSONSecretsClient(), slog.Default())
 	storeTestSecrets(t, adapter, "app/a", "app/b", "other/c")
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	withData, err := adapter.GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{Prefix: "app/", IncludeData: true})
 	require.NoError(t, err)
@@ -445,7 +445,7 @@ func (c *unservedSecretsClient) GetRotationPolicy(context.Context, string) (*sec
 // wire, not Internal or NotFound, so a caller can tell the declared gap from
 // a failure.
 func TestSecretsServerAdapter_UnservedMethodsAnswerUnimplemented(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	adapter := NewSecretsServerAdapter(&unservedSecretsClient{}, slog.Default())
 
 	_, err := adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: "db/pw", NewData: []byte("x")})
@@ -462,7 +462,7 @@ func TestSecretsServerAdapter_UnservedMethodsAnswerUnimplemented(t *testing.T) {
 }
 
 func TestSecretsServerAdapter_GetSecretsByPrefix_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	_, err := NewSecretsServerAdapter(nil, slog.Default()).GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))

@@ -127,6 +127,10 @@ func testTPMReadOnly(t *testing.T, ctx context.Context, cmd TPMCommands) {
 	t.Run("EventLog", func(t *testing.T) {
 		testEventLog(t, ctx, cmd)
 	})
+
+	t.Run("IDevIDChain", func(t *testing.T) {
+		testIDevIDChain(t, ctx, cmd)
+	})
 }
 
 // testTPMLifecycle clears the TPM, creates the EK and SRK on the cleared
@@ -423,6 +427,19 @@ func testEventLog(t *testing.T, ctx context.Context, cmd TPMCommands) {
 		}
 		require.NotNil(t, result, "Result should not be nil")
 	})
+}
+
+// testIDevIDChain reads the IDevID certificate chain. The suite's daemon
+// holds no IDevID certificate (TestIdentityCLI pins that), so every transport
+// refuses with the service's reason: there is no device certificate to begin
+// a chain with. An unmapped route, opcode or tool fails with another reason.
+func testIDevIDChain(t *testing.T, ctx context.Context, cmd TPMCommands) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	chain, err := cmd.IDevIDChain(testCtx)
+	require.ErrorContains(t, err, "IDevID certificate not found")
+	assert.Nil(t, chain)
 }
 
 // =============================================================================

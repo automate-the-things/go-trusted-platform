@@ -25,6 +25,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 )
 
+// backendRefusals are the load balancer's refusals of a VIP's backends that
+// every transport reports as the caller's error.
+var backendRefusals = []error{loadbalancer.ErrBackendFamily, loadbalancer.ErrBackendInUse}
+
 // seededLB returns a fake LB pre-populated with one VIP.
 func seededLB(t *testing.T) *fakeGatewayLB {
 	t.Helper()
@@ -163,6 +167,26 @@ func TestRESTGatewayLBAdapterErrors(t *testing.T) {
 			t.Errorf("GetLBStatus = %v", err)
 		}
 	})
+
+	for _, refusal := range backendRefusals {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			svc := newGatewayRESTService(nil, slog.Default())
+			lb := newFakeGatewayLB()
+			lb.err = refusal
+			svc.backends = NewGatewayService(WithLoadBalancer(lb))
+			want := rest.ErrLBInvalidVIP{Reason: refusal.Error()}
+			if _, err := svc.AddVIP(ctx, &rest.LBVIPRequest{
+				Address: "2001:db8:1::10", Port: 443, Protocol: "tcp",
+				Backends: []rest.LBBackend{{Address: "2001:db8:2::5", Port: 8443}},
+			}); !errors.Is(err, want) {
+				t.Errorf("AddVIP = %v, want %v", err, want)
+			}
+			if _, err := svc.SetVIPBackends(ctx, "tcp", "2001:db8:1::10", 443,
+				[]rest.LBBackend{{Address: "2001:db8:2::5", Port: 8443}}); !errors.Is(err, want) {
+				t.Errorf("SetVIPBackends = %v, want %v", err, want)
+			}
+		})
+	}
 }
 
 // =============================================================================
@@ -244,6 +268,24 @@ func TestQUICGatewayLBAdapterErrors(t *testing.T) {
 		}
 	})
 
+	for _, refusal := range backendRefusals {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			adapter := newFullGatewayQUICAdapter(nil, nil, nil, nil, nil, nil)
+			lb := newFakeGatewayLB()
+			lb.err = refusal
+			adapter.backends = NewGatewayService(WithLoadBalancer(lb))
+			backends := []*quic.LBBackendSpec{{Address: "2001:db8:2::5", Port: 8443}}
+			if _, err := adapter.AddVIP(ctx, &quic.LBVIPSpec{
+				Address: "2001:db8:1::10", Port: 443, Protocol: "tcp", Backends: backends,
+			}); !errors.Is(err, quic.ErrGatewayInvalidVIP) {
+				t.Errorf("AddVIP = %v, want ErrGatewayInvalidVIP", err)
+			}
+			if _, err := adapter.SetVIPBackends(ctx, "tcp", "2001:db8:1::10", 443, backends); !errors.Is(err, quic.ErrGatewayInvalidVIP) {
+				t.Errorf("SetVIPBackends = %v, want ErrGatewayInvalidVIP", err)
+			}
+		})
+	}
+
 	t.Run("zone adapter always unavailable", func(t *testing.T) {
 		adapter := newZoneGatewayAdapter(nil)
 		if _, err := adapter.AddVIP(ctx, nil); !errors.Is(err, quic.ErrGatewayFeatureNotConfigured) {
@@ -316,6 +358,42 @@ func TestMCPGatewayLBProvider(t *testing.T) {
 
 	if err := provider.GatewayLBVIPRemove(ctx, "tcp", "198.19.100.11", 80); err != nil {
 		t.Fatalf("GatewayLBVIPRemove: %v", err)
+	}
+}
+
+func TestMCPGatewayLBProvider_IPv6(t *testing.T) {
+	lb := newFakeGatewayLB()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		GatewayBackends: NewGatewayService(WithLoadBalancer(lb)),
+	})
+	ctx := context.Background()
+	add := &mcp.LBVIPAddRequest{
+		Address:  "2001:db8:1::10",
+		Port:     443,
+		Protocol: "tcp",
+		Backends: []*mcp.LBBackendRequest{{Address: "2001:db8:2::5", Port: 8443}},
+	}
+
+	added, err := provider.GatewayLBVIPAdd(ctx, add)
+	if err != nil {
+		t.Fatalf("GatewayLBVIPAdd: %v", err)
+	}
+	vip := added.(*rest.LBVIPResponse)
+	if vip.Address != "2001:db8:1::10" || len(vip.Backends) != 1 || vip.Backends[0].Backend.Address != "2001:db8:2::5" {
+		t.Errorf("vip = %+v", vip)
+	}
+	if err := provider.GatewayLBVIPRemove(ctx, "tcp", "2001:db8:1::10", 443); err != nil {
+		t.Fatalf("GatewayLBVIPRemove: %v", err)
+	}
+
+	for _, refusal := range backendRefusals {
+		lb.err = refusal
+		if _, err := provider.GatewayLBVIPAdd(ctx, add); !errors.Is(err, refusal) {
+			t.Errorf("GatewayLBVIPAdd = %v, want %v", err, refusal)
+		}
+		if _, err := provider.GatewayLBVIPSetBackends(ctx, "tcp", add.Address, add.Port, add.Backends); !errors.Is(err, refusal) {
+			t.Errorf("GatewayLBVIPSetBackends = %v, want %v", err, refusal)
+		}
 	}
 }
 

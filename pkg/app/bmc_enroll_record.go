@@ -31,6 +31,12 @@ func nextBMCEnrollment(prev *entities.BMCEnrollment, result *BMCEnrollResult, ne
 	}
 	next.EnrolledAt = time.Now().UTC()
 	next.Host = result.Hostname
+	next.Port = bmcEndpointPort(result.Endpoint)
+	if old.Port == 0 && old.DNSName != "" && !ownsBareAddress(next.Port) {
+		// The earlier ceremony published its TLSA records under port 443.
+		next.LegacyTLSAName = old.DNSName
+		next.LegacyTLSAPin = old.PinSPKISHA256
+	}
 
 	captured := result.FactoryCertMeta
 	// A certificate with a recorded serial was issued by the platform. When the

@@ -1649,7 +1649,9 @@ func (registry *HandlerRegistry) JWTService() *jwt.Service {
 	return registry.jwtService
 }
 
-func NewHandlerRegistry(ctx context.Context, params RegistryParams) RestHandlerRegistry {
+// NewHandlerRegistry returns the registry of the REST handlers of one web
+// service, or the error of the signer its session tokens need.
+func NewHandlerRegistry(ctx context.Context, params RegistryParams) (RestHandlerRegistry, error) {
 	jwtParams := jwt.ServiceParams{
 		Audience:   params.JWTAudience,
 		Expiration: params.JWTExpiration,
@@ -1659,12 +1661,12 @@ func NewHandlerRegistry(ctx context.Context, params RegistryParams) RestHandlerR
 	}
 	jwtService, err := jwt.NewService(ctx, jwtParams)
 	if err != nil {
-		params.Logger.FatalError(err)
+		return nil, &WrappedError{Msg: "failed to create the session token service", Err: err}
 	}
 	return &HandlerRegistry{
 		jwtService: jwtService,
 		params:     params,
-	}
+	}, nil
 }
 
 func (registry *HandlerRegistry) JSONWebTokenHandler() jwt.TokenHandler {

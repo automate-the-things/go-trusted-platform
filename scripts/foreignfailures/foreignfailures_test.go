@@ -533,7 +533,7 @@ func TestParseBaselineRejectsMalformedRows(t *testing.T) {
 	}
 }
 
-// TestRepositoryBaselineParses holds the committed baseline to ruling 125:
+// TestRepositoryBaselineParses checks the committed baseline:
 // every row parses, names an upstream issue and carries a closing release.
 func TestRepositoryBaselineParses(t *testing.T) {
 	b, err := loadBaseline(filepath.Join("..", "..", ".github", "foreign-failures.tsv"))

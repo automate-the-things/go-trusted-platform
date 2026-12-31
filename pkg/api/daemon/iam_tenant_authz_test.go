@@ -12,6 +12,8 @@ import (
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -316,6 +318,478 @@ func TestIAMGRPCService_CrossTenantRPCsAreSystemOnly(t *testing.T) {
 			}
 			if len(listed.GetTenants()) != wantTenants {
 				t.Fatalf("tenants after CreateTenant = %d, want %d", len(listed.GetTenants()), wantTenants)
+			}
+		})
+	}
+}
+
+const (
+	// accountsSystemTenant is the operating tenant of the accounts tests.
+	accountsSystemTenant = "system"
+	// accountsOtherTenant is a tenant that is not the operating one.
+	accountsOtherTenant = "tenant-b"
+)
+
+// accountsIAMClient is an in-memory IAM client that counts how often a user,
+// role or policy client is asked for and keeps the tenants its policy client
+// is asked about, so a test can prove whether a request left the service and
+// for which tenant.
+type accountsIAMClient struct {
+	*memIAM
+	reached       int
+	policyTenants []string
+}
+
+func (c *accountsIAMClient) User() sdkiam.UserClient {
+	c.reached++
+	return c.memIAM.User()
+}
+
+func (c *accountsIAMClient) Role() sdkiam.RoleClient {
+	c.reached++
+	return c.memIAM.Role()
+}
+
+func (c *accountsIAMClient) Policy() sdkiam.PolicyClient {
+	c.reached++
+	return accountsPolicies{client: c}
+}
+
+// accountsPolicies answers every policy call and notes its tenant.
+type accountsPolicies struct {
+	sdkiam.PolicyClient
+	client *accountsIAMClient
+}
+
+func (p accountsPolicies) policy(tenantID, name string) *sdkiam.Policy {
+	p.client.policyTenants = append(p.client.policyTenants, tenantID)
+	return &sdkiam.Policy{Name: name, TenantID: tenantID}
+}
+
+func (p accountsPolicies) Create(_ context.Context, tenantID string, req *sdkiam.CreatePolicyRequest) (*sdkiam.Policy, error) {
+	return p.policy(tenantID, req.Name), nil
+}
+
+func (p accountsPolicies) Get(_ context.Context, tenantID, name string) (*sdkiam.Policy, error) {
+	return p.policy(tenantID, name), nil
+}
+
+func (p accountsPolicies) List(_ context.Context, tenantID string, _ *sdkiam.ListPoliciesRequest) (*sdkiam.ListPoliciesResponse, error) {
+	return &sdkiam.ListPoliciesResponse{Policies: []sdkiam.Policy{*p.policy(tenantID, "p-1")}, TotalCount: 1}, nil
+}
+
+func (p accountsPolicies) Update(_ context.Context, tenantID, name string, _ *sdkiam.UpdatePolicyRequest) (*sdkiam.Policy, error) {
+	return p.policy(tenantID, name), nil
+}
+
+func (p accountsPolicies) Delete(_ context.Context, tenantID, name string) error {
+	p.policy(tenantID, name)
+	return nil
+}
+
+func (p accountsPolicies) Validate(_ context.Context, tenantID string, _ *sdkiam.Policy) (*sdkiam.ValidationResult, error) {
+	p.policy(tenantID, "")
+	return &sdkiam.ValidationResult{Valid: true}, nil
+}
+
+func (p accountsPolicies) Test(_ context.Context, tenantID string, _ *sdkiam.TestPolicyRequest) (*sdkiam.TestPolicyResponse, error) {
+	p.policy(tenantID, "")
+	return &sdkiam.TestPolicyResponse{Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectAllow}}}, nil
+}
+
+// accountsFixture is the IAM and the invitation service over clients that hold
+// one user, one role and one invitation of one tenant.
+type accountsFixture struct {
+	iam         *IAMGRPCService
+	invitations *InvitationGRPCService
+	client      *accountsIAMClient
+	servicer    *fakeInvitationServicer
+}
+
+func newAccountsFixture(t *testing.T, systemTenant, tenantID string) *accountsFixture {
+	t.Helper()
+	ctx := context.Background()
+	mem := newMemIAM()
+	if _, err := mem.User().Create(ctx, tenantID, &sdkiam.CreateUserRequest{Username: "u-1", Email: "u-1"}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := mem.Role().Create(ctx, tenantID, &sdkiam.CreateRoleRequest{ID: "r-1", Name: "Role"}); err != nil {
+		t.Fatalf("seed role: %v", err)
+	}
+	invitation := newTestInvitation()
+	invitation.TenantID = tenantID
+	f := &accountsFixture{
+		client: &accountsIAMClient{memIAM: mem},
+		servicer: &fakeInvitationServicer{
+			createResult:     invitation,
+			getByIDResult:    invitation,
+			getByTokenResult: invitation,
+			listResult:       []*entities.Invitation{invitation},
+		},
+	}
+	f.iam = NewIAMGRPCService(slog.Default(), f.client, nil)
+	f.iam.SetSystemTenant(systemTenant)
+	f.invitations = NewInvitationGRPCService(logging.DefaultLogger(), f.servicer)
+	f.invitations.SetSystemTenant(systemTenant)
+	return f
+}
+
+// changedInvitations is how many invitation creates, lists, revokes and
+// deletes reached the servicer.
+func (f *accountsFixture) changedInvitations() int {
+	calls := f.servicer.calls()
+	return calls.createCalls + calls.listCalls + calls.revokeCalls + calls.deleteCalls
+}
+
+// accountsVerb is one user, role, policy or invitation verb, asked for the
+// record the fixture holds in a tenant.
+type accountsVerb func(ctx context.Context, f *accountsFixture, tenantID string) error
+
+// accountsVerbs is every verb on a tenant's users, roles, policies and
+// invitations that names its tenant or a record of it.
+func accountsVerbs() map[string]accountsVerb {
+	return map[string]accountsVerb{
+		"CreateUser": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.CreateUser(ctx, &platformv1.CreateIAMUserRequest{TenantId: tenantID, Email: "new@example.test"})
+			return err
+		},
+		"GetUser": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.GetUser(ctx, &platformv1.GetIAMUserRequest{TenantId: tenantID, UserId: "u-1"})
+			return err
+		},
+		"ListUsers": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.ListUsers(ctx, &platformv1.ListIAMUsersRequest{TenantId: tenantID})
+			return err
+		},
+		"UpdateUser": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.UpdateUser(ctx, &platformv1.UpdateIAMUserRequest{TenantId: tenantID, UserId: "u-1", Name: "New"})
+			return err
+		},
+		"DeleteUser": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.DeleteUser(ctx, &platformv1.DeleteIAMUserRequest{TenantId: tenantID, UserId: "u-1"})
+			return err
+		},
+		"CreateRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.CreateRole(ctx, &platformv1.CreateIAMRoleRequest{TenantId: tenantID, Id: "r-2", Name: "New"})
+			return err
+		},
+		"GetRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.GetRole(ctx, &platformv1.GetIAMRoleRequest{TenantId: tenantID, RoleId: "r-1"})
+			return err
+		},
+		"ListRoles": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.ListRoles(ctx, &platformv1.ListIAMRolesRequest{TenantId: tenantID})
+			return err
+		},
+		"UpdateRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.UpdateRole(ctx, &platformv1.UpdateIAMRoleRequest{TenantId: tenantID, RoleId: "r-1", Name: "New"})
+			return err
+		},
+		"DeleteRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.DeleteRole(ctx, &platformv1.DeleteIAMRoleRequest{TenantId: tenantID, RoleId: "r-1"})
+			return err
+		},
+		"AssignRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.AssignRole(ctx, &platformv1.AssignIAMRoleRequest{TenantId: tenantID, UserId: "u-1", RoleId: "r-1"})
+			return err
+		},
+		"RevokeRole": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.RevokeRole(ctx, &platformv1.RevokeIAMRoleRequest{TenantId: tenantID, UserId: "u-1", RoleId: "r-1"})
+			return err
+		},
+		"CreatePolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.CreatePolicy(ctx, &platformv1.CreateIAMPolicyRequest{TenantId: tenantID, Name: "p-1", SpecYaml: []byte("rules: []")})
+			return err
+		},
+		"GetPolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.GetPolicy(ctx, &platformv1.GetIAMPolicyRequest{TenantId: tenantID, PolicyName: "p-1"})
+			return err
+		},
+		"ListPolicies": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.ListPolicies(ctx, &platformv1.ListIAMPoliciesRequest{TenantId: tenantID})
+			return err
+		},
+		"UpdatePolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.UpdatePolicy(ctx, &platformv1.UpdateIAMPolicyRequest{TenantId: tenantID, PolicyName: "p-1", Description: "new"})
+			return err
+		},
+		"DeletePolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.DeletePolicy(ctx, &platformv1.DeleteIAMPolicyRequest{TenantId: tenantID, PolicyName: "p-1"})
+			return err
+		},
+		"ValidatePolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.ValidatePolicy(ctx, &platformv1.ValidateIAMPolicyRequest{TenantId: tenantID, SpecYaml: []byte("rules: []")})
+			return err
+		},
+		"TestPolicy": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.iam.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{TenantId: tenantID, SubjectId: "u-1", Action: "read", Resource: "doc/1"})
+			return err
+		},
+		"CreateInvitation": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.invitations.CreateInvitation(ctx, &platformv1.CreateInvitationRequest{TenantId: tenantID, Email: "new@example.test", Role: "member", InvitedById: 7})
+			return err
+		},
+		"GetInvitation": func(ctx context.Context, f *accountsFixture, _ string) error {
+			_, err := f.invitations.GetInvitation(ctx, &platformv1.GetInvitationRequest{InvitationId: 42})
+			return err
+		},
+		"ListInvitations": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.invitations.ListInvitations(ctx, &platformv1.ListInvitationsRequest{TenantId: tenantID})
+			return err
+		},
+		"ListInvitations pending": func(ctx context.Context, f *accountsFixture, tenantID string) error {
+			_, err := f.invitations.ListInvitations(ctx, &platformv1.ListInvitationsRequest{TenantId: tenantID, PendingOnly: true})
+			return err
+		},
+		"RevokeInvitation": func(ctx context.Context, f *accountsFixture, _ string) error {
+			_, err := f.invitations.RevokeInvitation(ctx, &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 7})
+			return err
+		},
+		"DeleteInvitation": func(ctx context.Context, f *accountsFixture, _ string) error {
+			_, err := f.invitations.DeleteInvitation(ctx, &platformv1.DeleteInvitationRequest{InvitationId: 42})
+			return err
+		},
+	}
+}
+
+// requireAccountsRefused runs every accounts verb as ctx for the records of
+// tenantID and requires PermissionDenied naming that tenant, with nothing
+// asked of the IAM client and no invitation created, listed or changed.
+func requireAccountsRefused(t *testing.T, ctx context.Context, systemTenant, tenantID string) {
+	t.Helper()
+	want := ErrIAMTenantForbidden{Requested: tenantID}.Error()
+	for verb, call := range accountsVerbs() {
+		t.Run(verb, func(t *testing.T) {
+			f := newAccountsFixture(t, systemTenant, tenantID)
+			err := call(ctx, f, tenantID)
+			if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != want {
+				t.Fatalf("err = %v, want PermissionDenied %q", err, want)
+			}
+			if f.client.reached != 0 {
+				t.Fatalf("the refused request reached the IAM client %d times", f.client.reached)
+			}
+			if n := f.changedInvitations(); n != 0 {
+				t.Fatalf("the refused request reached the invitation servicer %d times", n)
+			}
+		})
+	}
+}
+
+// TestIAMAccounts_SystemTenantForAnotherRefused: a caller of the system
+// tenant, and the local operator, who acts in it, are refused every user,
+// role, policy and invitation verb on another tenant.
+func TestIAMAccounts_SystemTenantForAnotherRefused(t *testing.T) {
+	callers := map[string]context.Context{
+		"gRPC token": tokenCallerContext(accountsSystemTenant),
+		"QUIC token": quic.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: accountsSystemTenant}),
+		"client certificate": context.WithValue(context.Background(), ContextKeyIdentity,
+			&auth.Identity{TenantID: accountsSystemTenant}),
+		"unix operator":  operatorContext(),
+		"daemon process": peercred.ContextWithProcessCredentials(context.Background()),
+	}
+	for name, ctx := range callers {
+		t.Run(name, func(t *testing.T) {
+			requireAccountsRefused(t, ctx, accountsSystemTenant, accountsOtherTenant)
+		})
+	}
+}
+
+// TestIAMAccounts_OperatorActsInTheSystemTenant: the local operator is served
+// every user, role, policy and invitation verb in the system tenant, as that
+// tenant's own caller is, and a tenant's own caller is served in its tenant.
+func TestIAMAccounts_OperatorActsInTheSystemTenant(t *testing.T) {
+	callers := map[string]struct {
+		ctx      context.Context
+		tenantID string
+	}{
+		"unix operator":         {ctx: operatorContext(), tenantID: accountsSystemTenant},
+		"system tenant's user":  {ctx: verifiedUserContext(accountsSystemTenant, "7"), tenantID: accountsSystemTenant},
+		"another tenant's user": {ctx: verifiedUserContext(accountsOtherTenant, "7"), tenantID: accountsOtherTenant},
+	}
+	for name, caller := range callers {
+		for verb, call := range accountsVerbs() {
+			t.Run(name+"/"+verb, func(t *testing.T) {
+				f := newAccountsFixture(t, accountsSystemTenant, caller.tenantID)
+				if err := call(caller.ctx, f, caller.tenantID); err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				for _, asked := range f.client.policyTenants {
+					if asked != caller.tenantID {
+						t.Fatalf("policy asked for in tenant %q, want %q", asked, caller.tenantID)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestIAMAccounts_OperatorWithoutASystemTenantRefused: where no system tenant
+// is configured the local operator has no tenant, so every user, role, policy
+// and invitation verb is refused.
+func TestIAMAccounts_OperatorWithoutASystemTenantRefused(t *testing.T) {
+	for _, tenantID := range []string{accountsSystemTenant, accountsOtherTenant} {
+		t.Run(tenantID, func(t *testing.T) {
+			requireAccountsRefused(t, operatorContext(), "", tenantID)
+		})
+	}
+}
+
+// TestIAMAccounts_NoCredentialsRefused: a caller with neither a tenant nor
+// peer credentials is refused, also for the system tenant.
+func TestIAMAccounts_NoCredentialsRefused(t *testing.T) {
+	for verb, call := range accountsVerbs() {
+		t.Run(verb, func(t *testing.T) {
+			f := newAccountsFixture(t, accountsSystemTenant, accountsSystemTenant)
+			if err := call(context.Background(), f, accountsSystemTenant); status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("err = %v, want PermissionDenied", err)
+			}
+			if f.client.reached != 0 || f.changedInvitations() != 0 {
+				t.Fatal("the refused request reached a client")
+			}
+		})
+	}
+}
+
+// TestIAMAccounts_InvitationTokenIsTheCredential: the two invitation verbs
+// that take the invitation's token answer its bearer in any tenant.
+func TestIAMAccounts_InvitationTokenIsTheCredential(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"no credentials": context.Background(),
+		"unix operator":  operatorContext(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAccountsFixture(t, accountsSystemTenant, accountsOtherTenant)
+			if _, err := f.invitations.GetInvitationByToken(ctx, &platformv1.GetInvitationByTokenRequest{Token: "tok-1"}); err != nil {
+				t.Fatalf("GetInvitationByToken: %v", err)
+			}
+			if _, err := f.invitations.AcceptInvitation(ctx, &platformv1.AcceptInvitationRequest{Token: "tok-1", UserId: 7}); err != nil {
+				t.Fatalf("AcceptInvitation: %v", err)
+			}
+		})
+	}
+}
+
+// TestIAMTenantLifecycle_OperatorKeepsIt: the local operator creates, reads,
+// lists, updates and deletes every IAM tenant, with and without a configured
+// system tenant.
+func TestIAMTenantLifecycle_OperatorKeepsIt(t *testing.T) {
+	for _, systemTenant := range []string{accountsSystemTenant, ""} {
+		t.Run("system tenant "+systemTenant, func(t *testing.T) {
+			ctx := operatorContext()
+			svc := NewIAMGRPCService(slog.Default(), iamTenantOnlyClient{tenants: newMockIAMClientForTenant()}, nil)
+			svc.SetSystemTenant(systemTenant)
+
+			if _, err := svc.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{Id: accountsOtherTenant, Name: "B"}); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
+			}
+			got, err := svc.GetTenant(ctx, &platformv1.GetIAMTenantRequest{TenantId: accountsOtherTenant})
+			if err != nil || got.GetTenant().GetId() != accountsOtherTenant {
+				t.Fatalf("GetTenant = %v, %v", got, err)
+			}
+			listed, err := svc.ListTenants(ctx, &platformv1.ListIAMTenantsRequest{})
+			if err != nil || len(listed.GetTenants()) != 1 {
+				t.Fatalf("ListTenants = %v, %v; want the one tenant", listed, err)
+			}
+			if _, err := svc.UpdateTenant(ctx, &platformv1.UpdateIAMTenantRequest{TenantId: accountsOtherTenant, Name: "B2"}); err != nil {
+				t.Fatalf("UpdateTenant: %v", err)
+			}
+			if _, err := svc.DeleteTenant(ctx, &platformv1.DeleteIAMTenantRequest{TenantId: accountsOtherTenant}); err != nil {
+				t.Fatalf("DeleteTenant: %v", err)
+			}
+		})
+	}
+}
+
+// TestIAMGroups_TenantDecision: CheckPermission serves the local operator in
+// the tenant the request names, serves a tenant's own caller, and refuses a
+// caller of another tenant. A group verb refuses the same callers first, and
+// answers an admitted one that the service has no groups.
+func TestIAMGroups_TenantDecision(t *testing.T) {
+	verbs := map[string]func(ctx context.Context, s *IAMGRPCService) error{
+		"CreateGroup": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.CreateGroup(ctx, &platformv1.CreateIAMGroupRequest{TenantId: accountsOtherTenant, Id: "g-2", Name: "New"})
+			return err
+		},
+		"GetGroup": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.GetGroup(ctx, &platformv1.GetIAMGroupRequest{TenantId: accountsOtherTenant, GroupId: "g-1"})
+			return err
+		},
+		"ListGroups": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.ListGroups(ctx, &platformv1.ListIAMGroupsRequest{TenantId: accountsOtherTenant})
+			return err
+		},
+		"UpdateGroup": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.UpdateGroup(ctx, &platformv1.UpdateIAMGroupRequest{TenantId: accountsOtherTenant, GroupId: "g-1", Name: "New"})
+			return err
+		},
+		"DeleteGroup": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.DeleteGroup(ctx, &platformv1.DeleteIAMGroupRequest{TenantId: accountsOtherTenant, GroupId: "g-1"})
+			return err
+		},
+		"AddGroupMember": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.AddGroupMember(ctx, &platformv1.AddGroupMemberRequest{TenantId: accountsOtherTenant, GroupId: "g-1", UserId: "u-1"})
+			return err
+		},
+		"RemoveGroupMember": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.RemoveGroupMember(ctx, &platformv1.RemoveGroupMemberRequest{TenantId: accountsOtherTenant, GroupId: "g-1", UserId: "u-1"})
+			return err
+		},
+		"CheckPermission": func(ctx context.Context, s *IAMGRPCService) error {
+			_, err := s.CheckPermission(ctx, &platformv1.CheckIAMPermissionRequest{
+				TenantId: accountsOtherTenant, SubjectId: "u-1", Action: "device:read", Resource: "device://rack-1",
+			})
+			return err
+		},
+	}
+	callers := map[string]struct {
+		ctx          context.Context
+		systemTenant string
+		want         codes.Code
+	}{
+		"unix operator":                         {ctx: operatorContext(), systemTenant: accountsSystemTenant, want: codes.OK},
+		"unix operator without a system tenant": {ctx: operatorContext(), want: codes.OK},
+		"own tenant":                            {ctx: tokenCallerContext(accountsOtherTenant), systemTenant: accountsSystemTenant, want: codes.OK},
+		"system tenant":                         {ctx: tokenCallerContext(accountsSystemTenant), systemTenant: accountsSystemTenant, want: codes.PermissionDenied},
+		"no credentials":                        {ctx: context.Background(), systemTenant: accountsSystemTenant, want: codes.PermissionDenied},
+	}
+	for name, caller := range callers {
+		for verb, call := range verbs {
+			t.Run(name+"/"+verb, func(t *testing.T) {
+				ctx := context.Background()
+				mem := newMemIAM()
+				if _, err := mem.User().Create(ctx, accountsOtherTenant, &sdkiam.CreateUserRequest{Username: "u-1", Email: "u-1"}); err != nil {
+					t.Fatalf("seed user: %v", err)
+				}
+				svc := NewIAMGRPCService(slog.Default(), mem, mem.PEP())
+				svc.SetSystemTenant(caller.systemTenant)
+				want := caller.want
+				if want == codes.OK && verb != "CheckPermission" {
+					want = codes.Unimplemented
+				}
+				if err := call(caller.ctx, svc); status.Code(err) != want {
+					t.Fatalf("err = %v, want %v", err, want)
+				}
+			})
+		}
+	}
+}
+
+// TestVPNTenantDecision_Unchanged: a VPN request takes the decision that
+// serves the local operator in any tenant and refuses another tenant's caller.
+func TestVPNTenantDecision_Unchanged(t *testing.T) {
+	callers := map[string]struct {
+		ctx  context.Context
+		want codes.Code
+	}{
+		"unix operator":  {ctx: operatorContext(), want: codes.OK},
+		"own tenant":     {ctx: tokenCallerContext(accountsOtherTenant), want: codes.OK},
+		"system tenant":  {ctx: tokenCallerContext(accountsSystemTenant), want: codes.PermissionDenied},
+		"no credentials": {ctx: context.Background(), want: codes.PermissionDenied},
+	}
+	for name, caller := range callers {
+		t.Run(name, func(t *testing.T) {
+			if err := authorizeVPNTenant(caller.ctx, accountsOtherTenant); status.Code(err) != caller.want {
+				t.Fatalf("err = %v, want %v", err, caller.want)
 			}
 		})
 	}

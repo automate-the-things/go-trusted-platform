@@ -195,7 +195,10 @@ func setup() {
 		WebAuthnConfig:      webAuthnConfig,
 	}
 
-	restHandlerRegistry := v1.NewHandlerRegistry(context.Background(), registryParams)
+	restHandlerRegistry, err := v1.NewHandlerRegistry(context.Background(), registryParams)
+	if err != nil {
+		App.Logger.FatalError(err)
+	}
 
 	// Note: We don't start the webserver here because tests use httptest.NewServer
 	// to test handlers directly. Starting the real webserver would fail with TLS errors

@@ -30,6 +30,10 @@ type ErrorResponse struct {
 	Error     string    `json:"error"`
 	Code      int       `json:"code"`
 	Timestamp time.Time `json:"timestamp"`
+	// Reason and Service are set when the service is not configured on this
+	// node: response.ReasonServiceNotConfigured and the service's name.
+	Reason  string `json:"reason,omitempty"`
+	Service string `json:"service,omitempty"`
 }
 
 // =============================================================================

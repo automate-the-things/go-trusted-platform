@@ -25,7 +25,6 @@ import (
 
 	quicbaassecret "github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config/secrets"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // SecretsConfig controls secret resolution during platform bootstrap.
@@ -222,6 +221,9 @@ func (app *App) SetupSecretResolvers(ctx context.Context, cfg *SecretsConfig) (*
 // Process to return ErrUnresolvedSecretURI alongside the ProcessResult so callers
 // can inspect diagnostics before deciding to refuse startup.
 //
+// The secrets the configuration names are the platform's own, so they are read
+// under the system tenant.
+//
 // Returns (result, nil) on clean resolution and (result, ErrUnresolvedSecretURI)
 // when any secret URI could not be resolved.
 func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicbaassecret.ProcessResult, error) {
@@ -248,7 +250,7 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 	processor := quicbaassecret.NewConfigProcessor(registry, quicbaassecret.WithFailClosed())
 	// The platform resolves its own configuration: its references live in
 	// the system tenant.
-	result, err := processor.Process(tenantbind.System(ctx), app)
+	result, err := processor.Process(systemTenantContext(ctx), app)
 	if err != nil {
 		// Fail-closed returns a generic sentinel; the ProcessResult carries the
 		// diagnostics. Log WHICH references failed — without this the operator

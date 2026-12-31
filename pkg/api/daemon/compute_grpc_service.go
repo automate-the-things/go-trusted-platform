@@ -18,7 +18,6 @@ import (
 	"errors"
 	"io"
 	"sort"
-	"strconv"
 	"time"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
@@ -342,17 +341,6 @@ func (s *ComputeGRPCService) vmMetricsReader() (compute.VMMetricsReader, error) 
 	return r, nil
 }
 
-func (s *ComputeGRPCService) vmLogStreamer() (compute.VMLogStreamer, error) {
-	if s.orchestrator == nil {
-		return nil, status.Error(codes.FailedPrecondition, "compute orchestrator not initialized")
-	}
-	r, ok := s.orchestrator.(compute.VMLogStreamer)
-	if !ok {
-		return nil, status.Error(codes.FailedPrecondition, "VM logs not supported by this compute orchestrator")
-	}
-	return r, nil
-}
-
 func (s *ComputeGRPCService) vmConsole() (compute.VMConsole, error) {
 	if s.orchestrator == nil {
 		return nil, status.Error(codes.FailedPrecondition, "compute orchestrator not initialized")
@@ -383,8 +371,11 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInvalidDiskRequest),
 		errors.Is(err, compute.ErrInvalidStopOptions),
 		errors.Is(err, compute.ErrSharedFolderRefused),
-		errors.Is(err, compute.ErrInvalidVMSpec):
+		errors.Is(err, compute.ErrInvalidVMSpec),
+		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, compute.ErrLogPositionGone):
+		return status.Error(codes.OutOfRange, err.Error())
 	case errors.Is(err, compute.ErrDiskAlreadyAttached):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, compute.ErrInstanceNotRunning),
@@ -509,37 +500,6 @@ func (s *ComputeGRPCService) SendVMConsoleInput(stream grpc.ClientStreamingServe
 			return vmOpsErrToStatus(err)
 		}
 	}
-}
-
-// GetVMLogs streams VM logs (server streaming).
-func (s *ComputeGRPCService) GetVMLogs(req *platformv1.GetVMLogsRequest, stream grpc.ServerStreamingServer[platformv1.LogEntry]) error {
-	streamer, err := s.vmLogStreamer()
-	if err != nil {
-		return err
-	}
-	vmID := req.GetId()
-	if vmID == "" {
-		return status.Error(codes.InvalidArgument, "VM ID is required")
-	}
-	opts := compute.VMLogOptions{Follow: req.GetFollow(), TailLines: int(req.GetTailLines())}
-	if req.GetSince() != nil {
-		opts.Since = req.GetSince().AsTime()
-	}
-	err = streamer.StreamVMLogs(stream.Context(), vmID, opts, func(e compute.LogEntry) error {
-		return stream.Send(&platformv1.LogEntry{
-			Timestamp: timestamppb.New(e.Timestamp),
-			Level:     e.Level,
-			Message:   e.Message,
-			Source:    e.Source,
-		})
-	})
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil
-		}
-		return vmOpsErrToStatus(err)
-	}
-	return nil
 }
 
 // GetVMMetrics retrieves VM metrics.
@@ -1035,6 +995,9 @@ func (s *ComputeGRPCService) GetContainer(ctx context.Context, req *platformv1.G
 		s.logger.Error(err, "Failed to get container", "container_id", containerID)
 		return nil, status.Error(codes.NotFound, "container not found: "+containerID)
 	}
+	if !isContainerInstance(instance) {
+		return nil, status.Error(codes.NotFound, "container not found: "+containerID)
+	}
 
 	return &platformv1.GetContainerResponse{
 		Container: s.instanceToContainerProto(instance),
@@ -1143,95 +1106,6 @@ func (s *ComputeGRPCService) ExecContainer(ctx context.Context, req *platformv1.
 	}
 
 	return execResultToProto(result), nil
-}
-
-// GetContainerLogs streams container logs (server streaming). It delegates
-// to the orchestrator's Logs verb — the same service logic the REST
-// GET /api/v1/containers/{id}/logs route uses — and streams the log data as
-// LogEntry messages.
-func (s *ComputeGRPCService) GetContainerLogs(req *platformv1.GetContainerLogsRequest, stream grpc.ServerStreamingServer[platformv1.LogEntry]) error {
-	if s.orchestrator == nil {
-		return status.Error(codes.FailedPrecondition, "compute orchestrator not initialized")
-	}
-
-	containerID := req.GetId()
-	if containerID == "" {
-		return status.Error(codes.InvalidArgument, "container ID is required")
-	}
-
-	streamer, ok := s.orchestrator.(containerLogStreamer)
-	if !ok {
-		return status.Error(codes.Unimplemented, "container logs not supported by this orchestrator")
-	}
-
-	opts := container.LogOptions{
-		Follow:     req.GetFollow(),
-		Stdout:     req.GetStdout(),
-		Stderr:     req.GetStderr(),
-		Timestamps: req.GetTimestamps(),
-	}
-	if !opts.Stdout && !opts.Stderr {
-		// Default to both streams.
-		opts.Stdout = true
-		opts.Stderr = true
-	}
-	if req.GetTailLines() > 0 {
-		opts.Tail = strconv.FormatUint(uint64(req.GetTailLines()), 10)
-	}
-	if req.GetSince() != nil {
-		opts.Since = req.GetSince().AsTime()
-	}
-	if req.GetUntil() != nil {
-		opts.Until = req.GetUntil().AsTime()
-	}
-
-	reader, err := streamer.Logs(stream.Context(), containerID, opts)
-	if err != nil {
-		s.logger.Error(err, "Failed to open container logs", "container_id", containerID)
-		return containerLogsErrToStatus(err)
-	}
-	defer reader.Close()
-
-	buf := make([]byte, 4096)
-	for {
-		select {
-		case <-stream.Context().Done():
-			return stream.Context().Err()
-		default:
-			n, readErr := reader.Read(buf)
-			if n > 0 {
-				entry := &platformv1.LogEntry{
-					Timestamp: timestamppb.Now(),
-					Level:     "INFO",
-					Message:   string(buf[:n]),
-					Source:    containerID,
-				}
-				if sendErr := stream.Send(entry); sendErr != nil {
-					return status.Error(codes.Internal, "failed to send log entry: "+sendErr.Error())
-				}
-			}
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					return nil
-				}
-				return containerLogsErrToStatus(readErr)
-			}
-		}
-	}
-}
-
-// containerLogsErrToStatus maps container log errors onto gRPC status codes.
-func containerLogsErrToStatus(err error) error {
-	switch {
-	case errors.Is(err, container.ErrContainerNotFound),
-		errors.Is(err, compute.ErrInstanceNotFound):
-		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, container.ErrInvalidContainerID),
-		errors.Is(err, compute.ErrInvalidInstanceID):
-		return status.Error(codes.InvalidArgument, err.Error())
-	default:
-		return status.Error(codes.Internal, err.Error())
-	}
 }
 
 // GetContainerMetrics retrieves a container's resource-usage metrics. It
@@ -1517,6 +1391,13 @@ var instanceStateToVMProtoState = map[compute.InstanceState]platformv1.VMState{
 	compute.StateError:     platformv1.VMState_VM_STATE_ERROR,
 }
 
+// isContainerInstance reports whether instance is a container. The configured
+// orchestrator may manage VMs, and a lookup authorized by container:read must
+// not answer one: a VM is reported like a container that does not exist.
+func isContainerInstance(instance *compute.Instance) bool {
+	return instance != nil && instance.Type == compute.ComputeTypeContainer
+}
+
 // instanceToContainerProto converts a compute.Instance to a platformv1.Container.
 func (s *ComputeGRPCService) instanceToContainerProto(instance *compute.Instance) *platformv1.Container {
 	if instance == nil {
@@ -1529,10 +1410,22 @@ func (s *ComputeGRPCService) instanceToContainerProto(instance *compute.Instance
 		CreatedAt: timestamppb.New(instance.CreatedAt),
 	}
 
-	// Container doesn't have a Name field directly, it's in Config
-	if instance.Name != "" {
+	if !instance.StartedAt.IsZero() {
+		container.StartedAt = timestamppb.New(instance.StartedAt)
+	}
+
+	// Name, image and labels are not fields of Container, they're in Config.
+	// The container runtime records the image in the instance metadata.
+	image := instance.Metadata["image"]
+	var labels map[string]string
+	if instance.Config != nil {
+		labels = instance.Config.Labels
+	}
+	if instance.Name != "" || image != "" || len(labels) > 0 {
 		container.Config = &platformv1.ContainerConfig{
-			Name: instance.Name,
+			Name:   instance.Name,
+			Image:  image,
+			Labels: labels,
 		}
 	}
 

@@ -615,15 +615,37 @@ func TestCrashedSpeakerWithdrawsNothingAndIsReoriginated(t *testing.T) {
 	}
 }
 
+// signalRouter is a labRouter that reports an origination the lab accepted.
+type signalRouter struct {
+	labRouter
+	originated chan struct{}
+}
+
+func (r signalRouter) Originate(ctx context.Context, p netip.Prefix, nextHop netip.Addr) error {
+	err := r.labRouter.Originate(ctx, p, nextHop)
+	if err == nil {
+		select {
+		case r.originated <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
 func TestRunEndingWithdrawsNothing(t *testing.T) {
 	l := newLab()
-	a := newGateway(t, l, "a", 1, func(c *Config, _ *Deps) { c.PassThreshold = 1; c.Interval = time.Millisecond })
+	originated := make(chan struct{}, 1)
+	a := newGateway(t, l, "a", 1, func(c *Config, d *Deps) {
+		c.PassThreshold = 1
+		c.Interval = time.Millisecond
+		d.Router = signalRouter{labRouter: labRouter{l: l, gw: "a"}, originated: originated}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.o.Run(ctx) }()
-	deadline := time.Now().Add(2 * time.Second)
-	for !l.isAnnounced("a") && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-originated:
+	case <-time.After(10 * time.Second):
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {

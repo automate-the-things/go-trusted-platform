@@ -38,11 +38,11 @@ console bundle that goes on the installer ISO.
    `specified WebUI path not found: <path>`.
 2. `public_html.tar.gz` in the current directory.
 3. `public_html/` in the current directory, when it is not empty.
-4. `make build-public-html`. The Makefile has no such target, so this step
-   always fails and the build stops with `failed to auto-build WebUI`.
 
-An ISO build therefore needs a console from one of the first three. Build it in
-the trusted-platform-console repository.
+With none of the three, the build stops before it downloads anything. The
+message names `--webui` and both accepted forms, `public_html` and
+`public_html.tar.gz`. Build the console in the trusted-platform-console
+repository.
 
 ```bash
 # Explicit bundle

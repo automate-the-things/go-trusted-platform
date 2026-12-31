@@ -89,7 +89,9 @@ func withOperatorPeerCredentials(h http.Handler) http.Handler {
 // wiredIAMToolRegistry is the MCP tool registry on an in-memory IAM client,
 // built the way createMCPServer builds it.
 func wiredIAMToolRegistry(iam *memIAM) *mcp.ToolRegistry {
-	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{IAMClient: iam, PEPClient: iam.PEP()})
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		IAMClient: iam, PEPClient: iam.PEP(), PlatformTenantID: memIAMSystemTenant,
+	})
 	return mcp.NewToolRegistry(provider, logging.DefaultLogger())
 }
 
@@ -592,6 +594,7 @@ func TestCreateMCPServer_HandsTheIAMClientsToTheProvider(t *testing.T) {
 	require.NoError(t, err)
 
 	d := newMCPTestDaemon(t, "/tmp/test-mcp-iam-wired.sock")
+	d.config.PlatformTenantID = memIAMSystemTenant
 	d.iamService = &IAMService{iamClient: iam}
 	_, err = d.createMCPServer()
 	require.NoError(t, err)

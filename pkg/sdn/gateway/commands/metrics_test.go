@@ -126,3 +126,13 @@ func TestLoadServeConfig_MetricsSection(t *testing.T) {
 		assert.Equal(t, "metrics", section.Section)
 	})
 }
+
+// TestMetricsServer_NilReceiver checks that an unconfigured (nil) metrics
+// server is a safe no-op on every method serve calls.
+func TestMetricsServer_NilReceiver(t *testing.T) {
+	var s *MetricsServer
+	assert.Empty(t, s.Addr())
+	assert.NoError(t, s.Serve())
+	assert.NoError(t, s.Shutdown())
+	assert.Empty(t, (&MetricsServer{}).Addr(), "a server without a listener has no address")
+}

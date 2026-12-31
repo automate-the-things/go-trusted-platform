@@ -37,3 +37,40 @@ func TestErrorMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestWrappingErrorMessages(t *testing.T) {
+	cause := errors.New("boom")
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{&FloorError{Err: cause}, "ipsec: fail-closed floor not installed: boom"},
+		{&SocketError{Path: "/run/charon.vici", Err: cause}, "ipsec: vici socket /run/charon.vici: boom"},
+	} {
+		if got := tt.err.Error(); got != tt.want {
+			t.Errorf("Error() = %q, want %q", got, tt.want)
+		}
+		if !errors.Is(tt.err, cause) {
+			t.Errorf("%T does not unwrap to its cause", tt.err)
+		}
+	}
+}
+
+func TestCloseErrorKeepsBothFailures(t *testing.T) {
+	cause := errors.New("load failed")
+	closeErr := errors.New("socket reset")
+	err := &CloseError{Cause: cause, Err: closeErr}
+
+	if got, want := err.Error(), "load failed (close: socket reset)"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if !errors.Is(err, cause) {
+		t.Error("CloseError does not match its cause")
+	}
+	if !errors.Is(err, closeErr) {
+		t.Error("CloseError does not match its close failure")
+	}
+	if errors.Is(err, errInjected) {
+		t.Error("CloseError matches an unrelated error")
+	}
+}

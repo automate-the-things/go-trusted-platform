@@ -139,7 +139,7 @@ func Register(ctx context.Context, registrar Registrar, reg Registration, now ti
 
 	if existing != nil && existing.ID != 0 {
 		reg.apply(existing, now)
-		if err := registrar.Update(ctx, existing); err != nil {
+		if err := updateEnrolledDevice(ctx, registrar, existing); err != nil {
 			return nil, ErrRegistrationUpdateFailed{Serial: serial, Cause: err}
 		}
 		return &RegistrationResult{Device: existing, LookupWarning: warning, AttestCertWarning: attestWarning}, nil

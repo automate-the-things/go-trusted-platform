@@ -21,7 +21,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +31,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
@@ -42,10 +42,6 @@ import (
 )
 
 const (
-	defaultLimit  int32 = 50
-	maxLimit      int32 = 1000
-	defaultCursor       = ""
-
 	// contentTypePEM is the MIME type for PEM certificate chains.
 	contentTypePEM = "application/pem-certificate-chain"
 )
@@ -129,29 +125,6 @@ func (h *CAHandlers) pathSerial(r *http.Request) (string, error) {
 		}
 	}
 	return serial, nil
-}
-
-func (h *CAHandlers) getPaginationParams(r *http.Request) (int32, string) {
-	limit := defaultLimit
-	cursor := defaultCursor
-
-	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.ParseInt(l, 10, 32); err == nil {
-			limit = int32(parsed)
-			if limit > maxLimit {
-				limit = maxLimit
-			}
-			if limit < 1 {
-				limit = defaultLimit
-			}
-		}
-	}
-
-	if c := r.URL.Query().Get("cursor"); c != "" {
-		cursor = c
-	}
-
-	return limit, cursor
 }
 
 // Algorithm conversion helpers
@@ -635,69 +608,17 @@ func (h *CAHandlers) ListCertificates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, _ := h.getPaginationParams(r)
-
-	certStore := h.ca.CertStore()
-	if certStore == nil {
-		protorest.WriteError(w, r, h.respWriter,
-			status.Error(codes.FailedPrecondition, "certificate store not available"))
+	req, err := certlist.RequestFromQuery(r.URL.Query())
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
-
-	var certificates []*platformv1.CertificateSummary
-	seen := make(map[string]struct{})
-
-	addCert := func(c *x509.Certificate) {
-		if c == nil {
-			return
-		}
-		key := hex.EncodeToString(c.SerialNumber.Bytes())
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		certificates = append(certificates, h.certToSummaryProto(c))
+	resp, err := certlist.List(h.ca, h.ca.CertStore(), req)
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
 	}
-
-	if rootCert, err := h.ca.TrustedRoot(); err == nil {
-		addCert(rootCert)
-	}
-	if intermediateCert, err := h.ca.TrustedIntermediate(); err == nil {
-		addCert(intermediateCert)
-	}
-
-	// Fan out to the underlying certificate store for issued leaf certs.
-	type listAll interface {
-		ListCertificates() ([]*x509.Certificate, error)
-	}
-	if l, ok := certStore.(listAll); ok {
-		if all, err := l.ListCertificates(); err == nil {
-			for _, c := range all {
-				addCert(c)
-			}
-		}
-	}
-
-	totalItems := uint64(len(certificates))
-	if int32(len(certificates)) > limit {
-		certificates = certificates[:limit]
-	}
-	pageSize := uint32(limit)
-	totalPages := uint32(0)
-	if pageSize > 0 {
-		totalPages = uint32((totalItems + uint64(pageSize) - 1) / uint64(pageSize))
-	}
-
-	protorest.WriteSuccess(w, r, h.respWriter, &platformv1.ListCertificatesResponse{
-		Certificates: certificates,
-		Pagination: &platformv1.PaginationResponse{
-			Page:       1,
-			PageSize:   pageSize,
-			TotalPages: totalPages,
-			TotalItems: totalItems,
-		},
-		Timestamp: timestamppb.Now(),
-	})
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
 }
 
 // GetCertificate handles GET /api/v1/ca/certificates/{serial}.

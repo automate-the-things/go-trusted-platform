@@ -101,8 +101,10 @@ and the reply's `metadata` is what the KMS recorded, read back, never an echo
 of the request. `owner` cannot be set: the SDK `GenerateKeyRequest` and
 `UpdateKeyMetadataRequest` have no owner field (go-quicbaas
 `sdk/go@v0.12.0-alpha` `client/kms/client.go:100` and `:431`), so the reply
-carries the owner the KMS recorded. A key whose metadata cannot be recorded
-fails the request with the metadata error's class; the key itself exists.
+carries the owner the KMS recorded. A generate whose
+`description` or `tags` cannot be recorded fails with the metadata error's
+class and the key is deleted. If that delete fails too, as it does for a key
+generated with `deletion_protection`, the error says that the key still exists.
 
 `POST /api/v1/kms/keys` reads a flat body: `name`, `algorithm` as a name
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
@@ -283,6 +285,21 @@ transport is read, rotated and deleted on the other. The gRPC secret version,
 rotate, rollback and status RPCs call the SDK secrets client the secret routes
 call; the matching MCP tools call the daemon's secrets service
 (`Security().Secrets()`), the one `secret_get` and `secret_store` use.
+
+**A secret belongs to the tenant of the caller that stores it.** Every secrets
+call on every transport runs in the caller's verified tenant
+(`pkg/api/daemon/tenant_call.go`), so two tenants can each hold a secret of the
+same name:
+
+- A name that belongs to another tenant answers `NotFound`, as a name nobody
+  stored does. Lists and prefix reads hold the caller's own secrets only.
+- A caller on the Unix socket is the platform operator and acts in the system
+  tenant, which holds the platform's own secrets.
+- A caller with no verified tenant is refused with `PermissionDenied`.
+- Names under `tenant/` are not the system tenant's: a system-tenant caller
+  that asks for one gets `NotFound`.
+- The REST routes admit system-tenant administrators only (§6), so they reach
+  the system tenant's secrets.
 
 **`secret_get_by_prefix` answers what `GetSecretsByPrefix` answers.** The tool
 calls the gRPC `SecretsServerAdapter` method, so both return the same

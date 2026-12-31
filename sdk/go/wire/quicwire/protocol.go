@@ -61,6 +61,9 @@ const (
 	// StatusFailedPrecondition carries gRPC FailedPrecondition: the request
 	// is well formed but the system is not in a state that allows it.
 	StatusFailedPrecondition byte = 0x0C
+	// StatusOutOfRange carries gRPC OutOfRange: the request names a position
+	// that does not exist, such as a log cursor whose lines are gone.
+	StatusOutOfRange byte = 0x0D
 
 	// MaxPayloadSize limits payload to 16MB
 	MaxPayloadSize uint32 = 16 * 1024 * 1024
@@ -205,7 +208,8 @@ const (
 	// sub-opcodes (vm_opcodes.go). 0x60 is OpObjectStorageCategory
 	// (appservice_opcodes.go) and 0x61 is OpDNSCategory. 0x66/0x67 are
 	// the attestation manifest list/delete opcodes (attestation_opcodes.go);
-	// 0x62-0x65, 0x68 and 0x6A are unassigned.
+	// 0x6A is OpSDNGetTopology (below), as the SDN range 0x40-0x4F is full.
+	// 0x62-0x65 and 0x68 are unassigned.
 	//
 	// OpVMExtendedCategory multiplexes the VM operations (create, delete,
 	// start, stop, get, list, restart, suspend, resume and the operational
@@ -214,6 +218,10 @@ const (
 	// IAM role/group ranges at the top level, which is why they live
 	// under this category byte.
 	OpVMExtendedCategory byte = 0x69
+
+	// OpSDNGetTopology reads the network topology of every host
+	// (SDNService.GetNetworkTopology).
+	OpSDNGetTopology byte = 0x6A
 
 	// IAK Extended Operations (0x6B-0x6F)
 	OpIAKInstallCert     byte = 0x6B
@@ -845,6 +853,7 @@ var opcodeNames = map[byte]string{
 	OpSDNListPolicies: "SDNListPolicies",
 	OpSDNGetBridge:    "SDNGetBridge",
 	OpSDNListBridges:  "SDNListBridges",
+	OpSDNGetTopology:  "SDNGetTopology",
 	OpSDNGetMetrics:   "SDNGetMetrics",
 	OpSDNSetVLAN:      "SDNSetVLAN",
 	OpSDNGetVLAN:      "SDNGetVLAN",

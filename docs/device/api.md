@@ -159,6 +159,37 @@ unless the caller supplied them, whichever transport created it.
 — which gRPC, Unix and QUIC `0x30` share — `InvalidArgument` (`StatusInvalidArgument`
 on QUIC) with the text `device serial is required`.
 
+**`network_port_id` is recorded by activation, not by a caller.** It names the
+fabric port the device was activated on, and quarantine, disable and enable act
+on it. The device service holds the rule for every transport: a create that
+names a port is refused, and an update that names a port other than the stored
+one is refused and changes nothing. An update that omits the field, or names the
+stored port, keeps the stored one, so a client may send back a device it read. The
+refusal is `ErrNetworkPortNotAssignable`: `400` on both REST listeners,
+`InvalidArgument` on gRPC and Unix, `StatusInvalidArgument` on QUIC, and an
+error on the MCP tools `device_register` and `device_update`, which take
+`network_port_id` under the same rule and refuse one that is not a string with
+`InvalidArgument`.
+
+**A device with a recorded port keeps its identity.** While the stored record
+has a `network_port_id`, a create that names its ID and an update are refused
+when they name another serial, `ek_cert`, `attest_cert`, `attest_pub`,
+`signing_pub` or IDevID certificate than the stored one. The refusal wraps
+`ErrNetworkPortNotAssignable` and is mapped as that error is; the stored record
+stays unchanged. An omitted value keeps the stored one, but a create must repeat
+the serial. Certificates are compared by their DER, so the same certificate with
+other line endings is the same value; one that does not decode is compared as
+text. A serial or an EK certificate the record does not have yet may be added.
+The attestation values may not: only an enrollment for the same serial and the
+attestation certificate recorder (§4.5) set or renew them. A stored device
+without a port accepts another identity.
+
+**A create onto the ID of a device with a recorded port changes only what the
+request sets**: `model`, `hash_algo_id`, `event_log`, `switch_name` and
+`switch_port`. Everything else, the lifecycle state, the tenant and the port
+included, stays as stored, and the reply shows the stored record. A create onto
+the ID of a device without a port replaces the record.
+
 **The device carries two attestation-key fields, and only one is a trust
 anchor.** `attest_pub` is the bare attestation public key from the TCG CSR.
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued for that key
@@ -243,6 +274,8 @@ the same status and persists the same device on either listener:
 | No serial: `{}`, `{"serial":""}`, `{"device":{}}`, a name-only body | `400` — `ErrDeviceSerialRequired` |
 | Empty body, invalid JSON, a field of the wrong type, a negative id | `400` — `ErrDeviceRequestBody` |
 | A serial another device already carries | `409` — `ErrDeviceSerialExists` |
+| A `network_port_id` | `400` — `ErrNetworkPortNotAssignable` |
+| The `id` of a device with a recorded network port, and another serial, certificate or attestation key than the stored one (§2) | `400` — wraps `ErrNetworkPortNotAssignable` |
 
 **The serial is required.** It is the key enrollment and `RecordHeartbeat`
 match a TPM against (`pkg/device/service.go`), so a device created without one
@@ -451,6 +484,15 @@ Two consequences worth knowing before writing a client:
   `AttestCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial`,
   `LastHeartbeatAddr`, `PriorPortClass`, `IDevIDCert`) are restored, so
   a partial `PUT` cannot erase a device's TPM identity.
+- **`NetworkPortID` cannot be changed through this route.** A `PUT` that names a
+  port other than the stored one is `400` (`ErrNetworkPortNotAssignable`) and
+  changes nothing; only activation records a port.
+- **The handler passes on only the ID and the request's fields.** The device
+  service merges them into the record as it is at the time of the update, so a
+  port or a lifecycle state recorded since the handler's read stays.
+- **The identity of a device with a recorded port cannot be replaced**: another
+  serial, certificate or attestation key is `400` (it wraps
+  `ErrNetworkPortNotAssignable`) and changes nothing (§2).
 - **`TenantID` cannot be set through this route at all.** `device.Request` has
   no tenant field, so a device's tenant binding is not editable over REST; it
   is established at enrollment.
@@ -797,18 +839,20 @@ verifier proves they hash to the digest the TPM signed and only then treats
 them as evidence. The attester never supplies the expected state:
 
 ```json
-{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>"}
+{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>", "challenge_id": "<challenge_id of the issued challenge>"}
 ```
 
-The optional `challenge_id` names a challenge the server issued for this device
+The required `challenge_id` names a challenge the server issued for this device
 (`POST /api/v1/platform/devices/{id}/attest/challenge`, `IssueAttestationChallenge`,
 `device_attest_challenge`). The nonce is 32 bytes and expires after five
-minutes. A request without `challenge_id` is evaluated against the nonce in its
-evidence. A challenge is consumed on the first attempt, whether or not the
+minutes. A request without `challenge_id` is refused with `InvalidArgument`
+(400) on every transport, before its evidence is evaluated, and changes
+nothing. A challenge is consumed on the first attempt, whether or not the
 quote verifies:
 
 | Cause | gRPC code | REST |
 |---|---|---|
+| No `challenge_id` in the request | `InvalidArgument` | 400 |
 | Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` | 409 |
 | A challenge issued for another tenant | `PermissionDenied` | 403 |
 
@@ -1289,13 +1333,13 @@ stored entity as JSON (`id`, `serial`, `model`, `ek_cert`, `att_pub`,
 
 | Tool | Arguments (**bold** = required) | Scope |
 |---|---|---|
-| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused) | `device:write` |
+| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
 | `device_get` | **`device_id`** | `device:read` |
 | `device_find_by_serial` | **`serial`** | `device:read` |
 | `device_list` | `device_type`, `status` (filters) | `device:read` |
-| `device_update` | **`device_id`**, `model`, `serial`; the attestation fields are server-owned (§3.3) and ignored | `device:write` |
+| `device_update` | **`device_id`**, `model`, `serial`, `network_port_id` (only the stored one, §3.3); the attestation fields are server-owned (§3.3) and ignored | `device:write` |
 | `device_delete` | **`device_id`** | `device:delete` |
-| `device_attest` | **`device_id`**, **`evidence`** (base64), `challenge_id` (§4.4) | `device:write` |
+| `device_attest` | **`device_id`**, **`evidence`** (base64), **`challenge_id`** (§4.4; optional in the tool schema, the server refuses its absence) | `device:write` |
 | `device_attest_challenge` | **`device_id`** → `challenge_id`, `nonce`, `expires_at`, `status` | `device:write` |
 | `device_record_attest_cert` | **`device_id`**, `reissue` (default `false`), `clear_on_refusal` (default `false`) (§4.5) | `device:write` |
 | `device_provision` | **`device_id`**, **`profile`** (below) | `device:write` |
@@ -1480,7 +1524,7 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 
 | gRPC code | QUIC | REST | Device cause |
 |---|---|---|---|
-| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
+| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; `ErrNetworkPortNotAssignable` (a create that names a network port, an update that names one other than the stored, or a create or an update that names another identity for a device with a recorded network port, §2); an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |

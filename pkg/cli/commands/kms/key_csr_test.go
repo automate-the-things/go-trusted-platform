@@ -22,6 +22,8 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -154,4 +156,36 @@ func TestNewKeyCSRCommand(t *testing.T) {
 	assert.NotNil(t, cmd.Flags().Lookup("out"))
 	cmd.SetArgs([]string{})
 	assert.ErrorContains(t, cmd.Execute(), "accepts 1 arg(s)")
+}
+
+func TestKeyCSRRun964_WritesACSRTheKMSSigned(t *testing.T) {
+	fleetKey := issuancetest.RSAKey(t)
+	srv := newFakeKMSServer964()
+	srv.signer = &secureboottest.KMS{Key: fleetKey}
+	flags := startKMSServer964(t, srv)
+	t.Cleanup(SetKMSClientFactory(func(*cli.BaseCommand) (quicbaassdk.KMSClient, error) {
+		return &publicKeyClient{public: pkixDER(t, &fleetKey.PublicKey)}, nil
+	}))
+
+	out := filepath.Join(t.TempDir(), "fleet.csr")
+	require.NoError(t, runKeyCSR(flags(cli.OutputFormatTable), "rpi/fleet", out))
+
+	written, err := os.ReadFile(out)
+	require.NoError(t, err)
+	block, _ := pem.Decode(written)
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	assert.True(t, fleetKey.PublicKey.Equal(csr.PublicKey))
+	assert.Equal(t, "rpi/fleet", csr.Subject.CommonName)
+
+	t.Cleanup(SetKMSClientFactory(func(*cli.BaseCommand) (quicbaassdk.KMSClient, error) {
+		return &publicKeyClient{err: errFactory964}, nil
+	}))
+	var csrErr ErrKeyCSRFailed
+	require.ErrorAs(t, runKeyCSR(flags(cli.OutputFormatTable), "rpi/fleet", out), &csrErr)
+	assert.Equal(t, "fetching the public key", csrErr.Step)
+	assert.ErrorIs(t, csrErr, errFactory964)
+	assert.Contains(t, csrErr.Error(), "failed to create a CSR for key rpi/fleet")
 }

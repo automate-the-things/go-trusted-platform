@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bootonce"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
@@ -233,6 +234,47 @@ func TestUBootConfigureBootStagesFirmware(t *testing.T) {
 	}
 	if zero := (&installer{}).espRootDir(); zero != "/mnt/boot/efi" {
 		t.Errorf("espRootDir() default = %q", zero)
+	}
+}
+
+func TestUBootFirmware_WritesTheBootCountFile(t *testing.T) {
+	esp := t.TempDir()
+	inst := &installer{logger: createTestLogger(), espRoot: esp, config: &Config{
+		Boot: &BootConfig{Firmware: BootFirmwareUBoot, FirmwareStageDir: stageFirmware(t)},
+	}}
+	path := filepath.Join(esp, "EFI", "TRUSTED_PLATFORM", "bootcount")
+	disarmed := string([]byte{0xbd, 0x01, 0x00, 0x00})
+
+	// The second installation finds the armed file of the first.
+	for _, installation := range []string{"first", "second"} {
+		if err := (ubootFirmware{}).ConfigureBoot(context.Background(), inst, &DiskInfo{Device: "/dev/loop0"}); err != nil {
+			t.Fatalf("%s ConfigureBoot: %v", installation, err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != disarmed {
+			t.Errorf("%s installation: the boot count file is % x, want % x", installation, got, disarmed)
+		}
+		means, err := bootonce.NewUBoot(bootonce.UBootConfig{BootPartition: esp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := means.Arm(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var fileErr *bootonce.FileError
+	if err := (ubootFirmware{}).ConfigureBoot(context.Background(), inst, nil); !errors.As(err, &fileErr) {
+		t.Errorf("ConfigureBoot with a directory in the file's place = %v, want a FileError", err)
 	}
 }
 

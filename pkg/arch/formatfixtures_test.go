@@ -14,16 +14,21 @@
 package arch_test
 
 import (
+	"crypto/sha256"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 // formatFixtureGuard is the guard id of the stored-format fixtures.
@@ -32,6 +37,9 @@ const formatFixtureGuard = "format-fixtures"
 // formatFixturesDir holds one directory per listed format, one subdirectory
 // per released version, each with the stored files of that version.
 const formatFixturesDir = "pkg/arch/testdata/formats"
+
+// formatFixturesGolden lists every stored fixture with its SHA-256.
+const formatFixturesGolden = formatFixturesDir + ".golden"
 
 // formatFixtureTests are the tests a package of each format declares: one
 // reads every stored fixture through the format's real reader, one shows an
@@ -53,10 +61,13 @@ var formatFixtureTestPackage = map[string]string{
 // public-surface list guards by format fixtures has a stored fixture of its
 // version under pkg/arch/testdata/formats/<name>/<version>/, and that a
 // package of the format declares both TestFormat_ tests that read it and
-// refuse an unknown version.
+// refuse an unknown version. formatFixturesGolden lists the fixtures as they
+// are; after the freeze, one that a release had may be neither removed nor
+// rewritten.
 //
 // Public surface guard: format-fixtures.
 func TestFormatFixtures_EveryListedFormatIsRead(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	formats := 0
@@ -73,6 +84,112 @@ func TestFormatFixtures_EveryListedFormatIsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportProblems(t, checkFormatFixtures(root, list, ci))
+
+	got, err := formatFixtureLines(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := filepath.Join(root, filepath.FromSlash(formatFixturesGolden))
+	// pkg/testutil/publicnames registers -update in this test binary.
+	if f := flag.Lookup("update"); f != nil && f.Value.String() == "true" {
+		if err := os.WriteFile(golden, testutil.RenderLines(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v; write it with: make update-public-surface", err)
+	}
+	if string(want) != string(testutil.RenderLines(got)) {
+		t.Errorf("%s does not list the fixtures as they are; rewrite it with: make update-public-surface\nwant:\n%s\ngot:\n%s",
+			formatFixturesGolden, want, testutil.RenderLines(got))
+	}
+	testutil.CheckReleasedGolden(t, "format-fixtures", formatFixtureFacts, formatFixturesGolden)
+}
+
+// formatFixtureLines is one line for each stored fixture under root: its path
+// below formatFixturesDir and its SHA-256.
+func formatFixtureLines(root string) ([]string, error) {
+	dir := filepath.Join(root, filepath.FromSlash(formatFixturesDir))
+	var lines []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fmt.Sprintf("%s %x", filepath.ToSlash(rel), sha256.Sum256(data)))
+		return nil
+	})
+	return lines, err
+}
+
+// formatFixtureFacts reads formatFixturesGolden: each fixture keeps its bytes.
+func formatFixtureFacts(text string) (testutil.SurfaceFacts, error) {
+	facts := testutil.SurfaceFacts{Keeps: map[string]string{}}
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		at := strings.LastIndex(line, " ")
+		if at < 0 {
+			return testutil.SurfaceFacts{}, fmt.Errorf("the line %q is not a fixture and its SHA-256", line)
+		}
+		facts.Keeps[line[:at]] = line[at+1:]
+	}
+	return facts, nil
+}
+
+// TestFormatFixtures_ReleasedFixtureIsKept: after the freeze a stored fixture
+// of the last release may be neither removed nor rewritten, also when
+// formatFixturesGolden is rewritten with it; a new one passes.
+func TestFormatFixtures_ReleasedFixtureIsKept(t *testing.T) {
+	lines := func(root string) string {
+		got, err := formatFixtureLines(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(testutil.RenderLines(got))
+	}
+	fixture := func(name string) string { return formatFixturesDir + "/" + name }
+	released := lines(writeFixture(t, map[string]string{
+		fixture("x-manifest/1/a.json"): "{}",
+		fixture("x-manifest/1/b.json"): "{}",
+	}))
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"unchanged", map[string]string{fixture("x-manifest/1/a.json"): "{}", fixture("x-manifest/1/b.json"): "{}"}, ""},
+		{"added", map[string]string{fixture("x-manifest/1/a.json"): "{}", fixture("x-manifest/1/b.json"): "{}", fixture("x-manifest/2/a.json"): "[]"}, ""},
+		{"removed", map[string]string{fixture("x-manifest/1/a.json"): "{}"}, "removed: x-manifest/1/b.json "},
+		{"rewritten", map[string]string{fixture("x-manifest/1/a.json"): "{}", fixture("x-manifest/1/b.json"): "[]"}, "changed: x-manifest/1/b.json: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.files[publicSurfaceListPath] = "frozen: true\nguards:\n  - id: format-fixtures\n"
+			tc.files[testutil.ReleasedGoldenPath(formatFixturesGolden)] = released
+			root := writeFixture(t, tc.files)
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(formatFixturesGolden)), []byte(lines(root)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			problems, err := testutil.CompareReleasedGolden(root, "format-fixtures", formatFixtureFacts, formatFixturesGolden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				reportProblems(t, problems)
+				return
+			}
+			requireProblem(t, problems, formatFixturesGolden+": "+tc.want)
+		})
+	}
+	if _, err := formatFixtureFacts("x-manifest/1/a.json\n"); err == nil {
+		t.Error("a fixture with no SHA-256 was read")
+	}
 }
 
 // TestFormatFixtures_ReportsAMissingFixtureOrTest shows the check refuses a

@@ -12,6 +12,14 @@ regexTarget = "secret"
 regexes = ['''^ChaCha20-Poly1305$''']
 
 [[allowlists]]
+description = "a unit test of pkg/initrd names the Go error constant cov964bErrKeyAttrs, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^pkg/initrd/strategy_tpm_pcr_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^cov964bErrKeyAttrs$''']
+
+[[allowlists]]
 description = "a unit-test fixture of sdk/javascript: the base64 text of the words secret-key, sent to a mocked client"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -26,3 +34,11 @@ condition = "AND"
 paths = ['''^pkg/provisioning/configdelivery/diskless_idevid_test\.go$''']
 regexTarget = "secret"
 regexes = ['''^b3ZlcmxheS1wcml2YXRlLWtleQ==$''']
+
+[[allowlists]]
+description = "the MCP decoder of sdk/go names the public algorithm CHACHA20-POLY1305, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^sdk/go/transport/mcp/kms_keys\.go$''']
+regexTarget = "secret"
+regexes = ['''^CHACHA20-POLY1305$''']

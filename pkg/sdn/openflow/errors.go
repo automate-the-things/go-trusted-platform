@@ -441,6 +441,20 @@ func (e *ErrInvalidPacketInConfig) Error() string {
 	return "invalid packet-in config: " + e.Field + " " + e.Reason
 }
 
+// ErrPktMarkLoad reports a load of the packet mark whose bit range is empty
+// or leaves the mark, or whose value does not fit in the range.
+type ErrPktMarkLoad struct {
+	Offset uint16
+	NBits  uint16
+	Value  uint64
+}
+
+// Error implements the error interface.
+func (e *ErrPktMarkLoad) Error() string {
+	return "openflow: cannot load " + strconv.FormatUint(e.Value, 10) + " into " + strconv.Itoa(int(e.NBits)) +
+		" bits of the " + strconv.Itoa(PktMarkBits) + "-bit packet mark from bit " + strconv.Itoa(int(e.Offset))
+}
+
 // ErrDuplicatePacketInRoute reports two packet-in routes registered for
 // the same reason and cookie; dispatch would be ambiguous.
 type ErrDuplicatePacketInRoute struct {

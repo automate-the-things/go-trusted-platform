@@ -533,8 +533,38 @@ export interface LBStatus {
 }
 
 // =============================================================================
-// Datapath counters (/api/v1/sdn/gateway/perf)
+// Flow measurement and datapath counters (/api/v1/sdn/gateway/perf)
 // =============================================================================
+
+/**
+ * Body of getPerfFlows. The server chooses the value of a field that is left
+ * out.
+ */
+export interface PerfFlowsRequest {
+  /** Number of flows to install, 1-100000; 1000 when omitted */
+  count?: number;
+  /** Install the flows as one batch, not one by one; one by one when omitted */
+  batch?: boolean;
+  /** Bridge to measure; the server's own bridge when omitted */
+  bridge?: string;
+}
+
+/**
+ * Answer to getPerfFlows: the result of one flow-programming run
+ * (pkg/api/rest/gateway_perf_handlers.go PerfFlowsResponse).
+ */
+export interface PerfFlowsResult {
+  /** Number of flows the run installed */
+  installed: number;
+  /** Time the install took, in nanoseconds */
+  durationNs: number;
+  /** Flows installed per second */
+  flowsPerSecond: number;
+  /** Whether the flows were installed as one batch */
+  batched: boolean;
+  /** The bridge that was measured */
+  bridge: string;
+}
 
 /**
  * Answer to getPerfDatapath: the flow-table counters of the datapath
@@ -596,6 +626,7 @@ export interface GatewaySnapshot {
   firewall?: GatewaySnapshotFirewall;
   nat?: GatewaySnapshotNAT;
   pipeline?: GatewaySnapshotPipeline;
+  overlay?: GatewaySnapshotOverlay;
   pxe?: { status?: string; listen_address?: string; boots_served?: number; started_at?: string };
   dhcp?: { status?: string; lease_count?: number };
   annotations?: Record<string, string>;
@@ -744,11 +775,91 @@ export interface GatewaySnapshotPipeline {
 }
 
 /**
+ * The overlay datapath and its admission state.
+ *
+ * The server writes a time the gateway did not report as Go's zero time, in
+ * the year 0001. An optional counter or flag is absent when zero or false.
+ */
+export interface GatewaySnapshotOverlay {
+  running: boolean;
+  local_vtep?: string;
+  vni_count?: number;
+  remote_vtep_count?: number;
+  local_mac_count?: number;
+  remote_mac_count?: number;
+  prefix_count?: number;
+  /** Remote MAC/IP bindings the overlay refused or holds back. */
+  refused_bindings?: number;
+  /** Replays of a refused VTEP's routes that failed. */
+  refused_replays?: number;
+  l3_vni?: number;
+  arp_suppression_enabled?: boolean;
+  anycast_gateway_configured?: boolean;
+  started_at?: string;
+  /** Time since the start, in nanoseconds. */
+  uptime?: number;
+  /**
+   * The admitted VTEPs. The ids are JSON numbers here, so one above 2^53
+   * loses digits; `listAdmittedVTEPs` returns them exactly.
+   */
+  admitted_vteps?: Array<{
+    vtep: string;
+    device_id?: number;
+    host_id?: string;
+    serial?: string;
+    hostname?: string;
+    allocation_id?: string;
+    baseline_source?: string;
+    profile_id?: number;
+    verdict_at?: string;
+  }>;
+  /** Neighbour-discovery packets of the overlay, by outcome. */
+  nd_counters: {
+    punted: number;
+    answered: number;
+    meter_dropped: number;
+    queue_dropped: number;
+    fell_through: number;
+  };
+}
+
+/**
  * Response of the control plane's fleet read: every gateway that has
  * reported, newest report first.
  */
 export interface ListGatewayStateResponse {
   gateways: GatewaySnapshot[];
+}
+
+// =============================================================================
+// Admitted VTEPs (/api/v1/sdn/gateway/overlay/vteps)
+// =============================================================================
+
+/**
+ * One VTEP a gateway reported as admitted to its overlay.
+ *
+ * The device and profile ids are 64-bit numbers, which a JavaScript number
+ * does not hold exactly, so both are decimal strings.
+ */
+export interface GatewayAdmittedVTEP {
+  /** Tunnel endpoint address, IPv4 or IPv6 */
+  vtep: string;
+  /** Device id, a decimal string; '0' when the gateway reported none */
+  deviceId: string;
+  /** Host id; empty when the gateway reported none */
+  hostId: string;
+  /** Serial number; empty when the gateway reported none */
+  serial: string;
+  /** Hostname; empty when the gateway reported none */
+  hostname: string;
+  /** Address allocation id; empty when the gateway reported none */
+  allocationId: string;
+  /** Source of the baseline the device was judged by; empty when not reported */
+  baselineSource: string;
+  /** Profile id, a decimal string; '0' when the gateway reported none */
+  profileId: string;
+  /** Time of the attestation verdict; left out when the gateway reported none */
+  verdictAt?: string;
 }
 
 /**

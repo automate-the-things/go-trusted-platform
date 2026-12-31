@@ -2,6 +2,10 @@ package sdn
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 func TestErrInvalidVLANID(t *testing.T) {
@@ -98,4 +102,26 @@ func TestVLANListCommandFlags(t *testing.T) {
 			t.Errorf("flag %s should exist", flagName)
 		}
 	}
+}
+
+func TestVLANDeleteCommand_LongDescription(t *testing.T) {
+	cmd := newVLANDeleteCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Equal(t, "delete <vlan-id>", cmd.Use)
+	assert.NotEmpty(t, cmd.Long)
+	assert.NotNil(t, cmd.RunE)
+}
+
+func TestRunVLANCreate_NoContext(t *testing.T) {
+	err := runVLANCreate(noContextFlags(), 100, "test-vlan", "desc", []string{"br0"})
+	assertNoContextError(t, err)
+}
+
+func TestRunVLANDelete_NoContext(t *testing.T) {
+	err := runVLANDelete(noContextFlags(), "br0", 100)
+	assertNoContextError(t, err)
+}
+
+func TestRunVLANList_NoContext(t *testing.T) {
+	err := runVLANList(noContextFlags(), "br0", 0, "")
+	assertNoContextError(t, err)
 }

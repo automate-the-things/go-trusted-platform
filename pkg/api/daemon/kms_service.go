@@ -28,6 +28,7 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	dbfactory "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -99,6 +100,7 @@ func (s *KMSService) initializeServers() error {
 	// Create SDK-based server adapters for gRPC service registration
 	s.kmsAdapter = NewKMSServerAdapter(sdkClient.Security().KMS(), s.logger)
 	s.secretsServer = NewSecretsServerAdapter(sdkClient.Security().Secrets(), s.logger)
+	s.secretsServer.SetSystemTenant(s.app.TenantID)
 	s.cryptoServer = NewCryptoServerAdapter(sdkClient.Security().Crypto(), s.logger)
 	s.dekServer = NewDEKServerAdapter(sdkClient.Security().DEK(), s.logger)
 
@@ -241,31 +243,54 @@ func (a *KMSServerAdapter) GenerateKey(ctx context.Context, req *pb.GenerateKeyR
 	}, nil
 }
 
+// generatedKeyCleanupTimeout bounds the delete of a key whose metadata could
+// not be recorded.
+const generatedKeyCleanupTimeout = 10 * time.Second
+
 // recordGeneratedKeyMetadata applies a generate request's description and
 // tags to the key just generated and returns the metadata the KMS recorded.
 // The SDK GenerateKeyRequest has no description or tags, so they travel as a
-// metadata update; with neither, the metadata is read back as it stands. The
-// SDK has no field for a key owner at all: the owner returned is the one the
-// KMS recorded, never the requested one.
+// metadata update; when that update fails the key is deleted, so the failed
+// generate leaves no key behind. With neither, the metadata is read back as it
+// stands. The SDK has no field for a key owner at all: the owner returned is
+// the one the KMS recorded, never the requested one.
 func recordGeneratedKeyMetadata(ctx context.Context, client quicbaas.KMSClient, keyID, description string, tags map[string]string) (*kms.KeyMetadataResponse, error) {
-	var meta *kms.KeyMetadataResponse
-	var err error
 	if description == "" && len(tags) == 0 {
-		meta, err = client.GetKeyMetadata(ctx, keyID)
-	} else {
-		meta, err = client.UpdateKeyMetadata(ctx, &kms.UpdateKeyMetadataRequest{
-			KeyID:       keyID,
-			Description: description,
-			Tags:        tags,
-		})
+		meta, err := client.GetKeyMetadata(ctx, keyID)
+		if err == nil && meta == nil {
+			err = ErrKMSNilMetadata{}
+		}
+		if err != nil {
+			return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err}
+		}
+		return meta, nil
+	}
+
+	meta, err := client.UpdateKeyMetadata(ctx, &kms.UpdateKeyMetadataRequest{
+		KeyID:       keyID,
+		Description: description,
+		Tags:        tags,
+	})
+	if err == nil && meta == nil {
+		err = ErrKMSNilMetadata{}
 	}
 	if err != nil {
-		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err}
-	}
-	if meta == nil {
-		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: ErrKMSNilMetadata{}}
+		deleteErr := deleteGeneratedKey(ctx, client, keyID)
+		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err, deleted: deleteErr == nil, deleteErr: deleteErr}
 	}
 	return meta, nil
+}
+
+// deleteGeneratedKey deletes a key whose generate request failed after the KMS
+// made it. It runs even when the request was cancelled or timed out, which may
+// be why the request failed. A key that is already gone is not an error.
+func deleteGeneratedKey(ctx context.Context, client quicbaas.KMSClient, keyID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), generatedKeyCleanupTimeout)
+	defer cancel()
+	if err := client.DeleteKey(ctx, keyID); err != nil && !sdkerrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // GetKey implements pb.KeyManagementServer.GetKey.
@@ -565,15 +590,26 @@ func (a *KMSServerAdapter) ListKeyVersions(ctx context.Context, req *pb.ListKeyV
 // SecretsServerAdapter implements pb.SecretsManagementServer by delegating to the SDK SecretsClient.
 type SecretsServerAdapter struct {
 	pb.UnimplementedSecretsManagementServer
-	client quicbaas.SecretsClient
+	client *tenantSecretsClient
 	logger *slog.Logger
 }
 
-// NewSecretsServerAdapter creates a new secrets server adapter wrapping the SDK client.
+// NewSecretsServerAdapter creates a new secrets server adapter. It reaches the
+// SDK client only through tenantSecretsClient, which binds the caller's tenant.
 func NewSecretsServerAdapter(client quicbaas.SecretsClient, logger *slog.Logger) *SecretsServerAdapter {
-	return &SecretsServerAdapter{
-		client: client,
-		logger: logger,
+	adapter := &SecretsServerAdapter{logger: logger}
+	if client != nil {
+		adapter.client = &tenantSecretsClient{client: client}
+	}
+	return adapter
+}
+
+// SetSystemTenant names the platform's system tenant, the one the local
+// operator acts in. Set it before the adapter serves calls; without it no
+// caller acts in the system tenant.
+func (a *SecretsServerAdapter) SetSystemTenant(tenantID string) {
+	if a.client != nil {
+		a.client.systemTenant = tenantID
 	}
 }
 
@@ -601,7 +637,7 @@ func (a *SecretsServerAdapter) StoreSecret(ctx context.Context, req *pb.StoreSec
 
 	resp, err := a.client.Store(ctx, sdkReq)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "secret storage failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret storage failed: %v", err)
 	}
 
 	return &pb.StoreSecretResponse{
@@ -626,7 +662,7 @@ func (a *SecretsServerAdapter) GetSecret(ctx context.Context, req *pb.GetSecretR
 
 	secret, err := a.client.Get(ctx, req.GetSecretId(), opts...)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "secret not found: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.NotFound), "secret not found: %v", err)
 	}
 
 	data, err := a.secretData(ctx, req.GetSecretId(), secret)
@@ -685,7 +721,7 @@ func (a *SecretsServerAdapter) DeleteSecret(ctx context.Context, req *pb.DeleteS
 
 	err := a.client.Delete(ctx, req.GetSecretId())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "secret deletion failed: %v", err)
+		return nil, status.Errorf(callErrorCode(err, codes.Internal), "secret deletion failed: %v", err)
 	}
 
 	return &pb.DeleteSecretResponse{

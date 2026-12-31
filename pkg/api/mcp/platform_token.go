@@ -63,22 +63,43 @@ func AuthorizedContextFromContext(ctx context.Context) (*platformtoken.Authorize
 	return authCtx, ok
 }
 
-// pepTenantKey carries the tenant the IAM PEP decided a legacy-path token
-// caller's tool permission in.
-type pepTenantKey struct{}
+// pepDecision is what the IAM PEP allowed a legacy-path token caller:
+// permission in the tenant tenantID. An empty permission names none.
+type pepDecision struct{ tenantID, permission string }
+
+// pepDecisionKey is the context key of a pepDecision.
+type pepDecisionKey struct{}
+
+// contextWithPEPDecision records that the IAM PEP allowed a legacy-path token
+// caller permission in tenantID. Only the checker that asked the PEP writes it.
+func contextWithPEPDecision(ctx context.Context, tenantID, permission string) context.Context {
+	return context.WithValue(ctx, pepDecisionKey{}, pepDecision{tenantID: tenantID, permission: permission})
+}
 
 // ContextWithPEPTenant records the tenant in which the IAM PEP admitted a
 // legacy (bool-only) token caller, so a tool bound to a tenant rule can
-// apply it: the legacy path stores no AuthorizedContext.
+// apply it: the legacy path stores no AuthorizedContext. It names no
+// permission, so PEPTenantForScope never admits it.
 func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context {
-	return context.WithValue(ctx, pepTenantKey{}, tenantID)
+	return contextWithPEPDecision(ctx, tenantID, "")
 }
 
-// PEPTenantFromContext returns the tenant ContextWithPEPTenant recorded; ok
-// is false when none was, or it is blank.
+// PEPTenantFromContext returns the tenant the IAM PEP decided in, whatever the
+// permission; ok is false when none was recorded, or it is blank.
 func PEPTenantFromContext(ctx context.Context) (string, bool) {
-	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
-	return tenantID, ok && tenantID != ""
+	decision, _ := ctx.Value(pepDecisionKey{}).(pepDecision)
+	return decision.tenantID, decision.tenantID != ""
+}
+
+// PEPTenantForScope returns the tenant in which the IAM PEP allowed this
+// caller scope; ok is false when it allowed another permission, or none, or
+// named no tenant.
+func PEPTenantForScope(ctx context.Context, scope string) (string, bool) {
+	decision, ok := ctx.Value(pepDecisionKey{}).(pepDecision)
+	if !ok || scope == "" || decision.permission != scope || decision.tenantID == "" {
+		return "", false
+	}
+	return decision.tenantID, true
 }
 
 // bindCallerTenant binds the tenant authorization verified for the caller

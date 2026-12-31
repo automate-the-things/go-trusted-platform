@@ -27,9 +27,16 @@ import (
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
-// wiredIAMGRPCService is the gRPC IAM service on an in-memory IAM client.
+// memIAMSystemTenant is the operating tenant of the wired IAM services, the
+// one whose users, roles and policies the local operator administers.
+const memIAMSystemTenant = "acme"
+
+// wiredIAMGRPCService is the gRPC IAM service on an in-memory IAM client, with
+// memIAMSystemTenant as the operating tenant.
 func wiredIAMGRPCService(iam *memIAM) *IAMGRPCService {
-	return NewIAMGRPCService(slog.Default(), iam, iam.PEP())
+	svc := NewIAMGRPCService(slog.Default(), iam, iam.PEP())
+	svc.SetSystemTenant(memIAMSystemTenant)
+	return svc
 }
 
 // memIAMCreated is the creation time of every record memIAM stores, so two

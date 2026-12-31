@@ -567,7 +567,7 @@ func (c *CLIAdapter) ListCertificates(ctx context.Context, opts ListCertificates
 		args = append(args, "--issuer", opts.Issuer)
 	}
 	if opts.Limit > 0 {
-		args = append(args, "--page-size", fmt.Sprintf("%d", opts.Limit))
+		args = append(args, "--page", fmt.Sprint(pageOf(opts)), "--page-size", fmt.Sprint(opts.Limit))
 	}
 
 	output, err := c.runCommand(ctx, args...)

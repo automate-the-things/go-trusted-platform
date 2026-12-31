@@ -84,6 +84,38 @@ func AuthorizedContextFromContext(ctx context.Context) (*platformtoken.Authorize
 	return authCtx, ok
 }
 
+// TenantAuthorizationChecker is an AuthorizationChecker that also names the
+// tenant it decided in. The token of such a request carries no grant, so this
+// is how a handler learns the caller's verified tenant.
+type TenantAuthorizationChecker interface {
+	AuthorizationChecker
+	CheckTenantPermission(ctx context.Context, token, resource, action string) (tenantID string, allowed bool, err error)
+}
+
+// pepDecision is what the IAM PEP allowed a token: scope in the tenant
+// tenantID.
+type pepDecision struct{ tenantID, scope string }
+
+// pepDecisionKey is the context key of a pepDecision.
+type pepDecisionKey struct{}
+
+// contextWithPEPDecision records that the IAM PEP allowed this request's token
+// scope in tenantID. Only the middleware that asked the PEP writes it.
+func contextWithPEPDecision(ctx context.Context, tenantID, scope string) context.Context {
+	return context.WithValue(ctx, pepDecisionKey{}, pepDecision{tenantID: tenantID, scope: scope})
+}
+
+// PEPTenantForScope returns the tenant in which the IAM PEP allowed this
+// request's token scope; ok is false when it allowed another scope, or none,
+// or named no tenant.
+func PEPTenantForScope(ctx context.Context, scope string) (string, bool) {
+	decision, ok := ctx.Value(pepDecisionKey{}).(pepDecision)
+	if !ok || scope == "" || decision.scope != scope || decision.tenantID == "" {
+		return "", false
+	}
+	return decision.tenantID, true
+}
+
 // tokenAuthorizedContext returns the AuthorizedContext only when a platform
 // token produced it. A peer authenticated by its client certificate alone
 // carries an AuthorizedContext too, under the same key, but no token; an

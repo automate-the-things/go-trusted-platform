@@ -16,7 +16,7 @@
 #     networks and volumes (same label);
 #   - a container outside compose whose name starts with <prefix>, when stale,
 #     with its anonymous volumes.
-# v2 (ci-template v1.23, Company Agent m674 item 3, 2026-10-18; the go-qrdb
+# v2 (ci-template v1.23, 2026-10-18; the go-qrdb
 # #814 pattern): images too. The integration image is named by its content,
 # <prefix>it:<hash> (`make -s it-image`, ci-standard.md §9), and every job and
 # run of that tree on this runner reuses it, so no job removes it. This
@@ -238,7 +238,7 @@ done < <(dk ps -a --filter "name=^$prefix" \
 # and is kept out of the template's numbered versions above (Codex review 8438
 # on #1292). A cancelled or killed job need not run its teardown, and once its
 # containers are gone the compose loop above never sees the project, so its
-# network stays and holds an address block of the daemon's pools (m1250), and
+# network stays and holds an address block of the daemon's pools, and
 # its volume holds disk. A network or volume is removed only when it is
 # labelled with a compose project that starts with <prefix>, the loop above did
 # not see that project with containers, no container of any state uses it, and
@@ -305,7 +305,7 @@ images=0
 refs=
 if [ "${REAP_DRY_RUN:-0}" = 1 ] || image_lock; then
   refs=$(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}')
-  # LAN registry tags of the integration image (ruling 675), on any registry
+  # LAN registry tags of the integration image, on any registry
   # host: no job removes them (#1919), so they age out here like the rest.
   refs="$refs $(dk images --filter "reference=*/go-trusted-platform/it-image" --format '{{.Repository}}:{{.Tag}}')"
 else

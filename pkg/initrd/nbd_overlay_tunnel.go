@@ -8,6 +8,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 )
 
+// nbdOverlayBuildKind is the tunnel an ordinary build takes from the device
+// configuration.
+const nbdOverlayBuildKind = NBDOverlayWireGuard
+
 // wireGuardOverlayClient is the part of tunnel.WireGuardClient the overlay
 // step uses; tests substitute it.
 type wireGuardOverlayClient interface {
@@ -36,10 +40,13 @@ func (t *WireGuardOverlayTunnel) wireGuardClient() wireGuardOverlayClient {
 	return tunnel.NewWireGuardClient(logger)
 }
 
-// Up implements NBDOverlayTunnel. MTU and keepalive are left at the tunnel
-// client's defaults.
-func (t *WireGuardOverlayTunnel) Up(cfg NBDOverlayTunnelConfig) error {
-	return t.wireGuardClient().Up(tunnel.WireGuardClientConfig{
+// Up implements NBDOverlayTunnel and returns the WireGuard interface. MTU and
+// keepalive are left at the tunnel client's defaults.
+func (t *WireGuardOverlayTunnel) Up(cfg NBDOverlayTunnelConfig) (string, error) {
+	if cfg.IPsec != nil {
+		return "", &NBDOverlayKindError{Kind: NBDOverlayIPsec, Want: NBDOverlayWireGuard}
+	}
+	err := t.wireGuardClient().Up(tunnel.WireGuardClientConfig{
 		Name:          cfg.Name,
 		PrivateKey:    cfg.PrivateKey,
 		Address:       cfg.Address,
@@ -47,4 +54,8 @@ func (t *WireGuardOverlayTunnel) Up(cfg NBDOverlayTunnelConfig) error {
 		PeerEndpoint:  cfg.PeerEndpoint,
 		Routes:        cfg.Routes,
 	})
+	if err != nil {
+		return "", err
+	}
+	return cfg.Name, nil
 }

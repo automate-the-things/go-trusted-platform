@@ -460,7 +460,7 @@ func newParityBackendTransports(store *parityStore) (*mcp.ToolRegistry, *grpcapi
 // client reads it.
 func parityTool(t *testing.T, registry *mcp.ToolRegistry, tool string, args map[string]interface{}, out interface{}) error {
 	t.Helper()
-	result, err := registry.ExecuteTool(context.Background(), tool, args)
+	result, err := registry.ExecuteTool(tokenCallerContext("tenant-a"), tool, args)
 	if err != nil {
 		return err
 	}
@@ -770,7 +770,7 @@ func TestMCPKMSParity_DigestAndRewrap(t *testing.T) {
 
 func TestMCPKMSParity_Policies(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	tools := newParityMCP(newParityStore())
 	grpcStore := newParityStore()
 	keys := NewKMSServerAdapter(&parityKMSClient{store: grpcStore}, slog.Default())
@@ -823,7 +823,7 @@ func TestMCPKMSParity_Policies(t *testing.T) {
 
 func TestMCPKMSParity_Secrets(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	tools := newParityMCP(newParityStore())
 	adapter := NewSecretsServerAdapter(&paritySecretsClient{store: newParityStore()}, slog.Default())
 	data := []byte("correct horse")

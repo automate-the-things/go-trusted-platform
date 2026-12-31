@@ -197,6 +197,10 @@ type DeviceResponse struct {
 	EKCert     string `json:"ek_cert,omitempty"`
 	EventLog   []byte `json:"event_log,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+	Hostname   string `json:"hostname,omitempty"`
+
+	// NetworkPortID is the network port the device is attached to.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // DeviceListResponse represents a list of devices.
@@ -740,25 +744,26 @@ func (h *DeviceHandlers) handleUpdateDevice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Get existing device
-	existing, err := h.deviceService.Get(ctx, id)
-	if err != nil {
+	// The read answers for an unknown device. Its values are not written back:
+	// the service gets the request's fields only and merges them, under its
+	// lock, into the record as it is then.
+	if _, err := h.deviceService.Get(ctx, id); err != nil {
 		h.logger.Error("Failed to get device for update", "id", id, "error", err)
 		h.writeDeviceError(w, "get", err)
 		return
 	}
 
-	applyDevicePatch(existing, req)
-	existing.UpdatedAt = time.Now()
+	updated := &entities.Device{ID: id}
+	applyDevicePatch(updated, req)
 
-	if err := h.deviceService.Update(ctx, existing); err != nil {
+	if err := h.deviceService.Update(ctx, updated); err != nil {
 		h.logger.Error("Failed to update device", "id", id, "error", err)
 		h.writeDeviceError(w, "update", err)
 		return
 	}
 
-	resp := h.deviceToResponse(existing)
-	h.logger.Info("Device updated", "id", existing.ID, "serial", existing.Serial)
+	resp := h.deviceToResponse(updated)
+	h.logger.Info("Device updated", "id", updated.ID, "serial", updated.Serial)
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1492,6 +1497,9 @@ func (h *DeviceHandlers) deviceToResponse(d *entities.Device) DeviceResponse {
 		EKCert:     d.EKCert,
 		EventLog:   d.EventLog,
 		HashAlgoID: d.HashAlgoId,
+		Hostname:   d.Hostname,
+
+		NetworkPortID: d.NetworkPortID,
 	}
 }
 
@@ -1639,8 +1647,9 @@ func deviceErrorStatus(err error) int {
 // Utility Functions
 // =============================================================================
 
-// applyDevicePatch copies onto existing every field the update request set,
-// leaving the rest as stored.
+// applyDevicePatch copies onto existing every field an update request may set
+// and patch does set, leaving the rest as it is. The network port is the
+// request's, set or not.
 func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.Serial != "" {
 		existing.Serial = patch.Serial
@@ -1672,6 +1681,9 @@ func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.SwitchPort != "" {
 		existing.SwitchPort = patch.SwitchPort
 	}
+	// The request's value, also when empty: the device service then keeps the
+	// port the record holds when it writes, and it refuses any other.
+	existing.NetworkPortID = patch.NetworkPortID
 }
 
 // generateProfileID generates a deterministic profile ID from name.
@@ -1702,35 +1714,4 @@ func calculateTotalPages(total, pageSize int) int {
 		pages++
 	}
 	return pages
-}
-
-// contains checks if a string contains a substring (case-insensitive).
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || containsSubstring(s, substr))
-}
-
-// containsSubstring performs a case-insensitive substring search.
-func containsSubstring(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		match := true
-		for j := 0; j < len(substr); j++ {
-			c1 := s[i+j]
-			c2 := substr[j]
-			// Convert to lowercase if uppercase
-			if c1 >= 'A' && c1 <= 'Z' {
-				c1 += 32
-			}
-			if c2 >= 'A' && c2 <= 'Z' {
-				c2 += 32
-			}
-			if c1 != c2 {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
 }

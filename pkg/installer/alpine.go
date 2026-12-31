@@ -539,7 +539,9 @@ func (ai *alpineInstaller) ConfigureSystem(ctx context.Context, rootPath string,
 	if diskInfo.MappedDevice != "" {
 		ai.logger.Debug("[ALPINE] Creating /etc/crypttab")
 
-		crypttabLine := fmt.Sprintf("cryptroot %s none luks\n", diskInfo.RootPartition)
+		// The name the disk setup opened the volume with, which fstab and the
+		// kernel command line use too (disk.encryption.mapped_name).
+		crypttabLine := fmt.Sprintf("%s %s none luks\n", filepath.Base(diskInfo.MappedDevice), diskInfo.RootPartition)
 		crypttabPath := filepath.Join(rootPath, "etc", "crypttab")
 		if err := os.WriteFile(crypttabPath, []byte(crypttabLine), 0644); err != nil {
 			return ErrOSInstall("failed to write crypttab", err)
@@ -979,6 +981,10 @@ type openRCService struct {
 // services whose packages are installed only on some nodes (ssh, OVS, the
 // overlay's IPsec services).
 //
+// modules loads what /etc/modules names (configureKernelModules). OpenRC's
+// package puts it in no runlevel and no service of this list needs it, so
+// without its entry the file is never read.
+//
 // The OVS trio goes into the boot runlevel: ovs-modules loads the openvswitch
 // kernel module, ovsdb-server serves the OVSDB socket platformd talks to in
 // initSDN, and ovs-vswitchd is the dataplane, so the bridge is up before the
@@ -989,6 +995,7 @@ type openRCService struct {
 // VICI socket exists after every boot. charon needs xkms-p11-kit, its key
 // store, and platformd starts after charon.
 var openRCServices = []openRCService{
+	{name: "modules", runlevel: "boot"},
 	{name: "ovs-modules", runlevel: "boot"},
 	{name: "ovsdb-server", runlevel: "boot"},
 	{name: "ovs-vswitchd", runlevel: "boot"},
@@ -1089,22 +1096,29 @@ tty6::respawn:/sbin/getty 38400 tty6
 	return nil
 }
 
-// configureKernelModules writes /etc/modules with kernel modules to load at boot.
-// This is required for bare metal servers where NIC drivers (igb, ixgbe,
-// mlx5_core) are kernel modules that must be explicitly loaded.
+// defaultKernelModules are the modules every installed node loads at boot,
+// whatever its configuration names.
+//
+// The network drivers are modules in Alpine's kernels and carry the network of
+// Intel, Mellanox ConnectX (mlx5_core) and Broadcom NetXtreme-E (bnxt_en) based
+// servers.
+//
+// fuse gives the node /dev/fuse, through which the mount client serves a share.
+// It is a module in Alpine's kernels and built into the platform's own, where
+// modprobe finds the name in modules.builtin and has nothing to load.
+var defaultKernelModules = []string{"igb", "ixgbe", "e1000e", "i40e", "mlx5_core", "bnxt_en", "fuse"}
+
+// configureKernelModules writes /etc/modules, the kernel modules the installed
+// node's OpenRC modules service loads at boot: the configured ones and
+// defaultKernelModules, each named once.
 func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 	modules := ai.config.KernelModules
 
-	// Always include common bare metal NIC drivers for x86_64.
-	// These are kernel modules in Alpine (not built-in) and are
-	// required for networking on Intel, Mellanox ConnectX (mlx5_core)
-	// and Broadcom NetXtreme-E (bnxt_en) based servers.
-	defaultModules := []string{"igb", "ixgbe", "e1000e", "i40e", "mlx5_core", "bnxt_en"}
 	seen := make(map[string]bool)
 	for _, m := range modules {
 		seen[m] = true
 	}
-	for _, m := range defaultModules {
+	for _, m := range defaultKernelModules {
 		if !seen[m] {
 			modules = append(modules, m)
 		}

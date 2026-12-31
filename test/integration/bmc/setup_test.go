@@ -87,3 +87,30 @@ func seedTestProfile() error {
 	fmt.Printf("Test device created: ID=%d\n", profile.Id)
 	return nil
 }
+
+// createRedfishProfile creates a device profile that reaches the vBMC over
+// Redfish and returns its ID.
+func createRedfishProfile(ctx context.Context) (uint64, error) {
+	endpoint := getEnvOrDefault(EnvPlatformGRPCEndpoint, DefaultPlatformGRPCEndpoint)
+	conn, err := grpc.NewClient(endpoint, helpers.GRPCTransportCredentials())
+	if err != nil {
+		return 0, fmt.Errorf("gRPC dial %s: %w", endpoint, err)
+	}
+	defer conn.Close()
+
+	host, port := Endpoint(VBMCFlavorDell)
+	profile, err := device.NewClientFromGRPC(pb.NewDeviceServiceClient(conn)).CreateProfile(ctx, &pb.DeviceProfile{
+		Name: "vbmc-redfish-integration",
+		Bmc: &pb.BMCConfig{
+			Address:  host,
+			Port:     int32(port),
+			Username: "admin",
+			Password: "admin",
+			Protocol: "redfish",
+		},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("CreateProfile: %w", err)
+	}
+	return profile.Id, nil
+}
