@@ -131,7 +131,7 @@ func NewSSHSwitch(tb testing.TB, answers map[string]Answer) *SSHSwitch {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for _, c := range s.conns {
-			_ = c.Conn.Close()
+			_ = c.Close()
 		}
 	})
 	return s

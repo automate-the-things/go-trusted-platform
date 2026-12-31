@@ -171,7 +171,8 @@ openExecutor(ctx, config)
 
 `openExecutor` returns each error of the transport inside
 `ErrSSHConnectionFailed{Host, Cause}`. It gives `ErrInvalidTarget` as
-`ErrInvalidConfig` with the same field and reason.
+`ErrInvalidConfig` with the same field and reason, and `ErrConnectionFailed` as
+its cause, because the host is named already.
 
 Four facts that are easy to get wrong:
 
