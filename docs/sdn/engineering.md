@@ -523,7 +523,7 @@ The suite builds the module from `IPSEC_XKMS_VERSION`, go-xkms
 **v0.48.0-alpha**, the first release with both fixes. In that release the raw
 `NONE` ECDSA path infers the digest's hash from its length:
 28, 32, 48 or 64 bytes, which covers strongSwan's SHA-2 digests. The go-xkms
-that go.mod resolves (v0.17.0-alpha) predates both fixes.
+that go.mod resolves has both fixes too.
 
 **Also observed:** `pkcs11-tool --keypairgen` leaves the token's private key
 `extractable`. A sign-only IKE key should be created non-extractable.
