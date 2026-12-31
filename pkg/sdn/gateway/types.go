@@ -1662,8 +1662,8 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 }
 
 // EnabledServices lists the service sections this configuration enables,
-// in a fixed order: the OVS datapath services first (they gate out of the
-// base pipeline), then the host-programming services, then the sections
+// in a fixed order: rib, then the OVS datapath services (they gate out of
+// the base pipeline), then the host-programming services, then the sections
 // the gateway has no builder for. The registry keys off this list, so the
 // list and the builder table (handlers.go) are the two halves of one
 // contract: a section here without a builder is a typed refusal at Start.
@@ -1671,7 +1671,9 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 // against it: a section here with no process is one the supervisor cannot
 // start (#631 review).
 //
-// rib precedes tunnels and transit, whose routes it writes.
+// rib precedes every other service, not only tunnels and transit, whose routes
+// it writes: the first service of the datapath process starts that process, and
+// its tunnels wait there for rib. On the reverse stop rib outlives them all.
 //
 // Tunnels precede fhrp because a group may name a tunnel interface, so it
 // must exist before the speaker opens its socket and outlive it on the
@@ -1683,14 +1685,14 @@ func (c *GatewayConfig) EnabledServices() []string {
 			out = append(out, name)
 		}
 	}
+	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
+	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
+	add(tunnels || transit, ServiceRIB)
 	add(c.Firewall != nil && c.Firewall.Enabled, ServiceFirewall)
 	add(c.NAT != nil && c.NAT.Enabled, ServiceNAT)
 	add(c.LoadBalancer != nil && c.LoadBalancer.Enabled, ServiceLoadBalancer)
 	add(c.NAT64 != nil && c.NAT64.Enabled, ServiceNAT64)
 	add(c.HostFW != nil && c.HostFW.Enabled, ServiceHostFW)
-	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
-	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
-	add(tunnels || transit, ServiceRIB)
 	add(tunnels, ServiceTunnels)
 	add(c.FHRP != nil && c.FHRP.Enabled, ServiceFHRP)
 	add(transit, ServiceTransit)

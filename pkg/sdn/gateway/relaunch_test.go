@@ -292,7 +292,7 @@ func TestAppliedDesired_KeptSectionsReachTheNextGateway(t *testing.T) {
 // newRelaunchSupervisor is a supervisor over launcher that relaunches a dead
 // child at once. The children drop to this test's own credentials, and
 // inherit the data directory in inherited.
-func newRelaunchSupervisor(t *testing.T, launcher *gatewayLauncher, inherited process.Inherited) *process.Supervisor {
+func newRelaunchSupervisor(t *testing.T, launcher process.Launcher, inherited process.Inherited) *process.Supervisor {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "gwrl")
 	require.NoError(t, err)

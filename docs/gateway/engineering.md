@@ -69,11 +69,12 @@ service means adding a builder (and a `backedService` adapter if the backend's
 lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
-The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, rib (when tunnels or transit is enabled), tunnels,
-fhrp, transit, overlay, the provisioning sections (edge, dhcp, pxe), then
-management-vpn. Tunnels start before fhrp and
-transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
+The builder ordering is `EnabledServices()` in `types.go`: rib (when tunnels or
+transit is enabled), firewall, nat, load-balancer, nat64, hostfw, tunnels, fhrp,
+transit, overlay, the provisioning sections (edge, dhcp, pxe), then
+management-vpn. rib comes first because the first service of the `datapath`
+process starts the whole process, and its tunnels wait for rib. Tunnels start
+before fhrp and transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
 (`rollbackStartedServices`) and the base pipeline is removed.
 
