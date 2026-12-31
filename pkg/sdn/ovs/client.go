@@ -159,11 +159,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	}
 
-	// Wait for any old dispatcher to exit before proceeding.
-	// Unlock briefly so the dispatcher goroutine can finish if needed.
-	c.mu.Unlock()
+	// Wait for any old dispatcher to exit before proceeding. The dispatcher
+	// never takes c.mu, and holding it keeps a second call from connecting too.
 	c.wg.Wait()
-	c.mu.Lock()
 
 	// Connect to the Unix socket
 	var d net.Dialer
