@@ -178,6 +178,15 @@ func parseFlag(text string) (recordedFlag, error) {
 	return f, nil
 }
 
+// startTree is platformTree as the program starts with it: some tests of this
+// package change the flags of the commands they run.
+var startTree map[string]*recordedCommand
+
+func TestMain(m *testing.M) {
+	startTree = platformTree()
+	os.Exit(m.Run())
+}
+
 // platformTree is the tree root.go builds, in the form of a recorded one.
 func platformTree() map[string]*recordedCommand {
 	rootCmd.InitDefaultHelpCmd()
@@ -365,7 +374,7 @@ func lowerNameProblems(names []lowerName, here map[string]*recordedCommand, lowe
 // platformctl shares with a lower client and that lowerNames does not have,
 // and for a row whose name is no longer shared.
 func TestLowerNames_EachSharedNameIsInTheTable(t *testing.T) {
-	here, lower := platformTree(), readLowerTrees(t)
+	here, lower := startTree, readLowerTrees(t)
 	for _, problem := range lowerNameProblems(lowerNames, here, lower) {
 		t.Error(problem)
 	}
@@ -560,6 +569,21 @@ func compareTrees(names []lowerName, here map[string]*recordedCommand, lower map
 	return b.String()
 }
 
+// reportLines is the lines of a report, each with the commands it is about.
+func reportLines(report string) []string {
+	var lines []string
+	var pair string
+	for line := range strings.SplitSeq(report, "\n") {
+		if said, ok := strings.CutPrefix(line, "  "); ok {
+			line = pair + ": " + said
+		} else {
+			pair = line
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 // TestLowerCompare_ReportsWhatACopyHasAndTheLowerHasNot compares each command
 // platformctl shares with a lower client, by argument, flag, output field and
 // exit code, with testdata/lower/report.golden.
@@ -572,7 +596,7 @@ func TestLowerCompare_ReportsWhatACopyHasAndTheLowerHasNot(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require.NoError(t, err)
 
-	lower, here := readLowerTrees(t), platformTree()
+	lower, here := readLowerTrees(t), startTree
 	source, err := loadCommandSource(root, tags, "./pkg/cli/commands/...")
 	require.NoError(t, err)
 	for path, c := range here {
@@ -607,7 +631,7 @@ func TestLowerCompare_ReportsWhatACopyHasAndTheLowerHasNot(t *testing.T) {
 		t.Logf("built with the tags %q, which are not those of %s", tags, lowerReport)
 		return
 	}
-	wantLines, gotLines := strings.Split(want, "\n"), strings.Split(got, "\n")
+	wantLines, gotLines := reportLines(want), reportLines(got)
 	for _, line := range wantLines {
 		if !slices.Contains(gotLines, line) {
 			t.Errorf("no longer so: %s", line)
@@ -674,6 +698,9 @@ command platformctl get
 	meaning := compare(strings.Replace(same, `"<id>"`, `"<name>"`, 1))
 	require.Equal(t, commandDifference{notCompared: []string{`meaning of the arguments: here "<name>", below "<id>"`}}, meaning)
 	require.Equal(t, argumentWords("<job-id>"), argumentWords("JOB_ID"))
+	ignores := parse("command platformctl list\n  args \"\" accepts=0+\n")["list"]
+	refuses := parse("command low list\n  args \"\" accepts=0\n")["list"]
+	require.Equal(t, commandDifference{}, compareCommand(ignores, refuses, nil), "an argument it ignores is none it has")
 	_, err := parseCommands("  flag --x string default=\"\"")
 	require.Error(t, err)
 }
