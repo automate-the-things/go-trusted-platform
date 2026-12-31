@@ -1998,7 +1998,9 @@ sdk/go/services/compute.ListVMsResult.TotalItems field uint32
 sdk/go/services/compute.ListVMsResult.TotalPages field uint32
 sdk/go/services/compute.ListVMsResult.VMs field []*VM
 sdk/go/services/compute.LogEntry type struct
+sdk/go/services/compute.LogEntry.Level field string
 sdk/go/services/compute.LogEntry.Message field string
+sdk/go/services/compute.LogEntry.Metadata field map[string]string
 sdk/go/services/compute.LogEntry.Stream field string
 sdk/go/services/compute.LogEntry.Timestamp field time.Time
 sdk/go/services/compute.LogPage type struct
