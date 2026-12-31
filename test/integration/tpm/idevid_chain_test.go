@@ -36,8 +36,10 @@ import (
 	"google.golang.org/grpc"
 	"gopkg.in/yaml.v3"
 
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
+	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -59,6 +61,9 @@ const (
 	// loopMajor is the block device major number of the loop driver.
 	loopMajor = 7
 
+	// maxLoopMinor is the highest minor number a Linux device number holds.
+	maxLoopMinor = 1<<20 - 1
+
 	// The common names of the certificate authorities in suiteConfigPath.
 	suiteRootCN         = "root-ca.localhost"
 	suiteIntermediateCN = "ca01.localhost"
@@ -79,7 +84,7 @@ func TestIDevIDChainIssuedIdentity(t *testing.T) {
 	defer cancel()
 
 	startIdentityDaemon(t, ctx)
-	device := keepIDevIDIssuers(t, ctx)
+	issued := keepIDevIDIssuers(t, ctx)
 
 	adapters := []TPMCommands{
 		NewCLIAdapter(),
@@ -87,6 +92,7 @@ func TestIDevIDChainIssuedIdentity(t *testing.T) {
 		NewGRPCAdapter(),
 		NewQUICAdapter(),
 		NewMCPAdapter(),
+		newSDKMCPAdapter(),
 		NewUnixAdapter(),
 	}
 	gate := helpers.NewAdapterGate(t, "tpm", helpers.AdapterNames(adapters)...)
@@ -105,18 +111,63 @@ func TestIDevIDChainIssuedIdentity(t *testing.T) {
 			for _, cert := range chain.Certificates {
 				subjects = append(subjects, cert.SubjectCN)
 			}
-			assert.Equal(t, []string{device.Subject.CommonName, suiteIntermediateCN, suiteRootCN}, subjects,
+			assert.Equal(t, []string{issued[0].Subject.CommonName, suiteIntermediateCN, suiteRootCN}, subjects,
 				"the chain runs from the device certificate to its root")
+			require.Len(t, chain.Certificates, len(issued))
+			for i, cert := range chain.Certificates {
+				returned := parseCertificates(t, []byte(cert.PEM))
+				require.Len(t, returned, 1, "certificate %d", i+1)
+				assert.Equal(t, issued[i].Raw, returned[0].Raw,
+					"certificate %d is the installed one, %s", i+1, issued[i].Subject)
+			}
 			assert.Equal(t, idevidsvc.IDevIDChainStatusValid, chain.Verdict.Status,
 				"verdict reason: %s", chain.Verdict.Reason)
 		})
 	}
 }
 
+// sdkMCPAdapter is the MCP adapter with the chain read through the Go SDK's
+// MCP connection, where MCPAdapter calls the tool itself.
+type sdkMCPAdapter struct {
+	*MCPAdapter
+	client platform.Client
+}
+
+func newSDKMCPAdapter() *sdkMCPAdapter {
+	return &sdkMCPAdapter{MCPAdapter: NewMCPAdapter()}
+}
+
+func (a *sdkMCPAdapter) Name() string { return "MCP SDK" }
+
+func (a *sdkMCPAdapter) Setup(ctx context.Context) error {
+	if err := a.MCPAdapter.Setup(ctx); err != nil {
+		return err
+	}
+	client, err := platform.Connect(ctx, platform.NewOptions(
+		platform.WithOnlyProtocol(platform.ProtocolMCP),
+		platform.WithMCPAddr(a.endpoint),
+		platform.WithTLSConfig(helpers.TLSConfigOrInsecure()),
+	))
+	if err != nil {
+		return err
+	}
+	a.client = client
+	return nil
+}
+
+func (a *sdkMCPAdapter) Teardown() error {
+	return errors.Join(a.client.Close(), a.MCPAdapter.Teardown())
+}
+
+func (a *sdkMCPAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	return idevidsvc.NewClientFromGRPC(a.client.IDevID()).GetIDevIDChainDomain(ctx)
+}
+
 // keepIDevIDIssuers installs the IDevID certificate the daemon issued itself
 // at first boot once more, followed by its issuers, which is what makes the
-// daemon keep them. It returns the device certificate.
-func keepIDevIDIssuers(t *testing.T, ctx context.Context) *x509.Certificate {
+// daemon keep them. It returns the installed chain, the device certificate
+// first and the root last.
+func keepIDevIDIssuers(t *testing.T, ctx context.Context) []*x509.Certificate {
 	t.Helper()
 	conn, err := grpc.NewClient(os.Getenv(EnvPlatformGRPCEndpoint), helpers.GRPCTransportCredentials())
 	require.NoError(t, err)
@@ -139,7 +190,7 @@ func keepIDevIDIssuers(t *testing.T, ctx context.Context) *x509.Certificate {
 	ok, message, err := idevid.InstallIDevIDCertificateDomain(ctx, chainPEM.Bytes())
 	require.NoError(t, err)
 	require.True(t, ok, message)
-	return device[0]
+	return chain
 }
 
 // issuersOf returns the issuers of cert among candidates, the nearest first
@@ -187,11 +238,11 @@ func startIdentityDaemon(t *testing.T, ctx context.Context) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
 
-	mountESP(t, ctx, dir)
+	esp := espDevice(t, ctx, dir)
 	configPath := writeIdentityConfig(t, dir, startIdentityTPM(t, ctx, filepath.Join(dir, "swtpm")))
 	ports := freeLoopbackPorts(t)
 	socket := filepath.Join(dir, "platformd.sock")
-	exited := startProcess(t, filepath.Join(dir, "platformd.log"), platformd, "serve",
+	exited := startProcess(t, filepath.Join(dir, "platformd.log"), "unshare", withESP(esp, platformd, "serve",
 		"--config", configPath,
 		"--enable-mtls",
 		"--socket-path", socket,
@@ -202,7 +253,7 @@ func startIdentityDaemon(t *testing.T, ctx context.Context) {
 		"--raw-so-pin", "123456",
 		"--raw-pin", "123456",
 		"--debug",
-	)
+	)...)
 
 	clientBundle := filepath.Join(dir, "tls", "client-bundle.pem")
 	for name, value := range map[string]string{
@@ -235,24 +286,38 @@ func startIdentityDaemon(t *testing.T, ctx context.Context) {
 	})
 }
 
-// mountESP mounts a FAT file system as the EFI system partition until the test
-// ends. platformd provisions a TPM that lacks the configured identity keys
-// only beside a mounted partition that holds no sealed key: without one it
-// cannot tell whether a clear would destroy a seal
-// (pkg/app/tpm_seal_guard.go). It needs root, as the runner has.
-func mountESP(t *testing.T, ctx context.Context, dir string) {
+// espDevice returns a loop device that holds an empty FAT file system, for use
+// as an EFI system partition. The device is detached when the test ends.
+func espDevice(t *testing.T, ctx context.Context, dir string) string {
 	t.Helper()
 	backing := filepath.Join(dir, "esp.img")
 	require.NoError(t, os.WriteFile(backing, nil, 0o600))
 	require.NoError(t, os.Truncate(backing, 64<<20))
 	out, err := exec.CommandContext(ctx, "mkfs.vfat", "-F", "32", "-n", "EFI", backing).CombinedOutput()
 	require.NoError(t, err, "mkfs.vfat: %s", out)
+	return attachLoop(t, ctx, backing)
+}
 
-	device := attachLoop(t, ctx, backing)
-	require.NoError(t, os.MkdirAll(espMountPoint, 0o755))
-	require.NoError(t, unix.Mount(device, espMountPoint, "vfat", 0, ""), "mount %s", device)
-	t.Cleanup(func() { assert.NoError(t, unix.Unmount(espMountPoint, 0)) })
-	require.NoError(t, os.Mkdir(filepath.Join(espMountPoint, "EFI"), 0o755))
+// withESP returns the arguments of unshare that run command in a mount
+// namespace of its own, with device mounted as the EFI system partition.
+// platformd provisions a TPM that lacks the configured identity keys only
+// beside a mounted partition that holds no sealed key: without one it cannot
+// tell whether a clear would destroy a seal (pkg/app/tpm_seal_guard.go).
+//
+// The suite's shared daemon looks at the same mount point, and private
+// propagation keeps the mount from it. unshare and the shell each replace
+// themselves with the next program, so the process started is command itself,
+// and the mount ends with it. It needs root, as the runner has.
+func withESP(device string, command ...string) []string {
+	const mountAndRun = `mkdir -p "$2"
+mount -t vfat "$1" "$2"
+mkdir "$2/EFI"
+shift 2
+exec "$@"`
+	return append([]string{
+		"--mount", "--propagation", "private", "--",
+		"sh", "-ec", mountAndRun, "with-esp", device, espMountPoint,
+	}, command...)
 }
 
 // attachLoop attaches backing to a free loop device until the test ends. It
@@ -269,8 +334,11 @@ func attachLoop(t *testing.T, ctx context.Context, backing string) string {
 	for range 5 {
 		free, err := unix.IoctlRetInt(int(control.Fd()), unix.LOOP_CTL_GET_FREE)
 		require.NoError(t, err, "find a free loop device")
+		if free < 0 || free > maxLoopMinor {
+			require.FailNow(t, "no loop device", "the kernel names loop device %d", free)
+		}
 		err = unix.Mknod(fmt.Sprintf("/dev/loop%d", free), unix.S_IFBLK|0o600,
-			int(unix.Mkdev(loopMajor, uint32(free)))) // #nosec G115 -- a loop device number
+			int(unix.Mkdev(loopMajor, uint32(free))))
 		if !errors.Is(err, unix.EEXIST) {
 			require.NoError(t, err, "create the node of loop device %d", free)
 		}
