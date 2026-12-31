@@ -66,7 +66,6 @@ var sharedWithLowerLayer = []string{
 	"/api/v1/webauthn/login/finish",
 	"/api/v1/webauthn/registration/begin",
 	"/api/v1/webauthn/registration/finish",
-	"/api/v1/webauthn/registration/status",
 	"/health",
 	"/health/live",
 	"/health/ready",
