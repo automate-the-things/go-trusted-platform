@@ -642,6 +642,7 @@ func pbTenantToData(t *platformv1.Tenant) *TenantData {
 		ComputeQuota: pbComputeToData(t.GetComputeQuota()),
 		NetworkQuota: pbNetworkToData(t.GetNetworkQuota()),
 		StorageQuota: pbStorageToData(t.GetStorageQuota()),
+		VRF:          pbVRFToData(t.GetVrf()),
 		Labels:       t.GetLabels(),
 		Annotations:  t.GetAnnotations(),
 	}
@@ -652,6 +653,13 @@ func pbTenantToData(t *platformv1.Tenant) *TenantData {
 		data.UpdatedAt = ts.AsTime()
 	}
 	return data
+}
+
+func pbVRFToData(v *platformv1.TenantVRF) *VRFData {
+	if v == nil {
+		return nil
+	}
+	return &VRFData{Name: v.GetName(), L3VNI: v.GetL3Vni()}
 }
 
 func pbComputeToData(c *platformv1.ComputeQuota) *ComputeQuotaData {
