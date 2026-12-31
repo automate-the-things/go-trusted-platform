@@ -195,6 +195,11 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 	if err != nil {
 		return err
 	}
+	lock, err := lockService(def, opts.socket, int(opts.gid))
+	if err != nil {
+		return err
+	}
+	defer lock.release()
 	// The wireguard child's hub key comes from the secret store, which is
 	// reached over the network: EnterHardened's filter admits AF_UNIX and
 	// AF_NETLINK only, so the key is resolved before it and held in memory
