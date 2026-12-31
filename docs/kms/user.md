@@ -125,7 +125,14 @@ curl -s -H "Authorization: Bearer $TOKEN" \
      https://platform.example.com/api/v1/kms/secrets/api-token
 ```
 
-Write a `/` in a secret name as `%2F` in the URL.
+Write a `/` in a secret name as `%2F` in the URL. gRPC, QUIC and MCP serve
+secrets as well; [api.md](api.md) §4 lists each verb on each transport.
+
+**A secret belongs to your tenant.** You read, list, change and delete the
+secrets of the tenant you signed in to, and another tenant can use the same name
+for a secret of its own. A name that only another tenant holds answers
+`NotFound`. The REST routes above are for administrators of the system tenant;
+callers of other tenants use gRPC, QUIC or MCP.
 
 ---
 

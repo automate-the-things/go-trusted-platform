@@ -441,11 +441,11 @@ func TestBMCBinding_ProvisionSendsTheProfileAndURL(t *testing.T) {
 	server := &provisionServer{}
 	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
 
-	result, err := binding.Provision(6, "  http://images.lan/alpine.iso ")
+	result, err := binding.Provision(6, "  http://images.example/alpine.iso ")
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if server.profile != 6 || server.isoURL != "http://images.lan/alpine.iso" {
+	if server.profile != 6 || server.isoURL != "http://images.example/alpine.iso" {
 		t.Fatalf("server saw profile %d url %q; want 6 and the trimmed URL", server.profile, server.isoURL)
 	}
 	if result["provisionId"] != "prov-1" || result["status"] != "BMC_PROVISIONING_STATUS_PENDING" {
@@ -492,7 +492,7 @@ func (s *certServer) GetWebCertificate(_ context.Context, req *platformv1.BMCGet
 		Issuer:                  "CN=Platform CA",
 		SerialNumber:            "0a1b",
 		DaysRemaining:           90,
-		SubjectAlternativeNames: []string{"bmc-7.lan"},
+		SubjectAlternativeNames: []string{"bmc-7.example"},
 		Fingerprint:             "AB:CD",
 	}, nil
 }

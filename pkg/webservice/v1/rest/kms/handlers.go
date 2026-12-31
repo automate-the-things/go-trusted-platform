@@ -142,7 +142,8 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		h.respWriter.Error400(w, r, err)
 	case strings.Contains(low, "unauthenticated"), strings.Contains(low, "unauthorized"):
 		h.respWriter.Error401(w, r, err)
-	case strings.Contains(low, "permission denied"), strings.Contains(low, "forbidden"):
+	case strings.Contains(low, "permission denied"), strings.Contains(low, "forbidden"),
+		errclass.Code(err) == codes.PermissionDenied:
 		h.respWriter.Error403(w, r, err, nil)
 	default:
 		h.respWriter.Error500(w, r, err)

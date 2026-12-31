@@ -45,7 +45,8 @@ func (h *compatModeHandler) Stop(ctx context.Context) error {
 }
 
 func (h *compatModeHandler) IsActive() bool { return h.active }
-func (h *compatModeHandler) Health() error  { return nil }
+
+func (h *compatModeHandler) Health() error { return nil }
 
 // startCompatGateway runs a gateway with overlay and edge handlers
 // registered (both active after Start) and no transit handler.

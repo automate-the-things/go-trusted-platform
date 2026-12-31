@@ -14,10 +14,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
-// Issue #2136, owner ruling 1234: a challenge is issued over MCP, gRPC, REST
-// or the Unix socket and presented to QUIC opcode 0x3A. QUIC must check it
-// against the daemon's one challenge store, so it is honoured, single use
-// across every transport, and follows the daemon's challenge requirement.
+// Issue #2136: a challenge is issued over MCP, gRPC, REST or the Unix socket
+// and presented to QUIC opcode 0x3A. QUIC must check it against the daemon's
+// one challenge store, so it is honoured, single use across every transport,
+// and follows the daemon's challenge requirement.
 
 // sharedChallengeQUICHandler builds a QUIC handler whose attest delegate
 // shares svc's challenge store.

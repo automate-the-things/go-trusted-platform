@@ -291,7 +291,7 @@ func TestDNSTransportParity_NoBackendAnswersNotConfigured(t *testing.T) {
 // work, so even a request its validation would refuse answers Unavailable,
 // and none of them dereferences the nil backend.
 func TestDNSServiceServer_NoBackendAnswersNotConfiguredFirst(t *testing.T) {
-	record := map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.1"}}
+	record := map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.1"}}
 	handlers := []struct {
 		name  string
 		call  dnsRPC
@@ -309,7 +309,7 @@ func TestDNSServiceServer_NoBackendAnswersNotConfiguredFirst(t *testing.T) {
 		{"SignZone", dnsRPCOf((*DNSServiceServer).SignZone), map[string]interface{}{"zone_name": parityZone}},
 		{"GetDNSSECStatus", dnsRPCOf((*DNSServiceServer).GetDNSSECStatus), map[string]interface{}{"zone_name": parityZone}},
 		{"Resolve", dnsRPCOf((*DNSServiceServer).Resolve), map[string]interface{}{"fqdn": "www." + parityZone}},
-		{"Register", dnsRPCOf((*DNSServiceServer).Register), map[string]interface{}{"fqdn": "www." + parityZone, "ip": "10.0.0.1"}},
+		{"Register", dnsRPCOf((*DNSServiceServer).Register), map[string]interface{}{"fqdn": "www." + parityZone, "ip": "192.0.2.1"}},
 	}
 	server := NewDNSServiceServer(nil, testLogger())
 
