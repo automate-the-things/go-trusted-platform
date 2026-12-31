@@ -385,6 +385,14 @@ kills root keyslot 0 (the install-time passphrase) as soon as the sealed key
 is written, so from then on only the sealed key (slot 1) and the recovery
 passphrase (slot 2, per its strategy) open the root.
 
+**The report of a start.** When the kernel command line names a
+`platform_debug_sink`, platformd uploads `registration.json` to it at each start:
+the node's hostname, address and MAC, and the services that run. It asks OpenRC
+(`rc-status`) and names only the services that are started, with the state
+OpenRC gives; one that is stopped, crashed or still starting is left out, and so
+is one that is not installed. platformd writes the report, so it is always
+named, and alone when OpenRC gives no answer.
+
 ### Phase 4 · Seed
 
 The orchestrator resolves the control plane's address — registration report

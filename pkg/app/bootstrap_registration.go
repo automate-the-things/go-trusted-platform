@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -35,6 +36,22 @@ const (
 	// bootstrap mode. Its value is the host:port of the bootstrap server's
 	// forensic/sink HTTP endpoint.
 	kernelCmdlineParam = "platform_debug_sink"
+
+	// supervisorQueryTimeout bounds the query for the running services. It is
+	// shorter than bootstrapRegistrationTimeout, so a supervisor that does not
+	// answer leaves time for the registration itself.
+	supervisorQueryTimeout = 3 * time.Second
+
+	// platformdService is the name of platformd's own service.
+	platformdService = "platformd"
+
+	// platformdRunning is the state reported for platformd when the supervisor
+	// does not call it started: the process that writes the report runs.
+	platformdRunning = "running"
+
+	// supervisorStateStarted is OpenRC's state for a service that runs. A
+	// service whose daemon died is "crashed", never "started".
+	supervisorStateStarted = "started"
 )
 
 // procCmdlinePath is the path to the kernel cmdline pseudo-file.
@@ -53,6 +70,16 @@ var listInterfaces = net.Interfaces
 // interfaceAddrs lists one interface's addresses for primaryInterfaceInfo.
 // Overridable seam for tests; defaults to (*net.Interface).Addrs.
 var interfaceAddrs = (*net.Interface).Addrs
+
+// queryServiceStates asks OpenRC, the node's supervisor, for every service and
+// its state, one "name = state" line each.
+// Overridable seam for tests; defaults to rcStatus.
+var queryServiceStates = rcStatus
+
+// rcStatus runs rc-status over every service.
+func rcStatus(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, "rc-status", "--format", "ini", "--servicelist").Output()
+}
 
 // ErrBootstrapRegistration is returned when the bootstrap registration POST fails.
 type ErrBootstrapRegistration struct {
@@ -82,6 +109,8 @@ func (e ErrBootstrapRegistrationStatus) Error() string {
 
 // BootstrapRegistration is the JSON payload POSTed to the bootstrap server
 // so the orchestrator can discover the node's runtime network identity.
+// Services names only the services that run, each with the state its supervisor
+// gives.
 type BootstrapRegistration struct {
 	Hostname  string            `json:"hostname"`
 	IP        string            `json:"ip"`
@@ -130,10 +159,7 @@ func (app *App) postBootstrapRegistration(sink string) {
 		IP:        ip,
 		MAC:       mac,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Services: map[string]string{
-			"platformd": "running",
-			"sshd":      "running",
-		},
+		Services:  app.runningServices(ctx),
 	}
 
 	body, err := json.Marshal(reg)
@@ -188,6 +214,48 @@ func (app *App) postBootstrapRegistration(sink string) {
 			"mac", mac,
 		)
 	}
+}
+
+// runningServices returns the services that run on this node, each with the
+// state the supervisor gives it. A service that is stopped, crashed or still
+// starting is not named. platformd is always named, since it writes the report;
+// when the supervisor cannot be asked it is the only one.
+func (app *App) runningServices(ctx context.Context) map[string]string {
+	queryCtx, cancel := context.WithTimeout(ctx, supervisorQueryTimeout)
+	defer cancel()
+
+	services := map[string]string{}
+	out, err := queryServiceStates(queryCtx)
+	if err != nil {
+		app.Logger.Warn("bootstrap registration: failed to read the service states, reporting platformd only",
+			"error", err)
+	} else {
+		services = parseRunningServices(out)
+	}
+	if _, ok := services[platformdService]; !ok {
+		services[platformdService] = platformdRunning
+	}
+	return services
+}
+
+// parseRunningServices reads rc-status's "name = state" lines and keeps the
+// services that are started. The state of a supervised service carries its
+// uptime and restart count ("started 00:01:02 (0)"), which are dropped.
+func parseRunningServices(out []byte) map[string]string {
+	services := make(map[string]string)
+	for _, line := range strings.Split(string(out), "\n") {
+		name, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		state := strings.Fields(value)
+		if name == "" || len(state) == 0 || state[0] != supervisorStateStarted {
+			continue
+		}
+		services[name] = state[0]
+	}
+	return services
 }
 
 // sanitizeMACForRegistrationPath normalizes a MAC to the URL-safe

@@ -1657,16 +1657,15 @@ func toDiscoveredNodeInfos(nodes []DiscoveredNode) []container.DiscoveredNodeInf
 	return infos
 }
 
-// httpHealthChecker implements HealthChecker by consulting the node's
-// registration.json that platformd POSTs to the pxeboot server on
-// successful startup, with an HTTPS /api/v1/status fallback.
+// httpHealthChecker implements HealthChecker by probing the node's HTTPS
+// /api/v1/status, at the address of the registration.json that platformd
+// uploads to the pxeboot server at its start.
 //
-// The registration.json path is authoritative: the node self-reports
-// `{"services":{"platformd":"running","sshd":"running"}}` after it has
-// fully booted and all services are listening. Polling that artifact
-// avoids having to guess the correct webservice port (CP uses
-// platform.control_plane_port, gateway uses 443/9443) and avoids the need for InsecureSkipVerify
-// against a not-yet-trusted CA.
+// registration.json gives the address to probe. Its services object names
+// the services that ran when platformd wrote it, each with the state its
+// supervisor gave (`{"services":{"platformd":"started"}}`); a service that
+// is not named did not run. The file is never proof of health: only the
+// HTTPS answer is (see Check).
 type httpHealthChecker struct {
 	// client probes without an expected server name; namedClients hold
 	// one client per expected server name, built from caPool on demand.
