@@ -1144,6 +1144,10 @@ to every already-installed machine and needs a migration path in the same PR.
 | Unit | `pkg/initrd/*_test.go` | Strategy chain ordering, each strategy's `CanUnlock`, config merge, TPM detection, partitioning, multidrive |
 | Unit | `pkg/iso/*_test.go` | Config defaults, customise steps, extract, prefetch, module injection, profile network generation |
 | Unit | `pkg/qemu/*_test.go` | Argument construction, Secure Boot enrolment, monitor, snapshot, migration |
+| Unit | `test/integration/iso/runner_test.go`, `grub_detector_test.go` | The ISO suite's command runner and GRUB menu detector. They carry no build tag and run in `make test` through `TEST_UNIT_PKGS` |
+| Integration | `pkg/iso/network_config_integration_test.go` | Network configuration, VLANs and ACLs from a device profile, written to an overlay directory and read back; dnsmasq and systemd-networkd output. It builds no ISO |
+| Integration | `test/integration/iso/` (`make integration-test-iso`) | The ISO profile, download, extract, customize, build and create commands, through the CLI only |
+| Integration | `TestISOVMTests` in `test/integration/iso/` (`make integration-test-iso-vm`) | Installs and boots an ISO in a virtual machine |
 | Integration | `test/integration/ipxe/` and the `platformctl iso test` verbs | Real QEMU + real swtpm + real OVMF |
 | Integration | `test/integration/installer/` (`make integration-test-installer`) | A real dnsmasq on the `BuildDNSMasqConf` output, for the control-plane (loopback upstream) and worker (remote upstream) shapes, forwards a query for a name in the internal zone to a stub upstream; the same config with `local=/<domain>/` added answers NXDOMAIN and never forwards it |
 

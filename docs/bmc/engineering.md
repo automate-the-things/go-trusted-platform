@@ -28,6 +28,7 @@
 | `user.go`, `ipmi_user.go`, `redfish_user.go` | `Privilege`, `User`, `UserManager`, `ManagedUserManager` |
 | `credentials.go` | `Credentials`, `CredentialStore`, `MemoryStore`, `CredentialPath` |
 | `rotation.go` | `RotationEngine`, `RotationOptions`, `GenerateRandomPassword` |
+| `credential_settle.go` | `CredentialSettler`, `CredentialEvent`, `CredentialState` |
 | `enrollment.go` | `EnrollmentConfig`, `DefaultEnrollmentConfig` |
 | `tls.go` | `TLSProvider`, `BuildTLSConfig`, `HTTPSEndpoint`, `ErrTLSProvider` |
 | `virtualmedia.go`, `vmedia_*.go` | `MediaSpec`, `MediaProtocol`, the three-backend dispatch chain |
@@ -349,6 +350,10 @@ Precedence on the CLI: **flag > environment > built-in default.**
     of a rotation.** The new password is stored as pending beside the current
     one before the controller sees it, and replaces it only after a new session
     signed in with it. Either is dropped only on proof.
+19. **An uncertain credential costs the controller at most one refused sign-in
+    per password.** `CredentialSettler.Settle` tries the current password, then
+    the pending one, while every other operation on the controller waits for the
+    result. A refused password is not sent again in this process.
 
 ## 5. Fail-closed paths
 
@@ -370,6 +375,7 @@ Precedence on the CLI: **flag > environment > built-in default.**
 | Rotation refused by the controller, or no session opened | The pending password is dropped and `ErrRotationReverted` is returned |
 | Rotation without proof that the controller took the password | Both passwords stay stored and `ErrCredentialUncertain` is returned |
 | Rotation of a record that holds a pending password | `ErrCredentialUncertain`. No session is opened and nothing is written |
+| Operation on a controller whose record holds a pending password | The credential is settled first. Both passwords refused: `ErrCredentialUncertain`, then and for every later operation, without another sign-in. Controller not reachable: the connection error, and the record is unchanged |
 | IPMI password (or KG key) shorter than 14 bytes, **under FIPS activation** | `ErrFIPSKeyTooShort` at session open. See below |
 
 **The FIPS credential floor.** IPMI 2.0 derives its RMCP+ session keys
@@ -488,7 +494,7 @@ import of a backend subpackage),
 | `ErrRotationGenerate{Cause}` | current | current | Retry |
 | `ErrRotationStoreAhead{Cause}` | current | current; also pending when the answer to the write was lost | Fix the store, retry |
 | `ErrRotationReverted{Cause}` | current | current | Fix the cause, retry |
-| `ErrCredentialUncertain{Name, Cause}` | one of the two | current and pending | Find out which one signs in |
+| `ErrCredentialUncertain{Name, Cause}` | one of the two | current and pending | None: the next operation on the controller settles it |
 
 `Cause` of the last two is `ErrRotationConnect{Phase}` (`apply` or `verify`),
 `ErrRotationApply` or `ErrRotationVerify`, and `ErrRotationStoreCurrent` when
@@ -506,6 +512,30 @@ engine does not know.
 No error or log line of a rotation carries a password. A controller can repeat
 the value it refused in its answer; `withoutPasswords` replaces it with
 `[REDACTED]`, and the error then wraps the text only.
+
+**Settling an uncertain credential** (`CredentialSettler.Settle` in
+`credential_settle.go`). One sign-in with the current password, then, only when
+that is refused, one with the pending password. The one that signs in becomes
+the current password and the other leaves the record, in one write.
+
+| Result of `Settle` | Store has | Next operation |
+|---|---|---|
+| credentials | the password that signed in | uses it |
+| `ErrCredentialUncertain` with the cause `ErrPasswordsRefused` | current and pending | the same error, without a sign-in |
+| the error of the sign-in | current and pending | tries that password again |
+| `ErrCredentialSettleStore{Name, Cause}` | what it had; the settled record when the answer to the write was lost | settles again |
+| `ErrRotationInProgress{Name}` | the running rotation decides | settles if the record is still uncertain |
+
+A sign-in is refused (`signInRefused`) when `ErrRAKPAuthFailed` carries the RMCP+
+status `0x0D` (unauthorized name) or `0x0F` (invalid integrity check value) or
+reports that the controller's key exchange code does not match the password, and
+when `ErrRedfishRequest` carries 401 or 403. Every other error, such as a
+timeout, a busy controller or a 5xx status, decides nothing.
+
+What was refused is remembered in memory, bound to a keyed digest of the user
+name and both passwords. A changed record is therefore settled anew, and so is
+an unchanged one after a restart of the daemon: each password is then tried
+once more.
 
 ### SDK boundary
 
@@ -553,7 +583,9 @@ port 623 is the controller on 443; a Redfish profile on 623 is a controller of
 its own, stored as `address:623`. A record replaces the profile's `username` and `password`;
 `ErrCredentialsNotFound` keeps the profile's own account; any other store error
 fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
-to the profile's password. Neither error carries a password. With no App or no
+to the profile's password. Neither error carries a password. A record with a pending
+password is settled here before the operation signs in (§6); the daemon wraps the
+store in one `CredentialSettler`, which all these paths share. With no App or no
 secrets service the store is nil and the profile's account is used. `Service` reads the account
 again for every operation, also when the client is cached: an account that is
 incomplete or cannot be read fails the operation, and one that changed builds a
@@ -802,6 +834,8 @@ Structured events emitted by this feature:
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: nothing changed, pending password dropped` | `RotateOnce` | `name`, `slot`, `cause` |
 | `bmc: rotation: not finished, current and pending password kept` | `RotateOnce` | `name`, `slot`, `cause` |
+| `bmc: credential: state changed` | `CredentialSettler.Settle` | `name`, `profile_id`, `state` |
+| `bmc: credential: store failed while settling` | same | `name`, `error` |
 | `bmc-cert-init: no BMC TLS management configured; skipping` | `initBMCCertManagement` | — |
 | `bmc-cert-init: BMC TLS management initialized` | same | `device_id`, `node_id`, `backend` |
 | `BMC gRPC service initialized and registered successfully` | `pkg/api/daemon/daemon.go` | — |
@@ -812,6 +846,17 @@ Structured events emitted by this feature:
 **Absence of the two `autocert:` lines means `AutoCertManager` was never
 constructed for that BMC** — check that `certificate:` and `key:` are both
 populated.
+
+**Platform events.** The daemon publishes the state of a stored credential on
+its event stream with the source `bmc.credential` (`bmc_credential_events.go` in
+`pkg/api/daemon`). The metadata is `credential`, `address`, `profile_id` and
+`state`; no event carries a password.
+
+| `state` | Severity | Published when |
+|---|---|---|
+| `uncertain` | warning | the first operation after an unfinished rotation, or after a restart, finds a pending password |
+| `refused` | critical | the controller refused both passwords |
+| `settled` | info | one password signed in and is the current one |
 
 The audit record for the trust lifecycle is `app.BMCEnrollResult.Steps` and
 `app.BMCRestoreResult.Steps` (surfaced through the SDK as

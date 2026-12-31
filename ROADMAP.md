@@ -109,7 +109,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sev-snp** — the SEV-SNP suites on a dedicated SEV-SNP host as a CI runner, after they pass on a confidential VM of the class; not started — [#2616](../../issues/2616) — blocked: waits for a dedicated SEV-SNP host
 - **service-vip** — a stable, balanced address and DNS name per service in the tenant's VRF — [docs/service-vip/](docs/service-vip/architecture.md) — open
 - **service-ingress** — HTTP routes declared per service, through gatewayd's reverse proxy with ACME certificates — [docs/service-ingress/](docs/service-ingress/architecture.md) — open
-- **confidential-node** — a platform node as a tenant-dedicated confidential VM with everything that touches tenant data inside the guest — [docs/confidential-node/](docs/confidential-node/architecture.md) — open
+- **confidential-node** — a platform node as a confidential VM, shared by tenants or dedicated to one, with everything that touches tenant data inside the guest — [docs/confidential-node/](docs/confidential-node/architecture.md) — open
 - **confidential-recovery** — tenant state recovered by attestation alone, upgrades widened only by logged signed measurements, cold start by custodian quorum — [docs/confidential-recovery/](docs/confidential-recovery/architecture.md) — open
 - **attestation-api** — the auditor bundle: evidence, reference values, verdict and log proofs, checked offline — [docs/attestation-api/](docs/attestation-api/architecture.md) — open
 - **descriptor-apply** — the go-quicbaas descriptor command (apply, diff, get, delete, prune) mounted in platformctl — [docs/descriptor-apply/](docs/descriptor-apply/architecture.md) — open
