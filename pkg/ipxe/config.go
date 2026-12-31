@@ -512,6 +512,25 @@ func (b *BootEntry) Validate() error {
 	return nil
 }
 
+// firstNonLoopbackIPv4 returns the first IPv4 address of addrs that is not a
+// loopback address, or "" when there is none.
+func firstNonLoopbackIPv4(addrs []net.Addr) string {
+	for _, addr := range addrs {
+		var ip net.IP
+		switch v := addr.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+
+		if ip != nil && ip.To4() != nil && !ip.IsLoopback() {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
 // getInterfaceIP returns the IPv4 address of the specified network interface.
 func getInterfaceIP(ifaceName string) (string, error) {
 	iface, err := net.InterfaceByName(ifaceName)
@@ -524,19 +543,8 @@ func getInterfaceIP(ifaceName string) (string, error) {
 		return "", &WrappedError{Msg: fmt.Sprintf("failed to get addresses for interface %s", ifaceName), Err: err}
 	}
 
-	for _, addr := range addrs {
-		var ip net.IP
-		switch v := addr.(type) {
-		case *net.IPNet:
-			ip = v.IP
-		case *net.IPAddr:
-			ip = v.IP
-		}
-
-		// Return the first non-loopback IPv4 address
-		if ip != nil && ip.To4() != nil && !ip.IsLoopback() {
-			return ip.String(), nil
-		}
+	if ip := firstNonLoopbackIPv4(addrs); ip != "" {
+		return ip, nil
 	}
 
 	return "", &SentinelCauseError{Sentinel: ErrNoServerIP, Cause: &MessageError{Msg: fmt.Sprintf("no IPv4 address found on interface %s", ifaceName)}}
@@ -560,19 +568,8 @@ func getDefaultIP() (string, error) {
 			continue
 		}
 
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-
-			// Return the first non-loopback IPv4 address
-			if ip != nil && ip.To4() != nil && !ip.IsLoopback() {
-				return ip.String(), nil
-			}
+		if ip := firstNonLoopbackIPv4(addrs); ip != "" {
+			return ip, nil
 		}
 	}
 
