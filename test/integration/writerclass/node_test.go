@@ -15,6 +15,7 @@
 package writerclass
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
@@ -55,8 +56,13 @@ const (
 	callTimeout  = 30 * time.Second
 	pollInterval = 250 * time.Millisecond
 
-	// logTail is how much of the daemon's output a failed start prints.
+	// logTail is how much of the daemon's output a failed start or stop prints.
 	logTail = 16 << 10
+
+	// serving is what platformd prints once every web service has bound its
+	// listeners. platformd registers for SIGTERM before it, and reports
+	// SYSTEM_STATUS_READY before it registers.
+	serving = "Platform daemon running with webservices."
 )
 
 // section is one mapping of the configuration file.
@@ -69,6 +75,8 @@ type node struct {
 	exited  chan struct{}
 	conn    *grpc.ClientConn
 	logPath string
+	// stopped is set once the test has judged the end of platformd.
+	stopped bool
 
 	daemon  platformv1.PlatformDaemonClient
 	proxy   platformv1.ProxyServiceClient
@@ -216,8 +224,10 @@ func startNode(t *testing.T, want declared) *node {
 	return n
 }
 
-// waitReady returns once platformd reports SYSTEM_STATUS_READY, and fails the
-// test with the daemon's output when it exits or does not get there in time.
+// waitReady returns once platformd reports SYSTEM_STATUS_READY and has printed
+// serving, so that a SIGTERM from then on reaches its graceful stop. It fails
+// the test with the daemon's output when platformd exits or does not get there
+// in time.
 func (n *node) waitReady(t *testing.T) {
 	t.Helper()
 	deadline := time.After(startTimeout)
@@ -226,6 +236,7 @@ func (n *node) waitReady(t *testing.T) {
 	for {
 		select {
 		case <-n.exited:
+			n.stopped = true
 			t.Fatalf("platformd exited during its start: %s\n%s", n.cmd.ProcessState, n.output(t))
 		case <-deadline:
 			t.Fatalf("platformd was not ready after %s\n%s", startTimeout, n.output(t))
@@ -233,7 +244,12 @@ func (n *node) waitReady(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
 			resp, err := n.daemon.GetStatus(ctx, &platformv1.GetStatusRequest{})
 			cancel()
-			if err == nil && resp.GetStatus() == platformv1.SystemStatus_SYSTEM_STATUS_READY {
+			if err != nil || resp.GetStatus() != platformv1.SystemStatus_SYSTEM_STATUS_READY {
+				continue
+			}
+			printed, err := os.ReadFile(n.logPath)
+			require.NoError(t, err)
+			if bytes.Contains(printed, []byte(serving)) {
 				return
 			}
 		}
@@ -241,8 +257,9 @@ func (n *node) waitReady(t *testing.T) {
 }
 
 // stop ends platformd the way an init system does and waits for its exit, so
-// the next start finds the datastore closed and the TPM free. A second call
-// does nothing.
+// the next start finds the datastore closed and the TPM free. An exit before
+// the SIGTERM, and an exit status other than success after it, fail the test. A
+// second call does nothing.
 func (n *node) stop(t *testing.T) {
 	t.Helper()
 	if n.conn != nil {
@@ -251,8 +268,13 @@ func (n *node) stop(t *testing.T) {
 		}
 		n.conn = nil
 	}
+	if n.stopped {
+		return
+	}
+	n.stopped = true
 	select {
 	case <-n.exited:
+		t.Errorf("platformd exited before the test stopped it: %s\n%s", n.cmd.ProcessState, n.output(t))
 		return
 	default:
 	}
@@ -261,6 +283,9 @@ func (n *node) stop(t *testing.T) {
 	}
 	select {
 	case <-n.exited:
+		if !n.cmd.ProcessState.Success() {
+			t.Errorf("platformd did not stop cleanly on SIGTERM: %s\n%s", n.cmd.ProcessState, n.output(t))
+		}
 	case <-time.After(stopTimeout):
 		if err := n.cmd.Process.Kill(); err != nil {
 			t.Errorf("kill platformd: %v", err)
