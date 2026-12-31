@@ -207,7 +207,9 @@ type routeProducer struct {
 	follow                 bool
 	patience, retry, check time.Duration
 
-	mu   sync.Mutex
+	// mu guards the set and its state. A call of an uplink takes it with
+	// lock, which ends a resend of the background that holds it.
+	mu   chanMutex
 	held map[routeHolder]routeSet
 	// sent is everything the owner may have from this producer.
 	sent    routeSet
@@ -219,16 +221,65 @@ type routeProducer struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 
+	// callMu guards the two fields below it.
+	callMu sync.Mutex
+	// calls counts the uplink calls that wait for mu.
+	calls int
+	// interrupt ends the resend that holds mu, or is nil.
+	interrupt context.CancelFunc
+
 	faultMu sync.Mutex
 	fault   error
 }
+
+// chanMutex is a mutex whose waiters block on a channel, which a clock of
+// testing/synctest does not wait for.
+type chanMutex chan struct{}
+
+func (m chanMutex) Lock()   { m <- struct{}{} }
+func (m chanMutex) Unlock() { <-m }
 
 // newRouteProducer creates a producer that hands its set to owner.
 func newRouteProducer(logger *slog.Logger, owner RouteOwner) *routeProducer {
 	return &routeProducer{
 		owner: owner, logger: logger, follow: true,
 		patience: routeOwnerPatience, retry: routeOwnerRetry, check: routeOwnerCheck,
-		held: make(map[routeHolder]routeSet), sent: newRouteSet(nil, nil),
+		mu: make(chanMutex, 1), held: make(map[routeHolder]routeSet), sent: newRouteSet(nil, nil),
+	}
+}
+
+// lock takes mu for the call of an uplink. A resend in the background may wait
+// for the route owner longer than the caller has, so it is ended: the call
+// sends what the resend still owed.
+func (p *routeProducer) lock() {
+	p.callMu.Lock()
+	p.calls++
+	if p.interrupt != nil {
+		p.interrupt()
+	}
+	p.callMu.Unlock()
+	p.mu.Lock()
+	p.callMu.Lock()
+	p.calls--
+	p.callMu.Unlock()
+}
+
+// interruptible returns a context for a resend, which a call of an uplink ends,
+// and a function that releases it. The context has ended already when a call
+// waits. The caller holds mu.
+func (p *routeProducer) interruptible(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
+	if p.calls > 0 {
+		cancel()
+	}
+	p.interrupt = cancel
+	return ctx, func() {
+		p.callMu.Lock()
+		p.interrupt = nil
+		p.callMu.Unlock()
+		cancel()
 	}
 }
 
@@ -236,7 +287,7 @@ func newRouteProducer(logger *slog.Logger, owner RouteOwner) *routeProducer {
 // owner refuses the part or does not install a route of it, the holder keeps
 // what it had before and the reason is returned.
 func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []rib.Route, rules []rib.Rule) error {
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
 	if p.complete {
 		p.followLocked()
@@ -270,7 +321,7 @@ func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []ri
 // is no longer held: the producer still owes the owner its removal, and a
 // second Drop tries it again.
 func (p *routeProducer) Drop(ctx context.Context, holders ...routeHolder) error {
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
 	for _, holder := range holders {
 		delete(p.held, holder)
@@ -286,7 +337,7 @@ func (p *routeProducer) Drop(ctx context.Context, holders ...routeHolder) error 
 func (p *routeProducer) EndOfSync(ctx context.Context) error {
 	err := p.endOfSync(ctx)
 	if err != nil {
-		p.mu.Lock()
+		p.lock()
 		complete := p.complete
 		p.mu.Unlock()
 		if !complete {
@@ -297,7 +348,7 @@ func (p *routeProducer) EndOfSync(ctx context.Context) error {
 }
 
 func (p *routeProducer) endOfSync(ctx context.Context) error {
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
 	before := p.complete
 	p.complete, p.owed = true, true
@@ -315,7 +366,7 @@ func (p *routeProducer) endOfSync(ctx context.Context) error {
 
 // unfollow ends the goroutine that followLocked started and waits for its end.
 func (p *routeProducer) unfollow() {
-	p.mu.Lock()
+	p.lock()
 	stop, stopped := p.stop, p.stopped
 	p.stop, p.stopped = nil, nil
 	p.mu.Unlock()
@@ -337,7 +388,7 @@ func (p *routeProducer) Err() error {
 // can be used again afterwards.
 func (p *routeProducer) Close(ctx context.Context) error {
 	p.unfollow()
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
 	p.held = make(map[routeHolder]routeSet)
 	var err error
@@ -512,7 +563,9 @@ func (p *routeProducer) followOnce(ctx context.Context) {
 	}
 
 	healthy := p.Err() == nil
-	p.resend(ctx, session, due)
+	if !p.resend(ctx, session, due) {
+		return
+	}
 	fault := p.Err()
 	if fault == nil || ctx.Err() != nil {
 		return
@@ -528,17 +581,29 @@ func (p *routeProducer) followOnce(ctx context.Context) {
 
 // resend sends the whole set again, unless a call of an uplink has already
 // done it on a session newer than the one the caller looked at. The outcome is
-// left in Err.
-func (p *routeProducer) resend(ctx context.Context, session uint64, due bool) {
+// left in Err. It reports false when a call of an uplink ended it: that call
+// sends the set.
+func (p *routeProducer) resend(ctx context.Context, session uint64, due bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if ctx.Err() != nil || (!due && p.session > session) {
-		return
+	ctx, release := p.interruptible(ctx)
+	defer release()
+	if ctx.Err() != nil {
+		return false
+	}
+	if !due && p.session > session {
+		return true
 	}
 	p.owed = true
-	if err := p.applyLocked(ctx); err != nil && ctx.Err() == nil {
-		p.logger.Debug("sending the tunnel routes again failed", slog.Any("error", err))
+	err := p.applyLocked(ctx)
+	if err == nil {
+		return true
 	}
+	if ctx.Err() != nil {
+		return false
+	}
+	p.logger.Debug("sending the tunnel routes again failed", slog.Any("error", err))
+	return true
 }
 
 func (p *routeProducer) setFault(err error) {

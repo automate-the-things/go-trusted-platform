@@ -168,7 +168,7 @@ func TestManager_EnsureTunnel_WireGuard(t *testing.T) {
 	require.NoError(t, m.Rekey(context.Background(), cfg.Name))
 	assert.Equal(t, 2, keys.calls)
 
-	require.NoError(t, m.Close())
+	require.NoError(t, m.Close(t.Context()))
 	assert.True(t, wg.closed)
 	_, ok = mock.links[cfg.Name]
 	assert.False(t, ok)

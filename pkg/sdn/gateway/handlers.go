@@ -907,7 +907,8 @@ type TunnelManager interface {
 	// Uplinks reports the policy-routing state of the uplinks tunnels are
 	// pinned to; empty when the deployment routes through the main table.
 	Uplinks() []tunnel.UplinkStatus
-	Close() error
+	// Close removes what is left. The deadline of ctx holds for all of it.
+	Close(ctx context.Context) error
 }
 
 // UplinkManager is the routing-uplink surface the tunnels service drives.
@@ -917,7 +918,7 @@ type TunnelManager interface {
 // rule it installed.
 type UplinkManager interface {
 	EnsureUplink(ctx context.Context, config tunnel.UplinkConfig) error
-	Close() error
+	Close(ctx context.Context) error
 }
 
 // routeSource is the part of an UplinkManager that hands its routes to the
@@ -928,6 +929,11 @@ type routeSource interface {
 	// RoutesErr says why the kernel does not have the whole set, or nil.
 	RoutesErr() error
 }
+
+// tunnelsStopPatience bounds a whole stop of the tunnels service. It is less
+// than the time a supervisor gives the gateway's child, so a route owner that
+// is away does not make the supervisor kill the child during the teardown.
+const tunnelsStopPatience = 5 * time.Second
 
 // tunnelsBackend drives the netlink tunnel manager for the `tunnels:`
 // section: the `routing-uplinks:` are programmed first, then every
@@ -948,18 +954,13 @@ type tunnelsBackend struct {
 func (b *tunnelsBackend) Start(ctx context.Context) error {
 	for i := range b.uplinkConfigs {
 		if err := b.uplinks.EnsureUplink(ctx, b.uplinkConfigs[i]); err != nil {
-			return errors.Join(err, b.closeUplinks())
+			return errors.Join(err, b.undo(ctx, 0))
 		}
 	}
 	for i := range b.configs {
 		if err := b.manager.EnsureTunnel(ctx, b.configs[i]); err != nil {
 			// Undo what this call created before reporting.
-			for j := i - 1; j >= 0; j-- {
-				if rmErr := b.manager.RemoveTunnel(ctx, b.configs[j].Name); rmErr != nil {
-					b.logger.Warn("tunnel rollback failed", slog.String("tunnel", b.configs[j].Name), slog.Any("error", rmErr))
-				}
-			}
-			return errors.Join(err, b.closeUplinks())
+			return errors.Join(err, b.undo(ctx, i))
 		}
 	}
 	// Only once every configured tunnel is ensured does the kernel's ESP
@@ -985,32 +986,54 @@ func (b *tunnelsBackend) Start(ctx context.Context) error {
 	return nil
 }
 
+// undo removes the first count tunnels and the uplinks after a start that
+// failed. The start may have failed because its context ended, so the removal
+// has a deadline of its own.
+func (b *tunnelsBackend) undo(ctx context.Context, count int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tunnelsStopPatience)
+	defer cancel()
+	for i := count - 1; i >= 0; i-- {
+		if err := b.manager.RemoveTunnel(ctx, b.configs[i].Name); err != nil {
+			b.logger.Warn("tunnel rollback failed", slog.String("tunnel", b.configs[i].Name), slog.Any("error", err))
+		}
+	}
+	return b.closeUplinks(ctx)
+}
+
 // closeUplinks removes the routing state this service programmed.
-func (b *tunnelsBackend) closeUplinks() error {
+func (b *tunnelsBackend) closeUplinks(ctx context.Context) error {
 	if b.uplinks == nil {
 		return nil
 	}
-	return b.uplinks.Close()
+	return b.uplinks.Close(ctx)
 }
 
+// Stop removes the tunnels and the uplinks under one deadline. A step that
+// fails does not keep the next one from running, and every error is returned.
+// What is left is known to the managers, and a second Stop tries it again.
 func (b *tunnelsBackend) Stop(ctx context.Context) error {
-	var firstErr error
+	ctx, cancel := context.WithTimeout(ctx, tunnelsStopPatience)
+	defer cancel()
+	var errs []error
 	for i := len(b.configs) - 1; i >= 0; i-- {
-		if err := b.manager.RemoveTunnel(ctx, b.configs[i].Name); err != nil && firstErr == nil {
-			firstErr = err
+		err := b.manager.RemoveTunnel(ctx, b.configs[i].Name)
+		// An earlier stop has removed this one already.
+		var gone *tunnel.ErrTunnelNotFound
+		if err != nil && !errors.As(err, &gone) {
+			errs = append(errs, err)
 		}
 	}
 	b.mu.Lock()
 	b.active = false
 	b.mu.Unlock()
-	if err := b.manager.Close(); err != nil && firstErr == nil {
-		firstErr = err
+	if err := b.manager.Close(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	// Uplinks go last: the tunnels pinned to them are already gone.
-	if err := b.closeUplinks(); err != nil && firstErr == nil {
-		firstErr = err
+	if err := b.closeUplinks(ctx); err != nil {
+		errs = append(errs, err)
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
 func (b *tunnelsBackend) Active() bool {

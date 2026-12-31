@@ -284,7 +284,12 @@ func (f *fakeTunnelManager) Uplinks() []tunnel.UplinkStatus {
 	return f.uplinks
 }
 
-func (f *fakeTunnelManager) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
+func (f *fakeTunnelManager) Close(context.Context) error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
 
 // fakeHostFWApplier records the rendered rulesets the host filter applies.
 type fakeHostFWApplier struct {

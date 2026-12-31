@@ -259,7 +259,7 @@ func TestRibNetns_TunnelsKilledRoutesStay(t *testing.T) {
 	requireUplinkState(t, hh)
 	requireNoneRemoved(t, removed)
 
-	inNS(t, hostNS, func() { require.NoError(t, next.Close()) })
+	inNS(t, hostNS, func() { require.NoError(t, next.Close(t.Context())) })
 	requireUplinkGone(t, hh)
 }
 
@@ -289,7 +289,7 @@ func TestRibNetns_RibRestartKeepsRoutes(t *testing.T) {
 	requireUplinkState(t, hh)
 	requireNoneRemoved(t, removed)
 
-	inNS(t, hostNS, func() { require.NoError(t, uplinks.Close()) })
+	inNS(t, hostNS, func() { require.NoError(t, uplinks.Close(t.Context())) })
 	requireUplinkGone(t, hh)
 }
 
