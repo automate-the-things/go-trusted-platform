@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,7 +91,7 @@ func (g goCommand) Modules(dir string) (mods []goModule, err error) {
 		}
 	}()
 	for _, name := range []string{"go.mod", "go.sum"} {
-		data, err := os.ReadFile(filepath.Join(dir, name)) //#nosec G304 -- a module directory the Makefile names
+		data, err := fs.ReadFile(os.DirFS(dir), name)
 		if name == "go.sum" && errors.Is(err, os.ErrNotExist) {
 			continue // a module without dependencies has none
 		}

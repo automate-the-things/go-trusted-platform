@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,6 +211,68 @@ func TestGoCommand_Packages(t *testing.T) {
 		assert.Equal(t, exitOK, code, stderr)
 		assert.Empty(t, stderr)
 	})
+}
+
+// TestGoCommand_UnbuiltModule runs the real go command over a module nothing
+// builds from that is downloaded but, as go mod tidy leaves it, has no source
+// hash in go.sum: it is checked, and go.mod and go.sum stay as they are.
+func TestGoCommand_UnbuiltModule(t *testing.T) {
+	const depMod = "module example.com/dep\n\ngo 1.21\n"
+	licence, err := os.ReadFile("testdata/licences/gpl3/COPYING")
+	require.NoError(t, err)
+
+	proxy := t.TempDir()
+	versions := filepath.Join(proxy, "example.com", "dep", "@v")
+	require.NoError(t, os.MkdirAll(versions, 0o700))
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	for name, body := range map[string]string{"go.mod": depMod, "dep.go": "package dep\n", "COPYING": string(licence)} {
+		w, err := zw.Create("example.com/dep@v1.0.0/" + name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	for name, body := range map[string][]byte{
+		"v1.0.0.info": []byte(`{"Version": "v1.0.0"}`), "v1.0.0.mod": []byte(depMod), "v1.0.0.zip": archive.Bytes(),
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(versions, name), body, 0o600))
+	}
+
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOFLAGS", "-modcacherw")
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	goMod := "module example.com/app\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n"
+	sumFile := filepath.Join(dir, "go.sum")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte("package app\n"), 0o600))
+	_, err = goCommand{path: "go"}.run(dir, "mod", "download", "all")
+	require.NoError(t, err)
+	sums, err := fs.ReadFile(os.DirFS(dir), "go.sum")
+	require.NoError(t, err)
+	var kept string
+	for line := range strings.Lines(string(sums)) {
+		if strings.Contains(line, "/go.mod ") {
+			kept += line
+		}
+	}
+	require.NotEmpty(t, kept)
+	require.NoError(t, os.WriteFile(sumFile, []byte(kept), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-allowlist", realAllowlist, "-shipped", dir}, goCommand{}, &stdout, &stderr)
+
+	assert.Equal(t, exitProblems, code)
+	assert.Contains(t, stderr.String(), "licence-check: example.com/dep v1.0.0: licence GPL-3.0 is not allowed, from ")
+	assert.Contains(t, stderr.String(), ", not in the build\n")
+	for file, want := range map[string]string{"go.mod": goMod, "go.sum": kept} {
+		got, err := fs.ReadFile(os.DirFS(dir), file)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got), file)
+	}
 }
 
 func TestLicenceCheck_ExceptionNeedsEveryField(t *testing.T) {
