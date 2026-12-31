@@ -198,6 +198,17 @@ func (c *Client) GetIDevIDCertificate(ctx context.Context) (*platformv1.DeviceId
 	return resp.Certificate, nil
 }
 
+// GetIDevIDChain retrieves the installed IDevID certificate, its issuers up to
+// the root and the server's verdict on them. A chain that is incomplete or not
+// valid is an answer, not an error.
+func (c *Client) GetIDevIDChain(ctx context.Context) (*platformv1.GetIDevIDChainResponse, error) {
+	resp, err := c.grpc.GetIDevIDChain(ctx, &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		return nil, &ErrGetIDevIDChainFailed{Cause: err}
+	}
+	return resp, nil
+}
+
 // GetIAKCertificate retrieves the installed IAK certificate.
 func (c *Client) GetIAKCertificate(ctx context.Context) (*platformv1.DeviceIdentityCertificate, error) {
 	resp, err := c.grpc.GetIAKCertificate(ctx, &platformv1.GetIAKCertificateRequest{})

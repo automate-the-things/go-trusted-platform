@@ -32,6 +32,7 @@ import (
 
 	"github.com/gorilla/mux"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -333,6 +334,57 @@ func TestGetNetworkTopology_DecisionForAnotherPermission(t *testing.T) {
 			assert.Nil(t, refused)
 		})
 	}
+}
+
+// principalTokens are legacyTokens that also name their principal to the QUIC
+// middleware, as the daemon's local validator does.
+type principalTokens struct{ legacyTokens }
+
+func (p principalTokens) TokenPrincipal(context.Context, string) (*platformtoken.AuthorizedContext, error) {
+	return &platformtoken.AuthorizedContext{Subject: "7301", TenantID: p.tenant, Roles: []string{p.role}}, nil
+}
+
+// A QUIC token without scopes whose validator names its principal has a grant
+// on the context that holds no scope: the decision of the IAM PEP counts.
+func TestGetNetworkTopology_QUICTokenThatNamesItsPrincipal(t *testing.T) {
+	ask := func(t *testing.T, tenantID, action string, opcode uint8) (*platformv1.GetNetworkTopologyResponse, error) {
+		t.Helper()
+		var asked []*sdkiam.CheckRequest
+		tokens := principalTokens{legacyTokens{tenantID, "net-operator"}}
+		guard := quic.NewAuthMiddleware(quic.WithQUICRequireAuth(true), quic.WithQUICTokenValidator(tokens),
+			quic.WithQUICAuthorizationChecker(&iamTokenAuthorizer{
+				principals: tokens, pep: pepGrantingRole("net-operator", "sdn", action, &asked),
+			}))
+		ctx, refused := guard.GuardRequest(context.Background(), &quicwire.Request{Opcode: opcode, Token: "legacy"})
+		require.Nil(t, refused)
+		return newTopologyParityService(t).GetNetworkTopology(ctx, &platformv1.GetNetworkTopologyRequest{})
+	}
+
+	whole, err := ask(t, "system", "read", quicwire.OpSDNGetTopology)
+	require.NoError(t, err)
+	assert.Len(t, whole.GetTopology().GetHosts(), 2)
+	assert.NotEmpty(t, whole.GetTopology().GetLinks())
+
+	own, err := ask(t, "tenant-a", "read", quicwire.OpSDNGetTopology)
+	require.NoError(t, err)
+	assertOnlyTenantPorts(t, own.GetTopology(), "tenant-a")
+
+	refused, err := ask(t, "system", "delete", quicwire.OpSDNDeleteFlow)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Nil(t, refused)
+}
+
+// An MCP caller of a tenant that the IAM PEP allowed another permission gets
+// no topology, not even its own part.
+func TestGetNetworkTopology_MCPTenantDecisionForAnotherPermission(t *testing.T) {
+	var asked []*sdkiam.CheckRequest
+	checker := mcp.NewAuthorizationChecker(nil, legacyTokens{"tenant-a", "net-operator"},
+		mcp.WithPEPClient(pepGrantingRole("net-operator", "sdn", "delete", &asked)))
+	ctx, refused := checker.AuthorizeTool(context.Background(), "sdn_delete_flow", "legacy")
+	require.Nil(t, refused)
+	got, err := newTopologyParityService(t).GetNetworkTopology(ctx, &platformv1.GetNetworkTopologyRequest{})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Nil(t, got)
 }
 
 // A query that does not parse is refused on both REST listeners: it is not

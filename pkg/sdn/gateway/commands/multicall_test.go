@@ -47,6 +47,27 @@ func TestMulticall_ResolvesArgv0ToServiceRun(t *testing.T) {
 	}
 }
 
+// TestMulticall_CleanupReachesServiceCleanup proves gatewayd-<name> cleanup
+// is `service cleanup <name>` with the arguments after it unchanged, and that
+// the word anywhere else is an argument of `service run`.
+func TestMulticall_CleanupReachesServiceCleanup(t *testing.T) {
+	for _, def := range process.Definitions() {
+		argv0 := MulticallPrefix + def.Name
+		for _, tc := range []struct{ argv, want []string }{
+			{[]string{argv0, "cleanup", "--uid", "7"}, []string{"service", "cleanup", def.Name, "--uid", "7"}},
+			{[]string{argv0, "--config", "cleanup"}, []string{"service", "run", def.Name, "--config", "cleanup"}},
+		} {
+			args, err := resolveMulticall(tc.argv)
+			if err != nil {
+				t.Fatalf("resolveMulticall(%q): %v", tc.argv, err)
+			}
+			if !slices.Equal(args, tc.want) {
+				t.Fatalf("resolveMulticall(%q) = %q, want %q", tc.argv, args, tc.want)
+			}
+		}
+	}
+}
+
 // TestMulticall_UnknownNameRefusedBeforeConfig proves a gatewayd-<name>
 // that names no process is refused with ErrUnknownMulticallName before any
 // configuration is read: the config file the run names is never loaded.

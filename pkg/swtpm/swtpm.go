@@ -414,16 +414,25 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// Start starts the swtpm daemon
+// Start starts the swtpm daemon. A running daemon is refused with
+// ErrAlreadyRunning. After a daemon that ended by itself, Start first does the
+// clean-up Stop would have done, and returns its error rather than start on an
+// older state.
 func (s *SWTPM) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cmd != nil && s.cmd.Process != nil {
+	ended := s.cmd != nil && s.cmd.Process != nil
+	if ended && !s.exited.Load() {
 		return ErrAlreadyRunning
 	}
 	if err := ctx.Err(); err != nil {
 		return &WrappedError{Msg: "swtpm start cancelled", Err: err}
+	}
+	if ended {
+		if err := s.cleanUpEnded(); err != nil {
+			return err
+		}
 	}
 
 	s.logger.Info("Starting swtpm daemon")
@@ -552,7 +561,11 @@ func (s *SWTPM) watchExit(cmd *exec.Cmd) {
 	}()
 }
 
-// Stop stops the swtpm daemon
+// Stop stops the swtpm daemon and cleans up after it, also when the daemon has
+// ended by itself. It returns ErrNotRunning when there is nothing to stop or to
+// clean up. When the state cannot be copied back from the run directory, Stop
+// returns the error and keeps that directory; the next Stop or Start tries
+// again.
 func (s *SWTPM) Stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -563,61 +576,71 @@ func (s *SWTPM) Stop() error {
 
 	s.logger.Infof("Stopping swtpm daemon (PID %d)", s.pid)
 
-	// Check if process already exited
-	if s.exited.Load() {
-		s.exitMu.RLock()
-		exitErr := s.exitErr
-		s.exitMu.RUnlock()
-		if exitErr != nil {
-			s.logger.Debugf("swtpm exited with error: %v", exitErr)
+	if !s.exited.Load() {
+		if err := s.terminate(); err != nil {
+			return err
 		}
-	} else {
-		// Send SIGTERM for graceful shutdown
-		if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			s.logger.Warnf("Failed to send SIGTERM to swtpm: %v", err)
-			// Try SIGKILL as fallback
-			if killErr := s.cmd.Process.Kill(); killErr != nil {
-				return &WrappedError{Msg: "failed to kill swtpm process", Err: killErr}
-			}
-		}
+	}
+	if err := s.cleanUpEnded(); err != nil {
+		return err
+	}
 
-		// Wait for process to exit, killing it once the grace period ends
-		timeout := time.NewTimer(stopGracePeriod)
-		defer timeout.Stop()
+	s.logger.Info("swtpm daemon stopped successfully")
+	return nil
+}
 
-		select {
-		case <-s.exitCh:
-			s.exitMu.RLock()
-			exitErr := s.exitErr
-			s.exitMu.RUnlock()
-			if exitErr != nil {
-				s.logger.Debugf("swtpm exited with error: %v", exitErr)
-			}
-		case <-timeout.C:
-			s.logger.Warn("swtpm did not exit in time, forcing kill")
-			if err := s.cmd.Process.Kill(); err != nil {
-				return &WrappedError{Msg: "failed to force kill swtpm", Err: err}
-			}
-			<-s.exitCh
+// terminate ends the daemon with SIGTERM, or with SIGKILL once the grace period
+// is over, and returns when it has exited. A daemon that ends before a signal
+// reaches it has exited too.
+func (s *SWTPM) terminate() error {
+	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		s.logger.Warnf("Failed to send SIGTERM to swtpm: %v", err)
+		// Try SIGKILL as fallback
+		if killErr := s.cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			return &WrappedError{Msg: "failed to kill swtpm process", Err: killErr}
 		}
 	}
 
-	// If swtpm ran from a run directory, copy its state back for
-	// persistence (TPM state files only, not the socket or the log).
+	timeout := time.NewTimer(stopGracePeriod)
+	defer timeout.Stop()
+
+	select {
+	case <-s.exitCh:
+	case <-timeout.C:
+		s.logger.Warn("swtpm did not exit in time, forcing kill")
+		if err := s.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return &WrappedError{Msg: "failed to force kill swtpm", Err: err}
+		}
+		<-s.exitCh
+	}
+	return nil
+}
+
+// cleanUpEnded cleans up after a daemon that has exited: it copies the state
+// back from the run directory, if one is in use, removes that directory and
+// forgets the process. When the copy fails it changes nothing else, because the
+// run directory then holds the only copy of the newest state.
+func (s *SWTPM) cleanUpEnded() error {
+	s.exitMu.RLock()
+	exitErr := s.exitErr
+	s.exitMu.RUnlock()
+	if exitErr != nil {
+		s.logger.Debugf("swtpm exited with error: %v", exitErr)
+	}
+
 	if s.tempStateDir != "" {
+		// TPM state files only, not the socket or the log.
 		s.logger.Debugf("Copying state files back from run directory: %s -> %s", s.tempStateDir, s.config.StateDir)
 		if err := copyStateFiles(s.tempStateDir, s.config.StateDir, func(name string) bool {
 			return strings.HasPrefix(name, "tpm2-") || strings.HasPrefix(name, ".lock")
 		}); err != nil {
-			s.logger.Warnf("Failed to copy state back from run directory: %v", err)
+			return &WrappedError{Msg: fmt.Sprintf("failed to copy the TPM state back from %s, which is kept", s.tempStateDir), Err: err}
 		}
 		s.restoreRunDir()
 	}
 
 	s.cmd = nil
 	s.pid = 0
-
-	s.logger.Info("swtpm daemon stopped successfully")
 	return nil
 }
 

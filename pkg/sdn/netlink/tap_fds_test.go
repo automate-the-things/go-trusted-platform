@@ -16,6 +16,7 @@ package netlink
 import (
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,6 +74,43 @@ func (q *tapQueues) assertClosed(t *testing.T, times int) {
 	for i, f := range q.files {
 		assert.Equal(t, times, q.closed[f], "queue %d", i)
 	}
+}
+
+// TestDeleteTAPByIndex pins that the kernel is asked for the checked device and
+// never for its name, so a device that took the name stays.
+func TestDeleteTAPByIndex(t *testing.T) {
+	defer ResetNetlinkOps()
+	links := map[int]string{8: "tap0"}
+	ops := &mockNetlinkOps{
+		linkByNameFn: func(name string) (vnl.Link, error) {
+			t.Errorf("looked up %q by name", name)
+			return nil, errors.New("Link not found")
+		},
+		linkDelFn: func(link vnl.Link) error {
+			if _, ok := links[link.Attrs().Index]; !ok {
+				return syscall.ENODEV
+			}
+			delete(links, link.Attrs().Index)
+			return nil
+		},
+	}
+	SetNetlinkOps(ops)
+	m := NewManager()
+
+	var netlinkErr *NetlinkError
+	require.ErrorAs(t, m.DeleteTAPByIndex("tap0", 7), &netlinkErr)
+	assert.Equal(t, ErrorTypeNotFound, netlinkErr.Type)
+	assert.Contains(t, links, 8)
+	require.Error(t, m.DeleteTAPByIndex("", 8))
+	require.ErrorIs(t, m.DeleteTAPByIndex("tap0", 0), errNoLinkIndex)
+	require.NoError(t, m.DeleteTAPByIndex("tap0", 8))
+	assert.Empty(t, links)
+
+	ops.linkDelFn = func(vnl.Link) error { return syscall.EPERM }
+	require.ErrorAs(t, m.DeleteTAPByIndex("tap0", 8), &netlinkErr)
+	assert.Equal(t, ErrorTypePermission, netlinkErr.Type)
+	ops.linkDelFn = func(vnl.Link) error { return syscall.EBUSY }
+	require.ErrorIs(t, m.DeleteTAPByIndex("tap0", 8), syscall.EBUSY)
 }
 
 func TestCreateTAP_ClosesTheQueuesOfAPersistentTAP(t *testing.T) {

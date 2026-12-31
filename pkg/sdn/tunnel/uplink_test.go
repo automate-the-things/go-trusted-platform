@@ -245,3 +245,15 @@ func TestRuleAndConfigEquality(t *testing.T) {
 }
 
 func mustIP(s string) net.IP { return net.ParseIP(s) }
+
+// A rule that the kernel does not remove is reported, and the uplink's routes
+// are removed all the same.
+func TestUplinkRemoveReportsARuleThatStays(t *testing.T) {
+	mock := uplinkMock()
+	m := newUplinkManagerWithOps(testLogger(), mock)
+	require.NoError(t, m.EnsureUplink(context.Background(), attUplink()))
+	refused := errors.New("operation not permitted")
+	mock.ruleDelFn = func(*vnl.Rule) error { return refused }
+	require.ErrorIs(t, m.RemoveUplink(context.Background(), "isp-a"), refused)
+	assert.Empty(t, mock.routes)
+}

@@ -106,6 +106,7 @@ declare -A TARGET_PACKAGES=(
     [registry]="./test/integration/registry/..."
     [secrets]="./test/integration/secrets/..."
     [vtpm]="./test/integration/vtpm/..."
+    [writerclass]="./test/integration/writerclass/..."
     # These two run through their own make targets and are not in ALL_TARGETS.
     [diskimage-userspace]="./test/integration/diskimage/userspace"
     [sdn-topology]="./test/integration/sdn/topology"
@@ -121,8 +122,9 @@ declare -A GUEST_PACKAGES=(
     [nat64]="./test/integration/sdn/"
 )
 
-# Per-target -run filter, for a target that is one test of a larger
-# package. lb is the load balancer datapath test: real OVS, conntrack and
+# Per-target -run filter, for a target that is a few tests of a larger
+# package. lb is the two load balancer datapath tests, the service alone and
+# in a running gateway, each for IPv4 and IPv6: real OVS, conntrack and
 # network namespaces, and nothing from the shared platformd.
 # testenv-enrollment is the two-VM ACME enrollment test of the root package;
 # it runs its full mode when INTEGRATION_TEST_SERVER_ISO and
@@ -133,7 +135,7 @@ declare -A GUEST_PACKAGES=(
 # go test timeout so the multi-protocol tests before it in the package
 # cannot spend its deadline (main-fix, main ac83c0e95, run 43694406642).
 declare -A TARGET_RUN=(
-    [lb]='^TestGroupLoadBalancer$'
+    [lb]='^(TestGroupLoadBalancer|TestGatewayLoadBalancer_AnswersOnBothFamilies)$'
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'
@@ -200,6 +202,7 @@ declare -A TARGET_TIMEOUTS=(
     [compute-vm]="30m"
     [compute-vm-power]="30m"
     [pxe]="15m"
+    [writerclass]="15m"
 )
 
 # Targets that run without the shared platformd. Each suite needs no daemon:
@@ -260,14 +263,17 @@ ALL_TARGETS=(
     conformance container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
-    sdn-stress secrets tenant vpn vtpm tpm pxe
+    sdn-stress secrets tenant vpn vtpm tpm pxe writerclass
 )
 
 # The ALL_TARGETS suites `all` and `leg-<n>` run on a platformd of their own,
 # restarted after the shared-daemon suites, not on the shared one: pxe needs
-# the pxe: overlay (prepare_pxe_config, RUN_PXE).
+# the pxe: overlay (prepare_pxe_config, RUN_PXE), and writerclass starts and
+# stops platformd itself, each time with a configuration file of its own
+# (prepare_writerclass, RUN_WRITERCLASS).
 declare -A TARGET_OWN_DAEMON=(
     [pxe]=1
+    [writerclass]=1
 )
 
 # The legs CI runs as parallel jobs, one container and one shared platformd
@@ -284,7 +290,7 @@ declare -A TARGET_OWN_DAEMON=(
 INTEGRATION_LEGS=(
     "iso-vm"
     "compute"
-    "acme authenticode ca conformance compute-vm"
+    "acme authenticode ca conformance compute-vm writerclass"
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"
@@ -429,6 +435,7 @@ fi
 SELECTED_TARGETS=("${ALL_TARGETS[@]}")
 RUN_COMPUTE=true
 RUN_PXE=true
+RUN_WRITERCLASS=true
 RUN_LEG=""
 if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     RUN_LEG="${BASH_REMATCH[1]}"
@@ -451,6 +458,9 @@ if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     fi
     if [ -z "${LEG_MEMBERS[pxe]:-}" ]; then
         RUN_PXE=false
+    fi
+    if [ -z "${LEG_MEMBERS[writerclass]:-}" ]; then
+        RUN_WRITERCLASS=false
     fi
     ARG1="all"
 fi
@@ -1221,6 +1231,18 @@ prepare_pxe_config() {
     echo "PXE platformd config: ${PXE_PLATFORMD_CONFIG}"
 }
 
+# prepare_writerclass gives the writerclass suite an empty platform directory,
+# the platformd it starts, and the shared integration config each of its own
+# configuration files is made from. No other platformd may run: the node has
+# one TPM.
+prepare_writerclass() {
+    rm -rf /tmp/platformd-writerclass
+    mkdir -p /tmp/platformd-writerclass
+    export PLATFORM_WRITERCLASS_DIR="/tmp/platformd-writerclass"
+    export PLATFORM_WRITERCLASS_BIN="${PROGRAM_DIR}/platformd"
+    export PLATFORM_WRITERCLASS_CONFIG="${PLATFORM_BUILD_DIR}/test/integration/config.yaml"
+}
+
 # start_vbmc builds and starts the virtual BMC responder, exports the harness
 # environment variables, downloads the vBMC CA cert for daemon trust injection,
 # and generates a modified platformd config that trusts the vBMC HTTPS cert.
@@ -1740,6 +1762,9 @@ elif [ "$RUN_TARGET" = "barrier-gate" ]; then
     export PLATFORM_BARRIER_GATE_DIR="/tmp/platformd-barrier-gate"
     export PLATFORM_BARRIER_GATE_BIN="${PROGRAM_DIR}/platformd"
     export PLATFORM_BARRIER_GATE_CONFIG="${PLATFORM_BUILD_DIR}/test/integration/barrier_gate/config.yaml"
+elif [ "$RUN_TARGET" = "writerclass" ]; then
+    echo "=== writerclass target: skipping shared platformd ==="
+    prepare_writerclass
 elif [ "$RUN_TARGET" = "bmc" ]; then
     # BMC target: start vBMC first (generates /tmp/vbmc-ca.pem and the
     # modified config that trusts it), then start platformd with that config.
@@ -1965,6 +1990,20 @@ if [ "$RUN_TARGET" = "all" ]; then
         else
             echo "--- FAIL: pxe (platformd did not start with the pxe: overlay) ---"
             record_result pxe 1
+        fi
+    fi
+
+    # writerclass next, with no platformd running: the suite starts its own on
+    # a fresh swtpm.
+    if [ "$RUN_WRITERCLASS" = true ]; then
+        echo "=== writerclass: stopping platformd; the suite starts its own ==="
+        stop_platformd
+        if start_swtpm && prepare_writerclass; then
+            run_test writerclass
+            record_result writerclass "$?"
+        else
+            echo "--- FAIL: writerclass (its swtpm or directory could not be prepared) ---"
+            record_result writerclass 1
         fi
     fi
 

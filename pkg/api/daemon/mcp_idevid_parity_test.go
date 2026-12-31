@@ -383,6 +383,7 @@ func TestMCPIDevID_ServiceNotConfigured(t *testing.T) {
 		"idevid_info":         func() error { _, err := provider.IDevIDInfo(ctx); return err },
 		"idevid_exists":       func() error { _, err := provider.IDevIDExists(ctx); return err },
 		"idevid_get_cert":     func() error { _, err := provider.IDevIDGetCert(ctx, false); return err },
+		"idevid_get_chain":    func() error { _, err := provider.IDevIDGetChain(ctx, false); return err },
 		"idevid_generate":     func() error { _, err := provider.IDevIDGenerate(ctx, nil); return err },
 		"idevid_csr":          func() error { _, err := provider.IDevIDCSR(ctx, nil); return err },
 		"idevid_install_cert": func() error { _, err := provider.IDevIDInstallCert(ctx, ""); return err },
