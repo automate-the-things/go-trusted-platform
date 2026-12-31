@@ -375,7 +375,9 @@ func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.
 	registry.pxeWebhookSecret = "audit-webhook-secret"
 	registry.attestationService = &stubAttestationServer{}
 	registry.deviceGRPCService = &stubDeviceGRPCServer{}
-	registry.deviceTemplateService = &stubDeviceTemplateService{}
+	if registry.deviceTemplateService == nil {
+		registry.deviceTemplateService = &stubDeviceTemplateService{}
+	}
 	if registry.deviceProfileService == nil {
 		registry.deviceProfileService = &stubDeviceProfileService{}
 	}
