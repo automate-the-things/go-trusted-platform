@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+	"io"
 	"log/slog"
 	"net/netip"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
@@ -164,6 +166,11 @@ type HostRuntime struct {
 	// netlink manager built when TunnelManager is nil brings its own
 	// tunnel.UplinkManager and ignores this field.
 	UplinkManager UplinkManager
+	// RouteOwner reaches the rib process, which installs the routes and rules
+	// of the routing-uplinks: section for the netlink manager. Nil means that
+	// this gateway hosts the rib service itself. Close closes one that has a
+	// connection.
+	RouteOwner tunnel.RouteOwner
 	// IPsecInventory is where the netlink tunnel manager built when
 	// TunnelManager is nil records the ESP pairs it installs
 	// (tunnel.WithIPsecInventory): the tunnels start's sweep removes only
@@ -227,12 +234,19 @@ type HostRuntime struct {
 
 // Close releases the connections the daemon opened for the host runtime.
 func (h *HostRuntime) Close() error {
-	if h == nil || h.AnycastPlatform == nil {
+	if h == nil {
 		return nil
 	}
-	err := h.AnycastPlatform.Close()
-	h.AnycastPlatform = nil
-	return err
+	var errs []error
+	if h.AnycastPlatform != nil {
+		errs = append(errs, h.AnycastPlatform.Close())
+		h.AnycastPlatform = nil
+	}
+	if closer, ok := h.RouteOwner.(io.Closer); ok {
+		errs = append(errs, closer.Close())
+		h.RouteOwner = nil
+	}
+	return errors.Join(errs...)
 }
 
 // FHRPStateDir is the datapath process's state directory under gatewayd's

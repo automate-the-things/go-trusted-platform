@@ -1325,6 +1325,7 @@ command platformctl diskimage create
   flag --register bool default="false"
   flag --role string default=""
   flag --secure-boot bool default="true"
+  flag --seed-trust-key string default=""
   flag --size int default="4096"
   flag --skip-preflight bool default="false"
   flag --target string default="rpi"
@@ -3425,6 +3426,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 
@@ -3748,6 +3753,9 @@ command platformctl tpm idevid
   flag --help -h bool default="false"
 
 command platformctl tpm idevid certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid chain
   flag --help -h bool default="false"
 
 command platformctl tpm idevid csr

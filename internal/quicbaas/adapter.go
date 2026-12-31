@@ -96,6 +96,9 @@ func (a *Adapter) Start(ctx context.Context, embeddedService service.QuicBaaS) e
 	defer a.mu.Unlock()
 
 	// Double-check after acquiring lock
+	if a.closed.Load() {
+		return ErrAdapterClosed
+	}
 	if a.started.Load() {
 		return nil
 	}
@@ -127,14 +130,20 @@ func (a *Adapter) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	// Another Stop may have closed the client while this one waited.
+	if a.closed.Load() {
+		return nil
+	}
 
+	// Closed only once the client is: after a failed close, the next Stop
+	// tries again.
 	if a.client != nil {
 		if err := a.client.Close(); err != nil {
 			a.logger.Warn("error closing QuicBaaS client", "error", err)
 			return err
 		}
 	}
+	a.closed.Store(true)
 
 	a.logger.Info("QuicBaaS adapter stopped")
 	return nil
@@ -202,6 +211,7 @@ func (a *Adapter) createGRPCClient() (quicbaas.Client, error) {
 		opts = append(opts, quicbaas.WithTimeout(a.config.RequestTimeout))
 	}
 	a.appendTLSOptions(&opts)
+	a.appendPoolOptions(&opts)
 
 	// gRPC is the default transport
 	return a.clientFactory(a.config.Address, opts...)
@@ -270,14 +280,25 @@ func (a *Adapter) appendTLSOptions(opts *[]quicbaas.Option) {
 	}))
 }
 
+// appendPoolOptions passes the configured pool to the SDK client, which refuses
+// connection counts it cannot use when the client factory applies the options.
+func (a *Adapter) appendPoolOptions(opts *[]quicbaas.Option) {
+	pool := a.config.Pool
+	if pool == nil {
+		return
+	}
+	*opts = append(*opts, quicbaas.WithConnectionPool(pool.MinConnections, pool.MaxConnections))
+}
+
 // Client returns the underlying SDK client.
 // Returns nil if the adapter is not started or closed.
 func (a *Adapter) Client() quicbaas.Client {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	// Read under the lock: a Stop that closes the client holds it.
 	if !a.started.Load() || a.closed.Load() {
 		return nil
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
 	return a.client
 }
 

@@ -102,7 +102,8 @@ type BootService struct {
 	ca       BootCABundle
 
 	// window is the time allowed from the TLS handshake to quote
-	// verification for one boot delivery (owner ruling 369 d).
+	// verification for one boot delivery, so the nonce taken from the
+	// handshake is still fresh when the quote is judged.
 	window time.Duration
 	now    func() time.Time
 }
@@ -192,8 +193,9 @@ func (s *BootService) Certificate(ctx context.Context, in BootCertificateInput) 
 // that its boot state verifies, and only then returns that device's
 // material. Every check fails closed.
 func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootDeliveryResponse, error) {
-	// Owner ruling 369 d: one boot delivery per TLS connection. The claim
-	// comes before every other check and holds whatever the outcome, so a
+	// One boot delivery per TLS connection, because the fresh nonce comes
+	// from the connection and is good for one delivery only. The claim comes
+	// before every other check and holds whatever the outcome, so a
 	// second delivery on the connection is always refused (fail closed).
 	conn, err := channelbind.ClaimDeliver(ctx)
 	if err != nil {

@@ -256,6 +256,9 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		return err
 	}
 	defer closeGatewayRuntime(gw, logger)
+	if err := connectRIB(gw.GetConfig(), hosted, opts.socket); err != nil {
+		return err
+	}
 
 	// The management VPN's leases live in this child's gateway, so the
 	// control plane's record of them and the revocation journal are wired

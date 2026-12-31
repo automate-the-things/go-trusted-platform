@@ -34,6 +34,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	api "github.com/osrg/gobgp/v4/api"
@@ -853,6 +854,8 @@ func (e acEstablished) relays() []*acRelay {
 func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) acEstablished {
 	t.Helper()
 	deadline := time.Now().Add(bound)
+	poll := time.NewTicker(acPoll)
+	defer poll.Stop()
 	for {
 		got, ok, why := l.sampleSessions(t, g)
 		if ok {
@@ -861,7 +864,7 @@ func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *a
 		if time.Now().After(deadline) {
 			require.FailNow(t, "the gateway's sessions did not establish", "gateway %s after %s: %s", g.spec.name, bound, why)
 		}
-		time.Sleep(acPoll)
+		<-poll.C
 	}
 }
 
@@ -1050,6 +1053,8 @@ func (l *acLab) awaitNoRoute(t *testing.T, bound time.Duration) {
 func (l *acLab) awaitUpstream(t acTB, bound time.Duration, each func(), want string, match func([]*api.Path) bool) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
+	poll := time.NewTicker(acPoll)
+	defer poll.Stop()
 	for {
 		if each != nil {
 			each()
@@ -1063,7 +1068,7 @@ func (l *acLab) awaitUpstream(t acTB, bound time.Duration, each func(), want str
 		if match(paths) {
 			return
 		}
-		time.Sleep(acPoll)
+		<-poll.C
 	}
 }
 
@@ -1084,6 +1089,8 @@ func (l *acLab) ownerStatuses() string {
 func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
+	poll := time.NewTicker(acPoll)
+	defer poll.Stop()
 	for {
 		got, err := g.announcers.Announcers(context.Background(), acPrefix)
 		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
@@ -1094,7 +1101,7 @@ func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 			require.FailNow(t, "the gateway still sees another announcer",
 				"gateway %s sees %+v for %s after %s", g.spec.name, got, acPrefix, bound)
 		}
-		time.Sleep(acPoll)
+		<-poll.C
 	}
 }
 
@@ -1106,6 +1113,8 @@ func (g *acGateway) awaitAnnouncerFrom(t *testing.T, bound time.Duration, from *
 	t.Helper()
 	source := netip.MustParseAddr(from.spec.address)
 	deadline := time.Now().Add(bound)
+	poll := time.NewTicker(acPoll)
+	defer poll.Stop()
 	for {
 		got, err := g.announcers.Announcers(context.Background(), acPrefix)
 		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
@@ -1119,7 +1128,7 @@ func (g *acGateway) awaitAnnouncerFrom(t *testing.T, bound time.Duration, from *
 				"gateway %s sees %+v for %s after %s, none learned from gateway %s at %s",
 				g.spec.name, got, acPrefix, bound, from.spec.name, source)
 		}
-		time.Sleep(acPoll)
+		<-poll.C
 	}
 }
 
@@ -1171,15 +1180,24 @@ type acSlowUpstream struct {
 	delay time.Duration
 }
 
-func (u acSlowUpstream) ListPath(_ context.Context, _ *api.ListPathRequest, fn func(*api.Destination)) error {
-	time.Sleep(u.delay)
+func (u acSlowUpstream) ListPath(ctx context.Context, _ *api.ListPathRequest, fn func(*api.Destination)) error {
+	select {
+	case <-time.After(u.delay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	fn(&api.Destination{Prefix: acPrefix.String(), Paths: []*api.Path{{NeighborIp: acGatewayA.address}}})
 	return nil
 }
 
 // TestAnycastOrigination_AwaitUpstreamDeadline: the convergence helper
-// accepts a matching snapshot only if it was observed by the deadline.
+// accepts a matching snapshot only if it was observed by the deadline. The
+// upstream's delay and the bound pass on the bubble's clock.
 func TestAnycastOrigination_AwaitUpstreamDeadline(t *testing.T) {
+	synctest.Test(t, testAwaitUpstreamDeadline)
+}
+
+func testAwaitUpstreamDeadline(t *testing.T) {
 	run := func(delay, bound time.Duration) *acRecordingTB {
 		lab := &acLab{upstream: acSlowUpstream{delay: delay}, a: &acGateway{}, b: &acGateway{}}
 		rec := &acRecordingTB{}
@@ -1398,7 +1416,9 @@ func TestAnycastOrigination_PreKillGuardPeerClosesAfterSnapshot(t *testing.T) {
 				t.Errorf("closing the upstream's session: %v", err)
 				return
 			}
-			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			poll := time.NewTicker(time.Millisecond)
+			defer poll.Stop()
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-poll.C {
 				if state, err := acTCPState(relay.peerConn); err == nil && state != unix.BPF_TCP_ESTABLISHED {
 					return
 				}
@@ -1547,10 +1567,12 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 func (l *acLab) holdAnnouncers(t *testing.T, window time.Duration, g *acGateway) {
 	t.Helper()
 	deadline := time.Now().Add(window)
+	poll := time.NewTicker(acPoll)
+	defer poll.Stop()
 	for time.Now().Before(deadline) {
 		require.True(t, l.announcers(t)[g.spec.address], "the upstream lost %s from gateway %s: %+v",
 			acPrefix, g.spec.name, g.owner.Status())
-		time.Sleep(acPoll)
+		<-poll.C
 	}
 }
 

@@ -31,6 +31,8 @@ import (
 
 	"github.com/jeremyhahn/go-codec"
 	"github.com/jeremyhahn/go-codec/pkg/factory"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 	quicgo "github.com/quic-go/quic-go"
@@ -354,15 +356,6 @@ func (q *SDNQUICAdapter) Teardown() error {
 // sendCategoryRequest sends a category-opcode request where the first byte of
 // the payload is the sub-opcode and the rest is the msgpack-encoded body.
 func (q *SDNQUICAdapter) sendCategoryRequest(ctx context.Context, categoryOpcode, subOpcode byte, body interface{}) ([]byte, error) {
-	q.mu.RLock()
-	conn := q.conn
-	closed := q.closed
-	q.mu.RUnlock()
-
-	if closed || conn == nil {
-		return nil, ErrQUICSDNUnavailable{Operation: "sendCategoryRequest", Cause: ErrQUICSDNNotConnected{}}
-	}
-
 	// Encode structured body (may be nil for no-payload requests)
 	var bodyBytes []byte
 	if body != nil {
@@ -378,13 +371,28 @@ func (q *SDNQUICAdapter) sendCategoryRequest(ctx context.Context, categoryOpcode
 	payload[0] = subOpcode
 	copy(payload[1:], bodyBytes)
 
+	return q.sendRequest(ctx, categoryOpcode, payload, fmt.Sprintf("sub-op 0x%02x", subOpcode))
+}
+
+// sendRequest sends one request on a stream of its own and returns the
+// payload of the answer. operation names the request in an error.
+func (q *SDNQUICAdapter) sendRequest(ctx context.Context, opcode byte, payload []byte, operation string) ([]byte, error) {
+	q.mu.RLock()
+	conn := q.conn
+	closed := q.closed
+	q.mu.RUnlock()
+
+	if closed || conn == nil {
+		return nil, ErrQUICSDNUnavailable{Operation: operation, Cause: ErrQUICSDNNotConnected{}}
+	}
+
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("QUIC open stream: %w", err)
 	}
 	defer stream.Close()
 
-	if err := quicWriteRequest(stream, categoryOpcode, payload); err != nil {
+	if err := quicWriteRequest(stream, opcode, payload); err != nil {
 		return nil, fmt.Errorf("QUIC write request: %w", err)
 	}
 
@@ -402,7 +410,7 @@ func (q *SDNQUICAdapter) sendCategoryRequest(ctx context.Context, categoryOpcode
 		}
 		switch status {
 		case quicStatusUnavailable:
-			return nil, ErrQUICSDNUnavailable{Operation: fmt.Sprintf("sub-op 0x%02x: %s", subOpcode, msg)}
+			return nil, ErrQUICSDNUnavailable{Operation: operation + ": " + msg}
 		case quicStatusNotFound:
 			return nil, fmt.Errorf("not found: %s", msg)
 		case quicStatusAlreadyExists:
@@ -732,6 +740,20 @@ func (q *SDNQUICAdapter) ListZones(ctx context.Context, lifecycleRole string) (*
 		}
 	}
 	return &ZoneListResponse{Zones: out, TotalCount: len(out)}, nil
+}
+
+// GetNetworkTopology returns the network topology via the binary QUIC
+// protocol. The opcode has no category, and no payload is the empty request.
+func (q *SDNQUICAdapter) GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error) {
+	raw, err := q.sendRequest(ctx, quicwire.OpSDNGetTopology, nil, "GetNetworkTopology")
+	if err != nil {
+		return nil, err
+	}
+	var resp platformv1.GetNetworkTopologyResponse
+	if err := quicwire.DecodePayload(raw, &resp); err != nil {
+		return nil, fmt.Errorf("QUIC decode GetNetworkTopology: %w", err)
+	}
+	return resp.GetTopology(), nil
 }
 
 // quicZoneOpts renders a spec in the QUIC update-options shape.

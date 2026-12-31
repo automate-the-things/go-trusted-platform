@@ -8,6 +8,23 @@ swtpm_listening() {
     : < /dev/tcp/127.0.0.1/2321
 }
 
+# platformd_ready is what platformd prints once the platform is initialized and
+# its web services run.
+platformd_ready="Platform daemon running with webservices."
+
+# relay_output copies platformd's output, and records the first start as done
+# when platformd says so: a failed one is initialized again.
+relay_output() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line"
+        if [[ "$line" == *"$platformd_ready"* ]]; then
+            touch /opt/trusted-platform/trusted-data/.initialized
+            exec cat
+        fi
+    done
+}
+
 # Start TPM simulator in background if enabled
 if [ "${TPM_SIMULATOR}" = "true" ]; then
     echo "Starting TPM simulator..."
@@ -17,14 +34,45 @@ if [ "${TPM_SIMULATOR}" = "true" ]; then
     export TPM2TOOLS_TCTI="swtpm:host=127.0.0.1,port=2321"
 fi
 
+# init_platform runs the first start and passes a stop signal on to platformd. It
+# sets init_status to platformd's exit status.
+init_platform() {
+    local platformd_pid relay_pid
+    init_stopped=false
+    trap 'init_stopped=true' TERM INT
+    rm -f /tmp/init.pipe
+    mkfifo /tmp/init.pipe || exit 1
+    # Held open here, so the reader ends also when platformd is stopped before
+    # it has opened the pipe.
+    exec 3<> /tmp/init.pipe
+    relay_output < /tmp/init.pipe 3>&- &
+    relay_pid=$!
+    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve > /tmp/init.pipe 2>&1 3>&- &
+    platformd_pid=$!
+    # The signal is sent until platformd has ended: one that comes before the
+    # child process has become platformd can be lost.
+    while kill -0 "$platformd_pid" 2> /dev/null; do
+        if [ "$init_stopped" = "true" ]; then
+            kill -TERM "$platformd_pid" 2> /dev/null
+        fi
+        sleep 0.5
+    done
+    wait "$platformd_pid"
+    init_status=$?
+    trap - TERM INT
+    exec 3>&-
+    wait "$relay_pid"
+}
+
 # Check if platform is already initialized
 if [ ! -f /opt/trusted-platform/trusted-data/.initialized ]; then
     echo "Initializing platform for the first time..."
     # Clean up any partial initialization
     rm -rf /opt/trusted-platform/trusted-data/platform/keystore/hmac-keys/platform.pin
-    /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve
-    touch /opt/trusted-platform/trusted-data/.initialized
+    init_platform
+    exit "$init_status"
 else
     echo "Platform already initialized, starting..."
-    /usr/local/bin/platformd serve --enable-mtls
+    # exec: platformd takes the place of this shell and gets the stop signal.
+    exec /usr/local/bin/platformd serve --enable-mtls
 fi

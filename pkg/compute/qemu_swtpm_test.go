@@ -405,3 +405,112 @@ func TestQEMUOrchestrator_SWTPM_Bundle(t *testing.T) {
 		assert.ErrorContains(t, err, "failed to initialize swtpm for bundle")
 	})
 }
+
+var errCov964Start = &MessageError{Msg: "fake swtpm start failure"}
+
+var errCov964Stop = &MessageError{Msg: "fake swtpm stop failure"}
+
+// cov964Emulator is an in-memory swtpm whose Start and Stop results are set
+// by the test. It counts Stop calls so a test can assert cleanup ran.
+type cov964Emulator struct {
+	startErr  error
+	stopErr   error
+	running   bool
+	stopCalls int
+	socket    string
+}
+
+func (e *cov964Emulator) Initialize(ctx context.Context) error { return nil }
+
+func (e *cov964Emulator) IsInitialized() bool { return true }
+
+func (e *cov964Emulator) Start(ctx context.Context) error {
+	if e.startErr != nil {
+		return e.startErr
+	}
+	e.running = true
+	return nil
+}
+
+func (e *cov964Emulator) WaitForSocket(timeout time.Duration) error { return nil }
+
+func (e *cov964Emulator) Stop() error {
+	e.stopCalls++
+	if e.stopErr != nil {
+		return e.stopErr
+	}
+	e.running = false
+	return nil
+}
+
+func (e *cov964Emulator) IsRunning() bool { return e.running }
+
+func (e *cov964Emulator) PID() int { return fakeEmulatorPID }
+
+func (e *cov964Emulator) SocketPath() string { return e.socket }
+
+func (e *cov964Emulator) StateDir() string { return filepath.Dir(e.socket) }
+
+func TestCov964_StartSWTPMFailures(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("swtpm does not start", func(t *testing.T) {
+		orch, qi := cov964Created(t)
+		emulator := &cov964Emulator{startErr: errCov964Start}
+		qi.swtpm = emulator
+
+		err := orch.Start(ctx, qi.instance.ID)
+
+		assert.ErrorIs(t, err, errCov964Start)
+		cov964WrappedMsg(t, err, "failed to start swtpm")
+		assert.Equal(t, StateError, qi.instance.State)
+		state, stateErr := orch.lifecycle.GetState(qi.instance.ID)
+		require.NoError(t, stateErr)
+		assert.Equal(t, StateError, state)
+		assert.Zero(t, emulator.stopCalls)
+	})
+
+	t.Run("start refused outside the stopped state", func(t *testing.T) {
+		orch, qi := cov964Created(t)
+		require.NoError(t, orch.lifecycle.SetState(qi.instance.ID, StateError))
+
+		err := orch.Start(ctx, qi.instance.ID)
+
+		assert.ErrorIs(t, err, ErrInvalidState)
+	})
+}
+
+func TestCov964_SWTPMStopFailureDoesNotBlockTeardown(t *testing.T) {
+	t.Run("Delete", func(t *testing.T) {
+		orch, qi := cov964Created(t)
+		emulator := &cov964Emulator{running: true, stopErr: errCov964Stop}
+		qi.swtpm = emulator
+		workDir := qi.instance.Config.WorkDir
+
+		require.NoError(t, orch.Delete(context.Background(), qi.instance.ID))
+
+		assert.Equal(t, 1, emulator.stopCalls)
+		assert.NotContains(t, orch.instances, qi.instance.ID)
+		assert.NoDirExists(t, workDir)
+	})
+
+	t.Run("Close", func(t *testing.T) {
+		orch, qi := cov964Created(t)
+		emulator := &cov964Emulator{running: true, stopErr: errCov964Stop}
+		qi.swtpm = emulator
+
+		require.NoError(t, orch.Close())
+
+		assert.Equal(t, 1, emulator.stopCalls)
+	})
+
+	t.Run("Close leaves a stopped swtpm alone", func(t *testing.T) {
+		orch, qi := cov964Created(t)
+		emulator := &cov964Emulator{}
+		qi.swtpm = emulator
+
+		require.NoError(t, orch.Close())
+
+		assert.Zero(t, emulator.stopCalls)
+	})
+}

@@ -113,6 +113,11 @@ type Definition struct {
 	// a child silent for a whole interval is stopped and restarted under
 	// the restart policy. Zero turns the watchdog off.
 	WatchdogInterval time.Duration
+	// HasCleanup reports whether the process has a clean-up step, `gatewayd
+	// service cleanup <process>`, which removes what the stopped process left
+	// in the kernel. False means there is nothing to remove, or, for hostfw,
+	// that what is there must stay.
+	HasCleanup bool
 }
 
 // serviceFamilies are the address families every gateway process opens:
@@ -183,13 +188,17 @@ var definitions = []Definition{
 		StateFiles: []string{gateway.FHRPInventoryFile},
 		// The load-balancer and NAT sections it applied, fhrp/desired.json.
 		DesiredFile: gateway.DesiredConfigFile,
+		// The virtual addresses and the ESP state its inventories record.
+		HasCleanup: true,
 	},
 	{
 		// The nftables host packet filter, out of the datapath (#2610
 		// slice 12, supervisor.md (b)). It replaces its one table in a
 		// netlink transaction: CAP_NET_ADMIN, AF_UNIX for its IPC and
 		// AF_NETLINK, no inet socket. Its rules come from its own
-		// configuration; it takes no section of the desired document.
+		// configuration; it takes no section of the desired document. It has
+		// no clean-up step: its rules stay, so a node whose host filter is
+		// down keeps filtering.
 		Name:            gateway.ServiceHostFW,
 		Class:           ClassKernel,
 		Services:        []string{gateway.ServiceHostFW},
@@ -213,6 +222,8 @@ var definitions = []Definition{
 		Supervised:      true,
 		// The route producers' processes: tunnels and BGP.
 		Admits: []string{"datapath", "routing"},
+		// The routes and rules past their producer's deadline.
+		HasCleanup: true,
 	},
 	{
 		Name:     WireGuardProcess,
@@ -232,6 +243,8 @@ var definitions = []Definition{
 		WatchdogInterval: 10 * time.Second,
 		// The vpn process installs its leases' peers here.
 		Admits: []string{"vpn"},
+		// The hub interface, and every peer with it.
+		HasCleanup: true,
 	},
 	{
 		Name:            "routing",
@@ -337,6 +350,8 @@ var definitions = []Definition{
 		// each start, so a peer revoked while it was down stays out.
 		StateDir:   "vpn",
 		StateFiles: []string{gateway.VPNRevocationJournalFile},
+		// The peers it admitted, in the wireguard process's planes.
+		HasCleanup: true,
 	},
 }
 

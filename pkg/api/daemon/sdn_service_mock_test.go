@@ -262,9 +262,10 @@ func (m *ConfigurableMockOVSClient) AddPort(ctx context.Context, bridgeName, por
 	}, nil
 }
 
-// AddPortWithType records the requested interface type, then behaves as AddPort.
-func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*ovs.Port, error) {
-	m.recordCall("AddPortWithType", bridgeName, portName, ifType)
+// AddPortWithType records the requested interface type and external IDs, then
+// behaves as AddPort.
+func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*ovs.Port, error) {
+	m.recordCall("AddPortWithType", bridgeName, portName, ifType, externalIDs)
 	return m.AddPort(ctx, bridgeName, portName)
 }
 
@@ -274,6 +275,12 @@ func (m *ConfigurableMockOVSClient) DeletePort(ctx context.Context, bridgeName, 
 		return m.deletePortFunc(ctx, bridgeName, portName)
 	}
 	return nil
+}
+
+// DeletePortByUUID records the UUID, then behaves as DeletePort with it.
+func (m *ConfigurableMockOVSClient) DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error {
+	m.recordCall("DeletePortByUUID", bridgeName, portUUID)
+	return m.DeletePort(ctx, bridgeName, portUUID)
 }
 
 func (m *ConfigurableMockOVSClient) GetPort(ctx context.Context, name string) (*ovs.Port, error) {

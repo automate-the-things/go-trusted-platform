@@ -15,12 +15,18 @@ package tunnel
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sort"
 	"sync"
 
 	vnl "github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 )
 
 // Uplink policy routing (#582). Each WAN uplink gets its own routing table
@@ -108,38 +114,50 @@ func (c *UplinkConfig) effectivePriority() int {
 	return DefaultUplinkRulePriority
 }
 
-// tunnelBinding is one tunnel's outer endpoint pair pinned to an uplink.
-type tunnelBinding struct {
-	tunnel string
-	rules  []*vnl.Rule
-}
-
 type managedUplink struct {
-	config   UplinkConfig
-	ifindex  int
-	rules    []*vnl.Rule
-	bindings map[string]*tunnelBinding
+	config UplinkConfig
+	// ruleCount is the number of the uplink's source rules.
+	ruleCount int
+	bindings  map[string]struct{}
 }
 
-// UplinkManager owns the per-uplink routing tables and rules.
+// UplinkManager owns the per-uplink routing tables and rules. It hands them
+// to the owner of the kernel's routes and writes none itself.
 type UplinkManager struct {
-	uplinks map[string]*managedUplink
-	mu      sync.RWMutex
-	logger  *slog.Logger
-	nl      netlinkOps
+	uplinks  map[string]*managedUplink
+	mu       sync.RWMutex
+	logger   *slog.Logger
+	nl       netlinkOps
+	producer *routeProducer
 }
 
-// NewUplinkManager creates an UplinkManager over the real netlink.
+// NewUplinkManager creates an UplinkManager for a process that owns the
+// kernel's routes itself: it installs them over the real netlink.
 func NewUplinkManager(logger *slog.Logger) *UplinkManager {
 	return newUplinkManagerWithOps(logger, &realNetlinkOps{})
 }
 
+// NewUplinkManagerWithRoutes creates an UplinkManager that hands every route
+// and rule to owner.
+func NewUplinkManagerWithRoutes(logger *slog.Logger, owner RouteOwner) *UplinkManager {
+	return newUplinkManager(logger, &realNetlinkOps{}, newRouteProducer(logger, owner))
+}
+
 func newUplinkManagerWithOps(logger *slog.Logger, nl netlinkOps) *UplinkManager {
-	return &UplinkManager{uplinks: make(map[string]*managedUplink), logger: logger, nl: nl}
+	producer := newRouteProducer(logger, newKernelRoutes(nl))
+	// The kernel has no sessions and no other writer's leftovers: the set is
+	// whole from the start and nothing has to be sent again.
+	producer.follow, producer.complete = false, true
+	return newUplinkManager(logger, nl, producer)
+}
+
+func newUplinkManager(logger *slog.Logger, nl netlinkOps, producer *routeProducer) *UplinkManager {
+	return &UplinkManager{uplinks: make(map[string]*managedUplink), logger: logger, nl: nl, producer: producer}
 }
 
 // EnsureUplink installs (idempotently) the uplink's table default route(s)
-// and source rules. A changed configuration is torn down and re-installed.
+// and source rules. A changed configuration is torn down and re-installed. An
+// uplink that could not be installed whole leaves nothing behind.
 func (u *UplinkManager) EnsureUplink(ctx context.Context, config UplinkConfig) error {
 	if err := config.Validate(); err != nil {
 		return err
@@ -151,81 +169,59 @@ func (u *UplinkManager) EnsureUplink(ctx context.Context, config UplinkConfig) e
 		if uplinkConfigEqual(existing.config, config) {
 			return nil
 		}
-		if err := u.removeUplinkLocked(existing); err != nil {
+		if err := u.removeUplinkLocked(ctx, existing); err != nil {
 			return err
 		}
 	}
-	link, err := u.nl.LinkByName(config.Interface)
-	if err != nil {
+	if _, err := u.nl.LinkByName(config.Interface); err != nil {
 		return &ErrUplinkOperationFailed{Name: config.Name, Operation: "resolve interface " + config.Interface, Cause: err}
 	}
-	mu := &managedUplink{config: config, ifindex: link.Attrs().Index, bindings: make(map[string]*tunnelBinding)}
-	if err := u.installRoutes(mu); err != nil {
-		return err
+	rules := config.sourceRules()
+	if err := u.producer.Set(ctx, routeHolder{uplink: config.Name}, config.defaultRoutes(), rules); err != nil {
+		return &ErrUplinkOperationFailed{Name: config.Name, Operation: "install the default routes and source rules", Cause: err}
 	}
-	if err := u.installSourceRules(mu); err != nil {
-		// Roll back everything this call programmed: the partial rules and
-		// the default routes installed just before them. The uplink is not
-		// registered, so nothing else would ever remove those routes.
-		u.removeRules(mu.rules)
-		if rmErr := u.removeRoutes(mu); rmErr != nil {
-			// The rule failure is what the caller acts on; a route the
-			// rollback could not delete is reported beside it.
-			u.logger.Warn("uplink route rollback incomplete", slog.String("name", config.Name), slog.Any("error", rmErr))
-		}
-		return err
-	}
-	u.uplinks[config.Name] = mu
+	u.uplinks[config.Name] = &managedUplink{config: config, ruleCount: len(rules), bindings: make(map[string]struct{})}
 	u.logger.Info("uplink programmed", slog.String("name", config.Name), slog.Int("table", config.Table), slog.String("interface", config.Interface))
 	return nil
 }
 
-func (u *UplinkManager) installRoutes(mu *managedUplink) error {
-	for _, gw := range u.defaultRoutes(mu) {
-		if err := u.nl.RouteReplace(gw); err != nil {
-			return &ErrUplinkOperationFailed{Name: mu.config.Name, Operation: "install default route", Cause: err}
+// defaultRoutes returns the default route of each configured gateway.
+func (c *UplinkConfig) defaultRoutes() []rib.Route {
+	var routes []rib.Route
+	for _, gateway := range []string{c.GatewayV4, c.GatewayV6} {
+		if gateway == "" {
+			continue
 		}
-	}
-	return nil
-}
-
-func (u *UplinkManager) defaultRoutes(mu *managedUplink) []*vnl.Route {
-	var routes []*vnl.Route
-	if mu.config.GatewayV4 != "" {
-		routes = append(routes, &vnl.Route{
-			LinkIndex: mu.ifindex, Table: mu.config.Table, Gw: net.ParseIP(mu.config.GatewayV4),
-			Dst: &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)}, Scope: vnl.SCOPE_UNIVERSE,
-		})
-	}
-	if mu.config.GatewayV6 != "" {
-		routes = append(routes, &vnl.Route{
-			LinkIndex: mu.ifindex, Table: mu.config.Table, Gw: net.ParseIP(mu.config.GatewayV6),
-			Dst: &net.IPNet{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}, Scope: vnl.SCOPE_UNIVERSE,
+		addr := hostPrefix(net.ParseIP(gateway)).Addr()
+		unspecified := netip.IPv6Unspecified()
+		if addr.Is4() {
+			unspecified = netip.IPv4Unspecified()
+		}
+		routes = append(routes, rib.Route{
+			Table: c.Table, Prefix: netip.PrefixFrom(unspecified, 0),
+			NextHops: []rib.NextHop{{Gateway: addr, Interface: c.Interface}},
 		})
 	}
 	return routes
 }
 
-func (u *UplinkManager) installSourceRules(mu *managedUplink) error {
-	existing, err := u.existingRules()
-	if err != nil {
-		return &ErrUplinkOperationFailed{Name: mu.config.Name, Operation: "list rules", Cause: err}
+// sourceRules returns the rule that steers each of the uplink's own addresses
+// into its table.
+func (c *UplinkConfig) sourceRules() []rib.Rule {
+	rules := make([]rib.Rule, 0, len(c.Addresses))
+	for _, address := range c.Addresses {
+		// Validate has parsed the address.
+		ip, _, _ := net.ParseCIDR(address)
+		rules = append(rules, rib.Rule{Priority: c.effectivePriority(), Table: c.Table, Src: hostPrefix(ip)})
 	}
-	for _, a := range mu.config.Addresses {
-		ip, ipnet, _ := net.ParseCIDR(a)
-		rule := vnl.NewRule()
-		rule.Priority = mu.config.effectivePriority()
-		rule.Table = mu.config.Table
-		rule.Src = hostNet(ip)
-		rule.Family = family(ipnet.IP)
-		if !ruleInstalled(existing, rule) {
-			if err := u.nl.RuleAdd(rule); err != nil {
-				return &ErrUplinkOperationFailed{Name: mu.config.Name, Operation: "install source rule " + a, Cause: err}
-			}
-		}
-		mu.rules = append(mu.rules, rule)
-	}
-	return nil
+	return rules
+}
+
+// hostPrefix is the prefix that holds ip alone.
+func hostPrefix(ip net.IP) netip.Prefix {
+	addr, _ := netip.AddrFromSlice(ip)
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen())
 }
 
 // BindTunnel pins a tunnel's outer endpoints (local → remote) to the
@@ -244,25 +240,14 @@ func (u *UplinkManager) BindTunnel(ctx context.Context, uplink, tunnel, local, r
 	if localIP == nil || remoteIP == nil {
 		return &ErrInvalidUplinkConfig{Name: uplink, Reason: "tunnel " + tunnel + " endpoints are not IP addresses"}
 	}
-	existing, err := u.existingRules()
-	if err != nil {
-		return &ErrUplinkOperationFailed{Name: uplink, Operation: "list rules", Cause: err}
+	rule := rib.Rule{
+		Priority: max(mu.config.effectivePriority()-tunnelRuleOffset, 1), Table: mu.config.Table,
+		Src: hostPrefix(localIP), Dst: hostPrefix(remoteIP),
 	}
-	rule := vnl.NewRule()
-	rule.Priority = mu.config.effectivePriority() - tunnelRuleOffset
-	if rule.Priority < 1 {
-		rule.Priority = 1
+	if err := u.producer.Set(ctx, routeHolder{uplink: uplink, tunnel: tunnel}, nil, []rib.Rule{rule}); err != nil {
+		return &ErrUplinkOperationFailed{Name: uplink, Operation: "bind tunnel " + tunnel, Cause: err}
 	}
-	rule.Table = mu.config.Table
-	rule.Src = hostNet(localIP)
-	rule.Dst = hostNet(remoteIP)
-	rule.Family = family(localIP)
-	if !ruleInstalled(existing, rule) {
-		if err := u.nl.RuleAdd(rule); err != nil {
-			return &ErrUplinkOperationFailed{Name: uplink, Operation: "bind tunnel " + tunnel, Cause: err}
-		}
-	}
-	mu.bindings[tunnel] = &tunnelBinding{tunnel: tunnel, rules: []*vnl.Rule{rule}}
+	mu.bindings[tunnel] = struct{}{}
 	return nil
 }
 
@@ -275,18 +260,14 @@ func (u *UplinkManager) UnbindTunnel(ctx context.Context, uplink, tunnel string)
 	mu, ok := u.uplinks[uplink]
 	if !ok {
 		// The uplink is gone, and removeUplinkLocked took every binding's
-		// rules with it: from the kernel's point of view the tunnel is
-		// already unbound, so there is nothing left to undo here.
+		// rule with it: the tunnel is already unbound.
 		return nil
 	}
-	b, bound := mu.bindings[tunnel]
-	if !bound {
+	if _, bound := mu.bindings[tunnel]; !bound {
 		return nil
 	}
-	for _, r := range b.rules {
-		if err := u.nl.RuleDel(r); err != nil {
-			return &ErrUplinkOperationFailed{Name: uplink, Operation: "unbind tunnel " + tunnel, Cause: err}
-		}
+	if err := u.producer.Drop(ctx, routeHolder{uplink: uplink, tunnel: tunnel}); err != nil {
+		return &ErrUplinkOperationFailed{Name: uplink, Operation: "unbind tunnel " + tunnel, Cause: err}
 	}
 	delete(mu.bindings, tunnel)
 	return nil
@@ -300,40 +281,38 @@ func (u *UplinkManager) RemoveUplink(ctx context.Context, name string) error {
 	if !ok {
 		return &ErrUplinkNotFound{Name: name}
 	}
-	return u.removeUplinkLocked(mu)
+	return u.removeUplinkLocked(ctx, mu)
 }
 
-func (u *UplinkManager) removeUplinkLocked(mu *managedUplink) error {
-	for _, b := range mu.bindings {
-		u.removeRules(b.rules)
+// removeUplinkLocked withdraws the uplink with its bindings. The uplink is no
+// longer managed even when that fails.
+func (u *UplinkManager) removeUplinkLocked(ctx context.Context, mu *managedUplink) error {
+	holders := []routeHolder{{uplink: mu.config.Name}}
+	for tunnel := range mu.bindings {
+		holders = append(holders, routeHolder{uplink: mu.config.Name, tunnel: tunnel})
 	}
-	u.removeRules(mu.rules)
-	firstErr := u.removeRoutes(mu)
 	delete(u.uplinks, mu.config.Name)
-	return firstErr
-}
-
-// removeRoutes deletes the uplink's default routes, reporting the first
-// failure after attempting every route.
-func (u *UplinkManager) removeRoutes(mu *managedUplink) error {
-	var firstErr error
-	for _, r := range u.defaultRoutes(mu) {
-		if err := u.nl.RouteDel(r); err != nil && firstErr == nil {
-			firstErr = &ErrUplinkOperationFailed{Name: mu.config.Name, Operation: "remove default route", Cause: err}
-		}
+	if err := u.producer.Drop(ctx, holders...); err != nil {
+		return &ErrUplinkOperationFailed{Name: mu.config.Name, Operation: "remove the routes and rules", Cause: err}
 	}
-	return firstErr
+	return nil
 }
 
-func (u *UplinkManager) removeRules(rules []*vnl.Rule) {
-	for _, r := range rules {
-		if err := u.nl.RuleDel(r); err != nil {
-			u.logger.Warn("uplink rule removal failed", slog.Any("error", err))
-		}
-	}
+// EndOfSync says that every uplink and every tunnel binding of the
+// configuration is in place. The route owner then removes the routes an
+// earlier process left and this one does not have.
+func (u *UplinkManager) EndOfSync(ctx context.Context) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.producer.EndOfSync(ctx)
 }
 
-// Has reports whether name is a managed uplink.
+// RoutesErr returns why the kernel does not have every route and rule of the
+// uplinks, or nil.
+func (u *UplinkManager) RoutesErr() error {
+	return u.producer.Err()
+}
+
 // List reports every programmed uplink, sorted by name, with the tunnels
 // currently pinned to each. It reads the manager's own state and touches
 // no netlink socket.
@@ -350,7 +329,7 @@ func (u *UplinkManager) List() []UplinkStatus {
 			GatewayV6: mu.config.GatewayV6,
 			Addresses: append([]string(nil), mu.config.Addresses...),
 			Priority:  mu.config.effectivePriority(),
-			RuleCount: len(mu.rules),
+			RuleCount: mu.ruleCount,
 			Tunnels:   make([]string, 0, len(mu.bindings)),
 		}
 		for tunnel := range mu.bindings {
@@ -363,6 +342,7 @@ func (u *UplinkManager) List() []UplinkStatus {
 	return out
 }
 
+// Has reports whether name is a managed uplink.
 func (u *UplinkManager) Has(name string) bool {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
@@ -374,21 +354,156 @@ func (u *UplinkManager) Has(name string) bool {
 func (u *UplinkManager) Close() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	var lastErr error
-	for _, mu := range u.uplinks {
-		if err := u.removeUplinkLocked(mu); err != nil {
-			lastErr = err
-		}
-	}
-	return lastErr
+	u.uplinks = make(map[string]*managedUplink)
+	return u.producer.Close(context.Background())
 }
 
-func (u *UplinkManager) existingRules() ([]vnl.Rule, error) {
-	v4, err := u.nl.RuleList(vnl.FAMILY_V4)
+// kernelRoutes is the route owner of a process without rib: it writes the
+// routes and rules to the kernel itself and remembers what it wrote.
+type kernelRoutes struct {
+	nl     netlinkOps
+	routes map[rib.RouteKey]*vnl.Route
+	rules  map[rib.Rule]*vnl.Rule
+}
+
+func newKernelRoutes(nl netlinkOps) *kernelRoutes {
+	return &kernelRoutes{nl: nl, routes: make(map[rib.RouteKey]*vnl.Route), rules: make(map[rib.Rule]*vnl.Rule)}
+}
+
+// WaitSession knows one session that never ends.
+func (k *kernelRoutes) WaitSession(ctx context.Context, after uint64) (uint64, error) {
+	if after == 0 {
+		return 1, nil
+	}
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func (k *kernelRoutes) Register(context.Context) error { return nil }
+
+func (k *kernelRoutes) EndOfSync(context.Context) error { return nil }
+
+func (k *kernelRoutes) SyncRoutes(ctx context.Context, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	want := newRouteSet(routes, rules)
+	held := newRouteSet(nil, nil)
+	for key := range k.routes {
+		if _, ok := want.routes[key]; !ok && key.Table == table {
+			held.routes[key] = rib.Route{}
+		}
+	}
+	for rule := range k.rules {
+		if _, ok := want.rules[rule]; !ok && rule.Table == table {
+			held.rules[rule] = struct{}{}
+		}
+	}
+	if err := k.WithdrawRoutes(ctx, held.sortedKeys(), held.sortedRules()); err != nil {
+		return nil, err
+	}
+	return k.AddRoutes(ctx, routes, rules)
+}
+
+func (k *kernelRoutes) AddRoutes(_ context.Context, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	for _, route := range routes {
+		kernel, err := k.kernelRoute(route)
+		if err != nil {
+			return nil, err
+		}
+		if err := k.nl.RouteReplace(kernel); err != nil {
+			return nil, fmt.Errorf("install route %s: %w", route.Prefix, err)
+		}
+		k.routes[routeKey(route)] = kernel
+	}
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	existing, err := k.existingRules()
+	if err != nil {
+		return nil, fmt.Errorf("list rules: %w", err)
+	}
+	for _, rule := range rules {
+		kernel := kernelRule(rule)
+		if !ruleInstalled(existing, kernel) {
+			if err := k.nl.RuleAdd(kernel); err != nil {
+				return nil, fmt.Errorf("install rule from %s: %w", rule.Src, err)
+			}
+		}
+		k.rules[rule] = kernel
+	}
+	return nil, nil
+}
+
+// WithdrawRoutes attempts every removal and returns each failure. What the
+// kernel no longer has is forgotten, so its removal is not tried again.
+func (k *kernelRoutes) WithdrawRoutes(_ context.Context, keys []rib.RouteKey, rules []rib.Rule) error {
+	var errs []error
+	for _, rule := range rules {
+		kernel, ok := k.rules[rule]
+		if !ok {
+			continue
+		}
+		err := k.nl.RuleDel(kernel)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("remove rule from %s: %w", rule.Src, err))
+		}
+		if err == nil || kernelHasNone(err) {
+			delete(k.rules, rule)
+		}
+	}
+	for _, key := range keys {
+		kernel, ok := k.routes[key]
+		if !ok {
+			continue
+		}
+		err := k.nl.RouteDel(kernel)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("remove route %s: %w", key.Prefix, err))
+		}
+		if err == nil || kernelHasNone(err) {
+			delete(k.routes, key)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// kernelHasNone says that a removal failed because there was nothing to
+// remove.
+func kernelHasNone(err error) bool {
+	return errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENODEV)
+}
+
+func (k *kernelRoutes) kernelRoute(route rib.Route) (*vnl.Route, error) {
+	kernel := &vnl.Route{Table: route.Table, Dst: ipNet(route.Prefix), Scope: vnl.SCOPE_UNIVERSE}
+	for _, hop := range route.NextHops {
+		link, err := k.nl.LinkByName(hop.Interface)
+		if err != nil {
+			return nil, fmt.Errorf("resolve interface %s: %w", hop.Interface, err)
+		}
+		// An uplink's default route has one next hop.
+		kernel.LinkIndex, kernel.Gw = link.Attrs().Index, hop.Gateway.AsSlice()
+	}
+	return kernel, nil
+}
+
+func kernelRule(rule rib.Rule) *vnl.Rule {
+	kernel := vnl.NewRule()
+	kernel.Priority, kernel.Table = rule.Priority, rule.Table
+	kernel.Src, kernel.Family = ipNet(rule.Src), family(rule.Src.Addr().AsSlice())
+	if rule.Dst.IsValid() {
+		kernel.Dst = ipNet(rule.Dst)
+	}
+	return kernel
+}
+
+func ipNet(prefix netip.Prefix) *net.IPNet {
+	return &net.IPNet{IP: prefix.Addr().AsSlice(), Mask: net.CIDRMask(prefix.Bits(), prefix.Addr().BitLen())}
+}
+
+func (k *kernelRoutes) existingRules() ([]vnl.Rule, error) {
+	v4, err := k.nl.RuleList(vnl.FAMILY_V4)
 	if err != nil {
 		return nil, err
 	}
-	v6, err := u.nl.RuleList(vnl.FAMILY_V6)
+	v6, err := k.nl.RuleList(vnl.FAMILY_V6)
 	if err != nil {
 		return nil, err
 	}

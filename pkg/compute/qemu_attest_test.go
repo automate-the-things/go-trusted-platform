@@ -21,12 +21,14 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"path/filepath"
 	"sort"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -387,5 +389,73 @@ func TestQEMUOrchestrator_VerifyVMAttestation_InvalidEvidence(t *testing.T) {
 			Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
 		})
 		assert.ErrorIs(t, err, ErrInstanceNotFound)
+	})
+}
+
+func TestCov964_DefaultVTPMDeviceWithoutSWTPM(t *testing.T) {
+	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	socket := filepath.Join(shortSocketDir(t), "missing.sock")
+
+	device, err := orch.defaultVTPMDevice(socket)
+
+	assert.Nil(t, device)
+	assert.ErrorIs(t, err, ErrVTPMNotAvailable)
+	var connErr vtpm.ErrTPMConnectionFailed
+	require.ErrorAs(t, err, &connErr)
+	assert.Equal(t, socket, connErr.SocketPath)
+}
+
+// cov964VTPM is a fake vTPM session whose Close fails, so a test can prove a
+// release failure never changes an attestation result.
+type cov964VTPM struct {
+	*fakeVTPMDevice
+	closeErr error
+}
+
+func (d *cov964VTPM) Close() error {
+	d.closed = true
+	return d.closeErr
+}
+
+func TestCov964_VTPMSessionFailures(t *testing.T) {
+	orch, device := newAttestTestOrchestrator(t)
+	addFakeVMInstance(t, orch, "vm1", true, "/vms/vm1/disk.qcow2", "/tmp/swtpm.sock")
+	session := &cov964VTPM{fakeVTPMDevice: device, closeErr: errCov964Rollback}
+	orch.vtpmDeviceFor = func(string) (vm.VTPMDevice, error) { return session, nil }
+	ctx := context.Background()
+	nonce := []byte("cov964-nonce")
+
+	report, err := orch.AttestVM(ctx, "vm1", nonce, []int{0})
+	require.NoError(t, err, "a failed release does not fail the quote")
+	assert.True(t, session.closed)
+
+	t.Run("live PCR read fails", func(t *testing.T) {
+		session.closed = false
+		result, err := orch.VerifyVMAttestation(ctx, "vm1", &VMAttestationEvidence{
+			Quote:              report.Quote,
+			Signature:          report.Signature,
+			SignatureAlgorithm: report.SignatureAlgorithm,
+			Nonce:              nonce,
+			ExpectedPCRs:       map[int][]byte{0: device.pcrValues[0], 24: make([]byte, 32)},
+		})
+		require.NoError(t, err)
+		assert.True(t, result.SignatureValid)
+		assert.False(t, result.PCRsValid, "PCR 24 is not in the quote")
+		assert.Contains(t, result.ActualPCRs, 0)
+		assert.NotContains(t, result.ActualPCRs, 24, "an unreadable PCR is left out of the diagnostics")
+		assert.True(t, session.closed)
+	})
+
+	t.Run("AK read fails", func(t *testing.T) {
+		device.aikErr = errCov964Rollback
+		defer func() { device.aikErr = nil }()
+		session.closed = false
+
+		_, err := orch.VerifyVMAttestation(ctx, "vm1", &VMAttestationEvidence{
+			Quote: report.Quote, Signature: report.Signature, Nonce: nonce,
+		})
+		assert.ErrorIs(t, err, ErrVTPMNotAvailable)
+		assert.ErrorIs(t, err, errCov964Rollback)
+		assert.True(t, session.closed, "the session is released on failure")
 	})
 }

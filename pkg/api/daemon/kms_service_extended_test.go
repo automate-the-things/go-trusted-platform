@@ -577,7 +577,7 @@ func TestKMSServerAdapterBackendStatus(t *testing.T) {
 // =============================================================================
 
 func TestSecretsServerAdapterSetRotationPolicy(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("Success", func(t *testing.T) {
 		mock := &extSecretsClientMock{
@@ -629,7 +629,7 @@ func TestSecretsServerAdapterSetRotationPolicy(t *testing.T) {
 }
 
 func TestSecretsServerAdapterGetRotationPolicy(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("Success", func(t *testing.T) {
 		next := time.Unix(1800000000, 0)

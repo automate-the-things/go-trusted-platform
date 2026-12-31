@@ -30,6 +30,8 @@ import (
 	"github.com/pin/tftp/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // fakeDHCPServer answers on a loopback UDP socket the way the platform's
@@ -570,9 +572,9 @@ func TestFirstIP(t *testing.T) {
 // A read deadline surfaces as a net.Error timeout that need not wrap
 // os.ErrDeadlineExceeded; both end the wait, other errors do not.
 func TestIsTimeout(t *testing.T) {
-	assert.True(t, isTimeout(&net.OpError{Op: "read", Err: timeoutError{}}))
-	assert.False(t, isTimeout(&net.OpError{Op: "read", Err: errors.New("connection refused")}))
-	assert.False(t, isTimeout(errors.New("closed")))
+	assert.True(t, util.IsTimeout(&net.OpError{Op: "read", Err: timeoutError{}}))
+	assert.False(t, util.IsTimeout(&net.OpError{Op: "read", Err: errors.New("connection refused")}))
+	assert.False(t, util.IsTimeout(errors.New("closed")))
 }
 
 type timeoutError struct{}
