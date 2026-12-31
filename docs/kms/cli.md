@@ -518,7 +518,10 @@ Random bytes from the backend's CSPRNG.
 |---|---|---|---|
 | `--bytes` | | int32 | `32` |
 | `--output` | `-o` | path | stdout |
-| `--format` | | `base64` \| `hex` \| `raw` | `base64` |
+| `--format` | | `base64` \| `hex` \| `raw`; any other value is refused | `base64` |
+
+`raw` is refused when the global output format is JSON or YAML: their text fields
+cannot carry the bytes unchanged.
 
 ```bash
 platformctl kms crypto random --bytes 64 --format raw --output seed.bin
