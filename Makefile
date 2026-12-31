@@ -1150,7 +1150,7 @@ proto:
 	@echo "Generating gRPC code from proto files..."
 	cd pkg/api/grpc && buf generate
 	@# quicbaas.kms.v1 DEKManagement: platformd serves it, go-quicbaas
-	@# v0.16.8-alpha no longer ships it. It imports go-quicbaas's kms.proto
+	@# no longer ships it. It imports go-quicbaas's kms.proto
 	@# (KeyAlgorithm), which imports go-qrdb's authz.proto.
 	protoc -I pkg/api/grpc/dekproto \
 		-I $$(go list -m -f '{{.Dir}}' github.com/jeremyhahn/go-quicbaas) \
@@ -4367,7 +4367,7 @@ strongswan-clean:
 # whose module survives C_Finalize + C_Initialize (which p11-kit's server
 # performs on every connection) and signs raw CKM_ECDSA (which strongSwan
 # uses), both from go-xkms#1387, released in v0.48.0-alpha. The go-xkms the
-# platform's go.mod resolves (v0.17.0-alpha) predates both fixes.
+# platform's go.mod resolves has both fixes too.
 IPSEC_WORK_DIR     := work/ipsec
 IPSEC_ARCHES       := amd64 arm64
 IPSEC_PEER_IMAGE   := trusted-platform-ipsec-peer

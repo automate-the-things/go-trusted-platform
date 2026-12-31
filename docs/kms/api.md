@@ -349,7 +349,7 @@ needs; the two list subs, `0x03` and `0x08`, need `secrets:list`.
 
 **An embedded daemon serves every secrets and key-status route.** The pinned
 SDK's embedded dispatcher (`sdk/go/transport/embedded/transport.go`
-`unaryHandlers`, v0.16.8-alpha) registers `Store`, `Get`, `GetData`, `List`,
+`unaryHandlers`) registers `Store`, `Get`, `GetData`, `List`,
 `Delete`, `Ensure`, `Rotate`, `UpdateStatus`, `SetRotationPolicy`,
 `GetRotationPolicy`, `GetVersion`, `ListVersions` and `Rollback` for
 `quicbaas.Secrets`, and its `quicbaas.KMS/UpdateKeyStatus` handler accepts the

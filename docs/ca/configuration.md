@@ -447,13 +447,12 @@ changes that limit.
 
 ## EK Trust Anchors and the AK Root
 
-> **Status: NOT YET IN EFFECT.** Neither part below can be configured with the
-> pinned modules. go-xkms v0.17.0-alpha has no `TCGConfig`, and the
-> `trustedca.CAConfig` of go-quicbaas v0.12.0-alpha has no EK trust-anchor
-> field. Both parts arrive with the go-quicbaas release that exposes go-xkms
-> `TCGConfig` through its CA builder. That release follows the move to
-> go-xkms v0.49.1-alpha. This section records the anchor policy that
-> the configuration must follow.
+> **Status.** The EK trust anchors are in effect. The set is what
+> `certificate-authority.tcg-config.trust-anchors` names: `externalrootpaths`
+> lists PEM files, `embeddedroots` lists roots built into go-xkms. platformd
+> adds no anchor of its own, so with the setting absent the CA refuses every
+> IAK and IDevID request. The `ak-root` endorsement is not in effect. The table
+> below records the anchor policy that the configuration must follow.
 
 ### EK certificate trust anchors
 

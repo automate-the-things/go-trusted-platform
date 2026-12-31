@@ -673,7 +673,7 @@ SDK method and wrapping the refusal: `kms secrets <verb>: the go-quicbaas SDK
 does not serve SecretsClient.<Method>: <refusal>`. Every verb maps its failure
 in one place (`secretOperationError`).
 
-**Server coverage.** The pinned go-quicbaas (v0.16.8-alpha) serves every
+**Server coverage.** The pinned go-quicbaas serves every
 `SecretsClient` verb above but `Watch` on each of its transports: the embedded
 dispatcher and the SDK gRPC secrets handler both register `Store`, `Get`,
 `List`, `Delete`, `Rotate`, `GetVersion`, `ListVersions`, `Rollback`,
