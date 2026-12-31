@@ -16,10 +16,10 @@
 package gcp
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
-
-	"context"
 
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
 
@@ -118,10 +118,12 @@ func (o *GCPOrchestrator) ListSnapshots(ctx context.Context, instanceID string) 
 }
 
 // RestoreSnapshot restores the instance's boot disk from a snapshot. GCE
-// restore is not a live operation, so the honest full-parity sequence is: stop
-// the instance, detach the current boot disk, create a fresh disk from the
-// snapshot in the instance's zone, attach it as the boot disk, and start the
-// instance again. Guest memory is not restored (disk snapshots are disk-only).
+// restore is not a live operation, so the honest full-parity sequence is:
+// create a fresh disk from the snapshot in the instance's zone, stop the
+// instance, detach the current boot disk, attach the fresh one as the boot
+// disk, and start the instance again. Guest memory is not restored (disk
+// snapshots are disk-only). When a step fails before the restored disk is
+// attached, the instance gets its original boot disk and power state back.
 func (o *GCPOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snapshotName string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
@@ -144,22 +146,8 @@ func (o *GCPOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snaps
 		return err
 	}
 
-	// 1. Stop the instance and wait for it to be powered off.
-	if err := o.client.StopInstance(ctx, instanceID); err != nil {
-		return &APIError{Op: "StopInstance", Err: err}
-	}
-	if err := o.pollInstanceUntil(ctx, instanceID, func(status string) bool {
-		return status == statusStopped || status == statusTerminated
-	}); err != nil {
-		return err
-	}
-
-	// 2. Detach the current boot disk.
-	if err := o.client.DetachDisk(ctx, instanceID, deviceName); err != nil {
-		return &APIError{Op: "DetachDisk", Err: err}
-	}
-
-	// 3. Create a fresh disk from the snapshot in the instance's zone.
+	// A failed insert removes nothing: a disk of this name may be the one an
+	// earlier restore made.
 	newDiskName := oldDiskName + "-restore"
 	newDisk := &computepb.Disk{
 		Name:           ptr(newDiskName),
@@ -169,21 +157,86 @@ func (o *GCPOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snaps
 		return &APIError{Op: "InsertDisk", Err: err}
 	}
 
-	// 4. Attach the restored disk as the boot disk and restart.
-	boot := true
-	attached := &computepb.AttachedDisk{
-		Boot:       &boot,
-		DeviceName: ptr(deviceName),
-		Source:     ptr("zones/" + o.gcp.Zone + "/disks/" + newDiskName),
-	}
-	if err := o.client.AttachDisk(ctx, instanceID, attached); err != nil {
-		return &APIError{Op: "AttachDisk", Err: err}
+	if err := o.swapBootDisk(ctx, instanceID, deviceName, newDiskName); err != nil {
+		return errors.Join(err, o.undoRestore(ctx, instanceID, gi, newDiskName))
 	}
 	if err := o.client.StartInstance(ctx, instanceID); err != nil {
 		return &APIError{Op: "StartInstance", Err: err}
 	}
 
 	o.logger.Infof("Restored instance %s boot disk from snapshot %s (new disk %s)", instanceID, snapshotID, newDiskName)
+	return nil
+}
+
+// swapBootDisk stops the instance and replaces the boot disk at deviceName
+// with the disk diskName.
+func (o *GCPOrchestrator) swapBootDisk(ctx context.Context, instanceID, deviceName, diskName string) error {
+	if err := o.client.StopInstance(ctx, instanceID); err != nil {
+		return &APIError{Op: "StopInstance", Err: err}
+	}
+	if err := o.pollInstanceUntil(ctx, instanceID, func(status string) bool {
+		return status == statusStopped || status == statusTerminated
+	}); err != nil {
+		return err
+	}
+	if err := o.client.DetachDisk(ctx, instanceID, deviceName); err != nil {
+		return &APIError{Op: "DetachDisk", Err: err}
+	}
+	if err := o.client.AttachDisk(ctx, instanceID, &computepb.AttachedDisk{
+		Boot:       ptr(true),
+		DeviceName: ptr(deviceName),
+		Source:     ptr("zones/" + o.gcp.Zone + "/disks/" + diskName),
+	}); err != nil {
+		return &APIError{Op: "AttachDisk", Err: err}
+	}
+	return nil
+}
+
+// undoRestore gives the instance back the boot disk and the power state it had
+// in before, and removes the disk the failed restore made. It runs to its end
+// when the caller's context is already done, because that may be what failed
+// the restore.
+func (o *GCPOrchestrator) undoRestore(ctx context.Context, instanceID string, before *computepb.Instance, newDiskName string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.pollTimeout)
+	defer cancel()
+
+	reattachErr := o.reattachBootDisk(ctx, instanceID, bootAttachment(before))
+	errs := []error{reattachErr}
+	if err := o.client.DeleteDisk(ctx, newDiskName); err != nil {
+		errs = append(errs, &APIError{Op: "DeleteDisk", Err: err})
+	}
+	if reattachErr == nil && before.GetStatus() == statusRunning {
+		if err := o.client.StartInstance(ctx, instanceID); err != nil {
+			errs = append(errs, &APIError{Op: "StartInstance", Err: err})
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// reattachBootDisk attaches the original boot disk again unless the instance
+// still has it. A call that failed may have taken effect, so the instance is
+// asked which boot disk it has; when it does not answer, the attach is tried.
+func (o *GCPOrchestrator) reattachBootDisk(ctx context.Context, instanceID string, original *computepb.AttachedDisk) error {
+	if gi, err := o.describeInstance(ctx, instanceID); err == nil {
+		if current := bootAttachment(gi); current != nil {
+			if resourceName(current.GetSource()) == resourceName(original.GetSource()) {
+				return nil
+			}
+			if err := o.client.DetachDisk(ctx, instanceID, current.GetDeviceName()); err != nil {
+				return &APIError{Op: "DetachDisk", Err: err}
+			}
+		}
+	}
+	if err := o.client.AttachDisk(ctx, instanceID, &computepb.AttachedDisk{
+		AutoDelete: original.AutoDelete,
+		Boot:       ptr(true),
+		DeviceName: original.DeviceName,
+		Interface:  original.Interface,
+		Mode:       original.Mode,
+		Source:     original.Source,
+	}); err != nil {
+		return &APIError{Op: "ReattachDisk", Err: err}
+	}
 	return nil
 }
 
@@ -211,12 +264,21 @@ func (o *GCPOrchestrator) snapshotLabels(snapshotName, instanceID string) map[st
 
 // bootDisk returns the disk name and device name of the instance's boot disk.
 func bootDisk(gi *computepb.Instance) (diskName, deviceName string, err error) {
-	for _, d := range gi.GetDisks() {
-		if d.GetBoot() {
-			return resourceName(d.GetSource()), d.GetDeviceName(), nil
-		}
+	if d := bootAttachment(gi); d != nil {
+		return resourceName(d.GetSource()), d.GetDeviceName(), nil
 	}
 	return "", "", &SentinelCauseError{Sentinel: ErrCapabilityNotSupported, Cause: &compute.MessageError{Msg: "instance has no boot disk to snapshot"}}
+}
+
+// bootAttachment returns the instance's boot disk attachment, or nil when it
+// has none.
+func bootAttachment(gi *computepb.Instance) *computepb.AttachedDisk {
+	for _, d := range gi.GetDisks() {
+		if d.GetBoot() {
+			return d
+		}
+	}
+	return nil
 }
 
 // parseGCETime parses a GCE RFC3339 timestamp string, falling back to the

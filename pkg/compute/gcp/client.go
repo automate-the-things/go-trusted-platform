@@ -47,6 +47,7 @@ type gceAPI interface {
 
 	// InsertDisk creates a zonal disk (used to restore from a snapshot).
 	InsertDisk(ctx context.Context, disk *computepb.Disk) error
+	DeleteDisk(ctx context.Context, diskName string) error
 	AttachDisk(ctx context.Context, instanceName string, disk *computepb.AttachedDisk) error
 	DetachDisk(ctx context.Context, instanceName, deviceName string) error
 
@@ -249,6 +250,19 @@ func (c *gceClients) InsertDisk(ctx context.Context, disk *computepb.Disk) error
 		Project:      c.project,
 		Zone:         c.zone,
 		DiskResource: disk,
+	})
+	if err != nil {
+		return err
+	}
+	return op.Wait(ctx)
+}
+
+// DeleteDisk implements gceAPI.
+func (c *gceClients) DeleteDisk(ctx context.Context, diskName string) error {
+	op, err := c.disks.Delete(ctx, &computepb.DeleteDiskRequest{
+		Project: c.project,
+		Zone:    c.zone,
+		Disk:    diskName,
 	})
 	if err != nil {
 		return err
