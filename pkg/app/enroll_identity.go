@@ -154,9 +154,10 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		return nil, err
 	}
 
-	// Checked and staged before anything is stored: an enrollment whose
+	// Checked and staged before the IDevID is stored: an enrollment whose
 	// chain holds a certificate that is not in the IDevID's own chain is
-	// refused whole.
+	// refused. The SDK's client has stored the IAK certificate by then; the
+	// identity is complete only with the IDevID certificate beside it.
 	keptChain := &StagedIDevIDChain{}
 	if enrolled.idevid != nil {
 		keptChain, err = StageIDevIDChain(app.PlatformDir, enrolled.idevid, enrolled.chain)

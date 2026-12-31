@@ -198,7 +198,7 @@ func (c *ACMEIdentityClient) order(ctx context.Context, directory string, logger
 		CommonName: c.CommonName,
 		// enroll-01 creates no key: the IDevID and the IAK are the TPM's
 		// own, so the adapter needs no store for key blobs.
-		TPMModule: trustedca.NewACMEXKMSTPMAdapter(c.TPM, nil),
+		TPMModule: enrollingTPM{trustedca.NewACMEXKMSTPMAdapter(c.TPM, nil)},
 	})
 	if err != nil {
 		return nil, nil, err
@@ -208,6 +208,17 @@ func (c *ACMEIdentityClient) order(ctx context.Context, directory string, logger
 	}
 	return result.IDevIDCertificate, result.IAKCertificate, nil
 }
+
+// enrollingTPM is the SDK's TPM adapter without its store of the IAK
+// certificate. EnrollIdentity stores both certificates once the order is
+// complete, and replaces what an NVRAM index already holds; the SDK's client
+// would write the index as it is and fail on a node that renews its identity.
+type enrollingTPM struct {
+	*trustedca.ACMEXKMSTPMAdapter
+}
+
+// ProvisionIAKCert stores nothing.
+func (enrollingTPM) ProvisionIAKCert(*x509.Certificate) error { return nil }
 
 // storeCertificate gives cert to the TPM. An NVRAM index is written once, so
 // one that already holds a certificate is removed and written again.

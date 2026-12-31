@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ import (
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	xkmscertstore "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/certstore"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	acmequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/acme/storage/quicbaas"
@@ -134,7 +136,7 @@ func newInitrdTPM(t *testing.T) xkmssdk.TrustedPlatformModule {
 
 	ekPub, err := tpm.EKRSA()
 	require.NoError(t, err)
-	require.NoError(t, tpm.ProvisionEKCert(nil, issueTestCertificate(t, ekPub, time.Hour, tpmManufacturerName(t)).Raw))
+	require.NoError(t, tpm.ProvisionEKCert(nil, issueTestCertificate(t, ekPub, time.Hour, tpmManufacturerName(t), ekCertificateUsage(t)).Raw))
 	return tpm
 }
 
@@ -155,11 +157,64 @@ func tpmManufacturerName(t *testing.T) pkix.Extension {
 	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Critical: true, Value: san}
 }
 
-// issueTestCertificate certifies pub under a throwaway key, ending validFor
-// from now.
+// ekCertificateUsage is tcg-kp-EKCertificate, the extended key usage the CA
+// requires of an EK certificate.
+func ekCertificateUsage(t *testing.T) pkix.Extension {
+	t.Helper()
+	usage, err := asn1.Marshal([]asn1.ObjectIdentifier{{2, 23, 133, 8, 1}})
+	require.NoError(t, err)
+	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Value: usage}
+}
+
+// testMaker is the TPM maker's root: it issues every EK certificate of these
+// tests, and the test CA's only trust anchor is its certificate.
+type testMaker struct {
+	key  *ecdsa.PrivateKey
+	cert *x509.Certificate
+}
+
+var tpmMaker = sync.OnceValues(func() (*testMaker, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "TPM maker"},
+		NotBefore:             time.Now().Add(-72 * time.Hour),
+		NotAfter:              time.Now().Add(72 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &testMaker{key: key, cert: cert}, nil
+})
+
+// tpmMakerAnchors is the CA configuration that trusts the TPM maker's root.
+func tpmMakerAnchors(t *testing.T) *xkmsca.CAConfig {
+	t.Helper()
+	maker, err := tpmMaker()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "tpm-maker.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: maker.cert.Raw}), 0o600))
+	cfg := &xkmsca.CAConfig{}
+	require.NoError(t, yaml.Unmarshal([]byte("trust-anchors:\n  external_root_paths: ["+path+"]\n"), &cfg.TCGConfig))
+	return cfg
+}
+
+// issueTestCertificate certifies pub under the TPM maker's root, ending
+// validFor from now.
 func issueTestCertificate(t *testing.T, pub crypto.PublicKey, validFor time.Duration, extensions ...pkix.Extension) *x509.Certificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	maker, err := tpmMaker()
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:    big.NewInt(7),
@@ -168,11 +223,7 @@ func issueTestCertificate(t *testing.T, pub crypto.PublicKey, validFor time.Dura
 		NotAfter:        time.Now().Add(validFor),
 		ExtraExtensions: extensions,
 	}
-	issuer := &x509.Certificate{
-		Subject:      pkix.Name{CommonName: "TPM maker"},
-		SubjectKeyId: []byte("TPM maker"), // becomes the authority key identifier
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, pub, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, maker.cert, pub, maker.key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
@@ -196,21 +247,22 @@ func newACMETestCA(t *testing.T) xkmsca.TCGCA {
 			IsRoot: root,
 		}
 	}
+	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+		KeyStorage:         xkmssdk.NewStorageMemory(),
+		AllowPlaintextKeys: true,
+	})
+	require.NoError(t, err)
+	keys, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+		Backend:     pkcs8,
+		CertStorage: xkmssdk.NewStorageMemory(),
+	})
+	require.NoError(t, err)
 	root, _, err := xkmsca.NewCA(context.Background(), &xkmsca.Params{
-		Identity: []xkmsca.CAIdentity{identity("enroll-test-root", true)},
-		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) {
-			pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
-				KeyStorage:         xkmssdk.NewStorageMemory(),
-				AllowPlaintextKeys: true,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
-				Backend:     pkcs8,
-				CertStorage: xkmssdk.NewStorageMemory(),
-			})
-		},
+		Identity:        []xkmsca.CAIdentity{identity("enroll-test-root", true)},
+		Config:          tpmMakerAnchors(t),
+		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) { return keys, nil },
+		BackendForStore: func(string, xkmssdk.StoreType) (xkmsbackend.Backend, error) { return keys, nil },
+		RevocationStore: xkmssdk.NewStorageMemory(),
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) {
 			return xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
 				CertStorage: xkmssdk.NewStorageCertAdapter(xkmssdk.NewStorageMemory()),
