@@ -34,3 +34,11 @@ condition = "AND"
 paths = ['''^sdk/go/transport/mcp/kms_keys\.go$''']
 regexTarget = "secret"
 regexes = ['''^CHACHA20-POLY1305$''']
+
+[[allowlists]]
+description = "a unit-test fixture of pkg/common: an invented password that unlocks nothing, used to prove that error messages never show it"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^pkg/common/secretvalue_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^hunter2-cov964$''']
