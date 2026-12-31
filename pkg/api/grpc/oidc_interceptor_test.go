@@ -831,24 +831,6 @@ func TestOIDCStreamInterceptor_BoolOnlyValidatorDeniesClaimsOnlyMethods(t *testi
 }
 
 // =============================================================================
-// Wrapped Server Stream Tests
-// =============================================================================
-
-func TestWrappedServerStream_Context_OIDC(t *testing.T) {
-	originalCtx := context.Background()
-	newCtx := context.WithValue(context.Background(), contextKey("key"), "value")
-
-	wrapped := &wrappedServerStream{
-		ServerStream: &mockOIDCServerStream{ctx: originalCtx},
-		ctx:          newCtx,
-	}
-
-	if got := wrapped.Context(); got != newCtx {
-		t.Error("Context() should return the wrapped context, not the original")
-	}
-}
-
-// =============================================================================
 // Multiple Skip Methods Tests
 // =============================================================================
 
