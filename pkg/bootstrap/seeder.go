@@ -360,9 +360,9 @@ func (s *Seeder) createProfiles(ctx context.Context, templateIDs map[string]stri
 		}
 
 		// The admin-gated route: the seeder presents the admin client
-		// certificate (SeederParams.ClientCertificate). The ungated
+		// certificate (SeederParams.ClientCertificate). Its twin
 		// /api/v1/platform/devices/templates/{id}/create-profile refuses an EK and
-		// takes no first-use flag, as any caller can reach it.
+		// takes no first-use flag.
 		url := "https://" + s.controlPlaneAddr + "/api/v1/device/templates/" + templateID + "/create-profile"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 		if err != nil {

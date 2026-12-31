@@ -250,9 +250,15 @@ func (s *DeviceGRPCService) pbToTemplate(pb *platformv1.DeviceTemplate) *entitie
 }
 
 // templateToPb maps an entity DeviceTemplate onto its protobuf form.
+//
+// The stored management password is write-only: it is left out of every reply.
 func (s *DeviceGRPCService) templateToPb(t *entities.DeviceTemplate) *platformv1.DeviceTemplate {
 	if t == nil {
 		return nil
+	}
+	bmc := s.bmcConfigToPb(t.BMC)
+	if bmc != nil {
+		bmc.Password = ""
 	}
 	pb := &platformv1.DeviceTemplate{
 		Id:          t.ID,
@@ -262,7 +268,7 @@ func (s *DeviceGRPCService) templateToPb(t *entities.DeviceTemplate) *platformv1
 		Role:        grpcapi.EntityRoleToProto(t.Role),
 		Config:      t.Config,
 		MatchRules:  s.profileMatchRulesToPb(t.MatchRules),
-		Bmc:         s.bmcConfigToPb(t.BMC),
+		Bmc:         bmc,
 	}
 	if !t.CreatedAt.IsZero() {
 		pb.CreatedAt = timestamppb.New(t.CreatedAt)

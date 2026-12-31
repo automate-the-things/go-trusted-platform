@@ -664,6 +664,9 @@ func (h *CRUDHandler) calculateTotalPages(total, pageSize int) int {
 // status. The error's type decides, by the classification the daemon-only
 // routes share, never its text: a storage fault is 500 whatever it says.
 func (h *CRUDHandler) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	if answerTenantErr(h.responseWriter, w, r, err) {
+		return
+	}
 	switch deviceclass.Code(err) {
 	case codes.InvalidArgument:
 		h.responseWriter.Error400(w, r, err)

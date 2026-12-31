@@ -60,11 +60,12 @@ func isNotFound(err error) bool {
 		errclass.Code(err) == codes.NotFound
 }
 
-// isAlreadyExists reports whether err is a taken device serial or a typed
-// refusal of the store to write over what it holds.
+// isAlreadyExists reports whether err is a taken device serial or profile ID,
+// or a typed refusal of the store to write over what it holds.
 func isAlreadyExists(err error) bool {
 	var serialTaken device.ErrDeviceSerialExists
-	return errors.As(err, &serialTaken) || errclass.Code(err) == codes.AlreadyExists
+	var profileTaken device.ErrProfileIDTaken
+	return errors.As(err, &serialTaken) || errors.As(err, &profileTaken) || errclass.Code(err) == codes.AlreadyExists
 }
 
 // isInvalidID reports whether err is the device or the profile service's

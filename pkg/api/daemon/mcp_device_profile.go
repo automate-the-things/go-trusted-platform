@@ -313,15 +313,9 @@ func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, temp
 	if p.deviceProfileService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
-	profile, err := p.deviceTemplates().ToProfile(ctx, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(ctx, p.deviceTemplates(), p.deviceProfileService, templateID, overrides)
 	if err != nil {
 		return nil, classifyTemplateErr(err)
-	}
-	if profile.ID == 0 {
-		profile.ID = device.NewID()
-	}
-	if err := p.deviceProfileService.Save(ctx, profile); err != nil {
-		return nil, classifyDeviceErr(err)
 	}
 	return profile, nil
 }

@@ -563,8 +563,27 @@ func TestDeviceTemplates_EveryVerbIsHeldToTheTenant(t *testing.T) {
 		// device_template_create takes no id.
 		if transport.name != "MCP" {
 			t.Run("create under another tenant's id", func(t *testing.T) {
-				taken := transport.call(t, caller, templateCreate, templateCall{id: foreign.ID, name: "takeover"})
-				assert.Equal(t, codes.AlreadyExists, taken.class, taken.text)
+				// The answer is the one a free id gets, and each tenant keeps
+				// its own template under the id.
+				picked := templateCall{id: foreign.ID, name: "same-id"}
+				free := transport.call(t, caller, templateCreate, templateCall{id: absentTemplateID, name: "free-id"})
+				require.Equal(t, codes.OK, free.class, free.text)
+				made := transport.call(t, caller, templateCreate, picked)
+				require.Equal(t, codes.OK, made.class, made.text)
+				assert.Equal(t, foreign.ID, made.id)
+				assert.Equal(t, caller, made.tenant)
+				requireTemplateUntouched(t, svcs, foreign)
+
+				got := transport.call(t, caller, templateGet, picked)
+				assert.Equal(t, foreign.ID, got.id, got.text)
+				assert.Equal(t, caller, got.tenant)
+				listed := transport.call(t, caller, templateList, templateCall{})
+				assert.ElementsMatch(t, []uint64{created.id, absentTemplateID, foreign.ID}, listed.ids)
+
+				deleted := transport.call(t, caller, templateDelete, picked)
+				require.Equal(t, codes.OK, deleted.class, deleted.text)
+				gone := transport.call(t, caller, templateGet, picked)
+				assert.Equal(t, codes.NotFound, gone.class, gone.text)
 				requireTemplateUntouched(t, svcs, foreign)
 			})
 		}
