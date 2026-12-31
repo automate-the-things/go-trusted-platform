@@ -1847,6 +1847,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		// authenticated install-completion event calls CompleteInstall.
 		bmcGRPCService := NewBMCGRPCService(bmcSvc, nil, logger.Slog())
 		bmcGRPCService.SetSystemTenant(config.PlatformTenantID)
+		// Without an audit service every console is refused.
+		var consoleAudit ConsoleAuditRecorder
+		if iamService != nil {
+			if audit := iamService.Audit(); audit != nil {
+				consoleAudit = audit
+			}
+		}
+		bmcGRPCService.SetConsole(bmcSvc, consoleAudit)
 
 		// Wire the BMCEnroller into the gRPC service so EnrollBMC RPCs
 		// execute the real ceremony rather than returning Unimplemented.
