@@ -125,7 +125,7 @@ keys onto the media and names that copy in the baked platform config
 (`seed-trust-key: /media/cdrom/configs/seed-trust.pem`), in place of a path the
 config names itself. The installer signs the keys' digests into the kernel
 command line, where they are measured
-([seed-trust-measurement](../seed-trust-measurement/README.md)).
+([seed-trust-measurement](../seed-trust-measurement/architecture.md)).
 
 Refused before the build starts:
 

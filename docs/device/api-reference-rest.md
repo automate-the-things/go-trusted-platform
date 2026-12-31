@@ -141,7 +141,7 @@ the plural `/platform/devices/`; no path is served under both
 | GET | `/device/templates/name/{name}` | `device:read` | Find template by name |
 | PUT | `/device/templates/{id}` | `device:write` | Update template |
 | DELETE | `/device/templates/{id}` | `device:delete` | Delete template |
-| POST | `/device/templates` | `device:write` | Create a device template (singular path only — the plural `POST` is the bootstrap seeder's, [api.md §4.1](api.md#41-post-apiv1devicestemplates-belongs-to-the-bootstrap-seeder)) |
+| POST | `/device/templates` | `device:write` | Create a device template (singular path only — the plural `POST` is the bootstrap seeder's, [api.md §4.1](api.md#41-post-apiv1platformdevicestemplates-belongs-to-the-bootstrap-seeder)) |
 | POST | `/device/templates/{id}/create-profile` | `device:write` | Build and save a profile from a stored template |
 
 ### POST `/device/templates`
