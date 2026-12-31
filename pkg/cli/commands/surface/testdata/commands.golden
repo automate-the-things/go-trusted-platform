@@ -3434,6 +3434,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 
@@ -3575,6 +3579,7 @@ command platformctl tenant barrier
 
 command platformctl tenant barrier init
   flag --help -h bool default="false"
+  flag --passphrase-file string default=""
   flag --shares int32 default="0"
   flag --threshold int32 default="0"
 
@@ -3587,7 +3592,9 @@ command platformctl tenant barrier status
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
   flag --key-base64 string default=""
+  flag --key-file string default=""
   flag --key-hex string default=""
+  flag --passphrase-file string default=""
 
 command platformctl tenant create
   flag --display-name string default=""

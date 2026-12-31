@@ -680,6 +680,12 @@ type App struct {
 	HardwareModel        string `yaml:"hardware-model,omitempty" json:"hardware_model,omitempty" mapstructure:"hardware-model"`
 	HardwarePartNumber   string `yaml:"hardware-part-number,omitempty" json:"hardware_part_number,omitempty" mapstructure:"hardware-part-number"`
 
+	// SeedTrustKey is the path of the PEM file with the public key, or the
+	// two keys of a hybrid, a node checks its seed against. It is the loaded
+	// form of installer.Config's key of the same name; the installer signs
+	// the digests into the kernel command line.
+	SeedTrustKey string `yaml:"seed-trust-key,omitempty" json:"seed_trust_key,omitempty" mapstructure:"seed-trust-key"`
+
 	// Enable TPM-based LUKS key sealing
 	EnableTPMSealing bool `yaml:"enable-tpm-sealing" json:"enable_tpm_sealing" mapstructure:"enable-tpm-sealing"`
 
@@ -813,11 +819,12 @@ type AppInitParams struct {
 	Env          string
 	EKCert       string
 	Initialize   bool
-	PlatformCA   int
-	PlatformDir  string
-	LogDir       string
-	Pin          []byte
-	SOPin        []byte
+	// PlatformCA overrides the selected-ca key when positive; 0 keeps it.
+	PlatformCA  int
+	PlatformDir string
+	LogDir      string
+	Pin         []byte
+	SOPin       []byte
 }
 
 func NewApp() *App {
@@ -1974,6 +1981,7 @@ func (app *App) GetInstallerConfig() (*installer.Config, error) {
 		HardwareManufacturer:  app.HardwareManufacturer,
 		HardwareModel:         app.HardwareModel,
 		HardwarePartNumber:    app.HardwarePartNumber,
+		SeedTrustKey:          app.SeedTrustKey,
 		Target:                app.InstallTarget,
 		Boot:                  app.BootConfig,
 	}, nil
@@ -2004,6 +2012,7 @@ func (app *App) SetInstallerConfig(cfg *installer.Config) {
 	app.HardwareManufacturer = hw.Manufacturer
 	app.HardwareModel = hw.Model
 	app.HardwarePartNumber = hw.PartNumber
+	app.SeedTrustKey = cfg.SeedTrustKey
 }
 
 // WebService returns a webservice config by name, or nil if not found

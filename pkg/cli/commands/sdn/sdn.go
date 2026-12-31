@@ -52,6 +52,9 @@ The SDN subsystem provides:
   - Network policy enforcement (ACL, QoS, NAT, firewall, routing)
 
 Examples:
+  # The network as it is built
+  platformctl sdn topology
+
   # Bridge operations
   platformctl sdn bridge create --id br0 --name my-bridge --type ovs
   platformctl sdn bridge list
@@ -93,6 +96,7 @@ Examples:
 	cmd.AddCommand(NewIPAMCommand(getFlags))
 	cmd.AddCommand(NewZoneCommand(getFlags))
 	cmd.AddCommand(NewPolicyCommand(getFlags))
+	cmd.AddCommand(NewTopologyCommand(getFlags))
 
 	return cmd
 }

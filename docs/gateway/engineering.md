@@ -198,7 +198,7 @@ new code uses service sections.
 | `pkg/sdn/gateway` | `node.go`, `types.go`, `runtime.go`, `pipeline.go`, `zone_service.go` | Node model, service registry, runtime lifecycle, the base OpenFlow pipeline (`EnsurePipeline` / `RemovePipeline` / `BasePipelineRules` / `ReadPipelineOwner`, #567), zones |
 | `pkg/sdn/gateway/modes` | `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go` | The EVPN overlay mode handler — the package's only handler. See [§5a](#5a-the-overlay-mode-handler-in-modes) |
 | `pkg/sdn/gateway/services` | `firewall/`, `loadbalancer/`, `perf/`, `hostfw/` | Service implementations; `hostfw` is the nftables host packet filter (`Ruleset`, `Render`, `Service`, `NetlinkApplier`, `ListenerInventory`) |
-| `pkg/sdn/gateway/rib` | `rib.go`, `producers.go`, `errors.go` | The route owner: installs the producers' routes and rules by administrative distance, adopts them by protocol number at start (`TestRib_AdoptsByProtocol`), and never replaces a foreign route (`TestRib_NeverReplacesAForeignRoute`) |
+| `pkg/sdn/gateway/rib` | `rib.go`, `record.go`, `producers.go`, `errors.go` | The route owner: installs the producers' routes and rules by administrative distance, adopts them by protocol number at start (`TestRib_AdoptsByProtocol`), removes those of a producer that does not come back or does not end its sync at a deadline that no restart extends (`TestRetention_RibRestartsNeverExtend`), and never replaces a foreign route (`TestRib_NeverReplacesAForeignRoute`) |
 | `pkg/sdn/gateway/controlplane` | `reporter.go`, `reconciler.go`, `config.go` | Reports state up, fetches and applies desired config down; `gatewayd serve` starts both loops when the `control-plane:` section is enabled |
 | `pkg/sdn/gateway/state` | | Local gateway state |
 | `pkg/sdn/gateway/proxysvc` | | Proxy service adapter |
@@ -242,9 +242,10 @@ caller, and the gateway says so rather than treating either as a no-op.
 
 The five BGP verbs have one implementation, `GatewayService` in
 `pkg/api/daemon`, bound on every transport. `SetBGPSpeaker` has no production
-caller, so every verb answers the typed "not configured" error. Backing it
-needs the platformd→gatewayd link that [api.md](api.md) §5a leaves to a design
-decision. The bindings, validation and error mapping are in
+caller, so every verb answers the typed "not configured" error. gatewayd's
+`routing` process serves the same five verbs on its own socket
+([supervisor.md](supervisor.md) section (f)); platformd does not call them.
+The bindings, validation and error mapping are in
 [BGP API](../bgp/api.md).
 
 ## 3. Exported surface — the trusted reverse proxy
@@ -518,6 +519,29 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   (`gwstate.DesiredConfigState`: `version`, `applied_at`, `attempted_at`,
   `last_error`) rides the next telemetry push, so the control plane sees
   whether what it authored took effect.
+- **The datapath process applies its last document again at start.** After a
+  document is applied in whole, the `datapath` child writes the load-balancer
+  and NAT sections it applied (`Gateway.AppliedDesired`) to
+  `<data-dir>/fhrp/desired.json` (`Definition.DesiredPath`), mode `0600`, in a
+  temporary file renamed over the old one. A child that starts applies the
+  file once its services are up and before `READY=1`
+  (`ipc.Server.RestoreDesired`), so VIPs and DNAT rules are back while the
+  control plane is unreachable. The control plane stays the author: a document
+  it sends is applied over the kept sections and replaces the file, one that
+  arrives first is never overwritten by the file, and one with neither section
+  removes it. The file carries no version, so a document that holds more than
+  the kept sections is never skipped as already applied. Without a
+  `--data-dir` nothing is kept.
+- **A damaged file is reported, never taken as an empty configuration.** One
+  that cannot be read, does not parse, holds neither section or cannot be
+  applied is `ipc.ErrDesiredFile{Path, Op, Cause}`: it is logged, left in
+  place and carried as the child's start error in `Status`, with the services
+  up, until a document replaces it. A file that cannot be written is reported
+  the same way and does not fail the apply; the next document, a repeated one
+  included, tries the write again.
+- **The `vpn` process keeps no peers on disk.** Its `Definition` names no
+  `DesiredFile`. Which peers it admits comes from the control plane at each
+  start, so a peer revoked while `vpn` was down never comes back from a file.
 
 On the control plane the document comes from `DesiredConfigSource`
 (`pkg/webservice/v1/rest/gateway/control_plane.go`), which returns the
@@ -895,7 +919,7 @@ model.
 
 | Type | What it is |
 |---|---|
-| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), and `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal) |
+| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal, `fhrp` for the datapath's VIP inventory and desired configuration), and `DesiredFile` (the file in it that holds the last desired configuration applied: `desired.json` for `datapath`, none for `vpn`) |
 | `DefinitionForService`, `DefinitionByName`, `Definitions`, `Processes` | the class table's lookups; `Processes(enabled)` returns only the processes those services need, each carrying only the enabled ones |
 | `Supervisor` | implements `gateway.ServiceSupervisor`: `Supervises`, `StartService`, `StopService`, `ServiceActive`, `ServiceHealth`, `ServiceSnapshot`, `Apply`, plus `Snapshot` and `Shutdown` |
 | `Config`, `Settings` | the supervisor's wiring, and the `process:` YAML section that builds it |
@@ -1566,7 +1590,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
 the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
-`pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
+`pkg/sdn/gateway/process/class.go:339`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
 every launch, while the supervisor is still root
 (`pkg/sdn/gateway/process/supervisor.go:474`, `handOverStateFiles`,
@@ -1760,6 +1784,20 @@ mode) the load balancer and NAT64 are absent, so they answer `Unavailable`,
 and perf is platformd's local OVS perf service. `Stop` and `ForceStop` close
 the client. `TestNew_ServesGatewayBackendsOverIPC` proves the production
 wiring against a real IPC server.
+
+**The routing service.** The `routing` child serves `BGPStatus`, `BGPPeers`,
+`BGPPrefixes`, `BGPAnnounce` and `BGPWithdraw` on `routing.sock`, and admits the
+uids in `process.platform-uids` to them. The supervisor serves
+`supervisor.sock`: whether the gateway has a `bgp:` section, and which `routing`
+child runs now. `ipc.DialRouting` and `ipc.DialSupervised` are the clients that
+check who listens on the two sockets. What each one refuses is in
+[supervisor.md](supervisor.md) section (f).
+
+**One runtime directory.** `Settings.Config` makes `process.runtime-dir`
+absolute and clean once, from the supervisor's working directory, so the
+children, their sockets and the supervisor's own socket use one directory. It
+refuses a directory whose socket paths do not fit in a Unix socket address
+(`ipc.ErrSocketPathTooLong`, at most 107 bytes).
 
 **Readable as the service account.** The child reads the gatewayd
 configuration — and, for the processes that build them, the `secret-store:`
@@ -2021,7 +2059,7 @@ RouteService            Register, SyncRoutes, AddRoutes, WithdrawRoutes, EndOfSy
 
 | Type | Purpose |
 |---|---|
-| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
+| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)`, `KeepDesired(path, applied, logger)`, `RestoreDesired(ctx)` |
 | `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `RegisterRoutes`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `ListRoutes`, `Close` |
 | `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
@@ -2090,7 +2128,7 @@ lifecycle. No packet traverses userspace.
 
 | Feature | Implementation |
 |---|---|
-| VIP management | `tcp`/`udp` IPv4 VIPs, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
+| VIP management | `tcp`/`udp` VIPs with an IPv4 or an IPv6 address, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
 | Algorithms | `hash` and `round-robin`, both mapped to select-group `dp_hash` selection |
 | Session persistence | Per-connection stickiness via conntrack (committed DNAT state) |
 | Health probes | TCP connect probes with rise/fall hysteresis |
@@ -2164,6 +2202,48 @@ The load balancer's table-20 diverts (250, 260) outrank every NAT divert
 Each subsystem tears down only its own flows, by its own cookie-masked delete,
 and draws its own conntrack zones from the shared allocator, so VIP DNAT state
 never leaks into firewall verdicts.
+
+#### Address families
+
+The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows, with
+the same tables, priorities, zones and group range, and these names
+(`services/loadbalancer/family.go`):
+
+| IPv4 | IPv6 |
+|---|---|
+| `dl_type=0x0800` (`ip`) | `dl_type=0x86dd` |
+| `nw_src=B`, `nw_dst=VIP` | `ipv6_src=B`, `ipv6_dst=VIP` |
+| `nat(dst=B:P)`, `nat(src=VIP)` | `nat(dst=[B]:P)`, `nat(src=[VIP])` |
+
+- **A VIP has one address, and the address is its family.** A service with an
+  address of each family is two VIPs, each with its own backends and its own
+  probes, so the backends of one family can fail while the other family serves.
+- **A backend has the family of its VIP.** One of the other family is refused
+  with `ErrBackendFamily` at configuration validation, in `AddVIP` and in
+  `SetBackends`, before a flow is installed.
+- **An IPv6 VIP or backend is a unicast address that can be routed.** An
+  unspecified, loopback, multicast, link-local or IPv4-mapped address and an
+  address with a zone are refused with `ErrInvalidVIPAddress` or
+  `ErrInvalidBackend`.
+- **`hairpin-prefixes` holds prefixes of both families.** A VIP gets the table
+  28 flows of the prefixes of its own family.
+- **Both families share the two conntrack zones.** The key of a conntrack entry
+  includes the family.
+- **The key of a VIP** is `<protocol>/<address:port>`, with brackets around an
+  IPv6 address: `tcp/[2001:db8::10]:443`.
+- **Neighbor discovery passes untouched.** The diverts match TCP or UDP, so
+  ICMPv6 meets the table-20 miss.
+
+The service answers neither ARP nor neighbor solicitation for a VIP. A VIP is
+routed to the gateway, and a packet to it arrives with the gateway's MAC. The
+load balancer changes no MAC: the kernel of the gateway host forwards the
+translated packet to the backend, and the translated reply to the client. The
+host therefore needs, for each family it serves:
+
+- forwarding on (`net.ipv4.conf.all.forwarding`, `net.ipv6.conf.all.forwarding`);
+- no interface with the VIP's address;
+- for IPv4, no strict reverse-path filter on the interface of the backends: a
+  translated reply arrives there with the VIP as its source.
 
 #### Replies are reverse-translated
 
@@ -2340,7 +2420,7 @@ it is available for operational overrides.
 `gateway.LoadBalancerConfig` (`pkg/sdn/gateway/types.go`) validates the
 section as a whole: `health-check-interval` must be positive,
 `health-check-timeout` positive and shorter than the interval, `max-backends`
-positive, every `hairpin-prefixes` entry an IPv4 prefix
+positive, every `hairpin-prefixes` entry an IPv4 or an IPv6 prefix
 (`ErrInvalidHairpinPrefix`), and the declared `vips` a valid set. The
 service library itself defaults zero rise/fall/max-backends (2/3/64), but the
 section does not leave `max-backends` to that default. `bridge` optionally
@@ -2356,9 +2436,20 @@ assembly with `ErrSDNRequiredForService`; a runtime-less `Start` fails with
 `LBService()` accessors; with the service not running every one returns
 `ErrServiceNotActive`.
 
-`make integration-test-lb` runs `TestGroupLoadBalancer`
-(`test/integration/sdn/group_lb_test.go`) in the devcontainer against real
-Open vSwitch, kernel conntrack and network namespaces, with no platformd. The
+`make integration-test-lb` runs two tests in the devcontainer against real
+Open vSwitch, kernel conntrack and network namespaces, with no platformd. Each
+covers IPv4 and IPv6, and a container without IPv6 fails them.
+
+`TestGatewayLoadBalancer_AnswersOnBothFamilies`
+(`test/integration/sdn/gateway_lb_families_test.go`) starts a `gateway.Gateway`
+and adds nothing to its flows. The client and the backends are on networks of
+their own, and the host's kernel forwards between them. A TCP and a UDP service
+answer on an address of each family. The backends of one family then stop, and
+the test asserts that its VIPs no longer answer while those of the other family
+do.
+
+`TestGroupLoadBalancer` (`test/integration/sdn/group_lb_test.go`) runs the
+service alone, once per family, as the subtests `ipv4` and `ipv6`. The
 harness supplies only the table-0 hand-off and a table 30 that forwards a
 DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
@@ -2367,7 +2458,8 @@ exchange through a VIP, that a backend stays reachable directly on its service
 port, a hairpin handshake in which the backend sees the VIP as its peer, two
 services on one address reached from one source port, hairpin connections to
 two VIPs at once, each backend seeing its own VIP, and distribution,
-stickiness, prober-driven failover and fail-closed behaviour.
+stickiness, prober-driven failover and fail-closed behaviour. The IPv6 run also
+asserts that neighbor discovery passes between two backends.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
@@ -3061,7 +3153,8 @@ desired configuration is fetched from it
 management VPN's leases through to it (`PUT` / `DELETE
 /api/v1/gateway/vpn-leases/…`). **The control plane is the
 author.** A gateway that writes its own desired configuration has inverted the
-model.
+model. The `datapath` process's `desired.json` is a copy of what the control
+plane sent and was applied, read only at start.
 
 ## 7. Test strategy
 
@@ -3072,7 +3165,7 @@ model.
 | Integration (tunnel) | `test/integration/sdn/tunnel_netns_test.go` | Two namespaces over a veth pair: a managed GRE tunnel pinned to an uplink table carries TCP and its pin rule leaves with it; an `ipsec` tunnel carries nothing with mismatched ESP keys, carries traffic with matching keys, survives a lockstep `Rekey`, and leaves no SA behind. Requires root; fails rather than skips without it |
 | Integration (hostfw) | `test/integration/sdn/hostfw_netns_test.go` | Two network namespaces over a veth pair and a GRE tunnel: only declared ports answer, an undeclared port times out, GRE from an undeclared source is dropped and admitted once allowed. Requires root; fails rather than skips without it |
 | Unit (supervisor IPC) | `pkg/sdn/gateway/ipc/ipc_test.go` | A real Unix socket and a real gRPC server per test: status/snapshot/apply round trips, the apply error travelling beside the state, uid admission per service on the live socket, stale-socket takeover |
-| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; which process may call each `RouteService` method, over a real socket |
+| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/rib/record_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; the retention deadlines over restarts of `rib` on a fake clock; which process may call each `RouteService` method, over a real socket |
 | Unit (nat64) | `pkg/sdn/gateway/services/nat64/*_test.go`, `pkg/sdn/gateway/nat64_test.go` | Config validation, the Jool command lines and pool4 convergence against a runner scripted with jool 4.1.14's real output, the flow set, start/stop/rollback/adoption and the reconcile loop over fakes |
 | Unit (pipeline) | `pkg/sdn/gateway/pipeline_test.go` | Every table a gate or `goto` routes into has an empty-match miss, each datapath service started alone; exactly one table-20 miss and it is the pipeline's; `fail_mode` is set before the pipeline is installed |
 | Integration (nat64) | `test/integration/nat64/` (harness) running `test/integration/sdn/nat64_*_test.go` (`nat64vm` tag) | `make integration-test-nat64`: an Alpine VM under QEMU/KVM in the devcontainer, with linux-lts and jool-modules-lts from one repository snapshot (`build/docker/nat64-vm`). The Jool driver against the real module (range tiling, idempotent converge, pool change, prefix change, refusal) and the datapath end to end: an IPv6-only client pings an IPv4-only server through a real gateway running `nat64:` alone, untagged and in a tagged client zone, with ARP/IPv4 and neighbour discovery crossing the same bridge. Fails, never skips, when KVM, the module or a guest test is missing |

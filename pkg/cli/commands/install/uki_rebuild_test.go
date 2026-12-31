@@ -133,6 +133,22 @@ func TestRunUKIRebuild_RemoteModeWithoutContext(t *testing.T) {
 	}
 }
 
+// A config that leaves resign-mode out means remote, so the rebuild sets up the
+// remote signer for a kms:// DB key instead of failing later without one.
+func TestRunUKIRebuild_UnsetResignModeIsRemote(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := "os:\n  hostname: test\nsecure-boot:\n  enabled: true\n  db:\n    key-uri: \"kms://platform/secureboot/db\"\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	err := runUKIRebuild(&cli.CommonFlags{}, &ukiRebuildFlags{config: cfgPath})
+	var setupErr ErrRemoteSignerSetup
+	if !errors.As(err, &setupErr) {
+		t.Fatalf("expected ErrRemoteSignerSetup, got %T: %v", err, err)
+	}
+}
+
 func TestRunUKIRebuild_FailureLeavesExistingUKI(t *testing.T) {
 	// A local file:// DB key needs no SDK connection. The kernel version does
 	// not exist and the key file is absent, so the rebuild must fail before it

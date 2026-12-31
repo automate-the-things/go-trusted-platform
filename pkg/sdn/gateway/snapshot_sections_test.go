@@ -278,6 +278,42 @@ func TestSnapshot_UnreadableSectionsAreOmittedNotFabricated(t *testing.T) {
 	require.NotNil(t, snap.NAT, "the sections that could be read are unaffected")
 }
 
+func TestSnapshot_CarriesTheSpeakersError(t *testing.T) {
+	t.Run("a session table that cannot be read", func(t *testing.T) {
+		gw, _, server := observabilityGateway(t, nil)
+		assert.Empty(t, gw.Snapshot().BGP.Error, "a speaker with no peers has no error")
+
+		server.mu.Lock()
+		server.listErr = errors.New("gobgp: unavailable")
+		server.mu.Unlock()
+		assert.Contains(t, gw.Snapshot().BGP.Error, "gobgp: unavailable")
+	})
+
+	t.Run("a speaker that did not start", func(t *testing.T) {
+		gw, err := NewGateway(transitGatewayConfig(&fakeBGPServer{startErr: errors.New("port 179 busy")}))
+		require.NoError(t, err)
+		require.Error(t, gw.Start(context.Background()))
+
+		section := gw.Snapshot().BGP
+		assert.Contains(t, section.Error, "the configured BGP speaker is not running")
+		assert.Contains(t, section.Error, "port 179 busy", "the snapshot says why it did not start")
+		for verb, err := range bgpVerbErrors(gw) {
+			var stopped *ErrBGPSpeakerStopped
+			require.ErrorAs(t, err, &stopped, verb)
+			assert.Contains(t, stopped.Reason, "port 179 busy", verb)
+		}
+		assert.Equal(t, uint32(64512), section.LocalASN, "the configured identity still reports")
+	})
+
+	t.Run("no speaker in this process", func(t *testing.T) {
+		cfg := transitGatewayConfig(&fakeBGPServer{})
+		cfg.HostedServices = []string{ServiceNAT}
+		gw := startGateway(t, cfg)
+		t.Cleanup(func() { _ = gw.Stop(context.Background()) })
+		assert.Empty(t, gw.Snapshot().BGP.Error, "a process that hosts no speaker reports none stopped")
+	})
+}
+
 func TestSnapshot_GoldenJSON(t *testing.T) {
 	gw, _, _ := observabilityGateway(t, []*api.Peer{establishedPeer("198.18.255.2", 120, 118, 2)})
 

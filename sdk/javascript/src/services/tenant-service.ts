@@ -8,6 +8,7 @@ import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse, RequestBody } from '../types/api.js';
 import { BaseService } from './base-service.js';
+import { encodeTextBytes } from './wire-bytes.js';
 import { decodeInt64Fields } from './wire-int.js';
 import type {
   ListTenantsRequest,
@@ -474,14 +475,15 @@ export class TenantService extends BaseService {
   // =========================================================================
 
   /**
-   * Initialise the tenant's barrier.
+   * Initialise the tenant's barrier with the operator's passphrase; the same
+   * passphrase unseals it.
    *
-   * A daemon with no barrier refuses the call, and any daemon refuses a
-   * non-zero threshold or shares: the barrier has no key shares. The refusal
-   * reaches the caller.
+   * A daemon with no barrier refuses the call, and any daemon refuses one
+   * without a passphrase or with a non-zero threshold or shares: the barrier
+   * has no key shares. The refusal reaches the caller.
    *
    * @param tenantId - Tenant ID
-   * @param request - Omit it; see InitTenantBarrierRequest
+   * @param request - The passphrase as typed; it is sent as base64, never logged
    * @returns Operation status (the server answers 201)
    */
   async initBarrier(
@@ -490,7 +492,12 @@ export class TenantService extends BaseService {
   ): Promise<ApiResponse<InitTenantBarrierResponse>> {
     return this.client.post<InitTenantBarrierResponse>(
       this.buildUrl(`/${this.encodePathSegment(tenantId)}/barrier/init`),
-      { threshold: request.threshold ?? 0, shares: request.shares ?? 0 }
+      {
+        // passphrase is a bytes field, which protojson reads as base64.
+        ...(request.passphrase !== undefined && { passphrase: encodeTextBytes(request.passphrase) }),
+        threshold: request.threshold ?? 0,
+        shares: request.shares ?? 0,
+      }
     );
   }
 

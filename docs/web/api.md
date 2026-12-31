@@ -267,7 +267,7 @@ live in the trusted-platform-console repository. The page, view and spec columns
 name files there; none of them is in this repository.
 
 One row per gRPC operation (`Service.Rpc`) declared in
-`pkg/api/grpc/proto/*.proto`: 533 operations in 36 services.
+`pkg/api/grpc/proto/*.proto`: 534 operations in 36 services.
 [Console calls checked against the server](#console-calls-checked-against-the-server) goes the other way: it checks every call the
 console makes against the routes the server registers.
 
@@ -573,8 +573,8 @@ returns an error and the view has no operation to offer.
 | `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | - | - | - | missing |
 | `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/state/{id}` | - | - | - | missing |
 | `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/state` | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | - | - | - | missing |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /api/v1/sdn/gateway/overlay/vteps` | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /api/v1/gateway/bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
@@ -914,6 +914,15 @@ returns an error and the view has no operation to offer.
 | `SDNService.DeleteNetworkZone` | `DELETE /api/v1/sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.ListNetworkZones` | `GET /api/v1/sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.StreamFlowLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `SDNService.GetNetworkTopology` | `GET /api/v1/sdn/topology` | - | - | - | missing |
+
+`SDNService.GetNetworkTopology` is `getNetworkTopology` in the TypeScript SDK. The
+route needs the scope `sdn:read` and takes `pagination.page`,
+`pagination.pageSize`, `pagination.sortBy` and `pagination.ascending`, all optional.
+It answers the hosts with their bridges and ports, and the links between them. A
+host whose record is more than 90 seconds old is listed as not answering, and a
+tenant's caller gets only its own ports, with their bridges and hosts. The fields
+are in [the SDN API](../sdn/api.md#network-topology).
 
 ### SwitchService (`switch.proto`)
 
@@ -949,6 +958,14 @@ returns an error and the view has no operation to offer.
 | `TenantService.UnsealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/unseal` | - | - | - | missing |
 | `TenantService.SealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/seal` | - | - | - | missing |
 | `TenantService.GetTenantBarrierStatus` | `GET /api/v1/tenants/{id}/barrier` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
+
+The body of `InitTenantBarrier` carries the operator's passphrase in
+`passphrase`, base64 of its bytes; a request without one, or with a `threshold`
+or `shares` that is not 0, is answered `400`. `UnsealTenantBarrier` takes the
+same bytes in `key`, base64 too. In `sdk/javascript`,
+`initBarrier(id, { passphrase })` takes the passphrase as typed and encodes it;
+`unsealBarrier(id, { key })` takes base64. The SDK's request logger redacts both
+bodies.
 
 ### TPMService (`tpm.proto`)
 
@@ -1061,13 +1078,13 @@ returns an error and the view has no operation to offer.
 | PXEService | 15 | 0 | 14 | 0 | 1 | 0 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 | 0 |
-| SDNService | 30 | 26 | 0 | 3 | 1 | 0 | 0 |
+| SDNService | 31 | 26 | 0 | 4 | 1 | 0 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | TenantService | 20 | 4 | 4 | 11 | 0 | 0 | 1 |
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 | 0 |
-| **Total** | **533** | **324** | **54** | **61** | **53** | **39** | **2** |
+| **Total** | **534** | **324** | **54** | **62** | **53** | **39** | **2** |
 
 ### Proposed slices
 
@@ -1102,7 +1119,7 @@ lists them all under its first item.
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: none open.
 25. **PXEService: Device, BootConfig, Status**: 14 partial: RegisterDevice, GetDevice, GetDeviceByMAC, ListDevices, RemoveDevice, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, GetStatus, StartService, StopService.
 26. **RegistryService: List, Inspect, Delete, Status**: none open.
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 missing: FlushFlows, GetFlowStats, ApplyPolicy.
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 4 missing: FlushFlows, GetFlowStats, ApplyPolicy, GetNetworkTopology.
 28. **SDNService (2/2): NetworkZone**: see item 27.
 29. **SwitchService: Port, PortStatus, PortVLAN**: none open.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 11 missing: ListTenants, GetTenantByName, SuspendTenant, ResumeTenant, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier; 4 partial: CreateTenant, UpdateTenant, DeleteTenant, UpdateQuotas.

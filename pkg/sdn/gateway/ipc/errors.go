@@ -71,6 +71,63 @@ func (e *ErrSocketPath) Unwrap() error {
 	return e.Cause
 }
 
+// maxSocketPath is the longest name a Unix socket address holds: sun_path is
+// 108 bytes and ends with a zero byte.
+const maxSocketPath = 107
+
+// ErrSocketPathTooLong refuses a socket path that a Unix socket address cannot
+// hold.
+type ErrSocketPathTooLong struct {
+	Path string
+}
+
+func (e *ErrSocketPathTooLong) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket path %q is %d bytes long, a unix socket address holds at most %d", e.Path, len(e.Path), maxSocketPath)
+}
+
+// CheckSocketPath returns *ErrSocketPathTooLong for a path no socket can be
+// bound to.
+func CheckSocketPath(path string) error {
+	if len(path) > maxSocketPath {
+		return &ErrSocketPathTooLong{Path: path}
+	}
+	return nil
+}
+
+// ErrSocketUntrusted reports a socket the client did not use because the
+// supervisor does not own it, or because the process listening on it is not
+// the one the supervisor verified.
+type ErrSocketUntrusted struct {
+	Path   string
+	Reason string
+}
+
+func (e *ErrSocketUntrusted) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket %q is not the supervisor's: %s", e.Path, e.Reason)
+}
+
+// ErrListTooLarge reports a list stream that carried more than the client
+// takes.
+type ErrListTooLarge struct {
+	Limit int
+	// Entries says that Limit counts the list's entries, not its bytes.
+	Entries bool
+}
+
+func (e *ErrListTooLarge) Error() string {
+	unit := "bytes"
+	if e.Entries {
+		unit = "entries"
+	}
+	return fmt.Sprintf("gatewayd ipc: the list is longer than %d %s", e.Limit, unit)
+}
+
+// The causes of an ErrDocument for a list that is not one JSON array.
+var (
+	errNotAList     = errors.New("it is not a JSON array")
+	errTrailingData = errors.New("data follows the JSON array")
+)
+
 // ErrSocketGroup reports a control socket that did not get the group its
 // peers reach it through. The supervisor's setgid control-socket directory
 // gives every socket bound in it that group; a socket bound elsewhere needs a
