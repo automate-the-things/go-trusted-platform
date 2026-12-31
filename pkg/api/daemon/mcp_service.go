@@ -259,6 +259,7 @@ func NewMCPServiceProvider(config *MCPServiceProviderConfig) *MCPServiceProvider
 
 // Compile-time interface compliance check
 var _ mcp.ServiceProvider = (*MCPServiceProvider)(nil)
+var _ mcp.ContainerLogTailer = (*MCPServiceProvider)(nil)
 
 // SetTPM2Service sets the TPM2 service after construction.
 // This allows dynamic injection of the TPM2 service.
@@ -2800,11 +2801,20 @@ func (m *MCPServiceProvider) ContainerList(ctx context.Context, all bool, filter
 	return result, nil
 }
 
-// ContainerLogs returns the last lines of a container's log and the cursor
+// ContainerLogs returns the last lines of a container's log as text. The
+// follow flag is ignored: a log is followed over gRPC.
+func (m *MCPServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+	logs, err := m.ContainerLogTail(ctx, id, stdout, stderr, tail, timestamps)
+	if err != nil {
+		return "", err
+	}
+	return logs.Text, nil
+}
+
+// ContainerLogTail returns the last lines of a container's log and the cursor
 // after them. It reads the log once, so a container that goes on writing does
-// not keep the call running. An empty tail and "all" give every line. The follow flag is ignored: a log is
-// followed over gRPC.
-func (m *MCPServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*mcp.ContainerLogTail, error) {
+// not keep the call running. An empty tail and "all" give every line.
+func (m *MCPServiceProvider) ContainerLogTail(ctx context.Context, id string, stdout, stderr bool, tail string, timestamps bool) (*mcp.ContainerLogTail, error) {
 	if m.computeOrchestrator == nil {
 		return nil, ErrContainerServiceNotAvailable{}
 	}
