@@ -166,12 +166,12 @@ The CLI does not change group membership: its two verbs are stubs
 
 ## P2P network IAM (planned)
 
-P2P mode is planned ([p2p/modes.md](../p2p/modes.md)). IAM belongs to the lower
+P2P mode is planned ([letstrust.net `docs/modes.md`](../p2p/README.md)). IAM belongs to the lower
 layers in every mode and is re-exported through the go-quicbaas SDK. P2P mode
 differs in these points:
 
 - **CA**: the go-xkms network CA, a threshold CA whose pools hold their keys in
-  custody boundaries ([p2p/architecture.md](../p2p/architecture.md) §6).
+  custody boundaries ([letstrust.net `docs/admission.md`](../p2p/README.md)).
 - **Administrators**: hardware authenticators. Destructive commands carry
   administrator signatures that the device checks
   ([p2p/signed-objects.md](../p2p/signed-objects.md)).

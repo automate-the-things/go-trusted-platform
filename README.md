@@ -41,7 +41,7 @@ Each feature is specified in [docs/SPEC.md](docs/SPEC.md#features) and documente
 
 These are designed but not implemented:
 
-- **P2P network (letstrust.net)** - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan is in [docs/p2p/](docs/p2p/README.md).
+- **P2P network (letstrust.net)** - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The network is its own project; its design lives in the letstrust.net repository ([docs/p2p/](docs/p2p/README.md)).
 - **Android** - Android support, GrapheneOS first, with secure OTA updates. The design is in [docs/firmware/android.md](docs/firmware/android.md).
 
 

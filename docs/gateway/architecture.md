@@ -547,8 +547,8 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 
 - **It does not serve the composed platform SDK.** Gateways terminate and route.
 - **It does not decide token authorization.** It validates broker tokens offline.
-- **It does not implement the P2P trusted network.** The network plan is
-  [docs/p2p/](../p2p/README.md).
+- **It does not implement the P2P trusted network.** The network is the
+  letstrust.net project ([docs/p2p/](../p2p/README.md)).
 - **It does not own the port authentication state machine.** That is SDN —
   [`docs/sdn/`](../sdn/).
 - **It is not configured by `GatewayMode`.** See above.

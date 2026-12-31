@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: every signed object, record and wire protocol of the peer-to-peer network, in every project · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Formats change freely until launch stage 1 and are frozen from it ([launch-stages.md](launch-stages.md)).
+> Formats change freely until launch stage 1 and are frozen from it ([letstrust.net `docs/launch-stages.md`](README.md)).
 
 ---
 
@@ -67,13 +67,13 @@ upgrade.
 
 | Type | Owner | Page |
 |---|---|---|
-| `node-record`, `service-record`, `resource-record`, `cell-location` | go-qrdb directory backend; go-quicbaas published scope | [architecture.md](architecture.md) §8, [search.md](search.md) |
-| `admission-request` | go-xkms | [admission.md](admission.md) |
+| `node-record`, `service-record`, `resource-record`, `cell-location` | go-qrdb directory backend; go-quicbaas published scope | [letstrust.net `docs/directory.md`](README.md), [letstrust.net `docs/posture-search.md`](README.md) |
+| `admission-request` | go-xkms | [letstrust.net `docs/admission.md`](README.md) |
 | `device-claim` | go-xkms | [claims.md](claims.md) |
 | `device-configuration` | go-xkms | [signed-objects.md](signed-objects.md) §1 |
 | `device-command` | go-xkms | [signed-objects.md](signed-objects.md) §2 |
-| `governance-vote` | go-xkms | [architecture.md](architecture.md) §6.5 |
-| `site-referral` | go-trusted-platform | [ingress.md](ingress.md) §3 |
+| `governance-vote` | go-xkms | [letstrust.net `docs/voting.md`](README.md) |
+| `site-referral` | go-trusted-platform | [letstrust.net `docs/ingress.md`](README.md) |
 | `capability-record` | go-xkms (the Verifier writes and signs it) | §12 |
 | `usage-record` | go-quicbaas (the service plane that allocates); the log is go-qrdb `verifiable-log` | §13 |
 
@@ -107,7 +107,7 @@ A device can stay offline for years and boot against a much newer network.
   device majors. A major leaves the list only by vote, after its window.
 - A device's image carries the genesis key set or a later one. It reaches the
   current key set by walking the chain of key-set changes, each signed by the
-  previous set's threshold ([architecture.md](architecture.md) §6.5). The
+  previous set's threshold ([letstrust.net `docs/trust-roots.md`](README.md)). The
   chain is served at first contact.
 - A device below the minimum supported major is refused at first contact with
   a typed error that names the minimum, and is re-imaged before it enrols.
@@ -134,7 +134,7 @@ What a provider's node is, as appraised. Object type `capability-record`, a
 COSE_Sign1 envelope (§2) signed by the Verifier that produced the attestation
 result. It is the source of the workload-host rule
 ([roles-and-score.md](roles-and-score.md)), of the attested attributes search
-shows ([search.md](search.md)) and of placement labels.
+shows ([letstrust.net `docs/posture-search.md`](README.md)) and of placement labels.
 
 The record's format version is the major version in the envelope's protected
 header (§2); a verifier refuses a major it does not serve. Signature and hash

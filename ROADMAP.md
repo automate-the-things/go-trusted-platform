@@ -145,9 +145,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **kubernetes-manifest** — a Pod's manifest and manifest policy — DC: [#3872](../../issues/3872) — blocked: see issue
 - **declared-claim-schemas** — the first declared-claim schemas; a tenant registers its own under a trusted domain — DC: [#3873](../../issues/3873) — blocked: see issue
 - **platform-manifest-removal** — the platform's own host manifest, its operations, verbs and stored records removed; the VPN admits on go-xkms's result — DC: [#3932](../../issues/3932) — blocked: see issue
-- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — DC: [docs/p2p/](docs/p2p/README.md) — open
-- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root used once per network — DC: [#3933](../../issues/3933) — blocked: see issue
-- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested, with hysteresis and a last-announcer floor; long sessions handed to a site address — DC: [#3934](../../issues/3934) — blocked: see issue
 - **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
 - **kubernetes-import** — the import command of plugin `quicbaas.kube` shown in platformctl: documented kinds to unsigned native descriptors — DC: [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
 - **kubernetes-api** — the platform's side of the API front that plugin `quicbaas.kube` runs: the tenant's control nodes, its database's placement and its VRF — DC: [docs/kubernetes-api/](docs/kubernetes-api/README.md) — open
@@ -199,14 +196,9 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **reference-standards** — every pinned standard at its publisher's current version, and the implementing packages on that text — [#4104](../../issues/4104) — open
 
 ## Future
-- **p2p-mode** — a tenant's control plane in a cell hosted by network nodes; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **hybrid-mode** — a deployment on its own cluster that publishes records, takes network-facing certificates from the network CA and logs effects; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **device-claims** — pre-registration as a logged claim that takes effect when the bound device attests; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **signed-configuration** — signed, sequence-numbered device configuration with secrets encrypted to the device key; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **command-signatures** — destructive commands refused without the required administrator signatures, checked on the device; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **roles-and-score** — node roles on attested capability and a governed rule or seat, acting on the network score; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **launch-stages** — each network capability offered only when the governed lists allow it; design only — [docs/p2p/](docs/p2p/README.md) — open
-- **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#886](../../issues/886) — open

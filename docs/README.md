@@ -41,7 +41,7 @@ code, and change it in the same PR as the behavior.
 | [compute/](compute/) | VM and container orchestration |
 | [daemon/](daemon/) | The seven binaries, the multi-protocol API server — **and the canonical QUIC opcode and authorization reference** |
 | [device/](device/) | Device profiles, identity and inventory |
-| [p2p/](p2p/) | **FUTURE** — the P2P network (letstrust.net): design only, no implementation; its files do not follow the five-file layout |
+| [p2p/](p2p/) | Pointer to the letstrust.net repository, where the P2P network's design lives; the device claim, signed configuration and signed command pages (**FUTURE**); its files do not follow the five-file layout |
 | [dns/](dns/) | Authoritative DNS and DNSSEC |
 | [eab/](eab/) | ACME External Account Binding |
 | [factory-image/](factory-image/) | Factory disk images — Raspberry Pi, QEMU virt, U-Boot (`platformctl diskimage`) |
@@ -197,7 +197,7 @@ sudo ./bin/platformctl compute get <vm-id>
 
 | Component | Description |
 |-----------|-------------|
-| [P2P network](p2p/) | *Future* - The control plane on attested nodes of many operators (letstrust.net) |
+| [P2P network](p2p/) | *Future* - The control plane on attested nodes of many operators; its design lives in the letstrust.net repository |
 
 ### Developer Resources
 

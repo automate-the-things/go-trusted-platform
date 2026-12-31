@@ -86,7 +86,7 @@ The command, a `device-command` object:
   group at a stated membership sequence.
 - **Lost keys.** Another administrator removes the key by configuration. With
   every administrator key lost, the tenant's recovery shares enrol a new
-  administrator ([admission.md](admission.md) §1).
+  administrator ([letstrust.net `docs/admission.md`](README.md)).
 
 | Check | Typed error |
 |---|---|

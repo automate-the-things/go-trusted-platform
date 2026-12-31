@@ -6,7 +6,7 @@
 This page describes how the platform is laid out on machines: the topologies, what each node role
 runs, how the network lands on hardware, and how each topology is brought up. The design behind it is
 in [reference.md](reference.md), [reference-network.md](reference-network.md),
-[daemon/architecture.md](../daemon/architecture.md) and [p2p/modes.md](../p2p/modes.md).
+[daemon/architecture.md](../daemon/architecture.md) and [letstrust.net `docs/modes.md`](../p2p/README.md).
 
 ---
 
