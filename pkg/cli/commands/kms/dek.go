@@ -16,6 +16,8 @@ package kms
 import (
 	"context"
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -181,6 +183,41 @@ func dekAlgorithmEnum(name string) (kmspb.KeyAlgorithm, error) {
 	return kmspb.KeyAlgorithm_KEY_ALG_UNSPECIFIED, ErrDEKUnknownAlgorithm{Algorithm: name}
 }
 
+// ErrDEKValueOutOfRange is returned when a DEK count or version does not fit
+// the type the other side of a DEKManagement call carries it in.
+type ErrDEKValueOutOfRange struct {
+	Field string
+	Value string
+}
+
+func (e ErrDEKValueOutOfRange) Error() string {
+	return fmt.Sprintf("dek %s %s is out of range", e.Field, e.Value)
+}
+
+// dekCountToPb converts a limit or batch size to its DEKManagement type.
+func dekCountToPb(field string, v int) (int32, error) {
+	if v < 0 || v > math.MaxInt32 {
+		return 0, ErrDEKValueOutOfRange{Field: field, Value: strconv.Itoa(v)}
+	}
+	return int32(v), nil
+}
+
+// dekVersionToPb converts a DEK version to its DEKManagement type.
+func dekVersionToPb(field string, v int) (uint64, error) {
+	if v < 0 {
+		return 0, ErrDEKValueOutOfRange{Field: field, Value: strconv.Itoa(v)}
+	}
+	return uint64(v), nil
+}
+
+// dekVersionFromPb converts a DEKManagement version to the SDK type.
+func dekVersionFromPb(field string, v uint64) (int, error) {
+	if v > math.MaxInt {
+		return 0, ErrDEKValueOutOfRange{Field: field, Value: strconv.FormatUint(v, 10)}
+	}
+	return int(v), nil
+}
+
 // timeFromUnix is the time of a Unix timestamp, the zero time when unset.
 func timeFromUnix(ts int64) time.Time {
 	if ts == 0 {
@@ -273,10 +310,14 @@ func (p platformDEKClient) GetDEK(ctx context.Context, path string) (*dekclient.
 }
 
 func (p platformDEKClient) ListDEKs(ctx context.Context, req *dekclient.ListDEKsRequest) (*dekclient.ListDEKsResponse, error) {
+	limit, err := dekCountToPb("limit", req.Limit)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.ListDEKs(ctx, &dekpb.ListDEKsRequest{
 		Prefix:    req.Prefix,
 		Recursive: req.Recursive,
-		Limit:     int32(req.Limit), // #nosec G115 -- the CLI limit is an int32 flag
+		Limit:     limit,
 	})
 	if err != nil {
 		return nil, err
@@ -293,11 +334,15 @@ func (p platformDEKClient) RotateDEK(ctx context.Context, req *dekclient.RotateD
 	if err != nil {
 		return nil, err
 	}
-	return &dekclient.RotateDEKResponse{
-		Path:       resp.GetPath(),
-		OldVersion: int(resp.GetOldVersion()), // #nosec G115 -- DEK versions count up from 1
-		NewVersion: int(resp.GetNewVersion()), // #nosec G115 -- DEK versions count up from 1
-	}, nil
+	oldVersion, err := dekVersionFromPb("old version", resp.GetOldVersion())
+	if err != nil {
+		return nil, err
+	}
+	newVersion, err := dekVersionFromPb("new version", resp.GetNewVersion())
+	if err != nil {
+		return nil, err
+	}
+	return &dekclient.RotateDEKResponse{Path: resp.GetPath(), OldVersion: oldVersion, NewVersion: newVersion}, nil
 }
 
 func (p platformDEKClient) DeleteDEK(ctx context.Context, req *dekclient.DeleteDEKRequest) (*dekclient.DeleteDEKResponse, error) {
@@ -321,11 +366,23 @@ func (p platformDEKClient) GetDEKStatus(ctx context.Context, path string) (*dekc
 }
 
 func (p platformDEKClient) StartReencryption(ctx context.Context, req *dekclient.StartReencryptionRequest) (*dekclient.StartReencryptionResponse, error) {
+	fromVersion, err := dekVersionToPb("from version", req.FromVersion)
+	if err != nil {
+		return nil, err
+	}
+	toVersion, err := dekVersionToPb("to version", req.ToVersion)
+	if err != nil {
+		return nil, err
+	}
+	batchSize, err := dekCountToPb("batch size", req.BatchSize)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.client.StartReencryption(ctx, &dekpb.StartReencryptionRequest{
 		Path:        req.Path,
-		FromVersion: uint64(req.FromVersion), // #nosec G115 -- DEK versions count up from 1
-		ToVersion:   uint64(req.ToVersion),   // #nosec G115 -- DEK versions count up from 1
-		BatchSize:   int32(req.BatchSize),    // #nosec G115 -- a batch size fits int32
+		FromVersion: fromVersion,
+		ToVersion:   toVersion,
+		BatchSize:   batchSize,
 		Force:       req.Force,
 	})
 	if err != nil {

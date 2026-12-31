@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1141,4 +1143,79 @@ func TestPlatformDEKClient_StatusAndReencryption(t *testing.T) {
 	assert.ErrorIs(t, err, rpcErr)
 	_, err = failing.GetReencryptionProgress(ctx, &dekclient.GetReencryptionProgressRequest{Path: "/t/app"})
 	assert.ErrorIs(t, err, rpcErr)
+}
+
+// TestPlatformDEKClient_ChecksNumberRanges proves that the largest value each
+// number field carries is passed on unchanged, and that a value past it is
+// refused: a request before it is sent, a response before it is reported.
+func TestPlatformDEKClient_ChecksNumberRanges(t *testing.T) {
+	ctx := context.Background()
+	const maxInt32, maxInt = math.MaxInt32, math.MaxInt
+
+	var listed *dekpb.ListDEKsRequest
+	var started *dekpb.StartReencryptionRequest
+	var rotated dekpb.RotateDEKResponse
+	client := newPlatformDEKClient(&MockDEKManagementClient{
+		ListDEKsFunc: func(_ context.Context, in *dekpb.ListDEKsRequest, _ ...grpc.CallOption) (*dekpb.ListDEKsResponse, error) {
+			listed = in
+			return &dekpb.ListDEKsResponse{}, nil
+		},
+		StartReencryptionFunc: func(_ context.Context, in *dekpb.StartReencryptionRequest, _ ...grpc.CallOption) (*dekpb.StartReencryptionResponse, error) {
+			started = in
+			return &dekpb.StartReencryptionResponse{}, nil
+		},
+		RotateDEKFunc: func(context.Context, *dekpb.RotateDEKRequest, ...grpc.CallOption) (*dekpb.RotateDEKResponse, error) {
+			return &dekpb.RotateDEKResponse{OldVersion: rotated.GetOldVersion(), NewVersion: rotated.GetNewVersion()}, nil
+		},
+	})
+
+	t.Run("AtTheLimit", func(t *testing.T) {
+		_, err := client.ListDEKs(ctx, &dekclient.ListDEKsRequest{Limit: maxInt32})
+		require.NoError(t, err)
+		assert.Equal(t, int32(maxInt32), listed.GetLimit())
+
+		_, err = client.StartReencryption(ctx, &dekclient.StartReencryptionRequest{FromVersion: 0, ToVersion: maxInt, BatchSize: maxInt32})
+		require.NoError(t, err)
+		assert.Equal(t, uint64(0), started.GetFromVersion())
+		assert.Equal(t, uint64(maxInt), started.GetToVersion())
+		assert.Equal(t, int32(maxInt32), started.GetBatchSize())
+
+		rotated.OldVersion, rotated.NewVersion = maxInt-1, maxInt
+		resp, err := client.RotateDEK(ctx, &dekclient.RotateDEKRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, maxInt-1, resp.OldVersion)
+		assert.Equal(t, maxInt, resp.NewVersion)
+	})
+
+	t.Run("PastTheLimit", func(t *testing.T) {
+		listed, started = nil, nil
+		for _, limit := range []int{-1, maxInt32 + 1} {
+			_, err := client.ListDEKs(ctx, &dekclient.ListDEKsRequest{Limit: limit})
+			assert.Equal(t, ErrDEKValueOutOfRange{Field: "limit", Value: strconv.Itoa(limit)}, err)
+		}
+		assert.Nil(t, listed, "a refused list is not sent")
+
+		for _, tc := range []struct {
+			req  dekclient.StartReencryptionRequest
+			want ErrDEKValueOutOfRange
+		}{
+			{dekclient.StartReencryptionRequest{FromVersion: -1}, ErrDEKValueOutOfRange{Field: "from version", Value: "-1"}},
+			{dekclient.StartReencryptionRequest{ToVersion: -1}, ErrDEKValueOutOfRange{Field: "to version", Value: "-1"}},
+			{dekclient.StartReencryptionRequest{BatchSize: -1}, ErrDEKValueOutOfRange{Field: "batch size", Value: "-1"}},
+			{dekclient.StartReencryptionRequest{BatchSize: maxInt32 + 1}, ErrDEKValueOutOfRange{Field: "batch size", Value: "2147483648"}},
+		} {
+			_, err := client.StartReencryption(ctx, &tc.req)
+			assert.Equal(t, tc.want, err)
+		}
+		assert.Nil(t, started, "a refused re-encryption is not sent")
+
+		past := uint64(maxInt) + 1
+		rotated.OldVersion, rotated.NewVersion = past, 1
+		_, err := client.RotateDEK(ctx, &dekclient.RotateDEKRequest{})
+		assert.Equal(t, ErrDEKValueOutOfRange{Field: "old version", Value: strconv.FormatUint(past, 10)}, err)
+		rotated.OldVersion, rotated.NewVersion = 1, past
+		_, err = client.RotateDEK(ctx, &dekclient.RotateDEKRequest{})
+		assert.Equal(t, ErrDEKValueOutOfRange{Field: "new version", Value: strconv.FormatUint(past, 10)}, err)
+		assert.EqualError(t, err, "dek new version "+strconv.FormatUint(past, 10)+" is out of range")
+	})
 }
