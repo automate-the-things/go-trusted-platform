@@ -212,8 +212,8 @@ new code uses service sections.
 | `ErrPipelineBridgeMissing` | the runtime names no bridge |
 | `ErrPipelineOwned{Bridge, Owner}` | another gateway's pipeline holds the bridge; two owners would replace each other's table-0 flow silently |
 | `ErrPipelineTerminalUnknown{Terminal}` | not `normal` or `overlay` |
-| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back |
-| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal; the record is kept so a retry can finish |
+| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back. When the bridge refuses the old `fail_mode`, the error is `ErrRollbackIncomplete` with both causes, and the next `RemovePipeline` restores it |
+| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal, a refused `fail_mode` restore included; the record is kept so a retry can finish |
 | `ErrPipelineOwnerReadFailed{Bridge, Cause}` | `ReadPipelineOwner` could not read `external_ids` |
 
 `Gateway.Start` surfaces the first as `ErrStartupFailed{Phase: "pipeline"}`
