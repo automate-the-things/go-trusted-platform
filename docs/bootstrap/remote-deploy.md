@@ -11,6 +11,18 @@ the default, or QUIC to the deploy agent
 (`pkg/bootstrap/deployer/quicagent`), the default in a FIPS process and the
 only transport allowed there.
 
+## Decided, not built yet
+
+The deployer host is reached by the deploy agent only (the project owner's decision,
+company rulings 2132, 2413 and 2414). [Plan 4523](../plans/4523.md) builds it:
+
+- The agent serves a fixed list of named steps. No request carries a command.
+- The agent listens for a stated time while a site is set up, and not after it.
+- The agent comes in a signed package of the platform's, installed at the host's
+  own console.
+- The SSH transport and its keys in `bootstrap.yaml` leave once this way has
+  passed its acceptance test. Until then both transports work as this page says.
+
 ## The seam
 
 `pkg/bootstrap/deployer/types.go` exports two interfaces:
@@ -185,4 +197,5 @@ above holds in every build.
 ## Out of scope
 
 - Certificate renewal and revocation for the agent and the deployer.
-- Installing the agent over the network, baking it into an OS image, or a package (deb, apk).
+- Installing the agent over the network. A signed package (deb, apk) is planned
+  ([plan 4523](../plans/4523.md)).
