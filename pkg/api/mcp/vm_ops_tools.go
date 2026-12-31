@@ -242,11 +242,15 @@ func (r *ToolRegistry) executeVMDiskAttach(ctx context.Context, args map[string]
 	if path == "" {
 		return nil, ErrVMDiskPathRequired
 	}
+	sizeGB, err := optionalUint64Arg(args, "size_gb")
+	if err != nil {
+		return nil, err
+	}
 	spec := VMDiskAttachSpec{
 		ID:       getString(args, "disk_id"),
 		Path:     path,
 		Bus:      getString(args, "bus"),
-		SizeGB:   uint64(getInt64(args, "size_gb")),
+		SizeGB:   sizeGB,
 		Readonly: getBool(args, "readonly"),
 	}
 	result, err := p.VMDiskAttach(ctx, vmID, spec)
@@ -338,7 +342,11 @@ func (r *ToolRegistry) executeVMMigrate(ctx context.Context, args map[string]int
 	if dest == "" {
 		return nil, ErrVMMigrateDestinationRequired
 	}
-	result, err := p.VMMigrate(ctx, vmID, dest, getBool(args, "live"), uint64(getInt64(args, "bandwidth_mbps")))
+	bandwidthMbps, err := optionalUint64Arg(args, "bandwidth_mbps")
+	if err != nil {
+		return nil, err
+	}
+	result, err := p.VMMigrate(ctx, vmID, dest, getBool(args, "live"), bandwidthMbps)
 	if err != nil {
 		return nil, err
 	}
