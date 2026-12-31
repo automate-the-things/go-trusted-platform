@@ -3,6 +3,7 @@ package quicbaas
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
@@ -645,6 +646,86 @@ func TestCoverage964_LoadAll_PropagatesGetFailure(t *testing.T) {
 	_, err := d.ScanByCompoundIndex(ctx, "Status+Serial", []interface{}{""}, "", "z")
 	var desErr trustedca.DAODeserializationFailedError
 	require.ErrorAs(t, err, &desErr)
+}
+
+// pagedStore answers a listing in key order, pageSize keys at a time, as the
+// object store does.
+type pagedStore struct {
+	*recordingStore
+	pageSize int
+	// stuck makes every page name this cursor as the next one.
+	stuck *string
+	calls int
+}
+
+func (s *pagedStore) ListObjects(ctx context.Context, req *objectstorage.ListObjectsRequest) (*objectstorage.ListObjectsResponse, error) {
+	s.calls++
+	all, err := s.recordingStore.ListObjects(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(all.Objects))
+	for _, obj := range all.Objects {
+		if obj.Key > req.Cursor {
+			keys = append(keys, obj.Key)
+		}
+	}
+	slices.Sort(keys)
+	resp := &objectstorage.ListObjectsResponse{}
+	if len(keys) > s.pageSize {
+		keys = keys[:s.pageSize]
+		resp.HasMore = true
+		resp.NextCursor = keys[len(keys)-1]
+	}
+	if s.stuck != nil {
+		resp.HasMore = true
+		resp.NextCursor = *s.stuck
+	}
+	for _, key := range keys {
+		resp.Objects = append(resp.Objects, &objectstorage.ObjectSummary{Key: key})
+	}
+	return resp, nil
+}
+
+// TestGenericDAO_ListsEveryPage checks that a listing the object store splits
+// into pages is read to its end, in the DAO's tenant and prefix.
+func TestGenericDAO_ListsEveryPage(t *testing.T) {
+	store := &pagedStore{recordingStore: newRecordingStore(), pageSize: 2}
+	d := newCompoundDAO(store)
+	ctx := context.Background()
+	for id := uint64(1); id <= 5; id++ {
+		require.NoError(t, d.Save(ctx, &compoundEntity{ID: id, Status: "valid"}))
+	}
+
+	page, err := d.Page(ctx, pq(1, 10))
+	require.NoError(t, err)
+	assert.Equal(t, 5, page.Total)
+	assert.ElementsMatch(t, []uint64{1, 2, 3, 4, 5}, entityIDs(page.Entities))
+	assert.Equal(t, 3, store.calls)
+	assert.Equal(t, "acme:compound/", store.lastList.Prefix)
+	assert.Equal(t, "tenant-a", store.lastList.TenantID)
+
+	count, err := d.CountByIndex(ctx, "Status", "valid")
+	require.NoError(t, err)
+	assert.Equal(t, 5, count)
+}
+
+// TestGenericDAO_ListRefusesACursorThatDoesNotAdvance checks that a listing
+// which cannot be read to its end is an error, not a short list or a loop.
+func TestGenericDAO_ListRefusesACursorThatDoesNotAdvance(t *testing.T) {
+	for name, cursor := range map[string]string{"repeated": "acme:compound/1", "missing": ""} {
+		t.Run(name, func(t *testing.T) {
+			store := &pagedStore{recordingStore: newRecordingStore(), pageSize: 2, stuck: &cursor}
+			d := newCompoundDAO(store)
+			require.NoError(t, d.Save(context.Background(), &compoundEntity{ID: 1}))
+
+			_, err := d.Page(context.Background(), pq(1, 10))
+
+			var listErr ListOperationError
+			require.ErrorAs(t, err, &listErr)
+			assert.Equal(t, "compound", listErr.EntityType)
+		})
+	}
 }
 
 func TestCoverage964_ListFailurePropagates(t *testing.T) {
