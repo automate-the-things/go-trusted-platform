@@ -952,10 +952,8 @@ func (s *SDNService) CreateVLAN(ctx context.Context, req *platformv1.CreateVLANR
 	client := s.getOVSClient()
 
 	// Configure VLAN on the specified ports without holding the lock
-	for _, portName := range config.GetPorts() {
-		if err := client.SetPortVLAN(ctx, portName, int64(config.GetVlanId())); err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set VLAN on port %s: %v", portName, err))
-		}
+	if err := setPortVLANs(ctx, client, config.GetPorts(), int64(config.GetVlanId())); err != nil {
+		return nil, err
 	}
 
 	// Track the VLAN under write lock
@@ -3461,6 +3459,52 @@ func ovsCallError(msg string, err error) error {
 		return status.Errorf(codes.Unavailable, "%s: %v", msg, err)
 	}
 	return status.Errorf(codes.Internal, "%s: %v", msg, err)
+}
+
+// vlanRollbackTimeout bounds the switch calls that undo a failed CreateVLAN.
+const vlanRollbackTimeout = 10 * time.Second
+
+// setPortVLANs gives every port the VLAN tag. When one port fails, the ports
+// before it get back the tag they had, and the error names each port that
+// could not be put back.
+func setPortVLANs(ctx context.Context, client ovs.ClientInterface, ports []string, tag int64) error {
+	previous := make([]int64, 0, len(ports))
+	for _, portName := range ports {
+		var before int64
+		port, err := client.GetPort(ctx, portName)
+		if err == nil {
+			before = port.Tag
+			err = client.SetPortVLAN(ctx, portName, tag)
+		}
+		if err != nil {
+			msg := "failed to set VLAN on port " + portName
+			if kept := restorePortVLANs(ctx, client, ports[:len(previous)], previous); len(kept) > 0 {
+				msg += fmt.Sprintf(" (VLAN %d is still set on %s)", tag, strings.Join(kept, ", "))
+			}
+			if errors.Is(err, ovs.ErrPortNotFound) {
+				return status.Errorf(codes.NotFound, "%s: %v", msg, err)
+			}
+			return ovsCallError(msg, err)
+		}
+		previous = append(previous, before)
+	}
+	return nil
+}
+
+// restorePortVLANs sets each port back to its previous tag, last port first,
+// and returns the ports it could not set back.
+func restorePortVLANs(ctx context.Context, client ovs.ClientInterface, ports []string, previous []int64) []string {
+	// The request's end may be what failed the call.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vlanRollbackTimeout)
+	defer cancel()
+
+	var kept []string
+	for i := len(ports) - 1; i >= 0; i-- {
+		if err := client.SetPortVLAN(ctx, ports[i], previous[i]); err != nil {
+			kept = append(kept, ports[i])
+		}
+	}
+	return kept
 }
 
 // Helper conversion functions
