@@ -124,6 +124,10 @@ type Config struct {
 	// Ignored for other transports.
 	UnixSocket string `yaml:"unix-socket" json:"unix_socket" mapstructure:"unix-socket"`
 
+	// Pool sizes the connection pool of the grpc transport. Nil keeps the
+	// SDK's single connection; Validate refuses it on any other transport.
+	Pool *PoolConfig `yaml:"pool,omitempty" json:"pool,omitempty" mapstructure:"pool"`
+
 	// StorageBackend specifies the storage backend type:
 	//   - "memory": In-memory storage, no persistence (testing/ephemeral workloads)
 	//   - "file": Simple file-based storage (development/low-volume)
@@ -619,6 +623,22 @@ func (c *Config) ToQuicBaaSConfig() *quicbaas.ServerFullConfig {
 	return cfg
 }
 
+// PoolConfig sizes the connection pool of the grpc transport. A section needs
+// both connection counts: the client refuses to start with one the SDK cannot
+// build a pool from.
+type PoolConfig struct {
+	// MinConnections is the minimum number of connections to maintain.
+	MinConnections int `yaml:"min-connections" json:"min_connections" mapstructure:"min-connections"`
+
+	// MaxConnections is the maximum number of connections in the pool.
+	MaxConnections int `yaml:"max-connections" json:"max_connections" mapstructure:"max-connections"`
+
+	// MaxIdleTime is the maximum time a connection can be idle before
+	// closing. Validate refuses any value but zero: the SDK pool has no idle
+	// limit.
+	MaxIdleTime time.Duration `yaml:"max-idle-time,omitempty" json:"max_idle_time,omitempty" mapstructure:"max-idle-time"`
+}
+
 // SelfServiceRegistrationConfig is the platform's carrier for the
 // canonical iam.self_service_registration flag. Only Enabled is
 // consumed today; the remaining upstream sub-keys
@@ -748,6 +768,10 @@ func (c *Config) Validate() error {
 		return ErrInvalidConfig{Field: "RequestTimeout", Reason: "request timeout must be positive"}
 	}
 
+	if err := c.validatePool(); err != nil {
+		return err
+	}
+
 	// Validate transport-specific requirements
 	switch c.Transport {
 	case TransportEmbedded:
@@ -773,6 +797,29 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+// validatePool refuses a pool section the configured transport would ignore,
+// and an idle limit, which the SDK pool does not have.
+func (c *Config) validatePool() error {
+	if c.Pool == nil {
+		return nil
+	}
+	if c.Transport != TransportGRPC {
+		return ErrInvalidConfig{Field: "Pool", Reason: fmt.Sprintf("a pool is supported by the grpc transport only, not %s", c.Transport)}
+	}
+	if c.Pool.MaxIdleTime != 0 {
+		return ErrInvalidConfig{Field: "Pool.MaxIdleTime", Reason: "max-idle-time is not supported by the go-quicbaas SDK"}
+	}
+	return nil
+}
+
+// grpcOptions returns the SDK options only the grpc transport takes.
+func (c *Config) grpcOptions() []quicbaas.Option {
+	if c.Pool == nil {
+		return nil
+	}
+	return []quicbaas.Option{quicbaas.WithConnectionPool(c.Pool.MinConnections, c.Pool.MaxConnections)}
 }
 
 // validateEmbeddedConfig validates configuration for embedded mode.

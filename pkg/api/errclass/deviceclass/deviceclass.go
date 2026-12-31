@@ -74,8 +74,8 @@ func isInvalidID(err error) bool {
 	return errors.Is(err, device.ErrInvalidDeviceID) || errors.As(err, &profileID)
 }
 
-// isValidation reports whether err is one of the typed refusals the profile
-// service returns for a profile the caller must correct.
+// isValidation reports whether err is one of the typed refusals the device or
+// the profile service returns for a request the caller must correct.
 func isValidation(err error) bool {
 	var (
 		vlans       device.ErrProfileVLANsNotDistinct
@@ -84,8 +84,10 @@ func isValidation(err error) bool {
 		diceID      entities.ErrInvalidDICEDeviceID
 		fwHash      entities.ErrInvalidGoldenFWHash
 		deviceClass entities.ErrInvalidDeviceClass
+		networkPort device.ErrNetworkPortNotAssignable
 	)
 	return errors.As(err, &vlans) ||
+		errors.As(err, &networkPort) ||
 		errors.As(err, &retired) ||
 		errors.As(err, &tlsName) ||
 		errors.As(err, &diceID) ||

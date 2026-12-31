@@ -135,7 +135,8 @@ type DeviceInfo struct {
 
 	// IDevIDFingerprint is the lower-case hex SHA-256 of the device's IDevID
 	// certificate (DER), stored at enrolment. The install-completion webhook
-	// verifies its caller's mTLS leaf against it (ruling 70, ruling 673).
+	// verifies its caller's mTLS leaf against it, so a device can report
+	// completion only for itself.
 	IDevIDFingerprint string `json:"idevid_fingerprint,omitempty" yaml:"idevid_fingerprint,omitempty"`
 
 	// CurrentVLAN is the VLAN the device is currently assigned to

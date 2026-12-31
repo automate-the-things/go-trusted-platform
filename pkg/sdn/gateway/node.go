@@ -43,7 +43,7 @@ const (
 	ServicePXE          = "pxe"
 	ServiceLoadBalancer = "load-balancer"
 	ServiceNAT          = "nat"
-	// ServiceNAT64 is the stateful NAT64 translator (#601, ruling R6).
+	// ServiceNAT64 is the stateful NAT64 translator (#601).
 	ServiceNAT64 = "nat64"
 	// ServiceRIB is the one writer of kernel routes and rules
 	// (pkg/sdn/gateway/rib). EnabledServices enables it with a service that
@@ -59,9 +59,10 @@ const (
 	// It runs over the assembly's VPNRuntime; without one it is refused.
 	ServiceManagementVPN = "management-vpn"
 	// ServiceVPNWireGuard is the management VPN's WireGuard data plane, run
-	// by its own supervised `wireguard` process (ruling 942): it owns the
-	// hub device and serves VPNPlaneService. EnabledServices enables it with
-	// the management VPN when its data-planes offer wireguard (#1698).
+	// by its own supervised `wireguard` process, so the privilege to program
+	// the hub device stays out of the VPN process that faces the clients. It
+	// owns the hub device and serves VPNPlaneService. EnabledServices enables
+	// it with the management VPN when its data-planes offer wireguard (#1698).
 	ServiceVPNWireGuard = "vpn-wireguard"
 	// ServiceInspection is the inspection of a tenant's outbound TLS
 	// (docs/gateway-inspection/). It runs the backend the assembly injects;

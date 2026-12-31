@@ -28,7 +28,7 @@ const (
 
 // AddPort adds a port to a bridge
 func (c *Client) AddPort(ctx context.Context, bridgeName, portName string) (*Port, error) {
-	return c.AddPortWithType(ctx, bridgeName, portName, "")
+	return c.AddPortWithType(ctx, bridgeName, portName, "", nil)
 }
 
 // interfaceTypes are the Interface table type values Open vSwitch implements
@@ -45,8 +45,9 @@ var interfaceTypes = map[string]bool{
 // AddPortWithType adds a port to a bridge whose single interface has the
 // given Open vSwitch type, written in the same transaction that creates it:
 // an "internal" port never exists, even briefly, as a system interface that
-// would attach a kernel device of the same name.
-func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*Port, error) {
+// would attach a kernel device of the same name. The port's external IDs are
+// part of that transaction too.
+func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*Port, error) {
 	if !interfaceTypes[ifType] {
 		return nil, &ErrInvalidPortType{Type: ifType}
 	}
@@ -80,6 +81,9 @@ func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifTy
 	portRow := map[string]interface{}{
 		"name":       portName,
 		"interfaces": NamedUUID{NamedUUID: "new_interface"},
+	}
+	if len(externalIDs) > 0 {
+		portRow["external_ids"] = MarshalMap(externalIDs)
 	}
 	portInsert := NewInsertOperation(portTable, portRow, "new_port")
 
@@ -232,6 +236,38 @@ func (c *Client) DeletePort(ctx context.Context, bridgeName, portName string) er
 	return nil
 }
 
+// DeletePortByUUID removes the port with this UUID from the named bridge in one
+// transaction that matches both, so a port re-created under the same name, or
+// one moved to another bridge, stays. Open vSwitch drops the port and its
+// interfaces with the bridge's reference to them.
+func (c *Client) DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portUUID == "" {
+		return ErrUUIDRequired
+	}
+
+	port := []interface{}{"uuid", portUUID}
+	results, err := c.Transact(ctx, NewMutateOperation(
+		bridgeTable,
+		[]Condition{NewCondition("name", "==", bridgeName), NewCondition("ports", "includes", port)},
+		[]Mutation{NewMutation("ports", "delete", port)},
+	))
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete port", Err: err}
+	}
+	if updatedRow(results, 0) {
+		return nil
+	}
+
+	// Nothing matched: the bridge is gone, or it does not have the port.
+	if _, err := c.GetBridge(ctx, bridgeName); err != nil {
+		return err
+	}
+	return ErrPortNotFound
+}
+
 // GetPort retrieves a port by name
 func (c *Client) GetPort(ctx context.Context, name string) (*Port, error) {
 	if name == "" {
@@ -266,6 +302,11 @@ func (c *Client) ListPorts(ctx context.Context, bridgeName string) ([]*Port, err
 	for _, portUUID := range bridge.Ports {
 		// Select port by UUID
 		rows, err := c.Select(ctx, portTable, []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", portUUID})}, nil)
+		if isConnectionLoss(err) {
+			// Every later read fails too: a partial list would pass for
+			// the whole one.
+			return nil, err
+		}
 		if err != nil || len(rows) == 0 {
 			continue
 		}

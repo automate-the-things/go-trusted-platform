@@ -924,6 +924,7 @@ var gatedProbes = []struct {
 	{"idevid generate", http.MethodPost, "/api/v1/idevid/generate"},
 	{"idevid delete", http.MethodDelete, "/api/v1/idevid"},
 	{"idevid install certificate", http.MethodPost, "/api/v1/idevid/certificate"},
+	{"idevid certificate chain", http.MethodGet, "/api/v1/idevid/chain"},
 	{"idevid create ldevid", http.MethodPost, "/api/v1/idevid/ldevid"},
 	{"idevid key delete, daemon path", http.MethodDelete, "/api/v1/tpm/idevid"},
 	{"iak key delete, daemon path", http.MethodDelete, "/api/v1/tpm/iak"},

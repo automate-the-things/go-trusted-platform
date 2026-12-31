@@ -17,7 +17,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -292,7 +294,7 @@ func (c *Client) handleRequest(req callRequest) {
 	// Encode (write) the request to the socket
 	if err := c.encoder.Encode(rpcReq); err != nil {
 		c.markDisconnected()
-		req.result <- callResult{err: &WrappedError{Msg: "failed to send request", Err: err}}
+		req.result <- callResult{err: &WrappedError{Msg: "failed to send request", Err: connectionError(err)}}
 		return
 	}
 
@@ -303,7 +305,7 @@ func (c *Client) handleRequest(req callRequest) {
 	if hasDeadline {
 		if err := c.conn.SetReadDeadline(deadline); err != nil {
 			c.markDisconnected()
-			req.result <- callResult{err: &WrappedError{Msg: "failed to set read deadline", Err: err}}
+			req.result <- callResult{err: &WrappedError{Msg: "failed to set read deadline", Err: connectionError(err)}}
 			return
 		}
 	}
@@ -314,7 +316,7 @@ func (c *Client) handleRequest(req callRequest) {
 		if c.conn != nil {
 			if deadlineErr := c.conn.SetReadDeadline(time.Time{}); deadlineErr != nil {
 				c.markDisconnected()
-				req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: deadlineErr}}
+				req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: connectionError(deadlineErr)}}
 				return
 			}
 		}
@@ -325,7 +327,7 @@ func (c *Client) handleRequest(req callRequest) {
 			return
 		}
 		c.markDisconnected()
-		req.result <- callResult{err: &WrappedError{Msg: "failed to read response", Err: err}}
+		req.result <- callResult{err: &WrappedError{Msg: "failed to read response", Err: connectionError(err)}}
 		return
 	}
 
@@ -333,7 +335,7 @@ func (c *Client) handleRequest(req callRequest) {
 	if hasDeadline && c.conn != nil {
 		if err := c.conn.SetReadDeadline(time.Time{}); err != nil {
 			c.markDisconnected()
-			req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: err}}
+			req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: connectionError(err)}}
 			return
 		}
 	}
@@ -346,6 +348,22 @@ func (c *Client) handleRequest(req callRequest) {
 	}
 
 	req.result <- callResult{response: &response}
+}
+
+// connectionError adds ErrConnectionClosed to the failure of a socket, so a
+// caller can tell a lost connection from an answer it cannot decode.
+func connectionError(err error) error {
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+		return &SentinelCauseError{Sentinel: ErrConnectionClosed, Cause: err}
+	}
+	return err
+}
+
+// isConnectionLoss reports whether err is a connection that failed or closed.
+func isConnectionLoss(err error) bool {
+	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, ErrConnectionFailed)
 }
 
 // markDisconnected sets the client state to disconnected. Safe to call from

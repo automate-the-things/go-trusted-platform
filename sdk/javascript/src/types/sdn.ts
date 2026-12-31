@@ -825,6 +825,173 @@ export interface GetFlowStatsResponse {
 }
 
 // =============================================================================
+// Network Topology Types
+// =============================================================================
+
+/**
+ * Whether a host answered. A host that does not answer is a member of the
+ * cluster whose record is absent or more than 90 seconds old; it has what its
+ * last record had.
+ */
+export type TopologyHostState =
+  | 'TOPOLOGY_HOST_STATE_UNSPECIFIED'
+  | 'TOPOLOGY_HOST_STATE_ANSWERING'
+  | 'TOPOLOGY_HOST_STATE_NOT_ANSWERING';
+
+/**
+ * What makes a link: a pair of patch ports, a tunnel port of the switch, or a
+ * tunnel of the platform's overlay
+ */
+export type TopologyLinkKind =
+  | 'TOPOLOGY_LINK_KIND_UNSPECIFIED'
+  | 'TOPOLOGY_LINK_KIND_PATCH'
+  | 'TOPOLOGY_LINK_KIND_TUNNEL'
+  | 'TOPOLOGY_LINK_KIND_OVERLAY';
+
+/**
+ * State of a link. Unspecified: the switch does not tell. Down: one of the
+ * ends is down. Open: one end only is known.
+ */
+export type TopologyLinkState =
+  | 'TOPOLOGY_LINK_STATE_UNSPECIFIED'
+  | 'TOPOLOGY_LINK_STATE_UP'
+  | 'TOPOLOGY_LINK_STATE_DOWN'
+  | 'TOPOLOGY_LINK_STATE_OPEN';
+
+/**
+ * A port and what is behind it
+ */
+export interface TopologyPort {
+  /** Port ID */
+  id: string;
+  /** Port name */
+  name: string;
+  /** Open vSwitch interface type (system, internal, patch, vxlan, ...), or "bond" */
+  type: string;
+  /** Port status */
+  status: PortStatus;
+  /** Access VLAN, 0 when the port has none */
+  vlan: number;
+  /** Instance behind the port, empty when the port names none */
+  instanceId: string;
+  /** Kind of the instance: "vm", "container" or "device" */
+  instanceKind: string;
+  /** Tenant of the port, empty when the port names none */
+  tenantId: string;
+}
+
+/**
+ * A bridge with its ports
+ */
+export interface TopologyBridge {
+  /** Bridge ID */
+  id: string;
+  /** Bridge name */
+  name: string;
+  /** Ports */
+  ports: TopologyPort[];
+  /** Number of ports; absent for a caller outside the system tenant */
+  portCount?: number;
+  /** Number of flows; absent for a caller outside the system tenant */
+  flowCount?: number;
+}
+
+/**
+ * One host's part of the network
+ */
+export interface TopologyHost {
+  /** Cluster node ID, or the host's name when it is in no cluster */
+  id: string;
+  /** Host name; empty for a caller outside the system tenant */
+  name: string;
+  /** Whether the host answered */
+  state: TopologyHostState;
+  /** When the host's switch was read; null for a host that has no record */
+  readAt?: string | null;
+  /** Bridges */
+  bridges: TopologyBridge[];
+}
+
+/**
+ * One end of a link
+ */
+export interface TopologyLinkEnd {
+  /** Host ID */
+  hostId: string;
+  /** Bridge name */
+  bridge: string;
+  /** Port name */
+  port: string;
+  /** A tunnel's end address; empty for a caller outside the system tenant */
+  address: string;
+}
+
+/**
+ * A link between two ends
+ */
+export interface TopologyLink {
+  /** What makes the link */
+  kind: TopologyLinkKind;
+  /** The tunnel's segment (VNI or key), 0 when it has none */
+  segment: number;
+  /** State */
+  state: TopologyLinkState;
+  /** A known end */
+  a: TopologyLinkEnd;
+  /** The other end. On an open link it holds only what `a` says of it. */
+  b: TopologyLinkEnd;
+}
+
+/**
+ * The page of hosts a topology holds
+ */
+export interface NetworkTopologyPage {
+  /** Current page */
+  page: number;
+  /** Page size */
+  pageSize: number;
+  /** Total pages */
+  totalPages: number;
+  /** Total hosts (uint64: a decimal string in protojson) */
+  totalItems: string;
+}
+
+/**
+ * A snapshot of the network as it is built
+ */
+export interface NetworkTopology {
+  /** Hosts of the page */
+  hosts: TopologyHost[];
+  /** Links with an end on one of the hosts */
+  links: TopologyLink[];
+  /** Page of hosts */
+  pagination: NetworkTopologyPage;
+}
+
+/**
+ * Get network topology request. It pages by host; without a page size the
+ * answer holds every host.
+ */
+export interface GetNetworkTopologyRequest {
+  /** Page number, from 1 */
+  page?: number;
+  /** Hosts on a page */
+  pageSize?: number;
+  /** Order of the hosts: by ID when absent */
+  sortBy?: 'id' | 'name';
+  /** With `sortBy`: ascending order. The server sorts descending without it. */
+  ascending?: boolean;
+}
+
+/**
+ * Get network topology response
+ */
+export interface GetNetworkTopologyResponse {
+  /** Topology */
+  topology: NetworkTopology;
+}
+
+// =============================================================================
 // Network Zone Types
 // =============================================================================
 //

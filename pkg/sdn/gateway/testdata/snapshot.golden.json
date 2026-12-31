@@ -152,7 +152,7 @@
   },
   "firewall": {
     "active": true,
-    "flow_count": 25,
+    "flow_count": 27,
     "last_reconcile": "2026-09-08T22:29:00Z",
     "ct_zones": {
       "backup": 43027,

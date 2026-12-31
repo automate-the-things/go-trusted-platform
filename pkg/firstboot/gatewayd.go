@@ -25,6 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // gatewaydOpenRCScript is the OpenRC init script for gatewayd on Alpine
@@ -212,7 +213,7 @@ func (e *Executor) installGatewaydService(platformConfig []byte) error {
 	return installGatewaydServiceAt(platformConfig, gatewaydInstallPaths{
 		configDir:  gatewaydConfigDir,
 		initScript: gatewaydInitScript,
-	}, fileExists, hostCommand, e.logInfo, e.logWarn)
+	}, util.FileExists, hostCommand, e.logInfo, e.logWarn)
 }
 
 // gatewaydInstallPaths are the two locations the install writes. keepConfig
@@ -221,11 +222,6 @@ type gatewaydInstallPaths struct {
 	configDir  string
 	initScript string
 	keepConfig bool
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // installGatewaydServiceAt is installGatewaydService with every host

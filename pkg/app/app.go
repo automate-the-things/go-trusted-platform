@@ -99,6 +99,8 @@ import (
 
 var (
 	ErrMissingEKWithoutEnabledCA        = errors.New("trusted-platform: EK certificate not found and unable to generate because the certificate authority is not enabled")
+	errDNSSECNoFactory                  = errors.New("DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
+	errDNSSECNoSDKClient                = errors.New("DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
 	ErrInvalidLocalAttestationSignature = errors.New("trusted-platform: local attestation signature verification failed")
 
 	EnvDev     Environment = "dev"
@@ -680,6 +682,12 @@ type App struct {
 	HardwareModel        string `yaml:"hardware-model,omitempty" json:"hardware_model,omitempty" mapstructure:"hardware-model"`
 	HardwarePartNumber   string `yaml:"hardware-part-number,omitempty" json:"hardware_part_number,omitempty" mapstructure:"hardware-part-number"`
 
+	// SeedTrustKey is the path of the PEM file with the public key, or the
+	// two keys of a hybrid, a node checks its seed against. It is the loaded
+	// form of installer.Config's key of the same name; the installer signs
+	// the digests into the kernel command line.
+	SeedTrustKey string `yaml:"seed-trust-key,omitempty" json:"seed_trust_key,omitempty" mapstructure:"seed-trust-key"`
+
 	// Enable TPM-based LUKS key sealing
 	EnableTPMSealing bool `yaml:"enable-tpm-sealing" json:"enable_tpm_sealing" mapstructure:"enable-tpm-sealing"`
 
@@ -1097,21 +1105,8 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, in
 
 	// NOTE: CA loading is intentionally NOT done here.
 	// Some commands require the platform not be fully initialized.
-	// Commands that need the CA (like webservice) should call LoadCA() explicitly.
+	// Commands that need the CA (like webservice) call LoadOrInitCA explicitly.
 	// This matches the original go-trusted-platform behavior.
-	// if app.CA == nil {
-	// 	if err := app.LoadCA(soPIN, userPIN); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if app.ACMEClient == nil {
-	// 	if err := app.InitACMEClient(); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if err := app.InitWebServices(); err != nil {
-	// 	return nil, err
-	// }
 
 	// Start the device liveness reporter LAST, once every fallible
 	// initialization step above has succeeded — starting it earlier
@@ -1846,19 +1841,7 @@ func (app *App) StartDNS() error {
 	// here — extracting a helper is overkill for two call sites
 	// that use slightly different error propagation (one returns the
 	// error, this one logs and continues).
-	if app.DNSConfig.DNSSEC != nil && app.DNSConfig.DNSSEC.Enabled && dns.KeyStore == nil {
-		if dbFactory == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
-		} else if sdkClient := dbFactory.Client().SDK(); sdkClient == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
-		} else if ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient); err != nil {
-			app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
-		} else if setErr := dns.SetDNSSECKeyStore(ks); setErr != nil {
-			app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", setErr)
-		} else {
-			app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
-		}
-	}
+	app.publishDNSSECKeyStore(dbFactory)
 
 	// Ensure zones carry the global tenant identifier. DNSSEC signing
 	// requires a non-empty TenantID on every zone; config-loaded zones
@@ -1888,6 +1871,34 @@ func (app *App) StartDNS() error {
 	}
 
 	return dns.Run(Name, Version, app.Logger, app.DNSConfig)
+}
+
+// publishDNSSECKeyStore gives the DNS plugin the key store it signs zones
+// with, when DNSSEC is enabled and none is published yet. A failure is logged
+// and the start goes on; CoreDNS then fails to load the signed zones.
+func (app *App) publishDNSSECKeyStore(dbFactory *quicbaas.Factory) {
+	if app.DNSConfig.DNSSEC == nil || !app.DNSConfig.DNSSEC.Enabled || dns.KeyStore != nil {
+		return
+	}
+	if dbFactory == nil {
+		app.Logger.Error(errDNSSECNoFactory)
+		return
+	}
+	sdkClient := dbFactory.Client().SDK()
+	if sdkClient == nil {
+		app.Logger.Error(errDNSSECNoSDKClient)
+		return
+	}
+	ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient)
+	if err != nil {
+		app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
+		return
+	}
+	if err := dns.SetDNSSECKeyStore(ks); err != nil {
+		app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", err)
+		return
+	}
+	app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
 }
 
 // Returns the platform publicly routable Fully Qualified Domain Name
@@ -1975,6 +1986,7 @@ func (app *App) GetInstallerConfig() (*installer.Config, error) {
 		HardwareManufacturer:  app.HardwareManufacturer,
 		HardwareModel:         app.HardwareModel,
 		HardwarePartNumber:    app.HardwarePartNumber,
+		SeedTrustKey:          app.SeedTrustKey,
 		Target:                app.InstallTarget,
 		Boot:                  app.BootConfig,
 	}, nil
@@ -2005,6 +2017,7 @@ func (app *App) SetInstallerConfig(cfg *installer.Config) {
 	app.HardwareManufacturer = hw.Manufacturer
 	app.HardwareModel = hw.Model
 	app.HardwarePartNumber = hw.PartNumber
+	app.SeedTrustKey = cfg.SeedTrustKey
 }
 
 // WebService returns a webservice config by name, or nil if not found
