@@ -13,18 +13,17 @@
 
 //go:build integration
 
-// Package iso provides multi-protocol integration tests for ISO services.
-// These tests verify that ISO operations work consistently across all protocol adapters
-// (CLI, REST, gRPC, QUIC, MCP, Unix) using a unified ISOCommands interface.
+// Package iso provides integration tests for ISO services.
+// These tests verify the ISO operations of platformctl through the CLI adapter of
+// the ISOCommands interface.
 //
 // Run tests via:
 //
 //	make integration-test-iso
 //
-// The multiprotocol pattern enables:
-//   - Testing all protocols against the same test scenarios
-//   - Ensuring API consistency across transport layers
-//   - Easy addition of new protocol adapters
+// The scenarios are written against the ISOCommands interface, so an adapter for
+// another protocol runs them unchanged. Only the CLI adapter exists: no adapter
+// for REST, gRPC, QUIC, MCP or Unix does, and no scenario here covers them.
 package iso
 
 import (
@@ -49,21 +48,15 @@ import (
 // Multi-Protocol Test Entry Point
 // =============================================================================
 
-// TestISOMultiProtocol runs the complete ISO test suite against all protocol adapters.
-// Each adapter implements the ISOCommands interface, enabling unified testing across
-// CLI, REST, gRPC, QUIC, MCP, and Unix protocols.
+// TestISOMultiProtocol runs the ISO test suite against each adapter of the
+// ISOCommands interface. The CLI adapter is the only one.
 func TestISOMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
 
-	// Get all protocol adapters that implement ISOCommands
+	// The protocol adapters that implement ISOCommands
 	adapters := []ISOCommands{
 		NewCLIAdapter(),
-		// NewRESTAdapter(),  // TODO: Implement
-		// NewGRPCAdapter(),  // TODO: Implement
-		// NewQUICAdapter(),  // TODO: Implement
-		// NewMCPAdapter(),   // TODO: Implement
-		// NewUnixAdapter(),  // TODO: Implement
 	}
 
 	gate := helpers.NewAdapterGate(t, "iso", helpers.AdapterNames(adapters)...)
