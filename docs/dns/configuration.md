@@ -75,7 +75,7 @@ dns:
     consistency-level: linearizable
 ```
 
-The other keys (`transport`, `address`, `unix-socket`, `raft-address`,
+The other keys (`transport`, `address`, `unix-socket`, `pool`, `raft-address`,
 `raft-listen-address`, `join-addresses`, `deployment-id`,
 `raft-tls-cert-file` / `-key-file` / `-ca-file`, `compression`, `sync-writes`,
 `request-timeout`, `startup-timeout`, `self-service-registration`, `vector`,

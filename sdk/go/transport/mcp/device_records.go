@@ -53,12 +53,15 @@ func buildDeviceCreateArgs(args interface{}) (map[string]interface{}, error) {
 		"attest_cert":  d.GetAttestCert(),
 		"signing_pub":  d.GetSigningPub(),
 		"hash_algo_id": d.GetHashAlgoId(),
+
+		"network_port_id": d.GetNetworkPortId(),
 	}, nil
 }
 
 // buildDeviceUpdateArgs builds the device_update tool arguments: the device
-// id and the two fields the tool changes. The tool keeps the stored value of
-// a field sent empty.
+// id, the two fields the tool changes and the network port, which the server
+// refuses when it is not the stored one. The tool keeps the stored value of a
+// field sent empty.
 func buildDeviceUpdateArgs(args interface{}) (map[string]interface{}, error) {
 	req, ok := args.(*platformv1.UpdateDeviceRequest)
 	if !ok {
@@ -67,6 +70,7 @@ func buildDeviceUpdateArgs(args interface{}) (map[string]interface{}, error) {
 	out := deviceIDArgs(req.GetDevice().GetId())
 	out["model"] = req.GetDevice().GetModel()
 	out["serial"] = req.GetDevice().GetSerial()
+	out["network_port_id"] = req.GetDevice().GetNetworkPortId()
 	return out, nil
 }
 

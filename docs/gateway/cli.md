@@ -34,6 +34,7 @@ BGP speaker.
 |---|---|
 | `gatewayd serve` | Run the gateway services and supervise their processes |
 | `gatewayd service run <process>` | Run one process of the process model; `gatewayd serve` starts it, an operator does not |
+| `gatewayd service cleanup <process>` | Remove what a stopped process left in the kernel |
 | `gatewayd version` | Print the version |
 
 Flags of every `gatewayd` command. None is required:
@@ -64,14 +65,37 @@ The process exits with an error if it cannot read the configuration file or if i
 hosts no enabled service. Every process except `wireguard` reads the file after it
 has dropped its privileges, so the service account must be able to read it.
 
+`gatewayd service cleanup <process>` removes what one stopped process left in the
+kernel. It runs with the privileges of that process and is safe to run again. An
+object that is already gone is no error.
+
+| Process | What the step removes |
+|---|---|
+| `datapath` | The virtual addresses and the tunnel state its inventories record |
+| `rib` | The routes and rules past their deadline. It exits with an error that names the time left while a deadline is still to come |
+| `wireguard` | The WireGuard hub interface |
+| `vpn` | Every peer it admitted. The `wireguard` process removes them; while that process is down, the step succeeds only when there is no hub interface |
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--ipc-socket` | string | `<process>.sock` in `process.runtime-dir` | Unix socket the process serves its control API on |
+| `--uid` | uint32 | `0` | User ID an unprivileged process drops to. `vpn` needs it |
+| `--gid` | uint32 | `0` | Group ID an unprivileged process drops to |
+
+The command exits with an error and removes nothing when the process still serves
+on its socket or has no clean-up step. Give it the `--config` and `--data-dir` of
+the stopped process, because they name the inventories.
+
 `gatewayd` is also a multi-call binary
 ([`supervisor.md`](supervisor.md#a-the-multi-call-binary)). Run through a link
 named `gatewayd-<process>`, it is `gatewayd service run <process>` followed by the
-arguments it was given. A `gatewayd-<name>` that names no process exits with an
+arguments it was given, and `gatewayd-<process> cleanup` is
+`gatewayd service cleanup <process>`. A `gatewayd-<name>` that names no process exits with an
 error before it reads any configuration.
 
 ```bash
 gatewayd serve --config /etc/gatewayd/config.yaml
+gatewayd service cleanup wireguard --config /etc/gatewayd/config.yaml
 gatewayd version
 ```
 

@@ -88,7 +88,7 @@ func TestNewIDevIDCommand(t *testing.T) {
 
 	// Verify subcommands are registered
 	subcommands := cmd.Commands()
-	assert.Len(t, subcommands, 7) // generate, info, delete, csr, install, cert, ldevid
+	assert.Len(t, subcommands, 8) // generate, info, delete, csr, install, cert, chain, ldevid
 
 	// Find all commands
 	var hasGenerate, hasInfo, hasDelete, hasCSR, hasInstall, hasCert bool

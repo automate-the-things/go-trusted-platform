@@ -3754,6 +3754,9 @@ command platformctl tpm idevid
 command platformctl tpm idevid certificate aliases=cert
   flag --help -h bool default="false"
 
+command platformctl tpm idevid chain
+  flag --help -h bool default="false"
+
 command platformctl tpm idevid csr
   flag --common-name string default=""
   flag --country string default=""

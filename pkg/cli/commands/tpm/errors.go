@@ -183,6 +183,15 @@ func (e ErrGetIDevIDCertificateFailed) Error() string {
 	return fmt.Sprintf("failed to get IDevID certificate: %s", e.Reason)
 }
 
+// ErrGetIDevIDChainFailed is returned when getting the IDevID certificate chain fails
+type ErrGetIDevIDChainFailed struct {
+	Reason string
+}
+
+func (e ErrGetIDevIDChainFailed) Error() string {
+	return fmt.Sprintf("failed to get IDevID certificate chain: %s", e.Reason)
+}
+
 // ErrGetIAKCertificateFailed is returned when getting IAK certificate fails
 type ErrGetIAKCertificateFailed struct {
 	Reason string

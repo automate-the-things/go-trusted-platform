@@ -16,6 +16,7 @@ package rib
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrNotStarted is returned for a call before Start has adopted the kernel's
@@ -81,3 +82,15 @@ func (e *ErrRetentionRecord) Error() string {
 }
 
 func (e *ErrRetentionRecord) Unwrap() error { return e.Cause }
+
+// ErrDeadlineToCome is returned by Cleanup for a producer that may still come
+// back for its routes.
+type ErrDeadlineToCome struct {
+	Producer Producer
+	// Left is the time until the producer's routes may be deleted.
+	Left time.Duration
+}
+
+func (e *ErrDeadlineToCome) Error() string {
+	return fmt.Sprintf("rib: the routes of producer %q stay until their deadline, %s from now", string(e.Producer), e.Left)
+}

@@ -25,9 +25,9 @@ import (
 const idevidServicePrefix = "/platform.v1.IDevIDService/"
 
 // deviceIdentityParityRows pairs every QUIC device-identity opcode with its
-// gRPC IDevIDService method and its MCP tool. The LDevID sub-opcode of the
-// physical-TPM category belongs here: the daemon serves it with
-// IDevIDService.CreateLDevID, not the TPM2 handler.
+// gRPC IDevIDService method and its MCP tool. The LDevID and IDevID-chain
+// sub-opcodes of the physical-TPM category belong here: the daemon serves
+// them with IDevIDService, not the TPM2 handler.
 var deviceIdentityParityRows = []scopeParityRow{
 	{name: "idevid info", scope: "idevid:read",
 		grpcMethod: idevidServicePrefix + "GetIDevIDInfo",
@@ -38,6 +38,10 @@ var deviceIdentityParityRows = []scopeParityRow{
 	{name: "idevid get cert", scope: "idevid:read",
 		grpcMethod: idevidServicePrefix + "GetIDevIDCertificate",
 		quicOpcode: quicwire.OpIDevIDGetCert, mcpTool: "idevid_get_cert"},
+	{name: "idevid get chain", scope: "idevid:read",
+		grpcMethod: idevidServicePrefix + "GetIDevIDChain",
+		quicOpcode: quicwire.OpTPM2Category, quicSub: []byte{quicwire.SubOpTPM2IDevIDChain},
+		mcpTool: "idevid_get_chain"},
 	{name: "idevid generate", scope: "idevid:write",
 		grpcMethod: idevidServicePrefix + "GenerateIDevID",
 		quicOpcode: quicwire.OpIDevIDGenerate, mcpTool: "idevid_generate"},

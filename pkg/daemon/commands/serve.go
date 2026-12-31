@@ -27,7 +27,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -1170,10 +1169,17 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	}
 	logger.Info("Platform daemon started", "socket", platformDaemon.SocketPath())
 
+	// Every return from here on stops the daemon and the web servers.
+	stop := newServeStop(logger, platformDaemon.Stop, len(App.WebServices))
+	if switchSvc != nil {
+		stop.closeSwitches = switchSvc.Close
+	}
+	defer stop.run(ctx)
+
 	// The web services, and the ACME server some of them carry, run here
 	// rather than in the daemon. Count the ones serving so the daemon's
-	// service status reports them as they are. A listener failure is fatal
-	// to the process, so a web service is serving for as long as Run blocks.
+	// service status reports them as they are. Run returns when a listener
+	// fails, so a web service is serving for as long as Run blocks.
 	var webServing, acmeServing atomic.Int32
 	platformDaemon.SetSubsystemProbe(platformv1.ServiceType_SERVICE_TYPE_WEBSERVICE, func() bool {
 		return webServing.Load() > 0
@@ -1182,11 +1188,8 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		return acmeServing.Load() > 0
 	})
 
-	var wg sync.WaitGroup
-	var webServers []webServer // drained after the stop signal
+	var notServed []string // the web services without a listener
 	for _, wsConfig := range App.WebServices {
-		wg.Add(1)
-
 		wsName := wsConfig.Name
 		if wsName == "" {
 			wsName = "default"
@@ -1197,7 +1200,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if wsKeyAttrs == nil {
 			logger.Error(&MessageError{Msg: "key attributes not found"}, "Failed to get key attributes for webservice", "name", wsName)
 			cmd.PrintErrln(fmt.Sprintf("Failed to get key attributes for webservice %s: key attributes not initialized", wsName))
-			wg.Done()
+			notServed = append(notServed, wsName)
 			continue
 		}
 
@@ -1359,7 +1362,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ensureCtx, ensureCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			if err := App.EnsureOperatingTenant(ensureCtx); err != nil {
 				ensureCancel()
-				logger.FatalError(err)
+				logger.Error(err, "Failed to adopt the operating tenant")
+				cmd.PrintErrln(fmt.Sprintf("Failed to adopt the operating tenant: %v", err))
+				return ErrServeStartup{Phase: "operating tenant", Cause: err}
 			}
 			ensureCancel()
 		}
@@ -1594,32 +1599,12 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				params.GatewayVPNLeases = vpnControl
 			}
 		}
-		restHandlerRegistry := v1.NewHandlerRegistry(ctx, params)
-
-		// Wire the webserver's JWT service into the daemon's gRPC TCP /
-		// QUIC / MCP auth interceptors so platformctl --transport
-		// {grpc,quic,mcp} accepts /api/v1/login-issued JWTs (the same
-		// token the WebUI already uses). Without this the daemon
-		// validators return "authentication service not configured" or
-		// "token validation failed" for valid platform tokens.
-		if hr, ok := restHandlerRegistry.(interface {
-			JWTService() *jwt.Service
-		}); ok && platformDaemon != nil {
-			if jwtSvc := hr.JWTService(); jwtSvc != nil {
-				platformDaemon.SetPlatformJWTVerifier(jwtSvc)
-			}
+		webserver, err := newWebServer(ctx, params, platformDaemon.SetPlatformJWTVerifier)
+		if err != nil {
+			logger.Error(err, "Failed to create webservice", "name", wsName)
+			cmd.PrintErrln(fmt.Sprintf("Failed to create webservice %s: %v", wsName, err))
+			return webServiceFailed(wsName, err)
 		}
-
-		webserver := webservice.NewWebServerV1(
-			ctx,
-			App.DebugFlag,
-			logger,
-			App.CA,
-			App.CAConfig,
-			wsConfig,
-			restHandlerRegistry,
-			wsKeyAttrs)
-		webServers = append(webServers, webserver)
 
 		// Let certificate renewal put a new certificate into service on this
 		// listener. Without it the sweep issues certificates the endpoint never
@@ -1631,14 +1616,12 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if servesACME {
 			acmeServing.Add(1)
 		}
-		go func(ws *webservice.WebServerV1) {
-			defer wg.Done()
-			ws.Run()
+		stop.runWebServer(wsName, webserver, func() {
 			webServing.Add(-1)
 			if servesACME {
 				acmeServing.Add(-1)
 			}
-		}(webserver)
+		})
 	}
 
 	var noiseServer *noiseapi.Server
@@ -1653,6 +1636,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				logger.Warn("failed to start Noise bootstrap server", "error", startErr)
 				noiseServer = nil
 			} else {
+				stop.stopNoise = noiseServer.Stop
 				logger.Info("Noise bootstrap server started",
 					"addr", noiseServer.Addr().String(),
 					"public_key_hex", hex.EncodeToString(noiseServer.PublicKey()))
@@ -1660,45 +1644,21 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		}
 	}
 
-	logger.Info("Platform daemon started with webservices",
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	if err := serveWebservices(cmd, logger, stop, sigChan, notServed,
 		"socket", serveSocketPath,
 		"grpc", listeners.GRPC.Address(),
 		"quic", listeners.QUIC.Address(),
 		"mcp", listeners.MCP.Address(),
 		"webservices", len(App.WebServices),
-	)
-	cmd.Println("Platform daemon running with webservices. Press Ctrl+C to stop.")
-
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	<-sigChan
+	); err != nil {
+		return err
+	}
 
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
 
-	// The web handlers use the switches and the daemon, so drain them first.
-	drainWebServers(webServers)
-
-	if noiseServer != nil {
-		if stopErr := noiseServer.Stop(ctx); stopErr != nil {
-			logger.Warn("failed to stop Noise bootstrap server", "error", stopErr)
-		}
-	}
-
-	var closeSwitches func() error
-	if switchSvc != nil {
-		closeSwitches = switchSvc.Close
-	}
-	var stopDaemon func(context.Context) error
-	if platformDaemon != nil {
-		stopDaemon = platformDaemon.Stop
-	}
-	closeErr, stopErr := stopWithSwitchesFirst(ctx, closeSwitches, stopDaemon)
-	if closeErr != nil {
-		logger.Warn("Error closing the switch service", "error", closeErr)
-	}
-	if stopErr != nil {
-		logger.Warn("Error stopping platform daemon", "error", stopErr)
-	}
+	stop.run(ctx)
 
 	logger.Info("Graceful shutdown complete")
 	cmd.Println("Platform daemon stopped.")
@@ -1708,6 +1668,59 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	// shutdown, which must keep exiting 0. Every other exit from here is a
 	// startup failure and returns ErrServeStartup (#53).
 	return nil
+}
+
+// serveWebservices waits until a stop signal arrives and returns nil, or returns
+// the error of the first web service that failed. It says that the daemon runs,
+// which is what a container's first start waits for, once every web service has
+// bound its listeners; it does not while notServed names one that has none.
+// details are the log attributes of that message.
+func serveWebservices(cmd *cobra.Command, logger *logging.Logger, stop *serveStop, signals <-chan os.Signal, notServed []string, details ...any) error {
+	err := stop.serve(signals, func() {
+		if len(notServed) > 0 {
+			logger.Warn("Platform daemon started, but webservices are not served", append(details, "not_served", notServed)...)
+			return
+		}
+		logger.Info("Platform daemon started with webservices", details...)
+		cmd.Println("Platform daemon running with webservices. Press Ctrl+C to stop.")
+	})
+	if err != nil {
+		logger.Error(err, "A webservice failed; shutting down")
+		cmd.PrintErrln(err.Error())
+	}
+	return err
+}
+
+// newWebServer builds the web service params describes. It returns the error of
+// a part that cannot be built, so the caller stops what already runs.
+//
+// It gives the web service's JWT service to setVerifier, for the daemon's gRPC
+// TCP / QUIC / MCP auth interceptors, so platformctl --transport
+// {grpc,quic,mcp} accepts /api/v1/login-issued JWTs (the same token the WebUI
+// already uses). Without this the daemon validators return "authentication
+// service not configured" or "token validation failed" for valid platform
+// tokens.
+func newWebServer(ctx context.Context, params v1.RegistryParams, setVerifier func(daemon.PlatformJWTVerifier)) (*webservice.WebServerV1, error) {
+	registry, err := v1.NewHandlerRegistry(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if hr, ok := registry.(interface {
+		JWTService() *jwt.Service
+	}); ok {
+		if jwtSvc := hr.JWTService(); jwtSvc != nil {
+			setVerifier(jwtSvc)
+		}
+	}
+	return webservice.NewWebServerV1(
+		ctx,
+		params.Debug,
+		params.Logger,
+		params.CA,
+		params.CAConfig,
+		params.WebServiceConfig,
+		registry,
+		params.ServerKeyAttributes)
 }
 
 // wireSDNOnConfig carries what the application's SDN start built onto cfg:
