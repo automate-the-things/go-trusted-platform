@@ -109,7 +109,7 @@ func TestNewPlatformTokenValidator_AuthzModeConfig(t *testing.T) {
 // newLivenessValidator builds an adapter whose validator verifies tokens against
 // the in-memory JWKS and confirms liveness against the supplied RFC 7662
 // introspection endpoint. mode selects online or hybrid.
-func newLivenessValidator(t *testing.T, jwksURL, introspectionURL, mode string) *platformTokenValidator {
+func newLivenessValidator(t *testing.T, jwksURL string, introspection *httptest.Server, mode string) *platformTokenValidator {
 	t.Helper()
 	v, err := newPlatformTokenValidator(PlatformTokenConfig{
 		Enabled:          true,
@@ -118,7 +118,9 @@ func newLivenessValidator(t *testing.T, jwksURL, introspectionURL, mode string) 
 		Audience:         testPTAudience,
 		AllowBearer:      true,
 		AuthzMode:        mode,
-		IntrospectionURL: introspectionURL,
+		IntrospectionURL: introspection.URL,
+
+		introspectionClient: introspection.Client(),
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("newPlatformTokenValidator: %v", err)
@@ -126,12 +128,12 @@ func newLivenessValidator(t *testing.T, jwksURL, introspectionURL, mode string) 
 	return v
 }
 
-// introspectionServer returns an httptest server whose RFC 7662 response is
+// introspectionServer returns an https test server whose RFC 7662 response is
 // driven by active/status. It records the number of POSTs received.
 func introspectionServer(t *testing.T, active bool, status int) (*httptest.Server, *int32) {
 	t.Helper()
 	var calls int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
 		if status != http.StatusOK {
 			w.WriteHeader(status)
@@ -158,7 +160,7 @@ func TestIntrospectionChecker_AuthVariants(t *testing.T) {
 	tok := key.sign(t, "user-1", "tenant-a", []string{"dns:write"})
 
 	t.Run("bearer credential", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer introspect-secret" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -172,6 +174,7 @@ func TestIntrospectionChecker_AuthVariants(t *testing.T) {
 			Enabled: true, Issuer: testPTIssuer, JWKSURL: jwks.URL, Audience: testPTAudience,
 			AllowBearer: true, AuthzMode: "online", IntrospectionURL: srv.URL,
 			IntrospectionBearerToken: "introspect-secret",
+			introspectionClient:      srv.Client(),
 		}, nil, nil)
 		if err != nil {
 			t.Fatalf("construct: %v", err)
@@ -182,7 +185,7 @@ func TestIntrospectionChecker_AuthVariants(t *testing.T) {
 	})
 
 	t.Run("basic credential", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, pass, ok := r.BasicAuth()
 			if !ok || user != "rs-client" || pass != "rs-pw" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -197,6 +200,7 @@ func TestIntrospectionChecker_AuthVariants(t *testing.T) {
 			Enabled: true, Issuer: testPTIssuer, JWKSURL: jwks.URL, Audience: testPTAudience,
 			AllowBearer: true, AuthzMode: "online", IntrospectionURL: srv.URL,
 			IntrospectionClientID: "rs-client", IntrospectionClientSecret: "rs-pw",
+			introspectionClient: srv.Client(),
 		}, nil, nil)
 		if err != nil {
 			t.Fatalf("construct: %v", err)
@@ -217,7 +221,7 @@ func TestAuthorizeToken_RequiredPerm_ScopeDecision(t *testing.T) {
 	key := newPTIssuerKey(t)
 	jwks := key.jwksHandler(t)
 	introsp, _ := introspectionServer(t, true, http.StatusOK)
-	v := newLivenessValidator(t, jwks.URL, introsp.URL, "hybrid")
+	v := newLivenessValidator(t, jwks.URL, introsp, "hybrid")
 
 	tok := key.sign(t, "user-1", "tenant-a", []string{"dns:write"})
 
@@ -238,7 +242,7 @@ func TestAuthorizeToken_EmptyPerm_SkipsScopeRunsLiveness(t *testing.T) {
 	key := newPTIssuerKey(t)
 	jwks := key.jwksHandler(t)
 	introsp, calls := introspectionServer(t, true, http.StatusOK)
-	v := newLivenessValidator(t, jwks.URL, introsp.URL, "online")
+	v := newLivenessValidator(t, jwks.URL, introsp, "online")
 
 	// A token with NO scopes: requiredPerm="" must skip the scope check but still
 	// run the online liveness check (one introspection POST).
@@ -255,7 +259,7 @@ func TestAuthorizeToken_InactiveIntrospection_TokenInactive(t *testing.T) {
 	key := newPTIssuerKey(t)
 	jwks := key.jwksHandler(t)
 	introsp, _ := introspectionServer(t, false, http.StatusOK)
-	v := newLivenessValidator(t, jwks.URL, introsp.URL, "online")
+	v := newLivenessValidator(t, jwks.URL, introsp, "online")
 
 	tok := key.sign(t, "user-1", "tenant-a", []string{"dns:write"})
 	_, err := v.AuthorizeToken(context.Background(), tok, "dns:write", "", "", "")
@@ -265,11 +269,36 @@ func TestAuthorizeToken_InactiveIntrospection_TokenInactive(t *testing.T) {
 	}
 }
 
+// The token is not sent to an introspection endpoint without TLS: the check
+// fails, the request is denied, and the endpoint sees no call.
+func TestAuthorizeToken_PlaintextIntrospectionEndpoint_Denied(t *testing.T) {
+	key := newPTIssuerKey(t)
+	jwks := key.jwksHandler(t)
+	var calls int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"active":true}`))
+	}))
+	t.Cleanup(plain.Close)
+	v := newLivenessValidator(t, jwks.URL, plain, "online")
+
+	tok := key.sign(t, "user-1", "tenant-a", []string{"dns:write"})
+	_, err := v.AuthorizeToken(context.Background(), tok, "dns:write", "", "", "")
+	var live *platformtoken.LivenessCheckError
+	if !errors.As(err, &live) {
+		t.Fatalf("expected LivenessCheckError for a plaintext endpoint, got %T: %v", err, err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 0 {
+		t.Fatalf("the plaintext endpoint got %d calls, want none", n)
+	}
+}
+
 func TestAuthorizeToken_IntrospectionServerError_LivenessFailClosed(t *testing.T) {
 	key := newPTIssuerKey(t)
 	jwks := key.jwksHandler(t)
 	introsp, _ := introspectionServer(t, true, http.StatusInternalServerError)
-	v := newLivenessValidator(t, jwks.URL, introsp.URL, "online")
+	v := newLivenessValidator(t, jwks.URL, introsp, "online")
 
 	tok := key.sign(t, "user-1", "tenant-a", []string{"dns:write"})
 	_, err := v.AuthorizeToken(context.Background(), tok, "dns:write", "", "", "")

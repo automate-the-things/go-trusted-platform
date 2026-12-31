@@ -48,12 +48,13 @@ func TestCheckPermissionOverEmbeddedPEP(t *testing.T) {
 	if _, err := client.Tenant().Create(ctx, &iamsdk.CreateTenantRequest{ID: tenantID, Name: tenantID}); err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
-	user, err := client.User().Create(ctx, tenantID, &iamsdk.CreateUserRequest{Username: "check-subject", Email: "check-subject@example.com"})
+	adapter := iam.NewQuicBaaSIAMAdapter(client)
+	user, err := adapter.CreateUser(ctx, tenantID, &iamsdk.CreateUserRequest{Username: "check-subject", Email: "check-subject@example.com", Roles: []string{"admin"}})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
-	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), iam.NewQuicBaaSIAMAdapter(client),
+	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter,
 		iam.NewQuicBaaSPEPAdapter(client.PEP()), response.NewResponseWriter(logging.DefaultLogger(), nil))
 	body, err := json.Marshal(map[string]any{
 		"subject_id": user.ID,

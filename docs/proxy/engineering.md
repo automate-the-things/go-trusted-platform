@@ -411,7 +411,7 @@ keys, parsed by viper (`LoadServeConfig`).
 | `proxy.token-auth.audience` | string | `DefaultTokenAudience` | Token `aud` must contain it |
 | `proxy.token-auth.cache-ttl` | duration | 1h | JWKS key cache |
 | `proxy.token-auth.authz-mode` | `offline` \| `online` \| `hybrid` | `hybrid` | Anything else → `ErrTokenAuthConfig` |
-| `proxy.token-auth.introspection-url` | URL | — | **Required** for `online` and `hybrid`; a liveness-requiring mode without it is a startup error, never a downgrade |
+| `proxy.token-auth.introspection-url` | URL | — | **Required** for `online` and `hybrid`; a liveness-requiring mode without it is a startup error, never a downgrade. `https` only: with another scheme every request is denied |
 | `proxy.token-auth.introspection-client-id` / `-client-secret` | string | — | RFC 7662 HTTP Basic |
 | `proxy.token-auth.introspection-bearer-token` | string | — | Bearer instead of Basic |
 | `proxy.token-auth.allow-bearer` | bool | `false` | `false` ⇒ a DPoP proof on every token request (`ErrBearerNotAllowed`) |

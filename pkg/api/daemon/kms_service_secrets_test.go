@@ -258,7 +258,7 @@ func TestSecretsServerAdapter_GetSecret_UndecodableData(t *testing.T) {
 // GetSecretsByPrefix and checks that both answer the same bytes and version.
 func readSecretBothWays(t *testing.T, adapter *SecretsServerAdapter, id string) ([]byte, uint64) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	got, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: id})
 	require.NoError(t, err)
 	byPrefix, err := adapter.GetSecretsByPrefix(ctx, &pb.GetSecretsByPrefixRequest{Prefix: id, IncludeData: true})
@@ -289,7 +289,7 @@ func TestSecretsServerAdapter_GetSecret_RotatedPayloadVerbatim(t *testing.T) {
 			client := newJSONSecretsClient()
 			adapter := NewSecretsServerAdapter(client, slog.Default())
 			storeTestSecrets(t, adapter, "db/password")
-			_, err := adapter.RotateSecret(context.Background(), &pb.RotateSecretRequest{SecretId: "db/password", NewData: []byte(tt.data)})
+			_, err := adapter.RotateSecret(tokenCallerContext("tenant-a"), &pb.RotateSecretRequest{SecretId: "db/password", NewData: []byte(tt.data)})
 			require.NoError(t, err)
 
 			data, version := readSecretBothWays(t, adapter, "db/password")
@@ -327,7 +327,7 @@ func TestSecretsServerAdapter_GetSecret_RotatedPayloadUnversioned(t *testing.T) 
 
 // A failed read of the stored payload is an error, never empty data.
 func TestSecretsServerAdapter_GetSecret_StoredPayloadReadError(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	readErr := sdkerrors.NewNotFound("secrets.GetWithBytes", "secret has no data")
 	client := newJSONSecretsClient()
 	client.store["svc/secret"] = []byte(`{"value":"cm90YXRlZA=="}`)

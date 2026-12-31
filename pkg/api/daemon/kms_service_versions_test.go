@@ -488,7 +488,7 @@ func (c *payloadVersionSecretsClient) GetVersion(ctx context.Context, req *secre
 // does, not the encoded map. A version RotateSecret wrote as plain bytes, and
 // a JSON object without secretRawKey, are answered as they are stored.
 func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	client := &payloadVersionSecretsClient{payloads: map[int][]byte{
 		1: []byte(`{"_raw":"` + base64.StdEncoding.EncodeToString([]byte("version-1-data")) + `"}`),
 		2: []byte("version-2-data"),
@@ -516,7 +516,7 @@ func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing
 // it was written: beside other fields it is not the map StoreSecret writes, and
 // one of that very shape is stored inside such a map by RotateSecret.
 func TestSecretsServerAdapter_CallerPayloadWithRawKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	for _, payload := range []string{
 		`{"_raw":"YWJj","user":"db"}`,
 		`{"_raw":7,"user":"db"}`,
@@ -546,7 +546,7 @@ func TestSecretsServerAdapter_CallerPayloadWithRawKey(t *testing.T) {
 // A payload the secrets service stored without the adapter, with "_raw" among
 // its fields, is answered as it is stored.
 func TestSecretsServerAdapter_ServicePayloadWithRawField(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	const payload = `{"_raw":"YWJj","user":"db"}`
 	client := newJSONSecretsClient()
 	client.store["db/pw"] = []byte(payload)
@@ -590,7 +590,7 @@ func (c *rollbackSecretsClient) ListVersions(ctx context.Context, secretID strin
 // to version 1 writes version 4; the service's own answer (target + 1)
 // names version 2, which already exists.
 func TestSecretsServerAdapter_RollbackReportsTheVersionItWrote(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	client := &rollbackSecretsClient{versions: [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")}}
 	adapter := NewSecretsServerAdapter(client, slog.Default())
 
@@ -641,7 +641,7 @@ func TestSecretsServerAdapter_RollbackBesideAnotherWrite(t *testing.T) {
 			client := &racingRollbackClient{ahead: tc.ahead, behind: tc.behind}
 			client.versions = [][]byte{[]byte("v1"), []byte("v2")}
 			adapter := NewSecretsServerAdapter(client, slog.Default())
-			rolled, err := adapter.RollbackSecret(context.Background(), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+			rolled, err := adapter.RollbackSecret(tokenCallerContext("tenant-a"), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, rolled.GetNewVersion())
 		})

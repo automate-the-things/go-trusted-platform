@@ -160,15 +160,6 @@ func TestMCPGoCompat_RoundTripAndSessionReuse(t *testing.T) {
 func TestMCPGoCompat_AuthBearerReachesServer(t *testing.T) {
 	const token = "compat-token-123"
 	srv := mcpserver.NewMCPServer("compat", "1.0.0")
-	srv.AddTool(mcpgo.NewTool("quicbaas_login",
-		mcpgo.WithString("username", mcpgo.Required()),
-		mcpgo.WithString("password", mcpgo.Required()),
-	), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-		if req.GetString("username", "") != "admin" || req.GetString("password", "") != "secret" {
-			return mcpgo.NewToolResultError("bad credentials"), nil
-		}
-		return mcpgo.NewToolResultText(`{"access_token":"` + token + `"}`), nil
-	})
 	authHeaders := make(chan string, 4)
 	srv.AddTool(qrdbGetTool(), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		authHeaders <- req.Header.Get("Authorization")
@@ -177,7 +168,7 @@ func TestMCPGoCompat_AuthBearerReachesServer(t *testing.T) {
 	// The compat server is a loopback httptest server, so the bearer goes
 	// over plain http; the SDK refuses that unless told to allow it.
 	tr := newMCPCompatTransport(t, newMCPCompatServer(t, srv),
-		sdkmcp.WithCredentials("admin", "secret"), sdkmcp.WithInsecurePlaintextCredentials())
+		sdkmcp.WithAuthToken(token), sdkmcp.WithInsecurePlaintextCredentials())
 
 	resp, err := requestGet(context.Background(), tr, "k1")
 	if err != nil {

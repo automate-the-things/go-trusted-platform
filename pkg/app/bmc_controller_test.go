@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 const sharedBMCHost = "192.0.2.10"
@@ -360,7 +361,7 @@ func TestBMCCredentialStore_AccountStoredBeforeTheUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := raw.Create(ctx, sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(8443), "old")); err != nil {
+	if err := raw.Create(tenantbind.System(ctx), sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(8443), "old")); err != nil {
 		t.Fatal(err)
 	}
 	store := a.BMCCredentialStore()
@@ -380,7 +381,7 @@ func TestBMCCredentialStore_AccountStoredBeforeTheUpgrade(t *testing.T) {
 	}
 
 	// The procedure of docs/bmc/user.md.
-	if err := a.QuicBaaSSDKClient().Security().Secrets().Delete(ctx, bmc.CredentialPath(sharedBMCHost)); err != nil {
+	if err := a.QuicBaaSSDKClient().Security().Secrets().Delete(tenantbind.System(ctx), bmc.CredentialPath(sharedBMCHost)); err != nil {
 		t.Fatalf("delete the old account as `platformctl kms secrets delete` does: %v", err)
 	}
 	for _, step := range []struct {
@@ -405,7 +406,7 @@ func TestBMCCredentialStore_SkippedCredentialStepReleasesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := raw.Create(ctx, sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(8443), "old")); err != nil {
+	if err := raw.Create(tenantbind.System(ctx), sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(8443), "old")); err != nil {
 		t.Fatal(err)
 	}
 	result, err := runEnrollCore(ctx, 2, sharedBMCHost, sharedBMCHost+":443", "", enrollmentFlags{}, &enrollCore{

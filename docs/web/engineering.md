@@ -257,7 +257,7 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | `jwt.platform-token.clock-skew-seconds` | int64 | `60` | DPoP `iat` tolerance |
 | `jwt.platform-token.cache-ttl-seconds` | int64 | `3600` | JWKS cache |
 | `jwt.platform-token.authz-mode` | `offline`\|`online`\|`hybrid` | `hybrid` | |
-| `jwt.platform-token.introspection-url` | URL | — | Required for `online` / `hybrid` |
+| `jwt.platform-token.introspection-url` | URL | — | Required for `online` / `hybrid`. `https` only: with another scheme every request is denied |
 | `jwt.platform-token.introspection-client-id` / `-client-secret` / `-bearer-token` | string | — | RFC 7662 credentials |
 | `jwt.platform-token.liveness-cache-ttl-seconds` | int | `15` | Hybrid positive cache |
 | `webauthn.display-name` / `.id` / `.origins` | string / string / list | — | Relying-party parameters |

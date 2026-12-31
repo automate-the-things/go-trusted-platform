@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -62,7 +63,9 @@ type PlatformTokenConfig struct {
 
 	// IntrospectionURL is the broker RFC 7662 token-introspection endpoint the
 	// validator uses for online liveness. Required when AuthzMode is online or
-	// hybrid; unused for offline.
+	// hybrid; unused for offline. The token is sent to an https endpoint only:
+	// with any other scheme every liveness check fails and the request is
+	// denied.
 	IntrospectionURL string
 
 	// IntrospectionClientID / IntrospectionClientSecret are the RFC 7662 HTTP
@@ -82,6 +85,10 @@ type PlatformTokenConfig struct {
 	// is cached before the next request live-checks. Zero defaults to 15s for
 	// hybrid; ignored in online mode.
 	LivenessCacheTTL time.Duration
+
+	// introspectionClient sends the introspection requests. Nil takes the
+	// SDK's client, which trusts the system roots and accepts TLS 1.3 only.
+	introspectionClient *http.Client
 }
 
 // DefaultPlatformAudience is the resource identifier the platform claims when no
@@ -260,7 +267,7 @@ func newPlatformTokenValidator(cfg PlatformTokenConfig, pep quicbaas.IAMPEPClien
 // from the config, applying Bearer credentials when a bearer token is set and
 // HTTP Basic credentials when a client id/secret is set.
 func newIntrospectionChecker(cfg PlatformTokenConfig, endpoint string) platformtoken.LivenessChecker {
-	checker := platformtoken.NewIntrospectionLivenessChecker(endpoint, nil)
+	checker := platformtoken.NewIntrospectionLivenessChecker(endpoint, cfg.introspectionClient)
 	if bearer := strings.TrimSpace(cfg.IntrospectionBearerToken); bearer != "" {
 		return checker.WithBearer(bearer)
 	}
