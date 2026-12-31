@@ -106,6 +106,21 @@ type ErrTemplateNotFound struct {
 	ID string
 }
 
+// ErrTenantRequired is returned when a call is bound to no tenant.
+type ErrTenantRequired struct{}
+
+func (e ErrTenantRequired) Error() string {
+	return "vtpm: a bundle or template needs a tenant"
+}
+
+// ErrOtherTenantsPackage is returned when an imported package does not record
+// the caller's tenant.
+type ErrOtherTenantsPackage struct{}
+
+func (e ErrOtherTenantsPackage) Error() string {
+	return "vtpm: the package does not belong to the caller's tenant"
+}
+
 func (e ErrTemplateNotFound) Error() string {
 	return fmt.Sprintf("vtpm: template not found: %s", e.ID)
 }

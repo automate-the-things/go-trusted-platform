@@ -319,6 +319,9 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	// The manifest ID names the bundle directory: it must be exactly one
 	// local path component, so a hostile ID cannot select a directory
 	// outside the bundle store.
+	if !ownedByCaller(ctx, manifest.TenantID) {
+		return nil, ErrOtherTenantsPackage{}
+	}
 	id := manifest.ID
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) ||
 		!filepath.IsLocal(id) || filepath.Base(id) != id {
@@ -483,6 +486,7 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	// Build bundle struct
 	bundle := &Bundle{
 		ID:        manifest.ID,
+		TenantID:  manifest.TenantID,
 		Mode:      manifest.Mode,
 		Manifest:  manifest,
 		CreatedAt: manifest.CreatedAt,

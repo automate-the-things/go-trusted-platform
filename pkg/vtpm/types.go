@@ -301,6 +301,9 @@ type Bundle struct {
 	// ID is the unique identifier for this bundle.
 	ID string `json:"id"`
 
+	// TenantID is the tenant that owns this bundle, set by the service at creation.
+	TenantID string `json:"tenant_id"`
+
 	// Mode indicates whether this is a template or pre-assigned bundle.
 	Mode BundleMode `json:"mode"`
 
@@ -330,6 +333,9 @@ type Manifest struct {
 
 	// ID is the bundle identifier.
 	ID string `json:"id"`
+
+	// TenantID is the tenant that owns this bundle, set by the service at creation.
+	TenantID string `json:"tenant_id"`
 
 	// Description is an optional template description.
 	Description string `json:"description,omitempty"`
@@ -456,6 +462,9 @@ type OVMFState struct {
 type Template struct {
 	// ID is the template identifier.
 	ID string `json:"id"`
+
+	// TenantID is the tenant that owns this template, set by the service at creation.
+	TenantID string `json:"tenant_id"`
 
 	// Description is an optional description.
 	Description string `json:"description,omitempty"`
