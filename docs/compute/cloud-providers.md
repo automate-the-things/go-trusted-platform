@@ -290,7 +290,7 @@ Sources: [supported configurations](https://docs.cloud.google.com/confidential-c
 | Family | Technology | Evidence in the guest | Own image / firmware | Tier |
 |---|---|---|---|---|
 | Trusted Launch (generation 2) | vTPM, Secure Boot | TPM quote; the AK certificate chains to Microsoft's published Azure Virtual TPM root CA | Own image through the gallery. Firmware: no | Measured boot |
-| `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Own image through the gallery, from a generation 2 image definition marked for confidential VMs, or one of Microsoft's qualified images. Own firmware not offered (**TBC**). Microsoft publishes the source of a paravisor, OpenHCL, but the build that Azure runs has parts that are not published, so its measurement cannot be reproduced from that source | Confidential, with Microsoft's paravisor in the trusted base |
+| `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Own image through the gallery, from a generation 2 image definition marked for confidential VMs, or one of Microsoft's qualified images. Own firmware not offered (**TBC**). Microsoft publishes the source of a paravisor, OpenHCL; a contributor to the project states that the build in Azure has some parts that are not published. That its measurement therefore cannot be reproduced from the source is **TBC** | Confidential, with Microsoft's paravisor in the trusted base |
 | `DCesv6`, `DCedsv6`, `ECesv6`, `ECedsv6` | Intel TDX (Emerald Rapids) | As above, but the NV index holds a TD report, which is not a signed quote. The guest sends the TD report to the instance metadata service, as Microsoft's attestation tool does, and gets the TD quote back; the quote chains to Intel through a PCK certificate | As above | Confidential, with the same caveat |
 | Generation 1 machines and the families without Trusted Launch or a confidential type | No vTPM | None | Not applicable | Unsuitable |
 
@@ -315,7 +315,7 @@ platform uses today.
 | A launch register that the hardware or an in-guest vTPM keeps | no | no | yes (TDX runtime registers) | yes (paravisor vTPM, bound in the report) | yes (in-guest vTPM; planned, `in-guest-vtpm`) |
 | Reference values for the firmware | reproducible from published source | signed by Google | signed by Google | none published (**TBC**) | the operator's |
 | The node image in the vendor-signed measurement | no | no | into runtime registers | into the paravisor vTPM | yes (direct boot; planned, `measured-direct-boot`) |
-| Evidence about the physical host | processor identity and TCB version only (the VCEK is unique to the chip on a Dedicated Host) | **TBC** whether the report names the processor | none | SEV-SNP: **TBC** whether the report names the processor; TDX: none | full |
+| Evidence about the physical host | TCB version; on a Dedicated Host also the processor identity (the VCEK is unique to the chip). Shared tenancy: **TBC** whether the report names the processor | **TBC** whether the report names the processor | none | SEV-SNP: **TBC** whether the report names the processor; TDX: none | full |
 
 The planned launch register is `tdx-rtmr` on TDX and `report-bound` on SEV-SNP.
 A `report-bound` register is kept by the node agent in the guest, and every
@@ -348,8 +348,10 @@ report signed by the processor vendor.
 - Whether AWS offers Intel TDX: its documentation describes SEV-SNP only.
 - A list of the Shielded VM machine types: Google's page names only what is
   excluded.
-- Whether Azure accepts a customer's firmware.
-- Whether a SEV-SNP report on Google Cloud or Azure names the processor.
+- Whether the measurement of the paravisor build that Azure runs can be reproduced
+  from the published source, and whether Azure accepts a customer's firmware.
+- Whether a SEV-SNP report names the processor on AWS shared tenancy, on Google
+  Cloud or on Azure.
 
 ## Configuration
 
