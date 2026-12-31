@@ -18,12 +18,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/verdict"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -1126,8 +1128,9 @@ func deviceStatusError(err error) error {
 	if errors.As(err, &noConfig) {
 		return status.Error(codes.NotFound, errStr)
 	}
-	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
+	// A taken serial, or the store's typed refusal to write over what it
+	// holds. The type decides, as it does for the REST handlers.
+	if deviceclass.Code(err) == codes.AlreadyExists {
 		return status.Error(codes.AlreadyExists, errStr)
 	}
 	// A daemon started without the template or profile service cannot
@@ -1143,32 +1146,13 @@ func deviceStatusError(err error) error {
 		return status.Error(codes.InvalidArgument, errStr)
 	case containsNotFound(errStr):
 		return status.Error(codes.NotFound, errStr)
-	case containsAlreadyExists(errStr):
-		return status.Error(codes.AlreadyExists, errStr)
 	default:
 		return status.Error(codes.Internal, errStr)
 	}
 }
 
 func containsNotFound(s string) bool {
-	return contains(s, "not found") || contains(s, "failed to get")
-}
-
-func containsAlreadyExists(s string) bool {
-	return contains(s, "already exists")
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || containsSubstring(s, substr))
-}
-
-func containsSubstring(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(s, "not found") || strings.Contains(s, "failed to get")
 }
 
 // AttestDevice verifies a TPM quote submitted for a device.

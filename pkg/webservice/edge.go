@@ -203,8 +203,9 @@ const EdgeMaxIncomingStreams = 100
 // quicConfig returns the QUIC settings for the HTTP/3 listener: the stream
 // bound above on a bounded surface, defaults otherwise.
 func (l ListenerLimits) quicConfig(surface string) *quic.Config {
-	// Owner ruling 369 d: no early data (0-RTT) where boot delivery is
-	// served. The TCP listeners need no setting: crypto/tls never accepts
+	// No early data (0-RTT): it can be replayed, and this listener can serve
+	// boot delivery, which must belong to the finished handshake of its own
+	// connection. The TCP listeners need no setting: crypto/tls never accepts
 	// early data on a server.
 	cfg := &quic.Config{Allow0RTT: false}
 	if boundedSurface(surface) {

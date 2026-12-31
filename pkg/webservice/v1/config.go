@@ -64,7 +64,8 @@ type Config struct {
 	WriteTimeout   time.Duration `yaml:"write-timeout" json:"write_timeout" mapstructure:"write-timeout"`
 	IdleTimeout    time.Duration `yaml:"idle-timeout" json:"idle_timeout" mapstructure:"idle-timeout"`
 	// BootDeliverWindow is the time from the TLS handshake to quote
-	// verification for one boot delivery; zero is 60 s (owner ruling 369 d).
+	// verification for one boot delivery; zero is 60 s. The limit keeps the
+	// nonce taken from the handshake fresh: a later delivery is refused.
 	BootDeliverWindow time.Duration `yaml:"boot-deliver-window" json:"boot_deliver_window" mapstructure:"boot-deliver-window"`
 	// MaxConnections caps concurrently accepted TCP connections per
 	// listener (HTTP/3 over UDP is not counted). Zero is unlimited on a full

@@ -130,10 +130,9 @@ func compile(rs Ruleset) []Rule {
 	// deduplicated by address. An IPv6 link-local VIP is scoped to its
 	// link: the same fe80:: address can be accept-mode off on one link and
 	// must be accepted on another, so its deny matches its own interface
-	// only and is deduplicated per interface (ruling 673, Codex #1716
-	// round 5). Ahead of the conntrack allowance, so an established flow to
-	// the VIP, or a reply to VIP-sourced traffic, is dropped once
-	// accept-mode is off (Codex #1716 round 4).
+	// only and is deduplicated per interface (#1716). Ahead of the conntrack
+	// allowance, so an established flow to the VIP, or a reply to VIP-sourced
+	// traffic, is dropped once accept-mode is off.
 	type vipKey struct {
 		iface string
 		addr  netip.Addr

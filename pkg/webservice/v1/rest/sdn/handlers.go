@@ -28,8 +28,9 @@ import (
 // SDNHandlers serves the SDN REST routes on the SDN gRPC service. Bridge,
 // port, flow, policy and VLAN routes read the proto request as protojson and
 // answer the proto response as protojson, so REST carries the gRPC and SDK
-// wire shape (ruling 189). The service validates every request; a handler
-// only fills in the identifiers the path and query carry.
+// wire shape and a client reads one format on every transport. The service
+// validates every request; a handler only fills in the identifiers the path
+// and query carry.
 type SDNHandlers struct {
 	logger     *logging.Logger
 	sdnService platformv1.SDNServiceServer

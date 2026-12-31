@@ -29,10 +29,11 @@ import (
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 )
 
-// The control plane as a device in its own registry (#472, owner ruling
-// 2026-09-06). This file is the composition: it reads the running App's own
-// TPM identity, writes it through the same registration the ACME finalize
-// hook uses (pkg/device), and hands the collector the one endpoint it
+// The control plane as a device in its own registry (#472): the collector
+// attests only machines that have a device record, so without one the control
+// plane is never attested. This file is the composition: it reads the running
+// App's own TPM identity, writes it through the same registration the ACME
+// finalize hook uses (pkg/device), and hands the collector the one endpoint it
 // cannot learn from DNS or a heartbeat — the control plane's own listener.
 //
 // Phase. Self-registration runs in the serve path, immediately before the
