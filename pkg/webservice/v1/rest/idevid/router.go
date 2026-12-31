@@ -15,19 +15,28 @@
 package idevid
 
 import (
+	"net/http"
+
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-const basePath = "/idevid"
+const (
+	basePath = "/idevid"
+
+	// chainScope is the scope GetIDevIDChain needs on every transport.
+	chainScope = "idevid:read"
+)
 
 // IDevIDRouter wires REST endpoints onto an IDevIDServiceServer.
 type IDevIDRouter struct {
-	handlers *Handlers
+	handlers        *Handlers
+	scopeAuthorizer middleware.ScopeAuthorizer
 	router.WebServiceRouter
 }
 
@@ -40,7 +49,27 @@ func NewIDevIDRouter(
 	return &IDevIDRouter{handlers: NewHandlers(logger, server, respWriter)}
 }
 
-// RegisterRoutes attaches IDevID REST routes on the parent router.
+// SetScopeAuthorizer supplies the scope check of the chain route. Without one
+// (the legacy JWT handler, whose sessions carry roles and no scopes) the route
+// relies on the gate of the router it is registered on.
+func (r *IDevIDRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// RegisterChainRoute attaches the certificate chain read. Its scope decides who
+// reads it, not a role, so it is apart from RegisterRoutes.
+//
+//	GET    /api/v1/idevid/chain                    - GetIDevIDChain (idevid:read)
+func (r *IDevIDRouter) RegisterChainRoute(parent *mux.Router) {
+	var chain http.Handler = http.HandlerFunc(r.handlers.GetIDevIDChain)
+	if r.scopeAuthorizer != nil {
+		chain = r.scopeAuthorizer.RequireScope(chainScope)(chain)
+	}
+	parent.Handle(basePath+"/chain", chain).Methods(http.MethodGet)
+}
+
+// RegisterRoutes attaches the IDevID REST routes that administer the device
+// identity on the parent router. RegisterChainRoute attaches the chain read.
 //
 //	GET    /api/v1/idevid                          - GetIDevIDInfo
 //	POST   /api/v1/idevid/generate                 - GenerateIDevID
@@ -50,7 +79,6 @@ func NewIDevIDRouter(
 //	GET    /api/v1/idevid/certificate              - GetIDevIDCertificate
 //	POST   /api/v1/idevid/certificate              - InstallIDevIDCertificate
 //	DELETE /api/v1/idevid/certificate              - DeleteIDevIDCertificate
-//	GET    /api/v1/idevid/chain                    - GetIDevIDChain
 //	POST   /api/v1/idevid/ldevid                   - CreateLDevID
 //	GET    /api/v1/idevid/iak                      - GetIAKInfo
 //	POST   /api/v1/idevid/iak/generate             - GenerateIAK
@@ -81,7 +109,6 @@ func (r *IDevIDRouter) RegisterRoutes(parent *mux.Router) {
 	sr.HandleFunc("/certificate", r.handlers.GetIDevIDCertificate).Methods("GET")
 	sr.HandleFunc("/certificate", r.handlers.InstallIDevIDCertificate).Methods("POST")
 	sr.HandleFunc("/certificate", r.handlers.DeleteIDevIDCertificate).Methods("DELETE")
-	sr.HandleFunc("/chain", r.handlers.GetIDevIDChain).Methods("GET")
 	sr.HandleFunc("/ldevid", r.handlers.CreateLDevID).Methods("POST")
 	sr.HandleFunc("/iak", r.handlers.GetIAKInfo).Methods("GET")
 	sr.HandleFunc("/iak/generate", r.handlers.GenerateIAK).Methods("POST")

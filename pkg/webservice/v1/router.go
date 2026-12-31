@@ -1090,7 +1090,20 @@ func (v1Router *Router) idevidRoutes() {
 	// The node's own IDevID and IAK: generate, delete, CSR, certificate
 	// install and delete, and activate-credential. This is the identity
 	// every other node authenticates this one by.
-	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	admin := v1Router.gated(common.ROLE_ADMIN)
+	r.RegisterRoutes(admin)
+	// The certificate chain needs idevid:read, as on gRPC. Any authenticated
+	// caller with that scope may read it, whatever its roles. The legacy JWT
+	// handler carries no scopes, so under it the admin gate decides.
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	if !hasScopes {
+		r.RegisterChainRoute(admin)
+		return
+	}
+	r.SetScopeAuthorizer(scoped)
+	chain := v1Router.router.NewRoute().Subrouter()
+	chain.Use(v1Router.authenticatedOnly()...)
+	r.RegisterChainRoute(chain)
 }
 
 func (v1Router *Router) invitationRoutes() {

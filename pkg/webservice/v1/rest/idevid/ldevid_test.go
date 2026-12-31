@@ -108,7 +108,9 @@ func newRouterWith(server platformv1.IDevIDServiceServer) *mux.Router {
 	w := response.NewResponseWriter(logging.NewLogger(slog.LevelError, io.Discard), nil)
 	r := NewIDevIDRouter(logging.NewLogger(slog.LevelError, io.Discard), server, w)
 	parent := mux.NewRouter()
-	r.RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
+	v1 := parent.PathPrefix("/api/v1").Subrouter()
+	r.RegisterRoutes(v1)
+	r.RegisterChainRoute(v1)
 	return parent
 }
 
