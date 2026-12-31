@@ -1104,6 +1104,7 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			start, end := 0, len(workflow)
 			if tc.job != "" {
 				start, end = ciJobSpan(t, workflow, tc.job)

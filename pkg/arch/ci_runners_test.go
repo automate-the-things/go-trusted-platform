@@ -769,6 +769,7 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		}, "job failure-issue-x has no v1.48 runner"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			mutated := c.mutate(body)
 			if mutated == body {
 				t.Fatal("the mutation changed nothing")
@@ -879,6 +880,7 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		}, "job failure-issue runs on an expression"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			mutated := c.mutate(body)
 			if mutated == body {
 				t.Fatal("the mutation changed nothing")
