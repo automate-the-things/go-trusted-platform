@@ -89,9 +89,10 @@ func TestClient_ConcurrentConnectOpensOneConnection(t *testing.T) {
 	opened := 0
 	for {
 		conn := <-accepted
-		defer conn.Close()
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
-		if n, _ := conn.Read(make([]byte, 4)); n > 0 {
+		n, _ := conn.Read(make([]byte, 4))
+		_ = conn.Close()
+		if n > 0 {
 			break
 		}
 		opened++
