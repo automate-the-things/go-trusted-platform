@@ -277,7 +277,7 @@ func init() {
 	for method, entry := range logPageTools {
 		grpcMethodToMCPToolMap[method] = entry.tool
 		mcpArgBuilders[method] = entry.build(method)
-		mcpReplyDecoders[method] = protoJSONReply(method)
+		mcpRequestReplyDecoders[method] = logPageReply(method)
 	}
 	for method, entry := range vmSnapshotAttestTools {
 		grpcMethodToMCPToolMap[method] = entry.tool
