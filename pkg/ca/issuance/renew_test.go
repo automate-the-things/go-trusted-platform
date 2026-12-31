@@ -46,14 +46,29 @@ func (k *renewKeyStore) RotateKey(_ context.Context, attrs *xkmssdk.KeyAttribute
 	return nil, nil
 }
 
-// renewCertStore records the certificates a renewal removes.
+// renewCertStore records the certificates a renewal removes and holds the one
+// a renewal leaves in it.
 type renewCertStore struct {
 	xkmssdk.CertStore
-	deleted []string
+	deleted  []string
+	held     *x509.Certificate
+	storeErr error
 }
 
 func (s *renewCertStore) DeleteCertificate(cn string) error {
 	s.deleted = append(s.deleted, cn)
+	s.held = nil
+	return nil
+}
+
+func (s *renewCertStore) StoreCertificate(cert *x509.Certificate) error {
+	if s.storeErr != nil {
+		return s.storeErr
+	}
+	if s.held != nil {
+		return errors.New("the store already holds a certificate of this name")
+	}
+	s.held = cert
 	return nil
 }
 
@@ -66,6 +81,13 @@ type renewCA struct {
 	issued      []*quicbaasca.CACertificateRequest
 	issueErr    error
 	renewedCert *x509.Certificate
+	// revokeErr fails a revocation; revokeSticks makes the failed one count.
+	revokeErr    error
+	revokeSticks bool
+	revoked      bool
+	revokedErr   error
+	// issuedAtRevoke is how many certificates were issued before the revoke.
+	issuedAtRevoke int
 }
 
 func newRenewCA() *renewCA {
@@ -92,13 +114,23 @@ func (c *renewCA) CertStore() xkmssdk.CertStore {
 
 func (c *renewCA) RevokeCert(_ context.Context, _ *x509.Certificate, opts quicbaasca.RevokeOptions) error {
 	c.revokeOpts = append(c.revokeOpts, opts)
+	c.issuedAtRevoke = len(c.issued)
+	if c.revokeErr != nil {
+		c.revoked = c.revokeSticks
+		return c.revokeErr
+	}
 	return nil
 }
+
+func (c *renewCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.revokedErr }
 
 func (c *renewCA) IssueCertificate(_ context.Context, req *quicbaasca.CACertificateRequest) (*quicbaasca.IssuedCertificate, error) {
 	c.issued = append(c.issued, req)
 	if c.issueErr != nil {
 		return nil, c.issueErr
+	}
+	if err := c.certStore.StoreCertificate(c.renewedCert); err != nil {
+		return nil, err
 	}
 	return &quicbaasca.IssuedCertificate{Certificate: c.renewedCert}, nil
 }
@@ -114,8 +146,9 @@ func renewableCert() *x509.Certificate {
 	}
 }
 
-// Renewal re-keys under the same name (docs/ca/user.md "Renewing"): revoke
-// without deleting the key, rotate it, remove the old certificate, issue.
+// Renewal re-keys under the same name (docs/ca/user.md "Renewing"): rotate
+// the key, remove the old certificate, issue, and revoke the old one last
+// without deleting the key.
 func TestRenew_RotatesTheKeyAndIssuesOnIt(t *testing.T) {
 	ca := newRenewCA()
 	existing := renewableCert()
@@ -125,6 +158,7 @@ func TestRenew_RotatesTheKeyAndIssuesOnIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, ca.renewedCert, renewed)
 	require.Len(t, ca.revokeOpts, 1)
+	assert.Equal(t, 1, ca.issuedAtRevoke, "the old certificate is revoked once the new one is issued")
 	assert.False(t, ca.revokeOpts[0].DeleteKeys, "a renewal keeps its key's name")
 	require.Len(t, ca.keyStore.rotated, 1)
 	assert.Equal(t, "svc.example.com", ca.keyStore.rotated[0].CN)
@@ -191,4 +225,103 @@ func TestRenew_AFailedIssueIsARenewError(t *testing.T) {
 	require.ErrorAs(t, err, &renewErr)
 	assert.Equal(t, "issue the renewed certificate", renewErr.Step)
 	assert.EqualError(t, err, "failed to issue the renewed certificate: issuer down")
+}
+
+// A renewal that fails before the new certificate is issued leaves the holder
+// with the old one: still valid, and still in the store.
+func TestRenew_AFailureKeepsTheOldCertificate(t *testing.T) {
+	failure := errors.New("the CA is down")
+	for name, fail := range map[string]func(*renewCA){
+		"rotation": func(ca *renewCA) { ca.keyStore.rotateErr = failure },
+		"issue":    func(ca *renewCA) { ca.issueErr = failure },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := newRenewCA()
+			existing := renewableCert()
+			ca.certStore.held = existing
+			fail(ca)
+
+			_, err := Renew(context.Background(), ca, existing, RenewOptions{ValidDays: 30})
+
+			require.ErrorIs(t, err, failure)
+			assert.Empty(t, ca.revokeOpts, "the old certificate stays valid")
+			assert.Same(t, existing, ca.certStore.held, "the old certificate stays in the store")
+		})
+	}
+}
+
+func TestRenew_ReportsAnOldCertificateItCannotPutBack(t *testing.T) {
+	ca := newRenewCA()
+	ca.issueErr = errors.New("issuer down")
+	ca.certStore.storeErr = errors.New("store down")
+
+	_, err := Renew(context.Background(), ca, renewableCert(), RenewOptions{ValidDays: 30})
+
+	var renewErr *RenewError
+	require.ErrorAs(t, err, &renewErr)
+	assert.Equal(t, "issue the renewed certificate", renewErr.Step)
+	require.ErrorIs(t, err, ca.issueErr)
+	require.ErrorIs(t, err, ca.certStore.storeErr)
+}
+
+// A revocation that fails is an error, and the store holds the certificate
+// that is valid: the old one, or the new one when the CA counts the old one as
+// revoked or cannot say.
+func TestRenew_AFailedRevocationLeavesAValidCertificateInTheStore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sticks  bool
+		keepNew bool
+	}{
+		"the old one is not revoked": {},
+		"the old one is revoked":     {sticks: true, keepNew: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := newRenewCA()
+			existing := renewableCert()
+			ca.certStore.held = existing
+			ca.revokeErr = errors.New("revocation store down")
+			ca.revokeSticks = tc.sticks
+
+			_, err := Renew(context.Background(), ca, existing, RenewOptions{ValidDays: 30})
+
+			var renewErr *RenewError
+			require.ErrorAs(t, err, &renewErr)
+			assert.Equal(t, "revoke the old certificate", renewErr.Step)
+			require.ErrorIs(t, err, ca.revokeErr)
+			want := existing
+			if tc.keepNew {
+				want = ca.renewedCert
+			}
+			assert.Same(t, want, ca.certStore.held)
+		})
+	}
+}
+
+// A revoked certificate is refused before its key or its entry is touched, and
+// so is one whose revocation the CA cannot read.
+func TestRenew_RefusesARevokedCertificate(t *testing.T) {
+	outage := errors.New("revocation list unreachable")
+	for name, tc := range map[string]struct {
+		revoked bool
+		err     error
+	}{
+		"revoked": {revoked: true},
+		"unknown": {err: outage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := newRenewCA()
+			ca.revoked, ca.revokedErr = tc.revoked, tc.err
+
+			_, err := Renew(context.Background(), ca, renewableCert(), RenewOptions{ValidDays: 30})
+
+			var renewErr *RenewError
+			require.ErrorAs(t, err, &renewErr)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err)
+			}
+			assert.Empty(t, ca.keyStore.rotated)
+			assert.Empty(t, ca.certStore.deleted)
+			assert.Empty(t, ca.issued)
+		})
+	}
 }
