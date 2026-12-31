@@ -49,20 +49,32 @@ func deviceTemplateCaller(systemTenantID string) wsdevice.TemplateCaller {
 	}
 }
 
-// templateRefused reports whether err refuses the caller itself, as opposed
-// to answering for a template.
-func templateRefused(err error) bool {
-	var forbidden wsdevice.ErrTemplateTenantForbidden
-	var caller wsdevice.ErrTemplateCallerRefused
-	return errors.As(err, &forbidden) || errors.As(err, &caller)
+// templateErrorClass is the class of the errors only the tenant-held template
+// service returns, by type: PermissionDenied for a refusal of the caller
+// itself and AlreadyExists for a template ID the caller cannot use. It is
+// false for every other error.
+func templateErrorClass(err error) (codes.Code, bool) {
+	var (
+		forbidden wsdevice.ErrTemplateTenantForbidden
+		caller    wsdevice.ErrTemplateCallerRefused
+		taken     wsdevice.ErrTemplateIDTaken
+	)
+	switch {
+	case errors.As(err, &forbidden), errors.As(err, &caller):
+		return codes.PermissionDenied, true
+	case errors.As(err, &taken):
+		return codes.AlreadyExists, true
+	default:
+		return codes.OK, false
+	}
 }
 
 // deviceTemplateStatusError is the gRPC status of a template service failure:
-// PermissionDenied for a refused caller, and deviceStatusError's class for
-// everything else.
+// templateErrorClass where it knows the error, and deviceStatusError's class
+// for everything else.
 func deviceTemplateStatusError(err error) error {
-	if templateRefused(err) {
-		return status.Error(codes.PermissionDenied, err.Error())
+	if class, ok := templateErrorClass(err); ok {
+		return status.Error(class, err.Error())
 	}
 	return deviceStatusError(err)
 }
@@ -70,8 +82,8 @@ func deviceTemplateStatusError(err error) error {
 // classifyTemplateErr gives a template service failure the class
 // deviceTemplateStatusError answers it with and keeps its cause chain.
 func classifyTemplateErr(err error) error {
-	if templateRefused(err) {
-		return deviceToolError{class: codes.PermissionDenied, cause: err}
+	if class, ok := templateErrorClass(err); ok {
+		return deviceToolError{class: class, cause: err}
 	}
 	return classifyDeviceErr(err)
 }

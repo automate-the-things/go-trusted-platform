@@ -16,6 +16,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -766,6 +768,38 @@ func TestCreateProfileFromTemplate_OtherTenantsTemplateNotFound(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, caller, profile.TenantID)
 	})
+}
+
+// The type of a template error decides its class, bare or wrapped, and gRPC
+// and MCP answer it with the same class and the error's own words.
+func TestDeviceTemplates_ErrorClassIsTyped(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"taken id", wsdevice.ErrTemplateIDTaken{ID: 7414}, codes.AlreadyExists},
+		{"other tenant", wsdevice.ErrTemplateTenantForbidden{Requested: templateTenantB}, codes.PermissionDenied},
+		{"caller of no tenant", wsdevice.ErrTemplateCallerRefused{}, codes.PermissionDenied},
+		{"refused caller", wsdevice.ErrTemplateCallerRefused{Cause: errors.New("credential not found")}, codes.PermissionDenied},
+		{"fault that says already exists", errors.New("lock file already exists"), codes.Internal},
+	}
+	for _, tc := range cases {
+		for form, err := range map[string]error{"bare": tc.err, "wrapped": fmt.Errorf("create template: %w", tc.err)} {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				answered := status.Convert(deviceTemplateStatusError(err))
+				assert.Equal(t, tc.want, answered.Code(), "gRPC")
+				assert.Equal(t, err.Error(), answered.Message(), "gRPC")
+
+				classified := classifyTemplateErr(err)
+				assert.Equal(t, tc.want, mcpErrorClass(classified), "MCP")
+				assert.EqualError(t, classified, err.Error(), "MCP")
+				assert.ErrorIs(t, classified, tc.err, "MCP keeps the cause")
+			})
+		}
+	}
+	assert.NoError(t, deviceTemplateStatusError(nil))
+	assert.NoError(t, classifyTemplateErr(nil))
 }
 
 // The webservice listener's caller is the platform token or IAM session its
