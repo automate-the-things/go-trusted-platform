@@ -82,6 +82,7 @@ func makeVariable(t *testing.T, name string, vars ...string) []string {
 // compose.yaml too, which docker compose picks by default and which has no
 // devcontainer service, so every interactive target names docker-compose.yml.
 func TestInteractiveComposeTargetsNameTheDevcontainerFile(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, []string{"build/docker/devcontainer/docker-compose.yml"}, makeVariable(t, "DEVCONTAINER_DEV_COMPOSE"))
 	for _, target := range []string{"devcontainer-compose-up", "devcontainer-compose-down", "devcontainer-compose-logs"} {
 		out := makeDryRun(t, []string{target})
@@ -139,6 +140,7 @@ func TestComposeServicesUseTheImageModuleCache(t *testing.T) {
 // passes; with nothing selecting the image both skips pass. IMAGE_SEL is
 // the integration-image job's own selection clause.
 func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
+	t.Parallel()
 	// The image job's if: has a tier clause (any event but a PR, a ci:full PR,
 	// or a PR whose it_scan is true) and a paths clause; IMAGE_SEL is both.
 	const tierSel = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || " + itScanExpr

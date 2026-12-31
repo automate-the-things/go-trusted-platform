@@ -78,13 +78,13 @@ func newEntrypointHarness(t *testing.T) *entrypointHarness {
 		"/tmp/platformd", filepath.Join(root, "platformd"),
 		"/run/platformd", filepath.Join(root, "run-platformd"),
 	).Replace(devcontainerFile(t, "entrypoint.sh"))
-	require.NoError(t, os.WriteFile(h.script, []byte(text), 0o755))
+	require.NoError(t, writeExecutable(h.script, []byte(text), 0o755))
 	return h
 }
 
 func (h *entrypointHarness) stub(name, body string) {
 	h.t.Helper()
-	require.NoError(h.t, os.WriteFile(filepath.Join(h.bin, name), []byte(body), 0o755))
+	require.NoError(h.t, writeExecutable(filepath.Join(h.bin, name), []byte(body), 0o755))
 }
 
 func (h *entrypointHarness) remove(name string) {
@@ -112,6 +112,7 @@ func (h *entrypointHarness) socket() string { return filepath.Join(h.root, "p.so
 // TestDevcontainerVerifyFailsOnAMissingTool: `make devcontainer-verify` is the
 // check of the image, so it fails when a tool is missing or cannot run.
 func TestDevcontainerVerifyFailsOnAMissingTool(t *testing.T) {
+	t.Parallel()
 	h := newEntrypointHarness(t)
 	out, err := h.run(h.script, "verify")
 	require.NoError(t, err, out)
@@ -148,7 +149,7 @@ func TestDevcontainerPlatformdStartBuildsTheMountedSource(t *testing.T) {
 	h := newEntrypointHarness(t)
 	stale := filepath.Join(h.root, "ws", "bin", "platformd")
 	body := []byte("#!/bin/bash\necho 'stale platformd'\n")
-	require.NoError(t, os.WriteFile(stale, body, 0o755))
+	require.NoError(t, writeExecutable(stale, body, 0o755))
 	l, err := net.Listen("unix", h.socket())
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()
@@ -173,6 +174,7 @@ func TestDevcontainerPlatformdStartBuildsTheMountedSource(t *testing.T) {
 // TestDevcontainerImageBuildFailsOnAMissingTool runs the Dockerfile's own
 // check of the installed tools.
 func TestDevcontainerImageBuildFailsOnAMissingTool(t *testing.T) {
+	t.Parallel()
 	var step string
 	for _, run := range dockerfileRuns(devcontainerFile(t, "Dockerfile")) {
 		if strings.Contains(run.Text, "=== Installation Verification ===") {

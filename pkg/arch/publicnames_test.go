@@ -58,6 +58,7 @@ var publicNamesOwners = []publicNamesOwner{
 //
 // Public surface guard: public-names.
 func TestPublicNames_EachKindMatchesItsFile(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	ci, err := loadCITestFilter(root)
 	if err != nil {
@@ -174,6 +175,7 @@ func TestPublicNames_ReportsAMissingFileOrTest(t *testing.T) {
 // builds an audit event for the go-quicbaas SDK. The owner's test lists the
 // one event its package builds, so another builder needs a listed name too.
 func TestPublicNames_EveryAuditRecordHasAnOwner(t *testing.T) {
+	t.Parallel()
 	literals, err := publicnames.Literals("github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam", "AuditEvent")
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,7 @@ const sdnIntegrationDir = "test/integration/sdn"
 // file under test/integration/sdn, its sub-packages (mock_bgp, topology,
 // stress) included, to carry no RFC 1918 address.
 func TestSDNIntegrationFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	scanned := map[string]bool{}

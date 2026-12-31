@@ -259,7 +259,7 @@ func readCIMemoryWorkflow(t *testing.T) ciMemoryWorkflow {
 func runToolchainScript(t *testing.T, env ...string) (string, []string, error) {
 	t.Helper()
 	bin, state, work := t.TempDir(), t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeToolchainDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeToolchainDocker), 0o755))
 	calls := filepath.Join(state, "calls")
 
 	cmd := exec.CommandContext(t.Context(), filepath.Join(repoRoot(t), toolchainScript), "toolchain:test", "make", "test")
@@ -473,6 +473,7 @@ func TestToolchainScriptAppliesTheDefaultLimits(t *testing.T) {
 }
 
 func TestToolchainScriptCapsTheCPUs(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		env        []string
 		cpus       string
