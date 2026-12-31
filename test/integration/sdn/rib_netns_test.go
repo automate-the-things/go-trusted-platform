@@ -344,8 +344,8 @@ func TestRibNetns_UnmarkedEntriesRetired(t *testing.T) {
 }
 
 // TestRibNetns_LeftEntriesExpireWithoutAProducer starts a gateway that has no
-// route producer over the routes and rules a killed rib left. Those of BGP,
-// whose deadline has passed, go at the start; those of the tunnels go at their
+// route producer over the routes and rules a killed rib left. The route of BGP,
+// whose deadline has passed, goes at the start; those of the tunnels go at their
 // deadline while the gateway runs. An operator's entries stay.
 func TestRibNetns_LeftEntriesExpireWithoutAProducer(t *testing.T) {
 	require.Equal(t, 0, os.Geteuid(), "the rib test needs root (NET_ADMIN); run it in the devcontainer")
@@ -355,13 +355,27 @@ func TestRibNetns_LeftEntriesExpireWithoutAProducer(t *testing.T) {
 	link, err := hh.LinkByName("tun0")
 	require.NoError(t, err)
 	const protoBGP = 241
-	for i, protocol := range []int{ribProtoTunnels, protoBGP, unix.RTPROT_STATIC} {
+	// rib writes the routes of each producer with the producer's own metric and
+	// writes rules for the tunnels only. At its start it deletes any other entry
+	// with a producer's protocol number at once, whatever the deadline.
+	for i, entry := range []struct {
+		protocol, metric int
+		rule             bool
+	}{
+		{ribProtoTunnels, 1, true},
+		{protoBGP, 20, false},
+		{unix.RTPROT_STATIC, 50, true}, // the operator's choice
+	} {
 		require.NoError(t, hh.RouteAdd(&netlink.Route{
-			LinkIndex: link.Attrs().Index, Table: tunTable, Gw: net.ParseIP(tunPeerOuter), Protocol: netlink.RouteProtocol(protocol),
+			LinkIndex: link.Attrs().Index, Table: tunTable, Gw: net.ParseIP(tunPeerOuter),
+			Protocol: netlink.RouteProtocol(entry.protocol), Priority: entry.metric,
 			Dst: &net.IPNet{IP: net.IPv4(192, 0, 2, byte(i)).To4(), Mask: net.CIDRMask(32, 32)}, Scope: netlink.SCOPE_UNIVERSE,
 		}))
+		if !entry.rule {
+			continue
+		}
 		rule := netlink.NewRule()
-		rule.Priority, rule.Table, rule.Family, rule.Protocol = 800+i, tunTable, netlink.FAMILY_V4, uint8(protocol)
+		rule.Priority, rule.Table, rule.Family, rule.Protocol = 800+i, tunTable, netlink.FAMILY_V4, uint8(entry.protocol)
 		rule.Src = &net.IPNet{IP: net.IPv4(192, 0, 2, byte(i)).To4(), Mask: net.CIDRMask(32, 32)}
 		require.NoError(t, hh.RuleAdd(rule))
 	}
