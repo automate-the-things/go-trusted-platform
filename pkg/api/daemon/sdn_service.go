@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netlink"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -202,8 +203,16 @@ func WithSDNPolicyStore(path string) SDNServiceOption {
 // system tenant. A caller with no bound identity is admitted only with the
 // Unix peer credentials of the local operator (the in-process CLI and the
 // local socket carry them, see admitUnboundCaller).
-func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+//
+// scope is the permission of the request, like "sdn:delete". A QUIC token
+// whose validator names no principal is bound by the tenant that the IAM PEP
+// allowed this very scope in; a decision for another scope says nothing here.
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context, scope string) error {
 	if _, isToken, known := tokenCaller(ctx); isToken && !known {
+		decided, ok := quic.PEPTenantForScope(ctx, scope)
+		if ok && tenant.IsSystemTenant(s.systemTenantID, decided) {
+			return nil
+		}
 		return status.Error(codes.PermissionDenied,
 			"host ports are managed by the system tenant only")
 	}
@@ -568,7 +577,7 @@ func (s *SDNService) DeletePort(ctx context.Context, req *platformv1.DeletePortR
 	}
 
 	// Ownership before OVS: no port is looked up for a tenant caller.
-	if err := s.requireSystemTenantCaller(ctx); err != nil {
+	if err := s.requireSystemTenantCaller(ctx, "sdn:delete"); err != nil {
 		return nil, err
 	}
 
@@ -1306,7 +1315,7 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	// Ownership before OVS: no port is looked up for a tenant caller.
-	if err := s.requireSystemTenantCaller(ctx); err != nil {
+	if err := s.requireSystemTenantCaller(ctx, "sdn:write"); err != nil {
 		return nil, err
 	}
 
