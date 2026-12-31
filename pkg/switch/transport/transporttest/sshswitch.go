@@ -93,10 +93,23 @@ func (c *sshConn) Write(p []byte) (int, error) {
 // NewSSHSwitch starts the switch. It stops when the test ends.
 func NewSSHSwitch(tb testing.TB, answers map[string]Answer) *SSHSwitch {
 	tb.Helper()
+	// The switch offers only algorithms that also work in FIPS-only mode.
+	return NewSSHSwitchOffering(tb, answers, ssh.Config{
+		KeyExchanges: []string{ssh.KeyExchangeECDHP256, ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521},
+		Ciphers:      []string{ssh.CipherAES128CTR, ssh.CipherAES192CTR, ssh.CipherAES256CTR},
+		MACs:         []string{ssh.HMACSHA256ETM, ssh.HMACSHA512ETM, ssh.HMACSHA256, ssh.HMACSHA512},
+	})
+}
+
+// NewSSHSwitchOffering starts a switch that offers the given algorithms. It
+// stops when the test ends.
+func NewSSHSwitchOffering(tb testing.TB, answers map[string]Answer, algorithms ssh.Config) *SSHSwitch {
+	tb.Helper()
 	keyPath, userKey := newUserKey(tb)
 	hostSigner := newHostSigner(tb)
 
 	config := &ssh.ServerConfig{
+		Config: algorithms,
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			if meta.User() != sshSwitchUser || !bytes.Equal(key.Marshal(), userKey.Marshal()) {
 				return nil, errUnknownKey

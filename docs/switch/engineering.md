@@ -25,7 +25,7 @@ directory is `pkg/switch/`. Importers alias it:
 | `transport/transport.go` | `Transport`, `Session`, `Target`, `Result`, `Register`, `Get` |
 | `transport/ssh.go` | `SSH`, the SSH transport, `loadSSHKey`, `newKnownHostsStore` |
 | `transport/errors.go` | The 8 typed errors of a transport |
-| `transport/transporttest/` | `Conformance`, the suite every transport passes, and `SSHSwitch`, an SSH server that acts as a switch |
+| `transport/transporttest/` | `Conformance`, the suite every transport passes, and `SSHSwitch`, an SSH server that acts as a switch (`NewSSHSwitch`, or `NewSSHSwitchOffering` for chosen algorithms) |
 | `cisco_nexus.go` | `ciscoNexusConfigurator`, `GenerateVLANCommands`, `GeneratePortCommands`, `ExpandPortRange`, `validateConfig`, `ValidateVLANConfig`, `ValidatePortConfig`, `containsError`, `joinInts` |
 | `noop.go` | `NewNoopConfigurator` |
 | `noop_manager.go` | `NewNoopManager` |
@@ -190,6 +190,15 @@ Four facts that are easy to get wrong:
    `Name`-or-`Host`.** `pkg/sdn/fabric/nexus` uses the same scope with the
    fabric switch's `ID` as the owner, so the two share a pin only when the
    names are equal. Changing `Config.Name` changes the pin owner and invalidates the pin.
+
+**FIPS-only mode** (`GODEBUG=fips140=only`): the connection needs a switch that
+offers a NIST curve (`ecdh-sha2-nistp256`, `-nistp384` or `-nistp521`) and
+AES-CTR. With a switch that offers only X25519 (`curve25519-sha256`) or only
+ChaCha20-Poly1305 the connection is refused. It is also refused by a switch
+that offers `mlkem768x25519-sha256` or AES-GCM beside the others: the client
+prefers these two and then cannot use them, so turn them off on the switch.
+Each refusal is `ErrConnectionFailed`, and no credential and no command is
+sent. `transport/ssh_fips_test.go` checks this.
 
 ## 4. The password/key validation contradiction
 
@@ -469,7 +478,7 @@ to non-privileged callers.
 | Unit — memory driver and names | `pkg/switch/memory_manager_test.go`, `port_name_test.go`, `service_identity_port_alias_test.go` | Port state, port-name allow-list, switch identity, port-name aliases |
 | Unit — drivers over the transport | `pkg/switch/ssh_test.go` | Fail-closed guards and the errors a driver gives for them |
 | Unit — commands on the wire | `pkg/switch/wire_commands_test.go` | The exact command lines of every `Manager` and `Configurator` operation, as an SSH server receives them |
-| Unit — SSH transport | `pkg/switch/transport/*_test.go` | Conformance, no dial without a pin, key destroyed on every path, registry refusals |
+| Unit — SSH transport | `pkg/switch/transport/*_test.go` | Conformance, no dial without a pin, key destroyed on every path, registry refusals, the algorithms that work in FIPS-only mode |
 | Unit — conformance suite | `pkg/switch/transport/transporttest/conformance_test.go` | Each check of the suite fails for a transport that breaks it |
 | Unit — Cisco configurator | `pkg/switch/cisco_nexus_test.go` | Command generation, range expansion, `Verify`, `ValidateVLANConfig`/`ValidatePortConfig` |
 | Unit — registries | `pkg/switch/factory_test.go`, `manager_test.go` | Vendor dispatch, nil-config no-op behaviour |
