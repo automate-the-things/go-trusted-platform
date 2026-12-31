@@ -226,6 +226,7 @@ type mockServiceProvider struct {
 	idevidCSRFunc          func(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	idevidInstallCertFunc  func(ctx context.Context, certificatePEM string) (interface{}, error)
 	idevidGetCertFunc      func(ctx context.Context, includePEM bool) (interface{}, error)
+	idevidGetChainFunc     func(ctx context.Context, includePEM bool) (interface{}, error)
 	idevidDeleteCertFunc   func(ctx context.Context) error
 	idevidExistsFunc       func(ctx context.Context) (bool, error)
 	iakGenerateFunc        func(ctx context.Context, req *IDevIDGenerateMCPRequest) (interface{}, error)
@@ -265,7 +266,7 @@ type mockServiceProvider struct {
 	containerRemoveFunc func(ctx context.Context, id string, force bool) error
 	containerGetFunc    func(ctx context.Context, id string) (interface{}, error)
 	containerListFunc   func(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)
-	containerLogsFunc   func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error)
+	containerLogsFunc   func(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error)
 	containerAttestFunc func(ctx context.Context, id string) (interface{}, error)
 
 	// KMS Data Key
@@ -2125,11 +2126,11 @@ func (m *mockServiceProvider) ContainerList(ctx context.Context, all bool, filte
 	}, nil
 }
 
-func (m *mockServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+func (m *mockServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error) {
 	if m.containerLogsFunc != nil {
 		return m.containerLogsFunc(ctx, id, follow, stdout, stderr, tail, timestamps)
 	}
-	return "container log output line 1\ncontainer log output line 2\n", nil
+	return &ContainerLogTail{Text: "container log output line 1\ncontainer log output line 2\n", Page: &platformv1.ReadLogsResponse{End: true}}, nil
 }
 
 func (m *mockServiceProvider) ContainerAttest(ctx context.Context, id string) (interface{}, error) {
@@ -2182,6 +2183,13 @@ func (m *mockServiceProvider) IDevIDInstallCert(ctx context.Context, certificate
 func (m *mockServiceProvider) IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error) {
 	if m.idevidGetCertFunc != nil {
 		return m.idevidGetCertFunc(ctx, includePEM)
+	}
+	return nil, nil
+}
+
+func (m *mockServiceProvider) IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error) {
+	if m.idevidGetChainFunc != nil {
+		return m.idevidGetChainFunc(ctx, includePEM)
 	}
 	return nil, nil
 }

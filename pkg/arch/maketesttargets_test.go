@@ -107,6 +107,7 @@ func goTestLines(t *testing.T, target string) []string {
 // TestMakeTestTargetsPassTheBuildTags: without the opa tag the port-policy
 // tests of pkg/compute fail.
 func TestMakeTestTargetsPassTheBuildTags(t *testing.T) {
+	t.Parallel()
 	tags := `-tags "` + makeExpand(t, "BUILD_TAGS") + `"`
 	for target, want := range map[string]int{"test-compute": 1, "test-compute-coverage": 1, "test-bmc": 2} {
 		cmds := goTestLines(t, target)
@@ -156,7 +157,7 @@ func TestMakeRaceRunsWhatTestRaceRuns(t *testing.T) {
 // writeStub writes an executable shell script.
 func writeStub(t *testing.T, path, body string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700)) // #nosec G306 -- a script must be executable
+	require.NoError(t, writeExecutable(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700)) // #nosec G306 -- a script must be executable
 }
 
 // runMake runs a target at the repository root with dir first in PATH and as
@@ -174,6 +175,7 @@ func runMake(t *testing.T, dir, target string, vars ...string) (string, error) {
 // TestMakeRaceReportsFailure: a failed package discovery and a failed test run
 // both fail the target, although its output goes through tee.
 func TestMakeRaceReportsFailure(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		list     string
@@ -201,6 +203,7 @@ func TestMakeRaceReportsFailure(t *testing.T) {
 
 // TestMakeLintBoundsActionlint: an actionlint that does not end fails lint.
 func TestMakeLintBoundsActionlint(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		actionlint string

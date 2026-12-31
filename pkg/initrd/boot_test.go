@@ -14,6 +14,10 @@
 package initrd
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -159,4 +163,73 @@ func TestBuildVolumeConfigXKMS(t *testing.T) {
 	if volume.XKMSPath != "/var/lib/test/xkms" {
 		t.Errorf("expected xkms path /var/lib/test/xkms, got %s", volume.XKMSPath)
 	}
+}
+
+func TestCov964bInitializePlatform(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(p *Platform)
+		wantMsg string
+	}{
+		{"no TPM", func(p *Platform) { p.TPM = nil }, "TPM not initialized"},
+		{"no LUKS", func(p *Platform) { p.LUKS = nil }, "LUKS handler not initialized"},
+		{"no XKMS or backend", func(p *Platform) { p.Backend = nil }, "neither xkms nor backend initialized"},
+		{"minimal boot without FIDO2", func(p *Platform) { p.FIDO2 = nil }, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := cov964bManager(t, &cov964bTPM{})
+			tt.mutate(m.platform)
+			err := m.initializePlatform(context.Background())
+			if tt.wantMsg == "" {
+				if err != nil {
+					t.Fatalf("initializePlatform: %v", err)
+				}
+				return
+			}
+			cov964bMessage(t, err, tt.wantMsg)
+		})
+	}
+}
+
+func TestCov964bBoot(t *testing.T) {
+	t.Run("platform not initialized", func(t *testing.T) {
+		m := cov964bManager(t, nil)
+		err := m.Boot(context.Background())
+		cov964bWrapped(t, err, "failed to initialize platform", nil)
+		cov964bMessage(t, errors.Unwrap(err), "TPM not initialized")
+	})
+
+	for name, audit := range map[string]bool{"unlocks, audit log on": true, "unlocks, audit log off": false} {
+		t.Run(name, func(t *testing.T) {
+			m := cov964bManager(t, &cov964bTPM{})
+			m.platform.Config.EnableAuditLog = audit
+			ok := &mockSuccessStrategy{mockStrategy: mockStrategy{name: "cov964b-ok", priority: 2}}
+			m.chain.Add(&mockFailStrategy{mockStrategy: mockStrategy{name: "cov964b-fail", priority: 1}})
+			m.chain.Add(ok)
+
+			if err := m.Boot(context.Background()); err != nil {
+				t.Fatalf("Boot (audit %v): %v", audit, err)
+			}
+			if !ok.unlockCalled || m.UnlockedWith() != "cov964b-ok" {
+				t.Errorf("unlockCalled %v, UnlockedWith %q; want true, cov964b-ok", ok.unlockCalled, m.UnlockedWith())
+			}
+			if got, err := os.ReadFile(m.chain.markerPath); err != nil || string(got) != "cov964b-ok\n" {
+				t.Errorf("winner marker = %q, %v; want cov964b-ok", got, err)
+			}
+		})
+	}
+
+	t.Run("every strategy fails", func(t *testing.T) {
+		m := cov964bManager(t, &cov964bTPM{})
+		m.chain.Add(&mockFailStrategy{mockStrategy: mockStrategy{name: "cov964b-fail", priority: 1}})
+		err := m.Boot(context.Background())
+		cov964bWrapped(t, err, "failed to unlock volume", ErrUnlockFailed)
+		if m.UnlockedWith() != "" {
+			t.Errorf("UnlockedWith = %q after a failed boot", m.UnlockedWith())
+		}
+		if _, statErr := os.Stat(m.chain.markerPath); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("winner marker written after a failed boot: %v", statErr)
+		}
+	})
 }

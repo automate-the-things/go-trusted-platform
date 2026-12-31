@@ -18,8 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -35,6 +39,25 @@ func modifyPoolBackends(t *testing.T) map[string]ipam.Allocator {
 	return map[string]ipam.Allocator{"memory": NewMemoryBackend(), "quicbaas": quicbaas}
 }
 
+// onFakeClock runs a test in a bubble, where waiting for the clock to pass an
+// inactivity timeout takes no time.
+func onFakeClock(test func(*testing.T)) func(*testing.T) {
+	return func(t *testing.T) { synctest.Test(t, test) }
+}
+
+// lockedModifiers counts the goroutines that wait for a lock in ModifyPool.
+func lockedModifiers() int {
+	stacks := make([]byte, 4<<20)
+	n := 0
+	for stack := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+		state, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(state, "Mutex.Lock") && strings.Contains(stack, "Backend).ModifyPool(") {
+			n++
+		}
+	}
+	return n
+}
+
 // TestModifyPool_ConcurrentChangesAllHold runs many changes at once, each
 // building on the value it is given; none may be lost.
 func TestModifyPool_ConcurrentChangesAllHold(t *testing.T) {
@@ -47,16 +70,23 @@ func TestModifyPool_ConcurrentChangesAllHold(t *testing.T) {
 			}))
 
 			var wg sync.WaitGroup
+			var changes, ended atomic.Int32
 			errs := make(chan error, writers)
 			for range writers {
 				wg.Go(func() {
 					_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
-						// Hold the change open so that, without the lock, the
-						// other writers read the pool before this one is stored.
-						time.Sleep(time.Millisecond)
+						// The first change stays open until every other writer
+						// waits for the lock. Without the lock they store their
+						// changes meanwhile, and this one overwrites them.
+						if changes.Add(1) == 1 {
+							assert.Eventually(t, func() bool {
+								return int(ended.Load())+lockedModifiers() == writers-1
+							}, 10*time.Second, time.Millisecond, "the other writers neither wait nor end")
+						}
 						p.Description += "x"
 						return nil
 					})
+					ended.Add(1)
 					errs <- err
 				})
 			}
@@ -226,7 +256,7 @@ func TestQuicBaaSBackend_AllocationKeepsConcurrentPoolUpdate(t *testing.T) {
 // record after each call that takes or gives back an address.
 func TestPoolCounters_FollowAllocations(t *testing.T) {
 	for name, backend := range modifyPoolBackends(t) {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, onFakeClock(func(t *testing.T) {
 			ctx := context.Background()
 			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
@@ -272,7 +302,7 @@ func TestPoolCounters_FollowAllocations(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					time.Sleep(time.Millisecond)
+					<-time.After(time.Millisecond)
 					expired, err := backend.ExpireInactive(ctx, "p1")
 					assert.Len(t, expired, 2)
 					return err
@@ -285,7 +315,7 @@ func TestPoolCounters_FollowAllocations(t *testing.T) {
 				assert.Equal(t, step.want, got.AllocatedIPs, "%s: allocated", step.name)
 				assert.Equal(t, got.TotalIPs-step.want, got.AvailableIPs, "%s: available", step.name)
 			}
-		})
+		}))
 	}
 }
 
@@ -293,7 +323,7 @@ func TestPoolCounters_FollowAllocations(t *testing.T) {
 // ones that no longer hold an address: one released, one expired before.
 func TestExpireInactive_CountsOnlyHeldAddresses(t *testing.T) {
 	for name, backend := range modifyPoolBackends(t) {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, onFakeClock(func(t *testing.T) {
 			ctx := context.Background()
 			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
@@ -306,7 +336,7 @@ func TestExpireInactive_CountsOnlyHeldAddresses(t *testing.T) {
 				return addr
 			}
 			expire := func() {
-				time.Sleep(time.Millisecond)
+				<-time.After(time.Millisecond)
 				expired, err := backend.ExpireInactive(ctx, "p1")
 				require.NoError(t, err)
 				require.Len(t, expired, 1)
@@ -322,6 +352,6 @@ func TestExpireInactive_CountsOnlyHeldAddresses(t *testing.T) {
 			require.NoError(t, backend.Release(ctx, released))
 			allocate("dev-3", "198.18.1.13")
 			expire()
-		})
+		}))
 	}
 }

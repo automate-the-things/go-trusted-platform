@@ -319,6 +319,30 @@ func TestLBRouter_RemoveVIP(t *testing.T) {
 	}
 }
 
+func TestLBRouter_RemoveVIP_IPv6(t *testing.T) {
+	var got *platformv1.RemoveVIPRequest
+	svc := &mockLBGatewayService{
+		removeVIPFunc: func(_ context.Context, req *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
+			got = req
+			return &platformv1.RemoveVIPResponse{}, nil
+		},
+	}
+	rec := serveGateway(t, newGatewayStatusTestRouter(t, svc, admitAll), http.MethodDelete, "/sdn/gateway/lb/vips/tcp/2001:db8::5/443", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got.GetProtocol() != "tcp" || got.GetAddress() != "2001:db8::5" || got.GetPort() != 443 {
+		t.Fatalf("backend got %+v", got)
+	}
+	var action rest.GatewayActionResponse
+	if err := json.Unmarshal(decodeIPAMEnvelope(t, rec).Payload, &action); err != nil {
+		t.Fatalf("decode action: %v", err)
+	}
+	if action.ResourceID != "tcp/[2001:db8::5]:443" || !action.Success {
+		t.Fatalf("action = %+v", action)
+	}
+}
+
 func TestLBRouter_SetBackends(t *testing.T) {
 	var got *platformv1.SetVIPBackendsRequest
 	svc := &mockLBGatewayService{

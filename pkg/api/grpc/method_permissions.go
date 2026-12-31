@@ -865,6 +865,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.IDevIDService/GetIAKCertificate":        scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIAKInfo":               scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIDevIDCertificate":     scope(idevid, read),
+		"/platform.v1.IDevIDService/GetIDevIDChain":           scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIDevIDInfo":            scope(idevid, read),
 		"/platform.v1.IDevIDService/HasIAK":                   scope(idevid, read),
 		"/platform.v1.IDevIDService/HasIDevID":                scope(idevid, read),

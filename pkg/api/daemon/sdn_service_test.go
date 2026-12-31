@@ -300,14 +300,6 @@ func TestSDNService_DeletePort_ValidationErrors(t *testing.T) {
 			},
 			errorContains: "port_id is required",
 		},
-		{
-			name: "bridge not found",
-			req: &platformv1.DeletePortRequest{
-				BridgeId: "nonexistent",
-				PortId:   "port0",
-			},
-			errorContains: "bridge not found",
-		},
 	}
 
 	for _, tt := range tests {
@@ -322,7 +314,9 @@ func TestSDNService_DeletePort_ValidationErrors(t *testing.T) {
 	}
 }
 
-func TestSDNService_DeletePort_PortNotFound(t *testing.T) {
+// TestSDNService_DeletePort_NoOVSIsUnavailable pins that a host with no Open
+// vSwitch cannot tell a missing port from a present one and says so.
+func TestSDNService_DeletePort_NoOVSIsUnavailable(t *testing.T) {
 	svc := &SDNService{
 		bridges: make(map[string]*bridgeResource),
 		ports:   make(map[string]*portResource),
@@ -330,14 +324,8 @@ func TestSDNService_DeletePort_PortNotFound(t *testing.T) {
 		vlans:   make(map[string]*vlanResource),
 	}
 
-	// Add a bridge but no ports
-	svc.bridges["br0"] = &bridgeResource{
-		id:         "uuid-1",
-		name:       "br0",
-		bridgeType: platformv1.BridgeType_BRIDGE_TYPE_OVS,
-	}
-
-	ctx := context.Background()
+	// The zone-only daemon registers a service that knows no bridge.
+	ctx := operatorContext()
 
 	req := &platformv1.DeletePortRequest{
 		BridgeId: "br0",
@@ -347,7 +335,7 @@ func TestSDNService_DeletePort_PortNotFound(t *testing.T) {
 	resp, err := svc.DeletePort(ctx, req)
 	assert.Error(t, err)
 	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "port not found")
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestSDNService_GetPort_ValidationErrors(t *testing.T) {
@@ -376,12 +364,12 @@ func TestSDNService_GetPort_ValidationErrors(t *testing.T) {
 			errorContains: "port_id is required",
 		},
 		{
-			name: "port not found",
+			name: "no Open vSwitch",
 			req: &platformv1.GetPortRequest{
 				BridgeId: "br0",
 				PortId:   "nonexistent",
 			},
-			errorContains: "port not found",
+			errorContains: errOVSUnavailable.Error(),
 		},
 	}
 
@@ -862,9 +850,9 @@ func TestSDNService_GetPortStats_ValidationErrors(t *testing.T) {
 			errorContains: "port_id is required",
 		},
 		{
-			name:          "port not found",
+			name:          "no Open vSwitch",
 			req:           &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "nonexistent"},
-			errorContains: "port not found",
+			errorContains: errOVSUnavailable.Error(),
 		},
 	}
 

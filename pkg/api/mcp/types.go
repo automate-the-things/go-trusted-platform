@@ -107,6 +107,10 @@ type DeviceRegisterRequest struct {
 	AttestCert string `json:"attest_cert,omitempty"`
 	SigningPub string `json:"signing_pub,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+
+	// NetworkPortID is recorded by activation: the device service refuses a
+	// registration that names one.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // IAMCreateUserRequest represents a user creation request for MCP.
@@ -964,7 +968,7 @@ type ServiceProvider interface {
 	ContainerRemove(ctx context.Context, id string, force bool) error
 	ContainerGet(ctx context.Context, id string) (interface{}, error)
 	ContainerList(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)
-	ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error)
+	ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error)
 	ContainerAttest(ctx context.Context, id string) (interface{}, error)
 
 	// IDevID operations (IEEE 802.1AR device identity)
@@ -974,6 +978,7 @@ type ServiceProvider interface {
 	IDevIDCSR(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	IDevIDInstallCert(ctx context.Context, certificatePEM string) (interface{}, error)
 	IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error)
+	IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error)
 	IDevIDDeleteCert(ctx context.Context) error
 	IDevIDExists(ctx context.Context) (bool, error)
 

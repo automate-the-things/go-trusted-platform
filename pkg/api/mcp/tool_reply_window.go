@@ -28,16 +28,32 @@ import (
 // to answer.
 type toolReplyWindowFunc func(args map[string]interface{}) time.Duration
 
+// startReplyWindow is how long a start may take to answer: longer than the
+// limits of its own steps together, the wait for the machine's monitor among
+// them (QEMUOrchestrator.Start). The SDK's MCP client waits the same length,
+// startVMWindow in sdk/go/transport/mcp/compute_vm.go.
+const startReplyWindow = 3 * time.Minute
+
 // toolReplyWindows routes the tools whose reply may legitimately outlast the
 // server's RequestTimeout: a stop waits up to the guest's power-down window
-// and a reboot waits that long and then starts the VM. Each gets the window
+// and a reboot waits that long and then starts the VM. Both get the window
 // REST moves its reply deadline to, StopOptions.ReplyWindow
-// (docs/compute/api.md). A MAC address discovery asks the BMC for each
-// network interface in turn (docs/bmc/api.md).
+// (docs/compute/api.md). A start gets startReplyWindow. A MAC address
+// discovery asks the BMC for each network interface in turn (docs/bmc/api.md).
 var toolReplyWindows = map[string]toolReplyWindowFunc{
+	"vm_start":                   vmStartReplyWindow,
 	"vm_stop":                    vmStopReplyWindow,
 	"vm_reboot":                  vmRebootReplyWindow,
 	"platform_bmc_discover_macs": discoverMACsReplyWindow,
+}
+
+// vmStartReplyWindow is the window of a start. Arguments that do not decode
+// get no window: the tool refuses them itself.
+func vmStartReplyWindow(args map[string]interface{}) time.Duration {
+	if err := decodeAppToolArgs(args, &platformv1.StartVMRequest{}); err != nil {
+		return 0
+	}
+	return startReplyWindow
 }
 
 // vmStopReplyWindow is the window of the stop vm_stop asks for. Arguments

@@ -224,6 +224,7 @@
 /platform.v1.IDevIDService/GetIAKCertificate idevid:read
 /platform.v1.IDevIDService/GetIAKInfo idevid:read
 /platform.v1.IDevIDService/GetIDevIDCertificate idevid:read
+/platform.v1.IDevIDService/GetIDevIDChain idevid:read
 /platform.v1.IDevIDService/GetIDevIDInfo idevid:read
 /platform.v1.IDevIDService/HasIAK idevid:read
 /platform.v1.IDevIDService/HasIDevID idevid:read

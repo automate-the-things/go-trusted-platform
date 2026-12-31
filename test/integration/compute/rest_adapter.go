@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -286,6 +287,25 @@ func listVMsQuery(in *pb.ListVMsRequest) url.Values {
 	return query
 }
 
+// readVMLogsQuery names each set ReadVMLogsRequest field as the query
+// parameter the daemon decodes into it.
+func readVMLogsQuery(in *pb.ReadVMLogsRequest) url.Values {
+	query := url.Values{}
+	if since := in.GetSince(); since != nil {
+		query.Set("since", since.AsTime().Format(time.RFC3339Nano))
+	}
+	if until := in.GetUntil(); until != nil {
+		query.Set("until", until.AsTime().Format(time.RFC3339Nano))
+	}
+	if lines := in.GetLines(); lines > 0 {
+		query.Set("lines", strconv.FormatUint(uint64(lines), 10))
+	}
+	if cursor := in.GetCursor(); cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	return query
+}
+
 // restComputeClient carries the Go SDK compute client's VM RPCs over the
 // daemon REST surface: each sends the SDK's own request message to the route
 // that serves its RPC. ComputeCommands drives only the nine VM RPCs below; the
@@ -377,6 +397,10 @@ func (c *restComputeClient) PrepareMigration(ctx context.Context, in *pb.Prepare
 func (c *restComputeClient) FinalizeMigration(ctx context.Context, in *pb.FinalizeMigrationRequest, _ ...grpc.CallOption) (*pb.FinalizeMigrationResponse, error) {
 	path := computeMigrationsPath + "/" + url.PathEscape(in.GetReceiverId()) + "/finalize"
 	return restRPC[pb.FinalizeMigrationResponse](ctx, c.adapter, http.MethodPost, path, nil, in)
+}
+
+func (c *restComputeClient) ReadVMLogs(ctx context.Context, in *pb.ReadVMLogsRequest, _ ...grpc.CallOption) (*pb.ReadLogsResponse, error) {
+	return restRPC[pb.ReadLogsResponse](ctx, c.adapter, http.MethodGet, vmPath(in.GetId(), "logs"), readVMLogsQuery(in), nil)
 }
 
 func (c *restComputeClient) AttestVM(ctx context.Context, in *pb.AttestVMRequest, _ ...grpc.CallOption) (*pb.AttestVMResponse, error) {
@@ -571,6 +595,11 @@ func (a *RESTAdapter) ListSnapshots(ctx context.Context, vmID string) ([]Snapsho
 		return nil, err
 	}
 	return snapshotSummaries(snapshots), nil
+}
+
+// ReadVMLog reads a VM's log in pages via the REST SDK client.
+func (a *RESTAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	return readVMLogPages(ctx, a.client, opts)
 }
 
 // AttestVM generates a VM's vTPM quote via the REST SDK client.

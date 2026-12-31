@@ -404,7 +404,7 @@ func TestObjectStoreWithTenant(t *testing.T) {
 		logger := logging.DefaultLogger()
 		storage := NewMemoryClient()
 
-		store, err := NewObjectStoreWithTenant(logger, storage, "tmp/testdata", nil, "tenant-1")
+		store, err := NewObjectStoreWithTenant(logger, storage, t.TempDir(), nil, "tenant-1")
 		require.NoError(t, err)
 		require.NotNil(t, store)
 
@@ -420,7 +420,7 @@ func TestObjectStoreWithTenant(t *testing.T) {
 	t.Run("nil storage returns error", func(t *testing.T) {
 		logger := logging.DefaultLogger()
 
-		_, err := NewObjectStoreWithTenant(logger, nil, "tmp/testdata", nil, "tenant-1")
+		_, err := NewObjectStoreWithTenant(logger, nil, t.TempDir(), nil, "tenant-1")
 		assert.ErrorIs(t, err, ErrStorageNil)
 	})
 }

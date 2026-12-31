@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -194,4 +195,13 @@ func newTestInvitation() *entities.Invitation {
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
+}
+
+// newTestInvitationService is the invitation service over fake, with the
+// tenant of newTestInvitation as the system tenant: the local operator
+// administers that tenant's invitations.
+func newTestInvitationService(fake *fakeInvitationServicer) *InvitationGRPCService {
+	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc.SetSystemTenant(newTestInvitation().TenantID)
+	return svc
 }

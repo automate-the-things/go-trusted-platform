@@ -60,3 +60,25 @@ func TestErrServiceErrorUnwrap(t *testing.T) {
 		t.Error("expected Unwrap to return the cause")
 	}
 }
+
+func TestErrorMessages_964(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{ErrInvalidUserSlot{Slot: "300"}, "bmc: invalid user slot: 300"},
+		{ErrInvalidUserSlot{}, "bmc: invalid user slot"},
+		{ErrMissingCertPEM{}, "bmc: cert_pem is required"},
+		{ErrMissingKeyPEM{}, "bmc: key_pem is required"},
+		{ErrMissingUsername{}, "bmc: username is required"},
+		{ErrMissingPassword{}, "bmc: password is required"},
+		{ErrMissingPrivilege{}, "bmc: privilege is required"},
+		{ErrInvalidPrivilege{Privilege: "root"}, "bmc: invalid privilege: root"},
+		{ErrBMCEnrollerNotAvailable{}, "bmc: enroller not available (daemon started without App)"},
+	}
+	for _, tc := range cases {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%T.Error() = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}

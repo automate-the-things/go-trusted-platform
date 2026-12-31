@@ -1205,6 +1205,11 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/GetVM":               itemRoute("/api/v1/compute/vms/{id}", http.MethodGet, "{id}", "id"),
 	"/platform.v1.ComputeService/GetVMMetrics":        itemRoute("/api/v1/compute/vms/{id}/metrics", http.MethodGet, "{id}", "id"),
 
+	// GET /api/v1/compute/{vms,containers}/{id}/logs -- one page of the log;
+	// the range, the page size and the cursor ride the query.
+	"/platform.v1.ComputeService/ReadVMLogs":        logPageRoute("/api/v1/compute/vms/{id}/logs"),
+	"/platform.v1.ComputeService/ReadContainerLogs": logPageRoute("/api/v1/compute/containers/{id}/logs", "stdout", "stderr"),
+
 	// DELETE /api/v1/compute/containers/{id}?force=true&delete_volumes=true
 	// -- the handler reads force and delete_volumes from the query.
 	"/platform.v1.ComputeService/DeleteContainer": {
@@ -1625,6 +1630,22 @@ func itemRoute(path, method, placeholder, field string) templatedRoute {
 	}
 }
 
+// logPageRoute is itemRoute for one page of a workload's log. outputs name
+// the request's further boolean fields.
+func logPageRoute(path string, outputs ...string) templatedRoute {
+	entry := itemRoute(path, http.MethodGet, "{id}", "id")
+	entry.queryParams = []queryParam{
+		{name: "since", field: "since", encode: timestampQueryField},
+		{name: "until", field: "until", encode: timestampQueryField},
+		{name: "lines", field: "lines"},
+		{name: "cursor", field: "cursor"},
+	}
+	for _, output := range outputs {
+		entry.queryParams = append(entry.queryParams, queryParam{name: output, field: output})
+	}
+	return entry
+}
+
 // vmSnapshotRoute is itemRoute for a single VM snapshot: vm_id fills {id}
 // and snapshot_id fills {snapshotId}, and neither may be empty.
 func vmSnapshotRoute(path, method string) templatedRoute {
@@ -1879,6 +1900,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.IDevIDService/CreateIDevIDCSR":          {"/api/v1/idevid/csr", http.MethodPost},
 	"/platform.v1.IDevIDService/InstallIDevIDCertificate": {"/api/v1/idevid/certificate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIDevIDCertificate":     {"/api/v1/idevid/certificate", http.MethodGet},
+	"/platform.v1.IDevIDService/GetIDevIDChain":           {"/api/v1/idevid/chain", http.MethodGet},
 	"/platform.v1.IDevIDService/DeleteIDevIDCertificate":  {"/api/v1/idevid/certificate", http.MethodDelete},
 	"/platform.v1.IDevIDService/GenerateIAK":              {"/api/v1/idevid/iak/generate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIAKInfo":               {"/api/v1/idevid/iak", http.MethodGet},

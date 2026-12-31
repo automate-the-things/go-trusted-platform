@@ -15,6 +15,7 @@ package initrd
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -409,4 +410,119 @@ func (m *mockStrategy) Unlock(_ context.Context, _ *luks.VolumeConfig) error {
 
 func (m *mockStrategy) Install(_ context.Context, _ *luks.VolumeConfig, _ []byte) error {
 	return nil
+}
+
+func cov964aStorageConfig(partitions ...drive.PartitionConfig) *drive.StorageConfig {
+	return &drive.StorageConfig{
+		Drives: []drive.DriveConfig{{
+			ID:         "system",
+			Device:     "/dev/sda",
+			Role:       drive.DriveRoleSystem,
+			Partitions: partitions,
+		}},
+	}
+}
+
+func cov964aPartition(id string, number int, mountpoint, mapping string) drive.PartitionConfig {
+	part := drive.PartitionConfig{ID: id, Number: number, Size: "10G"}
+	if mountpoint != "" {
+		part.Mount = &drive.MountConfig{Mountpoint: mountpoint}
+	}
+	if mapping != "" {
+		part.Encryption = &drive.EncryptionConfig{Enabled: true, MappingName: mapping}
+	}
+	return part
+}
+
+func cov964aMultiDrive(t *testing.T, cfg *drive.StorageConfig, strategy UnlockStrategy) *MultiDriveManager {
+	t.Helper()
+	p, _ := cov964aPlatform(t, nil, nil)
+	mgr, err := NewMultiDriveManager(p, cfg, logging.DefaultLogger())
+	if err != nil {
+		t.Fatalf("NewMultiDriveManager: %v", err)
+	}
+	mgr.chain.SetMarkerPath(filepath.Join(t.TempDir(), "unlock-strategy"))
+	if strategy != nil {
+		mgr.RegisterStrategy(strategy)
+	}
+	return mgr
+}
+
+func TestCov964aUnlockAllVolumes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no encrypted partitions", func(t *testing.T) {
+		strategy := &mockSuccessStrategy{mockStrategy: mockStrategy{name: "success", priority: 1}}
+		mgr := cov964aMultiDrive(t, cov964aStorageConfig(cov964aPartition("root", 1, "/", "")), strategy)
+		if err := mgr.UnlockAllVolumes(ctx); err != nil {
+			t.Fatalf("UnlockAllVolumes: %v", err)
+		}
+		if strategy.unlockCalled {
+			t.Error("strategy ran with no encrypted partitions")
+		}
+	})
+
+	t.Run("encrypted root unlocks", func(t *testing.T) {
+		strategy := &mockSuccessStrategy{mockStrategy: mockStrategy{name: "success", priority: 1}}
+		mgr := cov964aMultiDrive(t, cov964aStorageConfig(
+			cov964aPartition("root", 1, "/", "cov964a-nonexistent-root")), strategy)
+		if err := mgr.UnlockAllVolumes(ctx); err != nil {
+			t.Fatalf("UnlockAllVolumes: %v", err)
+		}
+		if !strategy.unlockCalled {
+			t.Error("strategy did not unlock the encrypted root")
+		}
+	})
+
+	t.Run("encrypted root fails", func(t *testing.T) {
+		strategy := &mockFailStrategy{mockStrategy: mockStrategy{name: "fail", priority: 1}}
+		mgr := cov964aMultiDrive(t, cov964aStorageConfig(
+			cov964aPartition("root", 1, "/", "cov964a-nonexistent-root")), strategy)
+		cov964aWantErr(t, mgr.UnlockAllVolumes(ctx), "failed to unlock root partition", ErrUnlockFailed)
+	})
+
+	t.Run("non-root failure is skipped", func(t *testing.T) {
+		strategy := &mockFailStrategy{mockStrategy: mockStrategy{name: "fail", priority: 1}}
+		mgr := cov964aMultiDrive(t, cov964aStorageConfig(
+			cov964aPartition("root", 1, "/", ""),
+			cov964aPartition("var", 2, "/var", "cov964a-nonexistent-var")), strategy)
+		if err := mgr.UnlockAllVolumes(ctx); err != nil {
+			t.Errorf("UnlockAllVolumes = %v, want nil when only a data partition fails", err)
+		}
+	})
+}
+
+func TestCov964aInstallAllVolumesNoEncryption(t *testing.T) {
+	strategy := &mockSuccessStrategy{mockStrategy: mockStrategy{name: "success", priority: 1}}
+	mgr := cov964aMultiDrive(t, cov964aStorageConfig(cov964aPartition("root", 1, "/", "")), strategy)
+	if err := mgr.InstallAllVolumes(context.Background(), []byte("passphrase")); err != nil {
+		t.Fatalf("InstallAllVolumes: %v", err)
+	}
+	if strategy.installCalled {
+		t.Error("strategy installed with no encrypted partitions")
+	}
+}
+
+func TestCov964aMountAndLockSkipLockedVolumes(t *testing.T) {
+	ctx := context.Background()
+	mgr := cov964aMultiDrive(t, cov964aStorageConfig(
+		cov964aPartition("root", 1, "/", "cov964a-nonexistent-root"),
+		cov964aPartition("var", 2, "/var", "cov964a-nonexistent-var"),
+		cov964aPartition("swap", 3, "", "")), nil)
+
+	if err := mgr.MountAllVolumes(ctx); err != nil {
+		t.Errorf("MountAllVolumes = %v, want nil for volumes that are not unlocked", err)
+	}
+	if err := mgr.LockAllVolumes(ctx); err != nil {
+		t.Errorf("LockAllVolumes = %v, want nil for volumes that are not unlocked", err)
+	}
+}
+
+func TestCov964aUnmountAllVolumesSkipsPlainPartitions(t *testing.T) {
+	mgr := cov964aMultiDrive(t, cov964aStorageConfig(
+		cov964aPartition("root", 1, "/", ""),
+		cov964aPartition("swap", 2, "", "")), nil)
+	if err := mgr.UnmountAllVolumes(context.Background()); err != nil {
+		t.Errorf("UnmountAllVolumes = %v, want nil", err)
+	}
 }

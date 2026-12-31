@@ -45,9 +45,10 @@ var cliAddressFiles = []string{
 	"pkg/cli/commands/canonical_init_run_test.go",
 	"pkg/cli/commands/cluster/cluster_test.go",
 	"pkg/cli/commands/cluster/helpers_test.go",
-	"pkg/cli/commands/container/additional_coverage_test.go",
+	"pkg/cli/commands/container/list_test.go",
 	"pkg/cli/commands/diskimage/flat_dhcp_test.go",
-	"pkg/cli/commands/iam/coverage_964_test.go",
+	"pkg/cli/commands/iam/fake_server_test.go",
+	"pkg/cli/commands/iam/run_test.go",
 	"pkg/cli/commands/iso/coverage_964_test.go",
 	"pkg/cli/commands/iso/host_seams_cs_test.go",
 	"pkg/cli/commands/iso/network_config_test.go",
@@ -55,9 +56,11 @@ var cliAddressFiles = []string{
 	"pkg/cli/commands/iso/test_pxe_arch_test.go",
 	"pkg/cli/commands/ntp/ntp_test.go",
 	"pkg/cli/commands/proxy/proxy_test.go",
+	"pkg/cli/commands/sdn/flow_test.go",
 	"pkg/cli/commands/sdn/gateway_lb_test.go",
 	"pkg/cli/commands/sdn/gateway_snapshot_test.go",
-	"pkg/cli/commands/sdn/run_coverage_test.go",
+	"pkg/cli/commands/sdn/gateway_test.go",
+	"pkg/cli/commands/sdn/ipam_test.go",
 	"pkg/cli/commands/sdn/run_inproc_gateway_test.go",
 	"pkg/cli/commands/sdn/run_inproc_sdn_test.go",
 	"pkg/cli/commands/sdn/run_inproc_test.go",
@@ -69,6 +72,7 @@ var cliAddressFiles = []string{
 // fixtures use the RFC 5737 documentation ranges or the RFC 2544
 // benchmark range.
 func TestCLICarriesNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range cliAddressFiles {

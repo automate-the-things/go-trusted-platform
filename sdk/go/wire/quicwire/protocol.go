@@ -61,6 +61,9 @@ const (
 	// StatusFailedPrecondition carries gRPC FailedPrecondition: the request
 	// is well formed but the system is not in a state that allows it.
 	StatusFailedPrecondition byte = 0x0C
+	// StatusOutOfRange carries gRPC OutOfRange: the request names a position
+	// that does not exist, such as a log cursor whose lines are gone.
+	StatusOutOfRange byte = 0x0D
 
 	// MaxPayloadSize limits payload to 16MB
 	MaxPayloadSize uint32 = 16 * 1024 * 1024

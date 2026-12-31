@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
@@ -30,14 +31,25 @@ import (
 // idle disk and tens of seconds on a busy one.
 const createVMWindow = 2 * time.Minute
 
+// startVMWindow is how long a start may take to answer. The daemon answers
+// only once the machine's monitor does, and waits up to 30 seconds for that
+// after 5 for the vTPM's socket. Its longest path is a start that fails: up to
+// 10 seconds for each of 8 ports the last run left, 5 for the vTPM's socket,
+// 5 to stop the vTPM and 10 for each of the 8 new ports, 170 in all. The
+// window is longer, so the daemon's error reaches the caller. The daemon's
+// startReplyWindow (pkg/api/mcp/tool_reply_window.go) is the same length.
+const startVMWindow = 3 * time.Minute
+
 // mcpReplyWindows routes the methods whose reply may outlast the client's
 // timeout to how long the client waits for it: a graceful stop or reboot
 // answers only once the guest has powered down, a create only once the disk
-// image is written (docs/compute/api.md §2), and a BMC address discovery only
-// once the BMC has answered for each of its interfaces (docs/bmc/api.md).
-// Methods absent from this map use the client's timeout.
+// image is written, a start only once the machine's monitor answers (both
+// docs/compute/api.md §2), and a BMC address discovery only once the BMC has
+// answered for each of its interfaces (docs/bmc/api.md). Methods absent from
+// this map use the client's timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
 	platformv1.ComputeService_CreateVM_FullMethodName: createVMReplyWindow,
+	platformv1.ComputeService_StartVM_FullMethodName:  startVMReplyWindow,
 	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
 	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
 	platformv1.BMCService_DiscoverMACs_FullMethodName: discoverMACsReplyWindow,
@@ -58,6 +70,13 @@ func createVMReplyWindow(args interface{}) time.Duration {
 		return 0
 	}
 	return createVMWindow
+}
+
+func startVMReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.StartVMRequest); !ok {
+		return 0
+	}
+	return startVMWindow
 }
 
 func stopVMReplyWindow(args interface{}) time.Duration {
@@ -122,6 +141,15 @@ var vmSnapshotAttestTools = map[string]struct {
 	platformv1.ComputeService_VerifyVMAttestation_FullMethodName: {"vm_attest_verify", vmAttestVerifyArgs},
 }
 
+// logPageTools maps the paged log reads to the tools that answer them.
+var logPageTools = map[string]struct {
+	tool  string
+	build func(method string) mcpArgBuilder
+}{
+	platformv1.ComputeService_ReadVMLogs_FullMethodName:        {"vm_logs", vmLogPageArgs},
+	platformv1.ComputeService_ReadContainerLogs_FullMethodName: {"container_logs", containerLogPageArgs},
+}
+
 // vmFieldArgs renders a request whose tool arguments are exactly the named
 // request fields, refusing a request that sets any other field.
 func vmFieldArgs(carried ...string) func(method string) mcpArgBuilder {
@@ -137,6 +165,59 @@ func vmFieldArgs(carried ...string) func(method string) mcpArgBuilder {
 			}
 			return render(request)
 		}
+	}
+}
+
+// logPageArgs renders a page request as the arguments of a log tool. lines is
+// always there, 0 included: a call that names no page argument is answered
+// with the end of the log and not with its first page.
+func logPageArgs(request interface {
+	GetSince() *timestamppb.Timestamp
+	GetUntil() *timestamppb.Timestamp
+	GetLines() uint32
+	GetCursor() string
+}) map[string]interface{} {
+	arguments := map[string]interface{}{"lines": request.GetLines()}
+	if request.GetSince() != nil {
+		arguments["since"] = request.GetSince().AsTime().Format(time.RFC3339Nano)
+	}
+	if request.GetUntil() != nil {
+		arguments["until"] = request.GetUntil().AsTime().Format(time.RFC3339Nano)
+	}
+	if request.GetCursor() != "" {
+		arguments["cursor"] = request.GetCursor()
+	}
+	return arguments
+}
+
+// vmLogPageArgs renders ReadVMLogs as vm_logs' arguments.
+func vmLogPageArgs(method string) mcpArgBuilder {
+	return func(args interface{}) (map[string]interface{}, error) {
+		request, ok := args.(*platformv1.ReadVMLogsRequest)
+		if !ok || request == nil {
+			return nil, ErrUnexpectedArgsType{Method: method}
+		}
+		arguments := logPageArgs(request)
+		arguments["vm_id"] = request.GetId()
+		return arguments, nil
+	}
+}
+
+// containerLogPageArgs renders ReadContainerLogs as container_logs'
+// arguments. The tool takes an output it is not told about as asked for, so
+// both are named; a request for neither means both, as on gRPC.
+func containerLogPageArgs(method string) mcpArgBuilder {
+	return func(args interface{}) (map[string]interface{}, error) {
+		request, ok := args.(*platformv1.ReadContainerLogsRequest)
+		if !ok || request == nil {
+			return nil, ErrUnexpectedArgsType{Method: method}
+		}
+		both := !request.GetStdout() && !request.GetStderr()
+		arguments := logPageArgs(request)
+		arguments["id"] = request.GetId()
+		arguments["stdout"] = both || request.GetStdout()
+		arguments["stderr"] = both || request.GetStderr()
+		return arguments, nil
 	}
 }
 
@@ -221,6 +302,11 @@ func init() {
 	for method, tool := range vmLifecycleToolMap {
 		grpcMethodToMCPToolMap[method] = tool
 		mcpArgBuilders[method] = protoJSONArgs(method)
+		mcpReplyDecoders[method] = protoJSONReply(method)
+	}
+	for method, entry := range logPageTools {
+		grpcMethodToMCPToolMap[method] = entry.tool
+		mcpArgBuilders[method] = entry.build(method)
 		mcpReplyDecoders[method] = protoJSONReply(method)
 	}
 	for method, entry := range vmSnapshotAttestTools {

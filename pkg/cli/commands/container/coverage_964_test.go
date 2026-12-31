@@ -133,6 +133,16 @@ func (f *fakeComputeServer) GetContainerLogs(req *platformv1.GetContainerLogsReq
 	return nil
 }
 
+func (f *fakeComputeServer) ReadContainerLogs(_ context.Context, req *platformv1.ReadContainerLogsRequest) (*platformv1.ReadLogsResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastID = req.GetId()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &platformv1.ReadLogsResponse{Entries: f.logs, End: true}, nil
+}
+
 func (f *fakeComputeServer) requestedID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

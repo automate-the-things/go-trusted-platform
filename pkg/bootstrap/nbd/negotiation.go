@@ -33,7 +33,11 @@ type negotiation struct {
 	conn     net.Conn
 	tls      bool
 	noZeroes bool
-	// identity is the verified client identity, set by the TLS handshake.
+	// plain marks a connection of ServePlain: the transport below NBD
+	// authenticated the peer, and there is no STARTTLS.
+	plain bool
+	// identity is the verified client identity, set by the TLS handshake,
+	// or from the start on a plain connection.
 	identity string
 	// refusal is the last option the server refused; it becomes the
 	// session's error if the client gives up after it.
@@ -67,6 +71,15 @@ var tlsOptions = map[uint32]optionHandler{
 	optGo:         (*negotiation).goOption,
 }
 
+// Options honoured on a plain connection; every other option, STARTTLS
+// included, is answered with NBD_REP_ERR_UNSUP.
+var plainOptions = map[uint32]optionHandler{
+	optAbort:      (*negotiation).abort,
+	optExportName: (*negotiation).exportName,
+	optInfo:       (*negotiation).info,
+	optGo:         (*negotiation).goOption,
+}
+
 // run greets the client and negotiates options until the client enters
 // transmission (a non-nil volume), aborts (nil, nil), or is refused.
 func (n *negotiation) run(ctx context.Context) (*volume, error) {
@@ -86,10 +99,7 @@ func (n *negotiation) run(ctx context.Context) (*volume, error) {
 			return nil, err
 		}
 
-		handlers, fallback := plaintextOptions, repErrTLSReqd
-		if n.tls {
-			handlers, fallback = tlsOptions, repErrUnsup
-		}
+		handlers, fallback := n.options()
 		handler, ok := handlers[option]
 		if !ok {
 			if err := n.refuse(option, fallback, n.fallbackRefusal(option)); err != nil {
@@ -105,10 +115,23 @@ func (n *negotiation) run(ctx context.Context) (*volume, error) {
 	}
 }
 
+// options returns the handlers of the current phase and the reply to an
+// option they do not hold.
+func (n *negotiation) options() (map[uint32]optionHandler, uint32) {
+	switch {
+	case n.plain:
+		return plainOptions, repErrUnsup
+	case n.tls:
+		return tlsOptions, repErrUnsup
+	default:
+		return plaintextOptions, repErrTLSReqd
+	}
+}
+
 // fallbackRefusal is the typed error recorded for an option the current
 // phase does not handle.
 func (n *negotiation) fallbackRefusal(option uint32) error {
-	if !n.tls {
+	if !n.tls && !n.plain {
 		return ErrTLSRequired{Option: option}
 	}
 	return ErrProtocol{Reason: "unsupported option"}

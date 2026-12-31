@@ -6,7 +6,7 @@
 # Every verb takes them; publish builds them with `make docker-build-tools` or
 # `make docker-build-modcache` and runs no trivy scan on them (the toolchain
 # image that carries the same binaries is scanned; a module cache holds
-# third-party fixtures trivy's secret scan refuses, DS-11241), but checks their
+# third-party fixtures trivy's secret scan refuses), but checks their
 # history as every push does. A pool job takes them from the registry and
 # never from the internet.
 # ci-image-cache.sh v9 (#3080): adds `scan [toolchain|it]`, the trivy scan
@@ -24,8 +24,7 @@
 # 30 s apart: CI_PUBLISH_TRIES, CI_PUBLISH_WAIT) and then fails naming the
 # package; every failure path exits with its own message (cfg is no longer
 # a function local the EXIT trap outlives).
-# ci-image-cache.sh v6 (ci-template v1.85.0, Tenant Agent order, rulings 1894
-# and 1901): an image is built at most once per run. On github.com:
+# ci-image-cache.sh v6 (ci-template v1.85.0): an image is built at most once per run. On github.com:
 #   resolve [toolchain|it]  read-only: prints the digest reference of main's
 #                           `<hash>-main` for this content hash, or exits 1;
 #                           no Docker daemon needed (preflight, and the
@@ -48,8 +47,7 @@
 # only a push or dispatch on main writes it. trusted-firmware's local tag
 # carries its trust class (`<hash>-pr`), so v5 asked for `<hash>-pr-main`,
 # which nobody writes, and every job rebuilt.
-# ci-image-cache.sh v5 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
-# the Tenant Agent): on github.com the cache is ghcr.io, under the repository:
+# ci-image-cache.sh v5 (ci-template v1.77, 2026-12-02): on github.com the cache is ghcr.io, under the repository:
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main (lower case). publish runs only
 # in toolchain-image.yml, on a push to main, and logs in with the workflow's
 # GITHUB_TOKEN (packages: write), passed as GHCR_TOKEN; no other credential.
@@ -59,17 +57,17 @@
 # A miss, an unreachable registry or no GHCR_TOKEN exits 1 and the job builds
 # the image itself (the first pull request that changes the toolchain inputs).
 # The token reaches docker and curl on stdin only, never a command line.
-# ci-image-cache.sh v4 (ruling 901, ci-template v1.45): publish runs
+# ci-image-cache.sh v4 (ci-template v1.45): publish runs
 # scripts/ci-image-history.sh on the toolchain image after the trivy scan and
 # before it logs in, and refuses the push when the image carries a private
 # address in its history or config: a published image leaves the LAN.
-# ci-image-cache.sh v3 (2026-11-16, owner ruling 742 (1), ci-template v1.42):
+# ci-image-cache.sh v3 (2026-11-16, ci-template v1.42):
 # publish scans the toolchain image it built with `trivy image` before the
 # push and refuses the push on a fixed CRITICAL or HIGH finding, because
 # ci.yml no longer runs trivy image (scans.yml does, on a schedule). The scan
 # runs through scripts/in-toolchain-image.sh in the image itself, with the
 # caller's IN_IMAGE_NETWORK (bridge, for the database).
-# ci-image-cache.sh v2 (2026-11-08, Tenant Agent m2101 item 2): the
+# ci-image-cache.sh v2 (2026-11-08): the
 # namespace comes only from CI_IMAGE_NAMESPACE, the repository Actions
 # variable; unset, the script stops.
 # ci-image-cache.sh v1 (ci-template v1.30, fix 1 of the 72-hour CI evaluation):
@@ -92,8 +90,8 @@
 # host[:port] from GITHUB_SERVER_URL, as in go-qrdb's scripts/ci-registry.sh;
 # no address is written here. The namespace is CI_IMAGE_NAMESPACE, the
 # repository Actions variable (v2: no default here), public for anonymous
-# pull (ruling 217(4)); only the release
-# runner writes there (rulings 169 and 173). On github.com both commands do
+# pull; only the release
+# runner writes there. On github.com both commands do
 # nothing.
 #
 # pull exits 0 when the daemon holds the tag after it, and 1 otherwise; the
@@ -101,7 +99,7 @@
 # unreachable registry or a failed pull falls back to the local build, never to
 # a red job. A pulled image keeps its digest in the log.
 #
-# publish reads the release runner's credential contract (ruling 173):
+# publish reads the release runner's credential contract:
 # RELEASE_REGISTRY, which must be this forge's registry, RELEASE_REGISTRY_USER
 # and RELEASE_REGISTRY_TOKEN. No credential value is printed or put on a
 # command line: docker reads the token on stdin, into a private DOCKER_CONFIG

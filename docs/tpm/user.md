@@ -268,11 +268,18 @@ platformctl tpm idevid csr
 # ... have the CA issue the certificate ...
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
+platformctl tpm idevid chain
 
 platformctl tpm iak generate
 platformctl tpm iak csr
 platformctl tpm iak install --cert-file ./node-01-iak.pem
 ```
+
+`idevid chain` prints the device's certificate and its issuers up to the root,
+with the platform's verdict. `valid` means the chain ends at a root the platform
+trusts. `invalid` names the first certificate that fails and why. `incomplete`
+names the certificate that is missing: install the IDevID certificate again from
+a file that also holds its issuers.
 
 `idevid generate` and `idevid csr` need the TPM's EK certificate, because the CSR
 carries it. Without one, `generate` fails before it creates a key. There is no

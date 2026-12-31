@@ -40,7 +40,8 @@ import (
 // (0x69); see handleVMServiceOperation. The interactive AttachVMConsole /
 // SendVMConsoleInput and the streaming GetVMLogs RPCs are server-streaming and
 // are NOT carried over the unary QUIC transport — they remain gRPC/daemon-native
-// (mirroring GetContainerLogs / AttachContainer).
+// (mirroring GetContainerLogs / AttachContainer). A VM's log is read here in
+// pages: OpVMLogs (0xD6) carries ReadVMLogs.
 //
 // The CRUD and lifecycle verbs CreateVM, GetVM, ListVMs, StartVM, StopVM,
 // DeleteVM (OpVMCreate..OpVMList, 0x60-0x65), RebootVM, SuspendVM and
@@ -87,6 +88,8 @@ var vmPBHandlers = map[byte]vmPBHandler{
 
 	quicwire.OpVMPrepareMigration:  vmPBUnary("VMPrepareMigration", (*ComputeGRPCService).PrepareMigration, (*QUICServiceHandler).grpcStatusToQUICResponse),
 	quicwire.OpVMFinalizeMigration: vmPBUnary("VMFinalizeMigration", (*ComputeGRPCService).FinalizeMigration, (*QUICServiceHandler).grpcStatusToQUICResponse),
+
+	quicwire.OpVMLogs: vmPBUnary("VMLogs", (*ComputeGRPCService).ReadVMLogs, vmPBClassFailure),
 }
 
 // vmPBUnary builds the handler for one unary ComputeService VM method: it

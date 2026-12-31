@@ -35,8 +35,9 @@ func toolCall(params interface{}) *mcpwire.JSONRPCRequest {
 
 // A default reboot waits up to 30 seconds for the guest and then starts the
 // VM, so over stdio it cannot run under the 30-second RequestTimeout: it gets
-// the window REST moves its reply deadline to.
-func TestStdioCallTimeoutGivesStopAndRebootTheirReplyWindow(t *testing.T) {
+// the window REST moves its reply deadline to. A start waits as long for its
+// monitor alone, so it gets a window of its own.
+func TestStdioCallTimeoutGivesStartStopAndRebootTheirReplyWindow(t *testing.T) {
 	cases := []struct {
 		name   string
 		params map[string]interface{}
@@ -56,6 +57,11 @@ func TestStdioCallTimeoutGivesStopAndRebootTheirReplyWindow(t *testing.T) {
 			name:   "stop with a two-minute window",
 			params: map[string]interface{}{"name": "vm_stop", "arguments": map[string]interface{}{"id": "vm-1", "timeout_seconds": 120}},
 			want:   compute.StopOptions{Timeout: 2 * time.Minute}.ReplyWindow(),
+		},
+		{
+			name:   "start",
+			params: map[string]interface{}{"name": "vm_start", "arguments": map[string]interface{}{"id": "vm-1"}},
+			want:   3 * time.Minute,
 		},
 	}
 	server := newStdioTimeoutServer()
@@ -80,7 +86,7 @@ func TestStdioCallTimeoutKeepsRequestTimeoutOtherwise(t *testing.T) {
 		"params not an object":   toolCall("vm_reboot"),
 		"no tool name":           toolCall(map[string]interface{}{"arguments": map[string]interface{}{"id": "vm-1"}}),
 		"tool name not a string": toolCall(map[string]interface{}{"name": 7}),
-		"tool without a window":  toolCall(map[string]interface{}{"name": "vm_start", "arguments": map[string]interface{}{"id": "vm-1"}}),
+		"tool without a window":  toolCall(map[string]interface{}{"name": "vm_get", "arguments": map[string]interface{}{"id": "vm-1"}}),
 		"arguments that do not decode": toolCall(map[string]interface{}{
 			"name": "vm_reboot", "arguments": map[string]interface{}{"id": "vm-1", "no_such_field": true},
 		}),

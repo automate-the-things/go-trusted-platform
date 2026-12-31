@@ -23,7 +23,7 @@ import (
 // config fetch answers under /api/v1/platform/devices alone.
 func TestProvisioningSurface_DevicePathWithoutPlatformIs404(t *testing.T) {
 	server := newSurfaceServer(t, provisioningConfig(t, testPlan(t)), provisioningRegistryFor(t))
-	server.buildRoutes()
+	assert.NoError(t, server.buildRoutes())
 
 	assert.Equal(t, http.StatusOK, get(server.router, "192.0.2.1", "/api/v1/platform/devices/config?mac="+bootMAC).Code)
 	for _, path := range []string{"/api/v1/devices/config?mac=" + bootMAC, "/api/v1/devices", "/api/v1/devices/templates"} {

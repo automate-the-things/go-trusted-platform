@@ -95,3 +95,31 @@ func TestSetupDisk_AFailureIsReleased(t *testing.T) {
 		})
 	}
 }
+
+func TestInstaller_SetupDisk_UnsupportedFilesystem(t *testing.T) {
+	mockDisk := new(MockDiskManager)
+	ctx := context.Background()
+
+	config := &Config{
+		Disk: &DiskConfig{
+			Device:         "/dev/sda",
+			PartitionTable: PartitionTableGPT,
+			RootFilesystem: "btrfs", // unsupported
+		},
+		OS: &OSConfig{OS: OSAlpine},
+	}
+
+	mockDisk.On("CreatePartitionTable", ctx, PartitionTableGPT).Return(nil)
+	mockDisk.On("CreateEFIPartition", ctx, 0).Return(nil)
+	mockDisk.On("CreateRootPartition", ctx).Return(nil)
+
+	inst := &installer{
+		config:      config,
+		logger:      createTestLogger(),
+		diskManager: mockDisk,
+	}
+
+	_, err := inst.setupDisk(ctx)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "unsupported filesystem type")
+}

@@ -138,6 +138,15 @@ const CREDENTIAL_HEADER = /^(?:proxy-)?authorization$|^cookie$|^x-auth-token$|ap
 type HeaderInput = Headers | [string, string][] | Record<string, string>;
 
 /**
+ * Tells the forms that iterate over pairs from a plain record. It does not ask
+ * for the Headers class: a Headers object of another realm, such as an iframe,
+ * is no instance of the local one.
+ */
+function isIterable(headers: HeaderInput): headers is Headers | [string, string][] {
+  return typeof (headers as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function';
+}
+
+/**
  * Copies headers for the log with every credential replaced by '[REDACTED]'.
  * The headers passed in are not changed.
  */
@@ -149,7 +158,7 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
   if (Array.isArray(headers)) {
     return headers.map(redact);
   }
-  const entries = headers instanceof Headers ? Array.from(headers) : Object.entries(headers);
+  const entries = isIterable(headers) ? Array.from(headers) : Object.entries(headers);
   return Object.fromEntries(entries.map(redact));
 }
 
@@ -191,20 +200,27 @@ export function createLoggingResponseInterceptor(
 }
 
 /**
+ * Returns headers, in any form fetch accepts, as a record with name set to
+ * value. An earlier value of name is dropped, whatever the case of its key:
+ * fetch would join the two into one header.
+ */
+function withHeader(headers: HeadersInit | undefined, name: string, value: string): Record<string, string> {
+  const given = headers ?? {};
+  // A Headers object joins repeated pairs, as fetch does; a record keeps its keys as written.
+  const entries = isIterable(given) ? Array.from(new Headers(given)) : Object.entries(given);
+  const rest = entries.filter(([key]) => key.toLowerCase() !== name.toLowerCase());
+
+  return { ...Object.fromEntries(rest), [name]: value };
+}
+
+/**
  * Creates an authorization header interceptor
  */
 export function createAuthInterceptor(getToken: () => string | Promise<string>): RequestInterceptor {
   return async (config, _context) => {
     const token = await getToken();
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
 
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        Authorization: `Bearer ${token}`,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'Authorization', `Bearer ${token}`) };
   };
 }
 
@@ -216,15 +232,7 @@ export function createRequestIdInterceptor(generateId: () => string = () => cryp
     const requestId = generateId();
     context.metadata['requestId'] = requestId;
 
-    const headers = config.headers instanceof Headers ? Object.fromEntries(config.headers) : config.headers ?? {};
-
-    return {
-      ...config,
-      headers: {
-        ...headers,
-        'X-Request-ID': requestId,
-      },
-    };
+    return { ...config, headers: withHeader(config.headers, 'X-Request-ID', requestId) };
   };
 }
 
@@ -238,12 +246,13 @@ export function createRetryAfterInterceptor(): ResponseInterceptor {
     if (context.rawResponse !== undefined) {
       const retryAfter = context.rawResponse.headers.get('Retry-After');
       if (retryAfter !== null) {
+        const seconds = parseInt(retryAfter, 10);
         if (response.error !== undefined) {
           response.error.details = {
             ...response.error.details,
             context: {
               ...response.error.details?.context,
-              retryAfterSeconds: parseInt(retryAfter, 10) || retryAfter,
+              retryAfterSeconds: Number.isNaN(seconds) ? retryAfter : seconds,
             },
           };
         }
