@@ -375,7 +375,7 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrLogPositionGone):
-		return status.Error(codes.OutOfRange, err.Error())
+		return logPositionGoneStatus(err)
 	case errors.Is(err, compute.ErrDiskAlreadyAttached):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, compute.ErrInstanceNotRunning),
