@@ -303,7 +303,7 @@ Replace the key's access policy. No flag has a short form.
 | `--operation` | string array, repeatable: `encrypt`, `decrypt`, `sign`, `verify`, `wrap-key`, `derive-key` | none |
 | `--allow-principal` | string array, e.g. `user:alice`, `role:admin` | none |
 | `--deny-principal` | string array | none |
-| `--expires-in` | string, e.g. `24h`, `7d` | none |
+| `--expires-in` | string, e.g. `24h`, `7d`; days are a whole number and stand alone, so `1.5d` and `1d12h` are refused | none |
 | `--rotation-required` | bool | `false` |
 | `--max-usage` | uint64 | `0` |
 | `--require-mfa` | bool | `false` |
