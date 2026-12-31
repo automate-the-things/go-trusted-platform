@@ -1097,7 +1097,7 @@ func isolationClassFromArgs(args map[string]interface{}) (platformv1.TenantIsola
 }
 
 // formatTenant renders a Tenant as a tool result. A tenant with no isolation
-// class has no isolation_class entry.
+// class has no isolation_class entry, and one with no VRF has no vrf entry.
 func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	if t == nil {
 		return nil
@@ -1126,6 +1126,9 @@ func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	}
 	if class, ok := isolationClassNames[t.GetIsolationClass()]; ok {
 		result["isolation_class"] = class
+	}
+	if vrf := t.GetVrf(); vrf != nil {
+		result["vrf"] = map[string]interface{}{"name": vrf.GetName(), "l3vni": vrf.GetL3Vni()}
 	}
 
 	return result
