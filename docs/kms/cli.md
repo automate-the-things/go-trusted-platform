@@ -563,6 +563,8 @@ These verbs have no local `--output`, so the global `-o json` applies.
 
 ```bash
 platformctl kms crypto batch encrypt --key-id tenant-a-kek --input items.json -o json
+An input file that cannot be read is refused with its path and the reason.
+
 ```
 
 ---
