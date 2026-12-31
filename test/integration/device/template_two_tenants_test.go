@@ -3,8 +3,10 @@
 package device
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,6 +123,10 @@ func TestDeviceTemplatesTwoTenants_MultiProtocol(t *testing.T) {
 			platform.WithRESTAddr(GetRESTEndpoint()),
 			platform.WithTLSConfig(helpers.TenantTLSConfig()))
 		testTemplateNameOfAnotherTenant(t, ctx, tenant)
+	})
+
+	t.Run("REST seeder routes", func(t *testing.T) {
+		testSeederRoutesOfTwoTenants(t, ctx)
 	})
 }
 
@@ -249,6 +255,99 @@ func getTemplateByName(t *testing.T, ctx context.Context, client *http.Client, n
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(body)
+}
+
+// testSeederRoutesOfTwoTenants drives the seeder's two plural routes as the
+// system tenant and as another tenant. Each acts in its caller's tenant: the
+// other tenant's template is an unknown ID, an upload of the same role leaves
+// it as it is, and a hostname whose profile the other tenant has is a conflict.
+func testSeederRoutesOfTwoTenants(t *testing.T, ctx context.Context) {
+	const role = "iot"
+	system := helpers.NewHTTPClient(templateCallTimeout)
+	tenant := helpers.NewTenantHTTPClient(templateCallTimeout)
+	upload := map[string]any{"role": role, "template": map[string]any{"domain": "two-tenants.test"}}
+	profile := map[string]any{"hostname": GenerateTestProfileName(uuid.NewString()), "role": role}
+
+	code, templateID := postSeederRoute(t, ctx, system, seederTemplatesPath, upload)
+	require.Equal(t, http.StatusCreated, code, "the system tenant uploads the template")
+	templatePath := "/api/v1/device/templates/" + templateID
+	deleteOnCleanup(t, system, templatePath)
+	createProfile := seederTemplatesPath + "/" + templateID + "/create-profile"
+	_, templateBefore := callREST(t, ctx, system, http.MethodGet, templatePath, nil)
+
+	code, _ = postSeederRoute(t, ctx, tenant, createProfile, profile)
+	require.Equal(t, http.StatusNotFound, code, "the other tenant uses the system tenant's template")
+
+	code, tenantTemplateID := postSeederRoute(t, ctx, tenant, seederTemplatesPath, upload)
+	require.Equal(t, http.StatusCreated, code, "the other tenant uploads a template of the same role")
+	deleteOnCleanup(t, tenant, "/api/v1/device/templates/"+tenantTemplateID)
+	assert.Equal(t, templateID, tenantTemplateID, "the ID of a role template comes from its role")
+	code, templateAfter := callREST(t, ctx, system, http.MethodGet, templatePath, nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, templateBefore, templateAfter, "the system tenant's template is unchanged")
+
+	code, profileID := postSeederRoute(t, ctx, system, createProfile, profile)
+	require.Equal(t, http.StatusCreated, code, "the system tenant creates the profile")
+	profilePath := "/api/v1/device/profiles/" + profileID
+	deleteOnCleanup(t, system, profilePath)
+	_, profileBefore := callREST(t, ctx, system, http.MethodGet, profilePath, nil)
+
+	code, _ = postSeederRoute(t, ctx, tenant, createProfile, profile)
+	require.Equal(t, http.StatusConflict, code, "the other tenant creates a profile of the same hostname")
+	code, profileAfter := callREST(t, ctx, system, http.MethodGet, profilePath, nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, profileBefore, profileAfter, "the system tenant's profile is unchanged")
+	code, _ = callREST(t, ctx, tenant, http.MethodGet, profilePath, nil)
+	assert.Equal(t, http.StatusNotFound, code, "the other tenant reads the system tenant's profile")
+}
+
+// seederTemplatesPath is the bootstrap seeder's template upload route.
+const seederTemplatesPath = "/api/v1/platform/devices/templates"
+
+// postSeederRoute posts body to a seeder route and returns the status and,
+// for a 201, the ID of the stored record.
+func postSeederRoute(t *testing.T, ctx context.Context, client *http.Client, path string, body any) (int, string) {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	require.NoError(t, err)
+	code, reply := callREST(t, ctx, client, http.MethodPost, path, encoded)
+	if code != http.StatusCreated {
+		return code, ""
+	}
+	var envelope struct {
+		Payload struct {
+			ID string `json:"id"`
+		} `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(reply), &envelope), "reply of %s: %s", path, reply)
+	require.NotEmpty(t, envelope.Payload.ID, "reply of %s: %s", path, reply)
+	return code, envelope.Payload.ID
+}
+
+// callREST sends one request to the REST listener and returns the status and
+// the body of its reply.
+func callREST(t *testing.T, ctx context.Context, client *http.Client, method, path string, body []byte) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, helpers.RESTBaseURL(GetRESTEndpoint())+path, bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	reply, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(reply)
+}
+
+// deleteOnCleanup removes the record at path, as its owner, when t ends.
+func deleteOnCleanup(t *testing.T, owner *http.Client, path string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), templateCallTimeout)
+		defer cancel()
+		code, reply := callREST(t, ctx, owner, http.MethodDelete, path, nil)
+		assert.Less(t, code, http.StatusMultipleChoices, "delete %s: %s", path, reply)
+	})
 }
 
 // createTenantTemplate stores a template as party without naming a tenant and
