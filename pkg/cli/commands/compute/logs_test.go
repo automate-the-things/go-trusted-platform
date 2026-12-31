@@ -13,6 +13,7 @@
 package compute
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +47,8 @@ type logServer struct {
 
 	log     []*platformv1.LogEntry
 	stream  []*platformv1.LogEntry
-	goneAt  string // the cursor whose position is no longer kept
+	goneAt  string        // the cursor whose position is no longer kept
+	hold    chan struct{} // the stream waits for it after its first entry
 	reads   []*platformv1.ReadVMLogsRequest
 	follows []*platformv1.GetVMLogsRequest
 }
@@ -68,7 +71,14 @@ func (s *logServer) ReadVMLogs(_ context.Context, req *platformv1.ReadVMLogsRequ
 
 func (s *logServer) GetVMLogs(req *platformv1.GetVMLogsRequest, stream grpc.ServerStreamingServer[platformv1.LogEntry]) error {
 	s.follows = append(s.follows, req)
-	for _, entry := range s.stream {
+	for i, entry := range s.stream {
+		if i == 1 && s.hold != nil {
+			select {
+			case <-s.hold:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+		}
 		if err := stream.Send(entry); err != nil {
 			return err
 		}
@@ -321,6 +331,91 @@ func TestLogs_OnePage(t *testing.T) {
 			require.ErrorAs(t, err, &flagErr)
 			assert.Equal(t, tc.flag, flagErr.Flag)
 			assert.Empty(t, srv.reads)
+		})
+	}
+}
+
+// decodeMessages gives the message of each value that decode finds.
+func decodeMessages(t *testing.T, decode func(any) error) []string {
+	t.Helper()
+	var messages []string
+	for {
+		var entry struct {
+			Message string `json:"message" yaml:"message"`
+		}
+		err := decode(&entry)
+		if errors.Is(err, io.EOF) {
+			return messages
+		}
+		require.NoError(t, err)
+		messages = append(messages, entry.Message)
+	}
+}
+
+// TestLogs_FollowPrintsEachEntry holds the second entry of an open stream back
+// until the first one is on standard output.
+func TestLogs_FollowPrintsEachEntry(t *testing.T) {
+	for format, messages := range map[cli.OutputFormat]func(*testing.T, string) []string{
+		cli.OutputFormatJSON: func(t *testing.T, out string) []string {
+			return decodeMessages(t, json.NewDecoder(strings.NewReader(out)).Decode)
+		},
+		cli.OutputFormatYAML: func(t *testing.T, out string) []string {
+			return decodeMessages(t, yaml.NewDecoder(strings.NewReader(out)).Decode)
+		},
+		cli.OutputFormatTable: func(_ *testing.T, out string) []string {
+			return strings.Fields(out)
+		},
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			srv := &logServer{stream: logEntries("one", "two"), hold: make(chan struct{})}
+			flags := serveLogs(t, srv, format)
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+
+			printed := make(chan struct{})
+			read := make(chan string, 1)
+			go func() {
+				var out strings.Builder
+				seen := false
+				lines := bufio.NewScanner(r)
+				for lines.Scan() {
+					out.WriteString(lines.Text() + "\n")
+					if !seen && strings.Contains(lines.Text(), "one") {
+						seen = true
+						close(printed)
+					}
+				}
+				assert.NoError(t, lines.Err())
+				read <- out.String()
+			}()
+			ended := make(chan struct{})
+			released := make(chan struct{})
+			go func() {
+				defer close(released)
+				defer close(srv.hold)
+				select {
+				case <-printed:
+				case <-ended:
+				case <-time.After(time.Minute): // only a command that keeps the entry back gets here
+					t.Error("the first entry is not printed while the stream is open")
+				}
+			}()
+
+			cmd := newLogsCommand(func() *cli.CommonFlags { return flags })
+			cmd.SetArgs([]string{"w-1", "--follow"})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			orig := os.Stdout
+			os.Stdout = w
+			runErr := cmd.Execute()
+			os.Stdout = orig
+			close(ended)
+			<-released
+			require.NoError(t, w.Close())
+			out := <-read
+			require.NoError(t, r.Close())
+
+			require.NoError(t, runErr)
+			assert.Equal(t, []string{"one", "two"}, messages(t, out))
 		})
 	}
 }

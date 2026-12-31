@@ -164,7 +164,8 @@ Use --tail to limit the output to the last N lines, and --since to start at
 a time. The logs are read in pages, which works over every transport.
 The daemon refuses --until: it does not know the times of a container's lines.
 Use --follow to stream logs in real-time. It needs the gRPC or the Unix
-socket transport.
+socket transport. A followed log is one JSON object per line of the log with
+--output json, and one YAML document with --output yaml.
 
 Examples:
   # Get all logs
@@ -261,9 +262,11 @@ func runLogs(flags *cli.CommonFlags, containerID string, opts *logsOptions) erro
 		if err := checkFollow(base.Client().Protocol()); err != nil {
 			return err
 		}
-		fetch = func(emit func(*computesvc.LogEntry)) error {
-			return followLogs(ctx, client, containerID, since, opts, emit)
+		emit := followPrinter(base.Printer(), flags.OutputFormat, opts.timestamps)
+		if err := followLogs(ctx, client, containerID, since, opts, emit); err != nil {
+			return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
 		}
+		return nil
 	}
 
 	// For JSON/YAML output, collect all logs and print at once
@@ -319,9 +322,28 @@ func collectAndPrintLogs(printer *cli.Printer, containerID string, fetch func(em
 	return printer.Print(result)
 }
 
+// followPrinter gives the function that prints an entry of a followed log as
+// it arrives: one JSON object or one YAML document per entry, or its line.
+func followPrinter(printer *cli.Printer, format cli.OutputFormat, timestamps bool) func(*computesvc.LogEntry) error {
+	switch format {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return func(entry *computesvc.LogEntry) error {
+			if err := printer.StartEntry(); err != nil {
+				return err
+			}
+			return printer.Print(entry)
+		}
+	default:
+		return func(entry *computesvc.LogEntry) error {
+			printLogEntry(entry, timestamps)
+			return nil
+		}
+	}
+}
+
 // followLogs hands over the log and then each new part of it, until the
-// container's stream ends.
-func followLogs(ctx context.Context, client *computesvc.Client, containerID string, since time.Time, opts *logsOptions, emit func(*computesvc.LogEntry)) error {
+// container's stream ends or emit fails.
+func followLogs(ctx context.Context, client *computesvc.Client, containerID string, since time.Time, opts *logsOptions, emit func(*computesvc.LogEntry) error) error {
 	return client.GetContainerLogsDomain(ctx, &computesvc.GetContainerLogsParams{
 		ID:        containerID,
 		Follow:    true,
@@ -329,10 +351,7 @@ func followLogs(ctx context.Context, client *computesvc.Client, containerID stri
 		Stdout:    opts.stdout,
 		Stderr:    opts.stderr,
 		Since:     since,
-	}, func(entry *computesvc.LogEntry) error {
-		emit(entry)
-		return nil
-	})
+	}, emit)
 }
 
 // printLogEntry prints a single log entry

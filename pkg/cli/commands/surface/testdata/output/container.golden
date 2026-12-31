@@ -9,6 +9,7 @@ print sdk/go/services/compute.Container
 print sdk/go/services/compute.ContainerMetrics
 print sdk/go/services/compute.ContainerStatus
 print sdk/go/services/compute.ListContainersResult
+print sdk/go/services/compute.LogEntry
 print struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}
 print struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}
 
@@ -18,6 +19,7 @@ result sdk/go/services/compute.Container: sdk/go/services/compute.Container
 result sdk/go/services/compute.ContainerMetrics: sdk/go/services/compute.ContainerMetrics
 result sdk/go/services/compute.ContainerStatus: sdk/go/services/compute.ContainerStatus
 result sdk/go/services/compute.ListContainersResult: sdk/go/services/compute.ListContainersResult
+result sdk/go/services/compute.LogEntry: sdk/go/services/compute.LogEntry
 result struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}: {entries array of sdk/go/services/compute.LogEntry, count number}
 result struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}: {entries array of sdk/go/services/compute.LogEntry, count number, next_cursor string, end bool}
 
