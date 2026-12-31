@@ -270,7 +270,11 @@ func TestParseUUIDMapValues(t *testing.T) {
 	}}
 	assert.Equal(t, []string{"q0", "q1"}, parseUUIDMapValues(queues))
 
-	for _, bad := range []interface{}{nil, "q0", []interface{}{"set", []interface{}{}}, []interface{}{"map", "q0"}} {
+	bare := []interface{}{"map", []interface{}{
+		[]interface{}{float64(0), "q0"},
+		[]interface{}{float64(1), []interface{}{"named-uuid", "q1"}},
+	}}
+	for _, bad := range []interface{}{nil, "q0", bare, []interface{}{"set", []interface{}{}}, []interface{}{"map", "q0"}} {
 		assert.Empty(t, parseUUIDMapValues(bad), "%v", bad)
 	}
 }
