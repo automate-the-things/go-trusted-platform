@@ -24,6 +24,7 @@ const (
 	RMCPClassIPMI = rmcpClassIPMI
 
 	PayloadTypeIPMI            = payloadTypeIPMI
+	PayloadTypeSOL             = payloadTypeSOL
 	PayloadTypeOpenSessionReq  = payloadTypeOpenSessionReq
 	PayloadTypeOpenSessionResp = payloadTypeOpenSessionResp
 	PayloadTypeRAKP1           = payloadTypeRAKP1
@@ -48,12 +49,16 @@ const (
 	NetFnStorage = netFnStorage
 
 	CmdGetDeviceID          = cmdGetDeviceID
+	CmdGetAuthCapabilities  = cmdGetAuthCapabilities
 	CmdSetSessionPrivilege  = cmdSetSessionPrivilege
 	CmdCloseSession         = cmdCloseSession
 	CmdChassisStatus        = cmdChassisStatus
 	CmdChassisControl       = cmdChassisControl
 	CmdGetSystemBootOptions = cmdGetSystemBootOptions
 	CmdSetSystemBootOptions = cmdSetSystemBootOptions
+
+	CmdActivatePayload   = cmdActivatePayload
+	CmdDeactivatePayload = cmdDeactivatePayload
 
 	CmdSetUserAccess   = cmdSetUserAccess
 	CmdGetUserAccess   = cmdGetUserAccess
@@ -123,4 +128,17 @@ func WrapSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32,
 		logger:        logger,
 	}
 	return s.wrapPayload(ipmiMsg)
+}
+
+// WrapSOLSessionPayload is WrapSessionPayload for a Serial Over LAN packet:
+// the same envelope, carrying the SOL payload type.
+func WrapSOLSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32, k1, k2, solPacket []byte) ([]byte, error) {
+	s := &rmcpSession{
+		cryptoAlgo:    cryptoAlgo,
+		integrityAlgo: integrityAlgo,
+		bmcSessionID:  clientSessionID,
+		k1:            k1,
+		k2:            k2,
+	}
+	return s.wrapSOLPayload(solPacket)
 }
