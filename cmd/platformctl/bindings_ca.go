@@ -265,17 +265,10 @@ func parseKeyAlgorithm(input string) (platformv1.KeyAlgorithm, error) {
 // It accepts both short names (e.g., "key_compromise") and full enum names
 // (e.g., "REVOCATION_REASON_KEY_COMPROMISE").
 func parseRevocationReason(input string) (platformv1.RevocationReason, error) {
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.RevocationReason_value[upper]; ok {
-		return platformv1.RevocationReason(val), nil
+	reason, ok := casvc.ParseRevocationReason(input)
+	if !ok || strings.TrimSpace(input) == "" {
+		return platformv1.RevocationReason_REVOCATION_REASON_UNSPECIFIED,
+			&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input}
 	}
-
-	prefixed := "REVOCATION_REASON_" + upper
-	if val, ok := platformv1.RevocationReason_value[prefixed]; ok {
-		return platformv1.RevocationReason(val), nil
-	}
-
-	return platformv1.RevocationReason_REVOCATION_REASON_UNSPECIFIED,
-		&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input}
+	return casvc.RevocationReasonToProto(reason), nil
 }
