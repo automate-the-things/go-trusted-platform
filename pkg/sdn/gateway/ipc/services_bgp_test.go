@@ -379,15 +379,21 @@ type endlessLists struct {
 	ended chan int
 }
 
+// floodParts is twice the limit: a client that never ends the stream gets a
+// list of that size and no error, instead of filling the memory.
+const floodParts = 2 * maxListBytes / listPartBytes
+
 // flood sends until the stream fails and reports how many parts went out.
 func (e *endlessLists) flood(send func(part []byte) error) error {
 	part := make([]byte, listPartBytes)
-	for sent := 0; ; sent++ {
+	for sent := range floodParts {
 		if err := send(part); err != nil {
 			e.ended <- sent
 			return err
 		}
 	}
+	e.ended <- floodParts
+	return nil
 }
 
 func (e *endlessLists) BGPPeers(_ *ipcv1.BGPPeersRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPeersResponse]) error {
@@ -406,13 +412,16 @@ func TestBGP_AnOversizedListEndsWithALimitError(t *testing.T) {
 	// too much is not one that did not answer, so it is not asked.
 	supervisor := &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}
 	backend := NewRoutingClient(serveOn(t, srv), serveBGP(t, supervisor, selfPolicy()))
+	// The limit ends the call, not a deadline: a slow machine needs longer
+	// than the default, and than testContext, to stream the whole limit.
+	backend.callTimeout = time.Hour
 
 	for name, list := range map[string]func(context.Context) error{
 		"peers":    func(ctx context.Context) error { _, err := backend.BGPPeers(ctx); return err },
 		"prefixes": func(ctx context.Context) error { _, err := backend.BGPPrefixes(ctx); return err },
 	} {
 		var tooLarge *ErrListTooLarge
-		if err := list(testContext(t)); !errors.As(err, &tooLarge) || tooLarge.Limit != maxListBytes {
+		if err := list(t.Context()); !errors.As(err, &tooLarge) || tooLarge.Limit != maxListBytes {
 			t.Errorf("%s: %v, want *ErrListTooLarge", name, err)
 		}
 		select {
@@ -420,7 +429,10 @@ func TestBGP_AnOversizedListEndsWithALimitError(t *testing.T) {
 			if sent < maxListBytes/listPartBytes {
 				t.Errorf("%s: ended after %d parts, below the limit", name, sent)
 			}
-		case <-time.After(10 * time.Second):
+			if sent == floodParts {
+				t.Errorf("%s: the client took all %d parts", name, sent)
+			}
+		case <-time.After(time.Minute):
 			t.Fatalf("%s: the stream was left open", name)
 		}
 	}
