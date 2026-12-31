@@ -4497,7 +4497,6 @@ sdk/go/services/objectstorageadmin.BackendType type = upstream.BackendType
 sdk/go/services/objectstorageadmin.BackendTypeAzure const = upstream.BackendTypeAzure
 sdk/go/services/objectstorageadmin.BackendTypeGCS const = upstream.BackendTypeGCS
 sdk/go/services/objectstorageadmin.BackendTypeLocal const = upstream.BackendTypeLocal
-sdk/go/services/objectstorageadmin.BackendTypeMinio const = upstream.BackendTypeMinio
 sdk/go/services/objectstorageadmin.BackendTypePebble const = upstream.BackendTypePebble
 sdk/go/services/objectstorageadmin.BackendTypeRaft const = upstream.BackendTypeRaft
 sdk/go/services/objectstorageadmin.BackendTypeS3 const = upstream.BackendTypeS3
@@ -4725,7 +4724,6 @@ sdk/go/services/orchestrator.WorkItem type = upstream.WorkItem
 sdk/go/services/orchestrator.WorkflowDefinition type = upstream.WorkflowDefinition
 sdk/go/services/orchestrator.WorkflowMode type = upstream.WorkflowMode
 sdk/go/services/orchestrator.WorkflowModeAutonomous const = upstream.WorkflowModeAutonomous
-sdk/go/services/orchestrator.WorkflowModeCanned const = upstream.WorkflowModeCanned
 sdk/go/services/orchestrator.WorkflowModeConstrained const = upstream.WorkflowModeConstrained
 sdk/go/services/orchestrator.WorkflowSettings type = upstream.WorkflowSettings
 sdk/go/services/overlay.Client type struct
