@@ -15,6 +15,8 @@ package testutil
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -148,5 +150,83 @@ func TestRepoFile_FailsOnMissingFile(t *testing.T) {
 	RepoFile(rec, "sdk/javascript/src/types/does-not-exist.ts")
 	if !strings.Contains(rec.fatal, "cannot read sdk/javascript/src/types/does-not-exist.ts") {
 		t.Fatalf("a missing file must fail naming the path; got %q", rec.fatal)
+	}
+}
+
+// cov964RecordingTB records Fatalf instead of stopping the test, so the
+// failure branches of helpers that take a testing.TB can be asserted.
+type cov964RecordingTB struct {
+	testing.TB
+	fatals []string
+}
+
+func (r *cov964RecordingTB) Fatalf(format string, args ...any) {
+	r.fatals = append(r.fatals, fmt.Sprintf(format, args...))
+}
+
+func TestCov964_RepoFile(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T, dir string)
+		rel       string
+		want      string
+		wantFatal string
+	}{
+		{
+			name: "reads a file relative to the go.mod root",
+			setup: func(t *testing.T, dir string) {
+				cov964WriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/cov964\n")
+				cov964WriteFile(t, filepath.Join(dir, "docs", "row.md"), "row content")
+			},
+			rel:  "docs/row.md",
+			want: "row content",
+		},
+		{
+			name:      "no go.mod above the working directory",
+			setup:     func(*testing.T, string) {},
+			rel:       "docs/row.md",
+			wantFatal: "no go.mod found above the working directory",
+		},
+		{
+			name: "missing file under the root",
+			setup: func(t *testing.T, dir string) {
+				cov964WriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/cov964\n")
+			},
+			rel:       "docs/missing.md",
+			wantFatal: "cannot read docs/missing.md from the repository root",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(t, dir)
+			t.Chdir(dir)
+
+			rec := &cov964RecordingTB{TB: t}
+			got := RepoFile(rec, tc.rel)
+
+			if got != tc.want {
+				t.Fatalf("RepoFile() = %q, want %q", got, tc.want)
+			}
+			if tc.wantFatal == "" {
+				if len(rec.fatals) != 0 {
+					t.Fatalf("unexpected Fatalf calls: %v", rec.fatals)
+				}
+				return
+			}
+			if len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], tc.wantFatal) {
+				t.Fatalf("Fatalf calls = %v, want one containing %q", rec.fatals, tc.wantFatal)
+			}
+		})
+	}
+}
+
+func cov964WriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
 }
