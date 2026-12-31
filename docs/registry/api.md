@@ -193,7 +193,16 @@ needs no token.
 `/v2` takes the caller gate of §3 and no registry scope: `/compute/images` is
 the management view of the registry, `/v2` is the machine protocol.
 
-Registry artifacts are platform-level: no transport scopes them to a tenant.
+This registry holds one set of artifacts for the whole deployment, which is the
+system tenant's: no transport scopes them to another tenant. go-quicbaas
+`oci-registry` takes its place (row `registry` in [SPEC.md](../SPEC.md)). There
+a repository belongs to one tenant; list, pull, push and delete answer that
+tenant only, unless its tenant publishes the repository for reading. Publishing
+is the tenant administrator's own act and is recorded in the tenant's audit
+trail; it gives others a pull and nothing else. An image meant for every tenant
+is the system tenant's, published the same way. A system administrator lists,
+inspects and deletes the images of the system tenant only (the project owner's
+decisions, company rulings 1347, 2332 and 2386).
 
 ---
 

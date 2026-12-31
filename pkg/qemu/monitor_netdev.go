@@ -68,7 +68,7 @@ func (m *Monitor) AddInterface(ctx context.Context, nic NetworkInterface) error 
 	if nic.MACAddress != "" {
 		device["mac"] = nic.MACAddress
 	}
-	if _, err := m.runCommand(qmp.Command{Execute: "device_add", Args: device}); err != nil {
+	if err := m.deviceAdd(device); err != nil {
 		m.removeBackEnd(nic.ID)
 		return err
 	}
@@ -134,6 +134,9 @@ func (m *Monitor) RemoveInterface(ctx context.Context, interfaceID string) error
 		}
 	}
 	_, err = m.runCommand(qmp.Command{Execute: "netdev_del", Args: map[string]interface{}{"id": netdevID(interfaceID)}})
+	if gone && err != nil && strings.Contains(err.Error(), "not found") {
+		return nil // an earlier call removed the back end as well
+	}
 	return err
 }
 

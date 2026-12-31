@@ -99,6 +99,8 @@ import (
 
 var (
 	ErrMissingEKWithoutEnabledCA        = errors.New("trusted-platform: EK certificate not found and unable to generate because the certificate authority is not enabled")
+	errDNSSECNoFactory                  = errors.New("DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
+	errDNSSECNoSDKClient                = errors.New("DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
 	ErrInvalidLocalAttestationSignature = errors.New("trusted-platform: local attestation signature verification failed")
 
 	EnvDev     Environment = "dev"
@@ -600,6 +602,12 @@ type App struct {
 	// enrollDevice replaces ACMEClient.EnrollDevice in EnrollIdentity; nil
 	// in production.
 	enrollDevice deviceEnrollFunc
+	// requestEKCert replaces ACMEClient.RequestEndorsementKeyCertificate in
+	// ImportEndorsementKeyCertificate; nil in production.
+	requestEKCert ekCertRequestFunc
+	// preferredIPv4 replaces util.PreferredIPv4 in enrollmentAddress; nil in
+	// production.
+	preferredIPv4 func() net.IP
 	// nodeIdentity is a diskless node's EK-derived identity
 	// (applyDisklessNodeIdentity). Every node built from one media set boots
 	// the same hostname, so a diskless node enrolls and recovers its
@@ -673,6 +681,12 @@ type App struct {
 	HardwareManufacturer string `yaml:"hardware-manufacturer,omitempty" json:"hardware_manufacturer,omitempty" mapstructure:"hardware-manufacturer"`
 	HardwareModel        string `yaml:"hardware-model,omitempty" json:"hardware_model,omitempty" mapstructure:"hardware-model"`
 	HardwarePartNumber   string `yaml:"hardware-part-number,omitempty" json:"hardware_part_number,omitempty" mapstructure:"hardware-part-number"`
+
+	// SeedTrustKey is the path of the PEM file with the public key, or the
+	// two keys of a hybrid, a node checks its seed against. It is the loaded
+	// form of installer.Config's key of the same name; the installer signs
+	// the digests into the kernel command line.
+	SeedTrustKey string `yaml:"seed-trust-key,omitempty" json:"seed_trust_key,omitempty" mapstructure:"seed-trust-key"`
 
 	// Enable TPM-based LUKS key sealing
 	EnableTPMSealing bool `yaml:"enable-tpm-sealing" json:"enable_tpm_sealing" mapstructure:"enable-tpm-sealing"`
@@ -807,11 +821,12 @@ type AppInitParams struct {
 	Env          string
 	EKCert       string
 	Initialize   bool
-	PlatformCA   int
-	PlatformDir  string
-	LogDir       string
-	Pin          []byte
-	SOPin        []byte
+	// PlatformCA overrides the selected-ca key when positive; 0 keeps it.
+	PlatformCA  int
+	PlatformDir string
+	LogDir      string
+	Pin         []byte
+	SOPin       []byte
 }
 
 func NewApp() *App {
@@ -822,7 +837,7 @@ func NewApp() *App {
 
 // Initialize and start the platform based on the provided
 // initialization parameters.
-func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, error) {
+func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, initErr error) {
 	// Override config file with CLI options FIRST (matching original behavior)
 	// The config file is loaded next and will overwrite these with config values
 	// This allows config file settings (like debug: true) to take effect
@@ -893,6 +908,16 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 
 	// The issuing CA names the directory initStores keeps the CA keys in,
 	// so an index that selects no usable identity is refused before it too.
+	// The effective index holds for this attempt only: a retry on this App
+	// does not read the file again, so a failure puts the configured one back.
+	if cfg := app.CAConfig; cfg != nil {
+		configured := cfg.SelectedCA
+		defer func() {
+			if initErr != nil {
+				cfg.SelectedCA = configured
+			}
+		}()
+	}
 	if err := app.preflightSelectedCA(initParams); err != nil {
 		return nil, err
 	}
@@ -1080,21 +1105,8 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 
 	// NOTE: CA loading is intentionally NOT done here.
 	// Some commands require the platform not be fully initialized.
-	// Commands that need the CA (like webservice) should call LoadCA() explicitly.
+	// Commands that need the CA (like webservice) call LoadOrInitCA explicitly.
 	// This matches the original go-trusted-platform behavior.
-	// if app.CA == nil {
-	// 	if err := app.LoadCA(soPIN, userPIN); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if app.ACMEClient == nil {
-	// 	if err := app.InitACMEClient(); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if err := app.InitWebServices(); err != nil {
-	// 	return nil, err
-	// }
 
 	// Start the device liveness reporter LAST, once every fallible
 	// initialization step above has succeeded — starting it earlier
@@ -1829,19 +1841,7 @@ func (app *App) StartDNS() error {
 	// here — extracting a helper is overkill for two call sites
 	// that use slightly different error propagation (one returns the
 	// error, this one logs and continues).
-	if app.DNSConfig.DNSSEC != nil && app.DNSConfig.DNSSEC.Enabled && dns.KeyStore == nil {
-		if dbFactory == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
-		} else if sdkClient := dbFactory.Client().SDK(); sdkClient == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
-		} else if ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient); err != nil {
-			app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
-		} else if setErr := dns.SetDNSSECKeyStore(ks); setErr != nil {
-			app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", setErr)
-		} else {
-			app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
-		}
-	}
+	app.publishDNSSECKeyStore(dbFactory)
 
 	// Ensure zones carry the global tenant identifier. DNSSEC signing
 	// requires a non-empty TenantID on every zone; config-loaded zones
@@ -1871,6 +1871,34 @@ func (app *App) StartDNS() error {
 	}
 
 	return dns.Run(Name, Version, app.Logger, app.DNSConfig)
+}
+
+// publishDNSSECKeyStore gives the DNS plugin the key store it signs zones
+// with, when DNSSEC is enabled and none is published yet. A failure is logged
+// and the start goes on; CoreDNS then fails to load the signed zones.
+func (app *App) publishDNSSECKeyStore(dbFactory *quicbaas.Factory) {
+	if app.DNSConfig.DNSSEC == nil || !app.DNSConfig.DNSSEC.Enabled || dns.KeyStore != nil {
+		return
+	}
+	if dbFactory == nil {
+		app.Logger.Error(errDNSSECNoFactory)
+		return
+	}
+	sdkClient := dbFactory.Client().SDK()
+	if sdkClient == nil {
+		app.Logger.Error(errDNSSECNoSDKClient)
+		return
+	}
+	ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient)
+	if err != nil {
+		app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
+		return
+	}
+	if err := dns.SetDNSSECKeyStore(ks); err != nil {
+		app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", err)
+		return
+	}
+	app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
 }
 
 // Returns the platform publicly routable Fully Qualified Domain Name
@@ -1958,6 +1986,7 @@ func (app *App) GetInstallerConfig() (*installer.Config, error) {
 		HardwareManufacturer:  app.HardwareManufacturer,
 		HardwareModel:         app.HardwareModel,
 		HardwarePartNumber:    app.HardwarePartNumber,
+		SeedTrustKey:          app.SeedTrustKey,
 		Target:                app.InstallTarget,
 		Boot:                  app.BootConfig,
 	}, nil
@@ -1988,6 +2017,7 @@ func (app *App) SetInstallerConfig(cfg *installer.Config) {
 	app.HardwareManufacturer = hw.Manufacturer
 	app.HardwareModel = hw.Model
 	app.HardwarePartNumber = hw.PartNumber
+	app.SeedTrustKey = cfg.SeedTrustKey
 }
 
 // WebService returns a webservice config by name, or nil if not found
@@ -3696,10 +3726,9 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 				app.Logger.Info("Requesting EK certificate from Enterprise CA via endorse-01")
 
 				// Resolve IP address macro before passing to ACME client
-				enrollmentIP := app.ACMEConfig.Client.Enrollment.IPAddress
-				if enrollmentIP == "${PREFERRED_IP}" {
-					enrollmentIP = util.PreferredIPv4().String()
-					app.Logger.Info("Resolved PREFERRED_IP for endorse-01 enrollment", "ip", enrollmentIP)
+				enrollmentIP, addrErr := app.enrollmentAddress()
+				if addrErr != nil {
+					return nil, addrErr
 				}
 
 				// Create context with timeout for EK certificate request
@@ -3713,7 +3742,11 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM),
 					CommonName: app.enrollmentName(),
 				}
-				ekCert, err = app.ACMEClient.RequestEndorsementKeyCertificate(ctx, ekConfig)
+				requestEKCert := app.requestEKCert
+				if requestEKCert == nil {
+					requestEKCert = app.ACMEClient.RequestEndorsementKeyCertificate
+				}
+				ekCert, err = requestEKCert(ctx, ekConfig)
 				if err != nil {
 					return nil, &WrappedError{Msg: "failed to request EK certificate via endorse-01", Err: err}
 				}
@@ -4206,10 +4239,10 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 // preflightSelectedCA settles the issuing CA index before the datastores
 // start: it writes the effective index (see resolveSelectedCA) to
 // CAConfig.SelectedCA, so the stores and the CA constructors use the same
-// identity. A configuration without CA identities is left to the CA
-// constructors, which report it.
+// identity. An absent CA configuration selects nothing; one without
+// identities has no usable index and is refused like any other.
 func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
-	if app.CAConfig == nil || len(app.CAConfig.Identity) == 0 {
+	if app.CAConfig == nil {
 		return nil
 	}
 	flag := 0
@@ -4531,10 +4564,15 @@ func (app *App) issueWebServiceCertificate(
 			"acme_directory", wsConfig.ACME.DirectoryURL)
 	}
 
-	// Build SANS from webservice config
+	// Build SANS from a copy of the webservice config: a renewal runs with the
+	// same config again, so the localhost names added below must not stay in it.
 	var sans *quicbaasca.CASubjectAlternativeNames
 	if wsConfig.Certificate.SANS != nil {
-		sans = wsConfig.Certificate.SANS
+		configured := *wsConfig.Certificate.SANS
+		configured.DNS = append([]string(nil), configured.DNS...)
+		configured.IPs = append([]string(nil), configured.IPs...)
+		configured.Email = append([]string(nil), configured.Email...)
+		sans = &configured
 	} else {
 		sans = &quicbaasca.CASubjectAlternativeNames{
 			DNS:   []string{keyAttrs.CN},

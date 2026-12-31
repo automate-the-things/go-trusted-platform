@@ -863,6 +863,112 @@ func TestCreateTenant_DefaultRolesFailureRollsBackIAMTenant(t *testing.T) {
 	}
 }
 
+// countingIAMClient counts the calls a creation makes to IAM.
+type countingIAMClient struct {
+	*mockIAMClient
+	calls atomic.Int32
+}
+
+func (c *countingIAMClient) Create(ctx context.Context, req *iam.CreateTenantRequest) (*iam.Tenant, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.Create(ctx, req)
+}
+
+func (c *countingIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.Get(ctx, tenantID)
+}
+
+func (c *countingIAMClient) List(ctx context.Context, req *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.List(ctx, req)
+}
+
+// createClassedTenant asks a new manager for a tenant of the given class and
+// fails the test when the creation reached IAM.
+func createClassedTenant(t *testing.T, class IsolationClass) error {
+	t.Helper()
+
+	manager, iamClient := newTestManager(t)
+	counting := &countingIAMClient{mockIAMClient: iamClient}
+	manager.iamTenantClient = counting
+
+	entity, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: "classed", IsolationClass: class})
+	if entity != nil {
+		t.Errorf("CreateTenant() entity = %+v, want nil", entity)
+	}
+	if calls := counting.calls.Load(); calls != 0 {
+		t.Errorf("refused creation made %d IAM calls, want 0", calls)
+	}
+	if len(iamClient.tenants) != 0 {
+		t.Errorf("refused creation left %d IAM tenants, want 0", len(iamClient.tenants))
+	}
+	return err
+}
+
+func TestManager_CreateTenant_RefusesAnUnknownIsolationClass(t *testing.T) {
+	for _, word := range []IsolationClass{"shared", "Shared-Network", " dedicated-cluster"} {
+		t.Run(string(word), func(t *testing.T) {
+			err := createClassedTenant(t, word)
+			var invalid ErrInvalidIsolationClass
+			if !errors.As(err, &invalid) {
+				t.Fatalf("CreateTenant() error = %v (%T), want ErrInvalidIsolationClass", err, err)
+			}
+			if invalid.Value != string(word) {
+				t.Errorf("Value = %q, want %q", invalid.Value, word)
+			}
+		})
+	}
+}
+
+func TestManager_CreateTenant_RefusesAClassTheDeploymentCannotGive(t *testing.T) {
+	for _, class := range []IsolationClass{IsolationClassSharedNetwork, IsolationClassDedicatedCluster} {
+		t.Run(string(class), func(t *testing.T) {
+			err := createClassedTenant(t, class)
+			var unavailable ErrIsolationClassUnavailable
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("CreateTenant() error = %v (%T), want ErrIsolationClassUnavailable", err, err)
+			}
+			if unavailable.Class != class {
+				t.Errorf("Class = %q, want %q", unavailable.Class, class)
+			}
+		})
+	}
+}
+
+func TestManager_CreateTenant_NoIsolationClassShowsNone(t *testing.T) {
+	manager, _ := newTestManager(t)
+
+	entity, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: "plain"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if entity.IsolationClass != "" {
+		t.Errorf("IsolationClass = %q, want none", entity.IsolationClass)
+	}
+}
+
+// TestNewManager_RefusesAnIsolationClassItCannotEnforce: no class is enforced
+// yet, so a manager that lists one would create tenants that lack it.
+func TestNewManager_RefusesAnIsolationClassItCannotEnforce(t *testing.T) {
+	iamClient := newMockIAMClient()
+
+	_, err := NewManager(&ManagerConfig{
+		IAMTenantClient:  iamClient,
+		IAMRoleClient:    iamClient,
+		DEKClient:        newMockDEKClient(),
+		IsolationClasses: []IsolationClass{IsolationClassSharedNetwork},
+	})
+
+	var invalid ErrConfigValidation
+	if !errors.As(err, &invalid) {
+		t.Fatalf("NewManager() error = %v (%T), want ErrConfigValidation", err, err)
+	}
+	if invalid.Field != "IsolationClasses" {
+		t.Errorf("Field = %q, want IsolationClasses", invalid.Field)
+	}
+}
+
 // cancellingIAMClient cancels the request while its roles are provisioned
 // and, like a real transport, refuses to delete on an ended context.
 type cancellingIAMClient struct {

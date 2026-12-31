@@ -29,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // =============================================================================
@@ -1006,6 +1008,20 @@ func (c *SDNCLIAdapter) ListZones(ctx context.Context, lifecycleRole string) (*Z
 		entries = append(entries, *z.toEntry())
 	}
 	return &ZoneListResponse{Zones: entries, TotalCount: len(entries)}, nil
+}
+
+// GetNetworkTopology returns the network topology via platformctl sdn
+// topology, whose JSON is the message's own fields and not protojson.
+func (c *SDNCLIAdapter) GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error) {
+	output, err := c.runCommand(ctx, "sdn", "topology")
+	if err != nil {
+		return nil, err
+	}
+	var topo platformv1.NetworkTopology
+	if err := json.Unmarshal(output, &topo); err != nil {
+		return nil, fmt.Errorf("failed to parse network topology: %w", err)
+	}
+	return &topo, nil
 }
 
 // Ensure SDNCLIAdapter implements SDNTestAdapter interface.

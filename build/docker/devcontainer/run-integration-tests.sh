@@ -91,6 +91,7 @@ declare -A TARGET_PACKAGES=(
     [compute]="./test/integration/compute/..."
     [compute-vm]="./test/integration/compute/..."
     [compute-vm-power]="./test/integration/compute/..."
+    [conformance]="./test/integration/conformance/..."
     [container]="./test/integration/container/..."
     [daemon]="./test/integration/daemon/..."
     [dns]="./test/integration/dns/..."
@@ -105,6 +106,7 @@ declare -A TARGET_PACKAGES=(
     [registry]="./test/integration/registry/..."
     [secrets]="./test/integration/secrets/..."
     [vtpm]="./test/integration/vtpm/..."
+    [writerclass]="./test/integration/writerclass/..."
     # These two run through their own make targets and are not in ALL_TARGETS.
     [diskimage-userspace]="./test/integration/diskimage/userspace"
     [sdn-topology]="./test/integration/sdn/topology"
@@ -120,8 +122,9 @@ declare -A GUEST_PACKAGES=(
     [nat64]="./test/integration/sdn/"
 )
 
-# Per-target -run filter, for a target that is one test of a larger
-# package. lb is the load balancer datapath test: real OVS, conntrack and
+# Per-target -run filter, for a target that is a few tests of a larger
+# package. lb is the two load balancer datapath tests, the service alone and
+# in a running gateway, each for IPv4 and IPv6: real OVS, conntrack and
 # network namespaces, and nothing from the shared platformd.
 # testenv-enrollment is the two-VM ACME enrollment test of the root package;
 # it runs its full mode when INTEGRATION_TEST_SERVER_ISO and
@@ -132,7 +135,7 @@ declare -A GUEST_PACKAGES=(
 # go test timeout so the multi-protocol tests before it in the package
 # cannot spend its deadline (main-fix, main ac83c0e95, run 43694406642).
 declare -A TARGET_RUN=(
-    [lb]='^TestGroupLoadBalancer$'
+    [lb]='^(TestGroupLoadBalancer|TestGatewayLoadBalancer_AnswersOnBothFamilies)$'
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'
@@ -199,6 +202,7 @@ declare -A TARGET_TIMEOUTS=(
     [compute-vm]="30m"
     [compute-vm-power]="30m"
     [pxe]="15m"
+    [writerclass]="15m"
 )
 
 # Targets that run without the shared platformd. Each suite needs no daemon:
@@ -256,17 +260,20 @@ declare -A TARGET_NO_DAEMON=(
 ALL_TARGETS=(
     helpers ipxe installer e2e p2p-legacy-removal
     root acme attestation authenticode ca ceremony cli
-    container compute-vm compute-vm-power daemon device dns fido2 iam iso
+    conformance container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
-    sdn-stress secrets tenant vpn vtpm tpm pxe
+    sdn-stress secrets tenant vpn vtpm tpm pxe writerclass
 )
 
 # The ALL_TARGETS suites `all` and `leg-<n>` run on a platformd of their own,
 # restarted after the shared-daemon suites, not on the shared one: pxe needs
-# the pxe: overlay (prepare_pxe_config, RUN_PXE).
+# the pxe: overlay (prepare_pxe_config, RUN_PXE), and writerclass starts and
+# stops platformd itself, each time with a configuration file of its own
+# (prepare_writerclass, RUN_WRITERCLASS).
 declare -A TARGET_OWN_DAEMON=(
     [pxe]=1
+    [writerclass]=1
 )
 
 # The legs CI runs as parallel jobs, one container and one shared platformd
@@ -283,7 +290,7 @@ declare -A TARGET_OWN_DAEMON=(
 INTEGRATION_LEGS=(
     "iso-vm"
     "compute"
-    "acme authenticode ca compute-vm"
+    "acme authenticode ca conformance compute-vm writerclass"
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"
@@ -428,6 +435,7 @@ fi
 SELECTED_TARGETS=("${ALL_TARGETS[@]}")
 RUN_COMPUTE=true
 RUN_PXE=true
+RUN_WRITERCLASS=true
 RUN_LEG=""
 if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     RUN_LEG="${BASH_REMATCH[1]}"
@@ -450,6 +458,9 @@ if [[ "$ARG1" =~ ^leg-([0-9]+)$ ]]; then
     fi
     if [ -z "${LEG_MEMBERS[pxe]:-}" ]; then
         RUN_PXE=false
+    fi
+    if [ -z "${LEG_MEMBERS[writerclass]:-}" ]; then
+        RUN_WRITERCLASS=false
     fi
     ARG1="all"
 fi
@@ -483,6 +494,12 @@ CLEANUP_DONE=false
 # config path. Defaults to the legacy /workspace Docker mount path; overridden
 # to the actual source tree when a Go workspace is detected on the host.
 PLATFORM_BUILD_DIR="/workspace"
+
+# The directory the programs a run builds go to. In the integration container
+# TMPDIR is a disk volume; /tmp is a tmpfs of a fixed size, whose files count
+# as the container's memory (#4353). Everything that runs one of these programs
+# takes its path from here or from a variable setup_env_vars exports.
+PROGRAM_DIR="${TMPDIR:-/tmp}"
 
 # Platformd startup log — written to /tmp so the script works on the host
 # (where /var/log is root-owned) as well as inside the devcontainer.
@@ -877,7 +894,7 @@ build_binaries() {
     echo "Building platformd..."
     if ! go build -buildvcs=false -tags "${BUILD_TAGS}" \
         -ldflags "${LDFLAGS}" \
-        -o /tmp/platformd ./cmd/platformd/; then
+        -o "${PROGRAM_DIR}/platformd" ./cmd/platformd/; then
         echo "FATAL: platformd build failed"
         exit 1
     fi
@@ -887,14 +904,14 @@ build_binaries() {
     echo "Building platformctl..."
     if ! go build -buildvcs=false -tags "${BUILD_TAGS}" \
         -ldflags "${LDFLAGS}" \
-        -o /tmp/platformctl ./cmd/platformctl/; then
+        -o "${PROGRAM_DIR}/platformctl" ./cmd/platformctl/; then
         echo "FATAL: platformctl build failed"
         exit 1
     fi
     echo "platformctl built successfully"
 
     # Add binaries to PATH so adapters can find them
-    export PATH="/tmp:${PATH}"
+    export PATH="${PROGRAM_DIR}:${PATH}"
 
     echo "=== Binaries built ==="
 }
@@ -923,18 +940,18 @@ compile_check() {
 # vBMC Setup (bmc integration target only)
 # =============================================================================
 
-# build_gatewayd builds gatewayd into /tmp beside platformd, once per run.
+# build_gatewayd builds gatewayd into PROGRAM_DIR beside platformd, once per run.
 build_gatewayd() {
-    if [ -x /tmp/gatewayd ] && [ -n "${GATEWAYD_PATH:-}" ]; then
+    if [ -x "${PROGRAM_DIR}/gatewayd" ] && [ -n "${GATEWAYD_PATH:-}" ]; then
         return 0
     fi
     if ! go build -buildvcs=false -tags "${BUILD_TAGS}" \
         -ldflags "${LDFLAGS}" \
-        -o /tmp/gatewayd ./cmd/gatewayd/; then
+        -o "${PROGRAM_DIR}/gatewayd" ./cmd/gatewayd/; then
         echo "FATAL: gatewayd build failed"
         exit 1
     fi
-    export GATEWAYD_PATH=/tmp/gatewayd
+    export GATEWAYD_PATH="${PROGRAM_DIR}/gatewayd"
     echo "gatewayd built: ${GATEWAYD_PATH}"
 }
 
@@ -943,7 +960,7 @@ build_gatewayd() {
 # platform-initrd, which dracut calls at boot to unlock the root, and gatewayd,
 # which the gateway-role single-node template the iso suite bakes in needs
 # (pkg/iso/gatewayd.go), and platformctl-static, the media's installer.
-# /tmp/platformctl is a CGO build, and customize refuses a dynamically linked
+# That platformctl is a CGO build, and customize refuses a dynamically linked
 # installer (pkg/iso DynamicBinaryError), so platformctl-static is the same
 # CLI built CGO_ENABLED=0 with the tags `make build` adds to the derived set.
 # The suite hands it to customize as --platformctl-static-binary from
@@ -954,19 +971,19 @@ build_gatewayd() {
 prepare_iso_customize() {
     echo "=== Preparing iso customize binaries ==="
     if ! GOFLAGS="${GOFLAGS:+${GOFLAGS} }-buildvcs=false" make -s -C "${PLATFORM_BUILD_DIR}" \
-        platform-initrd PLATFORM_INITRD=/tmp/platform-initrd; then
+        platform-initrd PLATFORM_INITRD="${PROGRAM_DIR}/platform-initrd"; then
         echo "FATAL: platform-initrd build failed"
         exit 1
     fi
-    echo "platform-initrd built: /tmp/platform-initrd"
+    echo "platform-initrd built: ${PROGRAM_DIR}/platform-initrd"
     echo "Building platformctl-static..."
     if ! CGO_ENABLED=0 go build -buildvcs=false -tags "osusergo netgo ${BUILD_TAGS}" \
         -ldflags "${LDFLAGS}" \
-        -o /tmp/platformctl-static ./cmd/platformctl/; then
+        -o "${PROGRAM_DIR}/platformctl-static" ./cmd/platformctl/; then
         echo "FATAL: platformctl-static build failed"
         exit 1
     fi
-    export PLATFORMCTL_STATIC_PATH=/tmp/platformctl-static
+    export PLATFORMCTL_STATIC_PATH="${PROGRAM_DIR}/platformctl-static"
     echo "platformctl-static built: ${PLATFORMCTL_STATIC_PATH}"
     build_gatewayd
 }
@@ -1159,7 +1176,7 @@ warm_build_cache() {
     out_root="$(mktemp -d)"
     warm_test_binaries "${out_root}"
     rm -rf "${out_root}"
-    # Each run links its binaries from the cache, into its own /tmp.
+    # Each run links its binaries from the cache, into its own PROGRAM_DIR.
     rm -f /tmp/platform-initrd
 
     if [ -n "${stamp}" ]; then
@@ -1212,6 +1229,18 @@ prepare_pxe_config() {
         cat "${PLATFORM_BUILD_DIR}/test/integration/pxe/platformd-pxe.yaml"
     } > "${PXE_PLATFORMD_CONFIG}"
     echo "PXE platformd config: ${PXE_PLATFORMD_CONFIG}"
+}
+
+# prepare_writerclass gives the writerclass suite an empty platform directory,
+# the platformd it starts, and the shared integration config each of its own
+# configuration files is made from. No other platformd may run: the node has
+# one TPM.
+prepare_writerclass() {
+    rm -rf /tmp/platformd-writerclass
+    mkdir -p /tmp/platformd-writerclass
+    export PLATFORM_WRITERCLASS_DIR="/tmp/platformd-writerclass"
+    export PLATFORM_WRITERCLASS_BIN="${PROGRAM_DIR}/platformd"
+    export PLATFORM_WRITERCLASS_CONFIG="${PLATFORM_BUILD_DIR}/test/integration/config.yaml"
 }
 
 # start_vbmc builds and starts the virtual BMC responder, exports the harness
@@ -1407,7 +1436,7 @@ PLATFORMD_STATUS_CONFIG="/tmp/platformd-status-platformctl.yaml"
 # started every service, so a suite never meets a service still starting
 # (the PXE backend once still held its lifecycle lock here, #3130).
 platformd_reports_ready() {
-    /tmp/platformctl --output json --config "${PLATFORMD_STATUS_CONFIG}" \
+    "${PROGRAM_DIR}/platformctl" --output json --config "${PLATFORMD_STATUS_CONFIG}" \
         --context integration-test status 2> /dev/null |
         grep -Eq '"status": *"READY"'
 }
@@ -1449,7 +1478,7 @@ start_platformd() {
     # services, and the same MCP authorization backend, that production does.
     # Log goes to /tmp (writable on both host and devcontainer without root).
     # Socket path is /tmp/platformd-integration/platformd.sock for the same reason.
-    /tmp/platformd serve \
+    "${PROGRAM_DIR}/platformd" serve \
         --config "${config_file}" \
         --enable-mtls \
         --socket-path="${PLATFORMD_SOCK_PATH}" \
@@ -1482,7 +1511,7 @@ start_platformd() {
 
         # Wait for mTLS certificates to be generated. They land in
         # <platform-dir>/tls (platform-dir comes from the config). The
-        # admin client-bundle.pem exists only because /tmp/platformd is
+        # admin client-bundle.pem exists only because platformd is
         # built with the integration tag
         # (pkg/daemon/commands/harness_admin_bundle_integration.go); a
         # production platformd mints no admin key, and this harness has
@@ -1639,11 +1668,11 @@ setup_env_vars() {
     export TENANT_MCP_ENDPOINT="https://localhost:${PLATFORMD_MCP_PORT}"
     export IAM_MCP_ENDPOINT="https://localhost:${PLATFORMD_MCP_PORT}"
     export ATTESTATION_MCP_ENDPOINT="https://localhost:${PLATFORMD_MCP_PORT}"
-    export PLATFORM_MCP_PATH="/tmp/platformd"
+    export PLATFORM_MCP_PATH="${PROGRAM_DIR}/platformd"
 
     # CLI binary path
-    export PLATFORMCTL_BINARY="/tmp/platformctl"
-    export PLATFORMCTL_PATH="/tmp/platformctl"
+    export PLATFORMCTL_BINARY="${PROGRAM_DIR}/platformctl"
+    export PLATFORMCTL_PATH="${PROGRAM_DIR}/platformctl"
 
     # SDN/OVS socket path for SDN service initialization
     if [ -S /var/run/openvswitch/db.sock ]; then
@@ -1725,14 +1754,17 @@ if [ "$RUN_TARGET" = "cold-start" ]; then
     rm -rf /tmp/platformd-cold-start
     mkdir -p /tmp/platformd-cold-start
     export PLATFORM_COLD_START_DIR="/tmp/platformd-cold-start"
-    export PLATFORM_COLD_START_BIN="/tmp/platformd"
+    export PLATFORM_COLD_START_BIN="${PROGRAM_DIR}/platformd"
 elif [ "$RUN_TARGET" = "barrier-gate" ]; then
     echo "=== barrier-gate target: skipping shared platformd ==="
     rm -rf /tmp/platformd-barrier-gate
     mkdir -p /tmp/platformd-barrier-gate
     export PLATFORM_BARRIER_GATE_DIR="/tmp/platformd-barrier-gate"
-    export PLATFORM_BARRIER_GATE_BIN="/tmp/platformd"
+    export PLATFORM_BARRIER_GATE_BIN="${PROGRAM_DIR}/platformd"
     export PLATFORM_BARRIER_GATE_CONFIG="${PLATFORM_BUILD_DIR}/test/integration/barrier_gate/config.yaml"
+elif [ "$RUN_TARGET" = "writerclass" ]; then
+    echo "=== writerclass target: skipping shared platformd ==="
+    prepare_writerclass
 elif [ "$RUN_TARGET" = "bmc" ]; then
     # BMC target: start vBMC first (generates /tmp/vbmc-ca.pem and the
     # modified config that trusts it), then start platformd with that config.
@@ -1761,7 +1793,7 @@ elif [ "$RUN_TARGET" = "diskimage" ]; then
     # through DISKIMAGE_IMAGE, DISKIMAGE_RPI_IMAGE and DISKIMAGE_UBOOT; the
     # suite fails, not skips, when they are unset.
     echo "=== diskimage target: skipping shared platformd ==="
-    export DISKIMAGE_WORK_DIR="${DISKIMAGE_WORK_DIR:-/tmp/diskimage-integration}"
+    export DISKIMAGE_WORK_DIR="${DISKIMAGE_WORK_DIR:-${TMPDIR:-/tmp}/diskimage-integration}"
     rm -rf "${DISKIMAGE_WORK_DIR}"
     mkdir -p "${DISKIMAGE_WORK_DIR}"
     echo "image:     ${DISKIMAGE_IMAGE:-<unset>}"
@@ -1785,7 +1817,7 @@ elif [ "$RUN_TARGET" = "netboot" ]; then
     # (make integration-test-netboot): the qemu_arm64 U-Boot, the Secure
     # Boot key set it was preseeded with, and the Alpine netboot files.
     echo "=== netboot target: skipping shared platformd ==="
-    export NETBOOT_WORK_DIR="${NETBOOT_WORK_DIR:-/tmp/netboot-integration}"
+    export NETBOOT_WORK_DIR="${NETBOOT_WORK_DIR:-${TMPDIR:-/tmp}/netboot-integration}"
     rm -rf "${NETBOOT_WORK_DIR}"
     mkdir -p "${NETBOOT_WORK_DIR}"
     echo "u-boot:    ${NETBOOT_UBOOT:-<unset>}"
@@ -1805,7 +1837,7 @@ elif [ "$RUN_TARGET" = "ipsec" ]; then
     # the arm64 test binary -- come from the host build (make integration-test-ipsec)
     # through IPSEC_*; the suite fails, not skips, when they are unset.
     echo "=== ipsec target: skipping shared platformd ==="
-    export IPSEC_WORK_DIR="${IPSEC_WORK_DIR:-/tmp/ipsec-integration}"
+    export IPSEC_WORK_DIR="${IPSEC_WORK_DIR:-${TMPDIR:-/tmp}/ipsec-integration}"
     rm -rf "${IPSEC_WORK_DIR}"
     mkdir -p "${IPSEC_WORK_DIR}"
     for v in IPSEC_ROOTFS_AMD64 IPSEC_ROOTFS_ARM64 \
@@ -1826,7 +1858,7 @@ else
 fi
 
 # The iso suite's customize step stages platform-initrd and gatewayd from
-# beside /tmp/platformd, and platformctl-static from PLATFORMCTL_STATIC_PATH.
+# beside platformctl, and platformctl-static from PLATFORMCTL_STATIC_PATH.
 # iso-vm runs the same package's VM tests, so it gets the same staging.
 if [ "$RUN_TARGET" = "iso" ] || [ "$RUN_TARGET" = "iso-vm" ] || { [ "$RUN_TARGET" = "all" ] && { target_selected iso || target_selected iso-vm; }; }; then
     prepare_iso_customize
@@ -1958,6 +1990,20 @@ if [ "$RUN_TARGET" = "all" ]; then
         else
             echo "--- FAIL: pxe (platformd did not start with the pxe: overlay) ---"
             record_result pxe 1
+        fi
+    fi
+
+    # writerclass next, with no platformd running: the suite starts its own on
+    # a fresh swtpm.
+    if [ "$RUN_WRITERCLASS" = true ]; then
+        echo "=== writerclass: stopping platformd; the suite starts its own ==="
+        stop_platformd
+        if start_swtpm && prepare_writerclass; then
+            run_test writerclass
+            record_result writerclass "$?"
+        else
+            echo "--- FAIL: writerclass (its swtpm or directory could not be prepared) ---"
+            record_result writerclass 1
         fi
     fi
 

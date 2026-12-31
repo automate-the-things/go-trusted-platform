@@ -1098,6 +1098,38 @@ func TestExecuteActivateCredential_ServiceError(t *testing.T) {
 	}
 }
 
+func TestExecuteIDevIDGetChain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args map[string]interface{}
+		want bool
+	}{
+		"PEM by default": {want: true},
+		"without PEM":    {args: map[string]interface{}{"include_pem": false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newMockServiceProvider()
+			var got bool
+			svc.idevidGetChainFunc = func(_ context.Context, includePEM bool) (interface{}, error) {
+				got = includePEM
+				return map[string]interface{}{}, nil
+			}
+			if _, err := NewToolRegistry(svc, newTestLogger()).executeIDevIDGetChain(context.Background(), tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("includePEM = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	svc := newMockServiceProvider()
+	refused := errors.New("refused")
+	svc.idevidGetChainFunc = func(context.Context, bool) (interface{}, error) { return nil, refused }
+	if _, err := NewToolRegistry(svc, newTestLogger()).executeIDevIDGetChain(context.Background(), nil); !errors.Is(err, refused) {
+		t.Errorf("error = %v, want %v", err, refused)
+	}
+}
+
 // =============================================================================
 // IDevID Tool Registration Tests
 // =============================================================================
@@ -1113,6 +1145,7 @@ func TestRegisterIDevIDTools(t *testing.T) {
 		"idevid_csr",
 		"idevid_install_cert",
 		"idevid_get_cert",
+		"idevid_get_chain",
 		"idevid_delete_cert",
 		"idevid_exists",
 		"iak_generate",

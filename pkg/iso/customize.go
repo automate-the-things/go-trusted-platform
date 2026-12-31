@@ -1649,6 +1649,15 @@ func (c *Customizer) CopyFIPSArtifacts(ctx context.Context) error {
 	opensslOutputDir := filepath.Join(artifactsWorkDir, "openssl-output")
 	kernelOutputDir := filepath.Join(artifactsWorkDir, "kernel-output")
 
+	// Files an earlier build left would be packaged with this one's: the
+	// modules tarball carries the kernel version in its name, so an old one is
+	// not overwritten.
+	for _, dir := range []string{opensslOutputDir, kernelOutputDir} {
+		if err := os.RemoveAll(dir); err != nil {
+			return &WrappedError{Msg: "failed to clear FIPS build output directory", Err: err}
+		}
+	}
+
 	if err := os.MkdirAll(opensslOutputDir, 0755); err != nil {
 		return &WrappedError{Msg: "failed to create OpenSSL output directory", Err: err}
 	}
@@ -4843,7 +4852,7 @@ kcarg() {
     fi
 }
 
-` + platformdStaticCIDRShell + platformdNetworkUpShell + platformdBootModelShell + platformdRunInitrdShell + platformdDisklessRootShell + `
+` + platformdStaticCIDRShell + platformdNetworkUpShell + platformdBootModelShell + platformdRunInitrdShell + platformdConfidentialRootShell + platformdDisklessRootShell + `
 # Check for completion marker to prevent re-execution in initqueue loop
 if [ -f /tmp/platformd-unlock-done ]; then
     return 0
@@ -4851,6 +4860,13 @@ fi
 
 # Check for failure marker to prevent infinite loops
 if [ -f /tmp/platformd-unlock-failed ]; then
+    return 0
+fi
+
+# A confidential guest (platform_boot_model=confidential) comes first: no
+# later step, which may use a network or unlock a disk, runs for it.
+if platformd_boots_confidential /proc/cmdline /etc/kernel/cmdline; then
+    platformd_confidential_root
     return 0
 fi
 

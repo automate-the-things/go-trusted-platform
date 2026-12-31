@@ -571,6 +571,33 @@ func (h *QUICServiceHandler) handleIDevIDInstallCert(ctx context.Context, req *q
 	}
 }
 
+// handleIDevIDGetChain serves IDevIDService.GetIDevIDChain. subPayload is the
+// request after the sub-opcode; the request message has no fields.
+func (h *QUICServiceHandler) handleIDevIDGetChain(ctx context.Context, subPayload []byte) *quicwire.Response {
+	if h.idevidService == nil {
+		return h.errorResponse(quicwire.StatusUnavailable, ErrIDevIDServiceNotConfigured{})
+	}
+	req := &platformv1.GetIDevIDChainRequest{}
+	if len(subPayload) > 0 {
+		if err := quicwire.DecodePayload(subPayload, req); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+	}
+	resp, err := h.idevidService.GetIDevIDChain(ctx, req)
+	if err != nil {
+		return h.errorResponse(idevidGRPCToQUICStatus(err),
+			ErrQUICOperationFailed{Op: "get IDevID certificate chain", Cause: err})
+	}
+	payload, err := quicwire.EncodePayload(resp)
+	if err != nil {
+		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
+	}
+	return &quicwire.Response{
+		Status:  quicwire.StatusOK,
+		Payload: payload,
+	}
+}
+
 // handleIDevIDGetCert retrieves the IDevID certificate.
 func (h *QUICServiceHandler) handleIDevIDGetCert(ctx context.Context, req *quicwire.Request) *quicwire.Response {
 	var getCertReq IDevIDGetCertRequest
@@ -1077,6 +1104,11 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 
 	// Check for invalid argument errors
 	if containsIDevIDErrorPattern(errMsg, "invalid", "required", "must be", "cannot be", "mismatch") {
+		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+	}
+
+	// A certificate for another key is a bad request, not a TPM fault
+	if isCertificateKeyMismatch(err) {
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
 	}
 

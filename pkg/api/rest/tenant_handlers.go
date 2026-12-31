@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,42 @@ type CreateTenantRequest struct {
 	DisplayName string            `json:"display_name,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// IsolationClass is the class the tenant asks for: its word, or the enum
+	// name the web service's API uses for it. Empty asks for none.
+	IsolationClass string `json:"isolation_class,omitempty"`
+	// IsolationClassCamel is the same class under the key the web service's
+	// API uses for it. A body gives the class under one of the two keys.
+	IsolationClassCamel string `json:"isolationClass,omitempty"`
+}
+
+// isolationClass returns the class of the body, from either of its two keys. A
+// body that gives a different word under each key is refused.
+func (r *CreateTenantRequest) isolationClass() (tenant.IsolationClass, error) {
+	word := r.IsolationClass
+	if word == "" {
+		word = r.IsolationClassCamel
+	}
+	if r.IsolationClassCamel != "" && r.IsolationClassCamel != word {
+		return "", ErrInvalidRequestBody{Reason: "isolation_class and isolationClass name different classes"}
+	}
+	return requestedIsolationClass(word), nil
+}
+
+// isolationClassEnumNames maps the enum names of the isolation classes onto the
+// tenant package's classes.
+var isolationClassEnumNames = map[string]tenant.IsolationClass{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED.String():       "",
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK.String():    tenant.IsolationClassSharedNetwork,
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER.String(): tenant.IsolationClassDedicatedCluster,
+}
+
+// requestedIsolationClass reads the class of a creation. A word that names no
+// class is passed on, and the manager refuses it.
+func requestedIsolationClass(word string) tenant.IsolationClass {
+	if class, ok := isolationClassEnumNames[word]; ok {
+		return class
+	}
+	return tenant.IsolationClass(word)
 }
 
 // UpdateTenantRequest represents a request to update a tenant.
@@ -155,16 +192,18 @@ type RotateDEKRequest struct {
 }
 
 // InitTenantBarrierRequest represents a request to initialize a per-tenant
-// barrier with optional Shamir threshold/shares parameters.
+// barrier with the operator's passphrase, base64-encoded by the JSON layer
+// because it is bytes. An empty passphrase is refused.
 type InitTenantBarrierRequest struct {
-	Threshold int `json:"threshold,omitempty"`
-	Shares    int `json:"shares,omitempty"`
+	Passphrase []byte `json:"passphrase,omitempty"`
+	Threshold  int    `json:"threshold,omitempty"`
+	Shares     int    `json:"shares,omitempty"`
 }
 
 // UnsealTenantBarrierRequest represents a request to unseal a per-tenant
-// barrier with the supplied key material. The key is base64-encoded by the
-// JSON layer because it is bytes; an empty key falls back to the deterministic
-// init credential.
+// barrier with the passphrase it was initialized with. The key is
+// base64-encoded by the JSON layer because it is bytes; an empty key is
+// refused.
 type UnsealTenantBarrierRequest struct {
 	Key []byte `json:"key,omitempty"`
 }
@@ -372,8 +411,9 @@ type TenantManagerInterface interface {
 	RotateTenantDEKWithOptions(ctx context.Context, tenantID string, background bool) (*tenant.DEKRotationResult, error)
 	// GetTenantDEKStatus returns the status of a tenant's DEK.
 	GetTenantDEKStatus(ctx context.Context, tenantID string) (*tenant.DEKStatus, error)
-	// InitTenantBarrier explicitly initializes a per-tenant barrier.
-	InitTenantBarrier(ctx context.Context, tenantID string) error
+	// InitTenantBarrier initializes a per-tenant barrier with the passphrase
+	// that unseals it. The caller owns the slice and wipes it.
+	InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error
 	// UnsealTenantBarrier unseals a per-tenant barrier with the supplied key.
 	UnsealTenantBarrier(ctx context.Context, tenantID string, key []byte) error
 	// SealTenantBarrier seals a per-tenant barrier.
@@ -608,16 +648,29 @@ func (h *TenantHandlers) handleCreateTenant(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	class, err := req.isolationClass()
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	if req.Name == "" {
+		// An unknown class is named before a missing name: a client learns from
+		// this order that the server reads the class (docs/tenant/api.md).
+		if class != "" && !class.Valid() {
+			h.writeTenantError(w, "create_tenant", tenant.ErrInvalidIsolationClass{Value: string(class)})
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, ErrMissingRequiredField{Field: "name"})
 		return
 	}
 
 	createReq := &tenant.CreateTenantRequest{
-		Name:        req.Name,
-		DisplayName: req.DisplayName,
-		Labels:      req.Labels,
-		Annotations: req.Annotations,
+		Name:           req.Name,
+		DisplayName:    req.DisplayName,
+		Labels:         req.Labels,
+		Annotations:    req.Annotations,
+		IsolationClass: class,
 	}
 
 	entity, err := h.manager.CreateTenant(ctx, createReq)
@@ -1295,10 +1348,35 @@ func protoTime(t time.Time) *timestamppb.Timestamp {
 // Per-Tenant Barrier Handlers
 // =============================================================================
 
+// barrierBodyReason is the reason given for a barrier body that does not
+// decode. The decoder's own text is withheld: it quotes the value it refuses,
+// and that value is the passphrase.
+const barrierBodyReason = "the tenant barrier request is not valid JSON"
+
+// decodeBarrierSecret decodes a barrier init or unseal body into req and wipes
+// the bytes it read. An absent or empty body leaves req as it is.
+func decodeBarrierSecret(r *http.Request, req interface{}) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	body, err := io.ReadAll(r.Body)
+	defer clear(body)
+	if err != nil {
+		return ErrInvalidRequestBody{Reason: err.Error()}
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, req); err != nil {
+		return ErrInvalidRequestBody{Reason: barrierBodyReason}
+	}
+	return nil
+}
+
 // handleInitTenantBarrier handles POST /api/v1/tenants/{id}/barrier/init.
-// The body may contain optional Shamir threshold/shares parameters; if absent
-// or empty, deterministic non-Shamir initialization is performed. The tenant
-// must exist.
+// The body must contain a "passphrase" field (base64-encoded bytes); the
+// manager refuses an init without one. The Shamir threshold/shares fields are
+// not applied: the barrier has one passphrase. The tenant must exist.
 func (h *TenantHandlers) handleInitTenantBarrier(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1314,21 +1392,14 @@ func (h *TenantHandlers) handleInitTenantBarrier(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// Body is optional — accept and ignore decode errors when the body is empty.
-	if r.Body != nil && r.ContentLength != 0 {
-		var req InitTenantBarrierRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
-			return
-		}
-		// Threshold/shares are accepted for forward compatibility with the
-		// SDK's TenantBarrierInitRequest; the platform Manager currently
-		// performs deterministic init regardless of the values supplied. The
-		// gRPC server exhibits the same behaviour.
-		_ = req
+	var req InitTenantBarrierRequest
+	defer func() { clear(req.Passphrase) }()
+	if err := decodeBarrierSecret(r, &req); err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
 	}
 
-	if err := h.manager.InitTenantBarrier(ctx, tenantID); err != nil {
+	if err := h.manager.InitTenantBarrier(ctx, tenantID, req.Passphrase); err != nil {
 		h.logger.Error("Failed to init tenant barrier", "error", err, "tenant_id", tenantID)
 		h.writeTenantError(w, "init_tenant_barrier", err)
 		return
@@ -1364,11 +1435,10 @@ func (h *TenantHandlers) handleUnsealTenantBarrier(w http.ResponseWriter, r *htt
 	}
 
 	var req UnsealTenantBarrierRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
-			return
-		}
+	defer func() { clear(req.Key) }()
+	if err := decodeBarrierSecret(r, &req); err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
 	}
 
 	if err := h.manager.UnsealTenantBarrier(ctx, tenantID, req.Key); err != nil {
@@ -1631,6 +1701,12 @@ func (h *TenantHandlers) writeTenantError(w http.ResponseWriter, operation strin
 		status = http.StatusConflict
 	case tenant.ErrInvalidRequest:
 		status = http.StatusBadRequest
+	case tenant.ErrBarrierPassphraseRequired:
+		status = http.StatusBadRequest
+	case tenant.ErrInvalidIsolationClass:
+		status = http.StatusBadRequest
+	case tenant.ErrIsolationClassUnavailable:
+		status = http.StatusConflict
 	case tenant.ErrInvalidState:
 		status = http.StatusBadRequest
 	case tenant.ErrInvalidTransition:

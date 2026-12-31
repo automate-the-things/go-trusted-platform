@@ -63,7 +63,7 @@ func pivErrorToGRPC(err error) error {
 	case errors.Is(err, ErrPIVKeyImportUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())
 	case errors.Is(err, ErrPIVNotConfigured):
-		return status.Error(codes.Unavailable, err.Error())
+		return serviceNotConfigured("piv", err.Error())
 	case errors.Is(err, ErrPIVSlotRequired),
 		errors.Is(err, ErrPIVDeviceRequired),
 		errors.Is(err, ErrPIVPayloadRequired),

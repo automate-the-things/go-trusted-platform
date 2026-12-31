@@ -14,7 +14,8 @@ The CA configuration is part of the main platform configuration file:
 # /etc/trusted-platform/config.yaml
 
 certificate-authority:
-  # Index of the issuing CA in the identity array (0 = root, 1 = first intermediate)
+  # Index of the issuing CA in the identity array: 1 = the intermediate
+  # (see "Issuing CA and path lengths" below)
   selected-ca: 1
 
   # Upstream field; platformd does NOT forward it (see note below)
@@ -52,6 +53,7 @@ certificate-authority:
           password: "kms://ca/root/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 50                     # Validity in years
+      max-path-length: 1            # One CA, the intermediate, may follow the root
       subject:
         cn: root-ca.example.com
         organization: Example Corp
@@ -85,6 +87,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp
@@ -100,6 +103,30 @@ certificate-authority:
         email:
           - admin@example.com
 ```
+
+### Issuing CA and path lengths
+
+`selected-ca` is the index in `identity` of the CA that issues the platform's
+certificates. The hierarchy has two levels: the root signs the intermediate, and
+the intermediate signs every leaf.
+
+| `selected-ca` | Identities | Issuer |
+|---------------|------------|--------|
+| `1` | root and intermediate | The intermediate. Every shipped configuration sets this |
+| `0` or absent | root and intermediate | The intermediate: the root never issues leaves |
+| `0` or absent | root only | The root, because there is no other CA |
+| anything else | any | Refused at start: the index names no CA platformd builds |
+
+The path length constraint (RFC 5280 §4.2.1.9) is the number of CA certificates
+that may follow a CA in a chain. The shipped configurations set it on both CAs:
+
+- root: `max-path-length: 1`, so only the intermediate may follow it;
+- intermediate: `max-path-length-zero: true`, which writes `pathlen:0`. A chain
+  with a further CA beneath the intermediate fails verification.
+  `max-path-length: 0` alone means "no constraint", so the zero needs its own key.
+
+The constraints are written when a CA certificate is created. Changing the keys
+does not change a CA certificate that already exists.
 
 Two fields of the upstream `CAConfig` schema have no effect in platformd today:
 
@@ -306,6 +333,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/1/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp
@@ -477,8 +505,8 @@ into the certificates that this CA issues and into its own CA certificate:
 | `ocsp-servers` | list | OCSP responder URLs written into issued certificates (AIA) |
 | `issuing-certificate-urls` | list | Issuer certificate URLs (AIA) |
 | `policy-identifiers` | list | Certificate policy OIDs. Decoded, but not written into any certificate today |
-| `max-path-length` | int | Number of CAs allowed below this one. When it is 0 or absent, the certificate has no path length limit, unless `max-path-length-zero` is set |
-| `max-path-length-zero` | bool | Writes a path length limit of 0 |
+| `max-path-length` | int | Number of CAs allowed below this one: 1 on the root ([above](#issuing-ca-and-path-lengths)). When it is 0 or absent, the certificate has no path length limit, unless `max-path-length-zero` is set |
+| `max-path-length-zero` | bool | Writes a path length limit of 0, as on the intermediate |
 | `parent-ca` | string | Decoded, but not used: platformd always signs identity 1 with identity 0 |
 
 Certificates and revocation records are kept in the platform certificate store,
@@ -554,11 +582,15 @@ Every shipped platform file sets these path lengths: the root allows one CA
 below it, and the intermediate, with `max-path-length-zero: true` (go-xkms
 writes a zero limit only with that flag), allows none. The issuing CA is
 `selected-ca`; the old key `platform-ca` was never read, and a file that
-still carries it is refused by name. platformd's `--intermediate` flag
+still carries it is refused by name. Key case is ignored, so a file that
+spells the `certificate-authority` section in more than one letter case is
+refused too: only one of the spellings would be read. platformd's `--intermediate` flag
 overrides `selected-ca` only when it is above 0 (its default 0 uses the
 file). The CA is built from identity 0, the root, and identity 1, its
 intermediate, so an index above 1, or one outside the configured identities,
-is refused at startup before the datastores open.
+is refused at startup before the datastores open. A `certificate-authority`
+section with no identities has no usable index and is refused the same way;
+only a file without the section starts without this check.
 
 ### Production TPM Configuration
 

@@ -80,8 +80,9 @@ type BuildManifestOptions struct {
 // ListManifestsFilter contains filters for listing manifests.
 type ListManifestsFilter struct {
 	HostID string
-	// StartTime and EndTime are inclusive bounds; zero means no bound; full
-	// nanosecond precision (#1686, ruling 673).
+	// StartTime and EndTime are inclusive bounds; zero means no bound. They
+	// keep full nanosecond precision: a bound cut to the second would add or
+	// drop manifests stored within that second (#1686).
 	StartTime time.Time
 	EndTime   time.Time
 	Limit     int

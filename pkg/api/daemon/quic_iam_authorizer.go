@@ -347,11 +347,22 @@ func newIAMTokenAuthorizer(principals principalResolver, pep quicbaassdk.IAMPEPC
 
 // CheckPermission implements quic.AuthorizationChecker.
 func (a *iamTokenAuthorizer) CheckPermission(ctx context.Context, token, resource, action string) (bool, error) {
+	_, allowed, err := a.CheckTenantPermission(ctx, token, resource, action)
+	return allowed, err
+}
+
+// CheckTenantPermission implements quic.TenantAuthorizationChecker: it is
+// CheckPermission that also names the tenant of the token's principal.
+func (a *iamTokenAuthorizer) CheckTenantPermission(ctx context.Context, token, resource, action string) (string, bool, error) {
 	principal, err := a.principals.ResolvePrincipal(ctx, token)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return checkPrincipalPermission(ctx, a.pep, principal, resource, action)
+	allowed, err := checkPrincipalPermission(ctx, a.pep, principal, resource, action)
+	if err != nil || !allowed {
+		return "", false, err
+	}
+	return principal.TenantID, true, nil
 }
 
 // checkPrincipalPermission asks the IAM policy enforcement point whether

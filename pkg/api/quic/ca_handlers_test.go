@@ -16,6 +16,7 @@
 package quic
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -28,6 +29,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/url"
@@ -35,10 +37,12 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-codec"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -680,8 +684,8 @@ func TestCAHandler_HandleList_Success(t *testing.T) {
 	ca := newMockCA()
 	handler := NewCAHandler(logger, ca, nil)
 
-	listReq := &CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -696,12 +700,12 @@ func TestCAHandler_HandleList_Success(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
 	assert.NotNil(t, listResp.Certificates)
-	assert.Equal(t, int32(2), listResp.TotalCount) // Root and intermediate
+	assert.Equal(t, uint64(2), listResp.GetPagination().GetTotalItems()) // Root and intermediate
 }
 
 func TestCAHandler_HandleList_InvalidPayload(t *testing.T) {
@@ -725,8 +729,8 @@ func TestCAHandler_HandleList_DefaultLimit(t *testing.T) {
 	handler := NewCAHandler(logger, ca, nil)
 
 	// Test with zero limit - should use default
-	listReq := &CAListRequest{
-		Limit: 0,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 0},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -748,8 +752,8 @@ func TestCAHandler_HandleList_MaxLimit(t *testing.T) {
 	handler := NewCAHandler(logger, ca, nil)
 
 	// Test with limit exceeding max - should cap at max
-	listReq := &CAListRequest{
-		Limit: 10000,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10000},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -771,8 +775,8 @@ func TestCAHandler_HandleList_NilCertStore(t *testing.T) {
 	ca.certStore = nil
 	handler := NewCAHandler(logger, ca, nil)
 
-	listReq := &CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -785,7 +789,7 @@ func TestCAHandler_HandleList_NilCertStore(t *testing.T) {
 
 	resp := handler.HandleRequest(context.Background(), req)
 
-	assert.Equal(t, quicwire.StatusUnavailable, resp.Status)
+	assert.Equal(t, quicwire.StatusFailedPrecondition, resp.Status)
 	assert.Contains(t, string(resp.Payload), "certificate store not available")
 }
 
@@ -2161,8 +2165,8 @@ func TestCAHandler_HandleList_CANotInitialized(t *testing.T) {
 	logger := logging.DefaultLogger()
 	handler := NewCAHandler(logger, nil, nil)
 
-	listReq := &CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -2281,8 +2285,8 @@ func TestCAHandler_HandleList_WithPagination(t *testing.T) {
 		ca.certStore.StoreCertificate(cert)
 	}
 
-	listReq := &CAListRequest{
-		Limit: 2,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 2},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -2297,7 +2301,7 @@ func TestCAHandler_HandleList_WithPagination(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
@@ -2470,8 +2474,8 @@ func TestCAHandler_HandleList_WithoutIntermediateCert(t *testing.T) {
 	ca.intermCert = nil
 	handler := NewCAHandler(logger, ca, nil)
 
-	listReq := &CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -2486,12 +2490,12 @@ func TestCAHandler_HandleList_WithoutIntermediateCert(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
 	// Should only have root cert
-	assert.Equal(t, int32(1), listResp.TotalCount)
+	assert.Equal(t, uint64(1), listResp.GetPagination().GetTotalItems())
 }
 
 func TestCAHandler_HandleList_WithoutRootCert(t *testing.T) {
@@ -2500,8 +2504,8 @@ func TestCAHandler_HandleList_WithoutRootCert(t *testing.T) {
 	ca.rootCert = nil
 	handler := NewCAHandler(logger, ca, nil)
 
-	listReq := &CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -2516,12 +2520,12 @@ func TestCAHandler_HandleList_WithoutRootCert(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
 	// Should only have intermediate cert
-	assert.Equal(t, int32(1), listResp.TotalCount)
+	assert.Equal(t, uint64(1), listResp.GetPagination().GetTotalItems())
 }
 
 // Test CA Issue with all algorithms
@@ -2717,6 +2721,70 @@ func TestCAHandler_HandleVerify_ValidChain(t *testing.T) {
 
 	// Should have chain information
 	assert.NotEmpty(t, verifyResp.Chain)
+}
+
+// revocationOutageCA cannot answer whether a serial is revoked.
+type revocationOutageCA struct{ *mockCA }
+
+func (revocationOutageCA) IsRevoked(*big.Int) (bool, error) {
+	return false, errors.New("revocation list unreachable")
+}
+
+// A failed revocation lookup is an error when the check was asked for, and
+// is not consulted when it was not.
+func TestCAHandler_HandleVerify_RevocationLookupFails(t *testing.T) {
+	ca := newMockCA()
+	handler := NewCAHandler(logging.DefaultLogger(), revocationOutageCA{ca}, nil)
+
+	for checkRevoked, want := range map[bool]byte{true: quicwire.StatusUnavailable, false: quicwire.StatusOK} {
+		payload, err := quicwire.EncodePayload(&CAVerifyRequest{
+			CertificateDer: ca.rootCert.Raw,
+			CheckRevoked:   checkRevoked,
+		})
+		require.NoError(t, err)
+		resp := handler.HandleRequest(context.Background(), &quicwire.Request{
+			Opcode:  quicwire.OpCAVerify,
+			Payload: payload,
+		})
+		assert.Equal(t, want, resp.Status, "CheckRevoked=%v: %s", checkRevoked, resp.Payload)
+	}
+}
+
+// contextObjects answers each read with the error of the context it was given.
+type contextObjects struct{ objectstorage.Client }
+
+func (contextObjects) GetObject(ctx context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the request context did not reach the lookup")
+}
+
+// The caller learns that the status is unknown; why is for the server's log.
+func TestCAHandler_HandleVerify_RevocationCauseIsLogged(t *testing.T) {
+	ca := newMockCA()
+	payload, err := quicwire.EncodePayload(&CAVerifyRequest{CertificateDer: ca.rootCert.Raw, CheckRevoked: true})
+	require.NoError(t, err)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tt := range map[string]struct {
+		ctx     context.Context
+		ca      xkmsca.CACertificateAuthority
+		objects objectstorage.Client
+		cause   string
+	}{
+		"CA lookup fails":     {ctx: context.Background(), ca: revocationOutageCA{ca}, cause: "revocation list unreachable"},
+		"request is canceled": {ctx: cancelled, ca: ca, objects: contextObjects{}, cause: context.Canceled.Error()},
+	} {
+		var log bytes.Buffer
+		handler := NewCAHandler(logging.NewLogger(slog.LevelError, &log), tt.ca, tt.objects)
+		resp := handler.HandleRequest(tt.ctx, &quicwire.Request{Opcode: quicwire.OpCAVerify, Payload: payload})
+		assert.Equal(t, quicwire.StatusUnavailable, resp.Status, name)
+		assert.Contains(t, string(resp.Payload), "certificate revocation status could not be established", name)
+		assert.NotContains(t, string(resp.Payload), tt.cause, name)
+		assert.Contains(t, log.String(), tt.cause, name)
+	}
 }
 
 // mockCANoCRL is a mock CA that returns an error for CRL generation.
@@ -3019,11 +3087,8 @@ func TestCAHandler_HandleList_LimitTriggersSlicing(t *testing.T) {
 		ca.certStore.StoreCertificate(cert)
 	}
 
-	// Set limit to 1, which should slice the result
-	// Note: handleList only includes root and intermediate, not issued certs
-	// So we need limit of 1 to trigger slicing
-	listReq := &CAListRequest{
-		Limit: 1,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 1},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -3038,14 +3103,14 @@ func TestCAHandler_HandleList_LimitTriggersSlicing(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
-	// Should have sliced to 1 cert but total count should be 2 (root + intermediate)
-	assert.Equal(t, 1, len(listResp.Certificates))
-	assert.Equal(t, int32(2), listResp.TotalCount)
-	assert.True(t, listResp.HasMore)
+	// Root, intermediate and the ten issued certificates.
+	assert.Len(t, listResp.Certificates, 1)
+	assert.Equal(t, uint64(12), listResp.GetPagination().GetTotalItems())
+	assert.Equal(t, uint32(12), listResp.GetPagination().GetTotalPages())
 }
 
 // mockCAWithRevokedCRL is a mock CA that generates CRL with revoked entries

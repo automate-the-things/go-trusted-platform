@@ -284,6 +284,7 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IDevID.CreateIDevIDCSR", func() error { return cov964Err(s.idevid.CreateIDevIDCSR()) }},
 		{"IDevID.InstallIDevIDCertificate", func() error { return cov964Err(s.idevid.InstallIDevIDCertificate([]byte("pem"))) }},
 		{"IDevID.GetIDevIDCertificate", func() error { return cov964Err(s.idevid.GetIDevIDCertificate()) }},
+		{"IDevID.GetIDevIDChain", func() error { return cov964Err(s.idevid.GetIDevIDChain()) }},
 		{"IDevID.GetDeviceAttributes", func() error { return cov964Err(s.idevid.GetDeviceAttributes()) }},
 		{"IDevID.CreateIAKCSR", func() error { return cov964Err(s.idevid.CreateIAKCSR("cn")) }},
 		{"IDevID.InstallIAKCertificate", func() error { return cov964Err(s.idevid.InstallIAKCertificate([]byte("pem"))) }},
@@ -358,6 +359,9 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"Tenant.ListTenants", func() error { return cov964Err(s.tenant.ListTenants(10, 0)) }},
 		{"Tenant.GetTenant", func() error { return cov964Err(s.tenant.GetTenant("t1")) }},
 		{"Tenant.CreateTenant", func() error { return cov964Err(s.tenant.CreateTenant("t", "T")) }},
+		{"Tenant.CreateTenantWithIsolationClass", func() error {
+			return cov964Err(s.tenant.CreateTenantWithIsolationClass("t", "T", "shared-network"))
+		}},
 		{"Tenant.UpdateTenant", func() error { return cov964Err(s.tenant.UpdateTenant("t1", "T")) }},
 		{"Tenant.DeleteTenant", func() error { return cov964Err(s.tenant.DeleteTenant("t1")) }},
 		{"Tenant.SuspendTenant", func() error { return cov964Err(s.tenant.SuspendTenant("t1")) }},

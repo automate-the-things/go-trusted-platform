@@ -14,6 +14,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -127,12 +128,24 @@ var serveDecodeHook = config.DecodeHook()
 
 // LoadServeConfig extracts the gatewayd configuration sections from a viper
 // instance.
+// removedEdgeP2PKey is the edge section's former peer-to-peer switch, which no
+// release implemented.
+const removedEdgeP2PKey = "gateway.edge.p2p"
+
 func LoadServeConfig(v *viper.Viper) (*ServeConfig, error) {
 	cfg := &ServeConfig{
 		DataDir:        v.GetString("data-dir"),
 		PlatformCAFile: v.GetString("platform-ca-file"),
 	}
 	if v.IsSet("gateway") {
+		// The edge section's p2p setting is removed (p2p-legacy-removal): a
+		// file that still names it fails the load instead of being ignored.
+		if v.IsSet(removedEdgeP2PKey) {
+			return nil, &ErrConfigSection{Section: "gateway", Cause: &config.ErrUnknownConfigKeys{
+				Section: "gateway",
+				Keys:    []config.UnknownKey{{Path: removedEdgeP2PKey}},
+			}}
+		}
 		gc := &gateway.GatewayConfig{}
 		if err := v.UnmarshalKey("gateway", gc, serveDecodeHook); err != nil {
 			return nil, &ErrConfigSection{Section: "gateway", Cause: err}
@@ -905,7 +918,12 @@ func overlayPlatformdConfig(cfg *ServeConfig) proxysvc.PlatformdConfig {
 // A proxy listener address that cannot be turned into a rule is a
 // configuration error, not a silently open port.
 func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logger) (*gateway.HostRuntime, error) {
-	host := &gateway.HostRuntime{Logger: logger, IPsecInventory: ipsecInventoryPath(cfg.DataDir), FHRPInventory: fhrpInventoryPath(cfg.DataDir)}
+	host := &gateway.HostRuntime{
+		Logger:         logger,
+		IPsecInventory: ipsecInventoryPath(cfg.DataDir),
+		FHRPInventory:  fhrpInventoryPath(cfg.DataDir),
+		RIBRecord:      ribRecordPath(cfg),
+	}
 	if cfg.Proxy != nil && cfg.Proxy.Enabled && len(cfg.Proxy.Listeners) > 0 {
 		addresses := make(map[string]string, len(cfg.Proxy.Listeners))
 		for _, l := range cfg.Proxy.Listeners {
@@ -1026,6 +1044,24 @@ func vpnRevocationJournal(dataDir string) *gateway.RevocationJournal {
 		return nil
 	}
 	return gateway.NewRevocationJournal(filepath.Join(dataDir, gatewayVPNRevocationJournal))
+}
+
+// ribRecord is the rib service's retention record.
+const ribRecord = "rib-record.json"
+
+// ribRecordPath keeps the record in the runtime directory of the supervised
+// processes, which a boot empties as it empties the kernel's routes. A
+// gatewayd that runs every service itself uses its data directory: a record of
+// an earlier boot names no route that is left.
+func ribRecordPath(cfg *ServeConfig) string {
+	dir := cfg.DataDir
+	if cfg.Process != nil && cfg.Process.Enabled {
+		dir = cmp.Or(cfg.Process.RuntimeDir, process.DefaultRuntimeDir)
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, ribRecord)
 }
 
 // gatewayIPsecInventory is the record, under --data-dir, of the ESP pairs

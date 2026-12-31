@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -24,18 +25,23 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -682,8 +688,8 @@ func TestCAGRPCService_ListCertificates_Pagination(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if resp.Pagination.PageSize != caMaxPageSize {
-			t.Errorf("expected page size %d, got %d", caMaxPageSize, resp.Pagination.PageSize)
+		if resp.Pagination.PageSize != certlist.MaxPageSize {
+			t.Errorf("expected page size %d, got %d", certlist.MaxPageSize, resp.Pagination.PageSize)
 		}
 	})
 }
@@ -1462,6 +1468,81 @@ func TestCAGRPCService_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 		t.Errorf("expected valid certificate with trusted root, errors: %v", resp.Errors)
 	}
 }
+
+// revocationOutageCA cannot answer whether a serial is revoked.
+type revocationOutageCA struct{ configurableMockCA }
+
+func (*revocationOutageCA) IsRevoked(*big.Int) (bool, error) {
+	return false, errors.New("revocation list unreachable")
+}
+
+// A failed revocation lookup is an error when the check was asked for, and
+// is not consulted when it was not.
+func TestCAGRPCService_VerifyCertificate_RevocationLookupFails(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "Revocation Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	svc := &CAGRPCService{ca: &revocationOutageCA{}}
+	req := &platformv1.VerifyCertificateRequest{
+		CertificateDer:   leafCert.Raw,
+		TrustedRoots:     [][]byte{rootCA.cert.Raw},
+		VerifyRevocation: true,
+	}
+
+	resp, err := svc.VerifyCertificate(context.Background(), req)
+	if resp != nil {
+		t.Error("expected no verdict when the revocation lookup failed")
+	}
+	assertGRPCError(t, err, codes.Unavailable)
+
+	req.VerifyRevocation = false
+	if _, err := svc.VerifyCertificate(context.Background(), req); err != nil {
+		t.Fatalf("unrequested revocation check: %v", err)
+	}
+}
+
+// contextObjects answers each read with the error of the context it was given.
+type contextObjects struct{ objectstorage.Client }
+
+func (contextObjects) GetObject(ctx context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the request context did not reach the lookup")
+}
+
+// The caller learns that the status is unknown; why is for the server's log.
+func TestCAGRPCService_VerifyCertificate_RevocationCauseIsLogged(t *testing.T) {
+	t.Parallel()
+
+	leaf := createTestCAWithKey(t, "Revocation Root CA").cert
+	req := &platformv1.VerifyCertificateRequest{CertificateDer: leaf.Raw, VerifyRevocation: true}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tt := range map[string]struct {
+		ctx     context.Context
+		ca      xkmsca.CACertificateAuthority
+		objects objectstorage.Client
+		cause   string
+	}{
+		"CA lookup fails":     {ctx: context.Background(), ca: &revocationOutageCA{}, cause: "revocation list unreachable"},
+		"request is canceled": {ctx: cancelled, ca: &configurableMockCA{}, objects: contextObjects{}, cause: context.Canceled.Error()},
+	} {
+		var log bytes.Buffer
+		svc := NewCAGRPCService(logging.NewLogger(slog.LevelError, &log), tt.ca, tt.objects)
+		_, err := svc.VerifyCertificate(tt.ctx, req)
+		assertGRPCError(t, err, codes.Unavailable)
+		if got := status.Convert(err).Message(); got != "certificate revocation status could not be established" {
+			t.Errorf("%s: answer = %q", name, got)
+		}
+		if !strings.Contains(log.String(), tt.cause) {
+			t.Errorf("%s: the log lacks the cause %q: %s", name, tt.cause, log.String())
+		}
+	}
+}
+
 func TestCAGRPCService_GetCRL_NilCA(t *testing.T) {
 	t.Parallel()
 

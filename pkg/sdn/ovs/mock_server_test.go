@@ -42,6 +42,13 @@ type mockOVSDBServer struct {
 	// holdCurCfg, when set, keeps cur_cfg from following next_cfg: an
 	// ovs-vswitchd that never applies the configuration.
 	holdCurCfg atomic.Bool
+
+	// transactions counts the transact requests served.
+	transactions atomic.Int64
+
+	// beforeWait, when set, changes the database just before a wait looks at
+	// it: another client's write between a read and the transaction.
+	beforeWait func(db *mockDatabase)
 }
 
 // mockDatabase represents an in-memory OVSDB database
@@ -270,6 +277,7 @@ func (s *mockOVSDBServer) handleEcho(params []interface{}) json.RawMessage {
 
 // handleTransact handles transact method
 func (s *mockOVSDBServer) handleTransact(params []interface{}) json.RawMessage {
+	s.transactions.Add(1)
 	if len(params) == 0 {
 		return json.RawMessage(`[]`)
 	}
@@ -333,6 +341,9 @@ func (s *mockOVSDBServer) executeOperation(db *mockDatabase, op *Operation, name
 	case "mutate":
 		return s.handleMutate(db, op, namedUUIDs)
 	case "wait":
+		if s.beforeWait != nil {
+			s.beforeWait(db)
+		}
 		return s.handleWait(db, op)
 	default:
 		return OperationResult{
@@ -447,10 +458,11 @@ func (s *mockOVSDBServer) handleDelete(db *mockDatabase, op *Operation, namedUUI
 	return OperationResult{Count: &count}
 }
 
-// handleWait implements the OVSDB wait operation with timeout 0 for set
-// columns: every row the where clause selects must hold, in each listed
-// column, the same UUID set as op.Rows[0] ("==") or a different one
-// ("!="); otherwise the operation fails with "timed out".
+// handleWait implements the OVSDB wait operation with timeout 0 for string
+// and UUID set columns: the where clause must select a row, and every row it
+// selects must hold, in each listed column, the same value as op.Rows[0]
+// ("=="), or that must not be so ("!="); otherwise the operation fails with
+// "timed out".
 func (s *mockOVSDBServer) handleWait(db *mockDatabase, op *Operation) OperationResult {
 	db.mu.RLock()
 	table, exists := db.tables[op.Table]
@@ -479,11 +491,19 @@ func (s *mockOVSDBServer) handleWait(db *mockDatabase, op *Operation) OperationR
 	table.mu.RLock()
 	defer table.mu.RUnlock()
 	allEqual := true
+	matched := 0
 	for _, row := range table.rows {
 		if !s.matchesWhere(row, op.Where) {
 			continue
 		}
+		matched++
 		for _, column := range op.Columns {
+			if want, ok := op.Rows[0][column].(string); ok {
+				if row[column] != want {
+					allEqual = false
+				}
+				continue
+			}
 			got, want := uuidSet(row[column]), uuidSet(op.Rows[0][column])
 			if len(got) != len(want) {
 				allEqual = false
@@ -496,7 +516,8 @@ func (s *mockOVSDBServer) handleWait(db *mockDatabase, op *Operation) OperationR
 			}
 		}
 	}
-	if allEqual != (op.Until == "==") {
+	// The one row waited for is not there when the where clause selects none.
+	if (allEqual && matched > 0) != (op.Until == "==") {
 		return OperationResult{Error: "timed out"}
 	}
 	return OperationResult{}
@@ -574,6 +595,14 @@ func (s *mockOVSDBServer) evaluateCondition(rowVal interface{}, function string,
 		return s.valuesEqual(rowVal, expected)
 	case "!=":
 		return !s.valuesEqual(rowVal, expected)
+	case "includes":
+		// One UUID in a set of them, or in a column that holds only it.
+		for _, member := range append(s.parseSet(rowVal), rowVal) {
+			if id := s.extractUUID(member); id != "" && id == s.extractUUID(expected) {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}

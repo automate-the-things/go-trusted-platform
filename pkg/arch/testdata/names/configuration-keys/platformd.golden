@@ -1,0 +1,1474 @@
+# Public names: configuration-keys. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+acme.client.account.email string
+acme.client.account.key.algorithm string
+acme.client.account.key.cn string
+acme.client.account.key.debug bool
+acme.client.account.key.default bool
+acme.client.account.key.ecc.curve string
+acme.client.account.key.hash string
+acme.client.account.key.key-type string
+acme.client.account.key.parent object (repeats KeyConfig)
+acme.client.account.key.password.expiresat text
+acme.client.account.key.password.raw string
+acme.client.account.key.password.strategy string
+acme.client.account.key.platform-policy bool
+acme.client.account.key.rsa.size int
+acme.client.account.key.secret string
+acme.client.account.key.signature-algorithm string
+acme.client.account.key.store string
+acme.client.account.register bool
+acme.client.directory string
+acme.client.dns-server string
+acme.client.enrollment.challenge string
+acme.client.enrollment.ip string
+acme.client.request-server-bundle bool
+acme.client.system-cert-pool bool
+acme.client.trusted-roots list of string
+acme.server.challenges list of string
+acme.server.directory string
+acme.server.terms-of-service string
+admin-email string
+argon2.iterations uint
+argon2.keyLen uint
+argon2.memory uint
+argon2.parallelism uint
+argon2.saltLen uint
+attestation.allow-attestor-self-ca bool
+attestation.allow-open-enrollment bool
+attestation.allowed-verifiers list of string
+attestation.insecure-port int
+attestation.manifest.include-containers bool
+attestation.manifest.include-vms bool
+attestation.manifest.push-enabled bool
+attestation.manifest.push-interval string
+attestation.manifest.push-targets list of string
+attestation.policy.default-action string
+attestation.policy.engine string
+attestation.policy.policy-dir string
+attestation.quote-pcrs list of int
+attestation.reporting.callers.allowlist list of string
+attestation.reporting.callers.ca-file string
+attestation.reporting.callers.reporting-servers list of string
+attestation.reporting.callers.strategy string
+attestation.reporting.collector.ca-file string
+attestation.reporting.collector.identity string
+attestation.reporting.collector.pcrs list of int
+attestation.reporting.collector.port int
+attestation.reporting.collector.timeout duration
+attestation.reporting.enabled bool
+attestation.reporting.interval duration
+attestation.reporting.ttl duration
+attestation.tls-port int
+attestation.workload.enabled bool
+attestation.workload.include-container-id bool
+attestation.workload.include-image-digest bool
+attestation.workload.include-workload-type bool
+attestation.workload.pcr int
+attestation.workload.pcr-bank string
+barrier.seal_strategy string
+barrier.shamir_shares int
+barrier.shamir_threshold int
+bmc.address string
+bmc.allowcgifallback bool
+bmc.backend string
+bmc.certificate.acme.authz-type string
+bmc.certificate.acme.authz-value string
+bmc.certificate.acme.challenge string
+bmc.certificate.acme.cross-sign.challenge string
+bmc.certificate.acme.cross-sign.directory string
+bmc.certificate.acme.cross-sign.request-server-bundle bool
+bmc.certificate.acme.cross-sign.retry-attempts int
+bmc.certificate.acme.cross-sign.retry-delay duration
+bmc.certificate.acme.cross-sign.timeout duration
+bmc.certificate.acme.cross-sign.trusted-roots list of string
+bmc.certificate.acme.renew int
+bmc.certificate.sans.dns list of string
+bmc.certificate.sans.email list of string
+bmc.certificate.sans.hardware-module.hw-serial string
+bmc.certificate.sans.hardware-module.hw-type list of int
+bmc.certificate.sans.ips list of string
+bmc.certificate.sans.uris list of string
+bmc.certificate.subject.address string
+bmc.certificate.subject.cn string
+bmc.certificate.subject.country string
+bmc.certificate.subject.locality string
+bmc.certificate.subject.organization string
+bmc.certificate.subject.organizational-unit string
+bmc.certificate.subject.postal-code string
+bmc.certificate.subject.province string
+bmc.certificate.valid int
+bmc.encryptionkey secret string
+bmc.enrollment.auto bool
+bmc.enrollment.backup bool
+bmc.enrollment.dane-publish bool
+bmc.enrollment.dns-register bool
+bmc.enrollment.replace-certificate bool
+bmc.enrollment.rotate-password bool
+bmc.key.aes.keysize int
+bmc.key.aes.nonce-size int
+bmc.key.algorithm string
+bmc.key.cn string
+bmc.key.debug bool
+bmc.key.ecc.curve string
+bmc.key.exportable bool
+bmc.key.hash string
+bmc.key.password secret string
+bmc.key.password-cache.enabled bool
+bmc.key.password-cache.ttl int
+bmc.key.platform-policy bool
+bmc.key.rsa.keysize int
+bmc.key.signature-algorithm string
+bmc.key.store string
+bmc.password secret string
+bmc.port int
+bmc.protocol string
+bmc.solpayloadinstance uint
+bmc.username string
+boot.firmware string
+boot.firmwarestagedir string
+bootstrap.noise.enabled bool
+bootstrap.noise.listen-addr string
+bootstrap.noise.max-connections int
+bootstrap.noise.read-timeout duration
+bootstrap.noise.write-timeout duration
+certificate-authority.default-validity-days int
+certificate-authority.home-dir string
+certificate-authority.identity[].crl-distribution-points list of string
+certificate-authority.identity[].crl-validity-days int
+certificate-authority.identity[].is-root bool
+certificate-authority.identity[].issuing-certificate-urls list of string
+certificate-authority.identity[].keys[].algorithm string
+certificate-authority.identity[].keys[].cn string
+certificate-authority.identity[].keys[].debug bool
+certificate-authority.identity[].keys[].default bool
+certificate-authority.identity[].keys[].ecc.curve string
+certificate-authority.identity[].keys[].hash string
+certificate-authority.identity[].keys[].key-type string
+certificate-authority.identity[].keys[].parent object (repeats KeyConfig)
+certificate-authority.identity[].keys[].password.expiresat text
+certificate-authority.identity[].keys[].password.raw string
+certificate-authority.identity[].keys[].password.strategy string
+certificate-authority.identity[].keys[].platform-policy bool
+certificate-authority.identity[].keys[].rsa.size int
+certificate-authority.identity[].keys[].secret string
+certificate-authority.identity[].keys[].signature-algorithm string
+certificate-authority.identity[].keys[].store string
+certificate-authority.identity[].keystore-type string
+certificate-authority.identity[].keystores.pkcs11.module string
+certificate-authority.identity[].keystores.pkcs11.pin string
+certificate-authority.identity[].keystores.pkcs11.slot int
+certificate-authority.identity[].keystores.software.password.expiresat text
+certificate-authority.identity[].keystores.software.password.raw string
+certificate-authority.identity[].keystores.software.password.strategy string
+certificate-authority.identity[].keystores.software.platform-policy bool
+certificate-authority.identity[].keystores.tpm2.platform-policy bool
+certificate-authority.identity[].keystores.tpm2.srk-auth string
+certificate-authority.identity[].keystores.tpm2.srk-handle uint
+certificate-authority.identity[].max-path-length int
+certificate-authority.identity[].max-path-length-zero bool
+certificate-authority.identity[].ocsp-servers list of string
+certificate-authority.identity[].parent-ca string
+certificate-authority.identity[].policy-identifiers list of string
+certificate-authority.identity[].sans.dns list of string
+certificate-authority.identity[].sans.email list of string
+certificate-authority.identity[].sans.hardware-module.hw-serial string
+certificate-authority.identity[].sans.hardware-module.hw-type list of int
+certificate-authority.identity[].sans.ips list of string
+certificate-authority.identity[].sans.uris list of string
+certificate-authority.identity[].subject.address string
+certificate-authority.identity[].subject.cn string
+certificate-authority.identity[].subject.country string
+certificate-authority.identity[].subject.locality string
+certificate-authority.identity[].subject.organization string
+certificate-authority.identity[].subject.organizational-unit string
+certificate-authority.identity[].subject.postal-code string
+certificate-authority.identity[].subject.province string
+certificate-authority.identity[].valid int
+certificate-authority.include-localhost-sans bool
+certificate-authority.require-key-password bool
+certificate-authority.selected-ca int
+compute.arch string
+compute.autocleanup bool
+compute.aws.access_key_id string
+compute.aws.ami_id string
+compute.aws.endpoint string
+compute.aws.iam_instance_profile string
+compute.aws.instance_type string
+compute.aws.key_name string
+compute.aws.region string
+compute.aws.root_volume_size_gib int
+compute.aws.secret_access_key secret string
+compute.aws.security_group_ids list of string
+compute.aws.session_token secret string
+compute.aws.skip_nitro_tpm_assertion bool
+compute.aws.subnet_id string
+compute.azure.image_reference string
+compute.azure.location string
+compute.azure.resource_group string
+compute.azure.subscription_id string
+compute.azure.tenant_id string
+compute.azure.vm_size string
+compute.debug bool
+compute.defaultcpus int
+compute.defaultdisksize string
+compute.defaultmemory int
+compute.enablekvm bool
+compute.gcp.credentials_file string
+compute.gcp.machine_type string
+compute.gcp.network string
+compute.gcp.project_id string
+compute.gcp.source_image string
+compute.gcp.subnetwork string
+compute.gcp.zone string
+compute.maxinstances int
+compute.migration_listen_address string
+compute.networkbridge string
+compute.ovmfcode string
+compute.ovmfcodesecure string
+compute.ovmfvars string
+compute.ovssocketpath string
+compute.portauthenabled bool
+compute.provider string
+compute.qemubinary string
+compute.shared_storage.backend string
+compute.shared_storage.enabled bool
+compute.shared_storage.mount_path string
+compute.type string
+compute.workdir string
+config-dir string default="/etc/<name of the build>"
+config-type string
+daemon.grpc.bind-host string default="127.0.0.1"
+daemon.grpc.port int default=10443
+daemon.mcp.bind-host string default="127.0.0.1"
+daemon.mcp.port int default=9445
+daemon.quic.bind-host string default="127.0.0.1"
+daemon.quic.port int default=9444
+daemon.rest.bind-host string default="127.0.0.1"
+daemon.rest.port int default=8443
+debug bool
+debug-secrets bool
+disk.device string
+disk.efi-partition-size int
+disk.encryption.cipher string
+disk.encryption.fips bool
+disk.encryption.hash string
+disk.encryption.key-size int
+disk.encryption.mapped-name string
+disk.encryption.passphrase secret string
+disk.encryption.password secret string
+disk.encryption.pbkdf string
+disk.encryption.tpm.allow-missing-ek-certificate bool
+disk.encryption.tpm.enabled bool
+disk.encryption.tpm.factory-reset-on-firstboot bool
+disk.encryption.tpm.force-clear-via-ppi bool
+disk.encryption.tpm.handle uint
+disk.encryption.tpm.password secret string
+disk.encryption.tpm.pcr-banks list of string
+disk.encryption.tpm.platform-policy bool
+disk.encryption.tpm.recovery-key-strategy string
+disk.encryption.tpm.recovery-key.enabled bool
+disk.encryption.tpm.recovery-key.method string
+disk.encryption.tpm.seal-pcrs list of uint
+disk.encryption.version string
+disk.lvm-logical-volume string
+disk.lvm-volume-group string
+disk.partition-table string
+disk.root-filesystem string
+dns.allow-external-registration bool
+dns.allow-internal-registration bool
+dns.allow-registration bool
+dns.attestation.default-pcr-policy string
+dns.attestation.enabled bool
+dns.attestation.fallback string
+dns.attestation.max-age string
+dns.attestation.pcr-policies.<key>.description string
+dns.attestation.pcr-policies.<key>.pcrs[].any bool
+dns.attestation.pcr-policies.<key>.pcrs[].description string
+dns.attestation.pcr-policies.<key>.pcrs[].expected string
+dns.attestation.pcr-policies.<key>.pcrs[].index int
+dns.attestation.required bool
+dns.dane.auto-generate bool
+dns.dane.default-matching-type uint
+dns.dane.default-port uint
+dns.dane.default-selector uint
+dns.dane.default-usage uint
+dns.dane.enabled bool
+dns.dane.key-reuse bool
+dns.dane.publish-dane-ee bool
+dns.dane.rollover-ttl uint
+dns.dane.ttl uint
+dns.default-ttl int
+dns.dns64.allow-ipv4 bool
+dns.dns64.enabled bool
+dns.dns64.prefix string
+dns.dns64.servers list of string
+dns.dns64.translate-all bool
+dns.dnssec.default-key.aes.keysize int
+dns.dnssec.default-key.aes.nonce-size int
+dns.dnssec.default-key.algorithm string
+dns.dnssec.default-key.cn string
+dns.dnssec.default-key.debug bool
+dns.dnssec.default-key.ecc.curve string
+dns.dnssec.default-key.exportable bool
+dns.dnssec.default-key.hash string
+dns.dnssec.default-key.password secret string
+dns.dnssec.default-key.password-cache.enabled bool
+dns.dnssec.default-key.password-cache.ttl int
+dns.dnssec.default-key.platform-policy bool
+dns.dnssec.default-key.rsa.keysize int
+dns.dnssec.default-key.signature-algorithm string
+dns.dnssec.default-key.store string
+dns.dnssec.enabled bool
+dns.dnssec.ksk.key.aes.keysize int
+dns.dnssec.ksk.key.aes.nonce-size int
+dns.dnssec.ksk.key.algorithm string
+dns.dnssec.ksk.key.cn string
+dns.dnssec.ksk.key.debug bool
+dns.dnssec.ksk.key.ecc.curve string
+dns.dnssec.ksk.key.exportable bool
+dns.dnssec.ksk.key.hash string
+dns.dnssec.ksk.key.password secret string
+dns.dnssec.ksk.key.password-cache.enabled bool
+dns.dnssec.ksk.key.password-cache.ttl int
+dns.dnssec.ksk.key.platform-policy bool
+dns.dnssec.ksk.key.rsa.keysize int
+dns.dnssec.ksk.key.signature-algorithm string
+dns.dnssec.ksk.key.store string
+dns.dnssec.ksk.lifetime string
+dns.dnssec.ksk.ttl uint
+dns.dnssec.nsec-mode string
+dns.dnssec.nsec3-iterations uint
+dns.dnssec.nsec3-salt string
+dns.dnssec.signature-expiry string
+dns.dnssec.zsk.key.aes.keysize int
+dns.dnssec.zsk.key.aes.nonce-size int
+dns.dnssec.zsk.key.algorithm string
+dns.dnssec.zsk.key.cn string
+dns.dnssec.zsk.key.debug bool
+dns.dnssec.zsk.key.ecc.curve string
+dns.dnssec.zsk.key.exportable bool
+dns.dnssec.zsk.key.hash string
+dns.dnssec.zsk.key.password secret string
+dns.dnssec.zsk.key.password-cache.enabled bool
+dns.dnssec.zsk.key.password-cache.ttl int
+dns.dnssec.zsk.key.platform-policy bool
+dns.dnssec.zsk.key.rsa.keysize int
+dns.dnssec.zsk.key.signature-algorithm string
+dns.dnssec.zsk.key.store string
+dns.dnssec.zsk.lifetime string
+dns.dnssec.zsk.ttl uint
+dns.internal.forwarders list of string
+dns.internal.port int
+dns.internal.zone.created_at text
+dns.internal.zone.description string
+dns.internal.zone.id uint
+dns.internal.zone.internal bool
+dns.internal.zone.ksk.aes.keysize int
+dns.internal.zone.ksk.aes.nonce-size int
+dns.internal.zone.ksk.algorithm string
+dns.internal.zone.ksk.cn string
+dns.internal.zone.ksk.debug bool
+dns.internal.zone.ksk.ecc.curve string
+dns.internal.zone.ksk.exportable bool
+dns.internal.zone.ksk.hash string
+dns.internal.zone.ksk.password secret string
+dns.internal.zone.ksk.password-cache.enabled bool
+dns.internal.zone.ksk.password-cache.ttl int
+dns.internal.zone.ksk.platform-policy bool
+dns.internal.zone.ksk.rsa.keysize int
+dns.internal.zone.ksk.signature-algorithm string
+dns.internal.zone.ksk.store string
+dns.internal.zone.name string
+dns.internal.zone.pending_address_records list of string
+dns.internal.zone.records.a[].name string
+dns.internal.zone.records.a[].ttl uint
+dns.internal.zone.records.a[].value string
+dns.internal.zone.records.aaaa[].name string
+dns.internal.zone.records.aaaa[].ttl uint
+dns.internal.zone.records.aaaa[].value string
+dns.internal.zone.records.caa[].flags uint
+dns.internal.zone.records.caa[].name string
+dns.internal.zone.records.caa[].tag string
+dns.internal.zone.records.caa[].ttl uint
+dns.internal.zone.records.caa[].value string
+dns.internal.zone.records.cname[].name string
+dns.internal.zone.records.cname[].ttl uint
+dns.internal.zone.records.cname[].value string
+dns.internal.zone.records.ds[].algorithm uint
+dns.internal.zone.records.ds[].digest string
+dns.internal.zone.records.ds[].digest_type uint
+dns.internal.zone.records.ds[].id uint
+dns.internal.zone.records.ds[].key_tag uint
+dns.internal.zone.records.ds[].name string
+dns.internal.zone.records.ds[].ttl uint
+dns.internal.zone.records.key[].algorithm uint
+dns.internal.zone.records.key[].flags uint
+dns.internal.zone.records.key[].id uint
+dns.internal.zone.records.key[].key string
+dns.internal.zone.records.key[].name string
+dns.internal.zone.records.key[].protocol uint
+dns.internal.zone.records.key[].ttl uint
+dns.internal.zone.records.mx[].name string
+dns.internal.zone.records.mx[].priority uint
+dns.internal.zone.records.mx[].ttl uint
+dns.internal.zone.records.mx[].value string
+dns.internal.zone.records.ns[].name string
+dns.internal.zone.records.ns[].ttl uint
+dns.internal.zone.records.ns[].value string
+dns.internal.zone.records.nsec3[].algorithm uint
+dns.internal.zone.records.nsec3[].flags uint
+dns.internal.zone.records.nsec3[].iterations uint
+dns.internal.zone.records.nsec3[].name string
+dns.internal.zone.records.nsec3[].next-hashed string
+dns.internal.zone.records.nsec3[].salt string
+dns.internal.zone.records.nsec3[].ttl uint
+dns.internal.zone.records.nsec3[].type-bitmap list of uint
+dns.internal.zone.records.nsec3param[].algorithm uint
+dns.internal.zone.records.nsec3param[].flags uint
+dns.internal.zone.records.nsec3param[].iterations uint
+dns.internal.zone.records.nsec3param[].name string
+dns.internal.zone.records.nsec3param[].salt string
+dns.internal.zone.records.nsec3param[].ttl uint
+dns.internal.zone.records.nsec[].name string
+dns.internal.zone.records.nsec[].next-domain string
+dns.internal.zone.records.nsec[].ttl uint
+dns.internal.zone.records.nsec[].type-bitmap list of uint
+dns.internal.zone.records.rrsig[].algorithm uint
+dns.internal.zone.records.rrsig[].expiration string
+dns.internal.zone.records.rrsig[].inception string
+dns.internal.zone.records.rrsig[].key_tag uint
+dns.internal.zone.records.rrsig[].labels uint
+dns.internal.zone.records.rrsig[].name string
+dns.internal.zone.records.rrsig[].original_ttl uint
+dns.internal.zone.records.rrsig[].signature string
+dns.internal.zone.records.rrsig[].signer string
+dns.internal.zone.records.rrsig[].type_covered string
+dns.internal.zone.records.soa.expire uint
+dns.internal.zone.records.soa.min_ttl uint
+dns.internal.zone.records.soa.mname string
+dns.internal.zone.records.soa.name string
+dns.internal.zone.records.soa.refresh uint
+dns.internal.zone.records.soa.retry uint
+dns.internal.zone.records.soa.rname string
+dns.internal.zone.records.soa.serial uint
+dns.internal.zone.records.soa.ttl uint
+dns.internal.zone.records.srv[].name string
+dns.internal.zone.records.srv[].port uint
+dns.internal.zone.records.srv[].priority uint
+dns.internal.zone.records.srv[].target string
+dns.internal.zone.records.srv[].ttl uint
+dns.internal.zone.records.srv[].weight uint
+dns.internal.zone.records.tlsa[].data string
+dns.internal.zone.records.tlsa[].matching_type uint
+dns.internal.zone.records.tlsa[].name string
+dns.internal.zone.records.tlsa[].selector uint
+dns.internal.zone.records.tlsa[].ttl uint
+dns.internal.zone.records.tlsa[].usage uint
+dns.internal.zone.records.txt[].name string
+dns.internal.zone.records.txt[].ttl uint
+dns.internal.zone.records.txt[].value string
+dns.internal.zone.tenant_id string
+dns.internal.zone.ttl uint
+dns.internal.zone.updated_at text
+dns.internal.zone.zsk.aes.keysize int
+dns.internal.zone.zsk.aes.nonce-size int
+dns.internal.zone.zsk.algorithm string
+dns.internal.zone.zsk.cn string
+dns.internal.zone.zsk.debug bool
+dns.internal.zone.zsk.ecc.curve string
+dns.internal.zone.zsk.exportable bool
+dns.internal.zone.zsk.hash string
+dns.internal.zone.zsk.password secret string
+dns.internal.zone.zsk.password-cache.enabled bool
+dns.internal.zone.zsk.password-cache.ttl int
+dns.internal.zone.zsk.platform-policy bool
+dns.internal.zone.zsk.rsa.keysize int
+dns.internal.zone.zsk.signature-algorithm string
+dns.internal.zone.zsk.store string
+dns.private-ipv4 string
+dns.private-ipv6 string
+dns.public-ipv4 string
+dns.public-ipv6 string
+dns.public.forwarders list of string
+dns.public.port int
+dns.public.zone.created_at text
+dns.public.zone.description string
+dns.public.zone.id uint
+dns.public.zone.internal bool
+dns.public.zone.ksk.aes.keysize int
+dns.public.zone.ksk.aes.nonce-size int
+dns.public.zone.ksk.algorithm string
+dns.public.zone.ksk.cn string
+dns.public.zone.ksk.debug bool
+dns.public.zone.ksk.ecc.curve string
+dns.public.zone.ksk.exportable bool
+dns.public.zone.ksk.hash string
+dns.public.zone.ksk.password secret string
+dns.public.zone.ksk.password-cache.enabled bool
+dns.public.zone.ksk.password-cache.ttl int
+dns.public.zone.ksk.platform-policy bool
+dns.public.zone.ksk.rsa.keysize int
+dns.public.zone.ksk.signature-algorithm string
+dns.public.zone.ksk.store string
+dns.public.zone.name string
+dns.public.zone.pending_address_records list of string
+dns.public.zone.records.a[].name string
+dns.public.zone.records.a[].ttl uint
+dns.public.zone.records.a[].value string
+dns.public.zone.records.aaaa[].name string
+dns.public.zone.records.aaaa[].ttl uint
+dns.public.zone.records.aaaa[].value string
+dns.public.zone.records.caa[].flags uint
+dns.public.zone.records.caa[].name string
+dns.public.zone.records.caa[].tag string
+dns.public.zone.records.caa[].ttl uint
+dns.public.zone.records.caa[].value string
+dns.public.zone.records.cname[].name string
+dns.public.zone.records.cname[].ttl uint
+dns.public.zone.records.cname[].value string
+dns.public.zone.records.ds[].algorithm uint
+dns.public.zone.records.ds[].digest string
+dns.public.zone.records.ds[].digest_type uint
+dns.public.zone.records.ds[].id uint
+dns.public.zone.records.ds[].key_tag uint
+dns.public.zone.records.ds[].name string
+dns.public.zone.records.ds[].ttl uint
+dns.public.zone.records.key[].algorithm uint
+dns.public.zone.records.key[].flags uint
+dns.public.zone.records.key[].id uint
+dns.public.zone.records.key[].key string
+dns.public.zone.records.key[].name string
+dns.public.zone.records.key[].protocol uint
+dns.public.zone.records.key[].ttl uint
+dns.public.zone.records.mx[].name string
+dns.public.zone.records.mx[].priority uint
+dns.public.zone.records.mx[].ttl uint
+dns.public.zone.records.mx[].value string
+dns.public.zone.records.ns[].name string
+dns.public.zone.records.ns[].ttl uint
+dns.public.zone.records.ns[].value string
+dns.public.zone.records.nsec3[].algorithm uint
+dns.public.zone.records.nsec3[].flags uint
+dns.public.zone.records.nsec3[].iterations uint
+dns.public.zone.records.nsec3[].name string
+dns.public.zone.records.nsec3[].next-hashed string
+dns.public.zone.records.nsec3[].salt string
+dns.public.zone.records.nsec3[].ttl uint
+dns.public.zone.records.nsec3[].type-bitmap list of uint
+dns.public.zone.records.nsec3param[].algorithm uint
+dns.public.zone.records.nsec3param[].flags uint
+dns.public.zone.records.nsec3param[].iterations uint
+dns.public.zone.records.nsec3param[].name string
+dns.public.zone.records.nsec3param[].salt string
+dns.public.zone.records.nsec3param[].ttl uint
+dns.public.zone.records.nsec[].name string
+dns.public.zone.records.nsec[].next-domain string
+dns.public.zone.records.nsec[].ttl uint
+dns.public.zone.records.nsec[].type-bitmap list of uint
+dns.public.zone.records.rrsig[].algorithm uint
+dns.public.zone.records.rrsig[].expiration string
+dns.public.zone.records.rrsig[].inception string
+dns.public.zone.records.rrsig[].key_tag uint
+dns.public.zone.records.rrsig[].labels uint
+dns.public.zone.records.rrsig[].name string
+dns.public.zone.records.rrsig[].original_ttl uint
+dns.public.zone.records.rrsig[].signature string
+dns.public.zone.records.rrsig[].signer string
+dns.public.zone.records.rrsig[].type_covered string
+dns.public.zone.records.soa.expire uint
+dns.public.zone.records.soa.min_ttl uint
+dns.public.zone.records.soa.mname string
+dns.public.zone.records.soa.name string
+dns.public.zone.records.soa.refresh uint
+dns.public.zone.records.soa.retry uint
+dns.public.zone.records.soa.rname string
+dns.public.zone.records.soa.serial uint
+dns.public.zone.records.soa.ttl uint
+dns.public.zone.records.srv[].name string
+dns.public.zone.records.srv[].port uint
+dns.public.zone.records.srv[].priority uint
+dns.public.zone.records.srv[].target string
+dns.public.zone.records.srv[].ttl uint
+dns.public.zone.records.srv[].weight uint
+dns.public.zone.records.tlsa[].data string
+dns.public.zone.records.tlsa[].matching_type uint
+dns.public.zone.records.tlsa[].name string
+dns.public.zone.records.tlsa[].selector uint
+dns.public.zone.records.tlsa[].ttl uint
+dns.public.zone.records.tlsa[].usage uint
+dns.public.zone.records.txt[].name string
+dns.public.zone.records.txt[].ttl uint
+dns.public.zone.records.txt[].value string
+dns.public.zone.tenant_id string
+dns.public.zone.ttl uint
+dns.public.zone.updated_at text
+dns.public.zone.zsk.aes.keysize int
+dns.public.zone.zsk.aes.nonce-size int
+dns.public.zone.zsk.algorithm string
+dns.public.zone.zsk.cn string
+dns.public.zone.zsk.debug bool
+dns.public.zone.zsk.ecc.curve string
+dns.public.zone.zsk.exportable bool
+dns.public.zone.zsk.hash string
+dns.public.zone.zsk.password secret string
+dns.public.zone.zsk.password-cache.enabled bool
+dns.public.zone.zsk.password-cache.ttl int
+dns.public.zone.zsk.platform-policy bool
+dns.public.zone.zsk.rsa.keysize int
+dns.public.zone.zsk.signature-algorithm string
+dns.public.zone.zsk.store string
+dns.quicbaas.address string
+dns.quicbaas.admin-factors list of string
+dns.quicbaas.bootstrap-admin-csr-path string
+dns.quicbaas.bootstrap-admin-piv-cert-path string
+dns.quicbaas.cache-size int
+dns.quicbaas.compression string
+dns.quicbaas.consistency-level text
+dns.quicbaas.data-dir string
+dns.quicbaas.deployment-id uint
+dns.quicbaas.join-addresses list of string
+dns.quicbaas.log-level string
+dns.quicbaas.node-id uint
+dns.quicbaas.passkey-device string
+dns.quicbaas.pool.max-connections int
+dns.quicbaas.pool.max-idle-time duration
+dns.quicbaas.pool.min-connections int
+dns.quicbaas.raft-address string
+dns.quicbaas.raft-listen-address string
+dns.quicbaas.raft-tls-ca-file string
+dns.quicbaas.raft-tls-cert-file string
+dns.quicbaas.raft-tls-key-file string
+dns.quicbaas.request-timeout duration
+dns.quicbaas.self-service-registration.enabled bool
+dns.quicbaas.spiffe-trust-domain string
+dns.quicbaas.startup-timeout duration
+dns.quicbaas.storage-backend string
+dns.quicbaas.sync-writes bool
+dns.quicbaas.transport string
+dns.quicbaas.unix-socket string
+dns.quicbaas.vector.enabled bool
+dns.quicbaas.wal-dir string
+dns.quicbaas.webauthn-aaguid-allowlist-file string
+dns.quicbaas.webauthn-attestation-roots-file string
+dns.resolver.fallback list of string
+dns.resolver.local-forwarder.cache-size int
+dns.resolver.local-forwarder.enabled bool
+dns.resolver.local-forwarder.listen string
+dns.resolver.search-domains list of string
+dns.resolver.servers[].address string
+dns.resolver.servers[].port int
+dns.transfer.enabled bool
+dns.transfer.tsig-keys[].algorithm string
+dns.transfer.tsig-keys[].name string
+dns.transfer.tsig-keys[].secret secret string
+dns.zone-subdomains bool
+domain string
+enable-fido2-enrollment bool
+enable-tpm-sealing bool
+environment string
+fido2.keyslot int
+fido2.relying-party-id string
+fido2.timeout int
+fido2.user-presence-required bool
+hardware-manufacturer string
+hardware-model string
+hardware-part-number string
+heartbeat.ca-file string
+heartbeat.cert-file string
+heartbeat.enabled bool
+heartbeat.interval duration
+heartbeat.key-file string
+hostmaster string
+hostname string
+install-target string
+log-dir string default="trusted-data/log"
+log-format string
+luks.release-signer-cert string
+network.bonds[].auto-start bool
+network.bonds[].bridge string
+network.bonds[].dhcp bool
+network.bonds[].interfaces list of string
+network.bonds[].ipv4-address string
+network.bonds[].ipv4-gateway string
+network.bonds[].ipv4-netmask string
+network.bonds[].lacp string
+network.bonds[].miimon int
+network.bonds[].mode string
+network.bonds[].name string
+network.bonds[].primary string
+network.bonds[].type string
+network.bonds[].vlans[].auto-start bool
+network.bonds[].vlans[].ipv4-address string
+network.bonds[].vlans[].zone string
+network.bridges[].auto-start bool
+network.bridges[].dhcp bool
+network.bridges[].forward-delay int
+network.bridges[].interfaces list of string
+network.bridges[].ipv4-address string
+network.bridges[].ipv4-gateway string
+network.bridges[].ipv4-netmask string
+network.bridges[].name string
+network.bridges[].stp bool
+network.bridges[].type string
+network.dns.nameservers list of string
+network.dns.options list of string
+network.dns.search-domains list of string
+network.dns.upstream-dns string
+network.dnsmasq.enabled bool
+network.dnsmasq.local-domain string
+network.dnsmasq.upstream-servers list of string
+network.interfaces[].auto-start bool
+network.interfaces[].dns list of string
+network.interfaces[].ipv4-address string
+network.interfaces[].ipv4-gateway string
+network.interfaces[].ipv4-netmask string
+network.interfaces[].ipv6-address string
+network.interfaces[].ipv6-autoconf bool
+network.interfaces[].ipv6-gateway string
+network.interfaces[].mac-address string
+network.interfaces[].mtu int
+network.interfaces[].name string
+network.interfaces[].routes[].destination string
+network.interfaces[].routes[].gateway string
+network.interfaces[].routes[].metric int
+network.interfaces[].type string
+network.ip-forward bool
+network.platform-vrf.address string
+network.platform-vrf.name string
+network.platform-vrf.table int
+network.role string
+network.vlans[].auto-start bool
+network.vlans[].dhcp bool
+network.vlans[].id int
+network.vlans[].ipv4-address string
+network.vlans[].ipv4-gateway string
+network.vlans[].ipv4-netmask string
+network.vlans[].name string
+network.vlans[].parent string
+network.vlans[].zone string
+network.wait-online bool
+network.wait-timeout int
+ntp.consume.orphan-fallback bool
+ntp.consume.startup-gate.block-until-synced bool
+ntp.consume.startup-gate.on-timeout string
+ntp.consume.startup-gate.timeout duration
+ntp.consume.upstream[].address string
+ntp.consume.upstream[].iburst bool
+ntp.consume.upstream[].nts bool
+ntp.consume.upstream[].pool bool
+ntp.consume.upstream[].prefer bool
+ntp.enabled bool
+ntp.mode string
+ntp.rtc.write-back bool
+ntp.serve.listen-networks list of string
+ntp.serve.local-stratum int
+ntp.serve.nts.cert-uri string
+ntp.serve.nts.enabled bool
+ntp.serve.nts.key-uri string
+ntp.serve.nts.port int
+ntp.serve.nts.server-names list of string
+os.architecture string
+os.debug bool
+os.enable-fido2 bool
+os.filesystem-type string
+os.fips bool
+os.hardwaremanufacturer string
+os.hardwaremodel string
+os.hardwarepartnumber string
+os.hostname string
+os.ima.appraise-mode string
+os.ima.audit-enabled bool
+os.ima.enabled bool
+os.ima.evm bool
+os.ima.hash-algorithm string
+os.ima.monitor-paths list of string
+os.ima.policy string
+os.ima.public-key-path string
+os.ima.signing-key-path string
+os.kernel-artifacts-dir string
+os.kernel-modules list of string
+os.kernel-package string
+os.lockdown bool
+os.lockdown-mode string
+os.mirror string
+os.os string
+os.packages list of string
+os.platformd-binary string
+os.post-install string
+os.post-install-script string
+os.rootpassword secret string
+os.services list of string
+os.tpm-auto-upgrade-seal bool
+os.version string
+os.webui-install-path string
+platform-dir string default=(depends on the machine)
+platform.so-pin secret string
+platform.user-pin secret string
+provisioning.require-ek bool
+proxy.defaults.attestation-max-age duration
+proxy.defaults.backend-zone string
+proxy.pools[].backends[].url string
+proxy.pools[].backends[].weight int
+proxy.pools[].balancer string
+proxy.pools[].id string
+proxy.pools[].idle-conn-timeout duration
+proxy.pools[].max-idle-conns-per-host int
+proxy.pools[].tls.mtls-client-cert bool
+proxy.pools[].tls.trust-class string
+proxy.routes[].auth.allowed-zones list of string
+proxy.routes[].auth.attestation-max-age duration
+proxy.routes[].auth.backend-zone string
+proxy.routes[].auth.mode string
+proxy.routes[].auth.opa-policy string
+proxy.routes[].auth.require-attestation bool
+proxy.routes[].auth.require-idevid bool
+proxy.routes[].auth.required-scopes list of string
+proxy.routes[].auth.token-zone string
+proxy.routes[].hosts list of string
+proxy.routes[].id string
+proxy.routes[].passthrough-tcp bool
+proxy.routes[].path-prefix string
+proxy.routes[].pool string
+proxy.routes[].preserve-host bool
+proxy.routes[].strip-prefix bool
+public-ip-lookup bool
+public-ipv4 string
+public-ipv6 string
+pxe.acme-servers list of string
+pxe.bind-host string
+pxe.boot-entries[].architecture string
+pxe.boot-entries[].args string
+pxe.boot-entries[].autoinstall string
+pxe.boot-entries[].description string
+pxe.boot-entries[].initrd string
+pxe.boot-entries[].isourl string
+pxe.boot-entries[].kernel string
+pxe.boot-entries[].name string
+pxe.bridge-name string
+pxe.dns-servers list of string
+pxe.enabled bool
+pxe.firmware-dir string
+pxe.firmware-offline bool
+pxe.http-port int
+pxe.installs-dir string
+pxe.local-files-dir string
+pxe.max-retries int
+pxe.proxy-allowed-hosts list of string
+pxe.webhook-enabled bool
+pxe.webhook-secret string
+quicbaas.address string
+quicbaas.admin-factors list of string
+quicbaas.bootstrap-admin-csr-path string
+quicbaas.bootstrap-admin-piv-cert-path string
+quicbaas.cache-size int
+quicbaas.compression string
+quicbaas.consistency-level text
+quicbaas.data-dir string
+quicbaas.deployment-id uint
+quicbaas.join-addresses list of string
+quicbaas.log-level string
+quicbaas.node-id uint
+quicbaas.passkey-device string
+quicbaas.pool.max-connections int
+quicbaas.pool.max-idle-time duration
+quicbaas.pool.min-connections int
+quicbaas.raft-address string
+quicbaas.raft-listen-address string
+quicbaas.raft-tls-ca-file string
+quicbaas.raft-tls-cert-file string
+quicbaas.raft-tls-key-file string
+quicbaas.request-timeout duration
+quicbaas.self-service-registration.enabled bool
+quicbaas.spiffe-trust-domain string
+quicbaas.startup-timeout duration
+quicbaas.storage-backend string
+quicbaas.sync-writes bool
+quicbaas.transport string
+quicbaas.unix-socket string
+quicbaas.vector.enabled bool
+quicbaas.wal-dir string
+quicbaas.webauthn-aaguid-allowlist-file string
+quicbaas.webauthn-attestation-roots-file string
+sdn.controller bool
+sdn.dhcp.enabled bool
+sdn.dhcp.interface string
+sdn.enabled bool
+sdn.environment.base text
+sdn.environment.id uint
+sdn.environment.overrides[].subnet text
+sdn.environment.overrides[].subnet6 text
+sdn.environment.overrides[].vlan uint
+sdn.environment.overrides[].zone string
+sdn.environment.ula text
+sdn.fabric.lags[].esi string
+sdn.fabric.lags[].id string
+sdn.fabric.lags[].lacp-mode string
+sdn.fabric.lags[].lacp-rate string
+sdn.fabric.lags[].mclag bool
+sdn.fabric.lags[].members[].lag-id string
+sdn.fabric.lags[].members[].port string
+sdn.fabric.lags[].members[].switch-id string
+sdn.fabric.lags[].port-channel-id uint
+sdn.fabric.peers[].keepalive-dest string
+sdn.fabric.peers[].peer-link-ports list of string
+sdn.fabric.peers[].switch-a string
+sdn.fabric.peers[].switch-b string
+sdn.fabric.ports[].class string
+sdn.fabric.ports[].description string
+sdn.fabric.ports[].lag-id string
+sdn.fabric.ports[].port string
+sdn.fabric.ports[].switch-id string
+sdn.fabric.switches[].credentials-ref string
+sdn.fabric.switches[].id string
+sdn.fabric.switches[].known-hosts-path string
+sdn.fabric.switches[].mgmt-ip string
+sdn.fabric.switches[].model string
+sdn.fabric.switches[].ssh-key-path string
+sdn.fabric.switches[].ssh-password secret string
+sdn.fabric.switches[].ssh-port int
+sdn.fabric.switches[].ssh-user string
+sdn.fabric.switches[].vendor string
+sdn.gateway.datapath-socket string
+sdn.gateway.enabled bool
+sdn.identity.encode_zone_in_cert bool
+sdn.identity.platform_zone string
+sdn.ipam.asn uint
+sdn.ipam.backend string
+sdn.ipam.pools[].cidr text
+sdn.ipam.pools[].dhcp bool
+sdn.ipam.pools[].dns list of text
+sdn.ipam.pools[].gateway text
+sdn.ipam.pools[].lease-duration duration
+sdn.ipam.pools[].name string
+sdn.ipam.pools[].range-end text
+sdn.ipam.pools[].range-start text
+sdn.ipam.pools[].zone string
+sdn.management_vpn.allow_to list of string
+sdn.management_vpn.enabled bool
+sdn.management_vpn.type string
+sdn.overlay.enabled bool
+sdn.overlay.ipsec.cert-lifetime duration
+sdn.overlay.ipsec.certificate-file string
+sdn.overlay.ipsec.cp-outage-tolerance duration
+sdn.overlay.ipsec.crl-files list of string
+sdn.overlay.ipsec.enabled bool
+sdn.overlay.ipsec.fabric-interface string
+sdn.overlay.ipsec.ike-burst uint
+sdn.overlay.ipsec.ike-rate uint
+sdn.overlay.ipsec.local-address string
+sdn.overlay.ipsec.replay-window uint
+sdn.overlay.ipsec.single-port.port int
+sdn.overlay.ipsec.single-port.server string
+sdn.overlay.ipsec.static-peers list of string
+sdn.overlay.ipsec.token.handle string
+sdn.overlay.ipsec.token.module string
+sdn.overlay.ipsec.token.pin-file string
+sdn.overlay.ipsec.token.slot uint
+sdn.overlay.ipsec.underlay-slaac bool
+sdn.overlay.ipsec.vici-socket string
+sdn.overlay.underlay-interface string
+sdn.overlay.vtep-address string
+sdn.overlay.vxlan-port uint
+sdn.ovs.bridge string
+sdn.ovs.datapath string
+sdn.ovs.dpdk.extra map of string
+sdn.ovs.dpdk.init bool
+sdn.ovs.dpdk.lcore-mask string
+sdn.ovs.dpdk.n-rxq int
+sdn.ovs.dpdk.pmd-cpu-mask string
+sdn.ovs.dpdk.socket-mem string
+sdn.ovs.hw-offload bool
+sdn.ovs.protocols list of string
+sdn.ovs.socket string
+sdn.ovs.tc-policy string
+sdn.zones[].allow_to[].services list of string
+sdn.zones[].allow_to[].zone string
+sdn.zones[].internet_ingress bool
+sdn.zones[].isolate bool
+sdn.zones[].isolate_from list of string
+sdn.zones[].lifecycle_role string
+sdn.zones[].name string
+sdn.zones[].offset uint
+sdn.zones[].omit bool
+sdn.zones[].oob bool
+sdn.zones[].port_classes list of string
+sdn.zones[].privileged_access.approved_by string
+sdn.zones[].privileged_access.reason string
+sdn.zones[].services list of string
+seal-pcrs list of uint
+secrets.dynamic-secrets bool
+secrets.enabled bool
+secrets.encrypted bool
+secrets.file bool
+secrets.local-kms bool
+secrets.remote-kms bool
+secrets.xkms bool
+secure-boot.db.aes.keysize int
+secure-boot.db.aes.nonce-size int
+secure-boot.db.algorithm string
+secure-boot.db.cert-uri string
+secure-boot.db.cn string
+secure-boot.db.debug bool
+secure-boot.db.ecc.curve string
+secure-boot.db.exportable bool
+secure-boot.db.hash string
+secure-boot.db.key-uri string
+secure-boot.db.password secret string
+secure-boot.db.password-cache.enabled bool
+secure-boot.db.password-cache.ttl int
+secure-boot.db.platform-policy bool
+secure-boot.db.rsa.keysize int
+secure-boot.db.signature-algorithm string
+secure-boot.db.store string
+secure-boot.enabled bool
+secure-boot.enforce bool
+secure-boot.kek.aes.keysize int
+secure-boot.kek.aes.nonce-size int
+secure-boot.kek.algorithm string
+secure-boot.kek.cert-uri string
+secure-boot.kek.cn string
+secure-boot.kek.debug bool
+secure-boot.kek.ecc.curve string
+secure-boot.kek.exportable bool
+secure-boot.kek.hash string
+secure-boot.kek.key-uri string
+secure-boot.kek.password secret string
+secure-boot.kek.password-cache.enabled bool
+secure-boot.kek.password-cache.ttl int
+secure-boot.kek.platform-policy bool
+secure-boot.kek.rsa.keysize int
+secure-boot.kek.signature-algorithm string
+secure-boot.kek.store string
+secure-boot.pk.aes.keysize int
+secure-boot.pk.aes.nonce-size int
+secure-boot.pk.algorithm string
+secure-boot.pk.cert-uri string
+secure-boot.pk.cn string
+secure-boot.pk.debug bool
+secure-boot.pk.ecc.curve string
+secure-boot.pk.exportable bool
+secure-boot.pk.hash string
+secure-boot.pk.key-uri string
+secure-boot.pk.password secret string
+secure-boot.pk.password-cache.enabled bool
+secure-boot.pk.password-cache.ttl int
+secure-boot.pk.platform-policy bool
+secure-boot.pk.rsa.keysize int
+secure-boot.pk.signature-algorithm string
+secure-boot.pk.store string
+secure-boot.resign-mode string
+secure-wipe-passes int
+seed-trust-key string
+switches[].host string
+switches[].known_hosts_path string
+switches[].name string
+switches[].password secret string
+switches[].port int
+switches[].ports[].access_vlan int
+switches[].ports[].description string
+switches[].ports[].mode string
+switches[].ports[].mtu int
+switches[].ports[].native_vlan int
+switches[].ports[].port string
+switches[].ports[].vlans list of int
+switches[].ssh_key string
+switches[].user string
+switches[].vendor string
+switches[].vlans[].description string
+switches[].vlans[].id int
+switches[].vlans[].name string
+switches[].vlans[].subnet string
+tenant-id string default="default"
+tpm.command-address string
+tpm.device string
+tpm.device-string string
+tpm.ek.algorithm string
+tpm.ek.cert-handle uint
+tpm.ek.cn string
+tpm.ek.debug bool
+tpm.ek.ecc.curve string
+tpm.ek.handle uint
+tpm.ek.hierarchy-auth string
+tpm.ek.password string
+tpm.ek.platform-policy bool
+tpm.ek.rsa.keysize int
+tpm.encrypt-sessions bool
+tpm.entropyr bool
+tpm.file-integrity list of string
+tpm.golden-pcrs list of uint
+tpm.hash string
+tpm.iak.algorithm string
+tpm.iak.cert-handle uint
+tpm.iak.cn string
+tpm.iak.debug bool
+tpm.iak.ecc.curve string
+tpm.iak.handle uint
+tpm.iak.hash string
+tpm.iak.password string
+tpm.iak.platform-policy bool
+tpm.iak.rsa.keysize int
+tpm.iak.signature-algorithm string
+tpm.identity-provisioning string
+tpm.idevid.algorithm string
+tpm.idevid.cert-handle uint
+tpm.idevid.cn string
+tpm.idevid.debug bool
+tpm.idevid.ecc.curve string
+tpm.idevid.handle uint
+tpm.idevid.hash string
+tpm.idevid.manufacturer string
+tpm.idevid.model string
+tpm.idevid.pad bool
+tpm.idevid.password string
+tpm.idevid.platform-policy bool
+tpm.idevid.rsa.keysize int
+tpm.idevid.serial string
+tpm.idevid.signature-algorithm string
+tpm.idevid.version string
+tpm.lockout-auth string
+tpm.platform-address string
+tpm.platform-pcr uint
+tpm.platform-pcr-bank string
+tpm.platform-srk.cn string
+tpm.platform-srk.platform-policy bool
+tpm.platform-srk.srk-auth string
+tpm.platform-srk.srk-handle uint
+tpm.simulator bool
+tpm.ssrk.algorithm string
+tpm.ssrk.cn string
+tpm.ssrk.debug bool
+tpm.ssrk.ecc.curve string
+tpm.ssrk.handle uint
+tpm.ssrk.hierarchy-auth string
+tpm.ssrk.password string
+tpm.ssrk.rsa.keysize int
+trust.bmc.bundle-path string
+trust.bmc.ca-file string
+trust.bmc.dane.dns-over-tls bool
+trust.bmc.dane.dns-server string
+trust.bmc.dane.dns-tls-server-name string
+trust.bmc.hostname string
+trust.bmc.install-to-system-trust bool
+trust.bmc.noise.server-addr string
+trust.bmc.noise.server-p256-static-key string
+trust.bmc.noise.server-static-key string
+trust.bmc.per-method-timeout duration
+trust.bmc.server-url string
+trust.bmc.spki.pin string
+trust.bmc.spki.pin-file string
+trust.bmc.strategies list of string
+trust.bootstrap.bundle-path string
+trust.bootstrap.ca-file string
+trust.bootstrap.dane.dns-over-tls bool
+trust.bootstrap.dane.dns-server string
+trust.bootstrap.dane.dns-tls-server-name string
+trust.bootstrap.hostname string
+trust.bootstrap.install-to-system-trust bool
+trust.bootstrap.noise.server-addr string
+trust.bootstrap.noise.server-p256-static-key string
+trust.bootstrap.noise.server-static-key string
+trust.bootstrap.per-method-timeout duration
+trust.bootstrap.server-url string
+trust.bootstrap.spki.pin string
+trust.bootstrap.spki.pin-file string
+trust.bootstrap.strategies list of string
+uki.cmdline string
+uki.initramfs-path string
+uki.kernel-path string
+uki.microcode-path string
+uki.os-release string
+volume.classes[].defaults.fstype string
+volume.classes[].defaults.replicas int
+volume.classes[].name string
+volume.classes[].node-id string
+volume.classes[].provider string
+volume.classes[].settings map of string
+volume.classes[].volume-group string
+volume.default-class string
+vtpm.base-dir string
+vtpm.debug bool
+vtpm.ek-algorithm string
+vtpm.ovmf-code string
+vtpm.ovmf-code-secure string
+vtpm.ovmf-vars string
+vtpm.pcr-banks list of string
+vtpm.secure-boot-common-name string
+vtpm.secure-boot-key-size int
+vtpm.secure-boot-keys-dir string
+vtpm.secure-boot-organization string
+vtpm.secure-boot-valid-years int
+webservice.acme.challenges list of string
+webservice.acme.device-attest.allow-not-secure bool
+webservice.acme.directory string
+webservice.acme.enabled bool
+webservice.acme.external-account-required bool
+webservice.acme.terms-of-service string
+webservice.bind-host string
+webservice.boot-deliver-window duration
+webservice.certificate.acme.authz-type string
+webservice.certificate.acme.authz-value string
+webservice.certificate.acme.challenge string
+webservice.certificate.acme.cross-sign.challenge string
+webservice.certificate.acme.cross-sign.directory string
+webservice.certificate.acme.cross-sign.request-server-bundle bool
+webservice.certificate.acme.cross-sign.retry-attempts int
+webservice.certificate.acme.cross-sign.retry-delay duration
+webservice.certificate.acme.cross-sign.timeout duration
+webservice.certificate.acme.cross-sign.trusted-roots list of string
+webservice.certificate.acme.renew int
+webservice.certificate.sans.dns list of string
+webservice.certificate.sans.email list of string
+webservice.certificate.sans.hardware-module.hw-serial string
+webservice.certificate.sans.hardware-module.hw-type list of int
+webservice.certificate.sans.ips list of string
+webservice.certificate.sans.uris list of string
+webservice.certificate.subject.address string
+webservice.certificate.subject.cn string
+webservice.certificate.subject.country string
+webservice.certificate.subject.locality string
+webservice.certificate.subject.organization string
+webservice.certificate.subject.organizational-unit string
+webservice.certificate.subject.postal-code string
+webservice.certificate.subject.province string
+webservice.certificate.valid int
+webservice.cors.allow-credentials bool
+webservice.cors.allowed-headers list of string
+webservice.cors.allowed-methods list of string
+webservice.cors.allowed-origins list of string
+webservice.home string
+webservice.idle-timeout duration
+webservice.index string
+webservice.jwt.expiration int
+webservice.jwt.issuer string
+webservice.jwt.platform-token.allow-bearer bool
+webservice.jwt.platform-token.audience string
+webservice.jwt.platform-token.authz-mode string
+webservice.jwt.platform-token.cache-ttl-seconds int
+webservice.jwt.platform-token.clock-skew-seconds int
+webservice.jwt.platform-token.enabled bool
+webservice.jwt.platform-token.introspection-bearer-token secret string
+webservice.jwt.platform-token.introspection-client-id string
+webservice.jwt.platform-token.introspection-client-secret secret string
+webservice.jwt.platform-token.introspection-url string
+webservice.jwt.platform-token.issuer string
+webservice.jwt.platform-token.jwks-url string
+webservice.jwt.platform-token.liveness-cache-ttl-seconds int
+webservice.key.aes.keysize int
+webservice.key.aes.nonce-size int
+webservice.key.algorithm string
+webservice.key.cn string
+webservice.key.debug bool
+webservice.key.ecc.curve string
+webservice.key.exportable bool
+webservice.key.hash string
+webservice.key.password secret string
+webservice.key.password-cache.enabled bool
+webservice.key.password-cache.ttl int
+webservice.key.platform-policy bool
+webservice.key.rsa.keysize int
+webservice.key.signature-algorithm string
+webservice.key.store string
+webservice.max-connections int
+webservice.max-header-bytes int
+webservice.name string
+webservice.port int
+webservice.rate-limit.burst int
+webservice.rate-limit.requests-per-second float
+webservice.read-timeout duration
+webservice.rewrite[].pattern string
+webservice.rewrite[].target string
+webservice.surface string
+webservice.tls-port int
+webservice.virtual-hosts[].certificate.acme.authz-type string
+webservice.virtual-hosts[].certificate.acme.authz-value string
+webservice.virtual-hosts[].certificate.acme.challenge string
+webservice.virtual-hosts[].certificate.acme.cross-sign.challenge string
+webservice.virtual-hosts[].certificate.acme.cross-sign.directory string
+webservice.virtual-hosts[].certificate.acme.cross-sign.request-server-bundle bool
+webservice.virtual-hosts[].certificate.acme.cross-sign.retry-attempts int
+webservice.virtual-hosts[].certificate.acme.cross-sign.retry-delay duration
+webservice.virtual-hosts[].certificate.acme.cross-sign.timeout duration
+webservice.virtual-hosts[].certificate.acme.cross-sign.trusted-roots list of string
+webservice.virtual-hosts[].certificate.acme.renew int
+webservice.virtual-hosts[].certificate.sans.dns list of string
+webservice.virtual-hosts[].certificate.sans.email list of string
+webservice.virtual-hosts[].certificate.sans.hardware-module.hw-serial string
+webservice.virtual-hosts[].certificate.sans.hardware-module.hw-type list of int
+webservice.virtual-hosts[].certificate.sans.ips list of string
+webservice.virtual-hosts[].certificate.sans.uris list of string
+webservice.virtual-hosts[].certificate.subject.address string
+webservice.virtual-hosts[].certificate.subject.cn string
+webservice.virtual-hosts[].certificate.subject.country string
+webservice.virtual-hosts[].certificate.subject.locality string
+webservice.virtual-hosts[].certificate.subject.organization string
+webservice.virtual-hosts[].certificate.subject.organizational-unit string
+webservice.virtual-hosts[].certificate.subject.postal-code string
+webservice.virtual-hosts[].certificate.subject.province string
+webservice.virtual-hosts[].certificate.valid int
+webservice.virtual-hosts[].cors.allow-credentials bool
+webservice.virtual-hosts[].cors.allowed-headers list of string
+webservice.virtual-hosts[].cors.allowed-methods list of string
+webservice.virtual-hosts[].cors.allowed-origins list of string
+webservice.virtual-hosts[].home string
+webservice.virtual-hosts[].hosts list of string
+webservice.virtual-hosts[].index string
+webservice.virtual-hosts[].key.aes.keysize int
+webservice.virtual-hosts[].key.aes.nonce-size int
+webservice.virtual-hosts[].key.algorithm string
+webservice.virtual-hosts[].key.cn string
+webservice.virtual-hosts[].key.debug bool
+webservice.virtual-hosts[].key.ecc.curve string
+webservice.virtual-hosts[].key.exportable bool
+webservice.virtual-hosts[].key.hash string
+webservice.virtual-hosts[].key.password secret string
+webservice.virtual-hosts[].key.password-cache.enabled bool
+webservice.virtual-hosts[].key.password-cache.ttl int
+webservice.virtual-hosts[].key.platform-policy bool
+webservice.virtual-hosts[].key.rsa.keysize int
+webservice.virtual-hosts[].key.signature-algorithm string
+webservice.virtual-hosts[].key.store string
+webservice.virtual-hosts[].proxy.backends list of string
+webservice.virtual-hosts[].rewrite[].pattern string
+webservice.virtual-hosts[].rewrite[].target string
+webservice.webauthn.display-name string
+webservice.webauthn.id string
+webservice.webauthn.origins list of string
+webservice.write-timeout duration
+webservices[].acme.challenges list of string
+webservices[].acme.device-attest.allow-not-secure bool
+webservices[].acme.directory string
+webservices[].acme.enabled bool
+webservices[].acme.external-account-required bool
+webservices[].acme.terms-of-service string
+webservices[].bind-host string
+webservices[].boot-deliver-window duration
+webservices[].certificate.acme.authz-type string
+webservices[].certificate.acme.authz-value string
+webservices[].certificate.acme.challenge string
+webservices[].certificate.acme.cross-sign.challenge string
+webservices[].certificate.acme.cross-sign.directory string
+webservices[].certificate.acme.cross-sign.request-server-bundle bool
+webservices[].certificate.acme.cross-sign.retry-attempts int
+webservices[].certificate.acme.cross-sign.retry-delay duration
+webservices[].certificate.acme.cross-sign.timeout duration
+webservices[].certificate.acme.cross-sign.trusted-roots list of string
+webservices[].certificate.acme.renew int
+webservices[].certificate.sans.dns list of string
+webservices[].certificate.sans.email list of string
+webservices[].certificate.sans.hardware-module.hw-serial string
+webservices[].certificate.sans.hardware-module.hw-type list of int
+webservices[].certificate.sans.ips list of string
+webservices[].certificate.sans.uris list of string
+webservices[].certificate.subject.address string
+webservices[].certificate.subject.cn string
+webservices[].certificate.subject.country string
+webservices[].certificate.subject.locality string
+webservices[].certificate.subject.organization string
+webservices[].certificate.subject.organizational-unit string
+webservices[].certificate.subject.postal-code string
+webservices[].certificate.subject.province string
+webservices[].certificate.valid int
+webservices[].cors.allow-credentials bool
+webservices[].cors.allowed-headers list of string
+webservices[].cors.allowed-methods list of string
+webservices[].cors.allowed-origins list of string
+webservices[].home string
+webservices[].idle-timeout duration
+webservices[].index string
+webservices[].jwt.expiration int
+webservices[].jwt.issuer string
+webservices[].jwt.platform-token.allow-bearer bool
+webservices[].jwt.platform-token.audience string
+webservices[].jwt.platform-token.authz-mode string
+webservices[].jwt.platform-token.cache-ttl-seconds int
+webservices[].jwt.platform-token.clock-skew-seconds int
+webservices[].jwt.platform-token.enabled bool
+webservices[].jwt.platform-token.introspection-bearer-token secret string
+webservices[].jwt.platform-token.introspection-client-id string
+webservices[].jwt.platform-token.introspection-client-secret secret string
+webservices[].jwt.platform-token.introspection-url string
+webservices[].jwt.platform-token.issuer string
+webservices[].jwt.platform-token.jwks-url string
+webservices[].jwt.platform-token.liveness-cache-ttl-seconds int
+webservices[].key.aes.keysize int
+webservices[].key.aes.nonce-size int
+webservices[].key.algorithm string
+webservices[].key.cn string
+webservices[].key.debug bool
+webservices[].key.ecc.curve string
+webservices[].key.exportable bool
+webservices[].key.hash string
+webservices[].key.password secret string
+webservices[].key.password-cache.enabled bool
+webservices[].key.password-cache.ttl int
+webservices[].key.platform-policy bool
+webservices[].key.rsa.keysize int
+webservices[].key.signature-algorithm string
+webservices[].key.store string
+webservices[].max-connections int
+webservices[].max-header-bytes int
+webservices[].name string
+webservices[].port int
+webservices[].rate-limit.burst int
+webservices[].rate-limit.requests-per-second float
+webservices[].read-timeout duration
+webservices[].rewrite[].pattern string
+webservices[].rewrite[].target string
+webservices[].surface string
+webservices[].tls-port int
+webservices[].virtual-hosts[].certificate.acme.authz-type string
+webservices[].virtual-hosts[].certificate.acme.authz-value string
+webservices[].virtual-hosts[].certificate.acme.challenge string
+webservices[].virtual-hosts[].certificate.acme.cross-sign.challenge string
+webservices[].virtual-hosts[].certificate.acme.cross-sign.directory string
+webservices[].virtual-hosts[].certificate.acme.cross-sign.request-server-bundle bool
+webservices[].virtual-hosts[].certificate.acme.cross-sign.retry-attempts int
+webservices[].virtual-hosts[].certificate.acme.cross-sign.retry-delay duration
+webservices[].virtual-hosts[].certificate.acme.cross-sign.timeout duration
+webservices[].virtual-hosts[].certificate.acme.cross-sign.trusted-roots list of string
+webservices[].virtual-hosts[].certificate.acme.renew int
+webservices[].virtual-hosts[].certificate.sans.dns list of string
+webservices[].virtual-hosts[].certificate.sans.email list of string
+webservices[].virtual-hosts[].certificate.sans.hardware-module.hw-serial string
+webservices[].virtual-hosts[].certificate.sans.hardware-module.hw-type list of int
+webservices[].virtual-hosts[].certificate.sans.ips list of string
+webservices[].virtual-hosts[].certificate.sans.uris list of string
+webservices[].virtual-hosts[].certificate.subject.address string
+webservices[].virtual-hosts[].certificate.subject.cn string
+webservices[].virtual-hosts[].certificate.subject.country string
+webservices[].virtual-hosts[].certificate.subject.locality string
+webservices[].virtual-hosts[].certificate.subject.organization string
+webservices[].virtual-hosts[].certificate.subject.organizational-unit string
+webservices[].virtual-hosts[].certificate.subject.postal-code string
+webservices[].virtual-hosts[].certificate.subject.province string
+webservices[].virtual-hosts[].certificate.valid int
+webservices[].virtual-hosts[].cors.allow-credentials bool
+webservices[].virtual-hosts[].cors.allowed-headers list of string
+webservices[].virtual-hosts[].cors.allowed-methods list of string
+webservices[].virtual-hosts[].cors.allowed-origins list of string
+webservices[].virtual-hosts[].home string
+webservices[].virtual-hosts[].hosts list of string
+webservices[].virtual-hosts[].index string
+webservices[].virtual-hosts[].key.aes.keysize int
+webservices[].virtual-hosts[].key.aes.nonce-size int
+webservices[].virtual-hosts[].key.algorithm string
+webservices[].virtual-hosts[].key.cn string
+webservices[].virtual-hosts[].key.debug bool
+webservices[].virtual-hosts[].key.ecc.curve string
+webservices[].virtual-hosts[].key.exportable bool
+webservices[].virtual-hosts[].key.hash string
+webservices[].virtual-hosts[].key.password secret string
+webservices[].virtual-hosts[].key.password-cache.enabled bool
+webservices[].virtual-hosts[].key.password-cache.ttl int
+webservices[].virtual-hosts[].key.platform-policy bool
+webservices[].virtual-hosts[].key.rsa.keysize int
+webservices[].virtual-hosts[].key.signature-algorithm string
+webservices[].virtual-hosts[].key.store string
+webservices[].virtual-hosts[].proxy.backends list of string
+webservices[].virtual-hosts[].rewrite[].pattern string
+webservices[].virtual-hosts[].rewrite[].target string
+webservices[].webauthn.display-name string
+webservices[].webauthn.id string
+webservices[].webauthn.origins list of string
+webservices[].write-timeout duration

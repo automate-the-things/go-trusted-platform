@@ -75,6 +75,21 @@ func (f *fakeIDevIDServer) GetIDevIDCertificate(_ context.Context, _ *platformv1
 	}, nil
 }
 
+func (f *fakeIDevIDServer) GetIDevIDChain(context.Context, *platformv1.GetIDevIDChainRequest) (*platformv1.GetIDevIDChainResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &platformv1.GetIDevIDChainResponse{
+		Certificates: []*platformv1.DeviceIdentityCertificate{{Pem: []byte("idevid-cert"), SubjectCn: "device-1"}},
+		Verdict: &platformv1.IDevIDChainVerdict{
+			Status:      platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INCOMPLETE,
+			Position:    2,
+			Certificate: "CN=Device CA",
+			Reason:      "missing",
+		},
+	}, nil
+}
+
 func (f *fakeIDevIDServer) CreateLDevID(_ context.Context, req *platformv1.CreateLDevIDRequest) (*platformv1.CreateLDevIDResponse, error) {
 	if f.err != nil {
 		return nil, f.err
@@ -184,6 +199,31 @@ func connectSDK(t *testing.T, server platformv1.IDevIDServiceServer) platformv1.
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 	return platformv1.NewIDevIDServiceClient(adapter.Connection())
+}
+
+func TestSDKREST_GetIDevIDChain_RoundTrip(t *testing.T) {
+	fake := &fakeIDevIDServer{}
+	client := connectSDK(t, fake)
+
+	resp, err := client.GetIDevIDChain(context.Background(), &platformv1.GetIDevIDChainRequest{})
+
+	require.NoError(t, err)
+	require.Len(t, resp.GetCertificates(), 1)
+	assert.Equal(t, []byte("idevid-cert"), resp.GetCertificates()[0].GetPem())
+	assert.Equal(t, platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INCOMPLETE, resp.GetVerdict().GetStatus())
+	assert.EqualValues(t, 2, resp.GetVerdict().GetPosition())
+	assert.Equal(t, "CN=Device CA", resp.GetVerdict().GetCertificate())
+	assert.Equal(t, "missing", resp.GetVerdict().GetReason())
+}
+
+func TestGetIDevIDChain_MapsTheServiceErrorCode(t *testing.T) {
+	get := func(server platformv1.IDevIDServiceServer) int {
+		rec := httptest.NewRecorder()
+		newRouterWith(server).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/idevid/chain", nil))
+		return rec.Code
+	}
+	assert.Equal(t, http.StatusNotFound, get(&fakeIDevIDServer{err: status.Error(codes.NotFound, "no certificate")}))
+	assert.Equal(t, http.StatusServiceUnavailable, get(nil))
 }
 
 func TestSDKREST_CreateIDevIDCSR_RoundTrip(t *testing.T) {

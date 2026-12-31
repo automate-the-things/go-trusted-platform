@@ -1,6 +1,7 @@
 package disklessroot
 
 import (
+	"crypto"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/seedtrust"
 )
 
 func testParams(t *testing.T) BootParams {
@@ -65,6 +68,30 @@ func TestBootParamsArgsRoundTrip(t *testing.T) {
 	}
 	if got.DataBlocks() != 64 {
 		t.Fatalf("DataBlocks() = %d, want 64", got.DataBlocks())
+	}
+}
+
+// TestParamsFromCmdlineWithSeedTrust: the seed trust parameter beside the
+// diskless ones changes neither what is read here nor the pin itself.
+func TestParamsFromCmdlineWithSeedTrust(t *testing.T) {
+	params := testParams(t)
+	digest, err := seedtrust.DigestOfSPKI(crypto.SHA384, []byte("key"))
+	if err != nil {
+		t.Fatalf("DigestOfSPKI: %v", err)
+	}
+	pin := seedtrust.Pin{digest}
+	cmdline := strings.Join(params.Args(), " ") + " ro " + pin.Arg()
+
+	got, ok, err := ParamsFromCmdline(cmdline)
+	if err != nil || !ok {
+		t.Fatalf("ParamsFromCmdline(%q) = %v, %v", cmdline, ok, err)
+	}
+	if got != params {
+		t.Fatalf("ParamsFromCmdline = %+v, want %+v", got, params)
+	}
+	read, err := seedtrust.FromCmdline(cmdline)
+	if err != nil || read.Arg() != pin.Arg() {
+		t.Fatalf("seedtrust.FromCmdline = %v, %v, want %v", read, err, pin)
 	}
 }
 

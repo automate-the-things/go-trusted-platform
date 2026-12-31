@@ -93,6 +93,7 @@ GET /api/v1/cluster/nodes
 GET /api/v1/cluster/status
 GET /api/v1/compute/containers
 GET /api/v1/compute/containers/{id}
+GET /api/v1/compute/containers/{id}/logs
 GET /api/v1/compute/containers/{id}/metrics
 GET /api/v1/compute/images
 GET /api/v1/compute/images/
@@ -100,6 +101,7 @@ GET /api/v1/compute/images/status
 GET /api/v1/compute/images/{repository:.+}
 GET /api/v1/compute/vms
 GET /api/v1/compute/vms/{id}
+GET /api/v1/compute/vms/{id}/logs
 GET /api/v1/compute/vms/{id}/metrics
 GET /api/v1/compute/vms/{vmId}/snapshots
 GET /api/v1/compute/vms/{vmId}/snapshots/{snapshotId}
@@ -145,6 +147,7 @@ GET /api/v1/iam/tenants/{tenant}/users
 GET /api/v1/iam/tenants/{tenant}/users/{id}
 GET /api/v1/iam/users
 GET /api/v1/iam/users/{id}
+GET /api/v1/idevid/chain
 GET /api/v1/kms/keys
 GET /api/v1/kms/keys/{id}
 GET /api/v1/kms/keys/{id}/export
@@ -227,6 +230,7 @@ GET /api/v1/sdn/overlay/vteps
 GET /api/v1/sdn/overlay/vteps/{node_id}
 GET /api/v1/sdn/policies
 GET /api/v1/sdn/policies/{policy_id}
+GET /api/v1/sdn/topology
 GET /api/v1/sdn/vlans
 GET /api/v1/sdn/zones
 GET /api/v1/services

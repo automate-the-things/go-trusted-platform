@@ -269,10 +269,11 @@ func tqDecode(data []byte, entity interface{}) error {
 // CreateTenant creates a new tenant.
 func (a *QUICAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*CreateTenantResult, error) {
 	req := &platformv1.CreateTenantRequest{
-		Name:        opts.Name,
-		DisplayName: opts.DisplayName,
-		Labels:      opts.Labels,
-		Annotations: opts.Annotations,
+		Name:           opts.Name,
+		DisplayName:    opts.DisplayName,
+		IsolationClass: isolationClassToPb(opts.IsolationClass),
+		Labels:         opts.Labels,
+		Annotations:    opts.Annotations,
 	}
 
 	raw, err := a.send(ctx, "CreateTenant", tqOpTenantCreate, req)

@@ -21,7 +21,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -51,7 +50,7 @@ func (s *BarrierGRPCService) Init(
 	req *platformv1.BarrierInitRequest,
 ) (*platformv1.BarrierInitResponse, error) {
 	if s.barrier == nil {
-		return nil, status.Error(codes.Unavailable, "barrier: manager not configured")
+		return nil, serviceNotConfigured("barrier", "barrier: manager not configured")
 	}
 
 	now := timestamppb.New(time.Now())
@@ -98,7 +97,7 @@ func (s *BarrierGRPCService) GetStatus(
 	req *platformv1.BarrierStatusRequest,
 ) (*platformv1.BarrierStatusResponse, error) {
 	if s.barrier == nil {
-		return nil, status.Error(codes.Unavailable, "barrier: manager not configured")
+		return nil, serviceNotConfigured("barrier", "barrier: manager not configured")
 	}
 
 	sdkStatus, err := s.barrier.Status(ctx)
@@ -139,7 +138,7 @@ func (s *BarrierGRPCService) Unseal(
 	req *platformv1.BarrierUnsealRequest,
 ) (*platformv1.BarrierUnsealResponse, error) {
 	if s.barrier == nil {
-		return nil, status.Error(codes.Unavailable, "barrier: manager not configured")
+		return nil, serviceNotConfigured("barrier", "barrier: manager not configured")
 	}
 
 	// Check barrier configuration to determine unseal mode
@@ -176,7 +175,7 @@ func (s *BarrierGRPCService) Seal(
 	req *platformv1.BarrierSealRequest,
 ) (*platformv1.BarrierSealResponse, error) {
 	if s.barrier == nil {
-		return nil, status.Error(codes.Unavailable, "barrier: manager not configured")
+		return nil, serviceNotConfigured("barrier", "barrier: manager not configured")
 	}
 
 	if err := s.barrier.Seal(ctx); err != nil {
@@ -196,7 +195,7 @@ func (s *BarrierGRPCService) Rekey(
 	req *platformv1.BarrierRekeyRequest,
 ) (*platformv1.BarrierRekeyResponse, error) {
 	if s.barrier == nil {
-		return nil, status.Error(codes.Unavailable, "barrier: manager not configured")
+		return nil, serviceNotConfigured("barrier", "barrier: manager not configured")
 	}
 
 	resp, err := s.barrier.Rekey(ctx, int(req.GetThreshold()), int(req.GetShares()))

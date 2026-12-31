@@ -14,15 +14,16 @@
 // Package nodeimage holds what a Kubernetes node image is made of (SPEC row
 // kubernetes-node-image): one Recipe per supported Kubernetes minor, naming
 // the upstream kubelet release and the SHA-256 of its binary for each
-// architecture.
+// architecture; and the kubelet's configuration file, kubeconfig and
+// arguments, rendered from KubeletParams.
 //
 // The supported minors are at most three, consecutive, and none older than
 // OldestMinor. A recipe is data only: it runs nothing and fetches nothing.
 //
 // The recipes are compiled only under the shared `kubernetes` build tag.
-// Without it Recipes and Lookup return ErrNotBuilt; the types, the errors and
-// ParseMinor are the same in both tag states. No Kubernetes module is linked
-// in either.
+// Without it Recipes, Lookup and RenderKubeletConfig return ErrNotBuilt; the
+// types, the errors and ParseMinor are the same in both tag states. No
+// Kubernetes module is linked in either.
 package nodeimage
 
 // Recipe is what the node image of one Kubernetes minor is made of.
@@ -46,4 +47,36 @@ type Artifact struct {
 	URL string
 	// SHA256 is the digest of the binary, 64 lower-case hexadecimal digits.
 	SHA256 string
+}
+
+// KubeletParams is what the kubelet of one node is told. No field has a
+// default: each function refuses an empty value among the fields it uses.
+// A file is named by its absolute path in the guest.
+type KubeletParams struct {
+	// CRIEndpoint is the unix:// endpoint of the node agent's CRI service.
+	CRIEndpoint string
+	// NodeName is the node's name in the cluster, the one its client
+	// certificate is issued for.
+	NodeName string
+	// APIServer is the https URL of the cluster's API server.
+	APIServer string
+	// ClusterCAFile holds the CA certificates that verify the API server and
+	// the clients of the kubelet.
+	ClusterCAFile string
+	// ClientCertFile and ClientKeyFile are the kubelet's client certificate
+	// and key.
+	ClientCertFile string
+	ClientKeyFile  string
+	// ServingCertFile and ServingKeyFile are the kubelet's serving
+	// certificate and key.
+	ServingCertFile string
+	ServingKeyFile  string
+	// ClusterDomain is the cluster's DNS domain, ClusterDNS the IP addresses
+	// of its DNS servers.
+	ClusterDomain string
+	ClusterDNS    []string
+	// ConfigFile is where the output of RenderKubeletConfig is stored,
+	// KubeconfigFile where that of RenderKubeconfig is.
+	ConfigFile     string
+	KubeconfigFile string
 }

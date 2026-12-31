@@ -106,6 +106,13 @@ type Client interface {
 
 	// Health check
 	Ping(ctx context.Context) error
+
+	// Capabilities returns the list the server serves at
+	// GET /api/v1/capabilities, unchanged: every service and every
+	// operation, the disabled ones included with their reason. The server
+	// serves the list over REST only; on any other transport the call
+	// returns ErrCapabilitiesUnsupported.
+	Capabilities(ctx context.Context) ([]Capability, error)
 }
 
 // ServiceClients holds all the gRPC service client interfaces.
