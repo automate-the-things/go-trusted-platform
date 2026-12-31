@@ -3532,50 +3532,7 @@ func (app *App) CompletePlatformIdentity(
 				return nil, err
 			}
 
-			iakCert, err := x509.ParseCertificate(iakDER)
-			if err != nil {
-				return nil, err
-			}
-			idevidCert, err := x509.ParseCertificate(idevidDER)
-			if err != nil {
-				return nil, err
-			}
-
-			// Stage the CA certificates above the IDevID certificate
-			// before anything is stored, as on enrollment.
-			caBundle, err := platformCA.CABundle()
-			if err != nil {
-				return nil, &WrappedError{Msg: "failed to read the CA bundle that issued the IDevID certificate", Err: err}
-			}
-			caCerts, err := provisioning.ParseCertificateChain(caBundle)
-			if err != nil {
-				return nil, &WrappedError{Msg: "failed to parse the CA bundle that issued the IDevID certificate", Err: err}
-			}
-			keptChain, err := app.stageIDevIDChainFrom(idevidCert, caCerts)
-			if err != nil {
-				return nil, err
-			}
-			defer keptChain.Discard()
-
-			// Import the IAK certificate
-			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
-				return nil, err
-			}
-			// Persist to the TPM certificate store: the daemon's IDevID
-			// API surface reads it from there, and its presence is what
-			// marks the platform identity complete on later boots.
-			if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
-			}
-
-			// Import the IDevID certificate
-			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
-				return nil, err
-			}
-			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
-			}
-			if err := keptChain.Commit(); err != nil {
+			if err := app.storeLocalIdentity(ctx, platformCA, iakDER, idevidDER); err != nil {
 				return nil, err
 			}
 

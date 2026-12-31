@@ -28,8 +28,10 @@ import (
 	"time"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/internal/certpath"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
@@ -249,6 +251,61 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 		}
 	}
 	return enrolled.idevid, nil
+}
+
+// storeLocalIdentity stores the IAK and IDevID certificates that platformCA
+// issued, in the CA and in the TPM certificate store, and keeps the CA
+// certificates above the IDevID certificate. The kept chain is replaced only
+// once both certificates are stored.
+func (app *App) storeLocalIdentity(
+	ctx context.Context,
+	platformCA quicbaasca.CACertificateAuthority,
+	iakDER, idevidDER []byte) error {
+
+	iakCert, err := x509.ParseCertificate(iakDER)
+	if err != nil {
+		return err
+	}
+	idevidCert, err := x509.ParseCertificate(idevidDER)
+	if err != nil {
+		return err
+	}
+
+	// Stage the CA certificates above the IDevID certificate
+	// before anything is stored, as on enrollment.
+	caBundle, err := platformCA.CABundle()
+	if err != nil {
+		return &WrappedError{Msg: "failed to read the CA bundle that issued the IDevID certificate", Err: err}
+	}
+	caCerts, err := provisioning.ParseCertificateChain(caBundle)
+	if err != nil {
+		return &WrappedError{Msg: "failed to parse the CA bundle that issued the IDevID certificate", Err: err}
+	}
+	keptChain, err := app.stageIDevIDChainFrom(idevidCert, caCerts)
+	if err != nil {
+		return err
+	}
+	defer keptChain.Discard()
+
+	// Import the IAK certificate
+	if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
+		return err
+	}
+	// Persist to the TPM certificate store: the daemon's IDevID
+	// API surface reads it from there, and its presence is what
+	// marks the platform identity complete on later boots.
+	if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
+		return &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
+	}
+
+	// Import the IDevID certificate
+	if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
+		return err
+	}
+	if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
+		return &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
+	}
+	return keptChain.Commit()
 }
 
 const (

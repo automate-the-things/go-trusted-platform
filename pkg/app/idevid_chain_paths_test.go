@@ -18,11 +18,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -123,17 +127,11 @@ func TestInstallDisklessIdentity_KeepsTheIssuers(t *testing.T) {
 	})
 }
 
-func TestCompletePlatformIdentity_LocalIssueKeepsTheIssuers(t *testing.T) {
-	a := newCAHarness(t)
-	so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
-	require.NoError(t, err)
-	require.NoError(t, a.provisionTPMHierarchies(so))
-	provisionHarnessEKCert(t, a)
-	a.WebServices = nil
-
-	_, err = a.CompletePlatformIdentity(context.Background(), so, user, &AppInitParams{PlatformCA: 1})
-	require.NoError(t, err)
-
+// assertKeptUpToRoot checks that the kept chain starts at the IDevID
+// certificate in the TPM store and ends at the root of the CA of a, each
+// certificate signed by the next.
+func assertKeptUpToRoot(t *testing.T, a *App) {
+	t.Helper()
 	device, err := a.TPM.IDevIDCertificate()
 	require.NoError(t, err)
 	root, err := a.CA.RootCertificate(device)
@@ -144,4 +142,68 @@ func TestCompletePlatformIdentity_LocalIssueKeepsTheIssuers(t *testing.T) {
 	for i, cert := range kept[1:] {
 		assert.NoError(t, kept[i].CheckSignatureFrom(cert))
 	}
+}
+
+// caIssuedCert is a certificate in DER that the CA of a issued for a new key.
+func caIssuedCert(t *testing.T, a *App, cn string) []byte {
+	t.Helper()
+	csr, err := x509.CreateCertificateRequest(rand.Reader,
+		&x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, newChainKey(t))
+	require.NoError(t, err)
+	cert, err := a.CA.SignCSR(context.Background(),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}),
+		&quicbaasca.SignOptions{ValidityDays: 1})
+	require.NoError(t, err)
+	return cert.Raw
+}
+
+// recordingCertTPM stores the identity certificates without the check that they
+// are for the keys of the TPM. Creating the IDevID key of a TPM opens a policy
+// session, which does not run in FIPS-only mode.
+// TestCoverage964_ProvisionPlatformIdentity stores them in a TPM.
+type recordingCertTPM struct {
+	xkmssdk.TrustedPlatformModule
+	iak, idevid *x509.Certificate
+	idevidErr   error
+}
+
+func (r *recordingCertTPM) ProvisionIAKCert(cert *x509.Certificate) error {
+	r.iak = cert
+	return nil
+}
+
+func (r *recordingCertTPM) ProvisionIDevIDCert(cert *x509.Certificate) error {
+	if r.idevidErr != nil {
+		return r.idevidErr
+	}
+	r.idevid = cert
+	return nil
+}
+
+func (r *recordingCertTPM) IDevIDCertificate() (*x509.Certificate, error) {
+	if r.idevid == nil {
+		return nil, errors.New("no IDevID certificate stored")
+	}
+	return r.idevid, nil
+}
+
+func TestStoreLocalIdentity_KeepsTheIssuers(t *testing.T) {
+	a := newCAHarness(t)
+	iak, idevid := caIssuedCert(t, a, "iak"), caIssuedCert(t, a, "idevid")
+	tpm := &recordingCertTPM{TrustedPlatformModule: a.TPM}
+	a.TPM = tpm
+
+	// Runs first: nothing is kept yet that the refusal could leave behind.
+	t.Run("not when the TPM refuses the certificate", func(t *testing.T) {
+		tpm.idevidErr = errors.New("nv full")
+		defer func() { tpm.idevidErr = nil }()
+		require.ErrorIs(t, a.storeLocalIdentity(context.Background(), a.CA, iak, idevid), tpm.idevidErr)
+		assertNoIDevIDChain(t, a.PlatformDir)
+	})
+	t.Run("in order up to the root", func(t *testing.T) {
+		require.NoError(t, a.storeLocalIdentity(context.Background(), a.CA, iak, idevid))
+		assert.Equal(t, iak, tpm.iak.Raw)
+		assert.Equal(t, idevid, tpm.idevid.Raw)
+		assertKeptUpToRoot(t, a)
+	})
 }
