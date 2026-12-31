@@ -28,6 +28,24 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
+func TestPrinter_StartEntry(t *testing.T) {
+	for format, want := range map[OutputFormat]string{
+		OutputFormatJSON:  "",
+		OutputFormatYAML:  "---\n",
+		OutputFormatTable: "",
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			var out bytes.Buffer
+			if err := NewPrinterWithWriter(format, true, &out).StartEntry(); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != want {
+				t.Errorf("StartEntry() wrote %q, want %q", out.String(), want)
+			}
+		})
+	}
+}
+
 func TestNewPrinter_WithColor(t *testing.T) {
 	printer := NewPrinter(OutputFormatTable, false)
 

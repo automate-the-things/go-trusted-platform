@@ -163,7 +163,8 @@ By default, this command fetches the whole log. Use --tail to limit the
 output to the last N entries, and --since and --until to limit it to a time
 range. The log is read in pages, which works over every transport.
 Use --follow to print new entries as they come. It needs the gRPC or the
-Unix socket transport.
+Unix socket transport. A followed log is one JSON object per entry with
+--output json, and one YAML document per entry with --output yaml.
 
 Examples:
   # Get the whole log
@@ -252,9 +253,14 @@ func runLogs(flags *cli.CommonFlags, vmID string, opts *logsOptions) error {
 		if err := checkFollow(base.Client().Protocol()); err != nil {
 			return err
 		}
-		fetch = func(emit func(*computesvc.LogEntry)) error {
-			return followLogs(ctx, grpcClient, vmID, since, opts.tail, emit)
+		emit, err := followPrinter(base.Printer(), flags.OutputFormat)
+		if err != nil {
+			return err
 		}
+		if err := followLogs(ctx, grpcClient, vmID, since, opts.tail, emit); err != nil {
+			return ErrVMOperationFailed{Operation: "logs", ID: vmID, Err: err}
+		}
+		return nil
 	}
 
 	switch flags.OutputFormat {
@@ -313,9 +319,30 @@ func collectAndPrintLogs(printer *cli.Printer, vmID string, fetch func(emit func
 	return printer.Print(result)
 }
 
+// followPrinter gives the function that prints an entry of a followed log as
+// it arrives: one JSON object or one YAML document per entry, or its line.
+func followPrinter(printer *cli.Printer, format cli.OutputFormat) (func(*computesvc.LogEntry) error, error) {
+	switch format {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return func(entry *computesvc.LogEntry) error {
+			if err := printer.StartEntry(); err != nil {
+				return err
+			}
+			return printer.Print(entry)
+		}, nil
+	case cli.OutputFormatTable:
+		return func(entry *computesvc.LogEntry) error {
+			_, err := fmt.Println(entry.Message)
+			return err
+		}, nil
+	default:
+		return nil, cli.ErrInvalidOutputFormat{Format: string(format)}
+	}
+}
+
 // followLogs hands over the log and then each new entry, until the stream
-// ends.
-func followLogs(ctx context.Context, client platformv1.ComputeServiceClient, vmID string, since time.Time, tail uint32, emit func(*computesvc.LogEntry)) error {
+// ends or emit fails.
+func followLogs(ctx context.Context, client platformv1.ComputeServiceClient, vmID string, since time.Time, tail uint32, emit func(*computesvc.LogEntry) error) error {
 	req := &platformv1.GetVMLogsRequest{Id: vmID, Follow: true, TailLines: tail}
 	if !since.IsZero() {
 		req.Since = timestamppb.New(since)
@@ -336,6 +363,8 @@ func followLogs(ctx context.Context, client platformv1.ComputeServiceClient, vmI
 		if entry.GetTimestamp() != nil {
 			out.Timestamp = entry.GetTimestamp().AsTime()
 		}
-		emit(out)
+		if err := emit(out); err != nil {
+			return err
+		}
 	}
 }
