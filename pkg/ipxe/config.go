@@ -192,9 +192,9 @@ type ServerConfig struct {
 	// have them served by the same pxeboot HTTP server. Without
 	// this, the iPXE chainload that reaches the /boot/<name>.ipxe
 	// script succeeds but the subsequent kernel/initrd fetches
-	// return 404 because no handler exists for /data/. Defaults
-	// to InstallsDir's parent when unset (typically "/data").
-	// Set to "" to disable the /data/ endpoint entirely.
+	// return 404 because no handler exists for /data/. Empty
+	// (the default) disables the /data/ endpoint and the watcher
+	// behind /media/status.
 	DataDir string
 
 	// BootFilename is the legacy single-arch boot filename for
