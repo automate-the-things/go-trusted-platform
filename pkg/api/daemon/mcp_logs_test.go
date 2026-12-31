@@ -17,11 +17,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -110,6 +114,150 @@ func TestMCPVMLogs_PageAndTail(t *testing.T) {
 			assert.InDelta(t, len(tt.want), got["count"], 0)
 		})
 	}
+}
+
+func numberedLogLines(from, to int) []string {
+	out := make([]string, 0, to-from)
+	for i := from; i < to; i++ {
+		out = append(out, "line "+strconv.Itoa(i))
+	}
+	return out
+}
+
+func TestMCPVMLogs_DefaultTail(t *testing.T) {
+	const entries = 101
+	orch := &keptVMLog{grpcMockOrchestrator: newGRPCMockOrchestrator()}
+	for _, line := range numberedLogLines(0, entries) {
+		orch.entries = append(orch.entries, compute.LogEntry{Message: line, Source: "serial"})
+	}
+	tools := logTools(t, orch)
+
+	result, err := tools.ExecuteTool(t.Context(), "vm_logs", map[string]interface{}{"vm_id": "vm-1"})
+	require.NoError(t, err)
+	assert.Equal(t, numberedLogLines(1, entries), toolMessages(t, result), "no arguments give the newest 100")
+
+	result, err = tools.ExecuteTool(t.Context(), "vm_logs", map[string]interface{}{"vm_id": "vm-1", "tail_lines": float64(0)})
+	require.NoError(t, err)
+	assert.Equal(t, numberedLogLines(0, entries), toolMessages(t, result), "tail_lines 0 gives every entry")
+}
+
+// errLogReadAgain ends a tail that follows a log that grows.
+var errLogReadAgain = errors.New("the log is read again and again")
+
+// growingVMLog is a VM's log that has gained a full page at every read after
+// the first. Its lines arrive at the time they are first seen, as in the
+// serial log.
+type growingVMLog struct {
+	*grpcMockOrchestrator
+	arrived []time.Time
+	grows   int
+	reads   int
+}
+
+func (o *growingVMLog) ReadVMLogs(_ context.Context, _ string, req compute.VMLogRequest) (*compute.VMLogPage, error) {
+	if o.reads++; o.reads > 10 {
+		return nil, errLogReadAgain
+	}
+	if o.reads > 1 {
+		// Clearly after the time the call takes for its end.
+		at := time.Now().Add(time.Hour)
+		for range o.grows {
+			o.arrived = append(o.arrived, at)
+		}
+	}
+	from := 0
+	if req.Cursor != "" {
+		n, err := strconv.Atoi(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		from = n
+	}
+	limit := len(o.arrived)
+	if !req.Until.IsZero() {
+		limit = sort.Search(limit, func(i int) bool { return o.arrived[i].After(req.Until) })
+	}
+	to := max(from, min(from+req.Lines, limit))
+	page := &compute.VMLogPage{NextCursor: strconv.Itoa(to), End: to >= limit}
+	for i := from; i < to; i++ {
+		page.Entries = append(page.Entries, compute.LogEntry{Timestamp: o.arrived[i], Message: "line " + strconv.Itoa(i), Source: "serial"})
+	}
+	return page, nil
+}
+
+func TestMCPVMLogs_TailOfAGrowingLogEnds(t *testing.T) {
+	const standing = 2*maxLogLines + 10
+	for _, tt := range []struct {
+		name  string
+		grows int
+		tail  int
+		end   bool
+	}{
+		{"a page at every read", maxLogLines, 3, false},
+		{"a page at every read, whole", maxLogLines, 0, false},
+		{"one entry at every read", 1, 3, false},
+		{"no growth", 0, 3, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			orch := &growingVMLog{grpcMockOrchestrator: newGRPCMockOrchestrator(), grows: tt.grows}
+			for range standing {
+				orch.arrived = append(orch.arrived, time.Now())
+			}
+			tools := logTools(t, orch)
+			result, err := tools.ExecuteTool(t.Context(), "vm_logs", map[string]interface{}{"vm_id": "vm-1", "tail_lines": float64(tt.tail)})
+			require.NoError(t, err)
+			from := 0
+			if tt.tail > 0 {
+				from = standing - tt.tail
+			}
+			assert.Equal(t, numberedLogLines(from, standing), toolMessages(t, result))
+			got := result.(map[string]interface{})
+			assert.Equal(t, tt.end, got["end"])
+
+			// A later read from the cursor misses no entry.
+			assert.Equal(t, strconv.Itoa(standing), got["next_cursor"])
+		})
+	}
+}
+
+// growingPodman gains a full page of stdout and a line of stderr after every
+// read of its output.
+type growingPodman struct {
+	*logPodman
+	reads int
+}
+
+func (p *growingPodman) GetContainerLogs(ctx context.Context, id string, follow bool, since *time.Time) (*container.PodmanContainerLogs, error) {
+	if p.reads++; p.reads > 10 {
+		return nil, errLogReadAgain
+	}
+	logs, err := p.logPodman.GetContainerLogs(ctx, id, follow, since)
+	p.stdout += strings.Repeat("later out\n", maxLogLines)
+	p.stderr += "later err\n"
+	return logs, err
+}
+
+func TestMCPContainerLogs_TailOfAGrowingLogEnds(t *testing.T) {
+	backend := &growingPodman{logPodman: &logPodman{started: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}}
+	tools := logTools(t, newContainerLogOrchestrator(t, backend))
+	backend.stdout = strings.Join(numberedLogLines(0, maxLogLines+10), "\n") + "\n"
+	backend.stderr = "bad\n"
+
+	result, err := tools.ExecuteTool(t.Context(), "container_logs", map[string]interface{}{"id": logContainerID, "tail": "2"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"line " + strconv.Itoa(maxLogLines+9), "bad"}, toolMessages(t, result))
+	page := result.(map[string]interface{})
+	assert.Equal(t, true, page["end"])
+
+	// A later read from the cursor misses no entry of either output.
+	result, err = tools.ExecuteTool(t.Context(), "container_logs", map[string]interface{}{"id": logContainerID, "lines": float64(maxLogLines), "cursor": page["next_cursor"]})
+	require.NoError(t, err)
+	later := toolMessages(t, result)
+	require.Len(t, later, maxLogLines)
+	assert.Equal(t, "later out", later[0])
+	result, err = tools.ExecuteTool(t.Context(), "container_logs", map[string]interface{}{"id": logContainerID, "cursor": result.(map[string]interface{})["next_cursor"], "lines": float64(maxLogLines)})
+	require.NoError(t, err)
+	assert.NotContains(t, toolMessages(t, result), "bad", "the entries before the cursor are not given again")
 }
 
 func TestMCPLogs_Refused(t *testing.T) {
