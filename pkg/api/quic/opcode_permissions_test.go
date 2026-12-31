@@ -115,6 +115,8 @@ func TestLookupOperationPermission_CategorySubOpcodes(t *testing.T) {
 		{"vm snapshot get", quicwire.OpVMExtendedCategory, quicwire.OpVMSnapshotGet, OpcodePermission{Resource: "vm", Action: "read"}},
 		{"vm prepare migration", quicwire.OpVMExtendedCategory, quicwire.OpVMPrepareMigration, OpcodePermission{Resource: "vm", Action: "write"}},
 		{"vm finalize migration", quicwire.OpVMExtendedCategory, quicwire.OpVMFinalizeMigration, OpcodePermission{Resource: "vm", Action: "write"}},
+		{"vm logs", quicwire.OpVMExtendedCategory, quicwire.OpVMLogs, OpcodePermission{Resource: "vm", Action: "read"}},
+		{"container logs", quicwire.OpVMExtendedCategory, quicwire.OpContainerLogs, OpcodePermission{Resource: "container", Action: "read"}},
 		{"vm attest", quicwire.OpVMExtendedCategory, quicwire.OpVMAttest, OpcodePermission{Resource: "vm", Action: "read"}},
 		{"vm verify attest", quicwire.OpVMExtendedCategory, quicwire.OpVMVerifyAttest, OpcodePermission{Resource: "vm", Action: "read"}},
 		{"eab revoke", quicwire.OpProvisioningCategory, quicwire.EABSubRevokeCredential, OpcodePermission{Resource: "eab", Action: "write"}},

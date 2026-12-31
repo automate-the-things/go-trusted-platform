@@ -632,6 +632,11 @@ func TestTranslateQUICErrorToGRPC(t *testing.T) {
 			expectedCode: codes.FailedPrecondition,
 		},
 		{
+			name:         "protocol error - out of range",
+			err:          &quicwire.ErrProtocol{Status: quicwire.StatusOutOfRange, Message: "log position is gone"},
+			expectedCode: codes.OutOfRange,
+		},
+		{
 			name:         "protocol error - unknown status",
 			err:          &quicwire.ErrProtocol{Status: 0xFF, Message: "unknown status"},
 			expectedCode: codes.Unknown,

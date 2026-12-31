@@ -15,10 +15,12 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // Compile-time proof that MCPServiceProvider satisfies the optional MCP
@@ -84,18 +86,6 @@ func (m *MCPServiceProvider) vmDiskManager() (compute.VMDiskManager, error) {
 		return nil, ErrVMDiskOpsNotSupported{}
 	}
 	return mgr, nil
-}
-
-// vmLogStreamer returns the compute orchestrator's VM log-streaming capability.
-func (m *MCPServiceProvider) vmLogStreamer() (compute.VMLogStreamer, error) {
-	if m.computeOrchestrator == nil {
-		return nil, ErrVMComputeNotAvailable{}
-	}
-	streamer, ok := m.computeOrchestrator.(compute.VMLogStreamer)
-	if !ok {
-		return nil, ErrVMLogsNotSupported{}
-	}
-	return streamer, nil
 }
 
 // vmMigrator returns the compute orchestrator's VM migration capability.
@@ -179,33 +169,73 @@ func (m *MCPServiceProvider) VMDiskResize(ctx context.Context, vmID, diskID stri
 	return classifyComputeErr(mgr.ResizeDisk(ctx, vmID, diskID, newSizeGB), vmOpsErrToStatus)
 }
 
-// VMLogsSnapshot returns a bounded, non-following snapshot of a VM's serial
-// transcript and QMP lifecycle events. MCP is request/response, so the stream
-// is drained with Follow=false and the (tail-bounded) backlog is collected into
-// the single response.
+// VMLogsSnapshot returns the last tailLines entries of a VM's serial
+// transcript and QMP lifecycle events, and the cursor after them. It reads the
+// log through ReadVMLogs, page by page. Zero or less gives every entry.
 func (m *MCPServiceProvider) VMLogsSnapshot(ctx context.Context, vmID string, tailLines int) (interface{}, error) {
-	streamer, err := m.vmLogStreamer()
+	if m.computeOrchestrator == nil {
+		return nil, ErrVMComputeNotAvailable{}
+	}
+	if _, ok := m.computeOrchestrator.(compute.VMLogReader); !ok {
+		return nil, ErrVMLogsNotSupported{}
+	}
+	if tailLines <= 0 {
+		tailLines = allLogEntries
+	}
+	server := m.ComputeServiceServer()
+	page, err := lastLogEntries(tailLines, func(cursor string) (*platformv1.ReadLogsResponse, error) {
+		return server.ReadVMLogs(ctx, &platformv1.ReadVMLogsRequest{Id: vmID, Lines: maxLogLines, Cursor: cursor})
+	})
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]map[string]interface{}, 0, 64)
-	sink := func(e compute.LogEntry) error {
-		entries = append(entries, map[string]interface{}{
-			"timestamp": e.Timestamp.Format(time.RFC3339Nano),
-			"level":     e.Level,
-			"message":   e.Message,
-			"source":    e.Source,
-		})
-		return nil
-	}
-	if err := streamer.StreamVMLogs(ctx, vmID, compute.VMLogOptions{Follow: false, TailLines: tailLines}, sink); err != nil {
-		return nil, classifyComputeErr(err, vmOpsErrToStatus)
+	entries := make([]map[string]interface{}, 0, len(page.GetEntries()))
+	for _, e := range page.GetEntries() {
+		entry := map[string]interface{}{
+			"level":   e.GetLevel(),
+			"message": e.GetMessage(),
+			"source":  e.GetSource(),
+		}
+		if e.GetTimestamp() != nil {
+			entry["timestamp"] = e.GetTimestamp().AsTime().Format(time.RFC3339Nano)
+		}
+		entries = append(entries, entry)
 	}
 	return map[string]interface{}{
-		"vm_id":   vmID,
-		"entries": entries,
-		"count":   len(entries),
+		"vm_id":       vmID,
+		"entries":     entries,
+		"count":       len(entries),
+		"next_cursor": page.GetNextCursor(),
+		"end":         page.GetEnd(),
 	}, nil
+}
+
+// allLogEntries is the tail that keeps every entry.
+const allLogEntries = -1
+
+// maxLogLines is the most entries a page request may ask for.
+const maxLogLines = 5000
+
+// lastLogEntries reads a log to its end with read, which gives the page at a
+// cursor, and keeps the last tail entries. The answer has the cursor after
+// them.
+func lastLogEntries(tail int, read func(cursor string) (*platformv1.ReadLogsResponse, error)) (*platformv1.ReadLogsResponse, error) {
+	var kept []*platformv1.LogEntry
+	cursor := ""
+	for {
+		page, err := read(cursor)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, page.GetEntries()...)
+		if tail >= 0 && len(kept) > tail {
+			kept = slices.Clone(kept[len(kept)-tail:])
+		}
+		cursor = page.GetNextCursor()
+		if page.GetEnd() {
+			return &platformv1.ReadLogsResponse{Entries: kept, NextCursor: cursor, End: true}, nil
+		}
+	}
 }
 
 // VMMigrate migrates a VM to destinationHost. Cold migration is always
