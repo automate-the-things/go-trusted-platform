@@ -361,11 +361,6 @@ func connectionError(err error) error {
 	return err
 }
 
-// isConnectionLoss reports whether err is a connection that failed or closed.
-func isConnectionLoss(err error) bool {
-	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, ErrConnectionFailed)
-}
-
 // markDisconnected sets the client state to disconnected. Safe to call from
 // the dispatcher goroutine only.
 func (c *Client) markDisconnected() {

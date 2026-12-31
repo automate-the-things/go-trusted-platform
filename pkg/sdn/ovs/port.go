@@ -302,17 +302,17 @@ func (c *Client) ListPorts(ctx context.Context, bridgeName string) ([]*Port, err
 	for _, portUUID := range bridge.Ports {
 		// Select port by UUID
 		rows, err := c.Select(ctx, portTable, []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", portUUID})}, nil)
-		if isConnectionLoss(err) {
-			// Every later read fails too: a partial list would pass for
-			// the whole one.
+		if err != nil {
+			// A partial list would pass for the whole one.
 			return nil, err
 		}
-		if err != nil || len(rows) == 0 {
+		if len(rows) == 0 {
+			// The port was removed after the bridge was read.
 			continue
 		}
 		port, err := parsePort(rows[0])
 		if err != nil {
-			continue
+			return nil, err
 		}
 		ports = append(ports, port)
 	}
