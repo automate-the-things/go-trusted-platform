@@ -15,6 +15,7 @@ package podman
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -245,4 +246,11 @@ func TestOCIRuntimeNotFoundError_ErrorAs(t *testing.T) {
 	var target *OCIRuntimeNotFoundError
 	require.True(t, errors.As(err, &target))
 	assert.Equal(t, "runc", target.Runtime)
+}
+
+func TestWrappedError_Unwrap(t *testing.T) {
+	err := &WrappedError{Msg: "read cgroup", Err: os.ErrNotExist}
+
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, (&WrappedError{Msg: "bare"}).Unwrap())
 }

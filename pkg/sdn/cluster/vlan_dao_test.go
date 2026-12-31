@@ -726,3 +726,51 @@ func TestVLANDAO_ListByPort_StorageError(t *testing.T) {
 	var opErr ErrOperationFailed
 	assert.ErrorAs(t, err, &opErr)
 }
+
+// TestVLANDAO_List_CorruptData verifies corrupt VLAN data is skipped.
+func TestVLANDAO_List_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewVLANDAO(mock, logger, WithVLANRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNVLAN", 1, []byte("bad"))
+
+	ctx := context.Background()
+	vlans, err := dao.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, vlans)
+}
+
+// TestVLANDAO_ListByPort_CorruptData verifies corrupt entries are skipped.
+func TestVLANDAO_ListByPort_CorruptData(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewVLANDAO(mock, logger, WithVLANRequestTimeout(5*time.Second))
+
+	mock.SetData("SDNVLAN", 1, []byte("bad"))
+
+	ctx := context.Background()
+	vlans, err := dao.ListByPort(ctx, "port-1")
+	require.NoError(t, err)
+	assert.Empty(t, vlans)
+}
+
+func TestWithVLANShard(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	defer mock.Stop(context.Background())
+
+	logger := logging.DefaultLogger()
+	dao := NewVLANDAO(mock, logger,
+		WithVLANRequestTimeout(5*time.Second),
+		WithVLANShard(55),
+	)
+	assert.NotNil(t, dao)
+	assert.Equal(t, uint64(55), dao.shardID)
+}

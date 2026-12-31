@@ -191,7 +191,9 @@ func lbErrToGRPC(err error) error {
 		errors.Is(err, loadbalancer.ErrNoBackends),
 		errors.Is(err, loadbalancer.ErrTooManyBackends),
 		errors.Is(err, loadbalancer.ErrInvalidBackend),
-		errors.Is(err, loadbalancer.ErrDuplicateBackend):
+		errors.Is(err, loadbalancer.ErrDuplicateBackend),
+		errors.Is(err, loadbalancer.ErrBackendFamily),
+		errors.Is(err, loadbalancer.ErrBackendInUse):
 		return status.Error(codes.InvalidArgument, err.Error())
 	default:
 		return status.Errorf(codes.Internal, "load balancer operation failed: %v", err)

@@ -80,7 +80,8 @@ mounts none of these routes. Each route speaks the SDK wire contract
   every field present. An RPC error is the standard error envelope, its status
   mapped from the gRPC code as on the TPM routes.
 
-The daemon listener has no console or logs route: they are streams (§5).
+The daemon listener has no route to a console, and none that follows a log:
+they are streams. It serves a log in pages (§5).
 
 ---
 
@@ -370,7 +371,8 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | Prepare migration | `POST /api/v1/compute/migrations/prepare` | `PrepareMigration` | `OpVMPrepareMigration` (`0xD1`) | `vm_migration_prepare` | ✅ |
 | Finalize migration | `POST /api/v1/compute/migrations/{receiverId}/finalize` | `FinalizeMigration` | `OpVMFinalizeMigration` (`0xD2`) | `vm_migration_finalize` | ✅ |
 | VM metrics | `GET /api/v1/compute/vms/{id}/metrics` | `GetVMMetrics` | `OpVMMetrics` (`0xCC`) | `vm_metrics` | ✅ |
-| VM logs | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `vm_logs` | ✅ |
+| VM logs, a page | `GET /api/v1/compute/vms/{id}/logs` | `ReadVMLogs` | `OpVMLogs` (`0xD6`) | `vm_logs` | ✅ |
+| VM logs, followed | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 
 `AttachDisk` takes a disk image. A directory, or a FAT-folder name, is
 InvalidArgument (`ErrSharedFolderRefused`): no guest gets a folder of its host,
@@ -450,7 +452,8 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | Stop container | `POST /api/v1/compute/containers/{id}/stop` | `StopContainer` | `OpContainerStop` (`0xFE`) | `container_stop` | ✅ |
 | Exec in container | `POST /api/v1/compute/containers/{id}/exec` | `ExecContainer` | `OpContainerExec` (`0xCA`) | `container_exec` | ✅ |
 | Container metrics | `GET /api/v1/compute/containers/{id}/metrics` | `GetContainerMetrics` | `OpContainerMetrics` (`0xCB`) | `container_metrics` | ✅ |
-| Container logs | `MISSING` — streaming, §5 | `GetContainerLogs` (server stream) | `OpContainerLogs` (`0xAF`) | `container_logs` | ✅ |
+| Container logs, a page | `GET /api/v1/compute/containers/{id}/logs` | `ReadContainerLogs` | `OpContainerLogs` (`0xAF`) | `container_logs` | ✅ |
+| Container logs, followed | `MISSING` — streaming, §5 | `GetContainerLogs` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 | Attach to container | `MISSING` — streaming, §5 | `AttachContainer` (server stream) | `MISSING` — streaming | `MISSING` | ✅ |
 
 **The daemon reads part of each container request**
@@ -526,12 +529,60 @@ and the reason in `message`. A client therefore echoes Attest VM's
 
 ### Streaming capabilities are transport-limited by design
 
-`AttachVMConsole`, `SendVMConsoleInput`, `AttachContainer`, `GetVMLogs` and
-`GetContainerLogs` are gRPC streams with **no unary equivalent**. The QUIC
-layer's own comment records the decision: *"interactive console and log-follow
-remain streaming-only and daemon-native"*
-(`sdk/go/wire/quicwire/vm_ops_opcodes.go`). These are **not** gaps to close by adding a
-REST route; a console session over request/response is not a console session.
+`AttachVMConsole`, `SendVMConsoleInput`, `AttachContainer`, and the followed
+logs of `GetVMLogs` and `GetContainerLogs` are gRPC streams with **no unary
+equivalent**. The QUIC layer's own comment records the decision: *"The
+interactive console and the log follow remain streaming-only and
+daemon-native"* (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). These are **not**
+gaps to close by adding a REST route; a console session over request/response
+is not a console session.
+
+### Logs are read in pages
+
+`ReadVMLogs` and `ReadContainerLogs` answer one page of a log. Every transport
+calls the same method of the service, so a page is the same on each.
+
+| Argument | Meaning |
+|---|---|
+| `id` | The VM or container; on REST it is in the path |
+| `since` | Leave out entries before this time (RFC 3339 on REST and MCP) |
+| `until` | Leave out entries after this time. A container's log has no line times, so for a container it is InvalidArgument |
+| `lines` | The largest number of entries, 1 to 5,000; `0` or absent is 500; any other number is InvalidArgument |
+| `cursor` | Where the page starts: the `next_cursor` of the page before; empty is the oldest entry |
+| `stdout`, `stderr` | Containers only: the outputs to read; a request that names neither reads both |
+
+The answer has `entries`, `next_cursor` and `end`; REST spells it `nextCursor`.
+An entry has `timestamp`, `level`, `message` and `source`, and holds one line.
+A container's entries have no `timestamp`, and a page gives the lines of stdout
+before those of stderr. Bytes that are not UTF-8 are replaced.
+
+- **Page size.** A page ends at `lines` entries or at 1 MiB, whichever comes
+  first, and always with a whole line. A single line longer than 1 MiB is a page
+  of its own. A short page is therefore not always the last one.
+- **End.** `end` is true when the page reaches the end of what is written now.
+  `next_cursor` is set then too: a later read with it answers what was written
+  since. A last line that is still being written is left out until it ends or
+  the VM or container stops.
+- **Cursor.** It is opaque. A container's cursor belongs to its choice of
+  `stdout`, `stderr` and `since`; with another choice it is InvalidArgument, and
+  so is a cursor that no read returned.
+- **Position gone.** A cursor holds only until the VM or container starts again.
+  One from before that start, or past the end of the log, fails with OutOfRange
+  and the text `log position is gone: the oldest position left is <cursor>`. Go
+  on from the cursor in that text, or without a cursor. REST answers 400, and MCP answers -32603 with the same text.
+
+An unknown VM or container is NotFound. A backend that keeps no log answers
+FailedPrecondition for a VM and Unimplemented for a container.
+
+`ReadVMLogs` takes `vm:read` and `ReadContainerLogs` takes `container:read`
+(§7). The MCP tools also answer the end of a log ([§9](#log-tools)).
+
+The Go SDK reads pages with `ReadVMLogs` and `ReadContainerLogs`
+(`sdk/go/services/compute/client_logs.go`) over every transport, and reports a
+position that is gone as `*ErrLogPositionGone`. The TypeScript SDK has
+`readVMLogs` and `readContainerLogs`
+(`sdk/javascript/src/services/compute-service.ts`).
+`pkg/api/daemon/logs_sdk_parity_test.go` compares the transports.
 
 ---
 
@@ -594,10 +645,10 @@ under two resources:
 
 | Permission | RPCs |
 |---|---|
-| `container:read` | `GetContainer`, `ListContainers`, `GetContainerLogs`, `GetContainerMetrics`, `AttestContainer` |
+| `container:read` | `GetContainer`, `ListContainers`, `ReadContainerLogs`, `GetContainerLogs`, `GetContainerMetrics`, `AttestContainer` |
 | `container:write` | `CreateContainer`, `StartContainer`, `StopContainer`, `ExecContainer`, `AttachContainer` |
 | `container:delete` | `DeleteContainer` |
-| `vm:read` | `GetVM`, `ListVMs`, `GetVMLogs`, `GetVMMetrics`, `ListSnapshots`, `GetSnapshot`, `AttestVM`, `VerifyVMAttestation` |
+| `vm:read` | `GetVM`, `ListVMs`, `ReadVMLogs`, `GetVMLogs`, `GetVMMetrics`, `ListSnapshots`, `GetSnapshot`, `AttestVM`, `VerifyVMAttestation` |
 | `vm:write` | `CreateVM`, `StartVM`, `StopVM`, `RebootVM`, `SuspendVM`, `ResumeVM`, `AttachDisk`, `DetachDisk`, `ResizeDisk`, `CreateSnapshot`, `RestoreSnapshot`, `MigrateVM`, `PrepareMigration`, `FinalizeMigration`, `AttachVMConsole`, `SendVMConsoleInput` |
 | `vm:delete` | `DeleteVM`, `DeleteSnapshot` |
 
@@ -716,6 +767,7 @@ permission of the RPC it calls (`computeRouteScopes`,
 | `0x0A` | `StatusUnavailable` | 503 | Compute not wired into the daemon |
 | `0x0B` | `StatusNotImplemented` | 501 | A container capability the orchestrator does not have |
 | `0x0C` | `StatusFailedPrecondition` | 409 | VM in the wrong state for the verb, no orchestrator, or an orchestrator without the VM capability |
+| `0x0D` | `StatusOutOfRange` | 400 | A log cursor whose position is gone (§5) |
 
 A daemon whose compute orchestrator cannot be built, for instance because its
 binary lacks the provider's build tag (`awscompute`, `azurecompute`,
@@ -829,7 +881,7 @@ The arguments of the snapshot and attestation tools are in §7. The schema of
 | `vm_disk_attach` | `vm_id`, `path` | `disk_id`, `bus`, `size_gb`, `readonly` (false) |
 | `vm_disk_detach` | `vm_id`, `disk_id` | — |
 | `vm_disk_resize` | `vm_id`, `disk_id`, `new_size_gb` | — |
-| `vm_logs` | `vm_id` | `tail_lines` (all lines; 0 also means all; the tool's schema names a default of 100, which the server does not apply) |
+| `vm_logs` | `vm_id` | `tail_lines` (100; 0 means all), or `since`, `until`, `lines` (500), `cursor`; see [Log tools](#log-tools) |
 | `vm_migrate` | `vm_id`, `destination_host` (`host:port` of the destination's gRPC endpoint) | `live` (false), `bandwidth_mbps` (0, no limit) |
 
 ### Container tools
@@ -842,7 +894,7 @@ The arguments of the snapshot and attestation tools are in §7. The schema of
 | `container_remove` | `id` | no effect: `force` |
 | `container_get` | `id` | — |
 | `container_list` | — | `all` (false: running containers only), `limit` (50); no effect: `filters` |
-| `container_logs` | `id` | `stdout` (true), `stderr` (true), `tail` (`"100"`), `timestamps` (false) |
+| `container_logs` | `id` | `stdout` (true), `stderr` (true), `tail` ("100"; "all" means all), `timestamps` (false), or `since`, `until`, `lines` (500), `cursor` in place of `tail`; see [Log tools](#log-tools) |
 | `container_exec` | `id`, `command` | `env` (object), `working_dir`, `tty` (false) |
 | `container_metrics` | `id` | — |
 | `container_attest` | `id` | — |
@@ -857,6 +909,50 @@ The arguments without effect that are objects have these shapes: `mounts` is
 An orchestrator that cannot attest refuses a create with `attest_on_create`, and
 nothing is created. A failed attestation still returns the container, with
 `status.success` false and the cause in `status.message`.
+
+### Log tools
+
+`vm_logs` and `container_logs` read a log in one of two ways:
+
+- **The end of the log.** Without a page argument, `vm_logs` answers the last
+  100 entries, and `container_logs` the last 100 lines. `tail_lines` and `tail`
+  change that number.
+- **A page from the oldest entry.** With `since`, `until`, `lines` or `cursor`,
+  the tool answers what `ReadVMLogs` or `ReadContainerLogs` answers.
+
+A call that has `tail_lines` or `tail` together with a page argument is refused
+as invalid argument.
+
+| Page argument | Meaning |
+|---|---|
+| `since`, `until` | RFC 3339 times; both are inclusive. `until` is refused for a container, whose lines have no times |
+| `lines` | The largest number of entries, 1 to 5,000 (default 500) |
+| `cursor` | The `next_cursor` of the page before; empty is the oldest entry |
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "vm_logs",
+    "arguments": {"vm_id": "vm-1", "lines": 200}
+  }
+}
+```
+
+Both ways answer `entries`, `next_cursor` and `end`. `end` is true when no more
+lines are there now, and a later call with `next_cursor` answers what was written
+since. A page holds at most 1 MiB of lines, so it can be shorter than `lines`
+before the end. The end of a VM's log also has `vm_id` and `count`; that of a
+container also has `logs`, the lines as one string. `timestamps` starts each line
+of `logs` with its time, where the time is known.
+
+A cursor from before the last start of the VM or container answers -32603 with
+the text `log position is gone: the oldest position left is <cursor>`. Go on from
+the cursor in that text.
+
+`vm_logs` needs `vm:read`, and `container_logs` needs `container:read`.
 
 ### MCP errors
 

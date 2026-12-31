@@ -322,13 +322,13 @@ Five gRPC RPCs stream and have **no non-streaming equivalent**:
 - `AttachContainer` → `stream ConsoleOutput`
 - `GetContainerLogs` → `stream LogEntry`
 
-The QUIC layer's own comment records the consequence: *"interactive console and
-log-follow remain streaming-only and daemon-native"*
+The QUIC layer's own comment records the consequence: *"The interactive console
+and the log follow remain streaming-only and daemon-native"*
 (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). A console session is not available over
 REST or MCP, and will not be — it is not a gap to close by adding a route.
 
-A VM's log can be read in pages inside the package: `VMLogReader.ReadVMLogs`
-([§8](#8-observability)). No RPC or route serves it yet.
+A VM's log can be read in pages: `VMLogReader.ReadVMLogs` ([§8](#8-observability)).
+Every transport serves it; see [api.md](api.md) §5.
 
 ## 7. Test strategy
 

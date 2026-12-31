@@ -96,6 +96,41 @@ platform's own registry can also require the node to be attested; see
 
 ---
 
+## Reading a log
+
+```bash
+platformctl compute logs "$VM_ID" --tail 100
+platformctl compute logs "$VM_ID" --follow
+platformctl container logs "$CONTAINER_ID" --tail 100
+```
+
+`--follow` needs the `grpc` or `unix` transport. The other forms work over every
+transport. Reading a VM's log takes `vm:read`, and a container's `container:read`.
+
+A program reads the log in pages, from the oldest line:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+    "https://platform.example.com/api/v1/compute/vms/$VM_ID/logs?lines=1000"
+```
+
+For a container the path is `/api/v1/compute/containers/<id>/logs`. The answer
+has `entries`, `nextCursor` and `end`. Send `nextCursor` back as `cursor` to get
+the next page, until `end` is true. Keep the last cursor: with it, a later read
+answers only what was written since.
+
+A page has 500 lines unless you ask for another number from 1 to 5,000, and at
+most 1 MiB. It can be shorter than you asked, so go by `end` and not by the
+number of lines.
+
+**A cursor holds only until the VM or container starts again.** After that it is
+refused with `log position is gone: the oldest position left is <cursor>`. Go on
+from the cursor in that message.
+
+All arguments are in [api.md](api.md#logs-are-read-in-pages).
+
+---
+
 ## Attesting a workload
 
 VM attestation is on the API, not in the CLI. The VM must be running and have a

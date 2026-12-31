@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,10 +20,7 @@ func (r *exitAfterCommitReceiver) Commit(ctx context.Context) error {
 		return err
 	}
 	_ = r.vm.Stop()
-	deadline := time.Now().Add(10 * time.Second)
-	for r.vm.IsRunning() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	_ = r.vm.Wait() // the process is gone; its error is the signal that ended it
 	return nil
 }
 

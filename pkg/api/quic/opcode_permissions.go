@@ -741,6 +741,8 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.OpVMPrepareMigration:  vmWrite,
 		quicwire.OpVMFinalizeMigration: vmWrite,
 
+		quicwire.OpVMLogs: vmRead,
+
 		quicwire.OpContainerCreate:  containerWrite,
 		quicwire.OpContainerStart:   containerWrite,
 		quicwire.OpContainerStop:    containerWrite,

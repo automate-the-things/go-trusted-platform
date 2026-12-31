@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,13 +92,6 @@ func startService(t *testing.T, name, dataDir string, node *sectionNode) (*ipc.S
 	return server, client
 }
 
-func desiredContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
-	return ctx
-}
-
 // newStateDir is a data directory in which the supervisor created the state
 // directory of the named process, and the path of its desired.json.
 func newStateDir(t *testing.T, name string) (dataDir, file string) {
@@ -132,7 +124,7 @@ func desiredDocument(internal string) *gwstate.DesiredConfig {
 
 func startErrorOf(t *testing.T, client *ipc.Client) string {
 	t.Helper()
-	status, err := client.Status(desiredContext(t))
+	status, err := client.Status(t.Context())
 	require.NoError(t, err)
 	return status.GetStartError()
 }
@@ -143,7 +135,7 @@ func restored(t *testing.T, dataDir string) *gwstate.DesiredConfig {
 	t.Helper()
 	node := &sectionNode{}
 	server, _ := startService(t, "datapath", dataDir, node)
-	require.NoError(t, server.RestoreDesired(desiredContext(t)))
+	require.NoError(t, server.RestoreDesired(t.Context()))
 	return node.holds
 }
 
@@ -159,7 +151,7 @@ func TestService_ReappliesLastDesiredAtStart(t *testing.T) {
 	}
 	server, client := startService(t, "datapath", dataDir, node)
 	first := desiredDocument("192.0.2.5:22")
-	_, err := client.ApplyDesired(desiredContext(t), first)
+	_, err := client.ApplyDesired(t.Context(), first)
 	require.NoError(t, err)
 
 	info, err := os.Stat(file)
@@ -176,21 +168,21 @@ func TestService_ReappliesLastDesiredAtStart(t *testing.T) {
 	// A document that was not applied is not kept.
 	node.onApply = func() error { return errors.New("nat: applier lost netlink") }
 	second := desiredDocument("192.0.2.6:22")
-	_, err = client.ApplyDesired(desiredContext(t), second)
+	_, err = client.ApplyDesired(t.Context(), second)
 	require.Error(t, err)
 	assert.Equal(t, first.NAT, restored(t, dataDir).NAT)
 
 	// One that was replaces the file, and a restore after it changes nothing.
 	node.onApply = nil
-	_, err = client.ApplyDesired(desiredContext(t), second)
+	_, err = client.ApplyDesired(t.Context(), second)
 	require.NoError(t, err)
 	assert.Equal(t, second.NAT, restored(t, dataDir).NAT)
 	require.NoError(t, os.WriteFile(file, []byte("{"), 0o600))
-	require.NoError(t, server.RestoreDesired(desiredContext(t)))
+	require.NoError(t, server.RestoreDesired(t.Context()))
 	assert.Equal(t, second.NAT, node.holds.NAT)
 
 	// One without a section leaves nothing to apply.
-	_, err = client.ApplyDesired(desiredContext(t), &gwstate.DesiredConfig{GatewayID: "gw-test", Version: "rev-none"})
+	_, err = client.ApplyDesired(t.Context(), &gwstate.DesiredConfig{GatewayID: "gw-test", Version: "rev-none"})
 	require.NoError(t, err)
 	assert.Nil(t, restored(t, dataDir))
 
@@ -215,7 +207,7 @@ func TestService_UnreadableDesiredFileIsReported(t *testing.T) {
 			node := &sectionNode{}
 			server, client := startService(t, "datapath", dataDir, node)
 
-			err := server.RestoreDesired(desiredContext(t))
+			err := server.RestoreDesired(t.Context())
 			var kept *ipc.ErrDesiredFile
 			require.ErrorAs(t, err, &kept)
 			assert.Equal(t, file, kept.Path)
@@ -227,7 +219,7 @@ func TestService_UnreadableDesiredFileIsReported(t *testing.T) {
 			assert.Equal(t, content, string(left), "the damaged file stays for the operator")
 
 			desired := desiredDocument("192.0.2.5:22")
-			_, err = client.ApplyDesired(desiredContext(t), desired)
+			_, err = client.ApplyDesired(t.Context(), desired)
 			require.NoError(t, err)
 			assert.Empty(t, startErrorOf(t, client), "the control plane's document replaces the file")
 			assert.Equal(t, desired.NAT, restored(t, dataDir).NAT)
@@ -239,7 +231,7 @@ func TestService_UnreadableDesiredFileIsReported(t *testing.T) {
 		require.NoError(t, os.Mkdir(file, 0o700))
 		node := &sectionNode{}
 		server, client := startService(t, "datapath", dataDir, node)
-		err := server.RestoreDesired(desiredContext(t))
+		err := server.RestoreDesired(t.Context())
 		var kept *ipc.ErrDesiredFile
 		require.ErrorAs(t, err, &kept)
 		assert.Equal(t, "read", kept.Op)
@@ -252,7 +244,7 @@ func TestService_UnreadableDesiredFileIsReported(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte(`{"gateway_id":"gw-test","nat":{}}`), 0o600))
 		refused := errors.New("nat: applier lost netlink")
 		server, client := startService(t, "datapath", dataDir, &sectionNode{onApply: func() error { return refused }})
-		require.ErrorIs(t, server.RestoreDesired(desiredContext(t)), refused)
+		require.ErrorIs(t, server.RestoreDesired(t.Context()), refused)
 		assert.Contains(t, startErrorOf(t, client), refused.Error())
 	})
 
@@ -261,12 +253,12 @@ func TestService_UnreadableDesiredFileIsReported(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Dir(file)))
 		_, client := startService(t, "datapath", dataDir, &sectionNode{})
 		desired := desiredDocument("192.0.2.5:22")
-		_, err := client.ApplyDesired(desiredContext(t), desired)
+		_, err := client.ApplyDesired(t.Context(), desired)
 		require.NoError(t, err, "the document is applied, whether it could be kept or not")
 		assert.Contains(t, startErrorOf(t, client), file)
 
 		require.NoError(t, os.Mkdir(filepath.Dir(file), 0o700))
-		_, err = client.ApplyDesired(desiredContext(t), desired)
+		_, err = client.ApplyDesired(t.Context(), desired)
 		require.NoError(t, err)
 		assert.Empty(t, startErrorOf(t, client), "the same document again writes the file")
 		assert.Equal(t, desired.NAT, restored(t, dataDir).NAT)
@@ -277,7 +269,7 @@ func TestService_VPNKeepsNoPeersOnDisk(t *testing.T) {
 	dataDir, _ := newStateDir(t, "vpn")
 	node := &sectionNode{}
 	_, client := startService(t, "vpn", dataDir, node)
-	_, err := client.ApplyDesired(desiredContext(t), desiredDocument("192.0.2.5:22"))
+	_, err := client.ApplyDesired(t.Context(), desiredDocument("192.0.2.5:22"))
 	require.NoError(t, err)
 	require.NotNil(t, node.holds)
 	require.Len(t, node.holds.VPN.Peers, 1, "the vpn process was given a peer")
@@ -290,13 +282,13 @@ func TestService_VPNKeepsNoPeersOnDisk(t *testing.T) {
 	}))
 	next := &sectionNode{}
 	server, _ := startService(t, "vpn", dataDir, next)
-	require.NoError(t, server.RestoreDesired(desiredContext(t)))
+	require.NoError(t, server.RestoreDesired(t.Context()))
 	assert.Nil(t, next.holds, "a restarted vpn process admits nobody before the control plane says so")
 
 	// The datapath is sent the whole document, and keeps no peer either.
 	datapathDir, file := newStateDir(t, "datapath")
 	_, client = startService(t, "datapath", datapathDir, &sectionNode{})
-	_, err = client.ApplyDesired(desiredContext(t), desiredDocument("192.0.2.5:22"))
+	_, err = client.ApplyDesired(t.Context(), desiredDocument("192.0.2.5:22"))
 	require.NoError(t, err)
 	kept, err := os.ReadFile(file)
 	require.NoError(t, err)
