@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -235,6 +236,91 @@ func TestLogs_ReadsEveryPage(t *testing.T) {
 			var flagErr ErrInvalidLogsFlag
 			require.ErrorAs(t, err, &flagErr)
 			assert.Equal(t, name, flagErr.Flag)
+			assert.Empty(t, srv.reads)
+		})
+	}
+}
+
+// runLogsStderr runs the logs command and gives both of its outputs.
+func runLogsStderr(t *testing.T, flags *cli.CommonFlags, args ...string) (stdout, stderr string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	orig := os.Stderr
+	os.Stderr = file
+	stdout, err = runLogsCommand(t, flags, args...)
+	os.Stderr = orig
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	data, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	return stdout, string(data)
+}
+
+func TestLogs_OnePage(t *testing.T) {
+	type page struct {
+		Entries []struct {
+			Message string `json:"message" yaml:"message"`
+		} `json:"entries" yaml:"entries"`
+		Count      int    `json:"count" yaml:"count"`
+		NextCursor string `json:"next_cursor" yaml:"next_cursor"`
+		End        *bool  `json:"end" yaml:"end"`
+	}
+	for format, decode := range map[cli.OutputFormat]func([]byte, any) error{
+		cli.OutputFormatJSON: json.Unmarshal,
+		cli.OutputFormatYAML: yaml.Unmarshal,
+	} {
+		t.Run(string(format)+" pages join to the whole log", func(t *testing.T) {
+			srv := &logServer{log: logEntries("one", "two", "three")}
+			var got []string
+			cursor := ""
+			for i, end := range []bool{false, true} {
+				out, err := runLogsCommand(t, serveLogs(t, srv, format), "w-1", "--lines", "2", "--cursor", cursor)
+				require.NoError(t, err)
+				require.Len(t, srv.reads, i+1, "one call reads one page")
+				assert.Equal(t, uint32(2), srv.reads[i].GetLines())
+				assert.Equal(t, cursor, srv.reads[i].GetCursor())
+				var p page
+				require.NoError(t, decode([]byte(out), &p))
+				require.NotNil(t, p.End)
+				assert.Equal(t, end, *p.End)
+				assert.Equal(t, len(p.Entries), p.Count)
+				for _, entry := range p.Entries {
+					got = append(got, entry.Message)
+				}
+				cursor = p.NextCursor
+			}
+			assert.Equal(t, []string{"one", "two", "three"}, got)
+		})
+	}
+
+	t.Run("a table keeps the cursor off standard output", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three")}
+		first, note := runLogsStderr(t, embeddedLogs(srv), "w-1", "--lines", "2")
+		assert.Equal(t, "next cursor: 2\n", note)
+		second, note := runLogsStderr(t, embeddedLogs(srv), "w-1", "--cursor", "2")
+		assert.Equal(t, "next cursor: 3\n", note)
+		assert.Equal(t, "one\ntwo\nthree\n", first+second)
+		assert.Len(t, srv.reads, 2)
+	})
+
+	for name, tc := range map[string]struct {
+		flag string
+		args []string
+	}{
+		"lines with tail":    {"tail", []string{"--lines", "2", "--tail", "1"}},
+		"cursor with tail":   {"tail", []string{"--cursor", "2", "--tail", "0"}},
+		"lines with follow":  {"follow", []string{"--lines", "2", "--follow"}},
+		"cursor with follow": {"follow", []string{"--cursor", "2", "--follow"}},
+		"no lines":           {"lines", []string{"--lines", "0"}},
+		"too many lines":     {"lines", []string{"--lines", "5001"}},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			srv := &logServer{}
+			_, err := runLogsCommand(t, embeddedLogs(srv), append([]string{"w-1"}, tc.args...)...)
+			var flagErr ErrInvalidLogsFlag
+			require.ErrorAs(t, err, &flagErr)
+			assert.Equal(t, tc.flag, flagErr.Flag)
 			assert.Empty(t, srv.reads)
 		})
 	}
