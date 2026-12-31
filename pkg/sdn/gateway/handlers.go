@@ -20,11 +20,16 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
@@ -669,24 +674,137 @@ func (b *ribBackend) Healthy() bool { return b.Active() }
 // enables, those this process does not host included: rib removes the routes
 // of every other one at its start.
 func buildRIB(g *Gateway) (backedService, error) {
+	var producers []rib.Producer
+	for _, service := range g.config.EnabledServices() {
+		if p, ok := RouteProducer(service); ok {
+			producers = append(producers, p)
+		}
+	}
+	owner, err := g.newRIB(producers...)
+	if err != nil {
+		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
+	}
+	return &ribBackend{RIB: owner}, nil
+}
+
+// newRIB returns a rib on this gateway's record for the given producers.
+func (g *Gateway) newRIB(producers ...rib.Producer) (*rib.RIB, error) {
 	host := g.config.hostRuntime()
 	cfg := rib.Config{RecordPath: host.RIBRecord, Logger: host.Logger}
-	for _, service := range g.config.EnabledServices() {
-		p, ok := RouteProducer(service)
-		if !ok {
-			continue
-		}
+	for _, p := range producers {
 		producer := rib.ProducerConfig{Producer: p}
 		if p == rib.BGP && g.config.BGP != nil {
 			producer.RestartTime = time.Duration(g.config.BGP.GracefulRestartTime) * time.Second
 		}
 		cfg.Producers = append(cfg.Producers, producer)
 	}
-	owner, err := rib.New(cfg)
-	if err != nil {
-		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
+	return rib.New(cfg)
+}
+
+// sweepsLeftRoutes reports whether this process removes the routes and rules
+// a predecessor's rib left: only a gateway without a rib service does, in its
+// single process or in the supervisor parent. A child leaves it to the parent.
+func (g *Gateway) sweepsLeftRoutes() bool {
+	if slices.Contains(g.config.EnabledServices(), ServiceRIB) {
+		return false
 	}
-	return &ribBackend{RIB: owner}, nil
+	return g.supervises(ServiceRIB) || len(g.config.HostedServices) == 0
+}
+
+// startLeftRoutes runs a rib for the routes and rules a predecessor's rib left
+// when no enabled service produces any. No producer registers with it, so it
+// removes each one's entries at the deadline in the record, and its timer
+// comes back for a deadline that is still to come. Without such an entry in
+// the kernel it starts nothing and writes no record.
+func (g *Gateway) startLeftRoutes() error {
+	if !g.sweepsLeftRoutes() {
+		return nil
+	}
+	host := g.config.hostRuntime()
+	find := g.findLeftRoutes
+	if find == nil {
+		find = kernelHasRIBEntries
+	}
+	left, err := find()
+	if err != nil {
+		// A gateway that uses no routes of rib does not depend on them.
+		host.Logger.Error("gateway: routes and rules left by rib not looked up", slog.Any("error", err))
+		return nil
+	}
+	if !left {
+		return nil
+	}
+	if host.RIBRecord != "" {
+		// The supervisor makes the directory only with its first child.
+		if err := os.MkdirAll(filepath.Dir(host.RIBRecord), 0o700); err != nil {
+			return fmt.Errorf("create the directory of the rib record: %w", err)
+		}
+	}
+	owner, err := g.newRIB(rib.Tunnels, rib.BGP)
+	if err != nil {
+		return err
+	}
+	if err := owner.Start(); err != nil {
+		owner.Close()
+		return err
+	}
+	host.Logger.Info("gateway: no route producer is configured, removing the routes and rules rib left at their deadlines")
+	g.mu.Lock()
+	g.leftRoutes = owner
+	g.mu.Unlock()
+	return nil
+}
+
+// stopLeftRoutes ends the removal startLeftRoutes began. What is not yet
+// removed stays in the kernel and in the record for the next start.
+func (g *Gateway) stopLeftRoutes() {
+	g.mu.Lock()
+	owner := g.leftRoutes
+	g.leftRoutes = nil
+	g.mu.Unlock()
+	if owner != nil {
+		owner.Close()
+	}
+}
+
+// ribDumpAttempts is how often a kernel dump that a change interrupted is read.
+const ribDumpAttempts = 5
+
+// kernelHasRIBEntries reports whether the kernel holds a route or a rule with
+// the protocol number of a rib producer.
+func kernelHasRIBEntries() (bool, error) {
+	// The numbers rib marks the entries of tunnels and bgp with
+	// (pkg/sdn/gateway/rib/producers.go).
+	marked := func(protocol int) bool { return protocol == 240 || protocol == 241 }
+
+	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+		var routes []netlink.Route
+		var err error
+		for range ribDumpAttempts {
+			routes, err = netlink.RouteListFiltered(family,
+				&netlink.Route{Table: unix.RT_TABLE_UNSPEC}, netlink.RT_FILTER_TABLE)
+			if !errors.Is(err, netlink.ErrDumpInterrupted) {
+				break
+			}
+		}
+		if err != nil {
+			return false, fmt.Errorf("list routes: %w", err)
+		}
+		if slices.ContainsFunc(routes, func(r netlink.Route) bool { return marked(int(r.Protocol)) }) {
+			return true, nil
+		}
+	}
+	var rules []netlink.Rule
+	var err error
+	for range ribDumpAttempts {
+		if rules, err = netlink.RuleList(netlink.FAMILY_ALL); !errors.Is(err, netlink.ErrDumpInterrupted) {
+			break
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("list rules: %w", err)
+	}
+	return slices.ContainsFunc(rules, func(r netlink.Rule) bool { return marked(int(r.Protocol)) }), nil
 }
 
 // hostedRoutePoll is how often a producer looks for a new start of a rib

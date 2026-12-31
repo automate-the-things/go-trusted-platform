@@ -110,6 +110,13 @@ type Gateway struct {
 	// active, so the rollback does not see them; Stop finishes them.
 	cleanupPending []string
 
+	// leftRoutes removes what a predecessor's rib left while no enabled
+	// service produces routes; nil when the kernel held nothing.
+	leftRoutes *rib.RIB
+	// findLeftRoutes replaces the look into the kernel for such entries in
+	// tests; nil is kernelHasRIBEntries.
+	findLeftRoutes func() (bool, error)
+
 	// State
 	state     atomic.Uint32
 	startedAt time.Time
@@ -243,7 +250,7 @@ func (g *Gateway) RegisterServiceHandler(handler ServiceHandler) error {
 // one whose rollback Stop fails, is recorded so that Stop finishes it. While
 // such cleanup is pending, the services started earlier (the host firewall
 // among them) and the pipeline stay up until Stop finishes the cleanup.
-func (g *Gateway) Start(ctx context.Context) error {
+func (g *Gateway) Start(ctx context.Context) (err error) {
 	if !g.state.CompareAndSwap(uint32(GatewayStateStopped), uint32(GatewayStateInitializing)) {
 		currentState := GatewayState(g.state.Load())
 		if currentState == GatewayStateRunning || currentState == GatewayStateInitializing {
@@ -273,6 +280,18 @@ func (g *Gateway) Start(ctx context.Context) error {
 			return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "fhrp-sweep", Cause: err}
 		}
 	}
+
+	// Without a route producer there is no rib service, and nothing else
+	// removes the routes and rules a crashed predecessor's rib left.
+	if err := g.startLeftRoutes(); err != nil {
+		g.state.Store(uint32(GatewayStateStopped))
+		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "route-sweep", Cause: err}
+	}
+	defer func() {
+		if err != nil {
+			g.stopLeftRoutes()
+		}
+	}()
 
 	// The base pipeline goes in before any service handler: every datapath
 	// service gates out of table 10, and handler iteration is map-random,
@@ -434,6 +453,8 @@ func (g *Gateway) Stop(ctx context.Context) error {
 	if !g.state.CompareAndSwap(uint32(currentState), uint32(GatewayStateStopping)) {
 		return &ErrInvalidState{Expected: currentState, Actual: GatewayState(g.state.Load())}
 	}
+
+	g.stopLeftRoutes()
 
 	// Close stop channel to signal shutdown
 	g.mu.Lock()

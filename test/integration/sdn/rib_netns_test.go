@@ -343,6 +343,69 @@ func TestRibNetns_UnmarkedEntriesRetired(t *testing.T) {
 	}
 }
 
+// TestRibNetns_LeftEntriesExpireWithoutAProducer starts a gateway that has no
+// route producer over the routes and rules a killed rib left. Those of BGP,
+// whose deadline has passed, go at the start; those of the tunnels go at their
+// deadline while the gateway runs. An operator's entries stay.
+func TestRibNetns_LeftEntriesExpireWithoutAProducer(t *testing.T) {
+	require.Equal(t, 0, os.Geteuid(), "the rib test needs root (NET_ADMIN); run it in the devcontainer")
+	hostNS, _, hh, ph := twoNamespaces(t, "ribl")
+	defer hh.Close()
+	defer ph.Close()
+	link, err := hh.LinkByName("tun0")
+	require.NoError(t, err)
+	const protoBGP = 241
+	for i, protocol := range []int{ribProtoTunnels, protoBGP, unix.RTPROT_STATIC} {
+		require.NoError(t, hh.RouteAdd(&netlink.Route{
+			LinkIndex: link.Attrs().Index, Table: tunTable, Gw: net.ParseIP(tunPeerOuter), Protocol: netlink.RouteProtocol(protocol),
+			Dst: &net.IPNet{IP: net.IPv4(192, 0, 2, byte(i)).To4(), Mask: net.CIDRMask(32, 32)}, Scope: netlink.SCOPE_UNIVERSE,
+		}))
+		rule := netlink.NewRule()
+		rule.Priority, rule.Table, rule.Family, rule.Protocol = 800+i, tunTable, netlink.FAMILY_V4, uint8(protocol)
+		rule.Src = &net.IPNet{IP: net.IPv4(192, 0, 2, byte(i)).To4(), Mask: net.CIDRMask(32, 32)}
+		require.NoError(t, hh.RuleAdd(rule))
+	}
+	// left is the number of routes and rules of each protocol.
+	left := func() map[int]int {
+		held, err := hh.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: tunTable}, netlink.RT_FILTER_TABLE)
+		require.NoError(t, err)
+		rules, err := hh.RuleList(netlink.FAMILY_V4)
+		require.NoError(t, err)
+		count := map[int]int{}
+		for _, r := range held {
+			count[int(r.Protocol)]++
+		}
+		for _, r := range rules {
+			if r.Table == tunTable {
+				count[int(r.Protocol)]++
+			}
+		}
+		return count
+	}
+
+	var ts unix.Timespec
+	require.NoError(t, unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts))
+	now := time.Duration(ts.Nano())
+	const ahead = 5 * time.Second
+	record := filepath.Join(ribDir(t), "rib.json")
+	require.NoError(t, os.WriteFile(record, fmt.Appendf(nil,
+		`{"entries":{"bgp":{"phase":"lost","anchor_usec":1,"deadline_usec":2},"tunnels":{"phase":"lost","anchor_usec":%d,"deadline_usec":%d}}}`,
+		now.Microseconds(), (now+ahead).Microseconds()), 0o600))
+
+	node, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "rib-left", Host: &gateway.HostRuntime{RIBRecord: record}})
+	require.NoError(t, err)
+	inNS(t, hostNS, func() { require.NoError(t, node.Start(t.Context())) })
+	t.Cleanup(func() { require.NoError(t, node.Stop(context.Background())) })
+	atStart := left()
+	assert.Zero(t, atStart[protoBGP], "the deadline of bgp has passed")
+	require.NoError(t, unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts))
+	if time.Duration(ts.Nano()) < now+ahead { // else a slow machine passed the deadline
+		assert.Equal(t, 2, atStart[ribProtoTunnels], "the deadline of tunnels is still to come")
+	}
+	require.Eventually(t, func() bool { return left()[ribProtoTunnels] == 0 }, ribWithin, ribPoll)
+	assert.Equal(t, 2, left()[unix.RTPROT_STATIC], "the operator's route and rule")
+}
+
 func requireUplinkGone(t *testing.T, hh *netlink.Handle) {
 	t.Helper()
 	routes, err := hh.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: tunTable}, netlink.RT_FILTER_TABLE)
