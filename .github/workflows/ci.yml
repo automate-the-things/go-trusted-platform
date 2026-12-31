@@ -1,4 +1,9 @@
 # ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# ci-template v1.94.0, taken ahead of the full catch-up: every merge_group job is
+# hosted, whatever CI_RUNNER_POOL holds, so `balanced` and `self-hosted` steer
+# only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
+# here; the notes on it below describe earlier versions. Cases:
+# pkg/arch/ci_runner_select_test.go.
 # v1.89.2: room for a slow checkout. On a slow path to GitHub a self-hosted
 # checkout alone took 5 to 21 minutes, so a job that checks the repository out
 # on a self-hosted runner gets more than 15 minutes: signatures, lint-gates and
@@ -1104,7 +1109,14 @@ jobs:
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
     # v1.89.1: so too in a merge_group run; v1.89.0's merge queue unit is
     # withdrawn (no overflow, and every job of the group waits for this one).
-    runs-on: ubuntu-latest   # v1.76
+    # v1.95.0, taken ahead of the full catch-up: under
+    # CI_RUNNER_POOL=balanced, the first attempt of a same-repository pull
+    # request's run is placed on a self-hosted unit that carries the pool
+    # label in CI_LIGHT_RUNNER (light, bigdisk or bigdisk-docker) and pr-tier.
+    # An unset or other value, a fork's pull request, a re-run, a push, a
+    # merge group and every other event stay on ubuntu-latest, so a re-run is
+    # the way out when no unit takes the job.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.95.0
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -1464,39 +1476,16 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
-          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
           PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
-          # v1.68 (it replaces v1.67's append): on a merge_group run with
-          # CI_QUEUE_RUNNER_LABEL (QL) set and valid, each self-hosted label
-          # list this step outputs is replaced by the queue label: a
-          # host-Docker list (bigdisk-docker) becomes [self-hosted, linux,
-          # x64, QL-docker], every other self-hosted list [self-hosted, linux,
-          # x64, QL]. The queue units carry those labels, so a queue job runs
-          # only there. A push to main never takes QL: its lists are
-          # v1.66's (main-only or the pool). Unset or empty: unchanged, as in
-          # v1.66 (a label no runner has yet would leave the jobs waiting for
-          # ever). An invalid value: unchanged, with a ::warning. A pull
-          # request and a hosted selection never take it. v1.82: appended
-          # beside the pool label, not in its place; see queued() below.
           # v1.88.0: QEXTRA is the one label this run's self-hosted lists
-          # take beside the pool label: QL on a merge_group run, and
-          # CI_PR_RUNNER_LABEL (PL), under the same rules, on a pull request
-          # or a push. A queue unit also carries the pool label, so without
+          # take beside the pool label: CI_PR_RUNNER_LABEL (PL) on a pull
+          # request or a push. A queue unit also carries the pool label, so without
           # PL it can take a pull request or push job.
           QEXTRA=
           case "$EVENT" in
-            merge_group)
-              if [ -n "${QL:-}" ]; then
-                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
-                  QEXTRA=$QL
-                else
-                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
-                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
-                fi
-              fi ;;
             # v1.88.0: a pull request or push job asks for one more label,
             # which no merge queue unit carries, so it cannot take one.
             pull_request|pull_request_target|push)
@@ -1553,6 +1542,15 @@ jobs:
           }
           if [ "$SERVER" != https://github.com ]; then
             echo "not github.com: each job keeps its forge label (bigdisk, ci-gate); no selection"
+            emit "$HOSTED" "$HOSTED"
+            exit 0
+          fi
+          # v1.94.0, taken ahead of the full catch-up: a merge_group run has
+          # every job hosted, whatever CI_RUNNER_POOL says. It comes before
+          # the value is checked, so no setting of the variable can put a
+          # merge group on a self-hosted runner.
+          if [ "$EVENT" = merge_group ]; then
+            echo "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default, ubuntu-latest, under every CI_RUNNER_POOL value (ci-template v1.94.0)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
