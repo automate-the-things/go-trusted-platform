@@ -697,6 +697,10 @@ export type {
   ContainerMetrics,
   Container,
   LogEntry,
+  LogPageEntry,
+  ReadVMLogsRequest,
+  ReadContainerLogsRequest,
+  ReadLogsResponse,
   CreateVMRequest,
   StartVMRequest,
   StopVMRequest,
@@ -755,6 +759,7 @@ export type {
   AttestContainerRequest,
   AttestContainerResponse,
 } from './types/compute.js';
+export { oldestLogPosition } from './services/compute-service.js';
 
 // IAM types
 export type {
@@ -891,8 +896,12 @@ export type {
   GatewaySnapshotNAT,
   GatewaySnapshotNATUplink,
   GatewaySnapshotPipeline,
+  GatewaySnapshotOverlay,
   ListGatewayStateResponse,
 } from './types/gateway.js';
+
+// Gateway admitted-VTEP type (/api/v1/sdn/gateway/overlay/vteps).
+export type { GatewayAdmittedVTEP } from './types/gateway.js';
 
 // Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
 export type {

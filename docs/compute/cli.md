@@ -35,7 +35,7 @@ The persistent flags of the root command (`pkg/cli/commands/root.go`), precedenc
 **Short-flag shadowing.** `compute list` and `container list` bind `-f` to
 `--filter` and `-l` to `--limit`, while the `create` verbs bind `-l` to
 `--label`. `compute delete` and `container remove` bind `-f` to `--force`, and
-`container logs` binds it to `--follow`.
+`compute logs` and `container logs` bind it to `--follow`.
 `container remove --volumes` has no short form: `-v` is the global
 `--verbose`. **Use long forms in scripts.**
 
@@ -55,6 +55,7 @@ The persistent flags of the root command (`pkg/cli/commands/root.go`), precedenc
 | `resume` | `<vm-id>` | Continue a suspended VM |
 | `delete` | `<vm-id>` | Delete a VM |
 | `migrate` | `<vm-id> --destination <host:port>` | Migrate to another host |
+| `logs` | `<vm-id>` | Get the log of a VM |
 | `attest` | `<vm-id>` | Write the attestation evidence of a running VM |
 | `verify-attestation` | `<vm-id> --evidence <file> --nonce <hex>` | Verify that evidence |
 
@@ -201,6 +202,27 @@ daemons, the source and the destination.
 platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
 ```
 
+### `compute logs`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--follow` | `-f` | bool | `false` | Print new lines as the VM writes them |
+| `--tail` | `-n` | uint32 | `0` | Number of lines from the end; `0` is all |
+| `--since` | | string | | Leave out lines before this RFC 3339 time |
+| `--until` | | string | | Leave out lines after this RFC 3339 time; not with `--follow` |
+
+The command reads the log in pages, up to its end, over every transport.
+`--follow` needs the `grpc` or `unix` transport and is refused on the others.
+The caller needs `vm:read`.
+
+`--output json` and `--output yaml` print `entries` and their `count` once the
+log is read; `table` prints one message per line.
+
+```bash
+platformctl compute logs "$VM_ID" --tail 100
+platformctl compute logs "$VM_ID" --since 2026-10-13T08:00:00Z --until 2026-10-13T09:00:00Z
+```
+
 ### `compute attest`
 
 | Flag | Short | Type | Default | Meaning |
@@ -308,13 +330,19 @@ platformctl container list --output json
 
 ### `container logs`
 
-| Flag | Short | Type | Default |
-|---|---|---|---|
-| `--follow` | `-f` | bool | `false` |
-| `--tail` | `-n` | uint32 | `0` (all lines) |
-| `--timestamps` | `-t` | bool | `false` |
-| `--stdout` | | bool | **`true`** |
-| `--stderr` | | bool | **`true`** |
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--follow` | `-f` | bool | `false` | Print new lines as the container writes them |
+| `--tail` | `-n` | uint32 | `0` | Number of lines from the end; `0` is all |
+| `--since` | | string | | Leave out lines before this RFC 3339 time |
+| `--until` | | string | | An RFC 3339 time. The daemon refuses it: a container's lines have no times |
+| `--timestamps` | `-t` | bool | `false` | With `--follow`, start each line with the time it was read; without it, no line has a time |
+| `--stdout` | | bool | **`true`** | Show stdout |
+| `--stderr` | | bool | **`true`** | Show stderr |
+
+The command reads the log in pages, up to its end, over every transport.
+`--follow` needs the `grpc` or `unix` transport and is refused on the others.
+The caller needs `container:read`.
 
 `--stdout` and `--stderr` both default to **true** — pass `--stdout=false` to
 suppress one; passing `--stdout` alone changes nothing.
@@ -416,7 +444,6 @@ platformctl container attest "$CONTAINER_ID" --pcrs 0,7
 | VM snapshots (create, list, get, delete, restore) | REST, gRPC, QUIC, MCP |
 | Disk attach / detach / resize | REST, gRPC, QUIC, MCP |
 | VM metrics | REST, gRPC, QUIC, MCP |
-| VM logs | gRPC, MCP |
 | Console attach | gRPC streaming only |
 | Two-phase migration (`Prepare` / `Finalize`) | REST, gRPC, QUIC, MCP |
 

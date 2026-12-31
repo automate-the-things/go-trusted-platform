@@ -507,6 +507,10 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX = 22;
   // gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
   SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED = 23;
+  // loadbalancer.ErrBackendFamily.
+  SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY = 24;
+  // loadbalancer.ErrBackendInUse.
+  SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE = 25;
 }
 
 message ServiceRefusal {

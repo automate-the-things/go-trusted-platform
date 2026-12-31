@@ -267,7 +267,7 @@ live in the trusted-platform-console repository. The page, view and spec columns
 name files there; none of them is in this repository.
 
 One row per gRPC operation (`Service.Rpc`) declared in
-`pkg/api/grpc/proto/*.proto`: 532 operations in 36 services.
+`pkg/api/grpc/proto/*.proto`: 534 operations in 36 services.
 [Console calls checked against the server](#console-calls-checked-against-the-server) goes the other way: it checks every call the
 console makes against the routes the server registers.
 
@@ -425,6 +425,7 @@ console makes against the routes the server registers.
 | `ComputeService.AttachVMConsole` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.SendVMConsoleInput` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetVMLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `ComputeService.ReadVMLogs` | `GET /api/v1/compute/vms/{id}/logs` | - | - | - | missing |
 | `ComputeService.GetVMMetrics` | `GET /api/v1/compute/vms/{id}/metrics` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.AttachDisk` | `POST /api/v1/compute/vms/{id}/disks` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.DetachDisk` | `DELETE /api/v1/compute/vms/{id}/disks/{diskId}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
@@ -446,10 +447,20 @@ console makes against the routes the server registers.
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.ExecContainer` | `POST /api/v1/compute/containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.GetContainerLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `ComputeService.ReadContainerLogs` | `GET /api/v1/compute/containers/{id}/logs` | - | - | - | missing |
 | `ComputeService.GetContainerMetrics` | `GET /api/v1/compute/containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.AttestVM` | `POST /api/v1/compute/vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.VerifyVMAttestation` | `POST /api/v1/compute/vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.AttestContainer` | `POST /api/v1/compute/containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
+
+The two log routes answer one page of a log. The query takes `since` and `until`
+(RFC 3339), `lines` and `cursor`, and for a container `stdout` and `stderr`. The
+`payload` of the answer has `entries`, `nextCursor` and `end`. A page has 500
+lines unless `lines` names another number from 1 to 5,000, and at most 1 MiB. A
+cursor whose position is gone answers 400 and names the oldest one left. The
+routes need the `admin` role and, when the session middleware checks scopes,
+`vm:read` for a VM and `container:read` for a container. The rules of a page are
+in [`docs/compute/api.md`](../compute/api.md#logs-are-read-in-pages).
 
 ### ConfigDeliveryService (`configdelivery.proto`)
 
@@ -1044,7 +1055,7 @@ bodies.
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
-| ComputeService | 37 | 28 | 4 | 0 | 5 | 0 | 0 |
+| ComputeService | 39 | 28 | 4 | 2 | 5 | 0 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 | 0 |
 | PlatformDaemon | 16 | 12 | 0 | 0 | 4 | 0 | 0 |
 | DeviceService | 33 | 29 | 0 | 1 | 2 | 0 | 1 |
@@ -1073,7 +1084,7 @@ bodies.
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 | 0 |
-| **Total** | **532** | **324** | **54** | **60** | **53** | **39** | **2** |
+| **Total** | **534** | **324** | **54** | **62** | **53** | **39** | **2** |
 
 ### Proposed slices
 
@@ -1088,7 +1099,7 @@ lists them all under its first item.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 missing: GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 missing: Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 missing: Bootstrap, Join, Leave, GetStatus, ListNodes.
-7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 4 partial: GetContainer, ExecContainer, GetContainerMetrics, AttestContainer.
+7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 2 missing: ReadVMLogs, ReadContainerLogs; 4 partial: GetContainer, ExecContainer, GetContainerMetrics, AttestContainer.
 8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: see item 7.
 9. **ConfigDeliveryService: FulfillSession, Session**: none open.
 10. **PlatformDaemon: Status, Liveness, Readiness, Shutdown, Version, Config…**: none open.

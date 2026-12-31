@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -477,4 +478,98 @@ func dsaPublicKeyDER(t *testing.T) []byte {
 	})
 	require.NoError(t, err)
 	return der
+}
+
+func TestCoverage_KeyIDToEntityID(t *testing.T) {
+	id1 := keyIDToEntityID("dnssec_test_example-com_ksk")
+	id2 := keyIDToEntityID("dnssec_test_example-com_zsk")
+	assert.NotEqual(t, uint64(0), id1)
+	assert.NotEqual(t, id1, id2)
+
+	id3 := keyIDToEntityID("dnssec_test_example-com_ksk")
+	assert.Equal(t, id1, id3)
+}
+
+func TestCoverage_NewQuicBaaSKMSKeyStore_NilClient(t *testing.T) {
+	_, err := NewQuicBaaSKMSKeyStore(nil)
+	assert.ErrorIs(t, err, ErrKeyStoreNil)
+}
+
+func TestCoverage_DnssecAlgorithmToQuicBaaSAlgorithm(t *testing.T) {
+	tests := []struct {
+		name      string
+		algorithm uint8
+		wantAlg   kms.KeyAlgorithm
+		wantErr   bool
+	}{
+		{"RSASHA256", dns.RSASHA256, kms.AlgorithmRSA2048, false},
+		{"RSASHA512", dns.RSASHA512, kms.AlgorithmRSA2048, false},
+		{"ECDSAP256SHA256", dns.ECDSAP256SHA256, kms.AlgorithmECDSAP256, false},
+		{"ECDSAP384SHA384", dns.ECDSAP384SHA384, kms.AlgorithmECDSAP384, false},
+		{"ED25519", dns.ED25519, kms.AlgorithmED25519, false},
+		{"unsupported", 0, 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := dnssecAlgorithmToQuicBaaSAlgorithm(tt.algorithm)
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantAlg, result)
+			}
+		})
+	}
+}
+
+func TestCoverage_QuicbaasAlgorithmToString(t *testing.T) {
+	tests := []struct {
+		name     string
+		alg      kms.KeyAlgorithm
+		expected string
+	}{
+		{"RSA2048", kms.AlgorithmRSA2048, "RSA2048"},
+		{"RSA4096", kms.AlgorithmRSA4096, "RSA4096"},
+		{"ECDSA-P256", kms.AlgorithmECDSAP256, "ECDSA-P256"},
+		{"ECDSA-P384", kms.AlgorithmECDSAP384, "ECDSA-P384"},
+		{"ED25519", kms.AlgorithmED25519, "ED25519"},
+		{"unknown", kms.KeyAlgorithm(255), "UNKNOWN"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := quicbaasAlgorithmToString(tt.alg)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestCoverage_EncodePublicKeyToPEM(t *testing.T) {
+	rsaKey, err := sharedRSAKey()
+	require.NoError(t, err)
+	pemStr, err := encodePublicKeyToPEM(&rsaKey.PublicKey)
+	require.NoError(t, err)
+	assert.Contains(t, pemStr, "BEGIN PUBLIC KEY")
+
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pemStr, err = encodePublicKeyToPEM(&ecdsaKey.PublicKey)
+	require.NoError(t, err)
+	assert.Contains(t, pemStr, "BEGIN PUBLIC KEY")
+
+	ed25519Pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	pemStr, err = encodePublicKeyToPEM(ed25519Pub)
+	require.NoError(t, err)
+	assert.Contains(t, pemStr, "BEGIN PUBLIC KEY")
+}
+
+// quicbaasKMSSigner.Public coverage
+func TestCoverage_QuicbaasKMSSigner_Public(t *testing.T) {
+	rsaKey, err := sharedRSAKey()
+	require.NoError(t, err)
+
+	signer := &quicbaasKMSSigner{publicKey: &rsaKey.PublicKey}
+	assert.Equal(t, &rsaKey.PublicKey, signer.Public())
 }

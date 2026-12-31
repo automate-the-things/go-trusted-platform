@@ -184,9 +184,9 @@ func (p *computeRecordingProvider) ContainerList(context.Context, bool, map[stri
 	return []interface{}{p.record("ContainerList")}, nil
 }
 
-func (p *computeRecordingProvider) ContainerLogs(context.Context, string, bool, bool, bool, string, bool) (string, error) {
+func (p *computeRecordingProvider) ContainerLogs(context.Context, string, bool, bool, bool, string, bool) (*ContainerLogTail, error) {
 	p.record("ContainerLogs")
-	return "log line", nil
+	return &ContainerLogTail{Text: "log line"}, nil
 }
 
 func (p *computeRecordingProvider) ContainerAttest(context.Context, string) (interface{}, error) {

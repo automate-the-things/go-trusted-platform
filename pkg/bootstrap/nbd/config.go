@@ -16,8 +16,11 @@
 package nbd
 
 import (
+	"context"
 	"crypto/tls"
+	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -48,6 +51,28 @@ type Config struct {
 	HandshakeTimeout time.Duration
 	// Logger receives connection outcomes; nil means slog.Default().
 	Logger *slog.Logger
+}
+
+// PeerIdentity names the enrolled node behind conn, for a listener whose
+// transport authenticates its peer below NBD: an IPsec association or a
+// WireGuard tunnel. The name is the node's enrollment hostname, and it must
+// come from what that transport authenticated, never from the address alone.
+//
+// It returns an error for a peer it has no node for. ctx ends with the
+// connection's HandshakeTimeout. conn is not read or written.
+type PeerIdentity func(ctx context.Context, conn net.Conn) (string, error)
+
+// ErrPeerIdentity refuses a connection whose PeerIdentity named no node.
+type ErrPeerIdentity struct {
+	Cause error
+}
+
+func (e ErrPeerIdentity) Error() string {
+	return fmt.Sprintf("nbd: no identity for the peer: %v", e.Cause)
+}
+
+func (e ErrPeerIdentity) Unwrap() error {
+	return e.Cause
 }
 
 // Validate reports the first field the server cannot run with.

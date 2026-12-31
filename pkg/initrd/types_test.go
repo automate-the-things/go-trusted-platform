@@ -194,3 +194,17 @@ func TestConfigValidateNegativeRetryCount(t *testing.T) {
 		t.Errorf("expected default RetryCount 3, got %d", config.RetryCount)
 	}
 }
+
+func TestCov964aRootDevice(t *testing.T) {
+	var nilPlatform *Platform
+	if got := nilPlatform.rootDevice(); got != "" {
+		t.Errorf("nil platform rootDevice = %q, want empty", got)
+	}
+	if got := (&Platform{}).rootDevice(); got != "" {
+		t.Errorf("nil config rootDevice = %q, want empty", got)
+	}
+	p, _ := cov964aPlatform(t, nil, nil)
+	if got := p.rootDevice(); got != p.Config.RootDevice {
+		t.Errorf("rootDevice = %q, want %q", got, p.Config.RootDevice)
+	}
+}

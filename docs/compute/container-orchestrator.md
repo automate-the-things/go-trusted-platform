@@ -137,7 +137,8 @@ Live container RPCs per protocol:
 | Attest (incl. attest-on-create) | `AttestContainer` | `POST .../{id}/attest` | `OpContainerAttest` (0xEC) sub-opcode under compute extended category 0x69 | `container_attest` |
 | Exec | `ExecContainer` | `POST .../{id}/exec` | sub-opcode under category 0x69 | `container_exec` |
 | Metrics | `GetContainerMetrics` | `GET .../{id}/metrics` | sub-opcode under category 0x69 | `container_metrics` |
-| Logs (streaming) | `GetContainerLogs` (server streaming) | no route; `platformd` does not mount one | `OpContainerLogs` (0xAF direct, also via category) | `container_logs` (snapshot) |
+| Logs, a page | `ReadContainerLogs` | `GET .../{id}/logs` | `OpContainerLogs` (0xAF direct, also via category) | `container_logs` |
+| Logs, followed | `GetContainerLogs` (server streaming) | — | — | — |
 
 QUIC note: the direct container opcodes 0xEC and 0xFC-0xFF are shadowed by
 the PXE ranges in the top-level dispatcher, so remote clients send them as

@@ -15,9 +15,14 @@ package quicagent
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,15 +61,51 @@ func TestCopyFromGrowingSourceSendsAnnouncedSize(t *testing.T) {
 	}
 }
 
+// logLines receives each line a slog handler writes; a line that does not fit
+// is dropped.
+type logLines chan string
+
+func (l logLines) Write(p []byte) (int, error) {
+	select {
+	case l <- string(p):
+	default:
+	}
+	return len(p), nil
+}
+
 // A source that ends before its announced size fails with ErrSourceChanged
 // and leaves no destination behind.
 func TestCopyFromShrunkSourceFails(t *testing.T) {
-	// Before connectedPair, so the cleanup stops the agent before it removes
-	// the directory that holds the agent's temporary file.
+	// Before the agent starts, so the cleanup stops the agent before it
+	// removes the directory that holds the agent's temporary file.
 	dst := filepath.Join(t.TempDir(), "staged.img")
-	c := connectedPair(t)
+	ca := newTestCA(t, "test-ca")
+	agentLog := make(logLines, 16)
+	srv, err := NewServer(&tls.Config{
+		Certificates: []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
+		ClientCAs:    ca.pool,
+	}, []string{testDeployerName}, slog.New(slog.NewTextHandler(agentLog, nil)))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx, pc) }()
+	t.Cleanup(func() {
+		cancel()
+		<-served
+		_ = pc.Close()
+	})
+	c := newTestClient(t, pc.LocalAddr().String(), ca, ca)
+	if err := c.Connect(testCtx(t)); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
 	payload := make([]byte, 64<<10)
-	err := c.copyFrom(testCtx(t), bytes.NewReader(payload[:len(payload)/2]), int64(len(payload)), "shrunk.img", dst)
+	err = c.copyFrom(testCtx(t), bytes.NewReader(payload[:len(payload)/2]), int64(len(payload)), "shrunk.img", dst)
 	var changed ErrSourceChanged
 	if !errors.As(err, &changed) {
 		t.Fatalf("copyFrom err = %v; want ErrSourceChanged", err)
@@ -72,7 +113,25 @@ func TestCopyFromShrunkSourceFails(t *testing.T) {
 	if changed.Sent != int64(len(payload)/2) || changed.Announced != int64(len(payload)) {
 		t.Fatalf("ErrSourceChanged = %+v", changed)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// The client resets the stream as soon as the source ends short. The
+	// agent hands every stream it learns of to handleStream, which ends in
+	// one of two ways: the reset interrupts the copy ("operation failed"),
+	// or it arrives before the agent has read the request, so there is no
+	// copy ("bad request frame"). After either line the agent makes no
+	// destination.
+	limit := time.After(10 * time.Second)
+	var logged []string
+	for ended := false; !ended; {
+		select {
+		case line := <-agentLog:
+			logged = append(logged, line)
+			ended = strings.Contains(line, "operation failed") ||
+				strings.Contains(line, "bad request frame")
+		case <-limit:
+			t.Fatalf("the agent did not end the short copy; it logged %q", logged)
+		}
+	}
+	t.Logf("the agent logged %q", logged)
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Fatalf("destination after a shrunk source: stat err = %v; want not exist", err)
 	}

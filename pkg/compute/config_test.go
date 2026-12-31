@@ -253,3 +253,25 @@ func isErrorType(err, target error) bool {
 	// Simple check - in production you'd use errors.Is()
 	return err.Error() != "" && target.Error() != ""
 }
+
+// TestDefaultOrchestratorConfig_Container tests default config for container type
+func TestDefaultOrchestratorConfig_Container(t *testing.T) {
+	config := DefaultOrchestratorConfig(ComputeTypeContainer)
+
+	if config.Type != ComputeTypeContainer {
+		t.Errorf("Expected type Container, got %v", config.Type)
+	}
+
+	// Container type should not have QEMU paths set
+	if config.QEMUBinary != "" {
+		t.Errorf("Expected empty QEMUBinary for container, got %q", config.QEMUBinary)
+	}
+
+	// But should have valid defaults
+	if config.DefaultMemory <= 0 {
+		t.Error("Expected positive DefaultMemory")
+	}
+	if config.DefaultCPUs <= 0 {
+		t.Error("Expected positive DefaultCPUs")
+	}
+}
