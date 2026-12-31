@@ -30,10 +30,10 @@ import (
 
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/bmctest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ntp"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -241,7 +241,7 @@ func TestRegisterNTSCertTarget_SurvivesSecretResolution(t *testing.T) {
 
 	// ProcessSecrets replaces the kms:// URIs with resolved PEM in place.
 	app.NTPConfig.Serve.NTS.CertURI = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
-	app.NTPConfig.Serve.NTS.KeyURI = testutil.GenerateTestKeyPEM(t)
+	app.NTPConfig.Serve.NTS.KeyURI = bmctest.GenerateTestKeyPEM(t)
 
 	app.RegisterNTSCertTarget(context.Background())
 	_, ok := app.certTargets().Get("nts-server")
@@ -351,7 +351,7 @@ func (f *fakeNTPApplier) CheckServeNames(context.Context, ntp.NameResolver) []nt
 // NTPConfig — and that a deployment that cannot happen is a renewal
 // failure, never a silent success.
 func TestDeployNTSMaterial(t *testing.T) {
-	keyPEM := []byte(testutil.GenerateTestKeyPEM(t))
+	keyPEM := []byte(bmctest.GenerateTestKeyPEM(t))
 	certPEM := []byte("-----BEGIN CERTIFICATE-----\nNEW\n-----END CERTIFICATE-----\n")
 	// The enclave wipes the slice it is handed, so each subtest builds its
 	// own from an untouched copy.
@@ -443,7 +443,7 @@ func TestEnclaveNTSKey(t *testing.T) {
 	// regresses to passing the borrow through.
 	t.Run("the stored key outlives the enclave that produced it", func(t *testing.T) {
 		store := newFakeSecretStore()
-		storedKey := testutil.GenerateTestKeyPEM(t)
+		storedKey := bmctest.GenerateTestKeyPEM(t)
 		enclave := memguard.NewMemoryEnclave([]byte(storedKey))
 		meta := map[string]string{"kind": "private-key"}
 

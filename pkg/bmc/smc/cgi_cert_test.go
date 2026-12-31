@@ -33,7 +33,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/bmctest"
 )
 
 // fakeATEN models an X10 ATEN BMC CGI endpoint set. Configurable
@@ -348,7 +348,7 @@ func TestReplace_HappyPath_CookieAuth(t *testing.T) {
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
 
-	key := bmc.NewSecret([]byte(testutil.GenerateTestKeyPEM(t)))
+	key := bmc.NewSecret([]byte(bmctest.GenerateTestKeyPEM(t)))
 	defer key.Destroy()
 	cert := []byte("-----BEGIN CERTIFICATE-----\ndef\n-----END CERTIFICATE-----\n")
 

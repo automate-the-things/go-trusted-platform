@@ -11,7 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package testutil
+// Package bmctest holds the helpers the tests of the BMC packages and of their
+// callers share. It imports nothing of this module, because pkg/bmc may import
+// only its own packages.
+package bmctest
 
 import (
 	"crypto/ecdsa"
@@ -28,11 +31,11 @@ func GenerateTestKeyPEM(t testing.TB) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("testutil: failed to generate a key: %v", err)
+		t.Fatalf("bmctest: failed to generate a key: %v", err)
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		t.Fatalf("testutil: failed to encode the key: %v", err)
+		t.Fatalf("bmctest: failed to encode the key: %v", err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }

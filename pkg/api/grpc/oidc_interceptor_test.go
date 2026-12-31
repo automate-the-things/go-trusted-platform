@@ -24,9 +24,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// contextKey is a typed key for context values to satisfy SA1029.
-type contextKey string
-
 // =============================================================================
 // Error Type Tests
 // =============================================================================

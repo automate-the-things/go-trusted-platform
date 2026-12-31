@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package testutil
+package bmctest
 
 import (
 	"crypto/ecdsa"
