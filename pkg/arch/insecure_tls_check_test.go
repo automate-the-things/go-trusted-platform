@@ -92,6 +92,7 @@ func runInsecureTLSCheck(t *testing.T, dir string) (int, string) {
 }
 
 func TestInsecureTLSCheck(t *testing.T) {
+	t.Parallel()
 	clean := map[string]string{"clean.go": "package a\n"}
 	skipVerify := "package a\n\nvar c = tls.Config{" + skipVerifyLiteral + "}\n"
 	plaintext := "package a\n\nvar c = " + plaintextLiteral + "\n"

@@ -163,7 +163,7 @@ func runTwoLegPull(t *testing.T, step string, env ...string) (a, b pullLeg, stat
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers"), tmp} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, "image-lock.sh"), []byte(twoLegLock), 0o644))
 	stepFile := filepath.Join(dir, "pull.sh")
 	require.NoError(t, os.WriteFile(stepFile, []byte(step), 0o644))
@@ -288,7 +288,7 @@ func TestCIRegistryPushSurvivesTwoProducersOnOneDaemon(t *testing.T) {
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers"), tmp} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, "image-lock.sh"), []byte(twoProducerLock), 0o644))
 	file := func(name string) string { return filepath.Join(dir, name) }
 	require.NoError(t, os.WriteFile(file("push.sh"), []byte(step), 0o644))
@@ -409,13 +409,13 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers"), tmp, home} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "make"), []byte(fakeBuildMake), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "make"), []byte(fakeBuildMake), 0o755))
 	sleep := "#!/usr/bin/env bash\necho \"$*\" >> \"$FAKE_DOCKER_STATE/sleeps\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "sleep"), []byte(sleep), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "sleep"), []byte(sleep), 0o755))
 	for _, h := range []string{"docker-credential-pass", "docker-credential-secretservice"} {
 		helper := "#!/usr/bin/env bash\necho \"" + h + " $* $(cat)\" >> \"$FAKE_DOCKER_STATE/helper-calls\"\n"
-		require.NoError(t, os.WriteFile(filepath.Join(bin, h), []byte(helper), 0o755))
+		require.NoError(t, writeExecutable(filepath.Join(bin, h), []byte(helper), 0o755))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, "image-lock.sh"), []byte(singleLegLock), 0o644))
 	linkDockerConfigHelper(t, dir)
@@ -610,7 +610,7 @@ func runImageLock(t *testing.T, created, holder string, args ...string) (log, st
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers")} {
 		require.NoError(t, os.MkdirAll(d, 0o755))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeRegistryDocker), 0o755))
 	if holder != "" {
 		require.NoError(t, os.WriteFile(filepath.Join(state, "containers", holder), []byte("sha256:0000\n"), 0o644))
 	}

@@ -231,6 +231,7 @@ func TestP2PLegacySourcesWalksEveryModule(t *testing.T) {
 }
 
 func TestNoP2PLegacyStack(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	files := p2pLegacySources(t, root)
 	require.Greater(t, len(files), 100, "the walk must reach the repository's Go sources")
