@@ -99,10 +99,9 @@ type bridgeResource struct {
 
 // tapDevices is what the service does to TAP devices; *netlink.Manager does it.
 type tapDevices interface {
-	CreateTAP(config *netlink.TAPConfig) error
+	CreateTAPWithIndex(config *netlink.TAPConfig) (int, error)
 	GetTAP(name string) (*netlink.TAPInfo, error)
 	SetTAPUp(name string) error
-	DeleteTAP(name string) error
 	DeleteTAPByIndex(name string, index int) error
 }
 
@@ -3105,20 +3104,18 @@ const tapIfindexKey = "tp-tap-ifindex"
 // its interface index.
 func (s *SDNService) createPortTAP(config *platformv1.PortConfig) (int, error) {
 	name := config.GetName()
-	if err := s.netlinkManager.CreateTAP(&netlink.TAPConfig{
+	// The index comes with the creation: a later look-up by name may find
+	// a device that took the name since.
+	index, err := s.netlinkManager.CreateTAPWithIndex(&netlink.TAPConfig{
 		Name:       name,
 		Owner:      0, // root
 		Group:      0, // root
 		MultiQueue: false,
 		Persist:    true,
 		MTU:        int(config.GetMtu()),
-	}); err != nil {
-		return 0, err
-	}
-	tap, err := s.netlinkManager.GetTAP(name)
+	})
 	if err != nil {
-		// No port has the device yet.
-		return 0, errors.Join(err, s.netlinkManager.DeleteTAP(name))
+		return 0, err
 	}
 
 	// Track TAP device under write lock
@@ -3128,7 +3125,7 @@ func (s *SDNService) createPortTAP(config *platformv1.PortConfig) (int, error) {
 
 	// Non-fatal: best-effort TAP interface activation
 	_ = s.netlinkManager.SetTAPUp(name)
-	return tap.Index, nil
+	return index, nil
 }
 
 // tapCleanup is a TAP device this platform created that outlived, or may have
