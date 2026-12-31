@@ -56,8 +56,10 @@ func (r *IDevIDRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer)
 	r.scopeAuthorizer = authorizer
 }
 
-// RegisterChainRoute attaches the certificate chain read. Its scope decides who
-// reads it, not a role, so it is apart from RegisterRoutes.
+// RegisterChainRoute attaches the certificate chain read alone, for a parent
+// router that admits callers by scope and not by role. Call it before
+// RegisterRoutes, which attaches the route too: the first matching route
+// answers.
 //
 //	GET    /api/v1/idevid/chain                    - GetIDevIDChain (idevid:read)
 func (r *IDevIDRouter) RegisterChainRoute(parent *mux.Router) {
@@ -68,10 +70,10 @@ func (r *IDevIDRouter) RegisterChainRoute(parent *mux.Router) {
 	parent.Handle(basePath+"/chain", chain).Methods(http.MethodGet)
 }
 
-// RegisterRoutes attaches the IDevID REST routes that administer the device
-// identity on the parent router. RegisterChainRoute attaches the chain read.
+// RegisterRoutes attaches every IDevID REST route on the parent router.
 //
 //	GET    /api/v1/idevid                          - GetIDevIDInfo
+//	GET    /api/v1/idevid/chain                    - GetIDevIDChain (idevid:read)
 //	POST   /api/v1/idevid/generate                 - GenerateIDevID
 //	GET    /api/v1/idevid/exists                   - HasIDevID
 //	DELETE /api/v1/idevid                          - DeleteIDevID
@@ -92,6 +94,7 @@ func (r *IDevIDRouter) RegisterChainRoute(parent *mux.Router) {
 //	POST   /api/v1/idevid/flush                    - FlushTransientContexts
 //	POST   /api/v1/idevid/activate-credential      - ActivateCredential
 func (r *IDevIDRouter) RegisterRoutes(parent *mux.Router) {
+	r.RegisterChainRoute(parent)
 	sr := parent.PathPrefix(basePath).Subrouter()
 	sr.HandleFunc("", r.handlers.GetIDevIDInfo).Methods("GET")
 	// /info alias matches the sdk/javascript client which calls
