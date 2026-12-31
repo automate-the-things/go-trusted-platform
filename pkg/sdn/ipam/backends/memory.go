@@ -541,6 +541,9 @@ func (m *MemoryBackend) AllocateSpecific(ctx context.Context, req *ipam.Allocati
 				DeviceID: existingAlloc.DeviceID,
 			}
 		}
+		if existingAlloc.Status == ipam.AllocationStatusReserved {
+			return nil, ipam.ErrIPAlreadyAllocated
+		}
 		// Remove expired/released allocation
 		delete(held, req.RequestedIP)
 	}
