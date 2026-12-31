@@ -63,8 +63,71 @@ func TestLicenceCheck_AllowedPasses(t *testing.T) {
 	// The first-party module is listed with the licence found and does not
 	// fail, though AGPL is not allowed.
 	assert.Contains(t, stdout, "first-party: github.com/jeremyhahn/go-first v0.1.0-alpha: licence AGPL-3.0, from testdata/licences/first/LICENSE, shipped: not checked")
-	// A module no package is built from and with no directory is not checked.
-	assert.NotContains(t, stdout+stderr, "example.com/testonly")
+	// A module no package is built from is checked like the others.
+	mods, missing, err := resolvedModules(fixtureSource{}, "testdata/go/allowed")
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	unbuilt := map[string]bool{}
+	for _, m := range mods {
+		unbuilt[m.Path] = m.Unbuilt
+	}
+	assert.Equal(t, map[string]bool{
+		"example.com/mit": false, "example.com/bsd3": false, "example.com/apache": false, "example.com/dual": false,
+		"github.com/jeremyhahn/go-first": false, "example.com/testonly": true,
+	}, unbuilt)
+}
+
+// TestLicenceCheck_UnbuiltModules holds the check to the whole build list: a
+// module no package is built from (a test-only one) is judged by its licence,
+// and one that is not downloaded is a source error.
+func TestLicenceCheck_UnbuiltModules(t *testing.T) {
+	t.Run("licence not allowed", func(t *testing.T) {
+		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/testonly")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "licence-check: example.com/testonly v9.9.9: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, not in the build\n")
+		assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+	})
+	t.Run("not downloaded", func(t *testing.T) {
+		code, stdout, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/testonly-missing")
+
+		assert.Equal(t, exitSource, code)
+		assert.Contains(t, stderr, "example.com/testonly v9.9.9 is in the build list of testdata/go/testonly-missing but has no source directory; run `go mod download all` in testdata/go/testonly-missing")
+		assert.NotContains(t, stdout+stderr, "every dependency")
+	})
+	t.Run("built elsewhere", func(t *testing.T) {
+		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", "testdata/go/testonly", "-build", "testdata/go/testonly-built")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "example.com/testonly v9.9.9: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, build only\n")
+		assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+	})
+}
+
+// TestLicenceCheck_EachSourceIsJudged holds the check to the licence of every
+// source of one name and version, whichever is read first.
+func TestLicenceCheck_EachSourceIsJudged(t *testing.T) {
+	t.Run("lockfile names a package twice", func(t *testing.T) {
+		code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-npm", "testdata/npm/twice/package-lock.json")
+
+		assert.Equal(t, exitProblems, code)
+		assert.Contains(t, stderr, "licence-check: left-pad 1.3.0: licence GPL-3.0-only is not allowed, from testdata/npm/twice/package-lock.json (node_modules/z/node_modules/left-pad), build only\n")
+		assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+	})
+	t.Run("module replaced by two directories", func(t *testing.T) {
+		for name, dirs := range map[string][2]string{
+			"allowed first": {"testdata/go/replaced-mit", "testdata/go/replaced-gpl"},
+			"allowed last":  {"testdata/go/replaced-gpl", "testdata/go/replaced-mit"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				code, _, stderr := runCheck(t, "-allowlist", realAllowlist, "-shipped", dirs[0], "-shipped", dirs[1])
+
+				assert.Equal(t, exitProblems, code)
+				assert.Contains(t, stderr, "licence-check: example.com/forked v1.0.0: licence GPL-3.0 is not allowed, from testdata/licences/gpl3/COPYING, shipped\n")
+				assert.Contains(t, stderr, "FAILED: 1 dependency licence problem(s)")
+			})
+		}
+	})
 }
 
 func TestLicenceCheck_UnlistedLicenceFails(t *testing.T) {
@@ -276,11 +339,11 @@ func TestDetect(t *testing.T) {
 		"BSD-3 or GPL-2.0 reports both": {"BSD 3-clause:\nRedistribution and use in source and binary forms of libx, with\nor without modification, are permitted provided that the following\nconditions are met:\n1. Redistributions of source code must retain any existing copyright\nnotice.\n3. The name of any author may not be used to endorse or promote\nproducts derived from this software.\n\nGNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\nthe GNU Lesser General Public License, version 2.1", []string{"BSD-3-Clause", "GPL-2.0"}},
 		"GPL v2.0 short form":           {"distributed under the terms of the\nGNU General Public License (v2.0 - see below)", []string{"GPL-2.0"}},
 		// A restrictive licence that names an allowed one is not the allowed one.
-		"BUSL names its change licence":     {"Business Source License 1.1\n\nParameters\n\nChange Date: 2030-01-01\nChange License: Apache License, Version 2.0\n", []string{"Apache-2.0", "BUSL-1.1"}},
+		"BUSL names its change licence":     {"Business Source License 1.1\n\nParameters\n\nChange Date: 2030-01-01\nChange License: Apache License, Version 2.0\n", []string{"BUSL-1.1"}},
 		"Commons Clause before MIT":         {"\"Commons Clause\" License Condition v1.0\n\nThe grant of rights under the License will not include the right to Sell the Software.\n\n" + read("testdata/licences/mit/LICENSE"), []string{"Commons-Clause", "MIT"}},
 		"Commons Clause before Apache-2.0":  {"\"Commons Clause\" License Condition v1.0\n\n" + read("testdata/licences/apache/LICENSE.txt"), []string{"Apache-2.0", "Commons-Clause"}},
 		"SSPL":                              {"Server Side Public License\nVERSION 1, OCTOBER 16, 2018", []string{"SSPL-1.0"}},
-		"Elastic License beside Apache-2.0": {"Source code is under the Elastic License 2.0, parts under the\nApache License, Version 2.0", []string{"Apache-2.0", "Elastic-2.0"}},
+		"Elastic License beside Apache-2.0": {"Source code is under the Elastic License 2.0, parts under the\nApache License, Version 2.0", []string{"Elastic-2.0"}},
 		// The plain MPL-2.0 text names the GNU licences and is MPL-2.0 only; a
 		// GNU text that follows it is a licence of the file.
 		"MPL-2.0 plain text":         {mplText, []string{"MPL-2.0"}},
@@ -291,6 +354,49 @@ func TestDetect(t *testing.T) {
 		"no match is unknown":        {"All rights reserved. Do not copy.", []string{licenceUnknown}},
 		"empty file is unknown":      {"", []string{licenceUnknown}},
 		"copyright line not text":    {"Copyright 2021 Apache License Version 2.0 Holders Inc.", []string{licenceUnknown}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, detect(tc.text))
+		})
+	}
+}
+
+// apacheNotice is the notice the Apache-2.0 appendix says to attach.
+const apacheNotice = `Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+`
+
+// TestDetect_Apache accepts Apache-2.0 on its own text or its standard
+// notice; a file that only names it, or that adds other terms, is unknown.
+func TestDetect_Apache(t *testing.T) {
+	data, err := os.ReadFile("testdata/licences/apache/LICENSE.txt")
+	require.NoError(t, err)
+	text := string(data)
+	const lastClause = "\nof your accepting any such warranty or additional liability.\n\nEND OF TERMS AND CONDITIONS\n"
+	cases := map[string]struct {
+		text string
+		want []string
+	}{
+		"own text":                  {text + lastClause, []string{"Apache-2.0"}},
+		"own text with its notice":  {text + lastClause + "\nAPPENDIX: How to apply the Apache License to your work.\n\n" + apacheNotice, []string{"Apache-2.0"}},
+		"standard notice":           {"Copyright 2026 Example\n\n" + apacheNotice, []string{"Apache-2.0"}},
+		"notice as a comment":       {"// " + strings.ReplaceAll(apacheNotice, "\n", "\n// "), []string{"Apache-2.0"}},
+		"notice beside the MIT":     {apacheNotice + "\nPermission is hereby granted, free of charge, to any person obtaining a copy\nThe above copyright notice and this permission notice shall be included", []string{"Apache-2.0", "MIT"}},
+		"restrictive text names it": {"Example Source Licence\n\nYou may not use the Software in production. Earlier releases were\nunder the Apache License, Version 2.0, which does not apply here.\n", []string{licenceUnknown}},
+		"only its name":             {"Apache License, Version 2.0\n", []string{licenceUnknown}},
+		"its title and date only":   {"Terms differ from the Apache License, Version 2.0, January 2004.\n", []string{licenceUnknown}},
+		"notice for one part":       {"Proprietary. Copying the Software is prohibited, except its parser, which is\n" + apacheNotice, []string{licenceUnknown}},
+		"terms after its own text":  {text + lastClause + "\nThe Software may not be offered as a hosted service.\n", []string{licenceUnknown}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

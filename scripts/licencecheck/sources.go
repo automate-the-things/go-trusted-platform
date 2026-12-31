@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -19,6 +20,9 @@ type goModule struct {
 	Dir     string
 	Main    bool
 	Replace *goModule
+	// Unbuilt marks a module of the build list that gives no package to the
+	// build: a test-only or pruned requirement.
+	Unbuilt bool `json:"-"`
 }
 
 // resolved returns the module as the build uses it: a replacement's
@@ -57,7 +61,8 @@ type packageError struct {
 // moduleSource answers the two questions licence-check asks the go command
 // about a module directory.
 type moduleSource interface {
-	// Modules is `go list -m -json all`: the whole build list.
+	// Modules is `go list -m -json all`: the whole build list, with the
+	// directory of every module that is downloaded.
 	Modules(dir string) ([]goModule, error)
 	// Packages is `go list -deps -json ./... tool`: every package the
 	// module's own packages and its tools build from.
@@ -70,8 +75,33 @@ type goCommand struct {
 	tags string
 }
 
-func (g goCommand) Modules(dir string) ([]goModule, error) {
-	out, err := g.run(dir, "list", "-e", "-m", "-json", "all")
+// Modules lists over a copy of go.mod and go.sum with -mod=mod. Without that
+// flag the go command names no directory for a downloaded module whose source
+// has no hash in go.sum, as a module nothing builds from has none; the copy
+// keeps the lines -mod=mod may write out of the module's own files.
+func (g goCommand) Modules(dir string) (mods []goModule, err error) {
+	tmp, err := os.MkdirTemp("", "licencecheck")
+	if err != nil {
+		return nil, &ModuleFileError{Dir: dir, Err: err}
+	}
+	defer func() {
+		if rmErr := os.RemoveAll(tmp); rmErr != nil && err == nil {
+			mods, err = nil, &ModuleFileError{Dir: dir, Err: rmErr}
+		}
+	}()
+	for _, name := range []string{"go.mod", "go.sum"} {
+		data, err := os.ReadFile(filepath.Join(dir, name)) //#nosec G304 -- a module directory the Makefile names
+		if name == "go.sum" && errors.Is(err, os.ErrNotExist) {
+			continue // a module without dependencies has none
+		}
+		if err != nil {
+			return nil, &ModuleFileError{Dir: dir, Err: err}
+		}
+		if err := os.WriteFile(filepath.Join(tmp, name), data, 0o600); err != nil {
+			return nil, &ModuleFileError{Dir: dir, Err: err}
+		}
+	}
+	out, err := g.run(dir, "list", "-e", "-mod=mod", "-modfile="+filepath.Join(tmp, "go.mod"), "-m", "-json", "all")
 	if err != nil {
 		return nil, err
 	}
@@ -123,14 +153,13 @@ func decodeStream[T any](dir string, r io.Reader) ([]T, error) {
 	}
 }
 
-// builtModules returns the modules of the build list that give at least
-// one package to the build, sorted by path, without the main module. A
-// module `go list -m all` names but nothing builds from (a test-only or
-// pruned requirement) is not checked. A built module without a source
-// directory is an error: its licence cannot be read. So is a package that is
+// resolvedModules returns every module of the build list, sorted by path,
+// without the main module. A module that gives no package to the build (a
+// test-only or pruned requirement) is marked Unbuilt. A module without a
+// source directory is an error: its licence cannot be read. So is a package that is
 // neither of a module nor of the standard library: it could not be loaded,
 // and what it belongs to is not known.
-func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
+func resolvedModules(src moduleSource, dir string) ([]goModule, []error, error) {
 	all, err := src.Modules(dir)
 	if err != nil {
 		return nil, nil, err
@@ -141,9 +170,9 @@ func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
 	}
 	byPath := make(map[string]goModule, len(all))
 	for _, m := range all {
+		m.Unbuilt = true
 		byPath[m.Path] = m
 	}
-	used := make(map[string]goModule)
 	var missing []error
 	for _, p := range pkgs {
 		if p.Module == nil {
@@ -156,23 +185,21 @@ func builtModules(src moduleSource, dir string) ([]goModule, []error, error) {
 			}
 			continue
 		}
-		if _, ok := used[p.Module.Path]; ok {
-			continue
-		}
 		m, ok := byPath[p.Module.Path]
 		if !ok {
 			m = *p.Module
 		}
-		used[p.Module.Path] = m
+		m.Unbuilt = false
+		byPath[p.Module.Path] = m
 	}
 	var mods []goModule
-	for _, m := range used {
+	for _, m := range byPath {
 		if m.Main {
 			continue
 		}
 		r := m.resolved()
 		if r.Dir == "" {
-			missing = append(missing, &ModuleNotDownloadedError{ModuleDir: dir, Module: r.Path, Version: r.Version})
+			missing = append(missing, &ModuleNotDownloadedError{ModuleDir: dir, Module: r.Path, Version: r.Version, Unbuilt: r.Unbuilt})
 			continue
 		}
 		mods = append(mods, r)
