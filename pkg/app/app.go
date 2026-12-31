@@ -701,10 +701,11 @@ type App struct {
 
 	// Number of overwrite passes for secure wipe of installer.luks
 	// Options:
-	//   1 = Single random pass + TRIM (NIST SP 800-88, recommended for SSDs)
-	//   3 = DoD 5220.22-M (zeros, ones, random) - for compliance/HDDs
-	//   7 = DoD 5220.22-M ECE (extended) - maximum security
-	// Default: 1 (modern SSD-optimized)
+	//   1 = one random pass, then TRIM
+	//   2 = two random passes, then TRIM
+	//   3 or more = zeros, ones, then random passes, then TRIM
+	// Default: 1, which NIST SP 800-88 Rev. 2 section 3.1.1 calls the clear
+	// method; it needs no further pass.
 	SecureWipePasses int `yaml:"secure-wipe-passes,omitempty" json:"secure_wipe_passes,omitempty" mapstructure:"secure-wipe-passes"`
 
 	// Enable FIDO2 enrollment for LUKS
