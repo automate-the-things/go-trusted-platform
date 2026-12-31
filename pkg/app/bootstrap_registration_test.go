@@ -14,7 +14,9 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -199,6 +201,14 @@ func receiveRegistration(t *testing.T, requests <-chan registrationRequest) regi
 	}
 }
 
+// useServiceStates makes the supervisor answer with out and err.
+func useServiceStates(t *testing.T, out string, err error) {
+	t.Helper()
+	saved := queryServiceStates
+	queryServiceStates = func(context.Context) ([]byte, error) { return []byte(out), err }
+	t.Cleanup(func() { queryServiceStates = saved })
+}
+
 func newTestApp(hostname string) *App {
 	return &App{Hostname: hostname, Logger: logging.DefaultLogger()}
 }
@@ -214,10 +224,11 @@ func TestBootstrapRegistrationSeamDefaults(t *testing.T) {
 		{"dialUDP", dialUDP, net.Dial},
 		{"listInterfaces", listInterfaces, net.Interfaces},
 		{"interfaceAddrs", interfaceAddrs, (*net.Interface).Addrs},
+		{"queryServiceStates", queryServiceStates, rcStatus},
 	}
 	for _, s := range seams {
 		if reflect.ValueOf(s.got).Pointer() != reflect.ValueOf(s.want).Pointer() {
-			t.Errorf("%s does not default to the net package function", s.name)
+			t.Errorf("%s does not have its production default", s.name)
 		}
 	}
 }
@@ -255,9 +266,10 @@ func TestParseDebugSinkFromCmdline_Unreadable(t *testing.T) {
 
 func TestRunBootstrapRegistration_PostsToSink(t *testing.T) {
 	sink, requests := newRegistrationServer(t, http.StatusOK)
+	useServiceStates(t, "", nil)
 	useCmdline(t, "root=/dev/sda1 platform_debug_sink="+sink+"\n")
-	// The dial is the background registration's only seam read; the channel
-	// orders it before the seam is restored.
+	// The background registration reads its seams before it sends the request;
+	// the channel orders the reads before the seams are restored.
 	dialed := make(chan struct{}, 1)
 	useDial(t, func(string, string) (net.Conn, error) {
 		dialed <- struct{}{}
@@ -410,8 +422,57 @@ func TestPrimaryInterfaceInfo(t *testing.T) {
 	}
 }
 
+// TestBootstrapRegistration_NamesOnlyWhatRuns reads the services out of the
+// report the bootstrap server receives.
+func TestBootstrapRegistration_NamesOnlyWhatRuns(t *testing.T) {
+	platformdOnly := map[string]string{"platformd": "running"}
+	tests := []struct {
+		name string
+		out  string
+		err  error
+		want map[string]string
+	}{
+		{
+			name: "no SSH server installed",
+			out:  "networking =  started \nplatformd =  started 00:00:04 (0)\n",
+			want: map[string]string{"networking": "started", "platformd": "started"},
+		},
+		{
+			name: "SSH server runs",
+			out:  "sshd =  started \nplatformd = starting \n",
+			want: map[string]string{"sshd": "started", "platformd": "running"},
+		},
+		{
+			name: "services that do not run",
+			out: "sshd =  stopped \nchronyd =  crashed \ncharon = starting \nlocal = stopping \n" +
+				"gatewayd =  unsupervised \nudev = inactive \nntpd = failed\ncron = scheduled\n",
+			want: platformdOnly,
+		},
+		{name: "malformed lines", out: "sshd\n = started\nsshd =\n\n", want: platformdOnly},
+		{name: "no output", want: platformdOnly},
+		{name: "supervisor cannot be asked", out: "sshd = started\n", err: errors.New("exit status 1"), want: platformdOnly},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useNoRoute(t)
+			useServiceStates(t, tt.out, tt.err)
+			sink, requests := newRegistrationServer(t, http.StatusOK)
+
+			newTestApp("test-node-01").postBootstrapRegistration(sink)
+
+			if len(requests) != 1 {
+				t.Fatalf("server received %d requests, want 1", len(requests))
+			}
+			if got := receiveRegistration(t, requests).reg.Services; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("services = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostBootstrapRegistration_Success(t *testing.T) {
 	usePrimaryInterface(t)
+	useServiceStates(t, "platformd = started\nchronyd = started\n", nil)
 	sink, requests := newRegistrationServer(t, http.StatusOK)
 
 	newTestApp("test-node-01").postBootstrapRegistration(sink)
@@ -441,8 +502,8 @@ func TestPostBootstrapRegistration_Success(t *testing.T) {
 			t.Errorf("registration = (%q, %q, %q), want (test-node-01, %q, %q)",
 				reg.Hostname, reg.IP, reg.MAC, outboundIP, primaryMAC)
 		}
-		if reg.Services["platformd"] != "running" || reg.Services["sshd"] != "running" {
-			t.Errorf("services = %v, want platformd and sshd running", reg.Services)
+		if want := map[string]string{"platformd": "started", "chronyd": "started"}; !reflect.DeepEqual(reg.Services, want) {
+			t.Errorf("services = %v, want %v", reg.Services, want)
 		}
 		if _, err := time.Parse(time.RFC3339, reg.Timestamp); err != nil {
 			t.Errorf("timestamp %q is not RFC3339: %v", reg.Timestamp, err)
@@ -522,8 +583,7 @@ func TestBootstrapRegistrationPayloadFields(t *testing.T) {
 		MAC:       "00:25:90:00:02:aa",
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 		Services: map[string]string{
-			"platformd": "running",
-			"sshd":      "running",
+			"platformd": "started",
 		},
 	}
 
