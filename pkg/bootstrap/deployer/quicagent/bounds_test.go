@@ -113,17 +113,25 @@ func TestCopyFromShrunkSourceFails(t *testing.T) {
 	if changed.Sent != int64(len(payload)/2) || changed.Announced != int64(len(payload)) {
 		t.Fatalf("ErrSourceChanged = %+v", changed)
 	}
-	// The agent logs the failure once its copy has ended: after that it no
-	// longer makes a destination.
+	// The client resets the stream as soon as the source ends short. The
+	// agent hands every stream it learns of to handleStream, which ends in
+	// one of two ways: the reset interrupts the copy ("operation failed"),
+	// or it arrives before the agent has read the request, so there is no
+	// copy ("bad request frame"). After either line the agent makes no
+	// destination.
 	limit := time.After(10 * time.Second)
-	for failed := false; !failed; {
+	var logged []string
+	for ended := false; !ended; {
 		select {
 		case line := <-agentLog:
-			failed = strings.Contains(line, "operation failed")
+			logged = append(logged, line)
+			ended = strings.Contains(line, "operation failed") ||
+				strings.Contains(line, "bad request frame")
 		case <-limit:
-			t.Fatal("the agent did not report the failed copy")
+			t.Fatalf("the agent did not end the short copy; it logged %q", logged)
 		}
 	}
+	t.Logf("the agent logged %q", logged)
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Fatalf("destination after a shrunk source: stat err = %v; want not exist", err)
 	}
