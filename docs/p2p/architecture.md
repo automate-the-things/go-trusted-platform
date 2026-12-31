@@ -48,11 +48,8 @@ the go-quicbaas SDK.
            │ trusted-firmware (device-side verification, secure-world signing)
 ```
 
-The platform embeds go-quicbaas as a library. go-quicbaas reaches go-xkms (every
-operation: keys, the CA, signing, sealing, attestation) and go-qrdb each through
-one client, embedded in its process or as a dedicated cluster over a remote
-transport; the remote form is scheduled after go-quicbaas's current
-dev-complete set. The network's roles
+The platform embeds go-quicbaas as a library, and go-quicbaas embeds go-xkms
+(keys, the CA, signing, sealing, attestation) and go-qrdb. The network's roles
 (cell host, CA issuer, log node, co-signer, gateway) are assigned per node by
 [roles-and-score.md](roles-and-score.md), whichever way a node runs them.
 

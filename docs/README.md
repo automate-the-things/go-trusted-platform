@@ -5,7 +5,7 @@
 
 > Complete documentation for the Zero-Trust Trusted Computing Platform
 
-The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The layers and the workload model are drawn in [kubernetes/architecture.md](kubernetes/architecture.md#3-layers).
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore). A deployment grows by adding nodes to its one cluster; go-qrdb places a tenant's data on the nodes its policy names, and a dedicated key machine is a key store that go-xkms reaches by KMIP. The layers and the workload model are drawn in [kubernetes/architecture.md](kubernetes/architecture.md#3-layers).
 
 ## Feature folders — start here
 
