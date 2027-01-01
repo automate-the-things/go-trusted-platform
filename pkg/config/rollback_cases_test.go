@@ -46,21 +46,37 @@ type crashCase struct {
 }
 
 var crashCases = []crashCase{
+	{"store/nothing made", "store", "make directory above", "the next start makes both directories and a snapshot put there stays", false},
+	{"store/first level made", "store", "make store", "the next start makes the other directory and a snapshot put there stays", false},
+	{"store/directories made", "store", "sync directory above", "the next start syncs both names and a snapshot put there stays", false},
+	{"store/store directory synced into its parent", "store", "sync root", "the next start syncs both names and a snapshot put there stays", false},
+	{"store/returned", "store", "", "a snapshot put there stays", true},
 	{"put/file made", "put", "access of new file", "the snapshot is not there", false},
 	{"put/file written", "put", "sync new file", "the snapshot is not there", false},
 	{"put/file synced", "put", "close new file", "the snapshot is not there", false},
 	{"put/file closed", "put", "rename to snapshot", "the snapshot is not there", false},
 	{"put/file renamed", "put", "sync store", "the snapshot is whole, or not there after a loss of power", false},
 	{"put/returned", "put", "", "the snapshot is whole", true},
+	{"delete/nothing done", "delete", "remove snapshot", "the snapshot is whole", false},
+	{"delete/file removed", "delete", "sync store", "the snapshot is not there, or whole after a loss of power", false},
+	{"delete/returned", "delete", "", "the snapshot is not there", true},
 }
 
 var crashTests = map[string]func(*testing.T, crashCase){
-	"put/file made":    putCrash(false, false),
-	"put/file written": putCrash(false, false),
-	"put/file synced":  putCrash(false, false),
-	"put/file closed":  putCrash(false, false),
-	"put/file renamed": putCrash(true, false),
-	"put/returned":     putCrash(true, true),
+	"store/nothing made":                           storeCrash,
+	"store/first level made":                       storeCrash,
+	"store/directories made":                       storeCrash,
+	"store/store directory synced into its parent": storeCrash,
+	"store/returned":                               storeCrash,
+	"put/file made":                                putCrash(false, false),
+	"put/file written":                             putCrash(false, false),
+	"put/file synced":                              putCrash(false, false),
+	"put/file closed":                              putCrash(false, false),
+	"put/file renamed":                             putCrash(true, false),
+	"put/returned":                                 putCrash(true, true),
+	"delete/nothing done":                          putCrash(true, true),
+	"delete/file removed":                          putCrash(false, true),
+	"delete/returned":                              putCrash(false, false),
 }
 
 // raceCase is another writer or reader at a moment of an operation.
@@ -218,6 +234,23 @@ func TestRollbackCases_EachStepHasALine(t *testing.T) {
 // crashOperations holds the operations of the crash cases. Each prepares the
 // disk and returns the operation to run.
 var crashOperations = map[string]func(*crashDisk) func() error{
+	"store": func(d *crashDisk) func() error {
+		above := filepath.Join(d.root, "state")
+		root := filepath.Join(above, "snapshots")
+		d.names[d.root], d.names[above], d.names[root] = "root", "directory above", "store"
+		return func() error {
+			_, err := NewFileSnapshotStore(root)
+			return err
+		}
+	},
+	"delete": func(d *crashDisk) func() error {
+		root := filepath.Join(d.root, "snapshots")
+		store, err := NewFileSnapshotStore(root)
+		require.NoError(d.t, err)
+		require.NoError(d.t, store.Put(&Snapshot{ID: "one", FileContent: []byte("a: 1\n")}))
+		d.names[root], d.names[store.pathFor("one")] = "store", "snapshot"
+		return func() error { return store.Delete("one") }
+	},
 	"put": func(d *crashDisk) func() error {
 		root := filepath.Join(d.root, "snapshots")
 		store, err := NewFileSnapshotStore(root)
@@ -228,8 +261,27 @@ var crashOperations = map[string]func(*crashDisk) func() error{
 	},
 }
 
-// putCrash checks what a store finds after a crash of Put: the process ended,
-// and the power was lost.
+// storeCrash checks that a snapshot put after the crash survives a loss of
+// power, when the directory that an earlier start made is used.
+func storeCrash(t *testing.T, line crashCase) {
+	d := crash(t, line)
+	d.stop, d.on = "", true
+	store, err := NewFileSnapshotStore(filepath.Join(d.root, "state", "snapshots"))
+	if line.told {
+		// The directories stay without the help of another start.
+		store, err = &FileSnapshotStore{root: filepath.Join(d.root, "state", "snapshots")}, nil
+	}
+	require.NoError(t, err)
+	require.NoError(t, store.Put(&Snapshot{ID: "one", FileContent: []byte("a: 1\n")}))
+	after, err := NewFileSnapshotStore(filepath.Join(d.powerLost(), "state", "snapshots"))
+	require.NoError(t, err)
+	snap, err := after.Get("one")
+	require.NoError(t, err)
+	assert.Equal(t, "a: 1\n", string(snap.FileContent))
+}
+
+// putCrash checks what a store finds after a crash of Put or Delete: the
+// process ended, and the power was lost.
 func putCrash(afterExit, afterPowerLoss bool) func(*testing.T, crashCase) {
 	return func(t *testing.T, line crashCase) {
 		d := crash(t, line)
@@ -311,9 +363,17 @@ func (d *crashDisk) name(path string) string {
 
 func (d *crashDisk) replaceSteps() {
 	origSync, origClose, origRename, origSyncDir, origACL, origChown := syncFile, closeFile, renameFile, syncDir, setACL, chownFile
+	origMake, origRemove := makeDir, removeFile
 	d.t.Cleanup(func() {
 		syncFile, closeFile, renameFile, syncDir, setACL, chownFile = origSync, origClose, origRename, origSyncDir, origACL, origChown
+		makeDir, removeFile = origMake, origRemove
 	})
+	makeDir = func(dir string, perm os.FileMode) error {
+		return d.step("make "+d.name(dir), func() error { return origMake(dir, perm) })
+	}
+	removeFile = func(path string) error {
+		return d.step("remove "+d.name(path), func() error { return origRemove(path) })
+	}
 	setACL = func(f *os.File, acl []byte) error {
 		return d.step("access of "+d.name(f.Name()), func() error { return origACL(f, acl) })
 	}
@@ -333,6 +393,10 @@ func (d *crashDisk) replaceSteps() {
 		return d.step("rename to "+d.name(to), func() error { return origRename(from, to) })
 	}
 	syncDir = func(dir string) error {
+		if rel, err := filepath.Rel(d.root, dir); err != nil || strings.HasPrefix(rel, "..") {
+			// A directory above those of the case.
+			return origSyncDir(dir)
+		}
 		return d.step("sync "+d.name(dir), func() error {
 			d.syncedDir(dir)
 			return origSyncDir(dir)

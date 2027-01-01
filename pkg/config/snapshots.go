@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+	"golang.org/x/sys/unix"
 )
 
 // Snapshot captures the full merged Viper configuration at a point in
@@ -94,10 +95,103 @@ func NewFileSnapshotStore(root string) (*FileSnapshotStore, error) {
 	if root == "" {
 		return nil, ErrInvalidSnapshotConfig{Field: "root", Reason: "cannot be empty"}
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if err := makeDirectory(root); err != nil {
 		return nil, &WrappedError{Msg: fmt.Sprintf("config: mkdir snapshots %s", root), Err: err}
 	}
 	return &FileSnapshotStore{root: root}, nil
+}
+
+// makeDir makes one directory; a test replaces it to record it.
+var makeDir = os.Mkdir
+
+// makeDirectory makes the directory dir and the missing ones above it, with
+// mode 0700. When it returns nil, the name of each directory on the way to dir
+// is on stable storage, so what is later written and synced below dir cannot
+// be lost with one of them.
+//
+// It syncs the directories above an existing one too: an earlier start can
+// have made it and ended before the sync. One that this process can neither
+// sync nor write to is left out, as it cannot have made a name there. When the
+// sync fails, the directories made here are removed again.
+func makeDirectory(dir string) error {
+	var missing []string
+	for p := dir; ; p = pathAbove(p) {
+		info, err := os.Stat(p)
+		if err == nil && !info.IsDir() {
+			return &os.PathError{Op: "mkdir", Path: p, Err: syscall.ENOTDIR}
+		}
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, p)
+	}
+	var made []string
+	for i := len(missing) - 1; i >= 0; i-- {
+		err := makeDir(missing[i], 0o700)
+		if err == nil {
+			made = append(made, missing[i])
+			continue
+		}
+		// Another process can have made it meanwhile.
+		if info, serr := os.Stat(missing[i]); serr != nil || !info.IsDir() {
+			return errors.Join(err, removeDirectories(made))
+		}
+	}
+	err := syncNames(dir, len(missing))
+	if err != nil {
+		return errors.Join(err, removeDirectories(made))
+	}
+	return nil
+}
+
+// syncNames syncs the directories that hold the names on the way to dir, the
+// nearest first. It fails when one of the first required ones, or one that this
+// process can write to, cannot be synced.
+func syncNames(dir string, required int) error {
+	// The names are those of the directories themselves, not of the symbolic
+	// links that lead to them.
+	p, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if p, err = filepath.Abs(p); err != nil {
+		return err
+	}
+	for n := 0; p != filepath.Dir(p); n++ {
+		p = filepath.Dir(p)
+		err := syncDir(p)
+		if err != nil && (n < required || unix.Access(p, unix.W_OK) == nil) {
+			return err
+		}
+	}
+	return nil
+}
+
+// pathAbove is path without its last element. Unlike filepath.Dir it does not
+// clean the path, which would name another directory when a symbolic link comes
+// before "..".
+func pathAbove(path string) string {
+	path = strings.TrimRight(path, "/")
+	last := strings.LastIndexByte(path, '/')
+	if last < 0 {
+		return "."
+	}
+	if path = strings.TrimRight(path[:last], "/"); path == "" {
+		return "/"
+	}
+	return path
+}
+
+// removeDirectories removes the directories, the last one first.
+func removeDirectories(dirs []string) error {
+	var errs []error
+	for i := len(dirs) - 1; i >= 0; i-- {
+		errs = append(errs, os.Remove(dirs[i]))
+	}
+	return errors.Join(errs...)
 }
 
 // storedSnapshot is the document FileSnapshotStore writes: the snapshot and
@@ -218,15 +312,22 @@ func readSummary(path string, size int64) (SnapshotSummary, error) {
 	}, nil
 }
 
-// Delete removes a snapshot.
+// Delete removes a snapshot. It returns nil only when the removal is on stable
+// storage.
 func (s *FileSnapshotStore) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.Remove(s.pathFor(id)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return ErrSnapshotNotFound{ID: id}
-		}
+	err := removeFile(s.pathFor(id))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	// A snapshot that is not there can be one whose deletion ended before this
+	// sync.
+	if serr := syncDir(s.root); serr != nil && !errors.Is(serr, os.ErrNotExist) {
+		return serr
+	}
+	if err != nil {
+		return ErrSnapshotNotFound{ID: id}
 	}
 	return nil
 }
@@ -416,6 +517,7 @@ var (
 	syncFile   = (*os.File).Sync
 	closeFile  = (*os.File).Close
 	renameFile = os.Rename
+	removeFile = os.Remove
 	syncDir    = syncDirectory
 )
 
