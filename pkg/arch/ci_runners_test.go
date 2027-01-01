@@ -294,6 +294,27 @@ func readCI(t *testing.T) []byte {
 	return b
 }
 
+// TestCIGateHasNoToken requires `permissions: {}` on the ci-gate job. The job
+// reads the results of the jobs it needs and nothing else, so its token
+// carries no right, whatever the workflow grants.
+func TestCIGateHasNoToken(t *testing.T) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(readCI(t), &doc); err != nil || len(doc.Content) == 0 {
+		t.Fatalf("parse ci.yml: %s", errString(err))
+	}
+	gate := mapValue(mapValue(doc.Content[0], "jobs"), "ci-gate")
+	if gate == nil {
+		t.Fatal("ci.yml has no ci-gate job")
+	}
+	perms := mapValue(gate, "permissions")
+	if perms == nil {
+		t.Fatal("ci-gate has no permissions key, so it takes the workflow's; want permissions: {}")
+	}
+	if perms.Kind != yaml.MappingNode || len(perms.Content) != 0 {
+		t.Errorf("ci-gate permissions = %q with %d nodes, want {}", perms.Value, len(perms.Content))
+	}
+}
+
 // TestCIRunsHostedFirst holds the runner rule on ci.yml: every job runs on
 // hostedRunner, or on one self-hosted label whose runs-on line carries a
 // categorised waiver.

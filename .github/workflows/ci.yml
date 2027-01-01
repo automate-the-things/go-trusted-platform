@@ -6063,6 +6063,7 @@ jobs:
 
   ci-gate:
     timeout-minutes: 10
+    permissions: {}   # the job uses no token: it reads the needs results only
     name: CI Gate
     # Never add a checkout or a `uses:` step here: the gate reads only its
     # needs' results. Runner (ruling 999, which ends CA m2475 (2h)'s bigdisk
