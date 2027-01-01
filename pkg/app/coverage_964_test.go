@@ -191,7 +191,7 @@ func TestCoverage964_ProvisionPlatformIdentity(t *testing.T) {
 	require.NotNil(t, attrs)
 	require.True(t, platformIdentityComplete(a.TPM), "the IAK and IDevID certificates are in the TPM store")
 	require.Contains(t, a.WebServiceKeyAttributes, "web")
-
+	assertKeptUpToRoot(t, a)
 }
 
 func TestCoverage964_ServiceRegistry(t *testing.T) {
@@ -206,6 +206,19 @@ func TestCoverage964_ServiceRegistry(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, reg, again, "the registry is built once")
 	require.NotNil(t, a.KMS())
+}
+
+// The registry's device services use the DAOs the storage factory chooses:
+// the factory builds each DAO once, so the service must hold the same one.
+func TestServiceRegistry_DeviceServicesUseFactoryDAOs(t *testing.T) {
+	a := newStoresHarness(t)
+	reg, err := a.ServiceRegistry()
+	require.NoError(t, err)
+	factory, ok := a.daoFactory.(*quicbaas.Factory)
+	require.True(t, ok)
+	want, err := factory.DeviceProfileDAO()
+	require.NoError(t, err)
+	require.Same(t, want, reg.ProfileService().DAO())
 }
 
 func TestCoverage964_LoadOrInitCA(t *testing.T) {

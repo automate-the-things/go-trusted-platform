@@ -28,9 +28,31 @@ func (ErrIDevIDServiceNotConfigured) Error() string {
 	return "idevid: IDevID service not configured for this transport"
 }
 
-// GRPCStatus classifies the error as Unavailable.
+// GRPCStatus classifies the error as Unavailable with the reason
+// SERVICE_NOT_CONFIGURED for service "idevid".
 func (e ErrIDevIDServiceNotConfigured) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "idevid", Detail: e.Error()}.GRPCStatus()
+}
+
+// ErrDevicePublicKeyUnavailable is returned when a device identity key's
+// attributes carry no public key the API can encode.
+type ErrDevicePublicKeyUnavailable struct {
+	// Cause says why each representation present was refused; nil when the
+	// attributes carry none.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e ErrDevicePublicKeyUnavailable) Error() string {
+	if e.Cause == nil {
+		return "idevid: the key attributes carry no public key"
+	}
+	return "idevid: no usable public key in the key attributes: " + e.Cause.Error()
+}
+
+// Unwrap returns the cause.
+func (e ErrDevicePublicKeyUnavailable) Unwrap() error {
+	return e.Cause
 }
 
 // ErrDeviceIdentityKeyNotDeletable is returned by DeleteIDevID and DeleteIAK,

@@ -65,7 +65,7 @@ func (s *recordingPXEServer) GetDeviceByMAC(_ context.Context, req *platformv1.G
 }
 
 // RecordedIDevIDFingerprint answers the IDevID fingerprint recorded at
-// enrolment (ruling 673): the presented certificate's, so the signed
+// enrolment: the presented certificate's, so the signed
 // report reaches the handler.
 func (s *recordingPXEServer) RecordedIDevIDFingerprint(_ context.Context, _ string) (string, error) {
 	sum := sha256.Sum256(pxeDeviceCert.Raw)

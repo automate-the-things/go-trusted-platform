@@ -15,6 +15,7 @@ package configdelivery
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -143,5 +144,35 @@ func TestErrMissingService_Error(t *testing.T) {
 	err := ErrMissingService{}
 	if err.Error() == "" {
 		t.Fatal("expected non-empty error string")
+	}
+}
+
+func TestCov964Errors_MessagesAndUnwrap(t *testing.T) {
+	cause := errors.New("root cause")
+
+	messages := []struct {
+		err  error
+		want string
+	}{
+		{ErrEKCertNotPEM{}, "prestaged ek certificate is not valid PEM"},
+		{ErrUnsupportedEKKeyType{}, "unsupported ek certificate public key type"},
+		{ErrSignerUnavailable{}, "no db key signer configured"},
+		{ErrSignFailed{Cause: cause}, "digest signing failed: root cause"},
+		{ErrCertUnavailable{Cause: cause}, "db certificate unavailable: root cause"},
+		{ErrRemoteSignNotConfigured{}, "remote signing not configured for this device"},
+	}
+	for _, m := range messages {
+		if got := m.err.Error(); !strings.HasPrefix(got, "configdelivery: ") || !strings.Contains(got, m.want) {
+			t.Errorf("%T.Error() = %q, want it to contain %q", m.err, got, m.want)
+		}
+	}
+
+	for _, err := range []error{ErrEKCertParseFailed{Cause: cause}, ErrCertUnavailable{Cause: cause}, ErrSignFailed{Cause: cause}} {
+		if !errors.Is(err, cause) {
+			t.Errorf("%T does not unwrap to its cause", err)
+		}
+	}
+	if errors.Is(ErrCertUnavailable{}, cause) {
+		t.Error("ErrCertUnavailable without a cause must not match an unrelated error")
 	}
 }

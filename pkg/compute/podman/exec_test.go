@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -203,4 +204,20 @@ func TestManagerExec_NotInitialized(t *testing.T) {
 	m := &podmanManager{config: DefaultManagerConfig(), logger: newTestRuntime(t).logger}
 	_, err := m.ExecContainer(context.Background(), "cid", ExecOptions{Command: []string{"ls"}})
 	require.ErrorIs(t, err, ErrClientNotConnected)
+}
+
+func TestDefaultRunOCIExec_CapturesOutputAndExitCode(t *testing.T) {
+	result, err := defaultRunOCIExec(context.Background(), "/bin/sh",
+		[]string{"-c", "echo out; echo err >&2; exit 3"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 3, result.ExitCode)
+	assert.Equal(t, "out\n", string(result.Stdout))
+	assert.Equal(t, "err\n", string(result.Stderr))
+}
+
+func TestDefaultRunOCIExec_MissingRuntime(t *testing.T) {
+	result, err := defaultRunOCIExec(context.Background(),
+		filepath.Join(t.TempDir(), "no-such-runtime"), nil, false)
+	require.Error(t, err)
+	assert.Nil(t, result)
 }

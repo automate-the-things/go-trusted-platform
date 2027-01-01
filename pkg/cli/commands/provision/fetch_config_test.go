@@ -16,17 +16,28 @@ package provision
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
+
+// writeAnswer answers payload as the platform's REST routes do.
+func writeAnswer(t *testing.T, w http.ResponseWriter, payload any) {
+	t.Helper()
+	answer := restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload}
+	assert.NoError(t, json.NewEncoder(w).Encode(answer))
+}
 
 // =============================================================================
 // Fetch Config Command Tests
@@ -79,7 +90,7 @@ func TestBuildConfigRequest(t *testing.T) {
 		output:    "/tmp/config.yaml",
 	}
 
-	req := buildConfigRequest(flags, "test-nonce-abc")
+	req := buildConfigRequest(flags, "test-nonce-abc", "")
 
 	assert.Equal(t, "EK-12345", req.EKSerial)
 	assert.Equal(t, "00:11:22:33:44:55", req.MACAddress)
@@ -98,7 +109,7 @@ func TestBuildConfigRequest_EmptyNonce(t *testing.T) {
 		output:    "/tmp/out.yaml",
 	}
 
-	req := buildConfigRequest(flags, "")
+	req := buildConfigRequest(flags, "", "")
 
 	assert.Equal(t, "EK-99999", req.EKSerial)
 	assert.Equal(t, "", req.Nonce)
@@ -272,8 +283,8 @@ func TestFetchNonce(t *testing.T) {
 		assert.Equal(t, http.MethodGet, r.Method)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := nonceResponse{Nonce: "test-nonce-12345"}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.NonceResponse{Nonce: "test-nonce-12345"}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -333,21 +344,21 @@ func TestSendConfigRequest_OK(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
-		var req configRequest
+		var req configdelivery.ConfigRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		assert.Equal(t, "EK-123", req.EKSerial)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := configResponse{
+		resp := configdelivery.ConfigResponse{
 			Status: statusOK,
 			Config: "platform:\n  host: example.com\n",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{
+	cfgReq := configdelivery.ConfigRequest{
 		EKSerial:   "EK-123",
 		MACAddress: "00:11:22:33:44:55",
 		EABKeyID:   "kid",
@@ -355,7 +366,7 @@ func TestSendConfigRequest_OK(t *testing.T) {
 		Nonce:      "nonce-abc",
 	}
 
-	resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	resp, _, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.NoError(t, err)
 	assert.Equal(t, statusOK, resp.Status)
 	assert.Contains(t, resp.Config, "example.com")
@@ -364,21 +375,21 @@ func TestSendConfigRequest_OK(t *testing.T) {
 func TestSendConfigRequest_Pending(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		resp := configResponse{
-			Status:       statusPending,
+		resp := configdelivery.PendingResponse{
 			SessionID:    "session-xyz",
 			ProvisionURL: "https://platform:8443/provision/session-xyz",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-456"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-456"}
 
-	resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	config, resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.NoError(t, err)
-	assert.Equal(t, statusPending, resp.Status)
+	assert.Nil(t, config, "a pending device has no configuration yet")
+	require.NotNil(t, resp)
 	assert.Equal(t, "session-xyz", resp.SessionID)
 	assert.Contains(t, resp.ProvisionURL, "session-xyz")
 }
@@ -391,9 +402,9 @@ func TestSendConfigRequest_ServerError(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-bad"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-bad"}
 
-	_, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	_, _, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.Error(t, err)
 
 	var statusErr ErrUnexpectedStatus
@@ -403,9 +414,9 @@ func TestSendConfigRequest_ServerError(t *testing.T) {
 
 func TestSendConfigRequest_ConnectionRefused(t *testing.T) {
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-123"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-123"}
 
-	_, err := sendConfigRequest(ctx, &http.Client{}, "http://127.0.0.1:1", cfgReq)
+	_, _, err := sendConfigRequest(ctx, &http.Client{}, "http://127.0.0.1:1", cfgReq)
 	require.Error(t, err)
 
 	var reqErr ErrConfigRequestFailed
@@ -418,15 +429,15 @@ func TestSendConfigRequest_ConnectionRefused(t *testing.T) {
 
 func TestPollSession_Fulfilled(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/provisioning/config/poll/session-abc", r.URL.Path)
+		assert.Equal(t, "/api/v1/provisioning/sessions/session-abc/poll", r.URL.Path)
 		assert.Equal(t, http.MethodGet, r.Method)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := pollResponse{
+		resp := configdelivery.ConfigResponse{
 			Status: statusOK,
 			Config: "platform:\n  approved: true\n",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -440,8 +451,8 @@ func TestPollSession_Fulfilled(t *testing.T) {
 func TestPollSession_StillPending(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		resp := pollResponse{Status: statusPending}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.ConfigResponse{Status: statusPending}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -476,4 +487,138 @@ func TestPollSession_ConnectionRefused(t *testing.T) {
 	var pollErr ErrPollFailed
 	require.ErrorAs(t, err, &pollErr)
 	assert.Equal(t, "session-fail", pollErr.SessionID)
+}
+
+// provisionServer964 serves the nonce and config endpoints, answering the
+// config request with resp (or a raw status code when code is non-zero).
+func provisionServer964(t *testing.T, resp configdelivery.ConfigResponse, code int) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/provisioning/config/nonce", func(w http.ResponseWriter, r *http.Request) {
+		writeAnswer(t, w, configdelivery.NonceResponse{Nonce: "nonce-964"})
+	})
+	mux.HandleFunc("/api/v1/provisioning/config", func(w http.ResponseWriter, r *http.Request) {
+		var req configdelivery.ConfigRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode config request: %v", err)
+		}
+		if code != 0 {
+			http.Error(w, "denied", code)
+			return
+		}
+		writeAnswer(t, w, resp)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func validFlags964(t *testing.T, serverURL string) *provisionFlags {
+	t.Helper()
+	return &provisionFlags{
+		serverURL: serverURL,
+		ekSerial:  "EK-964",
+		mac:       "aa:bb:cc:dd:ee:ff",
+		eabKID:    "kid",
+		eabHMAC:   "hmac",
+		output:    filepath.Join(t.TempDir(), "nested", "config.yaml"),
+		timeout:   30,
+	}
+}
+
+// configFlows964 are the two flows that fetch a nonce, request the config
+// and write it when the server answers "ok".
+var configFlows964 = map[string]func(*provisionFlags) error{
+	"fetch-config": runFetchConfig,
+	"interactive":  runInteractive,
+}
+
+func TestConfigFlows_WriteConfigOnOK(t *testing.T) {
+	for name, run := range configFlows964 {
+		t.Run(name, func(t *testing.T) {
+			srv := provisionServer964(t, configdelivery.ConfigResponse{Status: statusOK, Config: "hostname: node-964\n"}, 0)
+			flags := validFlags964(t, srv.URL)
+
+			out, err := captureStdout(t, func() error { return run(flags) })
+			if err != nil {
+				t.Fatalf("run error = %v", err)
+			}
+			data, readErr := os.ReadFile(flags.output)
+			if readErr != nil || string(data) != "hostname: node-964\n" {
+				t.Errorf("written config = %q err=%v", data, readErr)
+			}
+			if !strings.Contains(out, "Config written to "+flags.output) {
+				t.Errorf("stdout = %q", out)
+			}
+		})
+	}
+}
+
+func TestConfigFlows_Errors(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    configdelivery.ConfigResponse
+		code    int
+		mutate  func(*provisionFlags)
+		wantErr func(error) bool
+	}{
+		{
+			name: "unknown status",
+			resp: configdelivery.ConfigResponse{Status: "rejected"},
+			wantErr: func(err error) bool {
+				var e ErrUnexpectedStatus
+				return errors.As(err, &e) && strings.Contains(e.Body, "rejected")
+			},
+		},
+		{
+			name:    "no configuration in the answer",
+			resp:    configdelivery.ConfigResponse{Status: statusOK},
+			wantErr: func(err error) bool { return errors.As(err, new(ErrNoConfigDelivered)) },
+		},
+		{
+			name: "server refuses config",
+			code: http.StatusForbidden,
+			wantErr: func(err error) bool {
+				var e ErrUnexpectedStatus
+				return errors.As(err, &e) && e.StatusCode == http.StatusForbidden
+			},
+		},
+		{
+			name:    "missing server URL",
+			mutate:  func(f *provisionFlags) { f.serverURL = "" },
+			wantErr: func(err error) bool { return errors.As(err, new(ErrServerURLRequired)) },
+		},
+		{
+			name:    "nonce endpoint unreachable",
+			mutate:  func(f *provisionFlags) { f.serverURL = "http://127.0.0.1:0" },
+			wantErr: func(err error) bool { return errors.As(err, new(ErrNonceFetchFailed)) },
+		},
+		{
+			name: "output path not writable",
+			resp: configdelivery.ConfigResponse{Status: statusOK, Config: "x"},
+			mutate: func(f *provisionFlags) {
+				blocker := filepath.Join(filepath.Dir(filepath.Dir(f.output)), "file")
+				if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+					t.Fatalf("write blocker: %v", err)
+				}
+				f.output = filepath.Join(blocker, "config.yaml")
+			},
+			wantErr: func(err error) bool { return errors.As(err, new(ErrConfigWriteFailed)) },
+		},
+	}
+
+	for name, run := range configFlows964 {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				srv := provisionServer964(t, tt.resp, tt.code)
+				flags := validFlags964(t, srv.URL)
+				if tt.mutate != nil {
+					tt.mutate(flags)
+				}
+				if _, err := captureStdout(t, func() error { return run(flags) }); !tt.wantErr(err) {
+					t.Errorf("unexpected error %T: %v", err, err)
+				}
+			})
+		}
+	}
 }

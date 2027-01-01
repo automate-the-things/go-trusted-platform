@@ -40,6 +40,9 @@ type inProcTenantServer struct {
 	mu      sync.Mutex
 	tenants map[string]*platformv1.Tenant // by id
 	fail    error
+
+	syncFailure string   // when set, Sync answers without success and with this message
+	passphrases [][]byte // the passphrase of every InitTenantBarrier request
 }
 
 func (s *inProcTenantServer) byName(name string) (*platformv1.Tenant, error) {
@@ -192,7 +195,7 @@ func (s *inProcTenantServer) Sync(context.Context, *platformv1.SyncTenantsReques
 	if s.fail != nil {
 		return nil, s.fail
 	}
-	return &platformv1.SyncTenantsResponse{Status: &platformv1.Status{Success: true}}, nil
+	return &platformv1.SyncTenantsResponse{Status: &platformv1.Status{Success: s.syncFailure == "", Message: s.syncFailure}}, nil
 }
 
 // GetUsage reports every known tenant as using the same fixed amounts.
@@ -217,7 +220,10 @@ func (s *inProcTenantServer) barrierErr() error {
 	return s.fail
 }
 
-func (s *inProcTenantServer) InitTenantBarrier(_ context.Context, _ *platformv1.InitTenantBarrierRequest) (*platformv1.InitTenantBarrierResponse, error) {
+func (s *inProcTenantServer) InitTenantBarrier(_ context.Context, r *platformv1.InitTenantBarrierRequest) (*platformv1.InitTenantBarrierResponse, error) {
+	s.mu.Lock()
+	s.passphrases = append(s.passphrases, r.GetPassphrase())
+	s.mu.Unlock()
 	return &platformv1.InitTenantBarrierResponse{Status: &platformv1.Status{Success: true}}, s.barrierErr()
 }
 
@@ -276,8 +282,8 @@ func TestRunCommands_InProcess(t *testing.T) {
 		require.NoError(t, runQuotasSet(f, name, &quotasSetOptions{MaxVMs: 7, setMaxVMs: true}))
 		require.NoError(t, runTenantSuspend(f, name))
 		require.NoError(t, runTenantResume(f, name))
-		require.NoError(t, runBarrierInit(f, name, 2, 3))
-		require.NoError(t, runBarrierUnseal(f, name, "00112233", ""))
+		require.NoError(t, runBarrierInit(secretCmd("operator passphrase\n"), f, name, &barrierSecretFlags{passphraseFile: stdinPath}, 2, 3))
+		require.NoError(t, runBarrierUnseal(secretCmd("\x00\x11\x22\x33"), f, name, &barrierSecretFlags{keyFile: stdinPath}))
 		require.NoError(t, runBarrierSeal(f, name))
 		require.NoError(t, runBarrierStatus(f, name))
 		require.NoError(t, runTenantDelete(f, name, true))
@@ -297,10 +303,14 @@ func TestRunCommands_UnknownTenant(t *testing.T) {
 		"suspend": func() error { return runTenantSuspend(f, "ghost") },
 		"resume":  func() error { return runTenantResume(f, "ghost") },
 		"delete":  func() error { return runTenantDelete(f, "ghost", true) },
-		"init":    func() error { return runBarrierInit(f, "ghost", 2, 3) },
-		"unseal":  func() error { return runBarrierUnseal(f, "ghost", "00", "") },
-		"seal":    func() error { return runBarrierSeal(f, "ghost") },
-		"status":  func() error { return runBarrierStatus(f, "ghost") },
+		"init": func() error {
+			return runBarrierInit(secretCmd("pass"), f, "ghost", &barrierSecretFlags{passphraseFile: stdinPath}, 2, 3)
+		},
+		"unseal": func() error {
+			return runBarrierUnseal(secretCmd("\x00"), f, "ghost", &barrierSecretFlags{keyFile: stdinPath})
+		},
+		"seal":   func() error { return runBarrierSeal(f, "ghost") },
+		"status": func() error { return runBarrierStatus(f, "ghost") },
 	} {
 		assert.Error(t, run(), name)
 	}
@@ -324,7 +334,7 @@ func TestRunCommands_ServerFailure(t *testing.T) {
 	assert.Error(t, runTenantResume(f, "acme"))
 	assert.Error(t, runTenantDelete(f, "acme", true))
 	assert.Error(t, runQuotasSet(f, "acme", &quotasSetOptions{MaxVMs: 1, setMaxVMs: true}))
-	assert.Error(t, runBarrierInit(f, "acme", 2, 3))
+	assert.ErrorAs(t, runBarrierInit(secretCmd("pass"), f, "acme", &barrierSecretFlags{passphraseFile: stdinPath}, 2, 3), &opErr)
 	assert.Error(t, runBarrierSeal(f, "acme"))
 	assert.Error(t, runBarrierStatus(f, "acme"))
 }

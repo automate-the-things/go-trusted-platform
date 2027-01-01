@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — User Guide
 
-> **Status: NORMATIVE** · Scope: managing who and what can open a host's LUKS2 volume · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: managing who and what can open a host's LUKS2 volume · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---

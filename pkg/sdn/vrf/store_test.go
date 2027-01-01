@@ -215,6 +215,43 @@ func TestStore_List_FollowsPageMarker(t *testing.T) {
 	assert.Equal(t, uint32(251), v.Number, "a number on a later page is not handed out again")
 }
 
+// repeatingClient answers every List with the next token of tokens, in turn,
+// and no record; it fails a caller that asks more than maxCalls times.
+type repeatingClient struct {
+	*fakeClient
+	tokens []string
+	calls  int
+}
+
+func (c *repeatingClient) List(context.Context, string, uint64, string) ([]*service.Entity, string, error) {
+	const maxCalls = 10
+	c.calls++
+	if c.calls > maxCalls {
+		return nil, "", fmt.Errorf("list called more than %d times", maxCalls)
+	}
+	return nil, c.tokens[(c.calls-1)%len(c.tokens)], nil
+}
+
+func TestStore_List_RepeatedPageTokenIsAnError(t *testing.T) {
+	for name, tokens := range map[string][]string{
+		"same token each time": {"100"},
+		"tokens in a circle":   {"100", "200", "300"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &repeatingClient{fakeClient: newFakeClient(), tokens: tokens}
+			st, err := vrf.NewStore(c)
+			require.NoError(t, err)
+			got, err := st.List(context.Background())
+			var repeated vrf.ErrPageToken
+			require.ErrorAs(t, err, &repeated)
+			assert.Equal(t, "100", repeated.Token)
+			assert.Contains(t, err.Error(), `"100"`)
+			assert.Nil(t, got, "a partial list is not returned")
+			assert.Equal(t, len(tokens)+1, c.calls)
+		})
+	}
+}
+
 func TestStore_CorruptRecordIsAnError(t *testing.T) {
 	p := testPlan(t, 4)
 	l3vni, err := p.TenantL3VNI(1)
@@ -256,6 +293,62 @@ func TestStore_CorruptRecordIsAnError(t *testing.T) {
 			require.ErrorAs(t, a.Detach(ctx, "tenant-a"), &rec)
 		})
 	}
+}
+
+// TestStore_L3VNIOutsideEveryEnvironmentIsAnError covers records whose L3VNI
+// carries their number but belongs to no environment's tenant VRFs.
+func TestStore_L3VNIOutsideEveryEnvironmentIsAnError(t *testing.T) {
+	const l3vniBase uint32 = 10_000_000
+	block := func(e uint32) uint32 { return l3vniBase + e*netplan.VNIBlock }
+	cases := map[string]uint32{
+		"overlay VNI":                 4*netplan.VNIBlock + 1,
+		"L3VNI base":                  l3vniBase + 1,
+		"below the first environment": block(uint32(netplan.MinEnvironment)-1) + 1,
+		"above the last environment":  block(uint32(netplan.MaxEnvironment)+1) + 1,
+	}
+	for name, l3vni := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			c := newFakeClient()
+			st, err := vrf.NewStore(c)
+			require.NoError(t, err)
+			v := vrf.VRF{TenantID: "tenant-a", Name: vrf.Name(1), Number: 1, L3VNI: l3vni}
+
+			var rec vrf.ErrRecord
+			require.ErrorAs(t, st.Put(ctx, v), &rec)
+			assert.Equal(t, uint64(l3vni), rec.ID)
+			assert.Equal(t, 0, c.count(), "a refused record is not stored")
+
+			data, err := json.Marshal(v)
+			require.NoError(t, err)
+			c.putRaw(uint64(l3vni), data)
+			a := newAllocator(t, testPlan(t, 4), c)
+			_, err = a.List(ctx)
+			require.ErrorAs(t, err, &rec)
+			_, err = a.Attach(ctx, "tenant-b")
+			require.ErrorAs(t, err, &rec)
+			assert.Equal(t, 1, c.count())
+		})
+	}
+}
+
+// TestStore_EnvironmentBoundsAccepted covers the first and last tenant L3VNI
+// of the first and last environments.
+func TestStore_EnvironmentBoundsAccepted(t *testing.T) {
+	ctx := context.Background()
+	c := newFakeClient()
+	st, err := vrf.NewStore(c)
+	require.NoError(t, err)
+	for _, e := range []uint16{netplan.MinEnvironment, netplan.MaxEnvironment} {
+		for _, n := range []uint32{1, netplan.MaxTenantVRF} {
+			l3vni, err := testPlan(t, e).TenantL3VNI(n)
+			require.NoError(t, err)
+			require.NoError(t, st.Put(ctx, vrf.VRF{TenantID: "tenant-a", Name: vrf.Name(n), Number: n, L3VNI: l3vni}))
+		}
+	}
+	got, err := st.List(ctx)
+	require.NoError(t, err)
+	assert.Len(t, got, 4)
 }
 
 func TestStore_TwoRecordsOfOneTenantIsAnError(t *testing.T) {

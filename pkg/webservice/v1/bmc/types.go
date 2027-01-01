@@ -59,6 +59,11 @@ type RestHandler interface {
 	// GET /api/v1/bmc/{profileID}/system-info
 	GetSystemInfo(w http.ResponseWriter, r *http.Request)
 
+	// DiscoverMACs returns the MAC addresses of the machine's network
+	// interfaces.
+	// GET /api/v1/bmc/{profileID}/macs
+	DiscoverMACs(w http.ResponseWriter, r *http.Request)
+
 	// Provision triggers a bare metal provisioning workflow.
 	// POST /api/v1/bmc/{profileID}/provision
 	Provision(w http.ResponseWriter, r *http.Request)
@@ -149,6 +154,7 @@ type BMCServicer interface {
 	VirtualMediaStatus(ctx context.Context, profileID uint64) (*bmcpkg.VirtualMediaInfo, error)
 	GetSensors(ctx context.Context, profileID uint64) ([]bmcpkg.SensorReading, error)
 	GetSystemInfo(ctx context.Context, profileID uint64) (*bmcpkg.SystemInfo, error)
+	DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error)
 
 	// Certificate management.
 	GetWebCertificate(ctx context.Context, profileID uint64) (*bmcpkg.CertificateInfo, error)
@@ -193,6 +199,12 @@ type BootDeviceResponse struct {
 // MountISORequest represents the request body for mounting an ISO image.
 type MountISORequest struct {
 	ISOURL string `json:"iso_url"`
+}
+
+// DiscoverMACsResponse represents the response for a MAC address discovery.
+type DiscoverMACsResponse struct {
+	// MACs holds every address the BMC reports, the primary first.
+	MACs []string `json:"macs"`
 }
 
 // ProvisionRequest represents the request body for triggering provisioning.

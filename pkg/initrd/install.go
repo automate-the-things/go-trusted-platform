@@ -90,6 +90,7 @@ func (m *initrdManager) Install(ctx context.Context, password []byte) error {
 	// Check if partition is already LUKS formatted
 	isLUKS, err := m.platform.LUKS.IsLUKS(ctx, scheme.RootPartition)
 	if err != nil {
+		m.platform.Config.RootDevice = originalDevice // Restore original
 		return &WrappedError{Msg: "failed to check LUKS status", Err: err}
 	}
 
@@ -155,10 +156,10 @@ func (m *initrdManager) Install(ctx context.Context, password []byte) error {
 
 // formatLUKSVolume formats the device as a LUKS2 volume
 func (m *initrdManager) formatLUKSVolume(ctx context.Context, password []byte) error {
-	// Use FIPS-appropriate KDF (auto-detected from kernel)
-	// FIPS 140-3 does not approve Argon2id, so PBKDF2-SHA256 must be used
+	// PBKDF2 when the keyslot policy is active (kernel indicator or the Go
+	// module's FIPS mode): FIPS 140-3 does not approve Argon2id.
 	kdfType := fips.GetKDF()
-	isFIPS := fips.IsEnabled()
+	isFIPS := fips.KeyslotPolicyActive()
 
 	m.logger.Info("[PLATFORM-INITRD] Formatting device as LUKS2 volume",
 		"device", m.platform.Config.RootDevice,

@@ -27,10 +27,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// eabPageCollectSize is the page size used when walking the full
-// credential store for unfiltered list requests.
-const eabPageCollectSize = 100
-
 // EABGRPCService implements the platform.v1 EABService backed by the
 // canonical eab.Service (External Account Binding credential management
 // for ACME device enrollment, RFC 8555 §7.3.4). The same instance backs
@@ -44,8 +40,8 @@ type EABGRPCService struct {
 	delivery EABDeliveryServicer
 	logger   *logging.Logger
 
-	// systemTenantID is the platform tenant whose callers see every
-	// tenant's credentials; empty means no caller is the system tenant.
+	// systemTenantID is the platform tenant, the tenant the local operator
+	// acts in; empty means the local operator is refused.
 	systemTenantID string
 }
 
@@ -64,9 +60,9 @@ func NewEABGRPCService(logger *logging.Logger, service EABServicer, delivery EAB
 	}
 }
 
-// SetSystemTenant sets the platform tenant ID whose callers may act on
-// every tenant's EAB credentials. Any other tenant-bound caller, including
-// a REST IAM session, is scoped to its own tenant.
+// SetSystemTenant sets the platform tenant ID, the tenant the local operator
+// acts in. Every other caller, including a REST IAM session and a caller of
+// the system tenant, acts in the tenant it is bound to.
 func (s *EABGRPCService) SetSystemTenant(tenantID string) {
 	s.systemTenantID = tenantID
 }
@@ -75,7 +71,7 @@ func (s *EABGRPCService) SetSystemTenant(tenantID string) {
 // credential service is not configured.
 func (s *EABGRPCService) requireService() error {
 	if s.service == nil {
-		return status.Error(codes.Unavailable, ErrEABNotConfigured{}.Error())
+		return serviceNotConfigured("eab", ErrEABNotConfigured{}.Error())
 	}
 	return nil
 }
@@ -84,7 +80,7 @@ func (s *EABGRPCService) requireService() error {
 // delivery handler is not configured.
 func (s *EABGRPCService) requireDelivery() error {
 	if s.delivery == nil {
-		return status.Error(codes.Unavailable, ErrEABDeliveryNotConfigured{}.Error())
+		return serviceNotConfigured("eab", ErrEABDeliveryNotConfigured{}.Error())
 	}
 	return nil
 }
@@ -224,7 +220,7 @@ func (s *EABGRPCService) GetCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, s.systemTenantID); err != nil {
 		return nil, err
 	}
 
@@ -251,7 +247,7 @@ func (s *EABGRPCService) GetCredentialByKeyID(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, s.systemTenantID); err != nil {
 		return nil, err
 	}
 
@@ -269,13 +265,12 @@ func (s *EABGRPCService) GetCredentialByKeyID(
 	}, nil
 }
 
-// ListCredentials returns EAB credentials with optional filtering. The
-// filter cascade is: profile_id (then tenant_id refines), tenant_id, or
-// the full store when both are empty. status_filter and active_only
-// refine the result; pagination is applied last so pagination totals
-// reflect the filtered set. HMAC keys are never included. A tenant-bound
-// caller other than the system tenant is scoped to its own tenant: an empty
-// tenant_id lists only its tenant, and another tenant is PermissionDenied.
+// ListCredentials returns the EAB credentials of the caller's own tenant.
+// profile_id, status_filter and active_only refine the result; pagination
+// is applied last so pagination totals reflect the filtered set. HMAC keys
+// are never included. An empty tenant_id is the caller's tenant, which for
+// the local operator is the system tenant, and another tenant is
+// PermissionDenied.
 func (s *EABGRPCService) ListCredentials(
 	ctx context.Context,
 	req *platformv1.ListEABCredentialsRequest,
@@ -317,40 +312,31 @@ func (s *EABGRPCService) ListCredentials(
 	}, nil
 }
 
-// collectEABCredentials resolves the base credential set for a list
-// request using the narrowest available index. The gRPC and MCP surfaces
-// share it so both list the same credentials for the same filters.
+// collectEABCredentials reads the credentials of tenantID, the tenant
+// scopeEABTenant returned, and of one device profile when profileID is
+// set. The gRPC and MCP surfaces share it so both list the same
+// credentials for the same filters.
 func collectEABCredentials(
 	ctx context.Context,
 	svc EABServicer,
 	profileID uint64,
 	tenantID string,
 ) ([]*eab.Credential, error) {
-	switch {
-	case profileID > 0:
-		creds, err := svc.ListByProfile(ctx, profileID)
-		if err != nil {
-			return nil, err
-		}
-		// A tenant filter on top of a profile listing must never leak
-		// another tenant's credentials.
-		if tenantID != "" {
-			scoped := make([]*eab.Credential, 0, len(creds))
-			for _, cred := range creds {
-				if cred.TenantID == tenantID {
-					scoped = append(scoped, cred)
-				}
-			}
-			return scoped, nil
-		}
-		return creds, nil
-
-	case tenantID != "":
+	if profileID == 0 {
 		return svc.ListByTenant(ctx, tenantID)
-
-	default:
-		return eabCollectAll(ctx, svc)
 	}
+	creds, err := svc.ListByProfile(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	// A profile may hold credentials of several tenants.
+	scoped := make([]*eab.Credential, 0, len(creds))
+	for _, cred := range creds {
+		if cred.TenantID == tenantID {
+			scoped = append(scoped, cred)
+		}
+	}
+	return scoped, nil
 }
 
 // eabCredentialFilter is the status and active-only refinement of a list
@@ -440,8 +426,8 @@ func (s *EABGRPCService) RevokeCredential(
 // ValidateCredential checks whether a (KeyID, HMAC key) pair is valid
 // for use. Validation failures are reported in-band (valid=false plus
 // error_message) rather than as an RPC error, matching the REST and MCP
-// surfaces; only transport-level problems (nil service, malformed
-// base64) surface as gRPC errors.
+// surfaces; a nil service, malformed base64 and another tenant's
+// credential (PermissionDenied) surface as gRPC errors.
 func (s *EABGRPCService) ValidateCredential(
 	ctx context.Context,
 	req *platformv1.ValidateEABCredentialRequest,
@@ -449,7 +435,7 @@ func (s *EABGRPCService) ValidateCredential(
 	if err := s.requireService(); err != nil {
 		return nil, err
 	}
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, s.systemTenantID); err != nil {
 		return nil, err
 	}
 
@@ -458,16 +444,16 @@ func (s *EABGRPCService) ValidateCredential(
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	cred, err := s.service.Validate(ctx, req.GetKeyId(), hmacKey)
+	cred, invalid, err := validateEABCredential(ctx, s.service, s.systemTenantID, req.GetKeyId(), hmacKey)
 	if err != nil {
+		return nil, err
+	}
+	if invalid != nil {
 		return &platformv1.ValidateEABCredentialResponse{
 			Valid:        false,
-			ErrorMessage: err.Error(),
+			ErrorMessage: invalid.Error(),
 			Timestamp:    timestamppb.Now(),
 		}, nil
-	}
-	if err := s.authorizeCredential(ctx, cred); err != nil {
-		return nil, err
 	}
 
 	return &platformv1.ValidateEABCredentialResponse{
@@ -515,7 +501,7 @@ func (s *EABGRPCService) GetCredentialQRCode(
 		return nil, status.Error(codes.InvalidArgument,
 			ErrEABInvalidQRCodeSize{Size: int(req.GetSize())}.Error())
 	}
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, s.systemTenantID); err != nil {
 		return nil, err
 	}
 
@@ -553,7 +539,7 @@ func (s *EABGRPCService) GetEnrollmentURL(
 	if err := s.requireDelivery(); err != nil {
 		return nil, err
 	}
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, s.systemTenantID); err != nil {
 		return nil, err
 	}
 
@@ -606,11 +592,9 @@ func (s *EABGRPCService) MarkCredentialUsed(
 	}, nil
 }
 
-// CleanupExpiredCredentials removes expired credentials. When tenant_id
-// is set only that tenant's expired credentials are deleted; otherwise
-// the store-wide cleanup runs. A tenant-bound caller other than the system
-// tenant is scoped to its own tenant and never runs the store-wide cleanup;
-// another tenant is PermissionDenied.
+// CleanupExpiredCredentials removes the expired credentials of the caller's
+// own tenant. An empty tenant_id is the caller's tenant, which for the local
+// operator is the system tenant, and another tenant is PermissionDenied.
 func (s *EABGRPCService) CleanupExpiredCredentials(
 	ctx context.Context,
 	req *platformv1.CleanupExpiredEABCredentialsRequest,
@@ -635,14 +619,11 @@ func (s *EABGRPCService) CleanupExpiredCredentials(
 	}, nil
 }
 
-// cleanupExpiredEABCredentials deletes the expired credentials of one
-// tenant, or of every tenant when tenantID is empty, and returns how many
-// it deleted. The gRPC and MCP surfaces share it so a tenant-scoped
-// cleanup never touches another tenant's credentials on either.
+// cleanupExpiredEABCredentials deletes the expired credentials of tenantID,
+// the tenant scopeEABTenant returned, and returns how many it deleted. The
+// gRPC and MCP surfaces share it so a cleanup never touches another tenant's
+// credentials on either.
 func cleanupExpiredEABCredentials(ctx context.Context, svc EABServicer, tenantID string) (int, error) {
-	if tenantID == "" {
-		return svc.CleanupExpired(ctx)
-	}
 	creds, err := svc.ListByTenant(ctx, tenantID)
 	if err != nil {
 		return 0, err

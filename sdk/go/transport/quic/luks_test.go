@@ -27,7 +27,7 @@ import (
 )
 
 // luksCases covers every LUKSService method the daemon serves under
-// OpLUKSCategory (pkg/api/daemon/phase35_quic.go::luksQUICDispatch). They run
+// OpLUKSCategory (pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::luksQUICDispatch). They run
 // through TestPhase35InvokeTranslatesBothDirections with the other categories.
 func luksCases() []phase35Case {
 	return []phase35Case{

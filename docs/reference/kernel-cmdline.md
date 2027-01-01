@@ -1,6 +1,6 @@
 # Kernel Command-Line Parameter Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Every kernel command-line parameter that `iso create`, the bootstrap server, the installer, the ISO live environment and `platform-initrd` set or read.
 
 All `platform_*` and `bootstrap_*` kernel command-line parameters that
@@ -20,7 +20,7 @@ For architectural context see:
 | Parameter | Set by | Read by | Purpose |
 |-----------|--------|---------|---------|
 | `platform_config` | `iso create --config-server` (GRUB), bootstrap server (PXE), iPXE script generator | `autoinstall.sh` | Per-MAC `/config/mac` base URL for the merged `installer.yaml` |
-| `platform_bin_url` | Bootstrap server (PXE only) | `autoinstall.sh` | Base URL of the node's media set (`/data/media/<set>`), whose `payload.list` rebuilds `/media/cdrom` on nodes with none |
+| `platform_bin_url` | Bootstrap server (PXE only) | `autoinstall.sh`, installer | Base URL of the node's media set (`/data/media/<set>`), whose `payload.list` rebuilds `/media/cdrom` on nodes with none; the installer builds the diskless root URLs from it |
 | `platform_hostname` | `iso create --platform-config` with `os.hostname` set, iPXE script generator | `autoinstall.sh` | Hostname override (hostname PRIO 0) |
 | `platform_role` | iPXE script generator | Nothing | Node role; no code reads it |
 | `platform_debug` | `iso create` (always `1`), bootstrap server (PXE) | `autoinstall.sh`, installer | Turns on install-log upload; the installer bakes it into the UKI `.cmdline` |
@@ -28,13 +28,13 @@ For architectural context see:
 | `platform_apk_mirror` | `iso create --apk-mirror` (GRUB), bootstrap server `BOOTSTRAP_APK_MIRROR` (PXE) | `autoinstall.sh` | Install-time APK repository base for nodes with no `/media/cdrom` |
 | `alpine_repo` | Bootstrap server (PXE only) | Alpine initramfs `init` | Live-system (diskless root) repository; without it PXE installs 0 packages |
 | `modloop` | Bootstrap server (PXE only) | Alpine initramfs `init`, `run-autoinstall.sh` | Kernel-modules squashfs URL; `run-autoinstall.sh` fetches+mounts it over HTTP when no CD is present (dm-crypt/LUKS/ext4/TPM modules) |
-| `platform_boot_model` | Bootstrap server (per node, from `boot_model`) | installer, `platform-initrd` | `diskless` selects the diskless root; absent means the disk install. The installer copies it into the signed UKI `.cmdline`. `diskless-nbd` marks a node whose root is an NBD export: the installer requires `platform_nbd_server` with it, installs onto `/dev/nbd0` (its `nbd` target), and signs both into the UKI `.cmdline`. Any other value is refused before the TPM clear |
+| `platform_boot_model` | Bootstrap server (per node, from `boot_model`) | installer, `platform-initrd` | `diskless` selects the diskless root; absent means the disk install. The installer copies it into the signed UKI `.cmdline`. `diskless-nbd` marks a node whose root is an NBD export: the installer requires `platform_nbd_server` with it, installs onto `/dev/nbd0` (its `nbd` target), and signs both into the UKI `.cmdline`. `confidential` is for a guest that boots its root from disks (§4, Confidential root parameters); the installer refuses it. Any other value is refused before the TPM clear |
 | `platform_rootfs_url` | Installer, from the signed media-set manifest | `platform-initrd` | HTTP(S) URL of the squashfs root image for stateless boot |
 | `platform_verity_url` | Installer, from the signed media-set manifest | `platform-initrd` | HTTP(S) URL of the dm-verity hash tree for `platform_rootfs_url` |
 | `platform_roothash` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | dm-verity SHA-256 root hash of the diskless root; Secure Boot and measured boot cover it |
 | `platform_verity_salt`, `platform_rootfs_size`, `platform_verity_size` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | Pinned dm-verity salt and the exact byte sizes fetched; nothing is read from a superblock |
-| `platform_nbd_server` | Bootstrap server, on a `diskless-nbd` node's installer line; the node reads it from the signed UKI `.cmdline` only (§4, NBD root parameter) | installer (`checkBootModel`, `disklessCmdlineParams`), through `nbd.ServerFromCmdline`; `platform-initrd` does not read it: its overlay attach takes the NBD server's overlay address and the export from the node's device configuration (row #1695) | `host:port` of the boot server's NBD listener a `diskless-nbd` node attaches its root from |
-| `platform_autoinstall_debug` | Operator (manual) | `autoinstall.sh` | Enable `set -x` for verbose install trace |
+| `platform_boot_image` | Command line of an image the boot server serves | initrd unlock hook, `platform-initrd` | `network`: the image was served, so the initrd mounts no local partition and reads no `network.conf`. Absent on an installed image. Any other value, an empty one or a repeated one stops the boot |
+| `platform_nbd_server` | Bootstrap server, on a `diskless-nbd` node's installer line; the node reads it from the signed UKI `.cmdline` only (§4, NBD root parameter) | installer (`checkBootModel`, `disklessCmdlineParams`), through `nbd.ServerFromCmdline`; `platform-initrd` does not read it: its overlay attach takes the NBD server's overlay address and the export from the node's device configuration | `host:port` of the boot server's NBD listener a `diskless-nbd` node attaches its root from |
 | `platform_server` | Nothing | Nothing | Server URL for interactive QR mode; no code sets or reads it (§3) |
 | `bootstrap_strategy` | `iso create --bootstrap-strategy`, iPXE script generator | Nothing (§3) | `dane`, `noise`, `spki`, or `auto` |
 | `bootstrap_dns` | `iso create --bootstrap-dns` | Nothing (§3) | DNS server for DANE TLSA lookups |
@@ -42,10 +42,11 @@ For architectural context see:
 | `bootstrap_spki_pin` | `iso create --bootstrap-spki-pin` | Nothing (§3) | SHA-256 SPKI certificate pin |
 | `eab_kid` | Nothing | Nothing (§3) | EAB key ID |
 | `eab_hmac` | Nothing | Nothing (§3) | Base64-encoded EAB HMAC key |
-| `console=` | `iso create` hardware-aware | Kernel, boot loader | Serial console routing |
-| `earlycon=` | `iso create` hardware-aware | Kernel | Pre-console early boot output |
+| `console=` | `iso create` and the installer, from the `pkg/quirks` entry; the media set's own arguments (PXE) | Kernel, boot loader | Serial console routing |
+| `earlycon=` | `iso create` and the installer, from the `pkg/quirks` entry; the media set's own arguments (PXE) | Kernel | Pre-console early boot output |
 | `tpm_tis.force=` | Operator (X10 Supermicro workaround) | `tpm_tis` driver | Force legacy ACPI binding |
 | `rd.luks.uuid=`, `rd.luks.name=` | Installer (UKI `.cmdline`), `iso create` | Dracut hook written by `iso create` | LUKS root device and mapper name |
+| `root=`, `rootfstype=`, `rd.lvm=1`, `rd.lvm.vg=` | Installer (UKI `.cmdline`), `iso create` (all but `rd.lvm.vg=`) | Dracut hook written by `iso create`; nothing reads `rd.lvm=` | Root device and file system, LVM volume group to activate |
 | `initrd.mode=` | Operator | `platform-initrd` | `install`, `recovery` or `maintenance`; absent means normal boot |
 
 ---
@@ -59,10 +60,10 @@ For architectural context see:
 - `platformctl iso create --config-server <URL>` bakes this into the GRUB /
   iPXE kernel cmdline via `pkg/iso/customize.go::buildDynamicConfigParams`
   (virtual-media / standalone ISOs).
-- The iPXE script generator (`pkg/ipxe/script_generator.go:73`) sets it from
-  the node's config-server URL.
+- The iPXE script generator (`GenerateScript`, `pkg/ipxe/script_generator.go`) sets it
+  when the boot info carries a config-server URL.
 - The bootstrap server (`MediaSet.bootArgs`,
-  `pkg/bootstrap/container/mediaset.go:255`) appends it to
+  `pkg/bootstrap/container/mediaset.go`) appends it to
   the PXE iPXE cmdline as `http://<server>:<port>/config/mac`. PXE nodes
   have no `/media/cdrom/configs/installer.yaml`, so this is their primary
   config source. The orchestrator publishes the merged config there via
@@ -78,12 +79,12 @@ becomes the device config. On any failure, falls through to the
 
 Example:
 ```
-platform_config=http://deployer.lan:8080/config/mac
+platform_config=http://192.0.2.11:8080/config/mac
 ```
 
 Full URL constructed at install time:
 ```
-http://deployer.lan:8080/config/mac/aa-bb-cc-dd-ee-ff/installer.yaml
+http://192.0.2.11:8080/config/mac/aa-bb-cc-dd-ee-ff/installer.yaml
 ```
 
 See `docs/installer/iso-building.md` (Config Delivery Modes) for the dynamic
@@ -97,7 +98,7 @@ on nodes that have **no `/media/cdrom`**, the PXE case.
 Virtual-media installs read these off the mounted ISO's
 `/media/cdrom/platformd-bin/` and ignore this param.
 **Set by:** The bootstrap server (`MediaSet.bootArgs`,
-`pkg/bootstrap/container/mediaset.go:256`) appends `platform_bin_url=http://<server>:<port>/data/media/<set>` to the PXE
+`pkg/bootstrap/container/mediaset.go`) appends `platform_bin_url=http://<server>:<port>/data/media/<set>` to the PXE
 iPXE cmdline. The set's `payload.list` is written by the netboot media build
 (`platformctl diskimage netboot`) and staged with the build by the deployer
 (`stageNetbootMedia`).
@@ -113,7 +114,7 @@ virtual-media.
 
 Example:
 ```
-platform_bin_url=http://deployer.lan:8080/data
+platform_bin_url=http://192.0.2.11:8080/data/media/<set>
 ```
 
 ### `platform_hostname=<name>`
@@ -121,8 +122,8 @@ platform_bin_url=http://deployer.lan:8080/data
 **Purpose:** Hostname override (PRIO 0 of the hostname chain).
 **Set by:** `platformctl iso create` inspects the merged platform
 config's `os.hostname` field and bakes this param if present
-(`resolveHostnameForCmdline`, `pkg/iso/customize.go:2048`). The iPXE script
-generator also sets it (`pkg/ipxe/script_generator.go:79`).
+(`resolveHostnameForCmdline`, `pkg/iso/customize.go`). The iPXE script
+generator also sets it (`pkg/ipxe/script_generator.go`).
 **Read by:** `autoinstall.sh::resolve_platform_hostname`.
 **Behavior:** If no per-MAC orchestrator hostname is published
 (PRIO -1), this value is used as the installed-system hostname.
@@ -133,12 +134,12 @@ See `docs/installer/autoinstall.md` §3.
 
 **Purpose:** HTTP sink for install-log uploads AND `/config/mac` fetches.
 **Set by:** `platformctl iso create` from the ISO config's
-`platform.debug_sink` (`pkg/iso/customize.go:2021-2023`), and the bootstrap
-server with its own address (`pkg/bootstrap/container/mediaset.go:258`). When
+`platform.debug_sink` (`ConfigureBootloader`, `pkg/iso/customize.go`), and the bootstrap
+server with its own address (`pkg/bootstrap/container/mediaset.go`). When
 it is absent, the install script derives it from the DHCP server.
 **Read by:** `autoinstall.sh` for install-log upload and per-MAC
 hostname/config fetch fallback; the installer, which copies it into the UKI
-`.cmdline` (`pkg/installer/installer.go:1519-1520`); and platformd's bootstrap
+`.cmdline` (`hostUKICmdlineParams`, `pkg/installer/installer.go`); and platformd's bootstrap
 registration (`parseDebugSinkFromCmdline`, `pkg/app/bootstrap_registration.go`).
 
 Example:
@@ -150,9 +151,9 @@ platform_debug_sink=192.0.2.91:8080
 
 **Purpose:** Make APK packages resolvable on nodes that have **no
 `/media/cdrom`** — the PXE case, where only `vmlinuz` + `initramfs` are
-fetched over the network. Virtual-media / CD installs are unaffected: the
-mounted ISO supplies a local `/media/cdrom/apks` repo and the auto-detect
-below uses it (OFFLINE), ignoring both params.
+fetched over the network. Virtual-media / CD installs from an ISO with
+pre-fetched packages are unaffected: the auto-detect below uses the CD's own
+repositories (OFFLINE), ignoring both params.
 
 **`alpine_repo=<base>/v<major.minor>/main`** — read by Alpine's own
 initramfs `init` (`find_boot_repositories`) when it builds the diskless
@@ -170,7 +171,7 @@ package set (parted, lvm2, eudev, ...).
 - `platformctl iso create --apk-mirror <URL>` bakes `platform_apk_mirror`
   into the GRUB cmdline (`pkg/iso/customize.go::ConfigureBootloader`).
 - The bootstrap server (`MediaSet.bootArgs`,
-  `pkg/bootstrap/container/mediaset.go:253-254`) appends BOTH
+  `pkg/bootstrap/container/mediaset.go`) appends BOTH
   `alpine_repo` and `platform_apk_mirror` to the PXE iPXE cmdline, sourced
   from the container's `BOOTSTRAP_APK_MIRROR` / `BOOTSTRAP_ALPINE_VERSION`
   (`build/docker/bootstrap/entrypoint.sh`; the deployer sets the mirror from
@@ -180,7 +181,9 @@ package set (parted, lvm2, eudev, ...).
 
 **Read by:** `autoinstall.sh` repo auto-detect (`buildAutoinstallScript`),
 which picks in priority order:
-1. `/media/cdrom/apks` present → local CD repos (OFFLINE, `--allow-untrusted`).
+1. `/media/cdrom/apks-prefetch` present → local CD repos `apks` and
+   `apks-prefetch` (OFFLINE, `--allow-untrusted`). A CD built with
+   `--pre-fetch=false` has no such directory and takes the next branches.
 2. `platform_apk_mirror` set → `<mirror>/v<major.minor>/{main,community}`.
 3. otherwise → `https://dl-cdn.alpinelinux.org/alpine/v<major.minor>/{main,community}`.
 
@@ -210,25 +213,14 @@ symlinking `/lib/modules` so `modprobe` resolves. Idempotent; the call runs
 both before and after network bring-up so it works regardless of when the
 NIC comes up.
 
-### `platform_autoinstall_debug=1`
-
-**Purpose:** Enable `set -x` tracing in `autoinstall.sh` for
-debugging.
-**Set by:** Operator appending to kernel cmdline at the GRUB menu
-(interactive boot) or via a custom-built ISO.
-**Read by:** `autoinstall.sh`.
-**Behavior:** Every shell command is echoed to the serial console.
-Combines well with `console=ttyS1,115200` for BMC serial-over-LAN
-capture.
-
 ---
 
 ## 3. Post-Bootstrap Config Delivery
 
 No code reads these parameters from `/proc/cmdline`. `iso create` bakes the
-`bootstrap_*` values (`buildDynamicConfigParams`, `pkg/iso/customize.go:5923`)
-and the iPXE script generator sets `bootstrap_strategy`
-(`pkg/ipxe/script_generator.go:82`); nothing sets `platform_server`, `eab_kid`
+`bootstrap_*` values, and only together with `--config-server`
+(`buildDynamicConfigParams`, `pkg/iso/customize.go`); the iPXE script generator
+can set `bootstrap_strategy` (`pkg/ipxe/script_generator.go`); nothing sets `platform_server`, `eab_kid`
 or `eab_hmac`. The post-bootstrap client takes the same values as flags:
 `platformctl bootstrap trust --strategy/--dns-server/--noise-key/--spki-pin`
 and `platformctl provision fetch-config --eab-kid/--eab-hmac`. For the flow,
@@ -339,14 +331,14 @@ to the configured console. See `docs/installer/architecture.md` §5.
 ### `rd.luks.uuid=<uuid>`
 
 Standard dracut-compatible LUKS UUID. The installer writes it with
-`rd.luks.name=<uuid>=<name>` (`pkg/installer/diskless.go:82-83`). The dracut
+`rd.luks.name=<uuid>=<name>` (`ukiRootCmdlineParams`, `pkg/installer/diskless.go`). The dracut
 hook that `iso create` writes reads `rd.luks.name=` first and falls back to
-`rd.luks.uuid=` to find the LUKS device (`pkg/iso/customize.go:4789-4804`).
+`rd.luks.uuid=` to find the LUKS device (`pkg/iso/customize.go`).
 
 ### `initrd.mode=<install|recovery|maintenance>`
 
 Selects the `platform-initrd` boot mode (`detectModeFromCmdline`,
-`pkg/initrd/initrd.go:234-240`); absent means normal boot. There is no
+`pkg/initrd/initrd.go`); absent means normal boot. There is no
 `rd.trusted.strategy` parameter: the unlock order is the registered
 strategies' priorities. See `docs/installer/engineering.md` §5.
 
@@ -366,16 +358,43 @@ rejects a command line that names any of these keys twice.
 
 | Parameter | Meaning |
 |-----------|---------|
-| `platform_boot_model=diskless` | Selects the diskless root; any other value is refused |
+| `platform_boot_model=diskless` | Selects the diskless root; any value but this and `diskless-nbd` is refused |
 | `platform_rootfs_url=<url>` | Absolute HTTP(S) URL of the squashfs root, fetched into RAM, attached read-only, and used as the lower root under a tmpfs overlay |
 | `platform_verity_url=<url>` | Absolute HTTP(S) URL of the dm-verity hash tree for that image |
 | `platform_roothash=<sha256-hex>` | 64-hex dm-verity root hash; a mismatch fails closed before any root mount |
 | `platform_verity_salt=<hex>` | dm-verity salt, pinned so the open does not trust on-media parameters |
 | `platform_rootfs_size=<bytes>`, `platform_verity_size=<bytes>` | Exact sizes; the fetch stops at them and the RAM spent is bounded |
+| `platform_boot_image=network` | The boot server served this image. The initrd leaves the node's disk alone and gets its network by DHCP ([installer engineering](../installer/engineering.md)). Without it the image is one the installer wrote; the installer does not write this parameter |
 
 The names carry the `platform_` prefix because systemd's
 `systemd-veritysetup-generator` claims `roothash=` and would try to open a
 verity root of its own.
+
+### Confidential root parameters
+
+A confidential guest boots the diskless image, but reads it from two read-only
+disks instead of over HTTP. The kernel command line names the boot model and
+describes the root:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `platform_boot_model=confidential` | Selects this boot model. It may appear once, and beside no other model |
+| `platform_verity_hash=sha256` | dm-verity hash; `sha256` is the only value and the default |
+| `platform_roothash=<sha256-hex>`, `platform_verity_salt=<hex>` | As for the diskless root |
+| `platform_rootfs_size=<bytes>`, `platform_verity_size=<bytes>` | Exact sizes of the two disks; a disk of another size is refused |
+
+`platform-initrd` finds the squashfs root on the disk with serial number
+`tp-root` and its hash tree on the disk with serial number `tp-verity`
+(`/sys/block/<disk>/serial`, which virtio-blk disks have). It waits up to 30
+seconds for them, and refuses two disks with the same one of these serial
+numbers. A serial number only locates a disk: the root hash decides whether its
+content is the right one, and a block that does not verify stops the guest.
+
+The initrd brings up no network, mounts no partition and unlocks no device for
+this model. `platform_rootfs_url`, `platform_verity_url`,
+`platform_nbd_server` and `platform_boot_image` are refused on the line, as are
+`--device` and `--diskless` of `platform-initrd boot`. A line that names the
+model and is not valid stops the boot; it never falls back to another root.
 
 ### NBD root parameter
 
@@ -393,7 +412,7 @@ refused with `nbd.ErrCmdline`; `platform_boot_model` may appear once on any
 line. The installer calls it. `platform-initrd` attaches the export as plain
 kernel NBD inside the WireGuard overlay, from the server's overlay address in
 the node's device configuration, not from this parameter
-(`initrd.AttachNBDOverlay`, row #1695,
+(`initrd.AttachNBDOverlay`,
 [installer engineering](../installer/engineering.md#the-overlay-attach)).
 
 The bootstrap server puts the address on the installer's command line for a
@@ -439,7 +458,7 @@ by Redfish (a Pi has no BMC).
 
 ### Supermicro X10 (X10SDV-TP8F / -7TP8F)
 
-`pkg/quirks/registry.go:132-149` (manufacturer `supermicro`, model `x10sdv`,
+`pkg/quirks/registry.go` (manufacturer `supermicro`, model `x10sdv`,
 part number `sys-5018d-fn*`):
 
 ```
@@ -447,22 +466,31 @@ earlyprintk=efi,keep earlycon=uart8250,io,0x3f8,115200n8 console=tty0 console=tt
 ```
 
 X10SDV SOL is wired to COM1 (ttyS0, I/O 0x3f8) on IPMI payload instance 1 —
-measured on node-02 (`SYS-5018D-FN8T-AS001`, ATEN FW 4.00) 2026-08-29: kernel,
+measured on a `SYS-5018D-FN8T-AS001` with ATEN firmware 4.00: kernel,
 autoinstall, initrd and OpenRC output all on instance 1, instance 2 silent.
-Earlier revisions of this page and of the quirk entry said COM2 / 0x2f8; that
-was wrong for this board. Both UARTs stay on the cmdline with `ttyS0` last so
+Both UARTs stay on the cmdline with `ttyS0` last so
 it is `/dev/console`. BIOS POST is not redirected to SOL on this board.
 
 ### Dell R640 (14G)
 
 The quirk entry matches every Dell (manufacturer `dell inc.`,
-`pkg/quirks/registry.go:286-295`):
+`pkg/quirks/registry.go`):
 
 ```
 earlyprintk=efi,keep earlycon=uart8250,io,0x3f8,115200n8 console=tty0 console=ttyS1,115200n8 console=ttyS0,115200n8 loglevel=7
 ```
 
 Dell iDRAC SoL defaults to COM1, which is why `ttyS0` is last.
+
+### Other entries
+
+The HPE (`hpe`) and VeloCloud (`velocloud networks, inc.`) entries carry the
+same line as Dell, and so does the default for hardware no entry matches. The
+Aspeed entry (`aspeed`) names `ttyS0` and then the virtual UART, `ttyS4`, last:
+
+```
+earlyprintk=efi,keep earlycon=uart8250,io,0x3f8,115200n8 console=tty0 console=ttyS0,115200n8 console=ttyS4,115200n8 loglevel=7
+```
 
 ### TPM workarounds
 

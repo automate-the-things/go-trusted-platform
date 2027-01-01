@@ -15,10 +15,12 @@ package compute
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
@@ -278,3 +280,72 @@ func TestRunCreate_EmptyName(t *testing.T) {
 
 // Suppress unused import warning for time
 var _ = time.Now
+
+func TestRunCreate_Embedded_SendsParamsInEveryFormat(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run(string(format), func(t *testing.T) {
+			srv := &fakeComputeServer{}
+			flags, host := embeddedFlags(srv, format)
+			opts := &createOptions{
+				name: "web", firmware: "UEFI", bootDevice: "disk",
+				cpus: 2, memory: 2048, tpm: true, label: []string{"env=prod"},
+			}
+			if err := runCreate(flags, opts); err != nil {
+				t.Fatalf("runCreate: %v", err)
+			}
+			cfg := srv.createReq.GetConfig()
+			if cfg.GetName() != "web" {
+				t.Fatalf("server did not receive the VM name, got %+v", srv.createReq)
+			}
+			if cfg.GetLabels()["env"] != "prod" {
+				t.Errorf("labels = %v, want env=prod", cfg.GetLabels())
+			}
+			if !cfg.GetTpm().GetEnabled() || cfg.GetCpu().GetCores() != 2 || cfg.GetMemory().GetSizeMb() != 2048 {
+				t.Errorf("config = %+v, want tpm, 2 cores and 2048 MB", cfg)
+			}
+			if cfg.GetFirmware() != platformv1.FirmwareType_FIRMWARE_TYPE_UEFI {
+				t.Errorf("firmware = %v, want UEFI", cfg.GetFirmware())
+			}
+			if !host.stopped {
+				t.Error("the embedded host was not stopped when the command closed")
+			}
+		})
+	}
+}
+
+func TestRunCreate_Embedded_Errors(t *testing.T) {
+	cases := []struct {
+		name  string
+		opts  createOptions
+		fail  bool
+		field string
+	}{
+		{name: "bad label", opts: createOptions{name: "web", firmware: "bios", bootDevice: "disk", label: []string{"novalue"}}, field: "label"},
+		{name: "bad boot device", opts: createOptions{name: "web", firmware: "bios", bootDevice: "floppy"}, field: "boot-device"},
+		{name: "bad firmware", opts: createOptions{name: "web", firmware: "coreboot", bootDevice: "disk"}, field: "firmware"},
+		{name: "server failure", opts: createOptions{name: "web", firmware: "bios", bootDevice: "disk"}, fail: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &fakeComputeServer{fail: tc.fail}
+			flags, _ := embeddedFlags(srv, cli.OutputFormatJSON)
+			opts := tc.opts
+			err := runCreate(flags, &opts)
+			if tc.fail {
+				assertOperationFailed(t, err, "create")
+				return
+			}
+			var cfgErr ErrInvalidVMConfig
+			if !errors.As(err, &cfgErr) || cfgErr.Field != tc.field {
+				t.Fatalf("expected ErrInvalidVMConfig on %q, got %T: %v", tc.field, err, err)
+			}
+			if srv.createReq != nil {
+				t.Error("an invalid config must not reach the server")
+			}
+		})
+	}
+
+	flags, _ := embeddedFlags(&fakeComputeServer{}, cli.OutputFormat("xml"))
+	err := runCreate(flags, &createOptions{name: "web", firmware: "bios", bootDevice: "disk"})
+	assertInvalidOutputFormat(t, err)
+}

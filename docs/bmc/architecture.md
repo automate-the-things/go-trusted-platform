@@ -38,8 +38,8 @@ paths.**
   boot-entry clear, close. Both `ipmiClient` and `redfishClient` implement it.
 - `bmc.Service` (`pkg/bmc/service.go`) is the profile-facing layer: it resolves
   a device profile ID to a `*bmc.Config` through a `ProfileStore`, builds a
-  client through a `ClientFactory`, and caches it in a `sync.Map` keyed by
-  profile ID.
+  client through a `ClientFactory`, and caches it by profile ID while the
+  profile keeps the endpoint and account the client was built from.
 - **Vendor deviations are data, never branches.** `pkg/quirks` holds the only
   table in the codebase permitted to contain manufacturer and model strings
   (`registry.go` says so in its own doc comment). Callers invoke
@@ -72,7 +72,7 @@ paths.**
 | **Trust `http-01` for BMC certificate issuance** | BMCs live on isolated management VLANs that ACME servers cannot reach, so `http-01` validation can never succeed. `Config.validateCertBlock` rejects any challenge other than `dns-01` **at config-load time**, so the mistake surfaces as an operator error at boot rather than as a mysterious failure at first renewal. |
 | **Enable the Supermicro CGI backend automatically** | The CGI wire protocol was implemented against the SMCIPMITool manual and `httptest` fakes, not against firmware. Auto-mode selection of `smc-cgi` is gated behind `AllowCGIFallback` and returns `ErrAutoCertCGIGated` until an operator clears it. Explicitly pinning `backend: smc-cgi` bypasses the gate — the gate is against *silent* selection, not against use. |
 | **A `platformd` proxy for the SOL console** | SOL is a long-lived bidirectional byte stream; there is no request/response shape to proxy. `platformctl bmc console` is standalone-only and says so in its own doc comment. |
-| **One credential blob per BMC, overwritten on rotation** | `CredentialStore.Put` creates a *new version* rather than overwriting, and `History` returns ordered versions. Rotation without history means a failed rotation leaves you with no way to reconstruct which password the BMC actually has. |
+| **One credential blob per BMC, overwritten on rotation** | `CredentialStore.Put` creates a *new version* rather than overwriting, and `History` returns ordered versions. A rotation that overwrote the only password before the controller proved that it took the new one could leave the store without the password the controller has; the record therefore holds both until then (§4.4). |
 
 ## 3. Component boundaries
 
@@ -124,22 +124,28 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                             │
                             ├─▶ bmc.Service.PowerOn(ctx, 42)
                             │       │
-                            │       ├─▶ clients.Load(42)  ── hit ──▶ cached Client
+                            │       ├─▶ ProfileStore.Get(ctx, 42)
+                            │       │      deviceProfileStore →
+                            │       │      entities.DeviceProfile.BMC
+                            │       │      → *bmc.Config (+ TLSProvider)
                             │       │
-                            │       └─ miss ─▶ ProfileStore.Get(ctx, 42)
-                            │                    │  deviceProfileStore →
-                            │                    │  entities.DeviceProfile.BMC
-                            │                    │  → *bmc.Config (+ TLSProvider)
-                            │                    └─▶ ClientFactory.NewClient(cfg)
-                            │                          └─▶ Config.Validate()
+                            │       ├─▶ clients[42], same endpoint and account ─▶ cached Client
+                            │       │
+                            │       └─ else ─▶ ClientFactory.NewClient(cfg)
+                            │                    └─▶ Config.Validate()
                             │
                             └─▶ Client.PowerOn(ctx)
                                    └─ IPMI 2.0 RMCP+ Chassis Control  (UDP 623)
 ```
 
-The client cache is `sync.Map` with `LoadOrStore`: two concurrent requests for
-the same profile may both construct a client, and the loser closes its own copy
-rather than taking a lock across a network dial.
+The profile's configuration is read on every call, and the cached client is used
+only while its endpoint and account are the current ones. The client cache is a
+map under a mutex: two concurrent requests for the same profile may both
+construct a client, and the loser closes its own copy rather than taking a lock
+across a network dial. When the winner has other settings, such as a rotated
+password, the loser reads the profile again. A client replaced because its
+settings changed is closed after the operations running on it ended; calls with
+the new settings do not wait for that.
 
 **What crosses a host boundary:** the RMCP+ / HTTPS leg to the BMC, on the
 out-of-band management network. **What is persisted:** nothing on this path —
@@ -253,12 +259,31 @@ DNS was briefly unavailable.
 
 ### 4.4 Password rotation
 
-`RotationEngine.RotateOnce` is **store-ahead**: the new password is written to
-the credential store *before* it is applied to the BMC, so the store always
-reflects the best guess at real BMC state. Apply → verify with a fresh session →
-on failure, roll back and re-store the old password. The four failure outcomes
-are separate error types precisely because their operator response differs;
-see [engineering.md](engineering.md) §6.
+`RotationEngine.RotateOnce` works in **two phases**, so that the stored record
+holds the password the controller has whenever the daemon stops. One record
+holds the current password and, while a rotation is unfinished, a pending one:
+
+1. The new password is stored as pending beside the current one, in one write.
+2. It is set on the controller in a session opened with the current password.
+3. A second session signs in with the new password. Only that sign-in proves
+   that the controller took it: an acknowledged command does not.
+4. The new password becomes the current one and nothing is pending.
+
+| The rotation ends | The record | The outcome |
+|---|---|---|
+| before the controller can have taken the password: no session was opened, or it refused the command | current only | nothing changed; rotate again |
+| after the command was sent, without proof | current and pending | the credential is uncertain |
+| after the proof, with a failed store write | current and pending | the credential is uncertain |
+
+No rotation starts while a credential is uncertain: a third password would make
+the record wrong whichever of the two the controller holds. An answer that is
+not a definite refusal counts as no answer. The engine does not set the old
+password back, because that command can be lost in the same way.
+
+Rotations of one controller are kept apart within one process. Two processes
+that share one store are not: the secrets service has no conditional write, so
+the later of two writes wins. The error of each outcome is in
+[engineering.md](engineering.md) §6.
 
 ## 5. Trust boundaries
 
@@ -275,13 +300,14 @@ see [engineering.md](engineering.md) §6.
    - At rest, credentials live in the QuicBaaS secrets service via
      `credentials.QuicBaaSStore` at path `bmc/<name>`, versioned.
    - A daemon profile operation, and both enrollment entry points (REST and
-     gRPC) with restore, connect with the account stored under the profile's
-     BMC address (`bmc/<address>`, the name enrollment stores it under) when
-     there is one, and with the profile's own `username`/`password` when there
-     is none. When the secrets service cannot answer, the lookup fails
+     gRPC) with restore, connect with the account stored for the profile's
+     controller (`bmc/<address>`, or `bmc/<address>:<port>` when the port is not
+     443, or 623 for IPMI; the name enrollment stores it under) when there is
+     one, and with the profile's own `username`/`password` when there is none. When the secrets service cannot answer, the lookup fails
      (`ErrProfileLookup`); it never falls back to the profile's password,
      which can be an old one. A daemon with no secrets service uses the
-     profile's account.
+     profile's account. An account whose controller is not known is refused
+     too: see [user.md](user.md#one-address-several-controllers).
    - `--bmc-pass-file` is rejected unless the file mode is `0600` or stricter
      (`ErrBMCInsecurePasswordFile`).
 2. **The BMC's TLS identity is a trust boundary.** Until enrollment runs, the
@@ -462,7 +488,7 @@ note because they encode failure modes that are invisible without them:
 
 | Shape | How BMC config is resolved | What is reachable |
 |---|---|---|
-| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except SOL console and MAC discovery |
+| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except SOL console |
 | **Daemon, node-local identity** | Top-level `bmc:` block in the platformd YAML → `app.BMCConfig` (`*bmc.Config`) | Certificate issuance, deployment and scheduled renewal for *this node's own* BMC |
 | **Standalone (`--bmc-host`)** | Built in-process from CLI flags (`newStandaloneConfig`) | Power, boot device, virtual media, sensors, system info, cert get/replace, users, SOL console, MAC discovery. No audit log, no persistence |
 

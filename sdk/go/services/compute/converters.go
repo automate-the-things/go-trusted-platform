@@ -14,6 +14,7 @@
 package compute
 
 import (
+	"maps"
 	"strings"
 	"time"
 
@@ -728,11 +729,17 @@ func logEntryFromProto(p *platformv1.LogEntry) *LogEntry {
 	if p == nil {
 		return nil
 	}
-	return &LogEntry{
+	entry := &LogEntry{
 		Timestamp: timestampToTime(p.Timestamp),
 		Stream:    p.Source,
+		Level:     p.Level,
 		Message:   p.Message,
 	}
+	// Over MCP an entry without metadata has an empty map, over gRPC none.
+	if len(p.Metadata) > 0 {
+		entry.Metadata = maps.Clone(p.Metadata)
+	}
+	return entry
 }
 
 // Container Domain-to-proto converters

@@ -5,7 +5,7 @@
 
 > Complete documentation for the Zero-Trust Trusted Computing Platform
 
-The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The layers and the workload model are drawn in [kubernetes/architecture.md](kubernetes/architecture.md#3-layers).
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore). A deployment grows by adding nodes to its one cluster; go-qrdb places a tenant's data on the nodes its policy names, and a dedicated key machine is a key store that go-xkms reaches by KMIP. The layers and the workload model are drawn in [kubernetes/architecture.md](kubernetes/architecture.md#3-layers).
 
 ## Feature folders — start here
 
@@ -291,7 +291,7 @@ Priorities are in [ROADMAP.md](../ROADMAP.md).
 
 ## Standards Compliance
 
-This project aims to be FIPS compliant and follows best practices and guidance issued by the TCG and NIST. What FIPS mode does today is in [fips/](fips/).
+This project follows best practices and guidance issued by the TCG and NIST. What FIPS mode does today is in [fips/](fips/).
 
 ### TCG (Trusted Computing Group)
 
@@ -309,7 +309,7 @@ This project aims to be FIPS compliant and follows best practices and guidance i
 1. [SP 800-147: BIOS Protection Guidelines](https://nvlpubs.nist.gov/nistpubs/legacy/sp/nistspecialpublication800-147.pdf)
 2. [SP 800-147B: BIOS Protection Guidelines for Servers](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-147b.pdf)
 3. [SP 800-57: Recommendation for Key Management](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-57pt1r5.pdf)
-4. [SP 800-88: Guidelines for Media Sanitization](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-88r1.pdf)
+4. [SP 800-88 Rev. 2: Guidelines for Media Sanitization](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-88r2.pdf)
 
 ### FIPS (Federal Information Processing Standards)
 

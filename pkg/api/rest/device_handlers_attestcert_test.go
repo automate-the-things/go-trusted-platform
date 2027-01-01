@@ -14,6 +14,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 const testAttestCertPEM = "-----BEGIN CERTIFICATE-----\nenrolled-iak\n-----END CERTIFICATE-----\n"
@@ -51,16 +54,21 @@ func restDeviceCall(t *testing.T, router *mux.Router, method, path string, body 
 }
 
 // TestDeviceHandlers_AttestCert_SurvivesUpdateWithoutIt is the REST round
-// trip: register with a certificate, get, update without it, get again. This
-// handler merges the update onto the stored record itself.
+// trip: register with a certificate, get, update without it, get again. The
+// device service merges the update into the stored record, so the test runs over
+// the real one.
 func TestDeviceHandlers_AttestCert_SurvivesUpdateWithoutIt(t *testing.T) {
-	_, router := setupDeviceTestHandler(newMockDeviceService(), newMockProfileService())
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	_, router := setupDeviceTestHandlerWithInterfaces(service, newMockProfileService())
 
-	registered := restDeviceCall(t, router, http.MethodPost, "/api/v1/devices", device.RequestFields{
+	registered := restDeviceCall(t, router, http.MethodPost, "/api/v1/platform/devices", device.RequestFields{
 		Serial: "SN-404", Model: "X10SDV", AttestPub: "pub", AttestCert: testAttestCertPEM,
 	}, http.StatusCreated)
 	assert.Equal(t, testAttestCertPEM, registered.AttestCert)
-	path := fmt.Sprintf("/api/v1/devices/%d", registered.ID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%d", registered.ID)
 
 	got := restDeviceCall(t, router, http.MethodGet, path, nil, http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, got.AttestCert)
@@ -81,7 +89,7 @@ func TestDeviceHandlers_AttestCert_UpdateReplaces(t *testing.T) {
 	deviceSvc.addDevice(&entities.Device{ID: 9, Serial: "SN-9", AttestCert: "old"})
 	_, router := setupDeviceTestHandler(deviceSvc, newMockProfileService())
 
-	updated := restDeviceCall(t, router, http.MethodPut, "/api/v1/devices/9", device.RequestFields{AttestCert: testAttestCertPEM}, http.StatusOK)
+	updated := restDeviceCall(t, router, http.MethodPut, "/api/v1/platform/devices/9", device.RequestFields{AttestCert: testAttestCertPEM}, http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, updated.AttestCert)
 	assert.Equal(t, testAttestCertPEM, deviceSvc.devices[9].AttestCert)
 }

@@ -48,6 +48,7 @@ var bmcQUICHandlers = map[byte]appQUICHandler{
 	quicwire.BMCSubVirtualMediaStatus:    appQUICCall("BMCVirtualMediaStatus", quicBMCServer, platformv1.BMCServiceServer.VirtualMediaStatus),
 	quicwire.BMCSubGetSensors:            appQUICCall("BMCGetSensors", quicBMCServer, platformv1.BMCServiceServer.GetSensors),
 	quicwire.BMCSubGetSystemInfo:         appQUICCall("BMCGetSystemInfo", quicBMCServer, platformv1.BMCServiceServer.GetSystemInfo),
+	quicwire.BMCSubDiscoverMACs:          appQUICCall("BMCDiscoverMACs", quicBMCServer, platformv1.BMCServiceServer.DiscoverMACs),
 	quicwire.BMCSubProvision:             appQUICCall("BMCProvision", quicBMCServer, platformv1.BMCServiceServer.Provision),
 	quicwire.BMCSubProvisionStatus:       appQUICCall("BMCProvisionStatus", quicBMCServer, platformv1.BMCServiceServer.ProvisionStatus),
 	quicwire.BMCSubGetWebCertificate:     appQUICCall("BMCGetWebCertificate", quicBMCServer, platformv1.BMCServiceServer.GetWebCertificate),
@@ -64,9 +65,8 @@ var bmcQUICHandlers = map[byte]appQUICHandler{
 // bmcQUICPreconditionCall wraps a BMC account handler so a gRPC
 // FailedPrecondition (a refused connection-account disable) answers with
 // StatusFailedPrecondition, which the SDK decodes as FailedPrecondition, as
-// gRPC and REST report it. The shared delegate table maps that code to
-// StatusInvalidRequest for older operations; the new account toggles keep
-// transport parity instead.
+// gRPC and REST report it. The shared delegate table maps that code the same
+// way for the other operations.
 func bmcQUICPreconditionCall[Req any, Resp any](op string, method func(platformv1.BMCServiceServer, context.Context, *Req) (Resp, error)) appQUICHandler {
 	return func(h *QUICServiceHandler, ctx context.Context, body []byte) *quicwire.Response {
 		var request Req

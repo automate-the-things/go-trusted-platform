@@ -75,7 +75,7 @@ func TestAutoinstallScript_NBDTargetBeforeDiskScan(t *testing.T) {
 	pick := strings.Index(script, "if INSTALL_DISK=$(nbd_install_target /proc/cmdline); then")
 	scan := strings.Index(script, "for disk in /dev/sda")
 	noDisk := strings.Index(script, `error "No suitable installation disk found`)
-	install := strings.Index(script, `--disk \"$INSTALL_DISK\"`)
+	install := strings.Index(script, `--disk "$INSTALL_DISK"`)
 	require.GreaterOrEqual(t, pick, 0, "the autoinstall never asks for the NBD target")
 	assert.Contains(t, script, nbdInstallTargetFunction)
 	assert.Less(t, pick, scan)

@@ -38,11 +38,11 @@ console bundle that goes on the installer ISO.
    `specified WebUI path not found: <path>`.
 2. `public_html.tar.gz` in the current directory.
 3. `public_html/` in the current directory, when it is not empty.
-4. `make build-public-html`. The Makefile has no such target, so this step
-   always fails and the build stops with `failed to auto-build WebUI`.
 
-An ISO build therefore needs a console from one of the first three. Build it in
-the trusted-platform-console repository.
+With none of the three, the build stops before it downloads anything. The
+message names `--webui` and both accepted forms, `public_html` and
+`public_html.tar.gz`. Build the console in the trusted-platform-console
+repository.
 
 ```bash
 # Explicit bundle
@@ -75,7 +75,7 @@ are all configuration
 Consequences worth stating:
 
 - **To change a port, edit the config and restart.** There is no override.
-- **A binary built with `WITH_WEB=1` ignores the top-level `home`** and serves the
+- **A binary built with `WITH_WEBUI=1` ignores the top-level `home`** and serves the
   embedded bundle. There is no runtime flag to prefer the disk copy; that is a
   build-time decision.
 
@@ -86,7 +86,8 @@ Consequences worth stating:
 Not CLI verbs. Full detail in [engineering.md](engineering.md) §8 and §9.
 
 ```bash
-make build WITH_WEB=1             # embed the console copied into pkg/webserver/embed/dist
+make test-webui                   # test the build with the console, on a copy of the tree
+make build WITH_WEBUI=1           # embed the console copied into pkg/webserver/embed/dist
 make build-no-web                 # build without the console
 make swagger                      # write the OpenAPI document to public_html/swagger
 make swagger-ui                   # add the Swagger UI files
@@ -97,8 +98,8 @@ make integration-test-webservice  # pkg/webservice/v1/test in a privileged conta
 make coverage-webservice          # tests and coverage report of pkg/webservice
 ```
 
-`WITH_WEB` defaults to `0`. The targets that build and test the console are in
-the trusted-platform-console repository.
+`WITH_WEBUI` defaults to `0`. The targets that build and test the console itself
+are in the trusted-platform-console repository.
 
 ---
 

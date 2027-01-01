@@ -142,18 +142,28 @@ assertion.
    **`DeviceService.Create` is the create verb, and it assigns the ID.** A
    caller creating a device has no ID to supply — that is what creation
    means — so `Save` is the wrong validator for it. `Create` mints through
-   `NewID()` when the incoming ID is zero, then takes the ordinary `Save`
-   path. It defaults `State` to `registered` and both timestamps. A
-   serial another device holds is refused (`ErrDeviceSerialExists`);
-   `createLock` is held across the check and the save. `Create` does not check
-   an empty serial: `DecodeCreateRequest` and the gRPC handler refuse one
-   (`ErrDeviceSerialRequired`). A caller-supplied non-zero ID is honoured, and `Create` does not
-   check whether that ID is in use.
+   `NewID()` when the incoming ID is zero, then writes the record as `Save`
+   does. A `NetworkPortID` in the request is refused
+   (`ErrNetworkPortNotAssignable`), and a create that names a stored device's
+   ID keeps the port recorded for it. It defaults `State` to `registered` and
+   both timestamps. A serial another device holds is refused
+   (`ErrDeviceSerialExists`); `createLock` is held across the check and the
+   save. `Create` does not check an empty serial: `DecodeCreateRequest` and the
+   gRPC handler refuse one (`ErrDeviceSerialRequired`). A caller-supplied
+   non-zero ID is honoured, and `Create` does not refuse one in use.
+
+   **A create onto a stored ID depends on the stored port.** Without a port the
+   create replaces the record. With one, `keepBoundIdentity` first holds the
+   request to the enrolled identity (rule on `Update` below), and `createOnto`
+   then builds the entity to save from the stored record: only the fields a
+   create request carries and does set are taken over. The state with its reason
+   and history, the tenant, the hostname, the timestamps, the heartbeat and the
+   BMC enrollment stay as stored.
 
    Every transport's create verb goes through it: `CreateDevice` on the
    daemon gRPC service (which gRPC, Unix and QUIC `OpDeviceRegister` all
    reach), both MCP service providers' `DeviceRegister`, and the REST
-   `POST /api/v1/devices` handler. Enrollment uses `Register`, which assigns
+   `POST /api/v1/platform/devices` handler. Enrollment uses `Register`, which assigns
    the ID before it saves.
 
    `Create` and `Save` answer `ErrNilDevice` for a nil device rather than
@@ -223,11 +233,26 @@ assertion.
    change `TenantID`.
 
    Merging does not freeze a field — a caller sending a new value still wins,
-   which is what keeps `Model` and `Serial` editable. A new serial that another
-   device holds is `ErrDeviceSerialExists`. Clearing one of these is
-   deliberately not expressible through `Update`; `Save` is the unrestricted
-   server-owned write path, and `ClearAttestCert` is the one method that
-   empties the attestation certificate.
+   which is what keeps `Model` and `Serial` editable. `NetworkPortID` is the
+   exception: activation records it through `Save`, and an update naming any
+   other port is `ErrNetworkPortNotAssignable` with the record unchanged. While
+   a port is recorded, the enrolled identity is fixed as well
+   (`keepBoundIdentity`): another `Serial`, `EKCert`, `AttestCert`, `AttestPub`,
+   `SigningPub` or `IDevIDCert` is a `boundIdentityError`, which wraps
+   `ErrNetworkPortNotAssignable`. A missing serial or EK certificate can be
+   added; a missing attestation value cannot. `Register` and
+   `AttestCertRecorder` set and renew the attestation values through
+   `updateEnrolled`, after they have verified them; the serial and the EK
+   certificate stay fixed there too. Certificates are compared by their DER, and
+   as text when one does not decode. These rules hold under the locks of one
+   service instance. A new serial that another device holds is
+   `ErrDeviceSerialExists`.
+
+   The listener of an update request hands `Update` the ID and the request's
+   fields, not a record it read before: the merge takes everything else from the
+   record under the lock. Clearing one of these is deliberately not expressible
+   through `Update`; `Save` is the unrestricted server-owned write path, and
+   `ClearAttestCert` is the one method that empties the attestation certificate.
 
    **`ProfileService.Update` replaces the profile but keeps what the request
    omits** for `PCRBaseline`, `TLSServerName` (unless `ClearTLSServerName` is
@@ -325,6 +350,7 @@ The service errors are listed here; the attestation-certificate
 | `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity |
 | `ErrDeviceSerialRequired{}` | struct | `DecodeCreateRequest` (REST) or gRPC `CreateDevice` with no serial; not from `Service.Create` |
 | `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
+| `ErrNetworkPortNotAssignable{NetworkPortID}` | struct | Create with a network port, or `Update` with one other than the stored; wrapped when a create onto, or an `Update` of, a device with a recorded network port names another identity |
 | `ErrDeviceRequired{}` | struct | `FindProfileForDevice` given a nil device |
 | `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule |
 | `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |
@@ -466,6 +492,8 @@ Profile-level configuration knobs worth knowing:
 ## 6. Persistence
 
 - Backend: `quicbaas.Storage`, exclusively. `Datastore` has no backend switch.
+- The raw-key device, profile and template DAOs save, get by ID and delete at
+  `quicbaas.consistency-level`; their list and query requests name no level.
 - Entity types are addressed by the quicbaas DAO layer; profiles use the entity
   type constant `entityTypeDeviceProfile` in `pkg/storage/quicbaas/`.
 - **Every `Find*` on `DeviceProfileDAO` is a full scan.** The implementation
@@ -498,7 +526,11 @@ Profile-level configuration knobs worth knowing:
   (`datastore.ErrTrailingData`). A number in an `any`-typed field, such as
   `DeviceProfile.Config` or `Blob.Entity`, therefore
   reads back as `json.Number`, not `float64`, and an integer above 2^53
-  round-trips exactly (#125). Consumers that re-encode a config as YAML use
+  round-trips exactly (#125). The indexed qrdb profile DAO's index reads
+  (`QRDBDeviceProfileDAO.GetByModel`, `ListByTenant`) re-read each hit by ID
+  through the same helper, because the SDK's decoder reads such numbers as
+  `float64`; a profile whose model or tenant changed since the index query is
+  left out. Consumers that re-encode a config as YAML use
   `entities.MarshalConfigYAML`, which emits each `json.Number` as a plain YAML
   int or float with its digits unchanged; `yaml.Marshal` alone would quote it.
   JSON re-encodes need nothing: `json.Number` marshals as the number. The

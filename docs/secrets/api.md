@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — API
 
-> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -62,13 +62,14 @@ The other rows are by design for these reasons:
   and stores nothing; the rest is local file work ([cli.md](cli.md) §5).
 - **Report status:** a seam, not a transport gap. `secrets status` needs a
   per-field resolution outcome from the go-quicbaas `sdk/go/secret` processor,
-  which reports only counts and path lists; the interface row is in
+  which reports only a count, path lists and errors; the interface row is in
   [`docs/SPEC.md`](../SPEC.md#interfaces).
 
 Resolving a single URI is that oracle in its plainest form (§1, reason 2), so
 it has no transport. A remote client that needs a `kms://` value reads it from
-the secret store (**not this feature**, below) under that store's `secrets:*`
-scope.
+the secret store (**not this feature**, below) under that store's own
+authorization: a `secrets:*` scope on gRPC and MCP, the `admin` role in the system
+tenant on the web service's REST API.
 
 **not this feature**: the secret store's CRUD lives on the KMS surface
 ([`docs/kms/api.md`](../kms/api.md)) and on the platform-wide QUIC

@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/api/daemon/luks_*.go`, `pkg/app/backends/luks*.go`, `sdk/go/services/luks`, `pkg/cli/commands/luks`; §9–§10 cover every go-luks2 call site · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/api/daemon/luks_*.go`, `pkg/app/backends/luks*.go`, `sdk/go/services/luks`, `pkg/cli/commands/luks`; §9–§10 cover every go-luks2 call site · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -68,7 +68,9 @@
    `ErrLUKSFIDO2PINUnsupported` before anything else.
 2. **Field order within an operation:** `EnrollPassphrase` checks the new
    passphrase before the existing one; `EnrollFIDO2` checks the credential ID
-   before the existing passphrase; `ChangePassphrase` checks the new passphrase
+   before the existing passphrase; `EnrollTPM` checks the PCR list (each index 0
+   to 23, given once, else `ErrLUKSPCRInvalid`; empty is valid) before the
+   existing passphrase; `ChangePassphrase` checks the new passphrase
    before the old one; `RemoveKey` requires `confirm`
    (`ErrLUKSConfirmRequired`).
 3. **`LUKSService` does not validate slot numbers.** The CLI rejects a slot
@@ -79,22 +81,25 @@
    `fipsRecoveryKeyPolicy` (`luks_fips.go`) resolve the KDF and PRF through
    `pkg/fips.ResolveKeyslotPolicy`: on a FIPS host an empty KDF becomes PBKDF2
    with an approved PRF; otherwise go-luks2's defaults apply (argon2id).
-   "FIPS" here means the kernel indicator is set **or** the Go cryptographic
-   module runs in FIPS 140-3 mode (`crypto/fips140.Enabled()`, e.g.
-   `GODEBUG=fips140=only`): the module refuses Argon2 whatever the kernel says,
-   so in that mode an unset KDF also becomes PBKDF2 (go-luks2's SHA-256 PRF).
-   A recovery keyslot is covered the same way; `RecoveryKeyOptions` has no hash
-   or iteration-time field, so its PBKDF2 cost is go-luks2's calibrated default.
+   "FIPS" here means `pkg/fips.KeyslotPolicyActive`: the kernel indicator is set
+   **or** the Go cryptographic module runs in FIPS 140-3 mode
+   (`crypto/fips140.Enabled()`, e.g. `GODEBUG=fips140=only`), which refuses
+   Argon2 whatever the kernel says. An explicit KDF or hash that is not approved
+   is refused in both cases.
+   A recovery keyslot is covered the same way; no hash or iteration time is set
+   for it, so its PBKDF2 cost is go-luks2's calibrated default.
    `pkg/arch/luks_keyslot_policy_test.go` fails if a keyslot call bypasses it.
    `ChangePassphrase` keeps the KDF type of the slot, so in FIPS mode
    `checkLUKSRotationKDF` reads the header first and refuses the change with
    `ErrLUKSRotationKDFNotApproved` when the slot's KDF or hash is not approved.
-   It fails closed: an unreadable header, a missing slot or a slot with no KDF
-   is refused too.
+   It fails closed: an unreadable header, a missing slot, a slot with no KDF
+   or a PBKDF2 slot that names no hash is refused too.
 5. **New slot detection.** After `AddKey`, the backend reports the slot that was
    absent from the pre-call snapshot. If none is found it fails with
    `ErrLUKSNewSlotNotFound`; it never guesses the highest slot, which can name
-   a keyslot the enrollment did not write.
+   a keyslot the enrollment did not write. A failed read of the slot list is
+   tried once more; if that fails too, the error says that the new keyslot is
+   still on the volume, without a token.
 6. **Key-type classification.** A type derived from the slot's token wins over
    the keyslot's own type. Token and keyslot types map as follows:
 
@@ -111,14 +116,27 @@
 
 7. **Recovery keys are 32 random bytes, formatted dashed**
    (`RecoveryKeyFormatDashed`) and returned once. The backend clears the
-   go-luks2 copy after formatting; the formatted string is not wiped.
-8. **A keyslot is never left without its token.** FIDO2 and TPM enrollment write
+   go-luks2 copy after formatting; the formatted string is not wiped. The
+   keyslot is keyed with the dashed text itself, so the key is typed, dashes
+   included, wherever a passphrase is asked for. A slot enrolled before this
+   rule holds the raw key bytes and does not open with the text: enroll a new
+   recovery key and remove the old slot.
+8. **A failed token write removes the keyslot.** FIDO2 and TPM enrollment write
    the token through `writeEnrollToken`. If the token cannot be written
    (go-luks2 returns `ErrMetadataTooLarge` when the fixed JSON area is
    full) or the handler returned none (`ErrLUKSTokenMissing`), the new keyslot
    is removed with `KillKeyslot` and the enrollment fails with
    `LUKSTokenWriteError`. A keyslot no unlock strategy can find is worse than a
    failed enrollment.
+9. **One FIDO2 derivation at a time.** An authenticator answers one touch at a
+   time, so the FIDO2 handler (`luks_fido2_handler.go`) runs one HMAC-SECRET
+   derivation at a time, for enrollment and unlock together. The turn is given
+   back when the SDK's `UnlockWithKey` returns, not when its caller gives up: a
+   cancelled request leaves the authenticator waiting for its touch, and the
+   next derivation starts only after that call has ended. A caller whose context
+   ends while it waits for its turn gets the context's error and has asked for
+   no touch. No order is guaranteed among waiting callers. The turn belongs to one
+   handler, so it does not order derivations of another process.
 
 ---
 
@@ -132,7 +150,7 @@
 | EnrollPassphrase | `AddKey` | |
 | EnrollFIDO2 | `AddKey`, `FindFreeTokenSlot`, `ImportTokenJSON` / `ImportToken` | an enrolling handler imports its own token JSON; otherwise a `fido2-manual` token is written; a failed token write removes the keyslot (§2.8) |
 | EnrollTPM | `AddKey`, `FindFreeTokenSlot`, `ImportTokenJSON` | the handler seals under the parent key at persistent handle `handle` (default `0x81000001`), with a PCR policy over `pcrs` in the SHA-256 bank; with no `pcrs` the policy names no PCR, so unlock does not depend on the boot state; no token JSON is `ErrLUKSTokenMissing` and removes the keyslot (§2.8) |
-| EnrollRecovery | `AddRecoveryKey` | writes no token (§2.6) |
+| EnrollRecovery | `GenerateRecoveryKey`, `AddKey` | the keyslot is keyed with the returned text (§2.7); writes no token (§2.6) |
 | RemoveKey | `KillKeyslot` | destructive; go-luks2 refuses to remove the last usable keyslot |
 | TestUnlock | `ListKeyslots` | **checks only that the slot exists**; no key material is tried |
 | ChangePassphrase | `ChangeKey(device, old, new, slot)` | the slot number and KDF type stay; FIPS rule in §2.4 |
@@ -153,6 +171,7 @@
 | `ErrLUKSCredentialIDRequired` | `luks: fido2 credential id is required` | 400 | `InvalidArgument` |
 | `ErrLUKSSlotRequired` | `luks: slot index is required` | 400 | `InvalidArgument` |
 | `ErrLUKSConfirmRequired` | `luks: remove-key requires confirm` | 400 | `InvalidArgument` |
+| `ErrLUKSPCRInvalid` | `luks: tpm pcr index is invalid: <n> …` | 400 | `InvalidArgument` |
 | `ErrLUKSFIDO2PINUnsupported` | `luks: fido2 require-pin is refused: …` | 400 | `InvalidArgument` |
 | `ErrLUKSMalformedBody` | `luks: malformed request body` | 400 | — (REST only) |
 | anything else | — | 500 | `Internal` |
@@ -168,7 +187,9 @@
 `ErrLUKSTokenMissing` and `LUKSTokenWriteError{Slot, Err, RollbackErr}` (§2.8).
 `LUKSTokenWriteError` unwraps to the write error and, when the keyslot could
 not be removed either, to the rollback error; its message then says the keyslot
-is still on the volume. None has a dedicated transport mapping, so each
+is still on the volume. `ErrLUKSFIDO2NotWired`, `ErrLUKSTPMNotWired` and
+`ErrLUKSHardwareUnavailable` alias the API's sentinels and answer 503 /
+`Unavailable`. The others have no dedicated transport mapping, so each
 surfaces as 500 / `Internal`.
 
 ### SDK and CLI
@@ -256,24 +277,29 @@ adapters against a stub backend, and the wiring by
 | `pkg/app/backends/luks_fido2_boot_roundtrip_test.go` | a FIDO2 keyslot enrolled through platformd, off the slot the boot configuration numbers, is found from its header token and opened by the initrd `FIDO2Strategy` |
 | `pkg/api/daemon/luks_wired_test.go` | the daemon's `SetLUKSBackend` and `SetLUKSRootChecker` reach the service the transports hold: not configured before, the backend's answer after, the injected checker gates mutations, nil leaves the service as it was |
 | `pkg/api/daemon/luks_fido2_pin_test.go`, `luks_remove_confirm_test.go` | the `require_pin` refusal; `RemoveKey` without `confirm` |
+| `pkg/api/daemon/luks_pcr_refusal_test.go` | a PCR outside 0 to 23 or given twice is refused alike over gRPC, REST, QUIC and MCP; the MCP tool refuses a `pcrs` it cannot read |
 | `pkg/api/daemon/luks_grpc_service_test.go` | gRPC adapter and error mapping |
 | `pkg/api/daemon/mcp_luks_parity_test.go` | the MCP provider and the gRPC service over one service and an in-memory backend: same answers, and the same code for invalid input, a backend error, non-root and not configured, test-unlock included |
 | `pkg/api/mcp/luks_authz_test.go` | each LUKS tool's scope, `tools/call` running the handler only for a caller holding it, test-unlock included |
 | `pkg/app/backends/luks_test.go`, `luks_backend_test.go`, `luks_fido2_handler_test.go`, `luks_tpm_handler_test.go`, `luks_tpm_platform_test.go`, `luks_fips_test.go`, `luks_fips_header_test.go` | backend, handlers, FIPS policy on a real header |
 | `pkg/app/backends/luks_lock_test.go` | the per-volume lock |
 | `pkg/app/backends/luks_upgrade_test.go` | staged image verification and swap, `.tpmpolicy` record I/O |
+| `pkg/app/backends/luks_new_slot_test.go` | a failed read of the slot list after `AddKey` is retried, and a slot that cannot be found is reported |
 | `pkg/app/backends/luks_token_test.go` | slot detection, token write and rollback (`ErrMetadataTooLarge`, failed rollback), `AddRecoveryKey` slot; file-backed images, no loop device |
 | `pkg/app/backends/luks_integration_test.go` | enroll and test against a loopback LUKS2 volume |
 | `pkg/installer/mapped_name_test.go`, `pkg/storage/drive/types_test.go` | mapping names `Unlock` would refuse are rejected before the disk is formatted |
 | `pkg/installer/release_test.go`, `pkg/boot/commands/closeinstaller_test.go`, `pkg/firstboot/close_mapping_test.go` | mapping close and its `Lock` errors (`ErrMappingBusy`, `ErrVolumeNotUnlocked`) |
 | `pkg/arch/luks_keyslot_policy_test.go` | every keyslot call applies the FIPS policy |
 | `pkg/cli/commands/luks/luks_test.go` | verb tree and flag declarations |
+| `pkg/cli/commands/luks/enroll_recovery_output_test.go` | `--output` stays the format flag of `enroll-recovery` |
 | `test/integration/luks/` (`make integration-test-luks`) | CLI, REST, gRPC, QUIC, MCP and Unix adapters; needs `cryptsetup` and root for the loopback volume |
 
-The integration suite accepts a typed not-implemented declaration, *not
-configured* and *root required* as a pass, so a green run proves wire reachability
-only. Its REST adapter runs through the SDK REST transport. It has no embedded
-adapter.
+The integration suite runs all ten operations on a loopback LUKS2 volume on
+every transport it drives, and each must give a real answer: *not configured*
+and *root required* fail it. Only `EnrollFIDO2` and `EnrollTPM` may be refused,
+with the typed "not wired" or "hardware unavailable" error and an unchanged
+slot list, on a host that has no authenticator or no TPM. Its REST adapter runs
+through the SDK REST transport. It has no embedded adapter.
 
 `pkg/api/daemon/luks_rest_sdk_test.go` runs the SDK REST transport against the
 daemon's real REST router, backed by an in-memory `LUKSBackend`, for all ten
@@ -308,16 +334,16 @@ the first column belong to its package `pkg/luks2`.
 | go-luks2 symbol | Property | What the platform does |
 |---|---|---|
 | `Format`, `AddKey`, `ImportToken`, `ImportTokenJSON`, `KillKeyslot`, `ChangeKey` | They own the header format | The platform never reads or writes raw header bytes |
-| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` keeps the keyslot and warns that a manual unlock is needed. `pkg/storage/luks/token.go` returns the error |
+| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` also removes the new keyslot, and the enrollment fails with `FIDO2TokenWriteError`. `pkg/storage/luks/token.go` returns the error |
 | `ErrKeyslotsAreaFull` | `AddKey` is bounded by the keyslots area | Every caller returns the error |
-| `AddRecoveryKey` | Returns the slot it wrote | The backend reports that slot |
+| `AddRecoveryKey` | Returns the slot it wrote and keys it with the raw key bytes | Used by `pkg/storage/luks/manager.go`; the backend keys its recovery slot through `AddKey` (§2.7) |
 | `Unlock` | Hands the volume key over through the session keyring and fails closed | §10 |
 | `ValidateMappingName` | `Unlock` refuses a name device-mapper would mangle | Names are checked before a disk is formatted: installer `Config.Validate` (`ErrInvalidMappedName`) and drive `PartitionConfig.Validate` (`InvalidMappingNameError`; an encrypted partition with no name is `ErrEncryptionMappingNameRequired`) |
 | `ErrVolumeAlreadyUnlocked` | `Unlock` of an open mapping name fails | The error is returned |
 | `Lock`, `ErrMappingBusy`, `ErrVolumeNotUnlocked` | `Lock` retries a busy mapping for about 3 s, then returns `ErrMappingBusy`; a mapping that is not open is `ErrVolumeNotUnlocked` | `closeInstaller` (`pkg/boot/commands/boot.go`), `closeInstallerMapping` (`pkg/firstboot/strategy.go`) and `closeInstalledLUKS` (`pkg/installer/release.go`) treat `ErrVolumeNotUnlocked` as closed and retry `ErrMappingBusy` |
 | `ErrKDFCalibration` | The PBKDF2 iteration count of a new keyslot is calibrated to about 2000 ms, never below the OWASP recommendation; a failed calibration is an error | The platform sets no iteration time of its own, so each PBKDF2 keyslot costs about 2 s to create. `pkg/storage/luks/handler.go` passes on a caller's `PBKDFIterTime` |
 | `KillSlot`, `KillKeyslot` | They refuse to remove the last usable keyslot | The refusal is returned |
-| FIPS check | Applied when a keyslot is created, not when one is opened | An existing Argon2 keyslot still opens in FIPS mode; the platform's own policy (§2.4) governs new keyslots |
+| FIPS check | Applied when a keyslot is created, not when one is opened | An existing Argon2 keyslot still opens on a kernel in FIPS mode, but not in a process whose Go cryptographic module is in FIPS 140-3 mode, where go-luks2 refuses Argon2; the platform's own policy (§2.4) governs new keyslots |
 
 ---
 

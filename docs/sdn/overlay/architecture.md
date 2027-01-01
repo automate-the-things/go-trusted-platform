@@ -157,7 +157,7 @@ code never touches key material or ESP.
 |-------|---------|------|
 | VICI adapter | `pkg/sdn/ipsec` (`Session`, `EventStream`, `Dialer`; `VICIDialer`) | charon's control socket through `github.com/strongswan/govici`, and the socket check |
 | Configuration | `pkg/sdn/ipsec` (`Config`) | the `overlay.ipsec` section and its derived timers |
-| Controller | `pkg/sdn/ipsec` (`Controller`) | the peer set, one charon connection per peer, eviction, the identity check |
+| Controller | `pkg/sdn/ipsec` (`Controller`) | the peer set, one charon connection per endpoint pair, eviction, the identity check |
 | Fail-closed floor | `pkg/sdn/ipsec` (`Filter`, `BlockPolicy`) | the nftables table and XFRM block policies that leave no cleartext path when charon is down |
 | Tunnel identity | `pkg/sdn/ipsec` (`TunnelIdentity`, `IdentityProvider`; `FileIdentity`, `AnchoredIdentity`) | the tunnel certificate, its chain and the token key charon signs with, held to the platform anchor |
 | Runner | `pkg/sdn/ipsec` (`Runner`) | the connection to charon: dial, attach, follow events, reconnect |
@@ -212,7 +212,8 @@ behind it. `Attach` asks the `IdentityProvider` for a `TunnelIdentity`
 every time, so a renewed certificate is loaded on the next attach.
 `FileIdentity` reads the chain from `certificate-file` and the token PIN
 from the first line of `token.pin-file`. The identity is refused unless
-the leaf carries the local address as an IP SAN, a key ID is named, and
+the leaf carries every local address of the controller's connections as an
+IP SAN (for the overlay, the one `local-address`), a key ID is named, and
 the chain ends in a self-signed root.
 
 The service wraps `FileIdentity` in `AnchoredIdentity`, which holds the
@@ -233,7 +234,9 @@ the same anchor root.
 
 The tunnel certificate is still supplied by the operator as a file: it is
 not issued from the node's enrolled identity (IDevID/LDevID). The anchor
-check above is what refuses a certificate from another CA.
+check above is what refuses a certificate from another CA. On a confidential
+node go-xkms issues the certificate on an affirming appraisal, and overlay IPsec
+is always on (row `confidential-node`, planned).
 
 | Step | VICI command | Body |
 |------|--------------|------|
@@ -411,7 +414,10 @@ VTEP out and is returned to the route handler. Routes naming the local
 address, the other address family or a non-unicast address are ignored.
 `Controller.HandleEVPNRoute` is a `bgp.EVPNRouteHandler`.
 
-Each peer gets one connection, `vtep-<address>`, with no wildcard:
+The controller knows a connection by its endpoint pair, the local and the
+remote address. A profile gives its connections their name prefix and
+their CHILD_SA. The overlay's pairs all run from `local-address`, so each
+peer gets one connection, `vtep-<address>`, with no wildcard:
 
 | Setting | Value |
 |---------|-------|
@@ -430,7 +436,8 @@ that matches it.
 `Attach` hands the controller a VICI session. After the identity and the
 CRLs (see [Runner](#runner)), it unloads any `vtep-` connection charon
 holds for a peer that is gone, then loads every peer's connection.
-Connections without the prefix are left alone. `Detach` drops the session
+Connections without the prefix are left alone, and so are their SAs, by
+the attach, the audit and an eviction alike. `Detach` drops the session
 when charon goes away. Peers are still tracked while detached, and the
 next `Attach` pushes them, so a charon restart re-converges.
 
@@ -560,7 +567,36 @@ fails or ends (`ErrLinkWatchEnded`) or a move fails. The caller runs it
 again after a wait, and its first move catches up on any change it missed.
 The nftables filter needs no such watch: it matches the interface by name.
 
-Both need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
+#### One-port form
+
+`single-port` limits the connections and both floor layers to one TCP port of
+one server. The host whose `local-address` is `single-port.server` is the
+server, and every other host is a client of it. Without `single-port`, the
+connections carry all traffic between the VTEPs and the floor is the one
+above.
+
+| Part | Server | Client |
+|------|--------|--------|
+| Traffic selectors, local / remote | `dynamic[6/<port>]` / `dynamic[6]` | `dynamic[6]` / `dynamic[6/<port>]` |
+| XFRM blocks | TCP from and to the port at `local-address`, and from the port out of the fabric | TCP to and from the port of the server, and to it out of the fabric |
+| nftables, inbound | TCP to the port, on any address, dropped unless an SA decrypted it | TCP from the port of the server dropped unless an SA decrypted it |
+| nftables, outbound | TCP from the port, on any address, dropped unless routed into an SA | TCP to the port of the server dropped unless routed into an SA |
+
+The rest of the interface passes unchanged, routed traffic included, so it
+needs no link ICMPv6 exemption. Two things beside the port are judged:
+
+- IKE keeps its rate per source. Inbound UDP to 500 or 4500 that is over the
+  rate, or from another source port, is dropped.
+- An evicted peer loses ESP, IKE and the port. Its other traffic passes.
+
+The server matches the port at every address, IPv4 and IPv6, so a listener
+bound to all of them does not answer in cleartext on another one. The port is
+served by a process on the server host itself. `fabric_fwd` holds a port that
+is routed on under the same number to the same rules. It matches the number
+after destination NAT, so a mapping to another port of a container is outside
+the floor: do not publish the port that way.
+
+Both floor layers need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
 and `NewBlockPolicy` takes a network namespace, so either can be pinned
 to a namespace.
 
@@ -568,7 +604,10 @@ The ipsec integration suite applies both to a node in a network namespace
 and checks them on a real kernel ([../engineering.md](../engineering.md),
 §9.3). It covers three things: no cleartext path, and no routed ESP, in any
 direction for each layer alone and for both, eviction ahead of the ESP and
-IKE accepts, and a full `ike_meter` that refuses new sources.
+IKE accepts, and a full `ike_meter` that refuses new sources. For the
+one-port form it checks two hosts running charon: the port is dark before the
+connection and after charon stops, crosses only inside ESP in between, and
+another port answers all along.
 
 ### Timers
 
@@ -598,7 +637,7 @@ has been renewed at the same mark.
 | `CloseError` | `ipsec` | a close failed after another failure; matches both |
 | `ErrCharonGone` | `ipsec` | a connection to charon ended; the runner reconnects |
 | `ErrInvalidMessage` | `ipsec` | a request lacked what charon needs: a credential without data, a token key without an ID |
-| `ErrNoCertificate`, `ErrCertificateAddress`, `ErrNoKeyID`, `ErrNoRoot` | `ipsec` | the tunnel identity has no certificate, its leaf does not name the local address, it names no key, or its chain does not end in a self-signed root (inside an `OpError`, `identity`) |
+| `ErrNoCertificate`, `ErrCertificateAddress`, `ErrNoKeyID`, `ErrNoRoot` | `ipsec` | the tunnel identity has no certificate, its leaf does not name a local address (a `CertificateAddressError` names which), it names no key, or its chain does not end in a self-signed root (inside an `OpError`, `identity`) |
 | `ErrChainBroken`, `ErrNotAnchored` | `ipsec` | a certificate of the tunnel identity's chain is not signed by the one after it, or the chain's root is not a platform anchor certificate (inside an `OpError`, `identity`); an anchor that cannot be read is an `OpError`, `platform anchor` |
 | `ErrCRLQueueFull` | `ipsec` | a CRL arrived while there was no identity to verify it against, and the queue already holds 8 issuers (inside an `OpError`, `queue crl`) |
 | `ErrMissingDependency` | `ipsec` | a constructor or `Attach` was handed a nil collaborator |

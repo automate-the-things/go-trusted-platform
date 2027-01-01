@@ -1,7 +1,7 @@
 package arch
 
 // Behavioural tests of ci.yml's runner selection (ci-template v1.60 to
-// v1.86.1, the step `Balanced runner pool (ruling 1137)`). The run: script of
+// v1.94.0, the balanced runner pool step). The run: script of
 // the preflight step `id: runner` is taken from ci.yml as is and run with
 // bash against fixture Actions API replies. A stub curl first on PATH serves
 // the replies from files and logs every URL it is asked for, so the test
@@ -206,8 +206,9 @@ type selResult struct {
 // vars overrides the repository variables HS, C1 and C2 (12, 4 and 4),
 // RUN_D (1, this run's bigdisk-docker jobs), POOL (`balanced`, so the
 // counted selection runs; v1.86.1: `hosted` and `self-hosted` make no count
-// and any other value fails the step), ML and MLD (empty: no v1.63 main-only labels) and QL
-// (empty: no v1.67 queue runner label).
+// and any other value fails the step), ML and MLD (empty: no v1.63 main-only labels) and PL (empty: no v1.88.0
+// pull request and push runner label). QL is the queue runner label that the
+// step no longer reads (v1.94.0); a case sets it to show that.
 // unset leaves those keys out of the env altogether, as an unset repository
 // variable would on a runner that drops empty values.
 type selEnv struct {
@@ -237,7 +238,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		}
 	}
 	write := func(p, s string, mode os.FileMode) {
-		if err := os.WriteFile(p, []byte(s), mode); err != nil {
+		if err := writeExecutable(p, []byte(s), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,7 +279,7 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		"PRIVATE=" + fmt.Sprint(e.private),
 		"OW=90",
 	}
-	for k, v := range map[string]string{"HS": "12", "C1": "4", "C2": "4", "RUN_D": "1", "POOL": "balanced", "ML": "", "MLD": "", "QL": ""} {
+	for k, v := range map[string]string{"HS": "12", "C1": "4", "C2": "4", "RUN_D": "1", "POOL": "balanced", "ML": "", "MLD": "", "QL": "", "PL": ""} {
 		if slices.Contains(e.unset, k) {
 			continue
 		}
@@ -320,11 +321,11 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 
 // TestRunnerSelectionStepEnv pins the env the step reads to the env this
 // test sets, so a new input of the script is not left at its zero value, and
-// the limits to the repository variables the Infra Department sets.
+// the limits to the repository variables that hold them.
 func TestRunnerSelectionStepEnv(t *testing.T) {
 	got := readSelStep(t, readCI(t)).env
 	sort.Strings(got)
-	want := []string{"API", "C1", "C2", "EVENT", "HEAD_REPO", "HS", "JOB_TOKEN", "ML", "MLD", "OW", "POOL", "PRIVATE", "QL", "REF", "REPO", "RUN_D", "RUN_ID", "SERVER"}
+	want := []string{"API", "C1", "C2", "EVENT", "HEAD_REPO", "HS", "JOB_TOKEN", "ML", "MLD", "OW", "PL", "POOL", "PRIVATE", "REF", "REPO", "RUN_D", "RUN_ID", "SERVER"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the selection step's env keys are %v; this test sets %v", got, want)
 	}
@@ -334,8 +335,8 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 		"RUN_D: 12   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
 		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
 		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
-		// ci-template v1.67 (the queue runner label).
-		"QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}"} {
+		// ci-template v1.88.0 (the pull request and push runner label).
+		"PL: ${{ vars.CI_PR_RUNNER_LABEL }}"} {
 		if !strings.Contains(body, v) {
 			t.Errorf("the selection step does not read %q", v)
 		}
@@ -343,8 +344,7 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 }
 
 // TestRunnerSelectionScript runs the real selection script against each
-// fixture and checks the pool it picks. v1.86.1 (owner order 12-11, ruling
-// 1959): CI_RUNNER_POOL `hosted` is hosted with no call, `self-hosted` the
+// fixture and checks the pool it picks. v1.86.1: CI_RUNNER_POOL `hosted` is hosted with no call, `self-hosted` the
 // pools with no call (a fork and a refused event stay hosted), any other
 // value fails the step with an ::error:: and no output. Under `balanced`: a
 // push to main with both main-only labels set, those labels with no call
@@ -352,8 +352,10 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 // fails the step), hosted first; one pool full, the other; both full, fewer
 // queued, a tie to the self-hosted pool; a self-hosted backlog sends the run
 // hosted, a hosted backlog at the share with the pools under their caps
-// self-hosted.
+// self-hosted. v1.94.0: a merge_group run is hosted with no call, decided
+// before the value of CI_RUNNER_POOL is checked.
 func TestRunnerSelectionScript(t *testing.T) {
+	t.Parallel()
 	script := readSelStep(t, readCI(t)).run
 	const (
 		hosted   = "hosted"
@@ -370,9 +372,10 @@ func TestRunnerSelectionScript(t *testing.T) {
 		mainPool = `["self-hosted","linux","x64","main-pool"]`
 		mainDock = `["self-hosted","linux","x64","main-pool-docker"]`
 		queueRef = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
-		qNote    = "runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
-		qPool    = `["self-hosted","linux","x64","bigdisk","merge-queue"]`
-		qDock    = `["self-hosted","linux","x64","bigdisk-docker","merge-queue"]`
+		mgNote   = "a merge_group run; every job of this run takes the GitHub-hosted default"
+		pNote    = "every self-hosted job of this run runs only on a runner with its pool label and the label pr-tier from CI_PR_RUNNER_LABEL, which no merge queue runner carries (ci-template v1.88.0)"
+		prPool   = `["self-hosted","linux","x64","bigdisk","pr-tier"]`
+		prDock   = `["self-hosted","linux","x64","bigdisk-docker","pr-tier"]`
 	)
 	gh := func(event, ref, headRepo string) selEnv {
 		return selEnv{server: "https://github.com", event: event, ref: ref, headRepo: headRepo}
@@ -422,7 +425,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		notCall string    // no called URL contains it
 		fail    string    // v1.86.1: the step exits 1 with no output and an ::error:: containing it
 	}{
-		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is
+		// v1.86.1: CI_RUNNER_POOL is
 		// hosted, self-hosted or balanced; any other value, unset or empty
 		// included, fails the step with no output and no call (v1.64 made it
 		// hosted), on every event.
@@ -437,25 +440,27 @@ func TestRunnerSelectionScript(t *testing.T) {
 		// hosted: every job hosted, no call, whatever the use, the caps unread.
 		{name: "hosted, a push to main where balanced picks self-hosted: hosted, no call", env: vars("POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
 		{name: "hosted, a same-repository pull request: hosted, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
-		{name: "hosted, a merge_group run with the queue label: hosted, no label, no call", env: with(gh("merge_group", queueRef, ""), "POOL", "hosted", "QL", "merge-queue"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
 		{name: "hosted, the caps and share unset: hosted, no warning", env: with(push, "POOL", "hosted", "HS", "", "C1", "", "C2", ""), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
 		{name: "hosted, a push to main with both main labels: hosted, the labels unread", env: with(mainLabels, "POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
 		// self-hosted: every job on the pools, no call, the caps unread; a
-		// fork and a refused event stay hosted; the queue and main labels apply.
+		// fork and a refused event stay hosted; the main labels apply.
 		{name: "self-hosted, a push to main where balanced picks hosted: the pools, no call", env: vars("POOL", "self-hosted"), jobs: slices.Concat(self, s1(4, "in_progress"), s2(4, "in_progress")), want: selfPool, notice: selfNote, noCalls: true},
 		{name: "self-hosted, a same-repository pull request: the pools, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "self-hosted"), jobs: self, want: selfPool, notice: selfNote, noCalls: true},
 		{name: "self-hosted, the caps and share unset: the pools, no warning", env: with(push, "POOL", "self-hosted", "HS", "", "C1", "", "C2", ""), jobs: self, want: selfPool, notice: selfNote, noCalls: true},
-		{name: "self-hosted, a merge_group run with the queue label: the queue lists", env: with(gh("merge_group", queueRef, ""), "POOL", "self-hosted", "QL", "merge-queue"), jobs: self, labels: [2]string{qPool, qDock}, notice: qNote, noCalls: true},
 		{name: "self-hosted, a push to main with both main labels: the main-only lists", env: with(mainLabels, "POOL", "self-hosted"), jobs: self, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
 		{name: "self-hosted, a fork's pull request: hosted, no call", env: with(gh("pull_request", prRef, "someone/repo"), "POOL", "self-hosted"), jobs: self, want: hosted, notice: forkNote, noCalls: true},
 		{name: "self-hosted, a schedule run: hosted, no call", env: with(gh("schedule", main, ""), "POOL", "self-hosted"), jobs: self, want: hosted, notice: refused, noCalls: true},
 		{name: "self-hosted off github.com: no selection, no call", env: selEnv{server: "https://gitea.example", event: "push", ref: main, vars: map[string]string{"POOL": "self-hosted"}}, jobs: self, want: hosted, noCalls: true},
-		// v1.66 (owner item 393 a): a merge_group run on its queue ref is
-		// balanced like a same-repository pull request and never takes the
-		// main-only labels; off a queue ref it stays hosted with no call.
-		{name: "CI_RUNNER_POOL=balanced, a merge_group run on its queue ref: balanced", env: gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), jobs: hostedFull, want: selfPool},
-		{name: "a merge_group run ignores the main labels", env: with(gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
-		{name: "a merge_group run off a queue ref: hosted by the event allow-list", env: gh("merge_group", main, ""), jobs: hostedFull, want: hosted, notice: "not a merge queue ref", noCalls: true},
+		// v1.94.0 (part N): every merge_group run is hosted with no call and no
+		// queue label, whatever CI_RUNNER_POOL and the labels hold. The step
+		// decides it before it checks the value of CI_RUNNER_POOL.
+		{name: "N1 balanced, the hosted pool full: hosted, no call", env: gh("merge_group", queueRef, ""), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N2 balanced, nothing runs anywhere: hosted, no call", env: gh("merge_group", queueRef, ""), jobs: self, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N3 balanced, every label set: hosted, no call", env: with(gh("merge_group", queueRef, ""), "QL", "merge-queue", "PL", "pr-tier", "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N4 self-hosted, the queue label set: hosted, no call", env: with(gh("merge_group", queueRef, ""), "POOL", "self-hosted", "QL", "merge-queue"), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N5 hosted: hosted, no call", env: with(gh("merge_group", queueRef, ""), "POOL", "hosted"), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N6 an invalid CI_RUNNER_POOL: hosted, no call", env: with(gh("merge_group", queueRef, ""), "POOL", "Balanced"), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
+		{name: "N7 off a queue ref: hosted, no call", env: gh("merge_group", main, ""), jobs: hostedFull, want: hosted, notice: mgNote, noCalls: true},
 		// v1.63: a push to main with both main-only labels valid takes them,
 		// with no count; one unset balances silently, one invalid with a
 		// ::warning; no other event reads them.
@@ -464,18 +469,28 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "a push to main with an invalid main label", env: with(mainLabels, "MLD", "Main_Pool"), jobs: hostedFull, want: selfPool, warning: true, notice: "the hosted pool is full (12 of 12)"},
 		{name: "a same-repository pull request ignores the main labels", env: with(gh("pull_request", prRef, selRepo), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
 		{name: "a push to another branch ignores the main labels", env: with(gh("push", "refs/heads/topic", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
-		// v1.82 (part Q): on a merge_group run CI_QUEUE_RUNNER_LABEL is
-		// appended to every self-hosted list, beside the pool label (v1.68
-		// replaced the pool label); a push to main, a pull request, a hosted
-		// pick, an unset or an invalid value change nothing.
-		{name: "Q a merge_group run with the queue label", env: with(gh("merge_group", queueRef, ""), "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{qPool, qDock}, notice: qNote},
+		// v1.94.0 (part Q): the step does not read CI_QUEUE_RUNNER_LABEL, so it
+		// changes nothing on a push to main or a pull request.
 		{name: "Q a push to main ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
 		{name: "Q a push to main on the main-only labels ignores the queue label", env: with(mainLabels, "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
 		{name: "Q a same-repository pull request ignores the queue label", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: hostedFull, want: selfPool},
 		{name: "Q a hosted pick ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: slices.Concat(self, h(1, "in_progress"), s1(1, "in_progress")), want: hosted},
 		{name: "Q CI_RUNNER_POOL unset with the queue label: the step fails, no label", env: with(poolUnset, "QL", "merge-queue"), jobs: hostedFull, fail: poolErr, noCalls: true},
-		{name: "Q an invalid queue label adds nothing, with a warning", env: with(gh("merge_group", queueRef, ""), "QL", "Merge_Queue"), jobs: hostedFull, want: selfPool, warning: true},
-		// Both pools below their limit: hosted first (v1.85.2, ruling 1914;
+		// v1.88.0 (part P): on a pull request and on a push to main
+		// CI_PR_RUNNER_LABEL is appended to every self-hosted list, beside
+		// the pool label; a merge_group run, a hosted pick, the main-only
+		// lists, an unset or an invalid value never take it.
+		{name: "P1 a same-repository pull request with both labels", env: with(gh("pull_request", prRef, selRepo), "PL", "pr-tier", "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{prPool, prDock}, notice: "a pull_request run; " + pNote},
+		{name: "P2 a push to main with both labels", env: with(push, "PL", "pr-tier", "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{prPool, prDock}, notice: "a push run; " + pNote},
+		{name: "P5 a same-repository pull request with the label empty", env: with(gh("pull_request", prRef, selRepo), "PL", ""), jobs: hostedFull, want: selfPool},
+		{name: "P5 a push to main with the label empty", env: with(push, "PL", ""), jobs: hostedFull, want: selfPool},
+		{name: "P6 an invalid label adds nothing, with a warning", env: with(gh("pull_request", prRef, selRepo), "PL", `bad","x`), jobs: hostedFull, want: selfPool, warning: true},
+		{name: "P7 a push to main on the main-only labels ignores the label", env: with(mainLabels, "PL", "pr-tier"), jobs: hostedFull, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
+		{name: "P8 a fork's pull request: hosted, no call", env: with(gh("pull_request", prRef, "someone/repo"), "PL", "pr-tier"), jobs: hostedFull, want: hosted, notice: forkNote, noCalls: true},
+		{name: "P9 a pull request with a hosted pick ignores the label", env: with(gh("pull_request", prRef, selRepo), "PL", "pr-tier"), jobs: self, want: hosted},
+		{name: "P10 self-hosted, a same-repository pull request: the labelled lists, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "self-hosted", "PL", "pr-tier"), jobs: self, labels: [2]string{prPool, prDock}, notice: "a pull_request run; " + pNote, noCalls: true},
+		{name: "Q a same-repository pull request, hosted below its share: hosted", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: self, want: hosted, notice: hfNote},
+		// Both pools below their limit: hosted first (v1.85.2;
 		// the v1.54 use ratio picked the less-used pool, a tie self-hosted).
 		{name: "an idle repository: hosted first", env: push, jobs: self, want: hosted, notice: hfNote + ": hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4"},
 		{name: "hosted busier, below its share: hosted first", env: push, jobs: slices.Concat(self, h(3, "in_progress")), want: hosted, notice: hfNote + ": hosted 3/12"},
@@ -560,6 +575,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 			want:   hosted, warning: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			replies := selFixture(c.jobs)
 			if c.break_ != nil {
 				c.break_(replies)

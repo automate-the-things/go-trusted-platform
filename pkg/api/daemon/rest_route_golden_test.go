@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"flag"
 	"os"
 	"sort"
 	"strings"
@@ -26,6 +27,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
+
+var updateRoutes = flag.Bool("update", false, "rewrite the route golden files from the code (make update-public-surface)")
 
 // daemonRouteGoldenPath holds every "METHOD /template" a handler serves on the
 // daemon's REST server with every route-mounting setter wired (switch ports
@@ -42,16 +45,20 @@ const minimumDaemonRoutes = 100
 // tables pkg/webservice/v1 TestRegisterRoutes_EveryRouteStillExists guards).
 // It compares the built table with testdata/daemon_routes.golden: a removed
 // line is a route the daemon no longer serves, an added line a new route.
-// Edit the golden by hand; there is no -update flag.
+// make update-public-surface rewrites the golden; review the diff. After the
+// freeze it is also compared with the golden of the last release.
 //
 // Public surface guard: rest-daemon-route-golden.
 func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
-	built := daemonGoldenRoutes(t, func(*RESTRoutes) {})
+	built := daemonGoldenRoutes(t, func(*restCoreSources) {})
 
 	require.GreaterOrEqualf(t, len(built), minimumDaemonRoutes,
 		"the route walk enumerated only %d routes, below the %d vacuity floor: the fixture failed to build the table",
 		len(built), minimumDaemonRoutes)
 
+	if *updateRoutes {
+		require.NoError(t, os.WriteFile(daemonRouteGoldenPath, testutil.RenderLines(built), 0o600))
+	}
 	added, removed := diffDaemonRouteGolden(t, built)
 	if len(removed) > 0 {
 		t.Errorf("%d route(s) the daemon used to serve are GONE from its REST table.\n"+
@@ -62,37 +69,62 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 		t.Errorf("%d new route(s) are not recorded in %s.\nAdd these lines, and check each is gated:\n  %s",
 			len(added), daemonRouteGoldenPath, strings.Join(added, "\n  "))
 	}
+	testutil.CheckReleasedGolden(t, "rest-daemon-route-golden", testutil.LineFacts, "pkg/api/daemon/"+daemonRouteGoldenPath)
 }
 
 // TestDaemonREST_GoldenCatchesDroppedGroup proves the golden sees a group
-// production stops mounting: with the NTP service unset, MountRESTRoutes
-// skips the NTP group, and the comparison reports its routes gone.
+// production stops mounting: with the group's source unset, newRESTCoreRoutes
+// skips it, and the comparison reports exactly its routes gone.
 func TestDaemonREST_GoldenCatchesDroppedGroup(t *testing.T) {
-	built := daemonGoldenRoutes(t, func(r *RESTRoutes) { r.Core.NTP = nil })
+	tests := []struct {
+		group  string
+		clear  func(*restCoreSources)
+		prefix string
+	}{
+		{"NTP", func(s *restCoreSources) { s.NTP = nil }, "/api/v1/ntp/"},
+		{"IAM", func(s *restCoreSources) { s.IAM = nil }, "/api/v1/iam/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.group, func(t *testing.T) {
+			built := daemonGoldenRoutes(t, tt.clear)
 
-	added, removed := diffDaemonRouteGolden(t, built)
-	assert.Empty(t, added)
-	require.NotEmpty(t, removed, "the golden did not notice the NTP group was dropped")
-	for _, r := range removed {
-		assert.Contains(t, r, "/api/v1/ntp", "only the NTP group was dropped")
+			added, removed := diffDaemonRouteGolden(t, built)
+			assert.Empty(t, added)
+			require.NotEmptyf(t, removed, "the golden did not notice the %s group was dropped", tt.group)
+			for _, r := range removed {
+				assert.Containsf(t, r, tt.prefix, "only the %s group was dropped", tt.group)
+			}
+			for _, r := range built {
+				assert.NotContainsf(t, r, tt.prefix, "a nil %s source left a route mounted", tt.group)
+			}
+		})
 	}
 }
 
+// goldenRESTCoreSources are the core sources the route golden mounts:
+// daemonRESTCoreSources and the IAM fakes.
+func goldenRESTCoreSources(t *testing.T) restCoreSources {
+	t.Helper()
+	src := daemonRESTCoreSources(t)
+	iam := newMemIAM()
+	src.IAM = restiam.NewQuicBaaSIAMAdapter(iam)
+	src.IAMPEP = restiam.NewQuicBaaSPEPAdapter(iam.PEP())
+	return src
+}
+
 // daemonGoldenRoutes mounts, through MountRESTRoutes, every group the daemon
-// mounts (the constructor's groups, config delivery, BMC, IAM, the switch
-// ports and the gateway control plane), after edit adjusts them, and walks
-// the routes the table serves.
-func daemonGoldenRoutes(t *testing.T, edit func(*RESTRoutes)) []string {
+// mounts (the constructor's groups, config delivery, BMC, the switch ports
+// and the gateway control plane) and walks the routes the table serves. edit
+// adjusts the core sources before newRESTCoreRoutes assembles them.
+func daemonGoldenRoutes(t *testing.T, edit func(*restCoreSources)) []string {
 	t.Helper()
 	guard := restapi.NewScopeGuard(nil, nil, nil)
-	routes := daemonRESTRoutes(t)
-	iam := newMemIAM()
+	src := goldenRESTCoreSources(t)
+	edit(&src)
+	routes := daemonRESTRoutes(src)
 	routes.SystemTenantID = iamRESTSystemTenant
-	routes.Core.IAM = restiam.NewQuicBaaSIAMAdapter(iam)
-	routes.Core.IAMPEP = restiam.NewQuicBaaSPEPAdapter(iam.PEP())
 	routes.Switch = switchRESTProvider{}
 	routes.GatewayControlPlane, _ = newGatewayControlPlane(t)
-	edit(&routes)
 
 	s := daemonRouteServer(t)
 	require.NoError(t, MountRESTRoutes(s, routes, guard))

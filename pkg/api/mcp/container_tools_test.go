@@ -17,9 +17,14 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // =============================================================================
@@ -413,6 +418,41 @@ func TestExecuteContainerLogs_Success(t *testing.T) {
 	if _, ok := resultMap["logs"]; !ok {
 		t.Error("expected logs in result")
 	}
+}
+
+// tailingProvider is a provider that gives a container's log tail with its page.
+type tailingProvider struct {
+	*mockServiceProvider
+}
+
+func (tailingProvider) ContainerLogTail(_ context.Context, id string, stdout, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error) {
+	return &ContainerLogTail{
+		Text: fmt.Sprintln(id, stdout, stderr, tail, timestamps),
+		Page: &platformv1.ReadLogsResponse{Entries: []*platformv1.LogEntry{{Message: "last"}}, NextCursor: "c1", End: true},
+	}, nil
+}
+
+// container_logs gives the page of a provider that has one, and the text alone
+// of a provider that does not.
+func TestExecuteContainerLogs_OptionalTail(t *testing.T) {
+	args := map[string]interface{}{"id": "c-1", "stderr": false, "tail": "7", "timestamps": true}
+
+	result, err := NewToolRegistry(tailingProvider{newMockServiceProvider()}, newTestLogger()).ExecuteTool(t.Context(), "container_logs", args)
+	require.NoError(t, err)
+	paged, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "c-1 true false 7 true\n", paged["logs"])
+	assert.Equal(t, "c1", paged["next_cursor"])
+	assert.Equal(t, true, paged["end"])
+	assert.Len(t, paged["entries"], 1)
+
+	svc := newMockServiceProvider()
+	svc.containerLogsFunc = func(_ context.Context, id string, _, stdout, stderr bool, tail string, timestamps bool) (string, error) {
+		return fmt.Sprintln(id, stdout, stderr, tail, timestamps), nil
+	}
+	result, err = NewToolRegistry(svc, newTestLogger()).ExecuteTool(t.Context(), "container_logs", args)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"logs": "c-1 true false 7 true\n"}, result)
 }
 
 func TestExecuteContainerLogs_MissingID(t *testing.T) {

@@ -131,3 +131,56 @@ func TestStopOptions_Defaults(t *testing.T) {
 		t.Errorf("expected default timeout 10, got %d", timeout)
 	}
 }
+
+// Tests for newStopCommand edge cases
+func TestNewStopCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatYAML,
+		}
+	}
+
+	cmd := newStopCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on stop command")
+	}
+}
+
+func TestNewStopCommand_TimeoutFlagUsage(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newStopCommand(getFlags)
+
+	timeoutFlag := cmd.Flags().Lookup("timeout")
+	if timeoutFlag == nil {
+		t.Fatal("timeout flag not found")
+	}
+
+	if timeoutFlag.Usage == "" {
+		t.Error("timeout flag should have usage string")
+	}
+}
+
+// Test for runStop with missing container ID validation
+func TestRunStop_MissingContainerID(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	opts := &stopOptions{
+		timeout: 10,
+	}
+
+	err := runStop(flags, "", opts)
+	if err == nil {
+		t.Error("expected error for missing container ID")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
+	}
+}

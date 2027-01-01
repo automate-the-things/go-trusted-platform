@@ -25,6 +25,7 @@ service ComputeService {
   rpc AttachVMConsole(AttachVMConsoleRequest) returns (stream ConsoleOutput);
   rpc SendVMConsoleInput(stream ConsoleInput) returns (ConsoleInputResponse);
   rpc GetVMLogs(GetVMLogsRequest) returns (stream LogEntry);
+  rpc ReadVMLogs(ReadVMLogsRequest) returns (ReadLogsResponse);
   rpc GetVMMetrics(GetVMMetricsRequest) returns (VMMetricsResponse);
 
   // VM disk operations
@@ -58,6 +59,7 @@ service ComputeService {
   rpc AttachContainer(AttachContainerRequest) returns (stream ConsoleOutput);
   rpc ExecContainer(ExecContainerRequest) returns (ExecContainerResponse);
   rpc GetContainerLogs(GetContainerLogsRequest) returns (stream LogEntry);
+  rpc ReadContainerLogs(ReadContainerLogsRequest) returns (ReadLogsResponse);
   rpc GetContainerMetrics(GetContainerMetricsRequest) returns (ContainerMetricsResponse);
 
   // VM attestation
@@ -464,6 +466,23 @@ message GetVMLogsRequest {
   google.protobuf.Timestamp since = 4;
 }
 
+// Request for one page of a VM's log
+message ReadVMLogsRequest {
+  string id = 1;
+  google.protobuf.Timestamp since = 2; // First time of the lines to give
+  google.protobuf.Timestamp until = 3; // Last time of the lines to give
+  uint32 lines = 4;                    // 1 to 5000; 0 means 500
+  string cursor = 5;                   // next_cursor of an earlier page; empty means the start of the log
+}
+
+// One page of the log of a VM or a container. A page holds at most 1 MiB of
+// whole lines; a single longer line is given alone.
+message ReadLogsResponse {
+  repeated LogEntry entries = 1;
+  string next_cursor = 2; // Continues the log after this page; always set
+  bool end = 3;           // The log held no more lines for the request
+}
+
 // VM metrics request/response
 message GetVMMetricsRequest {
   string id = 1;
@@ -571,6 +590,17 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64. A mismatched destination refuses.
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first; empty = the one interface of network_mode and mac_address
+}
+
+// VMMigrationInterface is a network interface the guest arrives with.
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;  // empty = the network of the host's bridge
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;  // PCIe root port the device is on; empty for the management interface
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
@@ -690,6 +720,17 @@ message GetContainerLogsRequest {
   bool stderr = 6;
   google.protobuf.Timestamp until = 7;
   bool timestamps = 8; // Prefix each log line with its timestamp
+}
+
+// Request for one page of a container's log
+message ReadContainerLogsRequest {
+  string id = 1;
+  google.protobuf.Timestamp since = 2; // First time of the lines to give
+  google.protobuf.Timestamp until = 3; // Refused while the runtime keeps no time for a line
+  uint32 lines = 4;                    // 1 to 5000; 0 means 500
+  string cursor = 5;                   // next_cursor of an earlier page with the same since, stdout and stderr
+  bool stdout = 6;                     // Neither stdout nor stderr means both
+  bool stderr = 7;
 }
 
 // Container metrics request/response

@@ -154,7 +154,7 @@ func TestSDNService_PortLookupFailureIsNotNotFound(t *testing.T) {
 // name, and a port the bridge does not have is still NotFound.
 func TestSDNService_PortActionsReachPortsOnlyOVSKnows(t *testing.T) {
 	svc := newPortStatusTestService(map[string]string{"p-up": "up", "p-down": "down"})
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	for _, portID := range []string{"uuid-p-up", "p-up"} {
 		_, err := svc.GetPortStats(ctx, &platformv1.GetPortStatsRequest{BridgeId: "br0-uuid", PortId: portID})

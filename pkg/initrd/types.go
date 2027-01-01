@@ -109,11 +109,11 @@ type Config struct {
 	// When true, password strategy will fail immediately instead of blocking on stdin
 	DisablePasswordPrompt bool
 
-	// FIPS enables FIPS 140-3 compliant algorithms (PBKDF2 instead of Argon2id)
+	// FIPS enables FIPS 140-3 approved algorithms (PBKDF2 instead of Argon2id)
 	FIPS bool
 
 	// SecureWipePasses is the number of overwrite passes for installer.luks wipe
-	// 1 = NIST SP 800-88 (SSD), 3 = DoD 5220.22-M, 7 = DoD ECE
+	// (1 is the clear method of NIST SP 800-88 Rev. 2, which needs no more)
 	SecureWipePasses int
 }
 

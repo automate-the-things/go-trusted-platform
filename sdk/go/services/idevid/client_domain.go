@@ -124,6 +124,15 @@ func (c *Client) GetIDevIDCertificateDomain(ctx context.Context) (*DeviceIdentit
 	return DeviceIdentityCertificateFromProto(resp.Certificate), nil
 }
 
+// GetIDevIDChainDomain retrieves the IDevID certificate chain as domain type.
+func (c *Client) GetIDevIDChainDomain(ctx context.Context) (*IDevIDChain, error) {
+	resp, err := c.GetIDevIDChain(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return IDevIDChainFromProto(resp), nil
+}
+
 // GenerateIAKDomain generates a new IAK key using domain parameters.
 func (c *Client) GenerateIAKDomain(ctx context.Context, algorithm DeviceKeyAlgorithm, overwrite bool) (*DeviceKeyInfo, error) {
 	alg, ok := AlgorithmToProto(string(algorithm))

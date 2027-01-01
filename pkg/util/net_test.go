@@ -14,11 +14,43 @@
 package util
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestIsTimeout(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, expired := conn.ReadFrom(make([]byte, 1))
+
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"expired read deadline":         {expired, true},
+		"wrapped expired read deadline": {fmt.Errorf("read: %w", expired), true},
+		"net error without a timeout":   {&net.OpError{Op: "read", Err: errors.New("connection refused")}, false},
+		"other error":                   {errors.New("i/o timeout"), false},
+		"no error":                      {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := IsTimeout(tc.err); got != tc.want {
+				t.Errorf("IsTimeout(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
 
 // fakeUDPConn is the logical UDP connection fakeDial returns; only
 // LocalAddr and Close are called on it.
@@ -125,10 +157,10 @@ func TestLocalAddresses(t *testing.T) {
 	useInterfaceAddrs(t, func() ([]net.Addr, error) {
 		return []net.Addr{
 			&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
-			&net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("203.0.113.5"), Mask: net.CIDRMask(8, 32)},
 			&net.IPNet{IP: net.ParseIP("2001:db8::10"), Mask: net.CIDRMask(64, 128)},
 			&net.IPAddr{IP: net.ParseIP("198.51.100.1")},
-			&net.IPNet{IP: net.ParseIP("203.0.113.5"), Mask: net.CIDRMask(8, 32)},
+			&net.IPNet{IP: net.ParseIP("192.0.2.10"), Mask: net.CIDRMask(24, 32)},
 		}, nil
 	})
 
@@ -137,8 +169,9 @@ func TestLocalAddresses(t *testing.T) {
 		t.Fatalf("LocalAddresses() returned error: %v", err)
 	}
 
-	// Loopback, IPv6 and non-IPNet addresses are dropped; order is kept.
-	want := []string{"192.0.2.10", "203.0.113.5"}
+	// Loopback, IPv6 and non-IPNet addresses are dropped; order is
+	// kept: the interfaces list the higher address first, so a sort fails.
+	want := []string{"203.0.113.5", "192.0.2.10"}
 	if !reflect.DeepEqual(addrs, want) {
 		t.Errorf("LocalAddresses() = %v, want %v", addrs, want)
 	}

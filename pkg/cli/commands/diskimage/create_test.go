@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 )
 
 // The rpi5 control-plane template is shipped (experimental), so --model rpi5
@@ -47,6 +48,68 @@ func TestRoleTemplate_UnderPlatformConfigDir(t *testing.T) {
 	var refused ErrRoleTemplate
 	if !errors.As(err, &refused) {
 		t.Errorf("roleTemplate with an empty PLATFORM_CONFIG_DIR = %v, want ErrRoleTemplate", err)
+	}
+}
+
+// The help of --role names each model and role that has a shipped template,
+// and no other. A file that is no host role (gatewayd.yaml,
+// desk-overrides.yaml) is one roleTemplate does not build from.
+func TestCreateRoleHelpNamesEveryShippedTemplate(t *testing.T) {
+	t.Chdir(repoRoot)
+	t.Setenv("PLATFORM_CONFIG_DIR", "")
+
+	type build struct{ model, role string }
+	shipped := map[build]bool{}
+	files, err := filepath.Glob(cli.PlatformTemplatePath("dedicated", "raspberrypi", "*", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		b := build{
+			model: filepath.Base(filepath.Dir(file)),
+			role:  strings.TrimSuffix(filepath.Base(file), ".yaml"),
+		}
+		if _, ok := templateRoles[installer.HostRole(b.role)]; !ok {
+			continue
+		}
+		if _, err := roleTemplate("rpi", b.model, b.role, ""); err != nil {
+			t.Errorf("%s is shipped but not built: %v", file, err)
+		}
+		shipped[b] = true
+	}
+	if len(shipped) == 0 {
+		t.Fatal("no shipped Raspberry Pi role template found")
+	}
+
+	usage := newCreateCommand(nil).Flags().Lookup("role").Usage
+	_, list, _ := strings.Cut(usage, "(")
+	list, _, ok := strings.Cut(list, ")")
+	if !ok {
+		t.Fatalf("the help of --role lists no templates in parentheses: %q", usage)
+	}
+	// "<role> on <model>, <model> and <model>, <role> on <model>"
+	named := map[build]bool{}
+	words := strings.Fields(strings.ReplaceAll(list, ",", " "))
+	role := ""
+	for i, word := range words {
+		switch {
+		case word == "on" || word == "and":
+		case i+1 < len(words) && words[i+1] == "on":
+			role = word
+		default:
+			named[build{model: word, role: role}] = true
+		}
+	}
+
+	for b := range shipped {
+		if !named[b] {
+			t.Errorf("the help of --role leaves out %s on %s: %q", b.role, b.model, usage)
+		}
+	}
+	for b := range named {
+		if !shipped[b] {
+			t.Errorf("the help of --role names %s on %s, which has no template: %q", b.role, b.model, usage)
+		}
 	}
 }
 

@@ -16,12 +16,14 @@ package webservice
 import (
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -690,5 +692,46 @@ func TestServeStaticFiles_VersionedAPIPathNotFallback(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Contains(t, w.Body.String(), "SPA Index")
 		})
+	}
+}
+
+// newMinimalServer creates a minimal WebServerV1 for unit testing
+// without needing a real CA.
+func newMinimalServer(t *testing.T) *WebServerV1 {
+	t.Helper()
+	logger := newTestLogger()
+	return &WebServerV1{
+		logger:      logger,
+		router:      mux.NewRouter(),
+		routerMutex: &sync.Mutex{},
+		closeChan:   make(chan bool, 1),
+		httpServer:  &http.Server{},
+		config:      &v1.Config{},
+	}
+}
+
+func TestShutdown(t *testing.T) {
+	server := newMinimalServer(t)
+
+	// Bind to an ephemeral port so Shutdown has something to stop
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	server.httpServer.Handler = server.router
+
+	doneCh := make(chan struct{})
+	go func() {
+		server.httpServer.Serve(ln)
+		close(doneCh)
+	}()
+
+	// Shutdown should not panic and should stop the server
+	server.Shutdown()
+
+	select {
+	case <-doneCh:
+		// Server stopped successfully
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not shut down in time")
 	}
 }

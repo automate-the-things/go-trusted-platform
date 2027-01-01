@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl switch` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl switch` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -29,7 +29,7 @@ verb builds a `switchsdk.Client` over an `*http.Client`
 | `--server` | **Ignored.** Use `--server-url` (§1.3). |
 | `--server-name` | **Ignored.** |
 | `--context` | Used **only** to resolve TLS material — `Remote.CACert`, `Remote.ClientCert`, `Remote.ClientKey`. |
-| `--output` / `-o` | Honoured: `table`, `json`, `yaml` (`yaml` on the two read verbs only, §6). |
+| `--output` / `-o` | Honoured: `table`, `json`, `yaml` (§6). |
 | `--no-color` | Honoured on table output. |
 | `--config`, `--verbose` | Parsed at the root; no local effect. |
 
@@ -87,8 +87,9 @@ List every physical port on a switch with its status.
 | `--switch` | string | `""` | yes |
 
 Table columns: `PORT`, `MODE`, `VLAN`, `ENABLED`, `LINK UP`, `DESCRIPTION`.
-The `VLAN` column shows the access VLAN for access ports and a comma-separated
-trunk VLAN list for trunk ports.
+The `VLAN` column shows the access VLAN for access ports. For a trunk port it
+shows the trunk VLAN list when the driver reports one. The SSH driver does not
+report it in this list, so the column is empty: use `port-status` for one port.
 
 ```bash
 platformctl switch list-ports \
@@ -120,7 +121,8 @@ platformctl switch port-status \
 ```
 
 Table output prints `Trunk VLANs`, `Native VLAN` and `Description` only when
-they are set.
+they are set. `Trunk VLANs` leaves out ranges: when the switch reports
+`10,20-30`, only `10` is shown.
 
 **`description` is always empty from this verb.** Only `list-ports` reads it
 from the switch ([architecture.md](architecture.md) §6).
@@ -213,11 +215,9 @@ It takes the port down immediately. There is also no dry-run.
 All five verbs set `SilenceUsage: true`, so a runtime failure prints the error
 without dumping the help text.
 
-`--output yaml` applies to `list-ports` and `port-status`. The three verbs that
-change a port print their text form for it.
-
-`--output json` is the form to parse. The table renderer is for humans and its
-columns are not a stable interface.
+`--output json` and `--output yaml` are the forms to parse, on all five verbs and
+with the same field names. The table renderer is for humans and its columns are
+not a stable interface.
 
 ---
 

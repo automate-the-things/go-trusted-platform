@@ -1,6 +1,6 @@
 # Firmware Trust — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/`, `pkg/firmware/avr/attestation/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/uefi/`, `pkg/uefi/firmware/`, `pkg/bootonce/`, `pkg/secureboot/`, `pkg/uki/`, `pkg/authenticode/`, `pkg/modulesign/`, `pkg/firmware/avr/attestation/` · Last verified: 2026-12-29
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -85,6 +85,8 @@ recoverable by deleting a file, a corrupt live variable store is a service call.
 | OVMF NVRAM-file enrollment + enrollment status | `pkg/uefi/enrollment.go` | this repo |
 | Live-firmware (efivarfs) enrollment, status read, verify-before-enforce gate | `pkg/uefi/efivars_enroll.go`, `efivars_status.go` | this repo |
 | Raw runtime EFI variable read/write/delete/list; `TRUSTED_PLATFORM` marker | `pkg/uefi/firmware/efivars.go`, `trusted_platform.go` | this repo |
+| Load options: the content of a `Boot####` variable, encoded and decoded | `pkg/uefi/bootentry.go` | this repo |
+| Starting a staged image once, by the firmware's own means | `pkg/bootonce/bootonce.go`, `uefi.go`, `uboot.go` | this repo |
 | PK/KEK/DB generation, key paths, remote DB signer, module-signing key | `pkg/secureboot/keychain.go`, `kms_signer.go`, `modulekey.go` | this repo (**keys live in go-xkms**, see below) |
 | UKI construction (Go PE patcher and objcopy) and parsing | `pkg/uki/builder.go`, `builder_objcopy.go`, `parser.go`, `pe.go` | this repo |
 | Authenticode PE/COFF signing, verification, certificate extraction | `pkg/authenticode/authenticode.go`, `pe.go` | this repo |
@@ -190,7 +192,45 @@ platformctl secure-boot enroll        (dry run — writes nothing)
 Every gate runs on the dry run too. A dry run that passes is a commit that will
 work, minus the writes.
 
-### 5.4 What is persisted where
+### 5.4 Starting a staged image once
+
+`pkg/bootonce` makes the firmware start a staged image once and leaves the
+default image as it is, so any reset after that start brings the default back.
+`bootonce.Firmware` has three operations: `Arm`, `Disarm` and `StartedOnce`. The
+package has an implementation for UEFI, described here, and one for U-Boot's boot
+count file ([factory-image](../factory-image/architecture.md)). It has no caller
+yet: `platformd` does not arm a start.
+
+```
+Arm          write Boot####  "Trusted Platform (next)", not in BootOrder
+             read it back
+             write BootNext = ####
+             read it back, and check that BootOrder does not list ####
+reset        the firmware deletes BootNext and starts Boot####
+StartedOnce  BootCurrent names that entry
+Disarm       delete BootNext if it names that entry, then the entry
+```
+
+- **`BootOrder` and other boot entries are never written.** An entry belongs to
+  the package when its description, its partition GUID and its file path all
+  match. The number of a new entry is one that no entry, `BootOrder` or the
+  current start uses.
+- **A `BootNext` that names another entry is refused** with `ErrBootNextInUse`:
+  arming would lose somebody else's request.
+- **`BootNext` is deleted before the entry**, so it never names an entry the
+  package has removed.
+- The entry carries no optional data. The firmware hands that to the image as
+  its load options, where systemd-stub can take it for a command line.
+- The caller names the EFI system partition (`uefi.HardDrive`) and the image's
+  path on it. The package does not look for the partition.
+
+`bootonce.Select` takes the first mechanism the node has. With none it returns
+`ErrBootOnceUnsupported`; it never falls back to starting the default entry. The
+UEFI mechanism is present when efivarfs is available and `BootCurrent` is set. The
+U-Boot mechanism is present when the boot count file is. U-Boot offers EFI
+variables too, so on a U-Boot board the caller names that mechanism first.
+
+### 5.5 What is persisted where
 
 | Artefact | Location |
 |---|---|
@@ -198,6 +238,7 @@ work, minus the writes.
 | Keys and certificates inside the KMS | go-xkms storage (file, TPM, HSM, cloud) — not this repo |
 | Enrolled `PK`/`KEK`/`db`/`dbx` | firmware NVRAM: an `OVMF_VARS.fd` file for VMs, live efivarfs on bare metal |
 | Signed UKI | `/boot/efi/EFI/BOOT/` under the host architecture's boot file name (`BOOTX64.EFI`, `BOOTAA64.EFI`, …); a rebuild keeps the previous image beside it with the suffix `.prev` |
+| Boot entry of a staged image and `BootNext` | firmware NVRAM, from `Arm` until `Disarm`; the firmware deletes `BootNext` at the start |
 | Module-signing key | an operator path outside the repository, default `$HOME/.trusted-platform/secure-boot/module-signing-key.pem`, mode `0600` |
 | `TRUSTED_PLATFORM` marker variable | firmware NVRAM under a platform-private vendor GUID |
 
@@ -267,6 +308,7 @@ what it is.
 | `db` or `KEK` write fails | Abort before PK. Firmware stays in Setup Mode; the node boots unsigned. |
 | PK write fails | Firmware stays in Setup Mode. Loud typed error. |
 | Kernel update, DB signer unresolvable | **Hard error.** The rebuild aborts and the working UKI is left in place — the old kernel still boots. This is the one place that fails closed rather than degrading, because degrading here means an unbootable node. |
+| The firmware does not keep the boot entry or `BootNext` as written, or lists the entry in `BootOrder` | `Arm` removes both and returns an error that matches `ErrBootOnceUnsupported`. The default image stays the next start. |
 | `.ko.xz` module | `ErrUnsupportedCompressionCodec`; the file is left untouched rather than silently skipped. |
 
 ## 8. What this feature deliberately does not do

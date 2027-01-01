@@ -212,32 +212,40 @@ func (h *IAMHandlers) getMemberID(r *http.Request) string {
 	return mux.Vars(r)["user"]
 }
 
-func (h *IAMHandlers) getPaginationParams(r *http.Request) (int32, int32) {
-	limit := defaultLimit
-	offset := defaultOffset
+// getPaginationParams reads the limit and offset of a list request. A limit
+// above the maximum counts as the maximum and one below 1 as the default; a
+// negative offset counts as zero. A value that is not a signed 32-bit
+// integer is an error, never the first page.
+func (h *IAMHandlers) getPaginationParams(r *http.Request) (limit, offset int32, err error) {
+	limit = defaultLimit
+	offset = defaultOffset
 
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.ParseInt(l, 10, 32); err == nil {
-			limit = int32(parsed)
-			if limit > maxLimit {
-				limit = maxLimit
-			}
-			if limit < 1 {
-				limit = defaultLimit
-			}
+		parsed, err := strconv.ParseInt(l, 10, 32)
+		if err != nil {
+			return 0, 0, ErrInvalidPaginationParams{Reason: "limit is not a 32-bit integer"}
+		}
+		limit = int32(parsed)
+		if limit > maxLimit {
+			limit = maxLimit
+		}
+		if limit < 1 {
+			limit = defaultLimit
 		}
 	}
 
 	if o := r.URL.Query().Get("offset"); o != "" {
-		if parsed, err := strconv.ParseInt(o, 10, 32); err == nil {
-			offset = int32(parsed)
-			if offset < 0 {
-				offset = defaultOffset
-			}
+		parsed, err := strconv.ParseInt(o, 10, 32)
+		if err != nil {
+			return 0, 0, ErrInvalidPaginationParams{Reason: "offset is not a 32-bit integer"}
+		}
+		offset = int32(parsed)
+		if offset < 0 {
+			offset = defaultOffset
 		}
 	}
 
-	return limit, offset
+	return limit, offset, nil
 }
 
 func (h *IAMHandlers) createContext() (context.Context, context.CancelFunc) {
@@ -505,7 +513,7 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case sdkerrors.CodeNotFound:
 			return appReply{}, true
 		case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized:
-			service, notConfigured := wrappedNotConfiguredService(qb.Err)
+			service, notConfigured := notConfiguredServiceIn(err)
 			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: grpcCodeOf(qb.Code), text: failText}, false
@@ -516,7 +524,7 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case codes.NotFound:
 			return appReply{}, true
 		case codes.Unavailable:
-			service, notConfigured := notConfiguredServiceOf(st)
+			service, notConfigured := notConfiguredServiceIn(err)
 			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: service, notConfigured: notConfigured}, false
 		default:
 			return appReply{code: st.Code(), text: failText}, false
@@ -557,21 +565,21 @@ func notConfiguredServiceOf(st *status.Status) (service string, found bool) {
 	return "", false
 }
 
-// wrappedNotConfiguredService answers the service a cause an SDK error wraps
-// names as not configured: an embedded ServiceNotConfiguredError, or a gRPC
-// status carrying the SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in cause's
-// chain; found reports that cause carries either, even when it names no
-// service (#3416). An SDK Unavailable wrapping either keeps the
-// SERVICE_NOT_CONFIGURED discriminator on its 503.
-func wrappedNotConfiguredService(cause error) (service string, found bool) {
-	if cause == nil {
+// notConfiguredServiceIn answers the service err names as not configured: an
+// embedded ServiceNotConfiguredError, or a gRPC status carrying the
+// SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in err's chain; found reports
+// that err carries either, even when it names no service (#3416). An
+// Unavailable, gRPC or SDK, holding either keeps the SERVICE_NOT_CONFIGURED
+// discriminator on its 503.
+func notConfiguredServiceIn(err error) (service string, found bool) {
+	if err == nil {
 		return "", false
 	}
 	var notConfigured *embedded.ServiceNotConfiguredError
-	if errors.As(cause, &notConfigured) && notConfigured != nil {
+	if errors.As(err, &notConfigured) && notConfigured != nil {
 		return notConfigured.Service, true
 	}
-	if st, ok := status.FromError(cause); ok {
+	if st, ok := status.FromError(err); ok {
 		return notConfiguredServiceOf(st)
 	}
 	return "", false
@@ -741,7 +749,7 @@ func explicitCodeOf(err error) (code codes.Code, ok bool) {
 // 404, InvalidArgument and OutOfRange 400, Unauthenticated 401; every other
 // code is written by protorest.WriteError, as docs/iam/api.md section 9
 // documents: PermissionDenied is 403, Unavailable 503 (with the
-// SERVICE_NOT_CONFIGURED discriminator when the backend sent it),
+// SERVICE_NOT_CONFIGURED discriminator when err's chain holds it),
 // DeadlineExceeded 504, ResourceExhausted 429, AlreadyExists,
 // FailedPrecondition and Aborted 409, Unimplemented 501, and the rest
 // (Unknown and Internal among them) 500.
@@ -757,13 +765,19 @@ func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, 
 		h.respWriter.Error401(w, r, err)
 		return
 	}
+	// Only an Unavailable carries the discriminator, wherever err's chain
+	// holds it: a gRPC status with no ErrorInfo of its own may be joined
+	// with the embedded cause (#3573).
+	var service string
+	var notConfigured bool
+	if code == codes.Unavailable {
+		service, notConfigured = notConfiguredServiceIn(err)
+	}
 	var qb *sdkerrors.QBError
-	if errors.As(err, &qb) {
-		// An SDK error carries no gRPC status of its own: write its code
-		// (the one explicitCodeOf read) with its text, and the
-		// discriminator of the cause it wraps.
-		service, notConfigured := wrappedNotConfiguredService(qb.Err)
-		err = appReply{code: code, text: err.Error(), service: service, notConfigured: notConfigured && code == codes.Unavailable}
+	if notConfigured || errors.As(err, &qb) {
+		// An SDK error carries no gRPC status of its own: write the code
+		// explicitCodeOf read with err's text and the discriminator found.
+		err = appReply{code: code, text: err.Error(), service: service, notConfigured: notConfigured}
 	}
 	protorest.WriteError(w, r, h.respWriter, err)
 }
@@ -831,7 +845,11 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1115,7 +1133,11 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1500,7 +1522,11 @@ func (h *IAMHandlers) ListRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1669,7 +1695,11 @@ func (h *IAMHandlers) CreateTenant(w http.ResponseWriter, r *http.Request) {
 
 // ListTenants handles GET /api/v1/iam/tenants
 func (h *IAMHandlers) ListTenants(w http.ResponseWriter, r *http.Request) {
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1809,7 +1839,11 @@ func (h *IAMHandlers) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -2186,7 +2220,11 @@ func (h *IAMHandlers) ListApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()

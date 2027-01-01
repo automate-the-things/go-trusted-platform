@@ -100,13 +100,10 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 
 	a.logger.Info("Exporting bundle", "id", bundleID)
 
-	// Create gzip writer
+	// Both writers are closed only after a complete walk. Closing them writes
+	// the end of the archive, which would make a partial one look whole.
 	gzw := gzip.NewWriter(w)
-	defer gzw.Close()
-
-	// Create tar writer
 	tw := tar.NewWriter(gzw)
-	defer tw.Close()
 
 	// Walk the bundle directory and add files
 	archivePrefix := fmt.Sprintf("vtpm-bundle-%s", bundleID)
@@ -120,6 +117,12 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		relPath, err := filepath.Rel(bundlePath, path)
 		if err != nil {
 			return err
+		}
+
+		// A running vTPM listens in its state directory, and tar has no
+		// representation for a socket. It holds no state, so it is left out.
+		if relPath == filepath.Join("tpm", "swtpm.sock") && info.Mode()&os.ModeSocket != 0 {
+			return nil
 		}
 
 		// Create archive path with prefix
@@ -174,6 +177,12 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 		return nil
 	})
 
+	if err == nil {
+		err = tw.Close()
+	}
+	if err == nil {
+		err = gzw.Close()
+	}
 	if err != nil {
 		return ErrArchiveOperationFailed{Operation: "export", Cause: err}
 	}

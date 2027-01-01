@@ -111,7 +111,7 @@ func registerCapabilitiesEndpoint(
 		ctx, cancel := context.WithTimeout(req.Context(), capabilitiesCheckDeadline)
 		defer cancel()
 		writer.Success200(w, req, buildCapabilities(ctx, router, base, services, stubs,
-			services.unavailableRoutes(), root))
+			services.unavailableRoutes(ctx), root))
 	})
 }
 
@@ -248,7 +248,7 @@ func owningService(entries []*ServiceEntry, base, template string) *ServiceEntry
 func (v1Router *Router) authenticatedOnly() []mux.MiddlewareFunc {
 	authenticate, guard, err := v1Router.authorization()
 	if err != nil {
-		v1Router.logger.Error(err, "the capabilities listing will deny every request")
+		v1Router.logger.Error(err, "the capabilities listing and the network topology will deny every request")
 		return []mux.MiddlewareFunc{v1Router.denyAll(err)}
 	}
 	return []mux.MiddlewareFunc{

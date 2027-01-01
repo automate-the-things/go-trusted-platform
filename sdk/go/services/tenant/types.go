@@ -33,6 +33,19 @@ const (
 	StateDeleted TenantState = "TENANT_STATE_DELETED"
 )
 
+// IsolationClass says how a tenant's records are kept apart from those of the
+// other tenants. The empty value is a tenant that shows no class.
+type IsolationClass string
+
+const (
+	// IsolationClassSharedNetwork is a tenant on the provider's cluster whose
+	// groups are confined to its own serving set.
+	IsolationClassSharedNetwork IsolationClass = "shared-network"
+	// IsolationClassDedicatedCluster is a tenant with a cluster engine of its
+	// own.
+	IsolationClassDedicatedCluster IsolationClass = "dedicated-cluster"
+)
+
 // TenantInfo represents basic tenant information returned to users.
 // This is a simplified view of the full Tenant entity for user-facing operations.
 type TenantInfo struct {
@@ -70,6 +83,12 @@ type Tenant struct {
 	DisplayName string `json:"display_name" yaml:"display_name"`
 	// State is the current lifecycle state.
 	State TenantState `json:"state" yaml:"state"`
+	// IsolationClass is the isolation class the tenant shows; empty when it
+	// shows none.
+	IsolationClass IsolationClass `json:"isolation_class,omitempty" yaml:"isolation_class,omitempty"`
+	// VRF is the tenant's virtual routing domain, which the platform assigns;
+	// nil when the tenant has none.
+	VRF *VRF `json:"vrf,omitempty" yaml:"vrf,omitempty"`
 	// Labels are key-value metadata labels.
 	Labels map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	// Annotations are key-value metadata annotations.
@@ -84,6 +103,14 @@ type Tenant struct {
 	NetworkQuota *NetworkQuota `json:"network_quota,omitempty" yaml:"network_quota,omitempty"`
 	// StorageQuota contains storage resource limits.
 	StorageQuota *StorageQuota `json:"storage_quota,omitempty" yaml:"storage_quota,omitempty"`
+}
+
+// VRF is the virtual routing domain the platform gave a tenant.
+type VRF struct {
+	// Name is the VRF's name.
+	Name string `json:"name" yaml:"name"`
+	// L3VNI is the VRF's layer-3 VXLAN network identifier.
+	L3VNI uint32 `json:"l3vni" yaml:"l3vni"`
 }
 
 // ComputeQuota defines compute resource limits for a tenant.
@@ -122,6 +149,9 @@ type CreateParams struct {
 	Name string
 	// DisplayName is the human-readable display name.
 	DisplayName string
+	// IsolationClass is the class the tenant asks for. Empty asks for none. A
+	// class the deployment does not give is refused, and no tenant is created.
+	IsolationClass IsolationClass
 	// ComputeQuota contains optional compute resource limits.
 	ComputeQuota *ComputeQuota
 	// NetworkQuota contains optional network resource limits.

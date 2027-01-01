@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -61,6 +61,11 @@ without both an `ssh_key` and a `known_hosts_path`, and verifies the switch
 host key against pinned envelopes. There is no trust-on-first-use path. The
 private key is sealed into an enclave-backed buffer before it is parsed and is
 destroyed on every error path.
+
+**A transport of its own under the drivers is planned** (company ruling 2414,
+[plan 4525](../plans/4525.md)). A driver knows the vendor's language, and a transport
+carries its command lines. SSH is the first transport and the default, with the
+safeguards above; a further one is registered by name and changes no driver.
 
 ### 2.1 Alternatives rejected
 
@@ -127,8 +132,9 @@ Orchestrator.Run
        │    │     configure terminal / vlan N / name … / description … /
        │    │     exit / copy running-config startup-config
        │    └─ ConfigurePorts  →  GeneratePortCommands
-       │          configure terminal / interface … (ranges expanded) /
+       │          configure terminal / interface … (ranges expanded) / description … /
        │          switchport mode … / switchport {access vlan|trunk allowed vlan} … /
+       │          [no] switchport trunk native vlan … (trunk only) / mtu … /
        │          no shutdown / exit / copy running-config startup-config
        └─ defer Configurator.Close()
 ```

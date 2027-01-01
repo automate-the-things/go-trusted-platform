@@ -16,12 +16,21 @@ package provision
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // validateProvisionFlags validates that all required provisioning flags are set.
@@ -47,15 +56,84 @@ func validateProvisionFlags(flags *provisionFlags) error {
 	return nil
 }
 
-// buildConfigRequest creates a configRequest from the provision flags and nonce.
-func buildConfigRequest(flags *provisionFlags, nonce string) configRequest {
-	return configRequest{
+// buildConfigRequest creates the config request from the provision flags, the
+// nonce and the EK certificate as readEKCert returns it.
+func buildConfigRequest(flags *provisionFlags, nonce, ekCert string) configdelivery.ConfigRequest {
+	return configdelivery.ConfigRequest{
 		EKSerial:   flags.ekSerial,
 		MACAddress: flags.mac,
+		EKCert:     ekCert,
 		EABKeyID:   flags.eabKID,
 		EABHMAC:    flags.eabHMAC,
 		Nonce:      nonce,
 	}
+}
+
+// readEKCert returns the certificate in the PEM or DER file at path in the
+// form the server takes, standard base64 of the DER. No path is no
+// certificate: only a profile bound to an EK needs one.
+func readEKCert(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	der, err := os.ReadFile(path)
+	if err != nil {
+		return "", ErrEKCertInvalid{Path: path, Cause: err}
+	}
+	if block, _ := pem.Decode(der); block != nil {
+		der = block.Bytes
+	}
+	if _, err := x509.ParseCertificate(der); err != nil {
+		return "", ErrEKCertInvalid{Path: path, Cause: err}
+	}
+	return base64.StdEncoding.EncodeToString(der), nil
+}
+
+// readPayload decodes the payload of a REST answer into payload, which must be
+// a pointer. An answer that reports a failure is an ErrUnexpectedStatus.
+func readPayload(resp *http.Response, payload any) error {
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return ErrUnexpectedStatus{StatusCode: resp.StatusCode, Body: string(body)}
+	}
+	envelope := restwire.WebServiceResponse{Payload: payload}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return ErrResponseDecodeFailed{Cause: err}
+	}
+	if !envelope.Success {
+		return ErrUnexpectedStatus{StatusCode: resp.StatusCode, Body: envelope.Error}
+	}
+	return nil
+}
+
+// decodeConfig decodes a delivered or pending configuration answer. The
+// configuration arrives as JSON; the Config of the result is the same document
+// as YAML text, or nil when the answer has none.
+func decodeConfig(payload []byte) (*configdelivery.ConfigResponse, error) {
+	var document json.RawMessage
+	answer := configdelivery.ConfigResponse{Config: &document}
+	if err := json.Unmarshal(payload, &answer); err != nil {
+		return nil, ErrResponseDecodeFailed{Cause: err}
+	}
+	answer.Config = nil
+
+	// JSON is YAML, and read as YAML a whole number stays one.
+	var config any
+	if err := yaml.Unmarshal(document, &config); err != nil {
+		return nil, ErrResponseDecodeFailed{Cause: err}
+	}
+	switch config := config.(type) {
+	case nil:
+	case string:
+		answer.Config = config
+	default:
+		text, err := yaml.Marshal(config)
+		if err != nil {
+			return nil, ErrResponseDecodeFailed{Cause: err}
+		}
+		answer.Config = string(text)
+	}
+	return &answer, nil
 }
 
 // fetchNonce retrieves a nonce from the provisioning server.
@@ -73,57 +151,56 @@ func fetchNonce(ctx context.Context, client *http.Client, serverURL string) (str
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", ErrUnexpectedStatus{StatusCode: resp.StatusCode, Body: string(body)}
+	var nonce configdelivery.NonceResponse
+	if err := readPayload(resp, &nonce); err != nil {
+		return "", err
 	}
-
-	var nonceResp nonceResponse
-	if err := json.NewDecoder(resp.Body).Decode(&nonceResp); err != nil {
-		return "", ErrResponseDecodeFailed{Cause: err}
-	}
-
-	return nonceResp.Nonce, nil
+	return nonce.Nonce, nil
 }
 
-// sendConfigRequest sends the provisioning config request to the server and
-// returns the parsed response.
-func sendConfigRequest(ctx context.Context, client *http.Client, serverURL string, cfgReq configRequest) (*configResponse, error) {
+// sendConfigRequest sends the config request to the server. The answer is
+// either the configuration or, for a device the server does not know, the
+// session an operator has to fulfil; the other result is nil.
+func sendConfigRequest(ctx context.Context, client *http.Client, serverURL string, cfgReq configdelivery.ConfigRequest) (*configdelivery.ConfigResponse, *configdelivery.PendingResponse, error) {
 	configURL := strings.TrimRight(serverURL, "/") + "/api/v1/provisioning/config"
 
 	body, err := json.Marshal(cfgReq)
 	if err != nil {
-		return nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
+		return nil, nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, configURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
+		return nil, nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
+		return nil, nil, ErrConfigRequestFailed{URL: configURL, Cause: err}
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, ErrUnexpectedStatus{StatusCode: resp.StatusCode, Body: string(respBody)}
+	var payload json.RawMessage
+	if err := readPayload(resp, &payload); err != nil {
+		return nil, nil, err
 	}
 
-	var cfgResp configResponse
-	if err := json.NewDecoder(resp.Body).Decode(&cfgResp); err != nil {
-		return nil, ErrResponseDecodeFailed{Cause: err}
+	var pending configdelivery.PendingResponse
+	if err := json.Unmarshal(payload, &pending); err != nil {
+		return nil, nil, ErrResponseDecodeFailed{Cause: err}
 	}
-
-	return &cfgResp, nil
+	if pending.SessionID != "" {
+		return nil, &pending, nil
+	}
+	config, err := decodeConfig(payload)
+	return config, nil, err
 }
 
-// pollSession polls the server for a fulfilled provisioning session.
-func pollSession(ctx context.Context, client *http.Client, serverURL, sessionID string) (*pollResponse, error) {
-	pollURL := strings.TrimRight(serverURL, "/") + "/api/v1/provisioning/config/poll/" + sessionID
+// pollSession asks the server once for the configuration of a session. The
+// status of the answer is statusPending until an operator fulfils it.
+func pollSession(ctx context.Context, client *http.Client, serverURL, sessionID string) (*configdelivery.ConfigResponse, error) {
+	pollURL := strings.TrimRight(serverURL, "/") + "/api/v1/provisioning/sessions/" + url.PathEscape(sessionID) + "/poll"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 	if err != nil {
@@ -136,17 +213,35 @@ func pollSession(ctx context.Context, client *http.Client, serverURL, sessionID 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, ErrUnexpectedStatus{StatusCode: resp.StatusCode, Body: string(body)}
+	var payload json.RawMessage
+	if err := readPayload(resp, &payload); err != nil {
+		return nil, err
 	}
+	return decodeConfig(payload)
+}
 
-	var pollResp pollResponse
-	if err := json.NewDecoder(resp.Body).Decode(&pollResp); err != nil {
-		return nil, ErrResponseDecodeFailed{Cause: err}
+// sessionURL returns the whole address of a session. A server that has no
+// public address configured answers a path, which is relative to the server
+// the device asked.
+func sessionURL(serverURL, provisionURL string) (string, error) {
+	base, err := url.Parse(serverURL)
+	if err != nil {
+		return "", ErrSessionURLInvalid{Cause: err}
 	}
+	address, err := base.Parse(provisionURL)
+	if err != nil {
+		return "", ErrSessionURLInvalid{Cause: err}
+	}
+	return address.String(), nil
+}
 
-	return &pollResp, nil
+// writeConfig writes the configuration of an answer whose status is statusOK.
+func writeConfig(answer *configdelivery.ConfigResponse, outputPath string) error {
+	text, ok := answer.Config.(string)
+	if !ok {
+		return ErrNoConfigDelivered{}
+	}
+	return writeConfigToFile(text, outputPath)
 }
 
 // writeConfigToFile writes the config YAML content to the specified output path.
@@ -161,23 +256,4 @@ func writeConfigToFile(configYAML, outputPath string) error {
 	}
 
 	return nil
-}
-
-// generateQRText generates a text representation of a provisioning URL suitable
-// for display when a QR code library is not available. The URL itself is the
-// primary output; operators can type it into a browser manually.
-func generateQRText(provisionURL string) string {
-	var b strings.Builder
-	b.WriteString("========================================\n")
-	b.WriteString("  DEVICE PROVISIONING\n")
-	b.WriteString("========================================\n")
-	b.WriteString("\n")
-	b.WriteString("Open this URL to provision the device:\n")
-	b.WriteString("\n")
-	b.WriteString("  ")
-	b.WriteString(provisionURL)
-	b.WriteString("\n")
-	b.WriteString("\n")
-	b.WriteString("========================================\n")
-	return b.String()
 }

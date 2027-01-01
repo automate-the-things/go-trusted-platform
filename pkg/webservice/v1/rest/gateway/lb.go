@@ -15,7 +15,10 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -50,8 +53,8 @@ func (e *ErrInvalidPort) Error() string {
 // systemTenantOnly wraps handler in guard, the check that admits only
 // callers of the system tenant. The load balancer, NAT64 translator and
 // datapath counters are one shared gateway with no tenant filter, so an
-// admin of another tenant must not reach them; with no guard set every
-// route fails closed with 403.
+// admin of another tenant must not reach them. With no guard every route
+// fails closed with 403.
 func systemTenantOnly(guard func(http.Handler) http.Handler, handler http.HandlerFunc) http.Handler {
 	if guard == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -91,12 +94,15 @@ func NewLBRouter(
 }
 
 // SetSystemTenantGuard sets the guard that admits only callers in the
-// system tenant. Without one every route answers 403.
+// system tenant; the caller composes any further check into it, as the
+// web service does with the route's sdn scope. Without one every route
+// answers 403.
 func (r *LBRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the load balancer routes.
+// RegisterRoutes mounts the load balancer routes. Each needs the admin
+// role (the parent's gate) and the system tenant guard.
 //
 //	POST   /api/v1/sdn/gateway/lb/vips                                     - AddVIP
 //	GET    /api/v1/sdn/gateway/lb/vips                                     - ListVIPs
@@ -122,8 +128,34 @@ func (r *LBRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// maxLBRequestBody caps the add and replace bodies. The load balancer's
+// per-VIP backend cap (max-backends) is operator configuration with no upper
+// bound, so the bound that matters is the gRPC transport's, the other way to
+// set backends: grpc-go's default 4 MiB receive limit holds at most about
+// 84,000 backends at 50 or more bytes each in protobuf, and the JSON form of
+// a backend is at most about 95 bytes, so 8 MiB admits every VIP the gRPC
+// transport admits while bounding what the decoder reads.
+const maxLBRequestBody = 8 << 20
+
+// errTrailingBody refuses a body that carries more than one JSON value.
+var errTrailingBody = errors.New("unexpected data after the JSON value")
+
+// decode reads a JSON body of at most maxLBRequestBody bytes into v. The
+// body must end after its one JSON value: the decoder stops at the end of
+// that value, so without reading to EOF the cap would not see what follows.
+// A body that is malformed or too large answers 400, as the other bounded
+// bodies of this server do, and reports false.
 func (r *LBRouter) decode(w http.ResponseWriter, req *http.Request, v any) bool {
-	if err := json.NewDecoder(req.Body).Decode(v); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxLBRequestBody))
+	err := dec.Decode(v)
+	if err == nil {
+		if _, err = dec.Token(); err == nil {
+			err = errTrailingBody
+		} else if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	if err != nil {
 		r.respWriter.Error400(w, req, &protorest.ErrInvalidJSON{Cause: err})
 		return false
 	}
@@ -276,7 +308,7 @@ func (r *LBRouter) removeVIP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.respWriter.Success200(w, req, rest.GatewayActionResponse{
-		ResourceID:   protocol + "/" + address + ":" + strconv.FormatUint(uint64(port), 10),
+		ResourceID:   protocol + "/" + net.JoinHostPort(address, strconv.FormatUint(uint64(port), 10)),
 		ResourceType: "vip",
 		Action:       "remove",
 		Success:      true,

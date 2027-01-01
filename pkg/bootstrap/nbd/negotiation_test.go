@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -389,6 +390,63 @@ func TestNegotiation_SilentClientHitsTheHandshakeDeadline(t *testing.T) {
 	var timedOut ErrProtocol
 	if err := awaitResult(t, result); !errors.As(err, &timedOut) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("session error = %v, want a deadline ErrProtocol", err)
+	}
+}
+
+func TestNegotiation_PlainRefusalsAreTyped(t *testing.T) {
+	named := func(name string) PeerIdentity {
+		return func(context.Context, net.Conn) (string, error) { return name, nil }
+	}
+	tests := []struct {
+		name  string
+		peers PeerIdentity
+		check func(error) bool
+	}{
+		{
+			name:  "no node for the peer",
+			peers: func(context.Context, net.Conn) (string, error) { return "", errNoAssociation },
+			check: func(err error) bool {
+				return errors.As(err, new(ErrPeerIdentity)) && errors.Is(err, errNoAssociation)
+			},
+		},
+		{
+			name: "no answer before the handshake deadline",
+			peers: func(ctx context.Context, _ net.Conn) (string, error) {
+				<-ctx.Done()
+				return "", ctx.Err()
+			},
+			check: func(err error) bool {
+				return errors.As(err, new(ErrPeerIdentity)) && errors.Is(err, context.DeadlineExceeded)
+			},
+		},
+		{
+			name:  "node not enrolled",
+			peers: named("other-device"),
+			check: func(err error) bool {
+				var unknown ErrUnknownIdentity
+				return errors.As(err, &unknown) && unknown.Identity == "other-device"
+			},
+		},
+		{
+			name:  "no name",
+			peers: named(""),
+			check: func(err error) bool { return errors.As(err, new(ErrUnknownIdentity)) },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t, testutil.GenerateTestTLSBundle(t))
+			cfg.HandshakeTimeout = 10 * time.Millisecond
+			server := newTestServer(t, cfg)
+			// Nothing reads the other end, so a greeting would end in the
+			// write deadline and not in the refusal.
+			conn, peer := net.Pipe()
+			defer server.closeConn(conn)
+			defer server.closeConn(peer)
+			if err := server.servePlainConn(t.Context(), conn, tc.peers); !tc.check(err) {
+				t.Fatalf("session error = %v", err)
+			}
+		})
 	}
 }
 

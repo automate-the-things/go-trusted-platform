@@ -60,6 +60,35 @@ type DeviceIdentityCertificate struct {
 	ExpiresAt          int64  `json:"not_after,omitempty" yaml:"not_after,omitempty"`
 }
 
+// IDevIDChainStatus is the server's verdict on an IDevID certificate chain.
+type IDevIDChainStatus string
+
+const (
+	// IDevIDChainStatusUnknown is a status this SDK does not know. It is not a
+	// valid chain.
+	IDevIDChainStatusUnknown    IDevIDChainStatus = "unknown"
+	IDevIDChainStatusValid      IDevIDChainStatus = "valid"
+	IDevIDChainStatusInvalid    IDevIDChainStatus = "invalid"
+	IDevIDChainStatusIncomplete IDevIDChainStatus = "incomplete"
+)
+
+// IDevIDChainVerdict says whether the chain is valid and, when it is not,
+// which certificate fails or is missing and why.
+type IDevIDChainVerdict struct {
+	Status IDevIDChainStatus `json:"status" yaml:"status"`
+	// Position of the certificate in the chain; 1 is the device certificate.
+	Position    uint32 `json:"position,omitempty" yaml:"position,omitempty"`
+	Certificate string `json:"certificate,omitempty" yaml:"certificate,omitempty"`
+	Reason      string `json:"reason,omitempty" yaml:"reason,omitempty"`
+}
+
+// IDevIDChain is the installed IDevID certificate followed by its known
+// issuers, with the server's verdict.
+type IDevIDChain struct {
+	Certificates []*DeviceIdentityCertificate `json:"certificates" yaml:"certificates"`
+	Verdict      IDevIDChainVerdict           `json:"verdict" yaml:"verdict"`
+}
+
 // CSRTemplate contains the subject fields for a certificate signing request.
 type CSRTemplate struct {
 	CommonName         string `json:"common_name" yaml:"common_name"`

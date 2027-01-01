@@ -16,7 +16,12 @@ package iso
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadServerPlatformConfig_NoFile(t *testing.T) {
@@ -172,5 +177,52 @@ func TestDefaultPaths(t *testing.T) {
 	}
 	if DefaultClientPlatformConfigPath == "" {
 		t.Error("DefaultClientPlatformConfigPath should not be empty")
+	}
+}
+
+func TestCoverage964_ResolveBootstrapDNSServer(t *testing.T) {
+	dir := t.TempDir()
+	withDANE := filepath.Join(dir, "client.yaml")
+	require.NoError(t, os.WriteFile(withDANE, []byte("trust:\n  bootstrap:\n    dane:\n      dns-server: \"198.51.100.53:53\"\n"), 0o600))
+	withoutDNS := filepath.Join(dir, "bare.yaml")
+	require.NoError(t, os.WriteFile(withoutDNS, []byte("domain: example.com\n"), 0o600))
+	fallback := "192.0.2.1:" + strconv.Itoa(dns.DefaultPublicPort)
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"configured DANE server", withDANE, "198.51.100.53:53"},
+		{"config without DNS falls back", withoutDNS, fallback},
+		{"unreadable config falls back", filepath.Join(dir, "absent.yaml"), fallback},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveBootstrapDNSServer(tt.path, "192.0.2.1"))
+		})
+	}
+}
+
+func TestCoverage964_ResolveServerHostname(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "server.yaml")
+	require.NoError(t, os.WriteFile(good, []byte("domain: server.example.com\n"), 0o600))
+	bad := filepath.Join(dir, "bad.yaml")
+	require.NoError(t, os.WriteFile(bad, []byte("domain: [unclosed\n"), 0o600))
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"domain from config", good, "server.example.com"},
+		{"unparseable config", bad, ""},
+		{"unreadable config", filepath.Join(dir, "absent.yaml"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveServerHostname(tt.path))
+		})
 	}
 }

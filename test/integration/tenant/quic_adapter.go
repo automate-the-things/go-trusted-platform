@@ -269,10 +269,11 @@ func tqDecode(data []byte, entity interface{}) error {
 // CreateTenant creates a new tenant.
 func (a *QUICAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*CreateTenantResult, error) {
 	req := &platformv1.CreateTenantRequest{
-		Name:        opts.Name,
-		DisplayName: opts.DisplayName,
-		Labels:      opts.Labels,
-		Annotations: opts.Annotations,
+		Name:           opts.Name,
+		DisplayName:    opts.DisplayName,
+		IsolationClass: isolationClassToPb(opts.IsolationClass),
+		Labels:         opts.Labels,
+		Annotations:    opts.Annotations,
 	}
 
 	raw, err := a.send(ctx, "CreateTenant", tqOpTenantCreate, req)
@@ -641,6 +642,7 @@ func pbTenantToData(t *platformv1.Tenant) *TenantData {
 		ComputeQuota: pbComputeToData(t.GetComputeQuota()),
 		NetworkQuota: pbNetworkToData(t.GetNetworkQuota()),
 		StorageQuota: pbStorageToData(t.GetStorageQuota()),
+		VRF:          pbVRFToData(t.GetVrf()),
 		Labels:       t.GetLabels(),
 		Annotations:  t.GetAnnotations(),
 	}
@@ -651,6 +653,13 @@ func pbTenantToData(t *platformv1.Tenant) *TenantData {
 		data.UpdatedAt = ts.AsTime()
 	}
 	return data
+}
+
+func pbVRFToData(v *platformv1.TenantVRF) *VRFData {
+	if v == nil {
+		return nil
+	}
+	return &VRFData{Name: v.GetName(), L3VNI: v.GetL3Vni()}
 }
 
 func pbComputeToData(c *platformv1.ComputeQuota) *ComputeQuotaData {

@@ -1,6 +1,6 @@
 # Firewall Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The firewall and NAT gateway service configuration.
 
 The firewall and NAT services are config-driven gateway services: each
@@ -66,14 +66,24 @@ NAT64 pools, but does not hand them to the NAT service, which starts with
 `external-ip` alone. A `nat` section with `uplinks` and no `external-ip`
 passes validation and then fails at start with an invalid external address.
 
-Each `uplinks` entry (`NATUplinkConfig`) has
-`name` (a gateway uplink), `port` (OVS port; defaults to `name`), `addresses`
-(IPv4 addresses or inclusive ranges such as `192.0.2.4-192.0.2.5`),
-optional `port-range-start` / `port-range-end` overriding the NAT-wide range,
-`destinations` (IPv4 prefixes that leave through this uplink) and `default`
-(the uplink for every other destination; the first uplink when none is
-marked). Each `static` entry (`NATStaticConfig`) has `internal`, `external`
-and an optional `uplink` (the default uplink when empty).
+Each `uplinks` entry (`NATUplinkConfig`):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | — (required, unique) | Gateway uplink the pool belongs to |
+| `port` | string | `name` | OVS port of the uplink |
+| `addresses` | list | — (required) | IPv4 addresses, or inclusive ranges such as `192.0.2.4-192.0.2.5` |
+| `port-range-start` / `port-range-end` | uint16 | the NAT-wide range | L4 port range of this pool |
+| `destinations` | list | empty | IPv4 prefixes that leave through this uplink |
+| `default` | bool | `false` | Uplink for every other destination; the first uplink when none is marked |
+
+Each `static` entry (`NATStaticConfig`):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `internal` | string | — (required) | Inside IPv4 address |
+| `external` | string | — (required) | Public IPv4 address |
+| `uplink` | string | the default uplink | Name of the `uplinks` entry that carries `external` |
 
 ### SNAT / DNAT at runtime
 

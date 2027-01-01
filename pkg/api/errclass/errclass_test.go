@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -69,6 +70,8 @@ func TestCode(t *testing.T) {
 		{"database timeout", quicbaas.NewDatabaseError(quicbaas.ErrTimeout, "op", "slow"), codes.DeadlineExceeded},
 		{"database unavailable", quicbaas.NewDatabaseError(quicbaas.ErrUnavailable, "op", "down"), codes.Unavailable},
 		{"wrapped database error", wrapper{quicbaas.NewDatabaseError(quicbaas.ErrNotFound, "op", "gone")}, codes.NotFound},
+		{"ek certificate not PEM", entities.ErrEKCertNotPEM{}, codes.InvalidArgument},
+		{"ek certificate invalid", entities.ErrEKCertInvalid{Cause: errors.New("bad DER")}, codes.InvalidArgument},
 		{"embedded unknown method", embedded.NewUnknownMethodError("quicbaas.Secrets", "Rotate"), codes.Unimplemented},
 		{"wrapped embedded unknown method", wrapper{embedded.NewUnknownMethodError("quicbaas.Secrets", "Rotate")}, codes.Unimplemented},
 	}
@@ -148,6 +151,7 @@ func TestQUICStatus(t *testing.T) {
 		{codes.AlreadyExists, quicwire.StatusAlreadyExists},
 		{codes.Aborted, quicwire.StatusAlreadyExists},
 		{codes.FailedPrecondition, quicwire.StatusFailedPrecondition},
+		{codes.OutOfRange, quicwire.StatusOutOfRange},
 		{codes.ResourceExhausted, quicwire.StatusResourceExhausted},
 		{codes.Unimplemented, quicwire.StatusNotImplemented},
 		{codes.Unavailable, quicwire.StatusUnavailable},

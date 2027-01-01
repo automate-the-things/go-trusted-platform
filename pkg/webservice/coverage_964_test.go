@@ -487,6 +487,26 @@ func TestCoverage964_ShutdownWithoutHTTPSSkipsHTTP3(t *testing.T) {
 	assert.Nil(t, server.h3.Load())
 }
 
+// TestCoverage964_StartHTTPSAfterShutdownOpensNoHTTP3 pins that a startHTTPS
+// overtaken by Shutdown, as when a stop arrives while Run is still starting,
+// returns without opening the HTTP/3 listener.
+func TestCoverage964_StartHTTPSAfterShutdownOpensNoHTTP3(t *testing.T) {
+	server := newListenerServer964(t, &fakeTLSCA964{config: &tls.Config{Certificates: []tls.Certificate{newCert964(t, "late-964")}}})
+	server.Shutdown()
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		server.startHTTPS()
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("startHTTPS serves after Shutdown")
+	}
+	assert.Nil(t, server.h3.Load(), "no HTTP/3 listener is opened after Shutdown")
+}
+
 func TestCoverage964_StartHTTPServesThePlaintextHandler(t *testing.T) {
 	server := newListenerServer964(t, &fakeTLSCA964{})
 	addrs := announceListener964(server.plainServer)
@@ -575,8 +595,9 @@ func TestCoverage964_NewWebServerV1(t *testing.T) {
 	attrs := &xkmssdk.KeyAttributes{}
 	cfg := &v1.Config{Name: "web-964", BindHost: "127.0.0.1"}
 
-	server := NewWebServerV1(context.Background(), true, newTestLogger(), ca, nil, cfg, jwtRegistry964{}, attrs)
+	server, err := NewWebServerV1(context.Background(), true, newTestLogger(), ca, nil, cfg, jwtRegistry964{}, attrs)
 
+	require.NoError(t, err)
 	require.NotNil(t, server)
 	assert.Equal(t, "/api/v1", server.baseURI)
 	assert.Same(t, cfg, server.config)
@@ -594,8 +615,9 @@ func TestCoverage964_NewWebServerV1(t *testing.T) {
 func TestCoverage964_NewWebServerV1EdgeBuildsAndClosesItsLimiter(t *testing.T) {
 	cfg := edgeConfig()
 
-	server := NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil, cfg, jwtRegistry964{}, nil)
+	server, err := NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil, cfg, jwtRegistry964{}, nil)
 
+	require.NoError(t, err)
 	assert.Equal(t, v1.SurfaceEdge, server.surface)
 	require.NotNil(t, server.limiter, "an edge listener limits each source by default")
 	server.Shutdown()
@@ -610,14 +632,11 @@ func TestCoverage964_RunBuildsRoutesUntilShutdown(t *testing.T) {
 	cfg.Port, cfg.TLSPort = 0, 0
 	server := newSurfaceServer(t, cfg, &edgeRegistry{acme: stubACME{}})
 	server.closeChan = make(chan bool, 1)
-	done := make(chan struct{})
+	done := make(chan error, 1)
 
-	go func() {
-		server.Run()
-		close(done)
-	}()
+	go func() { done <- server.Run() }()
 	server.Shutdown()
-	<-done
+	require.NoError(t, <-done)
 
 	server.routerMutex.Lock()
 	handler := server.httpServer.Handler

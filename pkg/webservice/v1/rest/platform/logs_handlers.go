@@ -55,7 +55,8 @@ func (h *PlatformHandlers) SetLogQuerier(q LogQuerier) {
 //   - since=<RFC3339> — earliest time (default unset)
 //   - until=<RFC3339> — latest time (default unset)
 //   - grep=<text> — substring filter on the message (case-insensitive)
-//   - limit=<int> — max entries returned (default 200, ceiling 5000)
+//   - limit=<int> — max entries returned (default 200, ceiling 5000);
+//     exceeded only by entries that share the time of the last one
 //
 // Response is `{entries: [Entry], next_cursor: string}`. When
 // next_cursor is non-empty, pass it back as `until=<cursor>` to fetch

@@ -381,7 +381,19 @@ func (r *RESTAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmc
 		FirmwareVersion: resp.BMCVersion,
 		BIOSVersion:     resp.BIOSVersion,
 		PowerState:      powerState,
+		Health:          resp.Health,
 	}, nil
+}
+
+// DiscoverMACs queries the host MAC addresses via REST.
+func (r *RESTAdapter) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	var resp struct {
+		MACs []string `json:"macs"`
+	}
+	if err := r.doGet(ctx, r.bmcURL(profileID, "macs"), &resp); err != nil {
+		return nil, err
+	}
+	return resp.MACs, nil
 }
 
 // =============================================================================
@@ -577,6 +589,7 @@ type restSystemInfoResponse struct {
 	BIOSVersion  string `json:"bios_version"`
 	BMCVersion   string `json:"bmc_version"`
 	PowerState   string `json:"power_state"`
+	Health       string `json:"health"`
 }
 
 type restUserInfo struct {
