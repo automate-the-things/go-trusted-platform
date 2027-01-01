@@ -1219,10 +1219,14 @@ func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error
 
 // ValidateBundle validates bundle integrity. ValidationFault tells whether its
 // error is the answer that the bundle is invalid, or means that the validation
-// could not run.
+// could not run. A manifest too damaged to name its tenant leaves the owner
+// unknown, so it is ErrBundleUnreadable for every caller and not that answer.
 func (s *Service) ValidateBundle(ctx context.Context, id string) error {
 	bundle, err := s.GetBundle(ctx, id)
 	if err != nil {
+		if _, known := s.recordedTenant(id); !known && ValidationFault(id, err) == nil {
+			return ErrBundleUnreadable{ID: id, Cause: err}
+		}
 		return err
 	}
 

@@ -77,7 +77,9 @@ func TestService_ValidateBundle_Unreadable(t *testing.T) {
 
 func TestService_ValidateBundle_DamagedManifestIsInvalid(t *testing.T) {
 	service, dir := newValidationStore(t, "b1")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{"), 0o600))
+	// The manifest still names its tenant: one that does not is unreadable.
+	damaged := []byte(`{"tenant_id":"` + testTenant + `","created_at":"never"}`)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), damaged, 0o600))
 
 	err := service.ValidateBundle(tenantCtx(), "b1")
 
