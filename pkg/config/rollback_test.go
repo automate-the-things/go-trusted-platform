@@ -498,6 +498,59 @@ func TestRollbackTo_RefusesWhenTheRunningContentIsUnknown(t *testing.T) {
 	assert.Equal(t, 2, viper.GetInt("a"))
 }
 
+// Content is checked in the format the live configuration is read in. The
+// setting config-type does not decide that one; viper.SetConfigType does, and
+// without it the name of the file.
+func TestRollbackTo_ChecksTheFormatTheFileIsReadIn(t *testing.T) {
+	const asYAML, asJSON = "a: 1\n", "{\"a\": 2}\n"
+	t.Run("the setting config-type", func(t *testing.T) {
+		path := loadRollbackConfig(t, "config.json", asJSON)
+		viper.Set("config-type", "yaml")
+		store := newTestStore(t)
+		snap, err := captureWith(store, "manual", "tester", []byte(asYAML))
+		require.NoError(t, err)
+
+		_, err = RollbackTo(store, snap.ID, "tester", nil)
+		var invalid ErrSnapshotContentInvalid
+		require.ErrorAs(t, err, &invalid)
+		requireUntouched(t, store, path, asJSON)
+		assert.Equal(t, 2, viper.GetInt("a"))
+	})
+	t.Run("the format set on Viper", func(t *testing.T) {
+		path := loadRollbackConfig(t, "config.json", asJSON)
+		viper.SetConfigType("yaml")
+		store := newTestStore(t)
+		snap, err := captureWith(store, "manual", "tester", []byte(asYAML))
+		require.NoError(t, err)
+
+		_, err = RollbackTo(store, snap.ID, "tester", nil)
+		require.NoError(t, err)
+		requireFile(t, path, asYAML)
+		assert.Equal(t, 1, viper.GetInt("a"))
+	})
+}
+
+// A snapshot of another configuration file than the active one is refused:
+// its content would not be what a reload reads.
+func TestRollbackTo_RefusesAnotherConfigurationFile(t *testing.T) {
+	path, store, snap := rollbackAfterReload(t)
+	other := filepath.Join(t.TempDir(), "other.yaml")
+	require.NoError(t, os.WriteFile(other, []byte("a: 9\n"), 0o600))
+	viper.SetConfigFile(other)
+	require.NoError(t, ReadConfigFile())
+
+	undo, err := RollbackTo(store, snap.ID, "tester", nil)
+	var invalid ErrInvalidSnapshotConfig
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "snapshot.source_path", invalid.Field)
+	assert.Contains(t, err.Error(), path)
+	assert.Contains(t, err.Error(), other)
+	assert.Empty(t, undo)
+	requireUntouched(t, store, path, "a: 2\n")
+	requireUntouched(t, store, other, "a: 9\n")
+	assert.Equal(t, 9, viper.GetInt("a"))
+}
+
 // rollbackTarget stands in for the daemon's App.
 type rollbackTarget struct {
 	Name    string            `mapstructure:"name"`
