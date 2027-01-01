@@ -6057,6 +6057,7 @@ sdk/go/services/tenant.Tenant.NetworkQuota field *NetworkQuota
 sdk/go/services/tenant.Tenant.State field TenantState
 sdk/go/services/tenant.Tenant.StorageQuota field *StorageQuota
 sdk/go/services/tenant.Tenant.UpdatedAt field time.Time
+sdk/go/services/tenant.Tenant.VRF field *VRF
 sdk/go/services/tenant.TenantInfo type struct
 sdk/go/services/tenant.TenantInfo.CreatedAt field time.Time
 sdk/go/services/tenant.TenantInfo.DisplayName field string
@@ -6090,6 +6091,9 @@ sdk/go/services/tenant.UserTenantInfo.Tenant field *TenantInfo
 sdk/go/services/tenant.UserTransportGRPC const UserTransportType
 sdk/go/services/tenant.UserTransportREST const UserTransportType
 sdk/go/services/tenant.UserTransportType type int
+sdk/go/services/tenant.VRF type struct
+sdk/go/services/tenant.VRF.L3VNI field uint32
+sdk/go/services/tenant.VRF.Name field string
 sdk/go/services/timeseries.AggregateAvg const = upstream.AggregateAvg
 sdk/go/services/timeseries.AggregateCount const = upstream.AggregateCount
 sdk/go/services/timeseries.AggregateFunction type = upstream.AggregateFunction

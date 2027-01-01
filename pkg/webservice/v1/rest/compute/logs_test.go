@@ -15,6 +15,7 @@ package compute
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,12 +29,14 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -200,6 +203,43 @@ func TestLogs_BadQueryRefused(t *testing.T) {
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.Contains(t, rec.Body.String(), "the oldest position is 42")
+		})
+	}
+}
+
+// A client tells a lost position from other refusals by the reason and the
+// position in the body, never by the message.
+func TestLogs_PositionGoneBody(t *testing.T) {
+	const sentence = "log position is gone: the oldest position left is c9"
+	gone, err := status.New(codes.OutOfRange, sentence).WithDetails(&errdetails.ErrorInfo{
+		Reason:   response.ReasonLogPositionGone,
+		Domain:   response.ErrorInfoDomain,
+		Metadata: map[string]string{response.MetadataOldestPosition: "c9"},
+	})
+	require.NoError(t, err)
+
+	for _, tc := range logTargets {
+		refused := func(t *testing.T, query string) map[string]any {
+			t.Helper()
+			rec := serveCompute(t, &logServer{err: gone.Err()}, http.MethodGet, tc.target+query, "")
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Contains(t, body["error"], sentence)
+			return body
+		}
+
+		t.Run(tc.name+" lost position", func(t *testing.T) {
+			body := refused(t, "?cursor=c2")
+			assert.InDelta(t, http.StatusBadRequest, body["code"], 0)
+			assert.Equal(t, "LOG_POSITION_GONE", body["reason"])
+			assert.Equal(t, map[string]any{"context": map[string]any{"oldest_position": "c9"}}, body["details"])
+		})
+
+		t.Run(tc.name+" invalid since with the same sentence", func(t *testing.T) {
+			body := refused(t, "?since="+url.QueryEscape(sentence))
+			assert.NotContains(t, body, "reason")
+			assert.NotContains(t, body, "details")
 		})
 	}
 }

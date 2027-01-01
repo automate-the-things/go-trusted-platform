@@ -1649,7 +1649,15 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 		return r.readContainerLogPage(ctx, id, stdout, stderr, args)
 	}
 
-	logs, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
+	tailer, ok := r.service.(ContainerLogTailer)
+	if !ok {
+		text, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"logs": text}, nil
+	}
+	logs, err := tailer.ContainerLogTail(ctx, id, stdout, stderr, tail, timestamps)
 	if err != nil {
 		return nil, err
 	}

@@ -338,3 +338,72 @@ func TestHandlers_TenantReadsShowIsolationClass(t *testing.T) {
 		}
 	}
 }
+
+// vrfTenantServer answers every read and write of a tenant with one of the
+// given VRF.
+type vrfTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	vrf *platformv1.TenantVRF
+}
+
+func (s *vrfTenantServer) tenant() *platformv1.Tenant {
+	return &platformv1.Tenant{Id: "t1", Name: "acme", Vrf: s.vrf}
+}
+
+func (s *vrfTenantServer) GetTenant(context.Context, *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: s.tenant()}, nil
+}
+
+func (s *vrfTenantServer) GetTenantByName(context.Context, *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	return &platformv1.GetTenantByNameResponse{Tenant: s.tenant()}, nil
+}
+
+func (s *vrfTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{s.tenant()}, Total: 1}, nil
+}
+
+func (s *vrfTenantServer) CreateTenant(context.Context, *platformv1.CreateTenantRequest) (*platformv1.CreateTenantResponse, error) {
+	return &platformv1.CreateTenantResponse{Tenant: s.tenant()}, nil
+}
+
+// TestHandlers_TenantCarriesVRF checks the raw JSON of each reply that holds a
+// tenant: vrf holds the name and L3VNI, and the key is left out, not null, for
+// a tenant without a VRF.
+func TestHandlers_TenantCarriesVRF(t *testing.T) {
+	calls := []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/tenants/t1", ""},
+		{http.MethodGet, "/api/v1/tenants/by-name/acme", ""},
+		{http.MethodGet, "/api/v1/tenants", ""},
+		{http.MethodPost, "/api/v1/tenants", `{"name":"acme"}`},
+	}
+	for _, call := range calls {
+		for name, vrf := range map[string]*platformv1.TenantVRF{
+			"with VRF": {Name: "vrf-acme", L3Vni: 50001},
+			"no VRF":   nil,
+		} {
+			t.Run(call.method+" "+call.path+" "+name, func(t *testing.T) {
+				rec := serve(newRouterWithServer(t, &vrfTenantServer{vrf: vrf}), call.method, call.path, call.body)
+				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, rec.Code, rec.Body.String())
+
+				var body struct {
+					Payload struct {
+						Tenant  map[string]json.RawMessage   `json:"tenant"`
+						Tenants []map[string]json.RawMessage `json:"tenants"`
+					} `json:"payload"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				got := body.Payload.Tenant
+				if got == nil {
+					require.Len(t, body.Payload.Tenants, 1, rec.Body.String())
+					got = body.Payload.Tenants[0]
+				}
+				require.Equal(t, `"t1"`, string(got["id"]))
+				if vrf == nil {
+					assert.NotContains(t, got, "vrf", rec.Body.String())
+					return
+				}
+				assert.JSONEq(t, `{"name":"vrf-acme","l3vni":50001}`, string(got["vrf"]))
+			})
+		}
+	}
+}
