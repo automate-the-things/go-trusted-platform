@@ -130,10 +130,19 @@ A snapshot holds the merged settings (`tree`) and the content of the
 configuration file. A rollback restores that content; it never writes the merged
 settings. The content is kept only in the snapshot's file (mode 0600): no answer
 carries it. The snapshot of a reload records the content that the running
-configuration was read from, because the file on disk is already the new one;
-`config.RecordLoadedFile` records it at start. A snapshot without the content is
-refused with `ErrSnapshotWithoutFileContent`. The new file is written beside the
-old one with mode 0600 and renamed.
+configuration was read from, because the file on disk is already the new one.
+`config.ReadConfigFile` reads the file once, decodes those bytes and records
+them; start and reload both use it. A persisted section update adds its section
+to that record, and leaves out an edit on disk that is not loaded yet. When the
+loaded content is not known, a reload returns no snapshot ID. A snapshot without
+the content is refused with `ErrSnapshotWithoutFileContent`, and content that
+does not parse or does not decode into the daemon's configuration with
+`ErrSnapshotContentInvalid`; neither changes anything. The new file is written
+beside the old one, gets its owner, group and mode, and is renamed over it.
+
+A reload and a rollback also remove settings. A field whose setting is no longer
+in the file returns to the value it had before the setting was loaded, or to its
+zero value when the file had the setting at start.
 
 `ValidateConfig` before `UpdateConfig` is the intended order.
 

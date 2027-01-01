@@ -88,21 +88,37 @@ func TestInitConfig_LoadsConfigWithSPIFFETrustDomain(t *testing.T) {
 // content the daemon started with.
 func TestInitConfig_FirstReloadCanBeRolledBack(t *testing.T) {
 	const doc = "quicbaas:\n  spiffe-trust-domain: prod.internal\n"
-	_, path, err := loadConfigFile(t, doc)
+	a, path, err := loadConfigFile(t, doc)
 	require.NoError(t, err)
 	store, err := config.NewFileSnapshotStore(t.TempDir())
 	require.NoError(t, err)
+	quicbaasConfig := a.QuicBaaSConfig
+	a.Hostname = "computed"
 
-	require.NoError(t, os.WriteFile(path, []byte("quicbaas:\n  spiffe-trust-domain: other.internal\n"), 0o600))
-	_, id, snapErr, err := config.ReloadFromDiskWithSnapshot(store, nil, "tester")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"quicbaas:\n  spiffe-trust-domain: other.internal\n  data-dir: /later\n"+
+			"hostname: later\ndomain: later.internal\nheartbeat:\n  enabled: true\n"), 0o600))
+	_, id, snapErr, err := config.ReloadFromDiskWithSnapshot(store, a, "tester")
 	require.NoError(t, snapErr)
 	require.NoError(t, err)
-	_, err = config.RollbackTo(store, id, "tester", nil)
-	require.NoError(t, err)
+	require.Equal(t, "other.internal", a.QuicBaaSConfig.SPIFFETrustDomain)
+	require.Equal(t, "/later", a.QuicBaaSConfig.DataDir)
+	require.Equal(t, "later", a.Hostname)
+	require.Equal(t, "later.internal", a.Domain)
+	require.NotNil(t, a.HeartbeatConfig)
 
+	_, err = config.RollbackTo(store, id, "tester", a)
+	require.NoError(t, err)
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, doc, string(got))
+	assert.Equal(t, "prod.internal", a.QuicBaaSConfig.SPIFFETrustDomain)
+	assert.Empty(t, a.QuicBaaSConfig.DataDir)
+	assert.Equal(t, "computed", a.Hostname)
+	assert.Empty(t, a.Domain)
+	assert.Nil(t, a.HeartbeatConfig)
+	assert.Same(t, quicbaasConfig, a.QuicBaaSConfig)
+	assert.NotNil(t, a.ShutdownChan)
 }
 
 // TestCheckRequiredConfig_RemoteTransportNeedsNoTrustDomain covers the

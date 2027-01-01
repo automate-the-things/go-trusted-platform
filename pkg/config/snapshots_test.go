@@ -173,8 +173,8 @@ func TestReloadFromDiskWithSnapshot(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	viper.SetConfigFile(cfgPath)
-	if err := viper.ReadInConfig(); err != nil {
-		t.Fatalf("ReadInConfig: %v", err)
+	if err := ReadConfigFile(); err != nil {
+		t.Fatalf("ReadConfigFile: %v", err)
 	}
 	store := newTestStore(t)
 	sections, snapID, snapErr, reloadErr := ReloadFromDiskWithSnapshot(store, nil, "tester")

@@ -15,9 +15,11 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -34,8 +36,7 @@ func loadRollbackConfig(t *testing.T, name, content string) string {
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	viper.SetConfigFile(path)
-	require.NoError(t, viper.ReadInConfig())
-	RecordLoadedFile()
+	require.NoError(t, ReadConfigFile())
 	return path
 }
 
@@ -146,23 +147,23 @@ func TestRollbackTo_PreReloadSnapshotAfterAnotherReload(t *testing.T) {
 	requireFile(t, path, "a: 2\n")
 }
 
-// Without a record of what was loaded, the snapshot of a reload does not
-// pass off the new file as the old one.
-func TestRollbackTo_PreReloadSnapshotOfUnrecordedLoadIsRefused(t *testing.T) {
+// Without a record of what was loaded, a reload hands out no snapshot: the
+// new file is not passed off as the old one. The reload itself still runs.
+func TestReloadFromDiskWithSnapshot_NoSnapshotOfAnUnrecordedLoad(t *testing.T) {
 	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
 	other := filepath.Join(filepath.Dir(path), "other.yaml")
 	require.NoError(t, os.WriteFile(other, []byte("a: 5\n"), 0o600))
 	viper.SetConfigFile(other)
-	require.NoError(t, viper.ReadInConfig())
 	store := newTestStore(t)
 	_, id, snapErr, err := ReloadFromDiskWithSnapshot(store, nil, "tester")
-	require.NoError(t, snapErr)
 	require.NoError(t, err)
-
-	_, err = RollbackTo(store, id, "tester", nil)
-	var refused ErrSnapshotWithoutFileContent
-	require.ErrorAs(t, err, &refused)
-	requireFile(t, other, "a: 5\n")
+	var invalid ErrInvalidSnapshotConfig
+	require.ErrorAs(t, snapErr, &invalid)
+	assert.Empty(t, id)
+	all, err := store.List(0)
+	require.NoError(t, err)
+	assert.Empty(t, all)
+	assert.Equal(t, 5, viper.GetInt("a"))
 }
 
 // A snapshot without the file's content is refused, and nothing changes.
@@ -274,7 +275,6 @@ func TestRollbackTo_ReplacesTheFileInOneStep(t *testing.T) {
 	snap, err := CaptureCurrent(store, "manual", "tester")
 	require.NoError(t, err)
 	replaceAndReload(t, path, "a: 2\n")
-	require.NoError(t, os.Chmod(path, 0o644))
 	second := filepath.Join(t.TempDir(), "second-name.yaml")
 	require.NoError(t, os.Link(path, second))
 
@@ -282,10 +282,6 @@ func TestRollbackTo_ReplacesTheFileInOneStep(t *testing.T) {
 	require.NoError(t, err)
 	requireFile(t, path, "a: 1\n")
 	requireFile(t, second, "a: 2\n")
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 2, "the file and its backup")
@@ -314,4 +310,253 @@ func TestRollbackTo_KeepsASymbolicLink(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, info.Mode()&os.ModeSymlink)
 	requireFile(t, path, "a: 1\n")
+}
+
+// The restored file keeps the access of the file it replaces; the snapshot
+// and the copy set aside stay private.
+func TestRollbackTo_KeepsOwnerGroupAndPermissions(t *testing.T) {
+	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
+	store := newTestStore(t)
+	snap, err := CaptureCurrent(store, "manual", "tester")
+	require.NoError(t, err)
+	replaceAndReload(t, path, "a: 2\n")
+	// Root can give the file to another account; any other user keeps it.
+	if os.Geteuid() == 0 {
+		require.NoError(t, os.Chown(path, 1234, 1235))
+	}
+	require.NoError(t, os.Chmod(path, 0o640))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	want := before.Sys().(*syscall.Stat_t)
+
+	var uid, gid int
+	restore := chownFile
+	t.Cleanup(func() { chownFile = restore })
+	chownFile = func(f *os.File, u, g int) error {
+		uid, gid = u, g
+		return restore(f, u, g)
+	}
+	_, err = RollbackTo(store, snap.ID, "tester", nil)
+	require.NoError(t, err)
+	requireFile(t, path, "a: 1\n")
+	assert.Equal(t, int(want.Uid), uid)
+	assert.Equal(t, int(want.Gid), gid)
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), after.Mode().Perm())
+	got := after.Sys().(*syscall.Stat_t)
+	assert.Equal(t, want.Uid, got.Uid)
+	assert.Equal(t, want.Gid, got.Gid)
+
+	backups, err := filepath.Glob(path + ".rolled-back-*")
+	require.NoError(t, err)
+	require.Len(t, backups, 1)
+	for _, private := range []string{backups[0], store.pathFor(snap.ID)} {
+		info, err := os.Stat(private)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+}
+
+// When the owner cannot be kept, the file is not replaced.
+func TestRollbackTo_StopsWhenTheOwnerCannotBeKept(t *testing.T) {
+	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
+	store := newTestStore(t)
+	snap, err := CaptureCurrent(store, "manual", "tester")
+	require.NoError(t, err)
+	replaceAndReload(t, path, "a: 2\n")
+	restore := chownFile
+	t.Cleanup(func() { chownFile = restore })
+	chownFile = func(*os.File, int, int) error { return os.ErrPermission }
+
+	_, err = RollbackTo(store, snap.ID, "tester", nil)
+	require.ErrorIs(t, err, os.ErrPermission)
+	requireFile(t, path, "a: 2\n")
+	assert.Equal(t, 2, viper.GetInt("a"))
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".config-*.tmp"))
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+// rollbackTarget stands in for the daemon's App.
+type rollbackTarget struct {
+	Name    string            `mapstructure:"name"`
+	Cache   *rollbackCache    `mapstructure:"cache"`
+	Labels  map[string]string `mapstructure:"labels"`
+	Servers []rollbackServer  `mapstructure:"servers"`
+	DNS     struct {
+		TTL int `mapstructure:"ttl"`
+	} `mapstructure:"dns"`
+	rollbackBase `mapstructure:",squash"`
+	Runtime      string `mapstructure:"-"`
+}
+
+type rollbackBase struct {
+	Region string `mapstructure:"region"`
+}
+
+type rollbackCache struct {
+	Size int    `mapstructure:"size"`
+	Mode string `mapstructure:"mode"`
+}
+
+type rollbackServer struct {
+	Port int  `mapstructure:"port"`
+	TLS  bool `mapstructure:"tls"`
+}
+
+// A snapshot of a staged edit that does not load is refused before the
+// working file, the live settings or the target change.
+func TestRollbackTo_RefusesContentThatDoesNotLoad(t *testing.T) {
+	cases := []struct{ name, file, working, staged string }{
+		{"yaml syntax", "config.yaml", "dns:\n  ttl: 60\n", "dns: [s3cret\n"},
+		{"json syntax", "config.json", "{\"dns\": {\"ttl\": 60}}", "{\"dns\": s3cret"},
+		{"toml syntax", "config.toml", "[dns]\nttl = 60\n", "[dns\nttl = s3cret\n"},
+		{"type of a value", "config.yaml", "dns:\n  ttl: 60\n", "dns:\n  ttl: s3cret\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := loadRollbackConfig(t, tc.file, tc.working)
+			target := &rollbackTarget{}
+			_, err := ReloadFromDisk(target)
+			require.NoError(t, err)
+			store := newTestStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.staged), 0o600))
+			snap, err := CaptureCurrent(store, "manual", "tester")
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, []byte(tc.working), 0o600))
+
+			_, err = RollbackTo(store, snap.ID, "tester", target)
+			var invalid ErrSnapshotContentInvalid
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, snap.ID, invalid.ID)
+			require.Error(t, errors.Unwrap(err))
+			assert.NotContains(t, err.Error(), "s3cret")
+			requireFile(t, path, tc.working)
+			assert.Equal(t, 60, viper.GetInt("dns.ttl"))
+			assert.Equal(t, 60, target.DNS.TTL)
+			all, err := store.List(0)
+			require.NoError(t, err)
+			assert.Len(t, all, 1, "a refused rollback takes no snapshot")
+		})
+	}
+}
+
+// What is recorded as loaded is what Viper decoded, also when another file is
+// on disk by the time the snapshot is taken or a reload was refused.
+func TestReadConfigFile_RecordsTheContentItDecoded(t *testing.T) {
+	path := loadRollbackConfig(t, "config.yaml", "dns:\n  ttl: 60\n")
+	store := newTestStore(t)
+	require.NoError(t, os.WriteFile(path, []byte("dns:\n  ttl: wrong\n"), 0o600))
+	_, err := ReloadFromDisk(&rollbackTarget{})
+	require.Error(t, err)
+	assert.Equal(t, 60, viper.GetInt("dns.ttl"))
+
+	require.NoError(t, os.Remove(path))
+	_, id, snapErr, err := ReloadFromDiskWithSnapshot(store, nil, "tester")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, snapErr)
+	snap, err := store.Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, "dns:\n  ttl: 60\n", string(snap.FileContent))
+}
+
+// The file is also found on Viper's search path.
+func TestReadConfigFile_SearchPath(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("a: 1\n"), 0o600))
+	viper.SetConfigName("config")
+	viper.AddConfigPath(filepath.Join(dir, "none"))
+	var notFound viper.ConfigFileNotFoundError
+	require.ErrorAs(t, ReadConfigFile(), &notFound)
+	viper.AddConfigPath(dir)
+	require.NoError(t, ReadConfigFile())
+	assert.Equal(t, 1, viper.GetInt("a"))
+	assert.Equal(t, "a: 1\n", string(loadedFile.content))
+}
+
+// An edit that was on disk, not loaded, when an update was persisted is not
+// part of what a rollback of the next reload restores.
+func TestRollbackTo_PersistedUpdateLeavesOutAStagedEdit(t *testing.T) {
+	path := loadRollbackConfig(t, "config.yaml", "dns:\n  ttl: 60\nname: one\n")
+	store := newTestStore(t)
+	target := &rollbackTarget{}
+	_, err := ReloadFromDisk(target)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path, []byte("dns:\n  ttl: 60\nname: staged\n"), 0o600))
+	_, err = ApplySection(target, "dns", map[string]string{"ttl": "75"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "one", target.Name)
+	onDisk, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(onDisk), "staged", "the operator's edit stays in the file")
+
+	_, id, snapErr, err := ReloadFromDiskWithSnapshot(store, target, "tester")
+	require.NoError(t, snapErr)
+	require.NoError(t, err)
+	require.Equal(t, "staged", target.Name)
+
+	_, err = RollbackTo(store, id, "tester", target)
+	require.NoError(t, err)
+	assert.Equal(t, "one", target.Name)
+	assert.Equal(t, 75, target.DNS.TTL)
+}
+
+// A setting that only the later file states leaves the target with it: each
+// field has the value it had before, also one platformd had filled in itself.
+func TestRollbackTo_TargetDropsWhatTheFileDropped(t *testing.T) {
+	const before = "dns:\n  ttl: 60\nservers:\n- port: 1\nlabels:\n  a: one\n"
+	path := loadRollbackConfig(t, "config.yaml", before)
+	target := &rollbackTarget{Name: "computed", Runtime: "kept"}
+	_, err := ReloadFromDisk(target)
+	require.NoError(t, err)
+	store := newTestStore(t)
+
+	require.NoError(t, os.WriteFile(path, []byte(
+		"name: later\nregion: later\ncache:\n  size: 5\nservers:\n- port: 1\n  tls: true\nlabels:\n  a: one\n  b: two\n"), 0o600))
+	_, id, snapErr, err := ReloadFromDiskWithSnapshot(store, target, "tester")
+	require.NoError(t, snapErr)
+	require.NoError(t, err)
+	require.Equal(t, "later", target.Name)
+	require.Equal(t, "later", target.Region)
+	require.Equal(t, 5, target.Cache.Size)
+	require.True(t, target.Servers[0].TLS)
+	require.Len(t, target.Labels, 2)
+	assert.Zero(t, target.DNS.TTL, "a reload drops a setting too")
+
+	_, err = RollbackTo(store, id, "tester", target)
+	require.NoError(t, err)
+	assert.Equal(t, "computed", target.Name)
+	assert.Empty(t, target.Region)
+	assert.Nil(t, target.Cache, "the section did not exist before")
+	assert.Equal(t, []rollbackServer{{Port: 1}}, target.Servers)
+	assert.Equal(t, map[string]string{"a": "one"}, target.Labels)
+	assert.Equal(t, 60, target.DNS.TTL)
+	assert.Equal(t, "kept", target.Runtime)
+}
+
+// A section that keeps one of its settings stays, and keeps what platformd
+// put in the fields no file ever stated.
+func TestReloadFromDisk_TargetKeepsTheRestOfASection(t *testing.T) {
+	path := loadRollbackConfig(t, "config.yaml", "cache:\n  size: 5\n")
+	cache := &rollbackCache{Mode: "computed"}
+	target := &rollbackTarget{Cache: cache}
+	for _, step := range []struct {
+		file string
+		want rollbackCache
+	}{
+		{"cache:\n  size: 5\n", rollbackCache{Size: 5, Mode: "computed"}},
+		{"cache:\n  size: 6\n  mode: stated\n", rollbackCache{Size: 6, Mode: "stated"}},
+		{"cache:\n  size: 7\n", rollbackCache{Size: 7, Mode: "computed"}},
+		{"name: x\n", rollbackCache{Mode: "computed"}},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(step.file), 0o600))
+		_, err := ReloadFromDisk(target)
+		require.NoError(t, err)
+		assert.Equal(t, step.want, *target.Cache)
+		assert.Same(t, cache, target.Cache)
+	}
 }

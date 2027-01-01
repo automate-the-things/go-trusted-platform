@@ -145,6 +145,16 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   made with `persist` off is not part of the file, so a rollback does not bring
   it back. It returns the ID of a snapshot of the state before the rollback, so
   a rollback can be undone.
+- **A setting that the restored file does not have stops applying**, also when a
+  later reload had introduced it. A setting that was in the file when
+  `platformd` started, and that you remove, is empty until the next restart
+  applies its default.
+- **`rollback` checks the content before it changes anything.** Content that does
+  not parse, or has a value of the wrong type, is refused and the configuration
+  file stays as it is. Unknown and missing required keys are checked only when
+  `platformd` starts.
+- **`rollback` keeps the owner, group and permissions** of the configuration
+  file. When it cannot, it stops with an error and leaves the file as it is.
 - **`rollback` keeps the current file** beside the configuration file as
   `<file>.rolled-back-<time>`. When it cannot save that copy, it stops with an
   error and leaves the configuration file as it is.
