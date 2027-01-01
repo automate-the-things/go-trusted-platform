@@ -326,7 +326,7 @@ constructs the handlers at all.
 | Host-key verification | **Fail-closed, no TOFU.** No `known_hosts_path`, or no pin for the switch ⇒ nothing is dialed. |
 | Missing SSH key | Refuse to dial. |
 | Unknown vendor | `ErrUnsupportedVendor`; `NewService` aborts and closes what it built. |
-| Unknown transport | `transport.ErrUnknownTransport` from `NewManager` and `NewConfigurator`, for every vendor, so the daemon does not start. A bootstrap configuration is refused when it is checked. |
+| Unknown transport | `transport.ErrUnknownTransport` from `NewManager` and `NewConfigurator`, for every vendor, so the daemon does not start. A bootstrap configuration is refused when it is checked. A fabric's driver refuses it when it is made, and `FabricConfig.Validate` does not look it up ([sdn/fabric/engineering.md](../sdn/fabric/engineering.md#the-nexus-driver)). |
 | Unregistered switch name | `ErrManagerNotFound` → 404 / `codes.NotFound` / `StatusNotFound`. |
 | VLAN out of range | Rejected on every transport before reaching the driver. |
 | Any command output matching `containsError` | The operation returns an error. Bootstrap stops there and sends no further command; a runtime batch has already been sent whole. |
