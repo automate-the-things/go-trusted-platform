@@ -50,6 +50,16 @@ PATH="${PATH#*:}"
 exec mkfifo "$@"
 `
 
+// lateReader is a BASH_ENV file. It holds the first command of the entrypoint's
+// background shell, which reads platformd's output, until the entrypoint has
+// closed descriptor 3, its own hold on the pipe.
+const lateReader = `set -T
+trap 'if [ "$BASH_SUBSHELL" -gt 0 ] && [ -z "$reader_held" ]; then
+  reader_held=true
+  while [ -e "/proc/$$/fd/3" ]; do sleep 0.05; done
+fi' DEBUG
+`
+
 // localhostExample is one entrypoint of examples/docker/localhost, run on the
 // host with the container's paths below a temporary root.
 type localhostExample struct {
@@ -59,6 +69,7 @@ type localhostExample struct {
 	done    chan error
 	initErr string
 	ready   string
+	bashEnv string
 }
 
 // newLocalhostExample prepares role's entrypoint.
@@ -88,12 +99,22 @@ func (e *localhostExample) marker() string {
 	return filepath.Join(e.root, "data", "trusted-data", ".initialized")
 }
 
+// outputFile holds what the entrypoint and its platformd print.
+func (e *localhostExample) outputFile() string {
+	return filepath.Join(e.root, "output.log")
+}
+
 // start runs the entrypoint in its own process group, which the test ends.
 func (e *localhostExample) start() {
 	e.t.Helper()
 	e.cmd = exec.Command("bash", filepath.Join(e.root, "entrypoint.sh"))
 	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "INIT_READY="+e.ready,
-		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"))
+		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"),
+		"BASH_ENV="+e.bashEnv)
+	output, err := os.Create(e.outputFile())
+	require.NoError(e.t, err)
+	defer func() { _ = output.Close() }()
+	e.cmd.Stdout, e.cmd.Stderr = output, output
 	e.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(e.t, e.cmd.Start())
 	e.t.Cleanup(func() { _ = syscall.Kill(-e.cmd.Process.Pid, syscall.SIGKILL) })
@@ -206,6 +227,26 @@ func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
 				require.NoFileExists(t, e.marker())
 			})
 		}
+	}
+}
+
+// TestLocalhostExampleLateReaderEndsTheContainer pins that the entrypoint ends,
+// with platformd's status and message, when platformd fails before the process
+// that copies its output has started.
+func TestLocalhostExampleLateReaderEndsTheContainer(t *testing.T) {
+	for _, role := range []string{"server", "client"} {
+		t.Run(role, func(t *testing.T) {
+			e := newLocalhostExample(t, role)
+			e.initErr = "FATAL: App initialization failed: the TPM is in lockout"
+			e.bashEnv = filepath.Join(e.root, "late-reader.sh")
+			require.NoError(t, os.WriteFile(e.bashEnv, []byte(lateReader), 0o644))
+			e.start()
+			require.Equal(t, 3, e.waitExit())
+			require.NoFileExists(t, e.marker())
+			output, err := os.ReadFile(e.outputFile())
+			require.NoError(t, err)
+			require.Contains(t, string(output), e.initErr)
+		})
 	}
 }
 
