@@ -131,18 +131,41 @@ configuration file. A rollback restores that content; it never writes the merged
 settings. The content is kept only in the snapshot's file (mode 0600): no answer
 carries it. The snapshot of a reload records the content that the running
 configuration was read from, because the file on disk is already the new one.
+The snapshot that undoes a rollback holds that content too, never an edit on disk
+that is not loaded.
 `config.ReadConfigFile` reads the file once, decodes those bytes and records
 them; start and reload both use it. A persisted section update adds its section
 to that record, and leaves out an edit on disk that is not loaded yet. When the
-loaded content is not known, a reload returns no snapshot ID. A snapshot without
-the content is refused with `ErrSnapshotWithoutFileContent`, and content that
-does not parse or does not decode into the daemon's configuration with
-`ErrSnapshotContentInvalid`; neither changes anything. The new file is written
-beside the old one, gets its owner, group and mode, and is renamed over it.
+loaded content is not known, a reload returns no snapshot ID and a rollback is
+refused.
+
+A rollback changes nothing when it refuses a snapshot:
+
+- without the content: `ErrSnapshotWithoutFileContent`;
+- with content that does not parse, in the format the daemon reads its file in, or
+  does not decode into the daemon's configuration: `ErrSnapshotContentInvalid`;
+- of another file than the active configuration file:
+  `ErrInvalidSnapshotConfig`, which names both files.
+
+It first saves what is on disk as `<file>.rolled-back-<time>` (mode 0600). When
+that name is taken it adds `-2`, `-3` and so on, so it never replaces a copy. The
+new file is written beside the old one, gets its owner, group, mode and POSIX
+access ACL, and is renamed over it. A file without an access ACL gets none, also
+when its directory has a default ACL. When one of these cannot be kept, the
+rollback stops and the file stays as it is.
+
+A snapshot, the copy and the new file are synced, with their directory, before
+the call reports success. When only the sync of the directory after the rename
+fails, the rollback returns the error and does not reload: the file already has
+the restored content, and the running configuration is the old one.
 
 A reload and a rollback also remove settings. A field whose setting is no longer
 in the file returns to the value it had before the setting was loaded, or to its
-zero value when the file had the setting at start.
+zero value when the file had the setting at start. A section that the file added
+is gone when its last setting is.
+
+The heartbeat reporter reads its own copy of its settings, made when it starts. A
+reload or a rollback does not reach a running reporter.
 
 `ValidateConfig` before `UpdateConfig` is the intended order.
 
