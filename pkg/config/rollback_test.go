@@ -774,3 +774,54 @@ func TestReloadFromDisk_TargetKeepsTheRestOfASection(t *testing.T) {
 		assert.Same(t, cache, target.Cache)
 	}
 }
+
+// sectionTarget has a section in a section, both nil until a file states one
+// of their settings.
+type sectionTarget struct {
+	Outer *outerSection `mapstructure:"outer"`
+}
+
+type outerSection struct {
+	Mode  string         `mapstructure:"mode"`
+	Size  int            `mapstructure:"size"`
+	Inner *rollbackCache `mapstructure:"inner"`
+}
+
+// A section that did not exist goes away with the last of its settings, also
+// when that is not the setting that brought it.
+func TestReloadFromDisk_SectionGoesWithItsLastSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  []*outerSection
+	}{
+		{
+			name:  "another setting replaces the first",
+			files: []string{"outer:\n  size: 5\n", "outer:\n  mode: m\n", "name: x\n", "outer:\n  mode: n\n", "name: x\n"},
+			want:  []*outerSection{{Size: 5}, {Mode: "m"}, nil, {Mode: "n"}, nil},
+		},
+		{
+			name:  "the inner section goes first",
+			files: []string{"outer:\n  inner:\n    size: 5\n", "outer:\n  mode: m\n", "name: x\n"},
+			want:  []*outerSection{{Inner: &rollbackCache{Size: 5}}, {Mode: "m"}, nil},
+		},
+		{
+			name:  "the inner section comes later",
+			files: []string{"outer:\n  size: 5\n", "outer:\n  inner:\n    mode: i\n", "outer:\n  inner:\n    size: 1\n", "outer:\n  size: 6\n", "name: x\n"},
+			want:  []*outerSection{{Size: 5}, {Inner: &rollbackCache{Mode: "i"}}, {Inner: &rollbackCache{Size: 1}}, {Size: 6}, nil},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := loadRollbackConfig(t, "config.yaml", "name: x\n")
+			target := &sectionTarget{}
+			_, err := ReloadFromDisk(target)
+			require.NoError(t, err)
+			for i, file := range tc.files {
+				require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
+				_, err := ReloadFromDisk(target)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want[i], target.Outer, "after file %d", i+1)
+			}
+		})
+	}
+}

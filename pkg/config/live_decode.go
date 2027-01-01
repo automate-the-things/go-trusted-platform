@@ -28,19 +28,16 @@ type fieldSettings struct {
 	values map[string]interface{}
 }
 
-// savedField is the value a field had before a setting was decoded into it.
-// When nilPrefix is above zero, the field did not exist: the pointer at the
-// first nilPrefix indices of its path was nil.
-type savedField struct {
-	value     reflect.Value
-	nilPrefix int
-}
-
-// savedFields holds, for the running target, the value of every field that a
-// reload or an update gave its first setting. configFileMu guards it.
+// savedFields holds, for the running target, what a reload or an update
+// changed first. configFileMu guards it.
 var savedFields struct {
 	target interface{}
-	byPath map[string]savedField
+	// byPath is the value every field had before its first setting was decoded
+	// into it: the zero Value when its section was nil.
+	byPath map[string]reflect.Value
+	// nilSections is the path of every section that was nil before one of its
+	// settings came. An entry lives as long as the section has any setting.
+	nilSections map[string][]int
 }
 
 // targetStruct returns the struct target points at, or the zero Value when
@@ -162,7 +159,8 @@ func liveField(root reflect.Value, path []int) (field reflect.Value, nilPrefix i
 // field alone when its setting is gone, so a value that a rollback or a reload
 // dropped would stay in force. decodeLive therefore gives such a field the
 // value it had before its first setting was decoded, or the zero value when
-// the setting was there from the start. A list or map whose setting changed is
+// the setting was there from the start. A section that was nil becomes nil
+// again with the last of its settings. A list or map whose setting changed is
 // decoded afresh, because a decode merges into the old elements.
 //
 // before is settingsByField(target) from before Viper's settings changed. The
@@ -173,14 +171,17 @@ func decodeLive(target interface{}, before map[string]fieldSettings) error {
 		return unmarshalWithHooks(target)
 	}
 	if savedFields.target != target {
-		savedFields.target, savedFields.byPath = target, map[string]savedField{}
+		savedFields.target = target
+		savedFields.byPath = map[string]reflect.Value{}
+		savedFields.nilSections = map[string][]int{}
 	}
 	after := settingsByField(target)
 	for id, now := range after {
 		old, had := before[id]
 		field, nilPrefix := liveField(root, now.path)
 		if !had {
-			savedFields.byPath[id] = savedField{value: cloneField(field), nilPrefix: nilPrefix}
+			savedFields.byPath[id] = cloneField(field)
+			recordNilSections(root.Type(), now.path, nilPrefix)
 		}
 		if !field.IsValid() || (had && reflect.DeepEqual(old.values, now.values)) {
 			continue
@@ -189,7 +190,7 @@ func decodeLive(target interface{}, before map[string]fieldSettings) error {
 		case reflect.Slice, reflect.Interface:
 			field.SetZero()
 		case reflect.Map:
-			if saved := savedFields.byPath[id].value; saved.IsValid() {
+			if saved := savedFields.byPath[id]; saved.IsValid() {
 				field.Set(cloneField(saved))
 			} else {
 				field.SetZero()
@@ -198,27 +199,50 @@ func decodeLive(target interface{}, before map[string]fieldSettings) error {
 	}
 	for id, old := range before {
 		if _, still := after[id]; !still {
-			resetField(root, old.path, savedFields.byPath[id], after)
+			resetField(root, old.path, savedFields.byPath[id])
 			delete(savedFields.byPath, id)
 		}
+	}
+	for id, path := range savedFields.nilSections {
+		if anyUnder(after, path) {
+			continue
+		}
+		if section, nilPrefix := liveField(root, path); nilPrefix == 0 {
+			section.SetZero()
+		}
+		delete(savedFields.nilSections, id)
 	}
 	return unmarshalWithHooks(target)
 }
 
+// recordNilSections records each section on the way to the field at path that
+// did not exist: the pointer at the first nilPrefix indices of path was nil,
+// and with it every pointer below. A nilPrefix of zero means that none was.
+func recordNilSections(rt reflect.Type, path []int, nilPrefix int) {
+	if nilPrefix == 0 {
+		return
+	}
+	for i, index := range path[:len(path)-1] {
+		for rt.Kind() == reflect.Ptr {
+			rt = rt.Elem()
+		}
+		rt = rt.Field(index).Type
+		if section := path[:i+1]; len(section) >= nilPrefix && rt.Kind() == reflect.Ptr {
+			savedFields.nilSections[fmt.Sprint(section)] = section
+		}
+	}
+}
+
 // resetField gives the field at path its saved value, or the zero value when
-// none was saved. A section that was nil becomes nil again once no setting in
-// after is part of it.
-func resetField(root reflect.Value, path []int, saved savedField, after map[string]fieldSettings) {
+// none was saved.
+func resetField(root reflect.Value, path []int, saved reflect.Value) {
 	field, nilPrefix := liveField(root, path)
 	if nilPrefix > 0 {
 		return
 	}
-	if saved.value.IsValid() {
-		field.Set(saved.value)
+	if saved.IsValid() {
+		field.Set(saved)
 		return
-	}
-	if saved.nilPrefix > 0 && !anyUnder(after, path[:saved.nilPrefix]) {
-		field, _ = liveField(root, path[:saved.nilPrefix])
 	}
 	field.SetZero()
 }
