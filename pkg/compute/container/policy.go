@@ -16,7 +16,6 @@ package container
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -303,8 +302,7 @@ type ContainerPolicyEvaluator struct {
 }
 
 // NewContainerPolicyEvaluator returns an evaluator over the platform's OPA
-// engine, which must be initialized: a binary built without the opa tag has
-// none, so it gets no evaluator.
+// engine, which must be initialized.
 func NewContainerPolicyEvaluator(config PolicyConfig, engine opa.PolicyEngine) (*ContainerPolicyEvaluator, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -367,7 +365,7 @@ func (e *ContainerPolicyEvaluator) LoadPolicies(ctx context.Context) error {
 					_ = e.engine.UnloadPolicy(ctx, done)
 				}
 			}
-			return fmt.Errorf("%w: %s: %w", ErrPolicyLoadFailed, name, engineError(err))
+			return fmt.Errorf("%w: %s: %w", ErrPolicyLoadFailed, name, err)
 		}
 		loaded = append(loaded, engineName)
 	}
@@ -405,15 +403,6 @@ func (e *ContainerPolicyEvaluator) policyNames() []string {
 	return append(names, e.loaded...)
 }
 
-// engineError maps the engine's not-built error to ErrOPANotBuilt.
-func engineError(err error) error {
-	var notBuilt opa.ErrOPANotBuilt
-	if errors.As(err, &notBuilt) {
-		return ErrOPANotBuilt
-	}
-	return err
-}
-
 // Evaluate evaluates the loaded policies against the provided input.
 // Returns an OPAPolicyDecision with allow/deny status and any denial reasons.
 func (e *ContainerPolicyEvaluator) Evaluate(ctx context.Context, input OPAPolicyInput) (*OPAPolicyDecision, error) {
@@ -439,7 +428,7 @@ func (e *ContainerPolicyEvaluator) Evaluate(ctx context.Context, input OPAPolicy
 	for _, name := range e.policyNames() {
 		result, err := e.engine.Evaluate(ctx, name, inputMap)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", ErrPolicyEvaluationFailed, name, engineError(err))
+			return nil, fmt.Errorf("%w: %s: %w", ErrPolicyEvaluationFailed, name, err)
 		}
 		denied := false
 		for _, v := range result.Violations {

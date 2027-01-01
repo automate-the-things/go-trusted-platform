@@ -16,7 +16,6 @@ package container
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
@@ -24,8 +23,7 @@ import (
 )
 
 // TestNewContainerPolicyEvaluator_EngineNotInitialized_Refused: no engine, or
-// one not initialized, gives no evaluator. A build without the opa tag cannot
-// initialize the engine, so it never evaluates container policy.
+// one not initialized, gives no evaluator; an initialized one does.
 func TestNewContainerPolicyEvaluator_EngineNotInitialized_Refused(t *testing.T) {
 	if _, err := NewContainerPolicyEvaluator(PolicyConfig{}, nil); !errors.Is(err, ErrPolicyEngineNotInitialized) {
 		t.Errorf("nil engine: got %v, want ErrPolicyEngineNotInitialized", err)
@@ -37,16 +35,8 @@ func TestNewContainerPolicyEvaluator_EngineNotInitialized_Refused(t *testing.T) 
 		t.Errorf("uninitialized engine: got %v, want ErrPolicyEngineNotInitialized", err)
 	}
 
-	initErr := engine.Initialize(context.Background(), &config.PolicyConfig{Engine: config.PolicyEngineOPA})
-	var notBuilt opa.ErrOPANotBuilt
-	if errors.As(initErr, &notBuilt) {
-		if _, err := NewContainerPolicyEvaluator(PolicyConfig{}, engine); !errors.Is(err, ErrPolicyEngineNotInitialized) {
-			t.Errorf("!opa build: got %v, want ErrPolicyEngineNotInitialized", err)
-		}
-		return
-	}
-	if initErr != nil {
-		t.Fatalf("Initialize: %v", initErr)
+	if err := engine.Initialize(context.Background(), &config.PolicyConfig{Engine: config.PolicyEngineOPA}); err != nil {
+		t.Fatalf("Initialize: %v", err)
 	}
 	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{}, engine)
 	if err != nil {
@@ -55,16 +45,9 @@ func TestNewContainerPolicyEvaluator_EngineNotInitialized_Refused(t *testing.T) 
 	_ = evaluator.Close()
 }
 
-// TestEngineError_MapsOPANotBuilt: the engine's not-built error is the
-// package's ErrOPANotBuilt; any other error passes through.
-func TestEngineError_MapsOPANotBuilt(t *testing.T) {
-	if err := engineError(fmt.Errorf("load: %w", opa.ErrOPANotBuilt{})); !errors.Is(err, ErrOPANotBuilt) {
-		t.Errorf("got %v, want ErrOPANotBuilt", err)
-	}
-	other := errors.New("other")
-	if err := engineError(other); err != other {
-		t.Errorf("got %v, want the error unchanged", err)
-	}
+// TestContainerModuleName_IsALoadableName: the name of a custom or remote
+// module is one the engine loads.
+func TestContainerModuleName_IsALoadableName(t *testing.T) {
 	if got := containerModuleName("custom/team.a/ns"); got != "container_custom_team_a_ns" {
 		t.Errorf("containerModuleName: got %q", got)
 	}

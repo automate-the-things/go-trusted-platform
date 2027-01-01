@@ -11,10 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// With the opa tag an OPA-routed proxy assembles against the real engine
+// An OPA-routed proxy assembles against the real engine
 // (#1691).
-
-//go:build opa
 
 package commands
 

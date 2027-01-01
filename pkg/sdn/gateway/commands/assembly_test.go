@@ -868,8 +868,7 @@ func TestBuildProxyHandlerOPARoutesRequireEvaluator(t *testing.T) {
 	if _, err := BuildProxyHandler(cfg, nil, nil, testLogger()); !errors.Is(err, proxy.ErrOPANotConfigured) {
 		t.Fatalf("opa route without evaluator = %v, want ErrOPANotConfigured", err)
 	}
-	// With OPA enabled the result depends on the build: assembly_opa_test.go
-	// (opa) and assembly_noopa_test.go (!opa) assert it (#1691).
+	// With OPA enabled the proxy assembles: assembly_opa_test.go (#1691).
 }
 
 func TestPlatformdAttestationDialUnixSocketMissing(t *testing.T) {

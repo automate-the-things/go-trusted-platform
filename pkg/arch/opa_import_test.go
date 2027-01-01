@@ -14,11 +14,9 @@
 package arch_test
 
 import (
-	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,10 +29,9 @@ const opaModule = "github.com/open-policy-agent/opa"
 // opaEnginePackage is the one package that may import the OPA runtime.
 const opaEnginePackage = "pkg/policy/opa"
 
-// TestOPARuntime_ImportedOnlyByPolicyOPA: OPA is behind one build tag. Only
-// pkg/policy/opa imports the OPA runtime, and only in files a build without
-// the opa tag leaves out; every other package reaches OPA through
-// opa.PolicyEngine.
+// TestOPARuntime_ImportedOnlyByPolicyOPA: the platform has one
+// engine. Only pkg/policy/opa imports the OPA runtime; every other package
+// reaches OPA through opa.PolicyEngine.
 func TestOPARuntime_ImportedOnlyByPolicyOPA(t *testing.T) {
 	t.Parallel()
 	root := moduleRoot(t)
@@ -57,7 +54,7 @@ func TestOPARuntime_ImportedOnlyByPolicyOPA(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
-		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly|parser.ParseComments)
+		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 		if err != nil {
 			return err
 		}
@@ -74,11 +71,8 @@ func TestOPARuntime_ImportedOnlyByPolicyOPA(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
-		switch {
-		case filepath.ToSlash(filepath.Dir(rel)) != opaEnginePackage:
+		if filepath.ToSlash(filepath.Dir(rel)) != opaEnginePackage {
 			offenders = append(offenders, rel+": imports the OPA runtime outside "+opaEnginePackage)
-		case !requiresOPATag(t, path):
-			offenders = append(offenders, rel+": imports the OPA runtime without the opa build tag")
 		}
 		return nil
 	})
@@ -88,29 +82,4 @@ func TestOPARuntime_ImportedOnlyByPolicyOPA(t *testing.T) {
 	for _, o := range offenders {
 		t.Error(o)
 	}
-}
-
-// requiresOPATag reports whether the file's //go:build line leaves it out of
-// a build without the opa tag (any other tag set).
-func requiresOPATag(t *testing.T, path string) bool {
-	t.Helper()
-	src, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	for _, line := range strings.Split(string(src), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			return false
-		}
-		if !constraint.IsGoBuild(line) {
-			continue
-		}
-		expr, err := constraint.Parse(line)
-		if err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-		return !expr.Eval(func(tag string) bool { return tag != "opa" })
-	}
-	return false
 }

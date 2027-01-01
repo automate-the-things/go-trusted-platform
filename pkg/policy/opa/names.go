@@ -22,9 +22,8 @@ const maxPolicyNameLength = 256
 var policyNameRegex = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 
 // ValidatePolicyName reports whether name is one LoadPolicy accepts: a letter
-// followed by letters, digits, underscores or hyphens, at most 256 bytes. It
-// is built with and without the opa tag, so a store can refuse a name before
-// it holds the module.
+// followed by letters, digits, underscores or hyphens, at most 256 bytes. A
+// store refuses a name by it before it holds the module.
 func ValidatePolicyName(name string) error {
 	if name == "" {
 		return ErrInvalidPolicyName{Name: name, Reason: "name cannot be empty"}

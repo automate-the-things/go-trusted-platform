@@ -473,7 +473,7 @@ func (a *ContainerAttestor) VerifyAttestation(ctx context.Context,
 
 A library option (`WithLifecyclePolicyEvaluator`); `platformd` does not install
 an evaluator. `NewContainerPolicyEvaluator(config, engine)` needs an initialized
-engine from `pkg/policy/opa`, which only a binary built with the `opa` tag has.
+engine from `pkg/policy/opa`, which is in every build.
 Without one it returns `ErrPolicyEngineNotInitialized`.
 
 ### Policy Sources

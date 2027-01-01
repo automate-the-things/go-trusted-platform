@@ -11,11 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build opa
-
 // VPN tests over gRPC, MCP and QUIC that store a posture policy, which needs
-// the OPA engine to compile it. The !opa build refuses every policy as
-// Unavailable (vpn_posture_noopa_test.go).
+// the OPA engine to compile it.
 
 package daemon
 
