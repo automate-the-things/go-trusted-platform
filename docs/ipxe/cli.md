@@ -1,6 +1,6 @@
 # iPXE Network Boot — CLI
 
-> **Status: NORMATIVE** · Scope: `cmd/pxeboot`, `platformctl iso test pxe` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `cmd/pxeboot`, `platformctl iso test pxe` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -47,7 +47,7 @@ short forms and no subcommands.
 | `--dhcp-server-ip` | string | `""` | **yes** | DHCP server IP address |
 | `--dhcp-range-start` | string | `""` | **yes** | First allocatable address |
 | `--dhcp-range-end` | string | `""` | **yes** | Last allocatable address |
-| `--config-dir` | string | `/data/configs` | no | Directory of per-device configs |
+| `--config-dir` | string | `/data/configs` | no | Directory served over HTTP at `/files/` |
 | `--interface` | string | `eth0` | no | Network interface to bind |
 | `--bind-host` | string | `""` | no | Address the HTTP and TFTP servers bind; empty is every interface. DHCP stays on the unspecified address, scoped to `--interface` ([engineering.md](engineering.md)). The container sets it from `BOOTSTRAP_BIND_HOST` |
 | `--http-port` | int | `8080` | no | HTTP server port |
@@ -80,8 +80,9 @@ media build (`platformctl diskimage netboot`, `make netboot-media`); nothing is
 baked into the image. Each directory under `--media-dir` with a
 `media-set.yaml` is one: its name, architecture (`x86_64` or `arm64`), kernel,
 initrd (the release's initramfs rewritten as the installer's, which runs the
-autoinstall), modloop and flavour kernel arguments, and whether it is its
-architecture's default. Every set carries a
+autoinstall), modloop and flavour kernel arguments, whether it is its
+architecture's default (one set at most for each architecture), and whether it
+also serves the diskless root (`diskless`). Every set carries a
 `payload.list` (`container.PayloadListName`): one line per file or tarball the
 installer lays under `/media/cdrom`, as `<sha256> <file|tar> <dest> <src>`.
 pxeboot verifies every source's digest when it starts and refuses a set whose
@@ -115,8 +116,9 @@ which is how the bootstrap image's `BOOTSTRAP_NO_ROUTER=true` reaches the
 server ([bootstrap README](../../build/docker/bootstrap/README.md)).
 
 **Missing required flags produce one message naming all of them** —
-*"required flags not set: --manifest, --dhcp-server-ip, …"* — then `flag.Usage()` and
-exit 1. `validateRequiredFlags` collects them rather than failing on the first.
+*"required flags not set: --dhcp-range-end, --dhcp-range-start, …"*, in
+alphabetical order — then `flag.Usage()` and exit 1. `validateRequiredFlags`
+collects them rather than failing on the first.
 
 **`--alpine-version` must match the staged kernel and initramfs.** The value
 derives the repository branch (`vMAJOR.MINOR`) used by the live system's
@@ -125,8 +127,10 @@ environment that cannot resolve packages against the version it is actually
 running.
 
 **Binding DHCP needs privilege.** UDP 67 and UDP 69 are privileged ports; in a
-container, that means running as root or holding `CAP_NET_BIND_SERVICE`, plus
-`CAP_NET_RAW` if the deployment uses the raw-socket DHCP path.
+container, that means running as root or holding `CAP_NET_BIND_SERVICE`.
+`pxeboot` always answers DHCP on a UDP socket bound to `--interface`, never on
+the raw socket; a kernel older than 5.7 asks for `CAP_NET_RAW` to bind a socket
+to an interface.
 
 **Exit codes.** `0` on clean shutdown; `1` on a missing required flag, an
 invalid `--dhcp-gateway` or `--dhcp-dns`, a server construction failure, or a
@@ -146,10 +150,10 @@ the only interactive way to exercise this feature.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--iso` | string | `""` | ISO to boot; kernel, initrd, modloop and kernel args are extracted automatically |
-| `--kernel` | string | `""` | Path or URL to a kernel, overriding ISO extraction |
-| `--initrd` | string | `""` | Path or URL to an initrd, overriding ISO extraction |
-| `--args` | string | `""` | Kernel boot arguments; auto-detected from the ISO when empty |
+| `--iso` | string | `""` | ISO to boot; its kernel and initrd are extracted, and its kernel arguments are read from `boot/cmdline.txt` |
+| `--kernel` | string | `""` | Path or URL to a kernel, overriding ISO extraction; needs `--initrd` |
+| `--initrd` | string | `""` | Path or URL to an initrd, overriding ISO extraction; needs `--kernel` |
+| `--args` | string | `""` | Kernel boot arguments; when empty, the ISO's, or built-in Alpine defaults when there are none |
 | `--memory` | int | `4096` | Client RAM in MB |
 | `--cpus` | int | host CPU count | Client CPU cores |
 | `--work-dir` | string | `work-pxe` | VM artefacts and PXE server files |
@@ -192,7 +196,7 @@ sudo"*. Bridge and TAP creation cannot be done unprivileged.
 
 The isolated network it builds is `DefaultTestEnvConfig()`: bridge `pxe-br`,
 TAP `tap-pxe-client`, subnet `198.51.100.0/24`, server `198.51.100.1`, DHCP range
-`198.51.100.100`–`198.51.100.200`. Those are constants in `pkg/ipxe/testenv.go`, not
+`198.51.100.100`–`198.51.100.200`. Those are set in `pkg/ipxe/testenv.go`, not by
 flags: free the names and the subnet on the host before running the test.
 
 **A PXE server failure and a QEMU failure are reported together.**

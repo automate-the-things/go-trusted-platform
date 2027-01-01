@@ -50,3 +50,51 @@ func TestErrInvalidConfigKey_NilCause(t *testing.T) {
 	assert.Equal(t, `config file "c.yaml": key quicbaas.transport: invalid`, err.Error())
 	assert.NoError(t, err.Unwrap())
 }
+
+// errCov964Cause is the sentinel cause the typed-error table wraps.
+var errCov964Cause = errors.New("cov964 cause")
+
+func TestCov964TypedErrorMessages(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		want      string
+		wrapsCase bool
+	}{
+		{"WrappedError", &WrappedError{Msg: "config: op", Err: errCov964Cause}, "config: op: cov964 cause", true},
+		{"ErrMergeUnmarshal", &ErrMergeUnmarshal{Cause: errCov964Cause}, "config: failed to unmarshal yaml: cov964 cause", true},
+		{"ErrMergeMarshal", &ErrMergeMarshal{Cause: errCov964Cause}, "config: failed to marshal yaml: cov964 cause", true},
+		{"ErrMergeReadFile", &ErrMergeReadFile{Path: "/x.yaml", Cause: errCov964Cause}, "config: failed to read file /x.yaml: cov964 cause", true},
+		{"ErrDecodeYAML", ErrDecodeYAML{Cause: errCov964Cause}, "config: decode platform config: cov964 cause", true},
+		{"ErrApplySectionFailed", ErrApplySectionFailed{Cause: errCov964Cause}, "config: apply section failed: cov964 cause", true},
+		{"ErrReloadFailed", ErrReloadFailed{Cause: errCov964Cause}, "config: reload failed: cov964 cause", true},
+		{"ErrSnapshotNotFound", ErrSnapshotNotFound{ID: "abc"}, "config: snapshot not found: abc", false},
+		{"ErrInvalidSnapshotConfig", ErrInvalidSnapshotConfig{Field: "root", Reason: "cannot be empty"}, "config: invalid snapshot config: root: cannot be empty", false},
+		{"ErrInvalidReportingInterval", ErrInvalidReportingInterval{Field: "interval", Reason: "must be positive"}, "config: attestation.reporting.interval: must be positive", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.want {
+				t.Fatalf("Error() = %q, want %q", got, tc.want)
+			}
+			if got := errors.Is(tc.err, errCov964Cause); got != tc.wrapsCase {
+				t.Fatalf("errors.Is(cause) = %v, want %v", got, tc.wrapsCase)
+			}
+		})
+	}
+}
+
+func TestCov964TypedErrorsAs(t *testing.T) {
+	wrapped := &WrappedError{Msg: "outer", Err: ErrReloadFailed{Cause: errCov964Cause}}
+	var reload ErrReloadFailed
+	if !errors.As(wrapped, &reload) {
+		t.Fatalf("errors.As(ErrReloadFailed) failed through WrappedError")
+	}
+	if !errors.Is(reload.Cause, errCov964Cause) {
+		t.Fatalf("reload.Cause = %v, want the sentinel", reload.Cause)
+	}
+	var notFound ErrSnapshotNotFound
+	if errors.As(wrapped, &notFound) {
+		t.Fatalf("errors.As(ErrSnapshotNotFound) matched an unrelated chain")
+	}
+}

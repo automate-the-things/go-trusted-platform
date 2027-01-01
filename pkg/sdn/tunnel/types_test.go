@@ -16,6 +16,7 @@ package tunnel
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -216,4 +217,16 @@ func TestTunnelConfig_EffectiveTTL(t *testing.T) {
 		c := TunnelConfig{}
 		assert.Equal(t, DefaultTTL, c.effectiveTTL())
 	})
+}
+
+func TestEffectiveReplayWindow_964(t *testing.T) {
+	assert.Equal(t, 128, (&IPsecConfig{ReplayWindow: 128}).effectiveReplayWindow())
+	assert.Equal(t, DefaultReplayWindow, (&IPsecConfig{}).effectiveReplayWindow())
+	assert.Equal(t, DefaultReplayWindow, (&IPsecConfig{ReplayWindow: -1}).effectiveReplayWindow())
+}
+
+func TestEffectiveKeepalive_964(t *testing.T) {
+	assert.Equal(t, 7*time.Second, (&WireGuardConfig{PersistentKeepalive: 7 * time.Second}).effectiveKeepalive())
+	assert.Equal(t, DefaultWireGuardKeepalive, (&WireGuardConfig{}).effectiveKeepalive())
+	assert.Equal(t, DefaultWireGuardKeepalive, (&WireGuardConfig{PersistentKeepalive: -time.Second}).effectiveKeepalive())
 }

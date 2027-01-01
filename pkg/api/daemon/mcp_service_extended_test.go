@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1170,6 +1171,25 @@ func TestMCPServiceProvider_DNSCreateZone_RefusesExisting(t *testing.T) {
 	zone, err := svc.Zone(ctx, "example.com")
 	require.NoError(t, err)
 	assert.Len(t, zone.RecordSet.ARecords, 1)
+}
+
+// TestMCPServer_DNSCreateZone_ExistingZoneAnswersAlreadyExists sends the older
+// tool through the MCP server: a second create answers the AlreadyExists wire
+// code, not InternalError.
+func TestMCPServer_DNSCreateZone_ExistingZoneAnswersAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		DNSService: newTenantDNSService(t, storage, mcpTestTenant),
+	})
+	args := map[string]interface{}{"zone": "example.com"}
+
+	first := callMCPTool(t, provider, "dns:write", "dns_create_zone", args)
+	require.Nil(t, first.Error, "the first create answered an error")
+
+	second := callMCPTool(t, provider, "dns:write", "dns_create_zone", args)
+	assert.Equal(t, mcpwire.AlreadyExists, mcpToolErrorCode(t, second))
 }
 
 func TestMCPServiceProvider_DNSCreateZone_EmptyZone(t *testing.T) {

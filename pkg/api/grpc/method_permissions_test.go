@@ -180,6 +180,36 @@ func TestSplitScope_RefusesAnIncompleteScope(t *testing.T) {
 	}
 }
 
+// TestAuthorizeLegacyToken_RefusesAnIncompleteScope verifies a scope missing
+// its resource or action is refused before the checker is asked, even by a
+// checker that would grant it.
+func TestAuthorizeLegacyToken_RefusesAnIncompleteScope(t *testing.T) {
+	const method = "/platform.v1.DNSService/AddRecord"
+	cases := []struct {
+		name  string
+		scope string
+	}{
+		{name: "empty action", scope: "dns:"},
+		{name: "empty resource", scope: ":write"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := &mockAuthorizationChecker{allowed: true}
+			err := authorizeLegacyToken(context.Background(), checker, method, tc.scope, "tok")
+			if got := status.Code(err); got != codes.PermissionDenied {
+				t.Errorf("status code = %v, want PermissionDenied", got)
+			}
+			want := ErrMethodNotClassified{Method: method}.Error()
+			if got := status.Convert(err).Message(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			if checker.calls != 0 {
+				t.Errorf("checker called %d times for scope %q, want 0", checker.calls, tc.scope)
+			}
+		})
+	}
+}
+
 func TestIsPreAuthMethod_Exported(t *testing.T) {
 	for method := range preAuthMethods {
 		if !IsPreAuthMethod(method) {
@@ -440,6 +470,39 @@ func TestGRPCMethodPermissions_AttestationIsAWrite(t *testing.T) {
 	} {
 		if got := ScopeForMethod(method); got != "device:write" {
 			t.Errorf("ScopeForMethod(%q) = %q, want device:write", method, got)
+		}
+	}
+}
+
+// TestMethodPermissions_NetworkTopology pins that reading the network
+// topology needs sdn:read and nothing more.
+func TestMethodPermissions_NetworkTopology(t *testing.T) {
+	if got := ScopeForMethod(platformv1.SDNService_GetNetworkTopology_FullMethodName); got != "sdn:read" {
+		t.Errorf("ScopeForMethod(GetNetworkTopology) = %q, want sdn:read", got)
+	}
+}
+
+// TestMethodPermissions_DiscoverMACs pins that reading the host MAC addresses
+// needs bmc:read and nothing more.
+func TestMethodPermissions_DiscoverMACs(t *testing.T) {
+	const method = platformv1.BMCService_DiscoverMACs_FullMethodName
+	if got := ScopeForMethod(method); got != "bmc:read" {
+		t.Fatalf("ScopeForMethod(%q) = %q, want bmc:read", method, got)
+	}
+}
+
+// TestMethodPermissions_ReadLogs pins that a page of a log needs the scope
+// the stream of the same log needs, and nothing more.
+func TestMethodPermissions_ReadLogs(t *testing.T) {
+	for _, tt := range []struct{ read, stream, want string }{
+		{platformv1.ComputeService_ReadVMLogs_FullMethodName, platformv1.ComputeService_GetVMLogs_FullMethodName, "vm:read"},
+		{platformv1.ComputeService_ReadContainerLogs_FullMethodName, platformv1.ComputeService_GetContainerLogs_FullMethodName, "container:read"},
+	} {
+		if got := ScopeForMethod(tt.read); got != tt.want {
+			t.Errorf("ScopeForMethod(%q) = %q, want %q", tt.read, got, tt.want)
+		}
+		if got := ScopeForMethod(tt.stream); got != tt.want {
+			t.Errorf("ScopeForMethod(%q) = %q, want %q", tt.stream, got, tt.want)
 		}
 	}
 }

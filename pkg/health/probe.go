@@ -29,7 +29,7 @@ func Liveness() Probe {
 // no registered checker is unhealthy. A degraded component or one whose check
 // timed out does not make the platform unready; a closed registry does.
 func Readiness(ctx context.Context, registry Registry) Probe {
-	probe := sweep(ctx, registry)
+	probe, _ := sweep(ctx, registry)
 	probe.OK = probe.Status != StatusUnhealthy
 	return probe
 }
@@ -37,17 +37,18 @@ func Readiness(ctx context.Context, registry Registry) Probe {
 // Aggregate reports whether every registered checker is healthy. Any
 // degraded, unhealthy or unanswered component makes it not OK.
 func Aggregate(ctx context.Context, registry Registry) Probe {
-	probe := sweep(ctx, registry)
-	probe.OK = probe.Status == StatusHealthy
+	probe, unanswered := sweep(ctx, registry)
+	probe.OK = probe.Status == StatusHealthy && unanswered == 0
 	return probe
 }
 
-// sweep runs one registry check and keeps only its verdict. A nil registry
+// sweep runs one registry check and keeps only its verdict and the number of
+// components that did not answer. A nil registry
 // answers healthy: the documented fail-open for an unwired registry.
-func sweep(ctx context.Context, registry Registry) Probe {
+func sweep(ctx context.Context, registry Registry) (Probe, int) {
 	if registry == nil {
-		return Probe{Status: StatusHealthy, Timestamp: time.Now()}
+		return Probe{Status: StatusHealthy, Timestamp: time.Now()}, 0
 	}
 	system := registry.Check(ctx)
-	return Probe{Status: system.Status, Timestamp: system.Timestamp}
+	return Probe{Status: system.Status, Timestamp: system.Timestamp}, system.UnknownCount
 }

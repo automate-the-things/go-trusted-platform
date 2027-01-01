@@ -18,7 +18,7 @@
 
 # Use 6.12.8 to match Alpine 3.22 LTS kernel (NOT 6.13!)
 KERNEL_VERSION ?= 6.12.8
-OUTPUT_DIR ?= $(PWD)/output
+OUTPUT_DIR ?= $(CURDIR)/output
 DOCKER_IMAGE ?= fips-kernel-builder
 # The options every platform kernel carries (build/docker/kernel-config),
 # baked into the image through the kernelconfig named build context.

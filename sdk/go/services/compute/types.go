@@ -491,8 +491,12 @@ type LogEntry struct {
 	Timestamp time.Time `json:"timestamp" yaml:"timestamp"`
 	// Stream is the log stream (stdout, stderr).
 	Stream string `json:"stream,omitempty" yaml:"stream,omitempty"`
+	// Level is the severity label of the entry, such as INFO.
+	Level string `json:"level,omitempty" yaml:"level,omitempty"`
 	// Message is the log message.
 	Message string `json:"message" yaml:"message"`
+	// Metadata holds the further fields the entry came with.
+	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 
 // ContainerStatus represents the status response from a container operation.

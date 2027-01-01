@@ -15,13 +15,20 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -30,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec"
 	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
@@ -416,4 +424,120 @@ func TestNewOverlayIPsec_RefusesBeforeOpeningAnything(t *testing.T) {
 	if !errors.As(err, &invalid) || invalid.Field != "crl-files" {
 		t.Errorf("no CRLs: err = %v, want a crl-files *ipsecconfig.ConfigError", err)
 	}
+}
+
+// fakeOVSDB is an in-memory OVSDB endpoint on a unix socket: it answers
+// every transact with one select result holding bridgeRows, and reports on
+// closed when the gateway drops its connection.
+type fakeOVSDB struct {
+	socket string
+	closed chan struct{}
+}
+
+func newFakeOVSDB(t *testing.T, bridgeRows []map[string]interface{}) *fakeOVSDB {
+	t.Helper()
+	// t.TempDir embeds the subtest name, which can push the socket path past
+	// the 108-byte Unix address limit; a short /tmp prefix stays within it.
+	dir, err := os.MkdirTemp("/tmp", "gwovsdb")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	socket := filepath.Join(dir, "db.sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	result, err := json.Marshal([]ovs.OperationResult{{Rows: bridgeRows}})
+	require.NoError(t, err)
+	f := &fakeOVSDB{socket: socket, closed: make(chan struct{})}
+	// accepted carries the one connection (nil when Accept failed) so the
+	// cleanup can close it even when the gateway leaked it.
+	accepted := make(chan net.Conn, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		conn, err := listener.Accept()
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- conn
+		defer close(f.closed)
+		decoder := json.NewDecoder(conn)
+		encoder := json.NewEncoder(conn)
+		for {
+			var req ovs.JSONRPCRequest
+			if err := decoder.Decode(&req); err != nil {
+				return
+			}
+			if err := encoder.Encode(&ovs.JSONRPCResponse{ID: req.ID, Result: result}); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		require.NoError(t, listener.Close())
+		if conn := <-accepted; conn != nil {
+			require.NoError(t, conn.Close())
+		}
+		wg.Wait()
+	})
+	return f
+}
+
+// requireClosed fails unless the gateway has closed its OVSDB connection.
+func (f *fakeOVSDB) requireClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the OVSDB connection was left open")
+	}
+}
+
+func fakeOVSDBConfig(socket string) *sdn.Config {
+	return &sdn.Config{
+		Enabled:     true,
+		OVS:         &sdn.OVSConfig{Socket: socket, Bridge: "br-fabric"},
+		Environment: &netplan.Environment{ID: 4},
+	}
+}
+
+// TestBuildGatewayRuntime_AgainstAnOVSDB checks assembly against a live
+// OVSDB connection: a provisioned bridge yields a runtime bound to it, and
+// every refusal after the connect releases the connection.
+func TestBuildGatewayRuntime_AgainstAnOVSDB(t *testing.T) {
+	bridge := []map[string]interface{}{{"_uuid": []interface{}{"uuid", "b1"}, "name": "br-fabric"}}
+
+	t.Run("a provisioned bridge yields the runtime", func(t *testing.T) {
+		db := newFakeOVSDB(t, bridge)
+		rt, err := buildGatewayRuntime(context.Background(), fakeOVSDBConfig(db.socket), "", false, testLogger())
+		require.NoError(t, err)
+		require.NotNil(t, rt)
+		assert.Equal(t, "br-fabric", rt.Bridge)
+		assert.NotNil(t, rt.Controller)
+		assert.NotNil(t, rt.CTZones)
+		assert.Nil(t, rt.OverlayOpenFlow, "no overlay was asked for")
+		client, ok := rt.OVS.(*ovs.Client)
+		require.True(t, ok)
+		require.NoError(t, client.Close())
+		db.requireClosed(t)
+	})
+
+	t.Run("a missing bridge is refused and the connection released", func(t *testing.T) {
+		db := newFakeOVSDB(t, nil)
+		_, err := buildGatewayRuntime(context.Background(), fakeOVSDBConfig(db.socket), "", false, testLogger())
+		var bridgeErr *ErrBridgeNotProvisioned
+		require.True(t, errors.As(err, &bridgeErr), "got %v", err)
+		assert.Equal(t, "br-fabric", bridgeErr.Bridge)
+		assert.ErrorIs(t, err, ovs.ErrBridgeNotFound)
+		db.requireClosed(t)
+	})
+
+	t.Run("an overlay without its OpenFlow socket is refused and the connection released", func(t *testing.T) {
+		db := newFakeOVSDB(t, bridge)
+		_, err := buildGatewayRuntime(context.Background(), fakeOVSDBConfig(db.socket), "", true, testLogger())
+		var connectErr *ErrOVSConnectFailed
+		require.True(t, errors.As(err, &connectErr), "got %v", err)
+		assert.Equal(t, db.socket, connectErr.Socket)
+		db.requireClosed(t)
+	})
 }

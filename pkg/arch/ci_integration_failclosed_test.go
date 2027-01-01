@@ -10,8 +10,8 @@ import (
 )
 
 // failClosedTerms are the conjuncts of the step that stops a pool leg when
-// neither the lease nor the LAN registry pull gave it the image job's image
-// (rulings 862 and 876): the artifact would cross the WAN, and the fallback
+// neither the lease nor the LAN registry pull gave it the image job's image:
+// the artifact would cross the WAN, and the fallback
 // build is not the image job's image. The pull step sets leased=true only
 // after the pulled layers match IT_IMAGE_IDENTITY, so a failed pull, a
 // failed re-tag and an identity mismatch all leave it unset and stop here,
@@ -45,7 +45,7 @@ func integrationFailClosedProblem(data []byte) string {
 	}
 	for _, s := range job.Steps {
 		if s.Name == "Load the integration image" {
-			return "no step before " + strings.ToLower(s.Name) + " fails a pool leg that neither the lease nor the LAN registry pull gave the image job's image (rulings 862, 876)"
+			return "no step before " + strings.ToLower(s.Name) + " fails a pool leg that neither the lease nor the LAN registry pull gave the image job's image"
 		}
 		if poolConjunctsAll(s.If, failClosedTerms) && strings.Contains(s.Run, "exit 1") {
 			return ""
@@ -66,6 +66,7 @@ func poolConjunctsAll(cond string, terms []string) bool {
 }
 
 func TestCIIntegrationFailsClosedOffTheRegistry(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +84,7 @@ func TestCIIntegrationFailsClosedOffTheRegistry(t *testing.T) {
 	for _, c := range []struct{ name, old, new string }{
 		{"the step removed", step, ""},
 		{"a term dropped", " && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'\n        run: |\n          echo \"::error::", " && github.server_url == 'https://github.com'\n        run: |\n          echo \"::error::"},
-		{"a failed or mismatched pull falls back again (ruling 675)", "steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted'", "needs.integration-image.outputs.image_tag == '' && runner.environment != 'github-hosted'"},
+		{"a failed or mismatched pull falls back again", "steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted'", "needs.integration-image.outputs.image_tag == '' && runner.environment != 'github-hosted'"},
 		{"the job no longer stops", "          exit 1\n\n", "          true\n\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

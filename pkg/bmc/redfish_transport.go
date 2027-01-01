@@ -18,11 +18,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -114,14 +116,48 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	transport.IdleConnTimeout = 90 * time.Second
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
+			Timeout:       30 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseWriteRedirect,
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
 		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
+}
+
+// refuseWriteRedirect is the Redfish client's CheckRedirect: a write is
+// never redirected. Go turns a 301, 302 or 303 answer to a POST into a GET
+// of the new location, whose 200 would read as the write's success, so a
+// request chain that began with anything but GET or HEAD stops at the
+// redirect, which reaches the caller as a 3xx response and is reported as
+// a Redfish error. A redirected read is followed as SameOriginRedirect
+// allows.
+func refuseWriteRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 {
+		switch via[0].Method {
+		case http.MethodGet, http.MethodHead:
+		default:
+			return http.ErrUseLastResponse
+		}
+	}
+	return SameOriginRedirect(req, via)
+}
+
+// SameOriginRedirect is a CheckRedirect that follows a redirect only to the
+// scheme, host and port the first request was sent to, up to Go's limit of
+// 10. Go sends the account and the session cookie along to any port of the
+// same host, where another controller can listen. Any other redirect is not
+// followed: it reaches the caller as a 3xx response.
+func SameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // HTTPClient returns the underlying HTTP client for paths that need
@@ -164,6 +200,24 @@ func (t *redfishTransport) applyAuth(req *http.Request) error {
 // are still returned (no error) so the caller can inspect the status.
 func (t *redfishTransport) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	return t.doRequestHeader(ctx, method, path, body, nil)
+}
+
+// linkPath resolves link, as the resource at path from links to it, to the
+// path and query doRequest takes. A link to another scheme, host or port is
+// refused: following it would send the account to another machine.
+func (t *redfishTransport) linkPath(from, link string) (string, error) {
+	page, err := url.Parse(t.baseURL + from)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	target, err := page.Parse(link)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	if link == "" || !sameOrigin(page, target) {
+		return "", ErrRedfishLink{Link: link}
+	}
+	return target.RequestURI(), nil
 }
 
 // doRequestHeader is doRequest with extra request headers (If-Match for a

@@ -1,9 +1,11 @@
 package tenant
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 	"github.com/stretchr/testify/assert"
@@ -162,4 +164,109 @@ func TestToUsageSummary_NilQuotasAndUsage(t *testing.T) {
 	assert.Equal(t, "t1", summary.TenantID)
 	assert.Equal(t, UsageItem{}, summary.Compute.VMs)
 	assert.Equal(t, UsageItem{}, summary.Storage.Snapshots)
+}
+
+func TestPrintTenantDetails_FullTenant(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	now := time.Now()
+	tenant := &sdktenant.Tenant{
+		ID:          "t1",
+		Name:        "test-tenant",
+		DisplayName: "Test Tenant",
+		State:       sdktenant.StateActive,
+		Labels:      map[string]string{"env": "prod"},
+		Annotations: map[string]string{"note": "test"},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		ComputeQuota: &sdktenant.ComputeQuota{
+			MaxVMs:        50,
+			MaxContainers: 100,
+			MaxVCPUs:      200,
+			MaxMemoryMB:   4096,
+		},
+		NetworkQuota: &sdktenant.NetworkQuota{
+			MaxBridges:       5,
+			MaxPorts:         50,
+			MaxBandwidthMbps: 1000,
+		},
+		StorageQuota: &sdktenant.StorageQuota{
+			MaxVolumesGB: 500,
+			MaxSnapshots: 25,
+		},
+	}
+
+	printTenantDetails(printer, tenant)
+	out := output.String()
+	assert.Contains(t, out, "t1")
+	assert.Contains(t, out, "test-tenant")
+	assert.Contains(t, out, "Test Tenant")
+}
+
+func TestPrintTenantDetails_NoQuotas(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	tenant := &sdktenant.Tenant{
+		ID:    "t2",
+		Name:  "minimal",
+		State: sdktenant.StateActive,
+	}
+
+	printTenantDetails(printer, tenant)
+	out := output.String()
+	assert.Contains(t, out, "t2")
+	assert.Contains(t, out, "minimal")
+}
+
+func TestPrintComputeQuota(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	quota := &sdktenant.ComputeQuota{
+		MaxVMs:        10,
+		MaxContainers: 20,
+		MaxVCPUs:      40,
+		MaxMemoryMB:   2048,
+	}
+
+	printComputeQuota(printer, quota)
+	out := output.String()
+	assert.Contains(t, out, "10")
+	assert.Contains(t, out, "20")
+	assert.Contains(t, out, "40")
+	assert.Contains(t, out, "2048")
+}
+
+func TestPrintNetworkQuota(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	quota := &sdktenant.NetworkQuota{
+		MaxBridges:       5,
+		MaxPorts:         50,
+		MaxBandwidthMbps: 1000,
+	}
+
+	printNetworkQuota(printer, quota)
+	out := output.String()
+	assert.Contains(t, out, "5")
+	assert.Contains(t, out, "50")
+	assert.Contains(t, out, "1000")
+}
+
+func TestPrintStorageQuota(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	quota := &sdktenant.StorageQuota{
+		MaxVolumesGB: 100,
+		MaxSnapshots: 10,
+	}
+
+	printStorageQuota(printer, quota)
+	out := output.String()
+	assert.Contains(t, out, "100")
+	assert.Contains(t, out, "10")
 }

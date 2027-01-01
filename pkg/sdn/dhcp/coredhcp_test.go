@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -78,6 +80,10 @@ func (m *mockAllocator) ListPools(ctx context.Context) ([]*ipam.Pool, error) {
 
 func (m *mockAllocator) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	return nil
+}
+
+func (m *mockAllocator) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	return nil, ipam.ErrPoolNotFound
 }
 
 func (m *mockAllocator) DeletePool(ctx context.Context, poolID string) error {
@@ -624,4 +630,48 @@ func TestCoreDHCPServer_WithOptions(t *testing.T) {
 		// Verify the custom lease store is used
 		assert.Same(t, ls, srv.GetLeaseStore())
 	})
+}
+
+func TestRecordMessageTypeStats_CountsEachClientType(t *testing.T) {
+	s := &CoreDHCPServer{stats: NewStatsCollector()}
+
+	s.recordMessageTypeStats(dhcpv4.MessageTypeRelease)
+	s.recordMessageTypeStats(dhcpv4.MessageTypeDecline)
+	s.recordMessageTypeStats(dhcpv4.MessageTypeDecline)
+	s.recordMessageTypeStats(dhcpv4.MessageTypeInform)
+	s.recordMessageTypeStats(dhcpv4.MessageTypeInform)
+	s.recordMessageTypeStats(dhcpv4.MessageTypeInform)
+	// A server-side type is not a client message and counts nowhere.
+	s.recordMessageTypeStats(dhcpv4.MessageTypeAck)
+
+	stats := s.stats.Snapshot()
+	assert.Equal(t, uint64(1), stats.ReleaseCount)
+	assert.Equal(t, uint64(2), stats.DeclineCount)
+	assert.Equal(t, uint64(3), stats.InformCount)
+	assert.Zero(t, stats.DiscoverCount)
+	assert.Zero(t, stats.RequestCount)
+}
+
+func TestStopAllServersLocked_ClosesPluginsAndClearsMaps(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	plugin := &IPAMPlugin{leaseStore: NewLeaseStore()}
+	require.NoError(t, plugin.leaseStore.Add(&Lease{
+		IP:  netip.MustParseAddr("198.51.100.10"),
+		MAC: []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01},
+	}))
+
+	s := &CoreDHCPServer{
+		servers:     map[string]*server4.Server{"eth0": nil},
+		plugins:     map[string]*IPAMPlugin{"eth0": plugin, "eth1": nil},
+		cancelFuncs: map[string]context.CancelFunc{"eth0": cancel},
+	}
+
+	s.stopAllServersLocked()
+
+	assert.ErrorIs(t, ctx.Err(), context.Canceled, "the server context is cancelled")
+	assert.Empty(t, s.cancelFuncs)
+	assert.Empty(t, s.servers)
+	assert.Empty(t, s.plugins)
+	assert.ErrorIs(t, plugin.Close(), ErrPluginClosed, "the plugin was already closed")
+	assert.Zero(t, plugin.leaseStore.Count(), "closing the plugin closed its lease store")
 }

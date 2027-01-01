@@ -22,6 +22,12 @@ export type TenantState =
   | 'DELETING'
   | 'DELETED';
 
+/**
+ * Tenant isolation class: how a tenant's records are kept apart from those of
+ * the other tenants.
+ */
+export type TenantIsolationClass = 'shared-network' | 'dedicated-cluster';
+
 // =============================================================================
 // Data Types
 // =============================================================================
@@ -63,6 +69,16 @@ export interface StorageQuota {
 }
 
 /**
+ * Virtual routing domain (VRF) of a tenant. The platform assigns it.
+ */
+export interface TenantVrf {
+  /** VRF name */
+  name: string;
+  /** Layer 3 VXLAN network identifier (L3VNI) */
+  l3vni: number;
+}
+
+/**
  * Tenant information
  */
 export interface Tenant {
@@ -74,6 +90,10 @@ export interface Tenant {
   displayName?: string;
   /** Tenant state */
   state: TenantState;
+  /** Isolation class; absent for a tenant that shows none */
+  isolationClass?: TenantIsolationClass;
+  /** Virtual routing domain; absent for a tenant that has none */
+  vrf?: TenantVrf;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */
@@ -232,6 +252,11 @@ export interface CreateTenantRequest {
   name: string;
   /** Display name */
   displayName?: string;
+  /**
+   * Isolation class the tenant asks for; omitted asks for none. A class the
+   * deployment does not give is refused, and no tenant is created.
+   */
+  isolationClass?: TenantIsolationClass;
   /** Labels */
   labels?: Record<string, string>;
   /** Annotations */
@@ -356,6 +381,37 @@ export interface RotateTenantDEKRequest {
 export interface GetTenantDEKStatusRequest {
   /** Tenant ID */
   tenantId: string;
+}
+
+/**
+ * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
+ *
+ * The barrier starts with one passphrase and has no key shares: leave
+ * threshold and shares out, or 0. The server refuses any other value, and a
+ * request without a passphrase, with 400 INVALID_ARGUMENT.
+ */
+export interface InitTenantBarrierRequest {
+  /**
+   * The operator's passphrase, as typed. The SDK sends its UTF-8 bytes as
+   * base64 and never logs it. The platform keeps no copy: whoever loses it
+   * loses the tenant's data.
+   */
+  passphrase?: string;
+  /** Key shares needed to unseal; only 0, the default, is supported */
+  threshold?: number;
+  /** Key shares to create; only 0, the default, is supported */
+  shares?: number;
+}
+
+/**
+ * Unseal a tenant's barrier (POST /api/v1/tenants/{id}/barrier/unseal).
+ */
+export interface UnsealTenantBarrierRequest {
+  /**
+   * Unseal key, base64 encoded (the wire form of the proto bytes field): the
+   * UTF-8 bytes of the passphrase given to initBarrier. The SDK never logs it.
+   */
+  key: string;
 }
 
 // =============================================================================
@@ -546,4 +602,28 @@ export interface RotateTenantDEKResponse {
 export interface GetTenantDEKStatusResponse {
   /** DEK status */
   dekStatus: TenantDEKStatus;
+}
+
+/**
+ * Answer to initBarrier (201).
+ */
+export interface InitTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to unsealBarrier.
+ */
+export interface UnsealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to sealBarrier.
+ */
+export interface SealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
 }

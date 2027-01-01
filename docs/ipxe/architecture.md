@@ -1,6 +1,6 @@
 # iPXE Network Boot — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -96,7 +96,7 @@ and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
 | **Gateway PXE section** | `pkg/sdn/gateway/pxe_service.go` — `buildPXE`, `PXEServiceConfig`: one interface, one boot entry, firmware from `firmware-dir` only | this repo — [`docs/gateway/`](../gateway/) |
 | **DHCP wire protocol** | `github.com/insomniacslk/dhcp` | **not this repo** |
 | **TFTP wire protocol** | `github.com/pin/tftp/v3` | **not this repo** |
-| **iPXE firmware binaries** | `boot.ipxe.org` by default; the platform's own arm64 build is `build/docker/ipxe-builder` | **not this repo** (upstream), this repo (arm64) |
+| **iPXE firmware binaries** | `boot.ipxe.org` by default; the platform's own arm64 and x86-64 builds are `build/docker/ipxe-builder` | **not this repo** (upstream), this repo (arm64, x86-64) |
 | **IPAM pools** | the platform IPAM (`ipam.Allocator`) | this repo, separate feature |
 | **What the booted installer then does** | [`docs/installer/`](../installer/) | this repo, separate feature |
 
@@ -129,7 +129,8 @@ and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
       │ GET /boot.ipxe                                                     │
       ├────────────────────────────────────────────────────────────────────►
       │ chain /boot/device/<mac>.ipxe   (when a DeviceLookup is wired)     │
-      │   no script for this MAC → the only boot entry, inline             │
+      │   no script for this MAC → the only boot entry, or the one for     │
+      │                            the client's architecture, inline       │
       │                            or /menu.ipxe → /boot/{name}.ipxe       │
       │◄────────────────────────────────────────────────────────────────────
       │ GET /data/media/<set>/{vmlinuz,initramfs}-*  ·  /files/*  ·  /proxy/…
@@ -143,6 +144,15 @@ and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
       │        PUT /installs/<hostname>/install.log
       v
 ```
+
+**An x86-64 client with Secure Boot on.** Its firmware starts only what its db
+verifies, and upstream's `ipxe.efi` is unsigned. `platformctl diskimage
+netboot` therefore signs the platform's own x86-64 build with the db key, the
+key that signs the kernels, and names it `x86_64_ipxe` in the netboot media
+index. The deployer stages it and the bootstrap container serves it as
+`ipxe.efi` through `ServerConfig.FirmwareOverrides`; the download is then not
+made. A build without the file leaves the download in place, which only a
+node with Secure Boot off can start.
 
 **An AArch64 client — the Raspberry Pi from U-Boot onward.** The flow is the
 same with two differences. The firmware is the platform's U-Boot (on the Pi,
@@ -211,10 +221,10 @@ provisioning runbook are in [docs/factory-image/](../factory-image/user.md#provi
 **What crosses a process boundary.** The DHCP, TFTP and HTTP surfaces are all
 plain network protocols on the boot segment — none of them is one of the
 platform's six transports. `IPAMAllocator` calls out to the platform IPAM.
-`DeviceLookup` is a Go callback supplied by whoever embedded the server, which
-in the container case resolves against a manifest and in the platform case
-against the PXE device store. The gateway wires none: every client gets its one
-boot entry.
+`DeviceLookup` is a Go callback supplied by whoever embedded the server. Only
+the bootstrap container wires one, which resolves against its manifest. The
+platform's PXE service and the gateway wire none: every client gets the
+configured boot entries.
 
 **What is persisted.** `InMemoryAllocator` keeps leases in a map and loses them
 on restart. `IPAMAllocator` delegates and offers `SyncFromIPAM` to rebuild its
@@ -271,7 +281,7 @@ Six boundaries.
    entry's kernel, initrd or module (`proxyDestinationBlocked`,
    `configuredBootAssetURL`). platformd's listener
    sets `DeviceFacing`: its relay fetches only the boot-entry asset URLs and
-   `ProxyAllowedHosts`, checked again on every redirect hop (403 otherwise),
+   `ProxyAllowedHosts` (403 otherwise), checked again on every redirect hop (502),
    so the provisioning zone's egress policy is not bypassed through it.
    On either listener the relay follows at most 5 redirects, each to an
    `https` URL and each dialled afresh through the destination guard; a
@@ -314,8 +324,9 @@ Six boundaries.
   documented in [`docs/provisioning/api.md`](../provisioning/api.md); see
   [api.md](api.md) for the row-by-row split.
 - **It does not do IPv6.** `DHCPServer` is DHCPv4 (`dhcpv4`, `server4`)
-  throughout, and `GetServerIP` returns the first non-loopback **IPv4**
-  address.
+  throughout. `GetServerIP` takes the address from `ExternalURL`, then
+  `DHCPServerIP`, then `BindHost`, then `Interface`, and only then the first
+  non-loopback **IPv4** address of the host.
 
 ## 8. Related
 

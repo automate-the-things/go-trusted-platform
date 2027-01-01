@@ -56,6 +56,9 @@ func TestTenantMultiProtocol(t *testing.T) {
 		NewUnixAdapter(),
 	}
 
+	vrfCtx, vrfCreator := vrfCLI(t)
+	vrfTenant := createVRFTenant(t, vrfCtx, vrfCreator)
+
 	gate := helpers.NewAdapterGate(t, "tenant", helpers.AdapterNames(adapters)...)
 	for _, adapter := range adapters {
 		adapter := adapter // Capture for closure
@@ -68,6 +71,7 @@ func TestTenantMultiProtocol(t *testing.T) {
 			}()
 
 			testTenantProtocol(t, ctx, adapter)
+			testTenantVRF(t, ctx, adapter, vrfTenant)
 		})
 	}
 }
@@ -100,10 +104,28 @@ func testTenantProtocol(t *testing.T, ctx context.Context, cmd TenantCommands) {
 	})
 
 	t.Run("TenantNetwork", func(t *testing.T) {
+		testTenantVRF(t, ctx, cmd, createVRFTenant(t, ctx, cmd))
 	})
 
 	t.Run("TenantSync", func(t *testing.T) {
 		testTenantSyncOps(t, ctx, cmd, prefix)
+	})
+}
+
+// testTenantVRF reads want over cmd by its ID and by its name. Both replies
+// carry the VRF want has, so every protocol shows the same one.
+func testTenantVRF(t *testing.T, ctx context.Context, cmd TenantCommands, want *TenantData) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	t.Run("ReadsCarryVRF", func(t *testing.T) {
+		byID, err := cmd.GetTenant(testCtx, GetTenantOptions{TenantID: want.ID})
+		require.NoError(t, err, "GetTenant should succeed")
+		assert.Equal(t, want.VRF, byID.Tenant.VRF, "GetTenant should carry the tenant's VRF")
+
+		byName, err := cmd.GetTenantByName(testCtx, GetTenantByNameOptions{Name: want.Name})
+		require.NoError(t, err, "GetTenantByName should succeed")
+		assert.Equal(t, want.VRF, byName.Tenant.VRF, "GetTenantByName should carry the tenant's VRF")
 	})
 }
 

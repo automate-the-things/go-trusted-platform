@@ -1,6 +1,6 @@
 # Trust — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/trust` implementation contract · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/trust` implementation contract · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -17,7 +17,7 @@
 | `NewAnchor(source)` | returns `ErrNilAnchorSource` for a nil source |
 | `(*Anchor).Certificates(ctx)` | CA certificates only (`IsCA`); `*ErrAnchorUnavailable` when the source errors; `ErrAnchorEmpty` when no CA remains |
 | `(*Anchor).CAPool(ctx)` | pool of `Certificates` |
-| `(*Anchor).TLSConfig(ctx)` | client config, `RootCAs` set, `MinVersion` TLS 1.2, `ServerName` left to the transport |
+| `(*Anchor).TLSConfig(ctx)` | client config, `RootCAs` set, `MinVersion` TLS 1.3, `ServerName` left to the transport |
 | `FileAnchorSource`, `NewFileAnchorSource(path)`, `Path()` | PEM file read on every call; `ErrAnchorFileUnset` for an empty path, `*ErrCAFileRead` for an unreadable file, `ErrCABundleParse` for a corrupt `CERTIFICATE` block; non-`CERTIFICATE` blocks are skipped |
 | `(*App).PlatformAnchor()` (`pkg/app/platform_anchor.go`) | source = root of the IDevID issuing chain (`TPM.IDevIDCertificate` → `CA.RootCertificate`); `ErrPlatformAnchorNoIdentity` when TPM or CA is absent |
 
@@ -37,7 +37,9 @@
 Endpoint is `host:port`; empty selects the scope's `server-url`. For the
 `embedded` strategy `CABundlePEM` returns `(nil, nil)`. The generic resolver
 caches successful `CAPool` results per `(class, endpoint)`; `TLSConfig` and
-`CABundlePEM` are resolved on every call.
+`CABundlePEM` are resolved on every call. Every config `TLSConfig` returns has
+`MinVersion` TLS 1.3, for a BMC as well: a peer that offers only TLS 1.2 is
+refused.
 
 ### Config (`pkg/trust/config.go`)
 
@@ -124,10 +126,18 @@ The BMC strategy tables per device template are in
 
 ## 5. Persistence
 
-None in this package. TOFU pins persist through `quicbaas.NewTOFUPinStore` over
-the SDK client. When a scope lists `tofu` and no storage backend is available,
+None in this package. Each program that lists `tofu` supplies the pin store:
+
+| Program | Pin store |
+|---|---|
+| platformd | `quicbaas.NewTOFUPinStore` over the SDK client |
+| gatewayd | files in `trust/tofu-pins` under its data directory (`newGatewayTOFUPinStore`, `pkg/sdn/gateway/commands/assembly.go`); `ErrTOFUPinDirUnset` or `ErrTOFUPinDirUnusable` when that directory is not configured or cannot be used |
+| bootstrap orchestrator | memory, for one run (`NewBootstrapBMCTLSProvider`, `pkg/bootstrap/bmc_trust.go`) |
+
+When a platformd scope lists `tofu` and no storage backend is available,
 `NewResolver` returns `ErrTOFUPinStoreRequired`, `App.TrustResolver()` logs a
 warning and returns nil, and callers must gate trust-dependent work on that nil.
+`App.BootstrapTrust` returns `ErrBootstrapTOFUNoSDK` instead.
 
 ## 6. Test strategy
 
@@ -138,7 +148,7 @@ is no multi-protocol integration target for this feature.
 
 ## 7. Observability
 
-The generic resolver logs through the platform logger's `*slog.Logger`. The TOFU
-confirm hook logs a warning with `host`, `port`, `spki_sha256`,
+The generic resolver logs through the platform logger's `*slog.Logger`. platformd's
+TOFU confirm hook (`App.buildTOFUResolverOpts`) logs a warning with `host`, `port`, `spki_sha256`,
 `cert_fingerprint` and `source` on each new pin. `ErrNoStrategySucceeded`
 carries every attempt, in chain order, in its message.

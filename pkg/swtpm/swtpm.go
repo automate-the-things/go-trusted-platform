@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -301,6 +302,42 @@ func copyStateFiles(src, dst string, keep func(name string) bool) error {
 	return nil
 }
 
+// createSetupLog creates the 0600 file swtpm_setup and the swtpm it starts
+// log to. It holds no TPM state and is made in the system temp directory, not
+// beside the state: a host policy that refuses swtpm the state directory would
+// refuse a log there too, and hide the reason. The log only explains a
+// failure, so when it cannot be created the setup runs without it.
+func (s *SWTPM) createSetupLog() string {
+	f, err := os.CreateTemp("", "swtpm-setup-*.log")
+	if err != nil {
+		s.logger.Warnf("Running swtpm_setup without a log file: %v", err)
+		return ""
+	}
+	if err := f.Close(); err != nil {
+		s.logger.Warnf("Failed to close swtpm_setup log file: %v", err)
+	}
+	return f.Name()
+}
+
+// readSetupLog returns what was logged to path, or why it cannot be read.
+func (s *SWTPM) readSetupLog(path string) string {
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("unreadable: %v", err)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// removeSetupLog removes the log file createSetupLog made.
+func (s *SWTPM) removeSetupLog(path string) {
+	if err := os.Remove(path); err != nil {
+		s.logger.Warnf("Failed to remove swtpm_setup log file: %v", err)
+	}
+}
+
 // Initialize initializes the TPM state using swtpm_setup
 func (s *SWTPM) Initialize(ctx context.Context) error {
 	s.mu.Lock()
@@ -348,10 +385,24 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 		stderrOut = io.MultiWriter(os.Stderr, &stderr)
 	}
 
+	// Without a log file swtpm_setup drops what the swtpm it starts logs,
+	// and a failure says only that swtpm exited.
+	setupLog := s.createSetupLog()
+	if setupLog != "" {
+		defer s.removeSetupLog(setupLog)
+		args = append(args, "--logfile", setupLog)
+	}
+
 	s.logger.Debugf("Running: swtpm_setup %s", strings.Join(args, " "))
 
-	if err := s.tools.runSetup(ctx, args, stdout, stderrOut); err != nil {
-		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("swtpm_setup failed: %v (stderr: %s)", err, stderr.String())}}
+	setupErr := s.tools.runSetup(ctx, args, stdout, stderrOut)
+	logged := s.readSetupLog(setupLog)
+	if s.config.Debug && logged != "" {
+		// swtpm_setup sends its own messages to the log file, too.
+		s.logger.Debugf("swtpm_setup log: %s", logged)
+	}
+	if setupErr != nil {
+		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("swtpm_setup failed: %v (stderr: %s; swtpm log: %s)", setupErr, strings.TrimSpace(stderr.String()), logged)}}
 	}
 
 	// Copy state files from the setup directory to the state directory, 0600
@@ -363,16 +414,25 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// Start starts the swtpm daemon
+// Start starts the swtpm daemon. A running daemon is refused with
+// ErrAlreadyRunning. After a daemon that ended by itself, Start first does the
+// clean-up Stop would have done, and returns its error rather than start on an
+// older state.
 func (s *SWTPM) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cmd != nil && s.cmd.Process != nil {
+	ended := s.cmd != nil && s.cmd.Process != nil
+	if ended && !s.exited.Load() {
 		return ErrAlreadyRunning
 	}
 	if err := ctx.Err(); err != nil {
 		return &WrappedError{Msg: "swtpm start cancelled", Err: err}
+	}
+	if ended {
+		if err := s.cleanUpEnded(); err != nil {
+			return err
+		}
 	}
 
 	s.logger.Info("Starting swtpm daemon")
@@ -501,7 +561,11 @@ func (s *SWTPM) watchExit(cmd *exec.Cmd) {
 	}()
 }
 
-// Stop stops the swtpm daemon
+// Stop stops the swtpm daemon and cleans up after it, also when the daemon has
+// ended by itself. It returns ErrNotRunning when there is nothing to stop or to
+// clean up. When the state cannot be copied back from the run directory, Stop
+// returns the error and keeps that directory; the next Stop or Start tries
+// again.
 func (s *SWTPM) Stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -512,61 +576,71 @@ func (s *SWTPM) Stop() error {
 
 	s.logger.Infof("Stopping swtpm daemon (PID %d)", s.pid)
 
-	// Check if process already exited
-	if s.exited.Load() {
-		s.exitMu.RLock()
-		exitErr := s.exitErr
-		s.exitMu.RUnlock()
-		if exitErr != nil {
-			s.logger.Debugf("swtpm exited with error: %v", exitErr)
+	if !s.exited.Load() {
+		if err := s.terminate(); err != nil {
+			return err
 		}
-	} else {
-		// Send SIGTERM for graceful shutdown
-		if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			s.logger.Warnf("Failed to send SIGTERM to swtpm: %v", err)
-			// Try SIGKILL as fallback
-			if killErr := s.cmd.Process.Kill(); killErr != nil {
-				return &WrappedError{Msg: "failed to kill swtpm process", Err: killErr}
-			}
-		}
+	}
+	if err := s.cleanUpEnded(); err != nil {
+		return err
+	}
 
-		// Wait for process to exit, killing it once the grace period ends
-		timeout := time.NewTimer(stopGracePeriod)
-		defer timeout.Stop()
+	s.logger.Info("swtpm daemon stopped successfully")
+	return nil
+}
 
-		select {
-		case <-s.exitCh:
-			s.exitMu.RLock()
-			exitErr := s.exitErr
-			s.exitMu.RUnlock()
-			if exitErr != nil {
-				s.logger.Debugf("swtpm exited with error: %v", exitErr)
-			}
-		case <-timeout.C:
-			s.logger.Warn("swtpm did not exit in time, forcing kill")
-			if err := s.cmd.Process.Kill(); err != nil {
-				return &WrappedError{Msg: "failed to force kill swtpm", Err: err}
-			}
-			<-s.exitCh
+// terminate ends the daemon with SIGTERM, or with SIGKILL once the grace period
+// is over, and returns when it has exited. A daemon that ends before a signal
+// reaches it has exited too.
+func (s *SWTPM) terminate() error {
+	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		s.logger.Warnf("Failed to send SIGTERM to swtpm: %v", err)
+		// Try SIGKILL as fallback
+		if killErr := s.cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			return &WrappedError{Msg: "failed to kill swtpm process", Err: killErr}
 		}
 	}
 
-	// If swtpm ran from a run directory, copy its state back for
-	// persistence (TPM state files only, not the socket or the log).
+	timeout := time.NewTimer(stopGracePeriod)
+	defer timeout.Stop()
+
+	select {
+	case <-s.exitCh:
+	case <-timeout.C:
+		s.logger.Warn("swtpm did not exit in time, forcing kill")
+		if err := s.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return &WrappedError{Msg: "failed to force kill swtpm", Err: err}
+		}
+		<-s.exitCh
+	}
+	return nil
+}
+
+// cleanUpEnded cleans up after a daemon that has exited: it copies the state
+// back from the run directory, if one is in use, removes that directory and
+// forgets the process. When the copy fails it changes nothing else, because the
+// run directory then holds the only copy of the newest state.
+func (s *SWTPM) cleanUpEnded() error {
+	s.exitMu.RLock()
+	exitErr := s.exitErr
+	s.exitMu.RUnlock()
+	if exitErr != nil {
+		s.logger.Debugf("swtpm exited with error: %v", exitErr)
+	}
+
 	if s.tempStateDir != "" {
+		// TPM state files only, not the socket or the log.
 		s.logger.Debugf("Copying state files back from run directory: %s -> %s", s.tempStateDir, s.config.StateDir)
 		if err := copyStateFiles(s.tempStateDir, s.config.StateDir, func(name string) bool {
 			return strings.HasPrefix(name, "tpm2-") || strings.HasPrefix(name, ".lock")
 		}); err != nil {
-			s.logger.Warnf("Failed to copy state back from run directory: %v", err)
+			return &WrappedError{Msg: fmt.Sprintf("failed to copy the TPM state back from %s, which is kept", s.tempStateDir), Err: err}
 		}
 		s.restoreRunDir()
 	}
 
 	s.cmd = nil
 	s.pid = 0
-
-	s.logger.Info("swtpm daemon stopped successfully")
 	return nil
 }
 
@@ -583,12 +657,52 @@ func (s *SWTPM) IsRunning() bool {
 	return !s.exited.Load()
 }
 
-// WaitForSocket waits for the socket to be ready using channel-based polling.
-// NOTE: We intentionally do NOT connect to verify the socket is ready because:
-// 1. swtpm in server mode may only accept one connection at a time
-// 2. Connecting here would consume that single connection slot
-// 3. When we close our test connection, swtpm might not be ready for a new client
-// Instead, we just wait for the socket file to exist and verify the process is running.
+// soAcceptCon is the kernel's __SO_ACCEPTCON, the flag /proc/net/unix shows
+// on a socket that listens.
+const soAcceptCon = 1 << 16
+
+// socketListens reports whether a Unix socket bound to path listens in the
+// network namespace of process pid.
+func socketListens(pid int, path string) (bool, error) {
+	table, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/unix", pid))
+	if err != nil {
+		return false, &WrappedError{Msg: "failed to read the state of the swtpm socket", Err: err}
+	}
+	return listensOn(string(table), path), nil
+}
+
+// listensOn reports whether table, the text of /proc/net/unix, shows a
+// listening socket bound to the absolute path.
+func listensOn(table, path string) bool {
+	for line := range strings.Lines(table) {
+		// Num RefCount Protocol Flags Type St Inode Path. The path is the
+		// rest of the line: it may contain spaces.
+		fields := strings.Fields(line)
+		if len(fields) < 8 || !strings.HasPrefix(fields[7], "/") {
+			continue
+		}
+		start := strings.Index(line, "/")
+		if start < 0 {
+			continue
+		}
+		if strings.TrimSuffix(line[start:], "\n") != path {
+			continue
+		}
+		if flags, err := strconv.ParseUint(fields[3], 16, 32); err == nil && flags&soAcceptCon != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// WaitForSocket waits until swtpm accepts connections on its socket, and
+// makes the socket owner-only.
+//
+// swtpm creates the socket file with bind and accepts connections only after
+// the listen that follows, so the file alone does not make it ready. The
+// listening state is read from the kernel and not tried with a connection:
+// swtpm serves one client at a time and acts on a client that disconnects (it
+// ends when it runs with --terminate).
 func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 	s.logger.Debugf("Waiting for swtpm socket to be ready: %s", s.config.SocketPath)
 
@@ -600,11 +714,14 @@ func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
+	// notReady is what the wait still lacks; the timeout error reports it.
+	notReady := "socket file not ready"
+
 	for {
 		select {
 		case <-deadline.C:
 			// On timeout, check if swtpm log file has useful error information
-			errMsg := fmt.Sprintf("socket file not ready after %v", timeout)
+			errMsg := fmt.Sprintf("%s after %v", notReady, timeout)
 			if s.logFile != "" {
 				if logContent, err := os.ReadFile(s.logFile); err == nil && len(logContent) > 0 {
 					// Truncate log to last 500 bytes for error message
@@ -653,6 +770,17 @@ func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 			// The socket reaches the TPM: owner only.
 			if err := chmodOwned(s.config.SocketPath, 0o600); err != nil {
 				return &SentinelCauseError{Sentinel: ErrSocketNotReady, Cause: &MessageError{Msg: fmt.Sprintf("failed to protect socket: %v", err)}}
+			}
+
+			// A bound socket refuses connections until swtpm listens on it
+			listens, err := socketListens(s.PID(), s.config.SocketPath)
+			if err != nil {
+				notReady = err.Error()
+				continue
+			}
+			if !listens {
+				notReady = "socket does not accept connections"
+				continue
 			}
 
 			s.logger.Info("swtpm socket is ready")

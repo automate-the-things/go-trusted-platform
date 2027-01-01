@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -25,8 +27,11 @@ import (
 	"github.com/google/uuid"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TenantBarrierClient defines the interface for per-tenant barrier operations.
@@ -124,9 +129,10 @@ type RoleReconciler interface {
 // It wraps QuicBaaS IAM operations and adds platform-specific orchestration
 // for quota enforcement, DEK isolation, and per-tenant barrier management.
 //
-// A tenant has no network identity of its own yet: the per-tenant VLAN range
-// and OVS bridge were retired with the reference network (#708), and a
-// tenant's routing domain becomes a VRF (plan §5.3).
+// A tenant's routing domain is a VRF. The manager attaches one through its
+// NetworkIdentity when it creates a tenant and detaches it when it deletes the
+// tenant; it neither allocates the VRF nor programs it, and it never caches
+// it.
 type Manager struct {
 	// QuicBaaS IAM SDK tenant client for tenant CRUD
 	iamTenantClient iam.TenantClient
@@ -143,9 +149,18 @@ type Manager struct {
 	// Platform barrier manager for global barrier awareness
 	barrierManager *barrier.Manager
 
+	// Assigns each tenant its VRF; nil means tenants have none
+	network NetworkIdentity
+
 	// Component managers
 	quotaEnforcer *quota.Enforcer
 	usageTracker  *quota.Tracker
+
+	// Stored quota records; nil keeps the limits in memory only
+	quotaStore quota.RecordStore
+
+	// Isolation classes a creation may name
+	isolationClasses []IsolationClass
 
 	// Configuration
 	config *Config
@@ -153,6 +168,15 @@ type Manager struct {
 
 	// Runtime state - using sync.Map for lock-free concurrent access
 	cache sync.Map // map[string]*TenantEntity
+
+	// Tenants already logged as having no VRF, so reads do not repeat it
+	vrfWarned sync.Map // map[string]struct{}
+
+	// uncacheable holds the ID of every tenant whose create is in progress
+	// or was rolled back. A read never caches such a tenant, so a read that
+	// overlaps a rollback cannot keep the deleted record. IDs are random and
+	// never reused, so the entry of a rolled-back create stays.
+	uncacheable sync.Map // map[string]struct{}
 }
 
 // ManagerConfig holds manager dependencies.
@@ -162,10 +186,19 @@ type ManagerConfig struct {
 	DEKClient           TenantDEKClient
 	TenantBarrierClient TenantBarrierClient
 	BarrierManager      *barrier.Manager
-	QuotaEnforcer       *quota.Enforcer
-	UsageTracker        *quota.Tracker
-	Config              *Config
-	Logger              *slog.Logger
+	// Network assigns each tenant its VRF; nil means tenants have none.
+	Network       NetworkIdentity
+	QuotaEnforcer *quota.Enforcer
+	UsageTracker  *quota.Tracker
+	// QuotaStore keeps each tenant's limits across restarts and shares them
+	// between nodes. Without it they live in this manager's memory.
+	QuotaStore quota.RecordStore
+	// IsolationClasses lists the classes this deployment gives; CreateTenant
+	// refuses any other. No class can be enforced yet, so NewManager refuses
+	// a list that is not empty.
+	IsolationClasses []IsolationClass
+	Config           *Config
+	Logger           *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -174,6 +207,10 @@ type CreateTenantRequest struct {
 	DisplayName string
 	Labels      map[string]string
 	Annotations map[string]string
+
+	// IsolationClass is the class the tenant is created with. Empty creates a
+	// tenant that shows no class.
+	IsolationClass IsolationClass
 
 	// Optional custom quotas (use defaults if nil)
 	ComputeQuota *ComputeQuota
@@ -217,9 +254,27 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		return nil, err
 	}
 
+	// An interface holding a nil pointer is no client. Dropping it here keeps
+	// the typed refusal of every operation that needs the client.
+	if isNilPointer(cfg.DEKClient) {
+		cfg.DEKClient = nil
+	}
+	if isNilPointer(cfg.TenantBarrierClient) {
+		cfg.TenantBarrierClient = nil
+	}
+
 	// Validate DEK client is provided when DEK isolation is enabled
 	if cfg.Config.EnableDEKIsolation && cfg.DEKClient == nil {
 		return nil, ErrInvalidRequest{Reason: "DEK client is required when EnableDEKIsolation is true"}
+	}
+
+	// CreateTenant has no way to apply a class, so a listed one would create a
+	// tenant that silently has none.
+	if len(cfg.IsolationClasses) > 0 {
+		return nil, ErrConfigValidation{
+			Field:  "IsolationClasses",
+			Reason: fmt.Sprintf("class %q cannot be enforced", cfg.IsolationClasses[0]),
+		}
 	}
 
 	if cfg.Logger == nil {
@@ -227,13 +282,16 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
+		isolationClasses:    cfg.IsolationClasses,
 		iamTenantClient:     cfg.IAMTenantClient,
 		iamRoleClient:       cfg.IAMRoleClient,
 		dekClient:           cfg.DEKClient,
 		tenantBarrierClient: cfg.TenantBarrierClient,
 		barrierManager:      cfg.BarrierManager,
+		network:             cfg.Network,
 		quotaEnforcer:       cfg.QuotaEnforcer,
 		usageTracker:        cfg.UsageTracker,
+		quotaStore:          cfg.QuotaStore,
 		config:              cfg.Config,
 		logger:              cfg.Logger,
 	}
@@ -241,12 +299,24 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	return m, nil
 }
 
+// isNilPointer reports whether v is an interface holding a nil pointer.
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// rollbackTimeout bounds the undo of a failed CreateTenant or DeleteTenant.
+const rollbackTimeout = 30 * time.Second
+
 // CreateTenant creates a new tenant with full resource provisioning.
+// A failed create is undone even when ctx is already cancelled or expired.
 // Steps:
 // 1. Create in QuicBaaS IAM
 // 2. Initialize quotas
 // 3. Create DEK (if enabled)
-// 4. Initialize per-tenant barrier (if barrier client configured)
+// 4. Attach the VRF (if a network identity is configured)
+// 5. Initialize per-tenant barrier (if barrier client configured)
+// 6. Store the requested quotas (if a quota store is configured)
 func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*TenantEntity, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "create request is required"}
@@ -256,13 +326,23 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		return nil, ErrInvalidRequest{Reason: "tenant name is required"}
 	}
 
+	if req.IsolationClass != "" {
+		class, err := ParseIsolationClass(string(req.IsolationClass))
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(m.isolationClasses, class) {
+			return nil, ErrIsolationClassUnavailable{Class: class}
+		}
+	}
+
 	m.logger.Info("creating tenant",
 		slog.String("name", req.Name),
 		slog.String("display_name", req.DisplayName),
 	)
 
 	// Check if tenant already exists by name
-	existingTenant, err := m.GetTenantByName(ctx, req.Name)
+	existingTenant, err := m.loadTenantByName(ctx, req.Name)
 	if err == nil && existingTenant != nil {
 		return nil, ErrTenantExists{Name: req.Name}
 	}
@@ -271,17 +351,27 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	tenantID := uuid.New().String()
 
 	// Track resources for rollback
-	var rollbackActions []func()
+	var rollbackActions []func(context.Context)
 	defer func() {
+		if len(rollbackActions) == 0 {
+			return
+		}
+		// The undo must not end with the request: a create cancelled after
+		// step 1 would leave its IAM tenant holding the name.
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
 		// Execute rollback actions in reverse order if any remain
 		for i := len(rollbackActions) - 1; i >= 0; i-- {
-			rollbackActions[i]()
+			rollbackActions[i](undoCtx)
 		}
 	}()
 
-	// Step 1: Create tenant in QuicBaaS IAM
+	// Step 1: Create tenant in QuicBaaS IAM. The mark precedes the record,
+	// so every read that can see the record also sees the mark.
+	m.uncacheable.Store(tenantID, struct{}{})
 	iamTenant, err := m.createInIAM(ctx, tenantID, req.Name)
 	if err != nil {
+		m.uncacheable.Delete(tenantID)
 		m.logger.Error("failed to create tenant in IAM",
 			slog.String("name", req.Name),
 			slog.Any("error", err),
@@ -289,7 +379,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		return nil, ErrStorageFailed{Operation: "CreateTenant", Err: err}
 	}
 
-	rollbackActions = append(rollbackActions, func() {
+	rollbackActions = append(rollbackActions, func(ctx context.Context) {
 		m.logger.Warn("rolling back IAM tenant creation",
 			slog.String("tenant_id", tenantID),
 		)
@@ -299,6 +389,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 				slog.Any("error", delErr),
 			)
 		}
+		m.cache.Delete(tenantID)
 	})
 
 	// Step 1b: Provision the tenant's default roles. Users are mirrored
@@ -354,7 +445,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 			slog.String("dek_path", dekPath),
 		)
 
-		rollbackActions = append(rollbackActions, func() {
+		rollbackActions = append(rollbackActions, func(ctx context.Context) {
 			m.logger.Warn("rolling back DEK creation",
 				slog.String("tenant_id", tenantID),
 			)
@@ -367,17 +458,47 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		})
 	}
 
-	// Step 4: Initialize per-tenant barrier (non-fatal on failure)
-	if m.tenantBarrierClient != nil {
-		if barrierErr := m.initTenantBarrierInternal(ctx, tenantID); barrierErr != nil {
-			m.logger.Warn("failed to initialize per-tenant barrier during creation; barrier can be initialized later",
+	// Step 4: Attach the VRF. It goes on the returned copy only: the cache
+	// never holds it.
+	var vrf *VRFInfo
+	if m.network != nil {
+		// The undo is registered before the attach: an attach that is cut
+		// off can fail with its record already written. Detaching a tenant
+		// without a VRF passes.
+		rollbackActions = append(rollbackActions, func(ctx context.Context) {
+			m.logger.Warn("rolling back VRF attachment",
 				slog.String("tenant_id", tenantID),
-				slog.Any("error", barrierErr),
 			)
-		} else {
-			m.logger.Info("per-tenant barrier initialized",
+			if detachErr := m.detachVRF(ctx, tenantID); detachErr != nil {
+				m.logger.Error("failed to rollback VRF",
+					slog.String("tenant_id", tenantID),
+					slog.Any("error", detachErr),
+				)
+			}
+		})
+
+		info, err := m.network.Attach(ctx, tenantID)
+		if err != nil {
+			m.logger.Error("failed to attach VRF",
 				slog.String("tenant_id", tenantID),
+				slog.Any("error", err),
 			)
+			return nil, ErrVRFOperationFailed{TenantID: tenantID, Operation: "attach", Err: err}
+		}
+		vrf = &info
+
+		m.logger.Info("VRF attached to tenant",
+			slog.String("tenant_id", tenantID),
+			slog.String("vrf", info.Name),
+			slog.Uint64("l3vni", uint64(info.L3VNI)),
+		)
+	}
+
+	// Step 5: Store the quotas the request carries. A tenant with none keeps
+	// no record and has the defaults. Last, so an undone create leaves none.
+	if req.ComputeQuota != nil || req.NetworkQuota != nil || req.StorageQuota != nil {
+		if err := m.storeLimits(ctx, entity); err != nil {
+			return nil, err
 		}
 	}
 
@@ -386,8 +507,10 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		return nil, err
 	}
 
-	// Store in cache
+	// Store in cache, then let reads cache the tenant: they keep the entry
+	// they find.
 	m.cache.Store(tenantID, entity)
+	m.uncacheable.Delete(tenantID)
 
 	// Clear rollback actions since we succeeded
 	rollbackActions = nil
@@ -398,11 +521,39 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		slog.String("dek_path", entity.DEKPath),
 	)
 
-	return entity.Clone(), nil
+	created := entity.Clone()
+	created.VRF = vrf
+	return created, nil
 }
 
-// GetTenant retrieves a tenant by ID.
+// cacheRead caches a tenant read from IAM and returns the record to answer
+// with. held reports that the manager already had a record: that one is the
+// richer (IAM carries no lifecycle state, quotas, labels or annotations), so
+// it is returned and never replaced.
+func (m *Manager) cacheRead(entity *TenantEntity) (record *TenantEntity, held bool) {
+	if cached, ok := m.cache.Load(entity.ID); ok {
+		return cached.(*TenantEntity), true
+	}
+	if _, ok := m.uncacheable.Load(entity.ID); ok {
+		return entity, false
+	}
+	cached, held := m.cache.LoadOrStore(entity.ID, entity)
+	return cached.(*TenantEntity), held
+}
+
+// GetTenant retrieves a tenant by ID, with its VRF. An ID that IAM does not
+// hold is ErrTenantNotFound; an IAM that cannot answer is ErrStorageFailed.
 func (m *Manager) GetTenant(ctx context.Context, id string) (*TenantEntity, error) {
+	entity, err := m.loadTenant(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return m.withVRF(ctx, entity)
+}
+
+// loadTenant retrieves a tenant by ID without its VRF, so an operation that
+// does not need the VRF does not depend on the network identity.
+func (m *Manager) loadTenant(ctx context.Context, id string) (*TenantEntity, error) {
 	if id == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
@@ -416,7 +567,10 @@ func (m *Manager) GetTenant(ctx context.Context, id string) (*TenantEntity, erro
 	// Fetch from IAM
 	iamTenant, err := m.getFromIAM(ctx, id)
 	if err != nil {
-		return nil, ErrTenantNotFound{ID: id}
+		if isTenantAbsent(err) {
+			return nil, ErrTenantNotFound{ID: id}
+		}
+		return nil, ErrStorageFailed{Operation: "get tenant from IAM", Err: err}
 	}
 
 	entity := FromIAM(iamTenant)
@@ -426,15 +580,22 @@ func (m *Manager) GetTenant(ctx context.Context, id string) (*TenantEntity, erro
 		entity.DEKPath = BuildDEKPath(id)
 	}
 
-	// A record cached meanwhile is the richer one: IAM carries no
-	// lifecycle state, so the rebuild must never replace it.
-	cached, _ := m.cache.LoadOrStore(id, entity)
+	record, _ := m.cacheRead(entity)
 
-	return cached.(*TenantEntity).Clone(), nil
+	return record.Clone(), nil
 }
 
-// GetTenantByName retrieves a tenant by name.
+// GetTenantByName retrieves a tenant by name, with its VRF.
 func (m *Manager) GetTenantByName(ctx context.Context, name string) (*TenantEntity, error) {
+	entity, err := m.loadTenantByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return m.withVRF(ctx, entity)
+}
+
+// loadTenantByName retrieves a tenant by name without its VRF.
+func (m *Manager) loadTenantByName(ctx context.Context, name string) (*TenantEntity, error) {
 	if name == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant name is required"}
 	}
@@ -477,12 +638,12 @@ func (m *Manager) GetTenantByName(ctx context.Context, name string) (*TenantEnti
 	// manager already holds is answered from the cached record and never
 	// replaces it. A name the cached record does not carry is a display
 	// name, not the tenant's name.
-	cached, loaded := m.cache.LoadOrStore(entity.ID, entity)
-	if loaded && cached.(*TenantEntity).Name != name {
+	record, held := m.cacheRead(entity)
+	if held && record.Name != name {
 		return nil, ErrTenantNotFound{Name: name}
 	}
 
-	return cached.(*TenantEntity).Clone(), nil
+	return record.Clone(), nil
 }
 
 // ListTenants lists all tenants with pagination.
@@ -502,14 +663,6 @@ func (m *Manager) ListTenants(ctx context.Context, limit, offset int) ([]*Tenant
 
 	entities := make([]*TenantEntity, 0, len(tenants))
 	for _, t := range tenants {
-		// A cached tenant is the richer record: IAM carries no lifecycle
-		// state, quotas, labels or annotations, so replacing it with
-		// FromIAM would reset an active tenant to "created".
-		if cached, ok := m.cache.Load(t.ID); ok {
-			entities = append(entities, cached.(*TenantEntity).Clone())
-			continue
-		}
-
 		entity := FromIAM(&t)
 
 		// Enrich with DEK path
@@ -517,9 +670,14 @@ func (m *Manager) ListTenants(ctx context.Context, limit, offset int) ([]*Tenant
 			entity.DEKPath = BuildDEKPath(entity.ID)
 		}
 
-		// Update cache
-		m.cache.Store(entity.ID, entity)
-		entities = append(entities, entity.Clone())
+		record, _ := m.cacheRead(entity)
+		entities = append(entities, record.Clone())
+	}
+
+	for _, entity := range entities {
+		if _, err := m.withVRF(ctx, entity); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	return entities, total, nil
@@ -538,6 +696,10 @@ func (m *Manager) UpdateTenant(ctx context.Context, id string, req *UpdateTenant
 	if err != nil {
 		return nil, err
 	}
+
+	// The VRF goes back on the returned copy only: the cache never holds it.
+	vrf := entity.VRF
+	entity.VRF = nil
 
 	m.logger.Info("updating tenant",
 		slog.String("tenant_id", id),
@@ -570,21 +732,28 @@ func (m *Manager) UpdateTenant(ctx context.Context, id string, req *UpdateTenant
 		slog.String("tenant_id", id),
 	)
 
-	return entity.Clone(), nil
+	updated := entity.Clone()
+	updated.VRF = vrf
+	return updated, nil
 }
 
 // DeleteTenant deletes a tenant and all its resources.
 // Steps:
 // 1. Set state to deleting
-// 2. Delete DEK
-// 3. Seal the per-tenant barrier
-// 4. Delete from QuicBaaS IAM
+// 2. Detach the VRF
+// 3. Delete DEK
+// 4. Seal the per-tenant barrier
+// 5. Delete from QuicBaaS IAM
+//
+// When step 5 fails and the tenant still exists, a VRF is attached again,
+// even when ctx is already cancelled or expired. Its number can differ from
+// the one step 2 freed. If that fails too, the returned error holds both.
 func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	if id == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 
-	entity, err := m.GetTenant(ctx, id)
+	entity, err := m.loadTenant(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -600,7 +769,19 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 	}
 	m.cache.Store(id, entity)
 
-	// Step 2: Delete DEK
+	// Step 2: Detach the VRF. A failure stops the delete before anything is
+	// destroyed: once the tenant is gone nothing would name its VRF record
+	// again, and the number would never be freed. The delete can be run again.
+	// Step 5 attaches a VRF again when the tenant outlives the delete.
+	if err := m.detachVRF(ctx, id); err != nil {
+		m.logger.Error("failed to detach VRF",
+			slog.String("tenant_id", id),
+			slog.Any("error", err),
+		)
+		return err
+	}
+
+	// Step 3: Delete DEK
 	if m.config.EnableDEKIsolation && entity.DEKPath != "" {
 		if err := m.deleteTenantDEK(ctx, id); err != nil {
 			m.logger.Error("failed to delete DEK",
@@ -617,7 +798,7 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		}
 	}
 
-	// Step 3: Seal the per-tenant barrier before IAM tenant deletion so any
+	// Step 4: Seal the per-tenant barrier before IAM tenant deletion so any
 	// in-flight reads/writes are refused while the metadata cleanup runs.
 	// A failed seal is logged but does not block deletion — the IAM delete
 	// below removes the underlying QRDB tenant record which implicitly
@@ -636,17 +817,19 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		}
 	}
 
-	// Step 4: Delete from QuicBaaS IAM
+	// Step 5: Delete from QuicBaaS IAM. When that fails and the tenant is
+	// still there, it gets a VRF again before the error is returned.
 	if err := m.deleteFromIAM(ctx, id); err != nil {
 		m.logger.Error("failed to delete tenant from IAM",
 			slog.String("tenant_id", id),
 			slog.Any("error", err),
 		)
-		return ErrStorageFailed{Operation: "DeleteTenant", Err: err}
+		return ErrStorageFailed{Operation: "DeleteTenant", Err: errors.Join(err, m.reattachVRF(ctx, id, err))}
 	}
 
 	// Remove from cache
 	m.cache.Delete(id)
+	m.vrfWarned.Delete(id)
 
 	// Invalidate usage tracker cache
 	if m.usageTracker != nil {
@@ -662,14 +845,14 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 }
 
 // SuspendTenant moves a tenant to the suspended state. Blocking the
-// tenant's traffic belongs to its VRF (plan §5.3); until tenancy has a
-// routing domain, suspension is a state change only.
+// tenant's traffic belongs to its VRF; until a VRF is programmed on the
+// gateways, suspension is a state change only.
 func (m *Manager) SuspendTenant(ctx context.Context, id string) error {
 	if id == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 
-	entity, err := m.GetTenant(ctx, id)
+	entity, err := m.loadTenant(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -701,7 +884,7 @@ func (m *Manager) ResumeTenant(ctx context.Context, id string) error {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
 
-	entity, err := m.GetTenant(ctx, id)
+	entity, err := m.loadTenant(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -741,10 +924,90 @@ func (m *Manager) ResumeTenant(ctx context.Context, id string) error {
 	return nil
 }
 
-// GetQuotas returns tenant quotas.
-func (m *Manager) GetQuotas(ctx context.Context, tenantID string) (*TenantQuotas, error) {
-	entity, err := m.GetTenant(ctx, tenantID)
+// storeLimits writes the entity's limits to the tenant's stored quota record
+// and leaves the rest of the record as it is. Without a quota store it does
+// nothing.
+func (m *Manager) storeLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	err := m.quotaStore.UpdateRecord(ctx, entity.ID, func(record *quota.Record) error {
+		// The entity has no volume count, so a stored one is kept.
+		limits := quota.TenantQuotas{}
+		if record.Limits != nil {
+			limits = *record.Limits
+		}
+		limits.TenantID = entity.ID
+		limits.Compute = quota.ComputeQuota{
+			MaxVMs:        entity.ComputeQuota.MaxVMs,
+			MaxContainers: entity.ComputeQuota.MaxContainers,
+			MaxVCPUs:      entity.ComputeQuota.MaxVCPUs,
+			MaxMemoryMB:   entity.ComputeQuota.MaxMemoryMB,
+		}
+		limits.Network = quota.NetworkQuota{
+			MaxBridges:       entity.NetworkQuota.MaxBridges,
+			MaxPorts:         entity.NetworkQuota.MaxPorts,
+			MaxBandwidthMbps: entity.NetworkQuota.MaxBandwidthMbps,
+		}
+		limits.Storage.MaxDiskGB = entity.ComputeQuota.MaxDiskGB
+		limits.Storage.MaxSnapshots = entity.StorageQuota.MaxSnapshots
+		limits.UpdatedAt = time.Now().UTC()
+		record.Limits = &limits
+		record.MaxVolumesGB = entity.StorageQuota.MaxVolumesGB
+		return nil
+	})
 	if err != nil {
+		return ErrStorageFailed{Operation: "store tenant quotas", Err: err}
+	}
+	return nil
+}
+
+// loadLimits sets the entity's limits from the tenant's stored quota record,
+// or from the configured defaults when no limits are stored. Without a quota
+// store the entity keeps the limits it has.
+func (m *Manager) loadLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	record, err := m.quotaStore.GetRecord(ctx, entity.ID)
+	var absent quota.ErrTenantNotFound
+	if err != nil && !errors.As(err, &absent) {
+		return ErrStorageFailed{Operation: "read tenant quotas", Err: err}
+	}
+	if err != nil || record.Limits == nil {
+		entity.ComputeQuota.SetLimits(m.config.DefaultComputeQuota)
+		entity.NetworkQuota.SetLimits(m.config.DefaultNetworkQuota)
+		entity.StorageQuota.SetLimits(m.config.DefaultStorageQuota)
+		return nil
+	}
+	limits := record.Limits
+	entity.ComputeQuota.SetLimits(ComputeQuota{
+		MaxVMs:        limits.Compute.MaxVMs,
+		MaxContainers: limits.Compute.MaxContainers,
+		MaxVCPUs:      limits.Compute.MaxVCPUs,
+		MaxMemoryMB:   limits.Compute.MaxMemoryMB,
+		MaxDiskGB:     limits.Storage.MaxDiskGB,
+	})
+	entity.NetworkQuota.SetLimits(NetworkQuota{
+		MaxBridges:       limits.Network.MaxBridges,
+		MaxPorts:         limits.Network.MaxPorts,
+		MaxBandwidthMbps: limits.Network.MaxBandwidthMbps,
+	})
+	entity.StorageQuota.SetLimits(StorageQuota{
+		MaxVolumesGB: record.MaxVolumesGB,
+		MaxSnapshots: limits.Storage.MaxSnapshots,
+	})
+	return nil
+}
+
+// GetQuotas returns tenant quotas. With a quota store the limits are the
+// stored ones, or the configured defaults for a tenant that has none.
+func (m *Manager) GetQuotas(ctx context.Context, tenantID string) (*TenantQuotas, error) {
+	entity, err := m.loadTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.loadLimits(ctx, entity); err != nil {
 		return nil, err
 	}
 
@@ -761,7 +1024,7 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 		return ErrInvalidRequest{Reason: "quotas are required"}
 	}
 
-	entity, err := m.GetTenant(ctx, tenantID)
+	entity, err := m.loadTenant(ctx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -776,6 +1039,11 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 	entity.NetworkQuota.SetLimits(quotas.Network)
 	entity.StorageQuota.SetLimits(quotas.Storage)
 	entity.UpdatedAt = time.Now()
+
+	// The stored record first: limits the store refused are not in force.
+	if err := m.storeLimits(ctx, entity); err != nil {
+		return err
+	}
 
 	// Update cache
 	m.cache.Store(tenantID, entity)
@@ -794,7 +1062,7 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 // the page without the optional quota subsystem online.
 func (m *Manager) GetUsage(ctx context.Context, tenantID string) (*quota.TenantUsage, error) {
 	if m.usageTracker == nil {
-		if _, err := m.GetTenant(ctx, tenantID); err != nil {
+		if _, err := m.loadTenant(ctx, tenantID); err != nil {
 			return nil, err
 		}
 		return &quota.TenantUsage{TenantID: tenantID, Timestamp: time.Now()}, nil
@@ -826,7 +1094,7 @@ func (m *Manager) CheckQuota(ctx context.Context, tenantID string, resource quot
 		return m.quotaEnforcer.CheckQuota(ctx, tenantID, resource, amount)
 	}
 
-	entity, err := m.GetTenant(ctx, tenantID)
+	entity, err := m.loadTenant(ctx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -898,7 +1166,7 @@ func (m *Manager) RotateTenantDEKWithOptions(ctx context.Context, tenantID strin
 		return nil, ErrInvalidRequest{Reason: "DEK client is not configured"}
 	}
 
-	entity, err := m.GetTenant(ctx, tenantID)
+	entity, err := m.loadTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +1230,7 @@ func (m *Manager) GetTenantDEKStatus(ctx context.Context, tenantID string) (*DEK
 		return nil, ErrInvalidRequest{Reason: "DEK client is not configured"}
 	}
 
-	entity, err := m.GetTenant(ctx, tenantID)
+	entity, err := m.loadTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -1010,10 +1278,12 @@ func (m *Manager) GetTenantDEKStatus(ctx context.Context, tenantID string) (*DEK
 // Per-tenant barrier operations
 // ---------------------------------------------------------------------------
 
-// InitTenantBarrier explicitly initializes the per-tenant barrier for the
-// given tenant. This is useful when the automatic initialization during
-// CreateTenant was skipped or failed.
-func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+// InitTenantBarrier initializes the per-tenant barrier of the given tenant with
+// the operator's passphrase. The passphrase is refused when it is empty
+// (ErrBarrierPassphraseRequired) and is otherwise handed on byte for byte; the
+// manager derives, keeps and logs none. The slice stays the caller's, to clear
+// once the call returns.
+func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
@@ -1022,12 +1292,33 @@ func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string) error 
 		return ErrInvalidRequest{Reason: "tenant barrier client is not configured"}
 	}
 
+	if len(passphrase) == 0 {
+		return ErrBarrierPassphraseRequired{TenantID: tenantID}
+	}
+
 	// Verify tenant exists
-	if _, err := m.GetTenant(ctx, tenantID); err != nil {
+	if _, err := m.loadTenant(ctx, tenantID); err != nil {
 		return err
 	}
 
-	return m.initTenantBarrierInternal(ctx, tenantID)
+	req := &quicbaassdk.QRDBTenantBarrierInitRequest{
+		TenantID:   tenantID,
+		Passphrase: passphrase,
+	}
+
+	if err := m.tenantBarrierClient.TenantBarrierInit(ctx, req); err != nil {
+		return ErrBarrierOperationFailed{
+			TenantID:  tenantID,
+			Operation: "init",
+			Err:       err,
+		}
+	}
+
+	m.logger.Info("per-tenant barrier initialized",
+		slog.String("tenant_id", tenantID),
+	)
+
+	return nil
 }
 
 // UnsealTenantBarrier explicitly unseals a per-tenant barrier using the
@@ -1046,7 +1337,7 @@ func (m *Manager) UnsealTenantBarrier(ctx context.Context, tenantID string, key 
 	}
 
 	// Verify tenant exists
-	if _, err := m.GetTenant(ctx, tenantID); err != nil {
+	if _, err := m.loadTenant(ctx, tenantID); err != nil {
 		return err
 	}
 
@@ -1128,20 +1419,37 @@ func (m *Manager) BarrierManager() *barrier.Manager {
 	return m.barrierManager
 }
 
+// BarrierConfigured reports whether the manager has a tenant barrier client.
+// Without one it refuses every tenant barrier operation.
+func (m *Manager) BarrierConfigured() bool {
+	return m != nil && m.tenantBarrierClient != nil
+}
+
+// TenantKeyConfigured reports whether the manager can rotate and describe a
+// tenant's data encryption key: DEK isolation is enabled and there is a DEK
+// client. Otherwise it refuses both operations.
+func (m *Manager) TenantKeyConfigured() bool {
+	return m != nil && m.config.EnableDEKIsolation && m.dekClient != nil
+}
+
 // ---------------------------------------------------------------------------
 // Sync and cache operations
 // ---------------------------------------------------------------------------
 
-// Sync synchronizes manager state with external systems.
+// Sync synchronizes manager state with external systems. A usage counter
+// that could not be stored is returned as an error, after the remaining steps
+// have run.
 func (m *Manager) Sync(ctx context.Context) error {
 	m.logger.Info("synchronizing manager state")
 
 	// Sync usage tracker
+	var syncErr error
 	if m.usageTracker != nil {
 		if err := m.usageTracker.SyncAll(ctx); err != nil {
 			m.logger.Error("failed to sync usage tracker",
 				slog.Any("error", err),
 			)
+			syncErr = ErrStorageFailed{Operation: "sync usage", Err: err}
 		}
 	}
 
@@ -1153,6 +1461,10 @@ func (m *Manager) Sync(ctx context.Context) error {
 				slog.Int("count", cleaned),
 			)
 		}
+	}
+
+	if syncErr != nil {
+		return syncErr
 	}
 
 	m.logger.Info("manager state synchronized")
@@ -1247,6 +1559,34 @@ func (m *Manager) getFromIAM(ctx context.Context, id string) (*iam.Tenant, error
 	}
 
 	return tenant, nil
+}
+
+// isTenantAbsent reports whether an IAM Get error means that no tenant has
+// the ID: IAM holds none, or the ID is malformed, so none can have it. The
+// SDK transports answer with the SDK error or a gRPC status; the embedded
+// transport passes the server's error through, which the SDK exposes as
+// DatabaseError. An SDK code decides alone: the error it wraps is only its
+// cause.
+func isTenantAbsent(err error) bool {
+	switch sdkerrors.Code(err) {
+	case sdkerrors.CodeNotFound, sdkerrors.CodeInvalidInput:
+		return true
+	case sdkerrors.CodeUnknown:
+		// No SDK classification: the status or the server error decides.
+	default:
+		return false
+	}
+	if status.Code(err) == codes.NotFound {
+		return true
+	}
+	var serverErr *quicbaassdk.DatabaseError
+	if !quicbaassdk.IsDatabaseError(err, &serverErr) {
+		return false
+	}
+	// The SDK names no invalid-input database code, so its string is
+	// compared. The code's HTTP status is too wide: 400 also covers a missing
+	// tenant or user context, which says nothing about the tenant.
+	return serverErr.Code == quicbaassdk.ErrNotFound || serverErr.Code.String() == "invalid_input"
 }
 
 func (m *Manager) getFromIAMByName(ctx context.Context, name string) (*iam.Tenant, error) {
@@ -1361,26 +1701,5 @@ func (m *Manager) deleteTenantDEK(ctx context.Context, tenantID string) error {
 	if _, err := m.dekClient.DeleteTenantDEK(ctx, req); err != nil {
 		return err
 	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Per-tenant barrier internal methods
-// ---------------------------------------------------------------------------
-
-// initTenantBarrierInternal calls the SDK to initialize the per-tenant barrier.
-func (m *Manager) initTenantBarrierInternal(ctx context.Context, tenantID string) error {
-	req := &quicbaassdk.QRDBTenantBarrierInitRequest{
-		TenantID: tenantID,
-	}
-
-	if err := m.tenantBarrierClient.TenantBarrierInit(ctx, req); err != nil {
-		return ErrBarrierOperationFailed{
-			TenantID:  tenantID,
-			Operation: "init",
-			Err:       err,
-		}
-	}
-
 	return nil
 }

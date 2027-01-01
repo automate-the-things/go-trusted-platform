@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -357,5 +358,78 @@ func TestService_SignDigest_EmptyDigest(t *testing.T) {
 	}
 	if signer.signCalls != 0 {
 		t.Fatalf("signer must not be called for an invalid request (calls=%d)", signer.signCalls)
+	}
+}
+
+func TestCov964Service_SignDigest_CertUnavailable(t *testing.T) {
+	certErr := errors.New("cert store empty")
+	profile := remoteSignProfile("")
+	signer := &fakeDBKeySigner{signature: []byte("sig"), certErr: certErr}
+	svc := newSignService(t, profile, signer, boundEAB(profile), false)
+
+	_, err := svc.SignDigest(context.Background(), signRequest(t, svc, "", sha256Digest()))
+
+	var unavailable ErrCertUnavailable
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("expected ErrCertUnavailable, got %T: %v", err, err)
+	}
+	if !errors.Is(err, certErr) {
+		t.Fatalf("expected ErrCertUnavailable to unwrap to the store error, got %v", err)
+	}
+	if signer.lastCertRef != "Trusted Platform Secure Boot DB" {
+		t.Fatalf("certificate looked up by %q, want the profile db cn", signer.lastCertRef)
+	}
+}
+
+func TestCov964RemoteDBKeyRefs_NotConfigured(t *testing.T) {
+	withSecureBoot := func(sb map[string]interface{}) *entities.DeviceProfile {
+		return &entities.DeviceProfile{ID: 7, Config: map[string]interface{}{"secure-boot": sb}}
+	}
+	db := map[string]interface{}{"cn": "DB", "key-uri": "kms://platform/secureboot/db"}
+
+	tests := []struct {
+		name       string
+		profile    *entities.DeviceProfile
+		keyRef     string
+		wantReason string
+	}{
+		{"non-db key ref", remoteSignProfile(""), "kek", "only the db key"},
+		{"nil profile", nil, "db", "no platform config"},
+		{"no config", &entities.DeviceProfile{ID: 7}, "db", "no platform config"},
+		{"no secure-boot section", &entities.DeviceProfile{ID: 7, Config: map[string]interface{}{"hostname": "n1"}}, "db", "no secure-boot section"},
+		{"secure-boot does not decode", &entities.DeviceProfile{ID: 7, Config: map[string]interface{}{"secure-boot": "on"}}, "db", "did not decode"},
+		{"disabled", withSecureBoot(map[string]interface{}{"enabled": false, "db": db}), "db", "not enabled"},
+		{"local resign mode", withSecureBoot(map[string]interface{}{"enabled": true, "resign-mode": "local", "db": db}), "db", "resign-mode is not remote"},
+		{"no key uri", withSecureBoot(map[string]interface{}{"enabled": true, "resign-mode": "remote", "db": map[string]interface{}{"cn": "DB"}}), "", "no secure-boot db key-uri"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := remoteDBKeyRefs(tt.profile, tt.keyRef)
+			var notConfigured ErrRemoteSignNotConfigured
+			if !errors.As(err, &notConfigured) {
+				t.Fatalf("expected ErrRemoteSignNotConfigured, got %T: %v", err, err)
+			}
+			if !strings.Contains(notConfigured.Reason, tt.wantReason) {
+				t.Fatalf("expected reason containing %q, got %q", tt.wantReason, notConfigured.Reason)
+			}
+		})
+	}
+}
+
+func TestCov964RemoteDBKeyRefs_DefaultsToRemoteDB(t *testing.T) {
+	profile := &entities.DeviceProfile{ID: 7, Config: map[string]interface{}{
+		"secure-boot": map[string]interface{}{
+			"enabled": true,
+			"db":      map[string]interface{}{"cn": "DB", "key-uri": "kms://platform/secureboot/db"},
+		},
+	}}
+
+	keyURI, certCN, err := remoteDBKeyRefs(profile, "")
+	if err != nil {
+		t.Fatalf("an empty key ref and resign-mode must default to remote db signing: %v", err)
+	}
+	if keyURI != "kms://platform/secureboot/db" || certCN != "DB" {
+		t.Fatalf("unexpected refs: key=%q cn=%q", keyURI, certCN)
 	}
 }

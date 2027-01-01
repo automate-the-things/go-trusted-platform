@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
@@ -42,8 +43,12 @@ const (
 	ServicePXE          = "pxe"
 	ServiceLoadBalancer = "load-balancer"
 	ServiceNAT          = "nat"
-	// ServiceNAT64 is the stateful NAT64 translator (#601, ruling R6).
-	ServiceNAT64   = "nat64"
+	// ServiceNAT64 is the stateful NAT64 translator (#601).
+	ServiceNAT64 = "nat64"
+	// ServiceRIB is the one writer of kernel routes and rules
+	// (pkg/sdn/gateway/rib). EnabledServices enables it with a service that
+	// produces routes.
+	ServiceRIB     = "rib"
 	ServiceTunnels = "tunnels"
 	ServiceProxy   = "proxy"
 	// ServiceHostFW is the nftables host packet filter (#569).
@@ -54,11 +59,29 @@ const (
 	// It runs over the assembly's VPNRuntime; without one it is refused.
 	ServiceManagementVPN = "management-vpn"
 	// ServiceVPNWireGuard is the management VPN's WireGuard data plane, run
-	// by its own supervised `wireguard` process (ruling 942): it owns the
-	// hub device and serves VPNPlaneService. EnabledServices enables it with
-	// the management VPN when its data-planes offer wireguard (#1698).
+	// by its own supervised `wireguard` process, so the privilege to program
+	// the hub device stays out of the VPN process that faces the clients. It
+	// owns the hub device and serves VPNPlaneService. EnabledServices enables
+	// it with the management VPN when its data-planes offer wireguard (#1698).
 	ServiceVPNWireGuard = "vpn-wireguard"
+	// ServiceInspection is the inspection of a tenant's outbound TLS
+	// (docs/gateway-inspection/). It runs the backend the assembly injects;
+	// without one it is refused.
+	ServiceInspection = "inspection"
 )
+
+// routeProducers maps a service that produces routes to its producer.
+var routeProducers = map[string]rib.Producer{
+	ServiceTunnels: rib.Tunnels,
+	ServiceTransit: rib.BGP,
+}
+
+// RouteProducer returns the route producer a service is; ok is false for a
+// service that produces no routes.
+func RouteProducer(service string) (producer rib.Producer, ok bool) {
+	producer, ok = routeProducers[service]
+	return producer, ok
+}
 
 // Gateway manages the lifecycle and operations of a gateway node.
 type Gateway struct {
@@ -87,6 +110,13 @@ type Gateway struct {
 	// retained FHRP speaker still announcing, for one). They are not
 	// active, so the rollback does not see them; Stop finishes them.
 	cleanupPending []string
+
+	// leftRoutes removes what a predecessor's rib left while no enabled
+	// service produces routes; nil when the kernel held nothing.
+	leftRoutes *rib.RIB
+	// findLeftRoutes replaces the look into the kernel for such entries in
+	// tests; nil is kernelHasRIBEntries.
+	findLeftRoutes func() (bool, error)
 
 	// State
 	state     atomic.Uint32
@@ -221,7 +251,7 @@ func (g *Gateway) RegisterServiceHandler(handler ServiceHandler) error {
 // one whose rollback Stop fails, is recorded so that Stop finishes it. While
 // such cleanup is pending, the services started earlier (the host firewall
 // among them) and the pipeline stay up until Stop finishes the cleanup.
-func (g *Gateway) Start(ctx context.Context) error {
+func (g *Gateway) Start(ctx context.Context) (err error) {
 	if !g.state.CompareAndSwap(uint32(GatewayStateStopped), uint32(GatewayStateInitializing)) {
 		currentState := GatewayState(g.state.Load())
 		if currentState == GatewayStateRunning || currentState == GatewayStateInitializing {
@@ -251,6 +281,18 @@ func (g *Gateway) Start(ctx context.Context) error {
 			return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "fhrp-sweep", Cause: err}
 		}
 	}
+
+	// Without a route producer there is no rib service, and nothing else
+	// removes the routes and rules a crashed predecessor's rib left.
+	if err := g.startLeftRoutes(); err != nil {
+		g.state.Store(uint32(GatewayStateStopped))
+		return &ErrStartupFailed{GatewayID: g.config.ID, Phase: "route-sweep", Cause: err}
+	}
+	defer func() {
+		if err != nil {
+			g.stopLeftRoutes()
+		}
+	}()
 
 	// The base pipeline goes in before any service handler: every datapath
 	// service gates out of table 10, and handler iteration is map-random,
@@ -412,6 +454,8 @@ func (g *Gateway) Stop(ctx context.Context) error {
 	if !g.state.CompareAndSwap(uint32(currentState), uint32(GatewayStateStopping)) {
 		return &ErrInvalidState{Expected: currentState, Actual: GatewayState(g.state.Load())}
 	}
+
+	g.stopLeftRoutes()
 
 	// Close stop channel to signal shutdown
 	g.mu.Lock()
@@ -648,7 +692,7 @@ func (g *Gateway) LBService() (*loadbalancer.Service, bool) {
 func (g *Gateway) lbService() (*loadbalancer.Service, error) {
 	svc, ok := g.LBService()
 	if !ok {
-		return nil, &ErrServiceNotActive{Service: ServiceLoadBalancer}
+		return nil, g.serviceNotActive(ServiceLoadBalancer)
 	}
 	return svc, nil
 }
@@ -752,7 +796,7 @@ func (g *Gateway) NAT64Service() (*nat64.Service, bool) {
 func (g *Gateway) NAT64Status(ctx context.Context) (nat64.Health, error) {
 	svc, ok := g.NAT64Service()
 	if !ok {
-		return nat64.Health{}, &ErrServiceNotActive{Service: ServiceNAT64}
+		return nat64.Health{}, g.serviceNotActive(ServiceNAT64)
 	}
 	return svc.Health(), nil
 }
@@ -779,6 +823,20 @@ func (g *Gateway) ReconcileHostFW(ctx context.Context) error {
 		return &ErrServiceNotActive{Service: ServiceHostFW}
 	}
 	return svc.Reconcile(ctx)
+}
+
+// RouteOwner returns the running route owner, or the typed not-active error
+// when the rib service is not registered or not started.
+func (g *Gateway) RouteOwner() (*rib.RIB, error) {
+	b, ok := g.backend(ServiceRIB)
+	if !ok {
+		return nil, g.serviceNotActive(ServiceRIB)
+	}
+	owner, ok := b.(*ribBackend)
+	if !ok {
+		return nil, g.serviceNotActive(ServiceRIB)
+	}
+	return owner.RIB, nil
 }
 
 // BGPSpeaker returns the running transit BGP speaker, or false when the

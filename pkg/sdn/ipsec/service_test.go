@@ -405,3 +405,38 @@ func TestEVPNServiceEvictRejectsANonPeer(t *testing.T) {
 		t.Fatalf("Evict of no address = %v, want %v", err, config.ErrInvalidAddress)
 	}
 }
+
+func TestNewEVPNServiceRejectsConfig(t *testing.T) {
+	disabled := func(t *testing.T) *config.Config {
+		cfg := serviceConfig(t, "tunnel.crl")
+		cfg.Enabled = false
+		return cfg
+	}
+	noCRL := func(t *testing.T) *config.Config { return serviceConfig(t) }
+	noCert := func(t *testing.T) *config.Config { return serviceConfig(t, "tunnel.crl") }
+
+	for _, tt := range []struct {
+		name  string
+		cfg   func(*testing.T) *config.Config
+		field string
+		want  error
+	}{
+		{"not enabled", disabled, "", config.ErrNotEnabled},
+		{"no crl files", noCRL, "crl-files", config.ErrRequired},
+		{"no certificate file", noCert, "certificate-file", config.ErrRequired},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, err := NewEVPNService(tt.cfg(t), &fakeAdmitter{}, &fakeAnchor{}, nil)
+			if svc != nil || !errors.Is(err, tt.want) {
+				t.Fatalf("NewEVPNService = %v, %v; want %v", svc, err, tt.want)
+			}
+			if tt.field == "" {
+				return
+			}
+			var cfgErr *config.ConfigError
+			if !errors.As(err, &cfgErr) || cfgErr.Field != tt.field {
+				t.Fatalf("NewEVPNService error = %v, want a ConfigError on %q", err, tt.field)
+			}
+		})
+	}
+}

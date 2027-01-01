@@ -395,3 +395,40 @@ func TestRemoteSignContext_Ready(t *testing.T) {
 		t.Error("context with mac (no ek serial) should be ready")
 	}
 }
+
+// TestRemoteSignClient_HungServerTimesOut verifies that a round trip is
+// bounded also when the caller supplies an HTTP client without a timeout: a
+// control plane that never answers must fail the signature, not hang the
+// install.
+func TestRemoteSignClient_HungServerTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer ts.Close()
+	defer close(release)
+
+	client, err := newRemoteSignClient(completeContext(ts.URL, ts.Client()), logging.DefaultLogger())
+	if err != nil {
+		t.Fatalf("newRemoteSignClient: %v", err)
+	}
+	client.timeout = 50 * time.Millisecond
+
+	digest := sha256.Sum256([]byte("uki"))
+	done := make(chan error, 1)
+	go func() {
+		_, signErr := client.Sign(nil, digest[:], crypto.SHA256)
+		done <- signErr
+	}()
+	select {
+	case signErr := <-done:
+		if !errors.Is(signErr, context.DeadlineExceeded) {
+			t.Fatalf("Sign against a hung server: got %v, want a deadline error", signErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Sign against a hung server did not return")
+	}
+}

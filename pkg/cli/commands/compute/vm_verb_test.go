@@ -142,19 +142,47 @@ func TestVMVerb_JSONPrintsTheStatus(t *testing.T) {
 	}
 }
 
+// assertRefused checks err is the typed error for a verb the server refused
+// for vm-1 with the message "busy".
+func assertRefused(t *testing.T, err error, operation string) {
+	t.Helper()
+	var opErr ErrVMOperationFailed
+	if !errors.As(err, &opErr) || opErr.Operation != operation || opErr.ID != "vm-1" {
+		t.Fatalf("err = %T %v, want ErrVMOperationFailed for %s vm-1", err, err, operation)
+	}
+	if opErr.Err == nil || opErr.Err.Error() != "busy" {
+		t.Errorf("cause = %v, want busy", opErr.Err)
+	}
+}
+
 // A status the server marks unsuccessful is printed as an error, not a
-// success.
+// success, and makes the verb fail.
 func TestVMVerb_UnsuccessfulStatusPrintsTheMessage(t *testing.T) {
 	var force bool
 	for _, tc := range vmVerbCases(&rebootOptions{}, &force) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock, _ := tc.mock(&platformv1.Status{Success: false, Message: "busy"}, nil)
 			out, err := runCase(t, tc.verb, mock, cli.OutputFormatTable)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
+			assertRefused(t, err, tc.name)
 			if want := "[ERROR] Failed to " + tc.name + " VM: busy\n"; out != want {
 				t.Errorf("output = %q, want %q", out, want)
+			}
+
+			mock, _ = tc.mock(&platformv1.Status{}, nil)
+			out, err = runCase(t, tc.verb, mock, cli.OutputFormatTable)
+			var refused ErrVMOperationFailed
+			if !errors.As(err, &refused) || refused.Operation != tc.name {
+				t.Errorf("error = %v, want ErrVMOperationFailed for %s", err, tc.name)
+			}
+			if want := "[ERROR] Failed to " + tc.name + " VM: the server did not report success\n"; out != want {
+				t.Errorf("output without a message = %q, want %q", out, want)
+			}
+
+			mock, _ = tc.mock(&platformv1.Status{Success: false, Message: "busy"}, nil)
+			out, err = runCase(t, tc.verb, mock, cli.OutputFormatJSON)
+			assertRefused(t, err, tc.name)
+			if want := "{\n  \"success\": false,\n  \"message\": \"busy\"\n}\n"; out != want {
+				t.Errorf("json output = %q, want %q", out, want)
 			}
 		})
 	}
@@ -242,6 +270,43 @@ func TestVMVerbCommands_Shape(t *testing.T) {
 			if hasForce := cmd.Flags().Lookup("force") != nil; hasForce != (cmd.Name() == "reboot") {
 				t.Errorf("--force defined = %v", hasForce)
 			}
+		})
+	}
+}
+
+func TestRunStartStop_Embedded(t *testing.T) {
+	srv := &fakeComputeServer{}
+	flags, _ := embeddedFlags(srv, cli.OutputFormatTable)
+	if err := runStart(flags, "vm-4"); err != nil {
+		t.Fatalf("runStart: %v", err)
+	}
+	if srv.startReq.GetId() != "vm-4" {
+		t.Errorf("start got id %q, want vm-4", srv.startReq.GetId())
+	}
+	if err := runStop(flags, "vm-4", &stopOptions{force: true, timeout: 30}); err != nil {
+		t.Fatalf("runStop: %v", err)
+	}
+	if srv.stopReq.GetId() != "vm-4" || !srv.stopReq.GetForce() {
+		t.Errorf("stop got %+v, want a forced stop of vm-4", srv.stopReq)
+	}
+
+	failing := &fakeComputeServer{fail: true}
+	flags, _ = embeddedFlags(failing, cli.OutputFormatTable)
+	assertOperationFailed(t, runStart(flags, "vm-4"), "start")
+	assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
+}
+
+// TestRunStartStop_RefusedReplyFails: a start or stop the server answers
+// without success fails in every output format.
+func TestRunStartStop_RefusedReplyFails(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run("start/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStart(flags, "vm-4"), "start")
+		})
+		t.Run("stop/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
 		})
 	}
 }

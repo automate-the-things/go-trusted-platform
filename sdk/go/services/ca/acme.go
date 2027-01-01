@@ -55,7 +55,9 @@ type ACMEOrderStatus = upstream.ACMEOrderStatus
 // NewACMEClient creates an ACMEClient from ACMEClientParams. It refuses nil
 // params with ACMEErrInvalidConfiguration, and params without an account
 // signer or account storage with an error of its own.
-var NewACMEClient = upstream.NewACMEClient
+func NewACMEClient(params *ACMEClientParams) (*ACMEClient, error) {
+	return upstream.NewACMEClient(params)
+}
 
 // ACMEErrInvalidConfiguration is the error NewACMEClient returns for nil or
 // invalid ACMEClientParams.

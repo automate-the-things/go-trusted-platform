@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -91,6 +92,96 @@ func TestTenantMCP_CreateTenant_FlattensQuotasAndDecodes(t *testing.T) {
 	}
 	if tenant.GetUpdatedAt() != nil {
 		t.Errorf("an empty updated_at decoded to %v", tenant.GetUpdatedAt())
+	}
+}
+
+// TestTenantReply_CarriesVRF checks the VRF of a tenant_get and a tenant_list
+// reply; a reply without one reads as no VRF.
+func TestTenantReply_CarriesVRF(t *testing.T) {
+	tests := []struct {
+		name string
+		vrf  map[string]interface{} // nil leaves the field out
+		want *platformv1.TenantVRF
+	}{
+		{"with VRF", map[string]interface{}{"name": "vrf-acme", "l3vni": 50001}, &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}},
+		{"no VRF", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := tenantWireResult("active")
+			if tt.vrf != nil {
+				wire["vrf"] = tt.vrf
+			}
+			var calls []toolCall
+			conn := provisioningTestServer(t, map[string]interface{}{
+				"tenant_get":  wire,
+				"tenant_list": map[string]interface{}{"tenants": []interface{}{wire}, "total": 1},
+			}, &calls).Connection()
+
+			got := &platformv1.GetTenantResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
+				&platformv1.GetTenantRequest{TenantId: "t-1"}, got); err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if !proto.Equal(got.GetTenant().GetVrf(), tt.want) {
+				t.Errorf("GetTenant VRF = %v, want %v", got.GetTenant().GetVrf(), tt.want)
+			}
+
+			list := &platformv1.ListTenantsResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_ListTenants_FullMethodName,
+				&platformv1.ListTenantsRequest{}, list); err != nil {
+				t.Fatalf("ListTenants: %v", err)
+			}
+			if len(list.GetTenants()) != 1 || !proto.Equal(list.GetTenants()[0].GetVrf(), tt.want) {
+				t.Errorf("ListTenants = %v, want one tenant with VRF %v", list.GetTenants(), tt.want)
+			}
+		})
+	}
+}
+
+// TestTenantReply_IsolationClass checks the class of a tenant_get and a
+// tenant_list reply; a word the client does not know reads as no class.
+func TestTenantReply_IsolationClass(t *testing.T) {
+	tests := []struct {
+		name string
+		word interface{} // nil leaves the field out
+		want platformv1.TenantIsolationClass
+	}{
+		{"shared-network", "shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK},
+		{"dedicated-cluster", "dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER},
+		{"no class", nil, platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+		{"unknown word", "shared", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := tenantWireResult("active")
+			if tt.word != nil {
+				wire["isolation_class"] = tt.word
+			}
+			var calls []toolCall
+			conn := provisioningTestServer(t, map[string]interface{}{
+				"tenant_get":  wire,
+				"tenant_list": map[string]interface{}{"tenants": []interface{}{wire}, "total": 1},
+			}, &calls).Connection()
+
+			got := &platformv1.GetTenantResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
+				&platformv1.GetTenantRequest{TenantId: "t-1"}, got); err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if got.GetTenant().GetId() != "t-1" || got.GetTenant().GetIsolationClass() != tt.want {
+				t.Errorf("tenant = %+v, want t-1 with class %v", got.GetTenant(), tt.want)
+			}
+
+			list := &platformv1.ListTenantsResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_ListTenants_FullMethodName,
+				&platformv1.ListTenantsRequest{}, list); err != nil {
+				t.Fatalf("ListTenants: %v", err)
+			}
+			if len(list.GetTenants()) != 1 || list.GetTenants()[0].GetIsolationClass() != tt.want {
+				t.Errorf("tenants = %+v, want one with class %v", list.GetTenants(), tt.want)
+			}
+		})
 	}
 }
 
@@ -195,6 +286,29 @@ func TestTenantMCP_StatusOnlyReply(t *testing.T) {
 	}
 	if !resp.GetStatus().GetSuccess() || resp.GetStatus().GetMessage() != "synced 3" {
 		t.Errorf("status = %+v", resp.GetStatus())
+	}
+}
+
+// TestTenantMCP_CreateTenant_CarriesIsolationClass sends the class as the word
+// the tool takes; a number that names none is sent for the tool to refuse.
+func TestTenantMCP_CreateTenant_CarriesIsolationClass(t *testing.T) {
+	for _, tt := range []struct {
+		class platformv1.TenantIsolationClass
+		want  interface{}
+	}{
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil},
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, "shared-network"},
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, "dedicated-cluster"},
+		{platformv1.TenantIsolationClass(99), "99"},
+	} {
+		args, err := mcpArgBuilders[platformv1.TenantService_CreateTenant_FullMethodName](
+			&platformv1.CreateTenantRequest{Name: "acme", IsolationClass: tt.class})
+		if err != nil {
+			t.Fatalf("%v: %v", tt.class, err)
+		}
+		if got := args["isolation_class"]; got != tt.want {
+			t.Errorf("%v: isolation_class = %v, want %v", tt.class, got, tt.want)
+		}
 	}
 }
 

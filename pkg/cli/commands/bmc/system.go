@@ -15,12 +15,12 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
@@ -77,14 +77,24 @@ func runSystemInfo(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 
 	url := buildURL(flags.serverURL, flags.profileID, "system-info")
 
-	var resp systemInfoResponse
-	if err := doGet(ctx, client, url, &resp); err != nil {
+	var info bmc.SystemInfo
+	if err := doGet(ctx, client, url, &info); err != nil {
 		return err
+	}
+	resp := systemInfoResponse{
+		ProfileID:    flags.profileID,
+		Manufacturer: info.Manufacturer,
+		Model:        info.Product,
+		SerialNumber: info.SerialNumber,
+		BIOSVersion:  info.BIOSVersion,
+		BMCVersion:   info.FirmwareVersion,
+		PowerState:   string(info.PowerState),
+		Health:       info.Health,
 	}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:       %s\n", resp.ProfileID)

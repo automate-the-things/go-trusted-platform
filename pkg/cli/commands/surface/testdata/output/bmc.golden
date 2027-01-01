@@ -1,7 +1,7 @@
 # Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
-# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/bmc.
+# The field names and types of each result platformctl prints with --output json and --output yaml from package pkg/cli/commands/bmc.
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
-# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
 print []pkg/cli/commands/bmc.sensorReading
 print []sdk/go/services/bmc.User
@@ -13,8 +13,11 @@ print pkg/cli/commands/bmc.mediaActionResponse
 print pkg/cli/commands/bmc.mediaStatusResponse
 print pkg/cli/commands/bmc.powerActionResponse
 print pkg/cli/commands/bmc.powerStatusResponse
+print pkg/cli/commands/bmc.profileMACResponse
 print pkg/cli/commands/bmc.provisionResponse
+print pkg/cli/commands/bmc.provisionStatusResponse
 print pkg/cli/commands/bmc.sensorsResponse
+print pkg/cli/commands/bmc.standaloneBootDeviceResponse
 print pkg/cli/commands/bmc.systemInfoResponse
 print pkg/cli/commands/bmc.userActionResponse
 print sdk/go/services/bmc.CertificateInfo
@@ -30,8 +33,11 @@ result pkg/cli/commands/bmc.mediaActionResponse: pkg/cli/commands/bmc.mediaActio
 result pkg/cli/commands/bmc.mediaStatusResponse: pkg/cli/commands/bmc.mediaStatusResponse
 result pkg/cli/commands/bmc.powerActionResponse: pkg/cli/commands/bmc.powerActionResponse
 result pkg/cli/commands/bmc.powerStatusResponse: pkg/cli/commands/bmc.powerStatusResponse
+result pkg/cli/commands/bmc.profileMACResponse: pkg/cli/commands/bmc.profileMACResponse
 result pkg/cli/commands/bmc.provisionResponse: pkg/cli/commands/bmc.provisionResponse
+result pkg/cli/commands/bmc.provisionStatusResponse: pkg/cli/commands/bmc.provisionStatusResponse
 result pkg/cli/commands/bmc.sensorsResponse: pkg/cli/commands/bmc.sensorsResponse
+result pkg/cli/commands/bmc.standaloneBootDeviceResponse: pkg/cli/commands/bmc.standaloneBootDeviceResponse
 result pkg/cli/commands/bmc.systemInfoResponse: pkg/cli/commands/bmc.systemInfoResponse
 result pkg/cli/commands/bmc.userActionResponse: pkg/cli/commands/bmc.userActionResponse
 result sdk/go/services/bmc.CertificateInfo: sdk/go/services/bmc.CertificateInfo
@@ -84,10 +90,22 @@ type pkg/cli/commands/bmc.powerStatusResponse
   profile_id string
   power_state string
 
+type pkg/cli/commands/bmc.profileMACResponse
+  profile_id string
+  macs array of string
+
 type pkg/cli/commands/bmc.provisionResponse
   profile_id string
   status string
   message string omitempty
+
+type pkg/cli/commands/bmc.provisionStatusResponse
+  profile_id string
+  provision_id string
+  status string
+  message string omitempty
+  started_at string(time)
+  updated_at string(time)
 
 type pkg/cli/commands/bmc.sensorReading
   name string
@@ -98,6 +116,10 @@ type pkg/cli/commands/bmc.sensorReading
 type pkg/cli/commands/bmc.sensorsResponse
   profile_id string
   sensors array of pkg/cli/commands/bmc.sensorReading
+
+type pkg/cli/commands/bmc.standaloneBootDeviceResponse
+  profile_id string
+  device string
 
 type pkg/cli/commands/bmc.systemInfoResponse
   profile_id string

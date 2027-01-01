@@ -54,7 +54,9 @@ Both serving paths therefore walk the requested path from the deepest segment
 up, looking for a sibling `__placeholder__/index.html`
 (`findPlaceholderFallback` for the embedded FS, `findPlaceholderFallbackFS` for
 disk), and serve that so the client component can hydrate and read the real ID
-out of the URL.
+out of the URL. At each segment they first keep the segments after it, so
+`devices/bmc/7/users` finds `devices/bmc/__placeholder__/users/index.html`,
+and only then drop them and try `devices/bmc/__placeholder__/index.html`.
 
 Without this, a request for a detail page would fall through to `/index.html`
 and the browser would show the start page instead.
@@ -74,8 +76,8 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 |---|---|
 | **A separately deployed frontend service** | Two artifacts, two TLS identities, a real CORS boundary, and an install path that cannot be a single ISO. |
 | **Server-side rendering** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. A static export needs no runtime. |
-| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEB` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
-| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEB=1` gives it. Both modes exist because both deployments exist. |
+| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEBUI` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
+| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEBUI=1` gives it. Both modes exist because both deployments exist. |
 | **Serving the SPA shell for every miss** | REST clients would receive HTML for a mistyped endpoint. §2.2. |
 | **Serving `/index.html` for unmatched dynamic routes** | The browser would show the start page instead of the detail page. §2.1. |
 | **Mounting the OCI distribution API under `/api/v1`** | The distribution specification mandates `/v2/` at the host root; under `/api/v1` a `docker pull` against the registry fails. It is registered on the root router before the API subrouter. |
@@ -102,6 +104,7 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 | **Certificate hot reload** | `pkg/bootstrap.CertReloader` | this repo, separate feature |
 | **WebAuthn service** | `pkg/webservice/v1/...` registry-wired; the credential model is IAM's — [`docs/iam/`](../iam/) | this repo, separate feature |
 | **Everything under `/api/v1/<service>`** | each service's own feature folder | this repo, separate features |
+| **The health probes** | `pkg/api/healthprobe` — [`docs/health/`](../health/) | this repo, separate feature |
 | **The OCI `/v2` surface** | `pkg/webservice/v1/rest/registry` — [`docs/registry/`](../registry/) | this repo, separate feature |
 | **The ISO installer that lays down `public_html`** | `pkg/installer/` | this repo, separate feature |
 
@@ -135,8 +138,8 @@ its own.
               │                    │                    │
               ▼                    ▼                    ▼
    pkg/webserver/embed/dist   public_html/     public_html.tar.gz
-   (make build WITH_WEB=1,    (copied by the   (platformctl iso
-    tag platform_web)          operator)        create --webui)
+   (make build WITH_WEBUI=1,  (copied by the   (platformctl iso
+    tag webui)                 operator)        create --webui)
               │                    │                    │
               ▼                    ▼                    ▼
    compiled into the binary   served from disk   installed to
@@ -146,6 +149,10 @@ its own.
 `make swagger` and `make swagger-ui` write the OpenAPI document and the Swagger
 UI to `public_html/swagger/`. The embed path does not include them.
 
+A build with the `webui` tag and no `dist/index.html` does not compile, so a
+binary with the tag always has a console to serve. A build without the tag
+serves from disk.
+
 ### 5.2 A request arriving at the web server
 
 1. **Listener.** Plain HTTP on `port` (a redirect to the TLS port);
@@ -153,14 +160,19 @@ UI to `public_html/swagger/`. The embed path does not include them.
    same port number**. ALPN is `["h3", "h2", "http/1.1"]`; every response
    of the TLS listeners carries `Alt-Svc: h3=":<tls-port>"; ma=86400`. Each TCP listener is capped at
    `max-connections` when set (always on the `edge` and `provisioning`
-   surfaces). **Residual risk:**
+   surfaces, where the default is 4096). Those two surfaces also limit request
+   headers to 64 KiB unless `max-header-bytes` says otherwise. On every surface
+   `read-timeout`, `write-timeout` and `idle-timeout` default to 5, 30 and 120
+   seconds. **Residual risk:**
    the cap counts TCP connections only; QUIC connections over UDP are not
    counted (quic-go exposes no server-side connection cap), so both
    surfaces bound each HTTP/3 connection to 100 streams instead, and the
    per-source rate limit still applies to every request.
-2. **Rate limit**, when configured (always on the `edge` and `provisioning`
-   surfaces): a per-source
+2. **Rate limit**, when configured: a per-source
    token bucket (`pkg/security/ratelimit`) answers `429` before any handler.
+   The `edge` and `provisioning` surfaces have one by default, 50 requests a
+   second with a burst of 100. A `rate-limit` block replaces it, and
+   `requests-per-second: 0` in that block turns it off.
 3. **CORS** middleware, when `cors:` is configured — globally, and/or per
    virtual host.
 4. **Virtual hosts** — registered **before every path route**, each
@@ -168,16 +180,24 @@ UI to `public_html/swagger/`. The embed path does not include them.
    wildcard by one label; `hostSetMatcher`), each either the static handler
    for its directory or the unauthenticated proxy. A virtual host owns its
    Host entirely: a request for it never falls through to this server's own
-   API or console, on any surface.
+   API routes, on any surface. In a binary with an embedded console, every
+   static virtual host serves that console, not its own directory.
 5. **The surface** (`surface: full`, the default):
+   - `/health`, `/health/live`, `/health/ready` — the unauthenticated health
+     probes, on the root router ([`docs/health/`](../health/)).
    - `/v2/...` — the OCI distribution surface, on the root router, only when
      the handler registry supplies a backend; every route behind the v1
      router's caller gate and admin chain (`RegisterRootRoutes`). A
      mount that cannot be gated is a startup failure, not a degraded node.
    - `/v1/ca/bootstrap` — the canonical trust-bootstrap bundle.
    - `/api/v1/...` — the API subrouter; 31 route groups registered in a
-     fixed order, each degrading to a recorded "unconfigured" state rather
-     than vanishing.
+     fixed order. When a service is not configured, some groups (CA, DNS and
+     compute, for example) answer `503` and are listed as unconfigured at
+     `/api/v1/platform/service-registry`. The others (WebAuthn, ACME and TPM,
+     for example) mount no route, and a request gets the JSON `404`.
+     `/api/v1/capabilities` lists what the mounted route table offers.
+     The `/api/v1/quicbaas/...` routes are placeholders with no backend behind
+     them, and that list reports them as blocked on integration.
    - Everything else — the global static handler for `home` / `index`.
 
    **`surface: edge`** mounts none of that. A public edge listener
@@ -191,18 +211,20 @@ UI to `public_html/swagger/`. The embed path does not include them.
    unknown `surface` value refuses to start (`ErrUnknownSurface`).
 
    **`surface: provisioning`** mounts only the unauthenticated
-   boot-time `GET /api/v1/devices/config` and the plaintext redirect. Every
+   boot-time `GET /api/v1/platform/devices/config` and the plaintext redirect. Every
    other path gets the unknown-route `404`, and no other surface mounts that
    route. Its address is its trust boundary. Startup refuses the listener
    unless `bind-host` is an IP literal inside the provisioning zone that
    `sdn.environment` numbers (`ErrProvisioningBindHostOutsideZone` and its
-   siblings in `pkg/webservice/provisioning.go`). It takes the edge limits and
-   registers no virtual hosts. Without a device-profile service it would mount
+   siblings in `pkg/webservice/provisioning.go`). It also refuses a
+   provisioning listener that has no `tls-port` or that names virtual hosts.
+   The listener takes the edge limits. Without a device-profile service it would mount
    nothing, and it refuses to start (`ErrProvisioningSurfaceEmpty`).
 
 Static serving resolves in this order: rewrite rules → exact file → directory
 index → non-SPA exclusion (JSON or plain 404) → `__placeholder__` fallback →
-SPA index → 404.
+SPA index → 404. The embedded console differs in one point: a directory
+without an index file answers 404 at once.
 
 ### 5.3 A login
 
@@ -220,6 +242,11 @@ signature and expiry on each protected route (§6.2).
 when `certificate.acme.cross-sign` is configured — not from files on disk.
 When a certificate is present, `bootstrap.CertReloader` is installed as
 `GetCertificate`, so rotation happens without a restart.
+
+The listener accepts TLS 1.3 only. It asks for a client certificate but does
+not require one: a browser without a certificate connects as usual, and a
+certificate that is presented must chain to the platform's CAs or the
+handshake fails.
 
 **The plain-HTTP listener on `port` is a redirect to `tls-port`** and mounts
 nothing else: a request for the console or the API in the clear is
@@ -240,29 +267,36 @@ is fixed (`Router.authMiddleware`):
 
 1. **Broker platform-token validator** when `jwt.platform-token.enabled` — the
    pure-validator inbound path. Verifies the signature against the broker JWKS
-   by `kid`, checks `iss`/`aud`/`exp`, optionally binds a presented DPoP proof
+   by `kid`, checks `iss`/`aud`/`exp`, binds the DPoP proof
    to the token's `cnf.jkt`, and maps `scp` → RBAC and `tenant_id` → row-level
-   security.
+   security. A request without a DPoP proof is refused unless `allow-bearer`
+   is set.
 2. **Locally minted JWT handler** otherwise.
 
 The WebAuthn handler is not a candidate: its `Verify` authenticates nothing.
 
 Same statement as the rest of the platform: **this is a broker-token validator,
 not a token-authorization decision point.** It enforces the `scp` claim
-offline; `authz-mode: online` / `hybrid` add RFC 7662 introspection for
-liveness and revocation, which is still asking the broker rather than deciding
-locally. Embedded OPA (`pkg/policy/opa`) is used elsewhere in the platform —
+itself. `authz-mode: hybrid`, the default, and `online` add RFC 7662
+introspection for liveness and revocation, which is still asking the broker
+rather than deciding locally. Both need `introspection-url`; `offline` does
+without the check. Embedded OPA (`pkg/policy/opa`) is used elsewhere in the platform —
 workload admission, attestation evidence, proxy authz
 ([`docs/proxy/`](../proxy/)) — and **is not in this server's request path**.
 
 The locally minted JWT, issued by a WebAuthn login, is the alternative for
-deployments with no broker.
+deployments with no broker. With `jwt.platform-token.enabled` the server
+registers no WebAuthn login, because the broker validator would refuse the token
+that the login returns.
 
 ### 6.3 Session lifetime
 
 A locally minted token is valid for `webservices[].jwt.expiration` **minutes**,
 default **60** (`pkg/webservice/v1/jwt/service.go`). `/api/v1/login/refresh`
-exchanges a valid token for a new one.
+exchanges a valid token for a new one when the token names a platform user (the
+`uid` claim). A session from a WebAuthn login carries no `uid`, so the refresh
+answers `401` and the client logs in again
+([`docs/auth/architecture.md`](../auth/architecture.md)).
 
 ### 6.4 The rest
 
@@ -280,12 +314,12 @@ exchanges a valid token for a new one.
    the configured root; on the embedded path the FS is a `fs.Sub` of the
    compiled `dist/`. Directories outside the root are not reachable through
    either path.
-5. **The embedded bundle is part of the binary.** With `WITH_WEB=1` a
+5. **The embedded bundle is part of the binary.** With `WITH_WEBUI=1` a
    measurement of the binary covers the UI. Serving from `public_html` on disk
    leaves the UI outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing
-   virtual-host directory and writes a templated placeholder `index.html`. A
-   typo in `home` produces a working "Welcome to …" page rather than an error.
+   virtual-host directory and writes a placeholder index file where none
+   exists. A typo in a virtual host's `home` produces a working "Welcome to …" page rather than an error.
 
 ## 7. What this feature deliberately does not do
 

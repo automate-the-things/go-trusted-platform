@@ -16,7 +16,7 @@ package quic
 // PIV wire support for the QUIC transport.
 //
 // The PIV sub-operations multiplex under OpPIVCategory (0x9B). The daemon
-// dispatcher (pkg/api/daemon/phase35_quic.go::pivQUICDispatch) decodes each
+// dispatcher (pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::pivQUICDispatch) decodes each
 // request into a quicwire.PIV*Req struct and answers with a quicwire.PIV*Resp
 // struct, which carries the key algorithm as a string rather than the
 // PIVAlgorithm enum.

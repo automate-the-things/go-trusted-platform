@@ -27,6 +27,7 @@ import (
 	switchmgmt "github.com/jeremyhahn/go-trusted-platform/pkg/switch"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/switchwire"
 )
 
 const requestTimeout = 30 * time.Second
@@ -81,6 +82,11 @@ func (h *Handlers) ListPorts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A nil list is written as a null payload, which a client cannot tell
+	// from an absent one: no ports is an empty list.
+	if ports == nil {
+		ports = []*switchwire.PortStatus{}
+	}
 	h.responseWriter.Success200(w, r, ports)
 }
 

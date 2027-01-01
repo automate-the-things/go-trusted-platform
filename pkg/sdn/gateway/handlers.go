@@ -16,18 +16,26 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/firewall"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
@@ -67,6 +75,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceNAT64:         buildNAT64,
 	ServiceHostFW:        buildHostFW,
 	ServiceFHRP:          buildFHRP,
+	ServiceRIB:           buildRIB,
 	ServiceTunnels:       buildTunnels,
 	ServiceOverlay:       buildOverlay,
 	ServiceTransit:       buildTransit,
@@ -75,6 +84,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceDHCP:          buildDHCP,
 	ServicePXE:           buildPXE,
 	ServiceEdge:          buildEdge,
+	ServiceInspection:    buildInspection,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
@@ -139,6 +149,9 @@ type backedServiceHandler struct {
 	// retained is a service whose Start failed but which still has
 	// cleanup outstanding; nil when there is none.
 	retained backedService
+	// startErr is why the last Start failed; nil once the service starts or
+	// is stopped.
+	startErr error
 }
 
 // releasePendingService is implemented by a backedService that can be left
@@ -176,6 +189,12 @@ func (h *backedServiceHandler) Start(ctx context.Context) error {
 	if h.svc != nil {
 		return &ErrServiceAlreadyActive{Service: h.name}
 	}
+	h.startErr = h.startLocked(ctx)
+	return h.startErr
+}
+
+// startLocked builds and starts the service. Callers hold h.mu.
+func (h *backedServiceHandler) startLocked(ctx context.Context) error {
 	svc := h.retained
 	if svc == nil {
 		built, err := h.build(h.gateway)
@@ -200,6 +219,7 @@ func (h *backedServiceHandler) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	h.startErr = nil
 	if h.svc == nil {
 		if h.retained == nil {
 			return &ErrServiceNotActive{Service: h.name}
@@ -224,11 +244,16 @@ func (h *backedServiceHandler) IsActive() bool {
 	return h.svc != nil && h.svc.Active()
 }
 
+// Health is nil while the service runs and is healthy. After a failed Start it
+// is that failure, so a caller learns why the service is down.
 func (h *backedServiceHandler) Health() error {
 	h.mu.Lock()
-	svc := h.svc
+	svc, startErr := h.svc, h.startErr
 	h.mu.Unlock()
 
+	if startErr != nil {
+		return startErr
+	}
 	if svc == nil || !svc.Healthy() {
 		return &ErrServiceNotActive{Service: h.name}
 	}
@@ -322,6 +347,18 @@ func (g *Gateway) backend(name string) (backedService, bool) {
 		return nil, false
 	}
 	return svc, true
+}
+
+// serviceNotActive is the refusal for a service backend does not return. A
+// name with no registered handler is a section this gateway's configuration
+// does not enable or does not host in this process, so the refusal says it is
+// not configured; a refused or unstarted section is configured and only not
+// running.
+func (g *Gateway) serviceNotActive(name string) error {
+	g.mu.RLock()
+	_, registered := g.serviceHandlers[name]
+	g.mu.RUnlock()
+	return &ErrServiceNotActive{Service: name, NotConfigured: !registered}
 }
 
 // ----------------------------------------------------------------------------
@@ -604,6 +641,278 @@ func buildHostFW(g *Gateway) (backedService, error) {
 	return hostFWBackend{svc}, nil
 }
 
+// ribBackend adapts *rib.RIB.
+type ribBackend struct {
+	*rib.RIB
+	active atomic.Bool
+	// starts counts the starts: each one knows no registered producer.
+	starts atomic.Uint64
+}
+
+func (b *ribBackend) Start(context.Context) error {
+	if err := b.RIB.Start(); err != nil {
+		b.Close()
+		return err
+	}
+	b.starts.Add(1)
+	b.active.Store(true)
+	return nil
+}
+
+// Stop leaves the routes in the kernel, where the next start adopts them.
+func (b *ribBackend) Stop(context.Context) error {
+	b.active.Store(false)
+	b.Close()
+	return nil
+}
+
+func (b *ribBackend) Active() bool { return b.active.Load() }
+
+func (b *ribBackend) Healthy() bool { return b.Active() }
+
+// buildRIB builds the route owner for the producers the configuration
+// enables, those this process does not host included: rib removes the routes
+// of every other one at its start.
+func buildRIB(g *Gateway) (backedService, error) {
+	var producers []rib.Producer
+	for _, service := range g.config.EnabledServices() {
+		if p, ok := RouteProducer(service); ok {
+			producers = append(producers, p)
+		}
+	}
+	owner, err := g.newRIB(producers...)
+	if err != nil {
+		return nil, &ErrServiceStartFailed{Service: ServiceRIB, Cause: err}
+	}
+	return &ribBackend{RIB: owner}, nil
+}
+
+// newRIB returns a rib on this gateway's record for the given producers.
+func (g *Gateway) newRIB(producers ...rib.Producer) (*rib.RIB, error) {
+	host := g.config.hostRuntime()
+	cfg := rib.Config{RecordPath: host.RIBRecord, Logger: host.Logger}
+	for _, p := range producers {
+		producer := rib.ProducerConfig{Producer: p}
+		if p == rib.BGP && g.config.BGP != nil {
+			producer.RestartTime = time.Duration(g.config.BGP.GracefulRestartTime) * time.Second
+		}
+		cfg.Producers = append(cfg.Producers, producer)
+	}
+	return rib.New(cfg)
+}
+
+// sweepsLeftRoutes reports whether this process removes the routes and rules
+// a predecessor's rib left: only a gateway without a rib service does, in its
+// single process or in the supervisor parent. A child leaves it to the parent.
+func (g *Gateway) sweepsLeftRoutes() bool {
+	if slices.Contains(g.config.EnabledServices(), ServiceRIB) {
+		return false
+	}
+	return g.supervises(ServiceRIB) || len(g.config.HostedServices) == 0
+}
+
+// startLeftRoutes runs a rib for the routes and rules a predecessor's rib left
+// when no enabled service produces any. No producer registers with it, so it
+// removes each one's entries at the deadline in the record, and its timer
+// comes back for a deadline that is still to come. Without such an entry in
+// the kernel it starts nothing and writes no record.
+func (g *Gateway) startLeftRoutes() error {
+	if !g.sweepsLeftRoutes() {
+		return nil
+	}
+	host := g.config.hostRuntime()
+	find := g.findLeftRoutes
+	if find == nil {
+		find = kernelHasRIBEntries
+	}
+	left, err := find()
+	if err != nil {
+		// A gateway that uses no routes of rib does not depend on them.
+		host.Logger.Error("gateway: routes and rules left by rib not looked up", slog.Any("error", err))
+		return nil
+	}
+	if !left {
+		return nil
+	}
+	if host.RIBRecord != "" {
+		// The supervisor makes the directory only with its first child.
+		if err := os.MkdirAll(filepath.Dir(host.RIBRecord), 0o700); err != nil {
+			return fmt.Errorf("create the directory of the rib record: %w", err)
+		}
+	}
+	owner, err := g.newRIB(rib.Tunnels, rib.BGP)
+	if err != nil {
+		return err
+	}
+	if err := owner.Start(); err != nil {
+		owner.Close()
+		return err
+	}
+	host.Logger.Info("gateway: no route producer is configured, removing the routes and rules rib left at their deadlines")
+	g.mu.Lock()
+	g.leftRoutes = owner
+	g.mu.Unlock()
+	return nil
+}
+
+// stopLeftRoutes ends the removal startLeftRoutes began. What is not yet
+// removed stays in the kernel and in the record for the next start.
+func (g *Gateway) stopLeftRoutes() {
+	g.mu.Lock()
+	owner := g.leftRoutes
+	g.leftRoutes = nil
+	g.mu.Unlock()
+	if owner != nil {
+		owner.Close()
+	}
+}
+
+// ribDumpAttempts is how often a kernel dump that a change interrupted is read.
+const ribDumpAttempts = 5
+
+// kernelHasRIBEntries reports whether the kernel holds a route or a rule with
+// the protocol number of a rib producer.
+func kernelHasRIBEntries() (bool, error) {
+	// The numbers rib marks the entries of tunnels and bgp with
+	// (pkg/sdn/gateway/rib/producers.go).
+	marked := func(protocol int) bool { return protocol == 240 || protocol == 241 }
+
+	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+		var routes []netlink.Route
+		var err error
+		for range ribDumpAttempts {
+			routes, err = netlink.RouteListFiltered(family,
+				&netlink.Route{Table: unix.RT_TABLE_UNSPEC}, netlink.RT_FILTER_TABLE)
+			if !errors.Is(err, netlink.ErrDumpInterrupted) {
+				break
+			}
+		}
+		if err != nil {
+			return false, fmt.Errorf("list routes: %w", err)
+		}
+		if slices.ContainsFunc(routes, func(r netlink.Route) bool { return marked(int(r.Protocol)) }) {
+			return true, nil
+		}
+	}
+	var rules []netlink.Rule
+	var err error
+	for range ribDumpAttempts {
+		if rules, err = netlink.RuleList(netlink.FAMILY_ALL); !errors.Is(err, netlink.ErrDumpInterrupted) {
+			break
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("list rules: %w", err)
+	}
+	return slices.ContainsFunc(rules, func(r netlink.Rule) bool { return marked(int(r.Protocol)) }), nil
+}
+
+// hostedRoutePoll is how often a producer looks for a new start of a rib
+// service in its own process.
+const hostedRoutePoll = time.Second
+
+// hostedRoutes is the tunnels producer's way to the rib service of the same
+// gateway.
+type hostedRoutes struct {
+	gateway *Gateway
+
+	mu      sync.Mutex
+	backend *ribBackend
+	starts  uint64
+	session uint64
+}
+
+// WaitSession implements tunnel.RouteOwner: every start of the service is a
+// session.
+func (h *hostedRoutes) WaitSession(ctx context.Context, after uint64) (uint64, error) {
+	for {
+		session, err := h.current()
+		if err == nil && session > after {
+			return session, nil
+		}
+		if err != nil && after == 0 {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, errors.Join(ctx.Err(), err)
+		case <-time.After(hostedRoutePoll):
+		}
+	}
+}
+
+func (h *hostedRoutes) current() (uint64, error) {
+	service, ok := h.gateway.backend(ServiceRIB)
+	backend, isRIB := service.(*ribBackend)
+	if !ok || !isRIB || !backend.Active() {
+		return 0, h.gateway.serviceNotActive(ServiceRIB)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if starts := backend.starts.Load(); h.backend != backend || h.starts != starts {
+		h.backend, h.starts = backend, starts
+		h.session++
+	}
+	return h.session, nil
+}
+
+func (h *hostedRoutes) owner() (*rib.RIB, error) {
+	owner, err := h.gateway.RouteOwner()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", tunnel.ErrRouteOwnerUnavailable, err)
+	}
+	return owner, nil
+}
+
+func (h *hostedRoutes) Register(context.Context) error {
+	owner, err := h.owner()
+	if err != nil {
+		return err
+	}
+	return owner.Register(rib.Tunnels)
+}
+
+func (h *hostedRoutes) SyncRoutes(_ context.Context, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	owner, err := h.owner()
+	if err != nil {
+		return nil, err
+	}
+	return owner.SyncRoutes(rib.Tunnels, table, routes, rules)
+}
+
+func (h *hostedRoutes) AddRoutes(_ context.Context, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	owner, err := h.owner()
+	if err != nil {
+		return nil, err
+	}
+	return owner.AddRoutes(rib.Tunnels, routes, rules)
+}
+
+func (h *hostedRoutes) WithdrawRoutes(_ context.Context, keys []rib.RouteKey, rules []rib.Rule) error {
+	owner, err := h.owner()
+	if err != nil {
+		return err
+	}
+	return owner.WithdrawRoutes(rib.Tunnels, keys, rules)
+}
+
+func (h *hostedRoutes) EndOfSync(context.Context) error {
+	owner, err := h.owner()
+	if err != nil {
+		return err
+	}
+	return owner.EndOfSync(rib.Tunnels)
+}
+
+// Stopped tells rib that the tunnels service stops as planned.
+func (h *hostedRoutes) Stopped(context.Context) error {
+	owner, err := h.owner()
+	if err != nil {
+		return err
+	}
+	return owner.Stopped(rib.Tunnels)
+}
+
 // fhrpAddressOwner reports whether the group runs at the address-owner
 // priority 255; priority 0 means the RFC default 100, not the owner.
 func fhrpAddressOwner(grp fhrp.GroupConfig) bool {
@@ -716,7 +1025,8 @@ type TunnelManager interface {
 	// Uplinks reports the policy-routing state of the uplinks tunnels are
 	// pinned to; empty when the deployment routes through the main table.
 	Uplinks() []tunnel.UplinkStatus
-	Close() error
+	// Close removes what is left. The deadline of ctx holds for all of it.
+	Close(ctx context.Context) error
 }
 
 // UplinkManager is the routing-uplink surface the tunnels service drives.
@@ -726,13 +1036,28 @@ type TunnelManager interface {
 // rule it installed.
 type UplinkManager interface {
 	EnsureUplink(ctx context.Context, config tunnel.UplinkConfig) error
-	Close() error
+	Close(ctx context.Context) error
 }
+
+// routeSource is the part of an UplinkManager that hands its routes to the
+// route owner. *tunnel.UplinkManager implements it.
+type routeSource interface {
+	// EndOfSync says that the configured set is whole.
+	EndOfSync(ctx context.Context) error
+	// RoutesErr says why the kernel does not have the whole set, or nil.
+	RoutesErr() error
+}
+
+// tunnelsStopPatience bounds a whole stop of the tunnels service. It is less
+// than the time a supervisor gives the gateway's child, so a route owner that
+// is away does not make the supervisor kill the child during the teardown.
+const tunnelsStopPatience = 5 * time.Second
 
 // tunnelsBackend drives the netlink tunnel manager for the `tunnels:`
 // section: the `routing-uplinks:` are programmed first, then every
 // configured tunnel is ensured on Start; both are removed on Stop. The
-// service is healthy while every tunnel interface reports up.
+// service is healthy while every tunnel interface reports up and the route
+// owner has every route of the uplinks.
 type tunnelsBackend struct {
 	manager       TunnelManager
 	uplinks       UplinkManager
@@ -747,20 +1072,13 @@ type tunnelsBackend struct {
 func (b *tunnelsBackend) Start(ctx context.Context) error {
 	for i := range b.uplinkConfigs {
 		if err := b.uplinks.EnsureUplink(ctx, b.uplinkConfigs[i]); err != nil {
-			b.closeUplinks()
-			return err
+			return errors.Join(err, b.undo(ctx, 0))
 		}
 	}
 	for i := range b.configs {
 		if err := b.manager.EnsureTunnel(ctx, b.configs[i]); err != nil {
 			// Undo what this call created before reporting.
-			for j := i - 1; j >= 0; j-- {
-				if rmErr := b.manager.RemoveTunnel(ctx, b.configs[j].Name); rmErr != nil {
-					b.logger.Warn("tunnel rollback failed", slog.String("tunnel", b.configs[j].Name), slog.Any("error", rmErr))
-				}
-			}
-			b.closeUplinks()
-			return err
+			return errors.Join(err, b.undo(ctx, i))
 		}
 	}
 	// Only once every configured tunnel is ensured does the kernel's ESP
@@ -770,44 +1088,70 @@ func (b *tunnelsBackend) Start(ctx context.Context) error {
 	if err := b.manager.SweepIPsec(); err != nil {
 		return err
 	}
+	// Every uplink and every pin is in place now, so what an earlier process
+	// left in the route owner beyond them goes. A failure tears nothing down,
+	// as with the sweep above: the next start sends the set again. This is the
+	// last step because the uplinks follow the route owner from its success
+	// on: a start that failed leaves nothing that could send routes later.
+	if routes, ok := b.uplinks.(routeSource); ok {
+		if err := routes.EndOfSync(ctx); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	b.active = true
 	b.mu.Unlock()
 	return nil
 }
 
-// closeUplinks removes the routing state this service programmed. It is a
-// rollback path as well as part of Stop, so a failure is logged rather than
-// replacing the error the caller acts on.
-func (b *tunnelsBackend) closeUplinks() {
-	if b.uplinks == nil {
-		return
+// undo removes the first count tunnels and the uplinks after a start that
+// failed. The start may have failed because its context ended, so the removal
+// has a deadline of its own.
+func (b *tunnelsBackend) undo(ctx context.Context, count int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tunnelsStopPatience)
+	defer cancel()
+	for i := count - 1; i >= 0; i-- {
+		if err := b.manager.RemoveTunnel(ctx, b.configs[i].Name); err != nil {
+			b.logger.Warn("tunnel rollback failed", slog.String("tunnel", b.configs[i].Name), slog.Any("error", err))
+		}
 	}
-	if err := b.uplinks.Close(); err != nil {
-		b.logger.Warn("routing uplink cleanup failed", slog.Any("error", err))
-	}
+	return b.closeUplinks(ctx)
 }
 
+// closeUplinks removes the routing state this service programmed.
+func (b *tunnelsBackend) closeUplinks(ctx context.Context) error {
+	if b.uplinks == nil {
+		return nil
+	}
+	return b.uplinks.Close(ctx)
+}
+
+// Stop removes the tunnels and the uplinks under one deadline. A step that
+// fails does not keep the next one from running, and every error is returned.
+// What is left is known to the managers, and a second Stop tries it again.
 func (b *tunnelsBackend) Stop(ctx context.Context) error {
-	var firstErr error
+	ctx, cancel := context.WithTimeout(ctx, tunnelsStopPatience)
+	defer cancel()
+	var errs []error
 	for i := len(b.configs) - 1; i >= 0; i-- {
-		if err := b.manager.RemoveTunnel(ctx, b.configs[i].Name); err != nil && firstErr == nil {
-			firstErr = err
+		err := b.manager.RemoveTunnel(ctx, b.configs[i].Name)
+		// An earlier stop has removed this one already.
+		var gone *tunnel.ErrTunnelNotFound
+		if err != nil && !errors.As(err, &gone) {
+			errs = append(errs, err)
 		}
 	}
 	b.mu.Lock()
 	b.active = false
 	b.mu.Unlock()
-	if err := b.manager.Close(); err != nil && firstErr == nil {
-		firstErr = err
+	if err := b.manager.Close(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	// Uplinks go last: the tunnels pinned to them are already gone.
-	if b.uplinks != nil {
-		if err := b.uplinks.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if err := b.closeUplinks(ctx); err != nil {
+		errs = append(errs, err)
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
 func (b *tunnelsBackend) Active() bool {
@@ -818,6 +1162,9 @@ func (b *tunnelsBackend) Active() bool {
 
 func (b *tunnelsBackend) Healthy() bool {
 	if !b.Active() {
+		return false
+	}
+	if routes, ok := b.uplinks.(routeSource); ok && routes.RoutesErr() != nil {
 		return false
 	}
 	statuses, err := b.manager.ListTunnels(context.Background())
@@ -865,7 +1212,11 @@ func buildTunnels(g *Gateway) (backedService, error) {
 		if host.SecretResolver != nil {
 			opts = append(opts, tunnel.WithKeyProvider(resolverKeyProvider{resolve: host.SecretResolver}))
 		}
-		netlinkUplinks := tunnel.NewUplinkManager(host.Logger)
+		owner := host.RouteOwner
+		if owner == nil {
+			owner = &hostedRoutes{gateway: g}
+		}
+		netlinkUplinks := tunnel.NewUplinkManagerWithRoutes(host.Logger, owner)
 		uplinks = netlinkUplinks
 		opts = append(opts, tunnel.WithUplinks(netlinkUplinks), tunnel.WithIPsecInventory(host.IPsecInventory))
 		manager = tunnel.NewManager(host.Logger, opts...)

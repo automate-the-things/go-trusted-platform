@@ -752,6 +752,27 @@ func registerSDNHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.SDNService_ListNetworkZones_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ListNetworkZones(ctx, req.(*platformv1.ListNetworkZonesRequest))
 	}
+	m[platformv1.SDNService_GetNetworkTopology_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetNetworkTopology(ctx, req.(*platformv1.GetNetworkTopologyRequest))
+	}
+	m[platformv1.SDNService_SetPortState_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SetPortState(ctx, req.(*platformv1.SetPortStateRequest))
+	}
+	m[platformv1.SDNService_ApplyPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ApplyPolicy(ctx, req.(*platformv1.ApplyPolicyRequest))
+	}
+	m[platformv1.SDNService_CreatePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.CreatePolicy(ctx, req.(*platformv1.CreatePolicyRequest))
+	}
+	m[platformv1.SDNService_GetPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetPolicy(ctx, req.(*platformv1.GetPolicyRequest))
+	}
+	m[platformv1.SDNService_ListPolicies_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListPolicies(ctx, req.(*platformv1.ListPoliciesRequest))
+	}
+	m[platformv1.SDNService_DeletePolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DeletePolicy(ctx, req.(*platformv1.DeletePolicyRequest))
+	}
 	// Note: StreamFlowLogs is server-streaming and not supported by Invoke.
 }
 
@@ -855,6 +876,15 @@ func registerComputeHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.ComputeService_VerifyVMAttestation_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.VerifyVMAttestation(ctx, req.(*platformv1.VerifyVMAttestationRequest))
 	}
+	m[platformv1.ComputeService_AttestContainer_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.AttestContainer(ctx, req.(*platformv1.AttestContainerRequest))
+	}
+	m[platformv1.ComputeService_ReadVMLogs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ReadVMLogs(ctx, req.(*platformv1.ReadVMLogsRequest))
+	}
+	m[platformv1.ComputeService_ReadContainerLogs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ReadContainerLogs(ctx, req.(*platformv1.ReadContainerLogsRequest))
+	}
 	// Note: AttachVMConsole, GetVMLogs, AttachContainer, GetContainerLogs
 	// are server-streaming and not supported by Invoke.
 }
@@ -908,6 +938,9 @@ func registerIDevIDHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.IDevIDService_GetIDevIDCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetIDevIDCertificate(ctx, req.(*platformv1.GetIDevIDCertificateRequest))
 	}
+	m[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetIDevIDChain(ctx, req.(*platformv1.GetIDevIDChainRequest))
+	}
 	m[platformv1.IDevIDService_GetIAKCertificate_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetIAKCertificate(ctx, req.(*platformv1.GetIAKCertificateRequest))
 	}
@@ -943,6 +976,18 @@ func registerAttestationHandlers(m map[string]handlerFunc, reg *ServiceRegistry)
 	}
 	m[platformv1.AttestationService_VerifyManifest_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.VerifyManifest(ctx, req.(*platformv1.VerifyManifestRequest))
+	}
+	m[platformv1.AttestationService_GetDeviceReport_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetDeviceReport(ctx, req.(*platformv1.GetDeviceReportRequest))
+	}
+	m[platformv1.AttestationService_ListDeviceReports_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListDeviceReports(ctx, req.(*platformv1.ListDeviceReportsRequest))
+	}
+	m[platformv1.AttestationService_RefreshDeviceReport_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.RefreshDeviceReport(ctx, req.(*platformv1.RefreshDeviceReportRequest))
+	}
+	m[platformv1.AttestationService_DescribeCallerPolicy_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DescribeCallerPolicy(ctx, req.(*platformv1.DescribeCallerPolicyRequest))
 	}
 	m[platformv1.AttestationService_ListManifests_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.ListManifests(ctx, req.(*platformv1.ListManifestsRequest))
@@ -1225,6 +1270,18 @@ func registerGatewayHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.GatewayService_GetPerfConntrack_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetPerfConntrack(ctx, req.(*platformv1.GetPerfConntrackRequest))
 	}
+	m[platformv1.GatewayService_GetGatewaySnapshot_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetGatewaySnapshot(ctx, req.(*platformv1.GetGatewaySnapshotRequest))
+	}
+	m[platformv1.GatewayService_ListGatewaySnapshots_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListGatewaySnapshots(ctx, req.(*platformv1.ListGatewaySnapshotsRequest))
+	}
+	m[platformv1.GatewayService_GetGatewayAdmittedVTEP_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetGatewayAdmittedVTEP(ctx, req.(*platformv1.GetGatewayAdmittedVTEPRequest))
+	}
+	m[platformv1.GatewayService_ListGatewayAdmittedVTEPs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.ListGatewayAdmittedVTEPs(ctx, req.(*platformv1.ListGatewayAdmittedVTEPsRequest))
+	}
 }
 
 // registerOverlayHandlers registers OverlayService handlers.
@@ -1479,6 +1536,9 @@ func registerBMCHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.BMCService_GetSystemInfo_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetSystemInfo(ctx, req.(*platformv1.BMCGetSystemInfoRequest))
+	}
+	m[platformv1.BMCService_DiscoverMACs_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DiscoverMACs(ctx, req.(*platformv1.BMCDiscoverMACsRequest))
 	}
 	m[platformv1.BMCService_Provision_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.Provision(ctx, req.(*platformv1.BMCProvisionRequest))

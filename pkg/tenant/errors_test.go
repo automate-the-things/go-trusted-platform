@@ -443,6 +443,8 @@ func TestAllErrorsImplementError(t *testing.T) {
 		ErrTenantNotFound{ID: "test"},
 		ErrInvalidRequest{Reason: "test"},
 		ErrInvalidState{Current: StateActive},
+		ErrInvalidIsolationClass{Value: "test"},
+		ErrIsolationClassUnavailable{Class: IsolationClassSharedNetwork},
 		ErrInvalidTransition{From: StateCreated, To: StateDeleted},
 		ErrStorageFailed{Operation: "test", Err: nil},
 		ErrQuotaExceeded{TenantID: "test", Resource: "test", Requested: 1, Available: 0},

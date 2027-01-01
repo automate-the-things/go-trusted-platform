@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tpm` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl tpm` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The verbs and flags are those `pkg/cli/commands/tpm/` registers. Flags that
 > only a command's help text mentions are listed in §6.
@@ -48,9 +48,9 @@ opens the TPM directly through go-xkms, schedules a UEFI PPI clear and reboots
 `platformd` on the selected transport; `--transport embedded` runs the services
 in-process.
 
-**`tpm eventlog --format` is not `--output`.** `--format` selects `json`, `text`
-or `binary` for the event-log payload; `-o`/`--output` still selects the
-rendering of the surrounding response. They are independent.
+**`tpm eventlog --format` is not `--output`.** `--format` selects how the log
+bytes are printed (§5); `-o`/`--output` selects the rendering of the surrounding
+response. They are independent.
 
 ---
 
@@ -210,6 +210,12 @@ printing because raw DER contains bytes (`ESC`, `Shift-Out`) that corrupt a
 terminal. JSON and YAML output get the
 same PEM-safe string.
 
+**`ek delete` removes only the configured EK.** A `--handle` that is not
+`tpm.ek.handle` is refused before the TPM is touched, with
+`only the configured endorsement key … can be deleted`. The daemon ignores
+`--password`. `srk delete` follows the same rules for `tpm.ssrk.handle`, so it
+cannot remove the PlatformSRK.
+
 ### `platformctl tpm srk`
 
 | Verb | Flags |
@@ -337,8 +343,12 @@ certificates; the daemon does not enforce those three.
 |---|---|---|---|
 | `--format` | string | `text` | `json`, `text`, `binary` |
 
-With `--format binary` the log is hex-encoded into the response rather than
-written as raw bytes.
+The daemon always returns the binary TCG event log and ignores the requested
+format; the output names it `tcg2`. `binary` prints the log as hex. `json` and
+`text` print the raw bytes unchanged: neither turns the events into JSON or
+readable text. Use `--format binary` for anything you display or parse. The
+output also carries the event count, but not the parsed entries; those are in
+the gRPC `GetEventLog` and `GET /api/v1/tpm/eventlog` replies.
 
 ---
 
@@ -396,6 +406,11 @@ certificate, so the subject flags do not reach it. `iak generate` answers
 TCG-CSR-IDEVID structure, not PEM. `--cert-file` on `install` is enforced
 locally.
 
+**`idevid generate` and `idevid csr` need the EK certificate**, which the CSR
+carries. `generate` reads it before it creates a key, so a TPM without one is
+left unchanged and the command exits `1`. §8 names the calls that import an EK
+certificate.
+
 **`delete` is refused.** The key is
 TPM-resident and the daemon does not evict it: every transport answers
 `FailedPrecondition` and changes nothing — no key, no certificate, no state.
@@ -410,6 +425,21 @@ Identical shape: `generate`, `info`, `delete`, `csr`, `install`,
 
 `--algorithm` on both accepts `ECDSA-P256` (default, TCG-preferred),
 `ECDSA-P384`, `RSA-2048`, `RSA-3072`.
+
+### `platformctl tpm idevid chain`
+
+Prints the server's verdict on the device's IDevID certificate chain, then every
+known certificate, the device's first. It takes no flags of its own.
+
+| Verdict | Meaning |
+|---|---|
+| `valid` | The chain ends at a root the platform trusts and every certificate is in force |
+| `invalid` | `Position`, `Certificate` and `Reason` name the first certificate that fails |
+| `incomplete` | The same three lines name the certificate that is missing |
+
+The command exits `0` for each of these verdicts: a script reads
+`.verdict.status` from `-o json`. It fails when the device holds no IDevID
+certificate.
 
 ### `platformctl tpm idevid ldevid create`
 
@@ -437,6 +467,7 @@ platformctl tpm idevid generate
 platformctl tpm idevid csr
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
+platformctl tpm idevid chain
 
 platformctl tpm iak generate
 platformctl tpm iak csr
@@ -492,7 +523,7 @@ The parity suite is `test/integration/tpm/`, run with
 
 | Interface | Test | Covers |
 |---|---|---|
-| `TPMCommands` (`commands.go`) | `TestTPMMultiProtocol` | `Info`, `Provision`, `Clear`, EK create, info, certificate and delete, SRK create, info and delete, `Seal`, `Unseal`, `EventLog`, through six protocol adapters |
+| `TPMCommands` (`commands.go`) | `TestTPMMultiProtocol` | `Info`, `Provision`, `Clear`, EK create, info, certificate and delete, SRK create, info and delete, `Seal`, `Unseal`, `EventLog`, the refused `idevid chain`, through six protocol adapters |
 | `TPMAttrCommands` (`attrs_commands.go`) | `TestTPMAttrMultiProtocol` | `Capabilities`, `PlatformAttributes`, `ExtendPCR`, `MakeCredential`, `ActivateCredential` over the RPC transports; none has a CLI verb |
 | `IdentityCommands` (`identity_commands.go`) | `TestIdentityCLI` | `status`, `device attributes`, `flush`, `iak info`, `iak csr`, `iak certificate`, `iak install`, the refused `iak delete`, `idevid certificate`, `idevid install` and `idevid ldevid create`, through `platformctl` |
 

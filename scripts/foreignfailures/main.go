@@ -1,6 +1,6 @@
 // Command foreignfailures decides whether a failed integration suite failed
-// only where the foreign-failure baseline says it may (Company Agent ruling
-// 125). It reads the suite's combined output, as make integration-test
+// only where the foreign-failure baseline says it may. It
+// reads the suite's combined output, as make integration-test
 // prints it, and the baseline (.github/foreign-failures.tsv), and exits 0
 // only when every failed leaf test is listed. Anything it cannot attribute to
 // a leaf test (a build failure, a panic or timeout, a package that failed with

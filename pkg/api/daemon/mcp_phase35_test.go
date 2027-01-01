@@ -317,8 +317,8 @@ func TestPhase35Provider_CeremonyDelegation(t *testing.T) {
 		"so_pin":                   "1234",
 		"user_pin":                 "5678",
 		"threshold":                "2-of-3",
-		"hostname":                 "cp01.lan",
-		"sans":                     []interface{}{"a.lan", "b.lan"},
+		"hostname":                 "cp01.example",
+		"sans":                     []interface{}{"a.example", "b.example"},
 		"credential_seal_strategy": "tpm",
 	})
 	if err != nil {
@@ -331,7 +331,7 @@ func TestPhase35Provider_CeremonyDelegation(t *testing.T) {
 	if cb.lastInit == nil || cb.lastInit.SOPIN != "1234" || cb.lastInit.Threshold != "2-of-3" {
 		t.Errorf("CeremonyInit: bad request translation: %+v", cb.lastInit)
 	}
-	if len(cb.lastInit.SANs) != 2 || cb.lastInit.SANs[0] != "a.lan" {
+	if len(cb.lastInit.SANs) != 2 || cb.lastInit.SANs[0] != "a.example" {
 		t.Errorf("CeremonyInit: SANs not translated: %+v", cb.lastInit.SANs)
 	}
 

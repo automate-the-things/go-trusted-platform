@@ -4238,7 +4238,7 @@ func (x *ListAllocationsResponse) GetAllocations() []*IPAllocation {
 // VIPBackend is one load-balanced endpoint behind a VIP.
 type VIPBackend struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Backend IPv4 address.
+	// Backend IPv4 or IPv6 address, of the IP version of the VIP.
 	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	// Backend L4 port (1-65535).
 	Port uint32 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
@@ -4302,7 +4302,7 @@ func (x *VIPBackend) GetWeight() uint32 {
 // VIPConfig defines a load-balanced virtual IP.
 type VIPConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Virtual IPv4 address.
+	// Virtual IPv4 or IPv6 address.
 	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	// Virtual L4 port (1-65535).
 	Port uint32 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
@@ -4684,7 +4684,7 @@ type RemoveVIPRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "tcp" or "udp".
 	Protocol string `protobuf:"bytes,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	// Virtual IPv4 address.
+	// Virtual IPv4 or IPv6 address.
 	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	// Virtual L4 port.
 	Port          uint32 `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`

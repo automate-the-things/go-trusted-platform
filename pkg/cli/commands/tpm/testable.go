@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
@@ -253,23 +254,33 @@ func runIDevIDInstallWithClient(base BaseCommandInterface, certFile string) erro
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(output)
+		if err := printer.Print(output); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if installed {
 			printer.PrintSuccess("IDevID certificate installed successfully")
 		} else {
-			msg := "unknown error"
-			if message != "" {
-				msg = message
-			}
-			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", msg))
+			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", installFailure(message)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !installed {
+		return &cli.RenderedError{Err: ErrInstallIDevIDCertificateFailed{Reason: installFailure(message)}}
+	}
+	return nil
+}
+
+// installFailure returns the server's reason for refusing a certificate.
+func installFailure(message string) string {
+	if message != "" {
+		return message
+	}
+	return "unknown error"
 }
 
 // runIDevIDCertWithClient runs IDevID cert with a testable interface
@@ -293,6 +304,40 @@ func runIDevIDCertWithClient(base BaseCommandInterface) error {
 
 	case cli.OutputFormatTable:
 		printCertificateDetails(printer, cert, "IDevID")
+		return nil
+
+	default:
+		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+}
+
+// runIDevIDChainWithClient runs IDevID chain with a testable interface
+func runIDevIDChainWithClient(base BaseCommandInterface) error {
+	defer base.Close()
+
+	chain, err := base.Client().IDevID().GetIDevIDChainDomain(base.Context())
+	if err != nil {
+		return ErrGetIDevIDChainFailed{Reason: err.Error()}
+	}
+
+	printer := base.Printer()
+	flags := base.Flags()
+
+	switch flags.OutputFormat {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return printer.Print(chain)
+
+	case cli.OutputFormatTable:
+		printer.PrintKeyValue("Verdict", string(chain.Verdict.Status))
+		if chain.Verdict.Status != idevidsvc.IDevIDChainStatusValid {
+			printer.PrintKeyValue("Position", strconv.FormatUint(uint64(chain.Verdict.Position), 10))
+			printer.PrintKeyValue("Certificate", chain.Verdict.Certificate)
+			printer.PrintKeyValue("Reason", chain.Verdict.Reason)
+		}
+		for i, cert := range chain.Certificates {
+			fmt.Println()
+			printCertificateDetails(printer, cert, "Certificate "+strconv.Itoa(i+1))
+		}
 		return nil
 
 	default:
@@ -438,23 +483,25 @@ func runIAKInstallWithClient(base BaseCommandInterface, certFile string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(output)
+		if err := printer.Print(output); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if installed {
 			printer.PrintSuccess("IAK certificate installed successfully")
 		} else {
-			msg := "unknown error"
-			if message != "" {
-				msg = message
-			}
-			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", msg))
+			printer.PrintError(fmt.Sprintf("Failed to install certificate: %s", installFailure(message)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !installed {
+		return &cli.RenderedError{Err: ErrInstallIAKCertificateFailed{Reason: installFailure(message)}}
+	}
+	return nil
 }
 
 // runIAKCertWithClient runs IAK cert with a testable interface

@@ -405,3 +405,151 @@ func TestMigrationParamsValidation(t *testing.T) {
 	// Reset connected state
 	monitor.connected.Store(false)
 }
+
+func TestMigrationManager964_CommandsAgainstMonitor(t *testing.T) {
+	m, srv := connectFakeMonitor(t, nil)
+	mm := NewMigrationManager(m, nil)
+	ctx := context.Background()
+
+	tests := []struct {
+		execute string
+		call    func() error
+		args    map[string]interface{}
+	}{
+		{"migrate", func() error { return mm.Migrate(ctx, "tcp:192.0.2.2:4444") }, map[string]interface{}{"uri": "tcp:192.0.2.2:4444"}},
+		{"migrate-incoming", func() error { return mm.MigrateIncoming(ctx, "tcp:0.0.0.0:4444") }, map[string]interface{}{"uri": "tcp:0.0.0.0:4444"}},
+		{"migrate_cancel", func() error { return mm.Cancel(ctx) }, nil},
+		{"migrate-continue", func() error { return mm.ContinueMigration(ctx) }, nil},
+		{"migrate-start-postcopy", func() error { return mm.StartPostcopy(ctx) }, nil},
+		{"migrate-set-capabilities", func() error { return mm.SetCapabilities(ctx, []string{"xbzrle"}) },
+			map[string]interface{}{"capabilities": []interface{}{map[string]interface{}{"capability": "xbzrle", "state": true}}}},
+		{"migrate-set-parameters", func() error {
+			return mm.SetParameters(ctx, &MigrationParams{MaxBandwidth: 1000, CompressLevel: 3, TLSCreds: "tls0"})
+		}, map[string]interface{}{"max-bandwidth": float64(1000), "compress-level": float64(3), "tls-creds": "tls0"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.execute, func(t *testing.T) {
+			require.NoError(t, tt.call())
+			req := srv.last(t)
+			assert.Equal(t, tt.execute, req.Execute)
+			if tt.args != nil {
+				assert.Equal(t, tt.args, req.Arguments)
+			}
+		})
+	}
+}
+
+func TestMigrationManager964_SetParametersAllFields(t *testing.T) {
+	m, srv := connectFakeMonitor(t, nil)
+	mm := NewMigrationManager(m, nil)
+
+	params := &MigrationParams{
+		MaxBandwidth: 1, DowntimeLimit: 2, CompressLevel: 3, CompressThreads: 4,
+		DecompressThreads: 5, CPUThrottleInitial: 6, CPUThrottleIncrement: 7,
+		CPUThrottleTailslow: true, TLSCreds: "c", TLSHostname: "h", TLSAuthz: "a",
+		MaxPostcopyBandwidth: 8, MultifdChannels: 9, MultifdCompression: "zstd",
+		MultifdZlibLevel: 1, MultifdZstdLevel: 2, XBZRLECacheSize: 10,
+		BlockIncremental: true, AnnounceInitial: 11, AnnounceMax: 12,
+		AnnounceRounds: 13, AnnounceStep: 14,
+	}
+	require.NoError(t, mm.SetParameters(context.Background(), params))
+	assert.Len(t, srv.last(t).Arguments, 22)
+
+	var invalid ErrMigrationParameterInvalid
+	err := mm.SetParameters(context.Background(), &MigrationParams{CompressLevel: 10})
+	require.True(t, errors.As(err, &invalid))
+	assert.Equal(t, "compress-level", invalid.Parameter)
+}
+
+func TestMigrationManager964_QueriesParseResponses(t *testing.T) {
+	m, _ := connectFakeMonitor(t, map[string]string{
+		"query-migrate": `{"return":{"status":"active","total-time":100,"expected-downtime":5,` +
+			`"ram":{"transferred":10,"remaining":20,"total":30,"mbps":1.5},"disk":{"transferred":1,"remaining":2,"total":3}}}`,
+		"query-migrate-parameters":   `{"return":{"max-bandwidth":4096,"tls-creds":"tls0","multifd-channels":2}}`,
+		"query-migrate-capabilities": `{"return":[{"capability":"xbzrle","state":true},{"capability":"events","state":false}]}`,
+	})
+	mm := NewMigrationManager(m, nil)
+	ctx := context.Background()
+
+	status, err := mm.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, MigrationStatusActive, status.Status)
+	assert.Equal(t, int64(100), status.TotalTime)
+	require.NotNil(t, status.RAM)
+	assert.Equal(t, int64(20), status.RAM.Remaining)
+	assert.Equal(t, 1.5, status.RAM.Mbps)
+	require.NotNil(t, status.Disk)
+	assert.Equal(t, int64(3), status.Disk.Total)
+
+	params, err := mm.GetParameters(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4096), params.MaxBandwidth)
+	assert.Equal(t, "tls0", params.TLSCreds)
+	assert.Equal(t, 2, params.MultifdChannels)
+
+	caps, err := mm.GetCapabilities(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []MigrationCapability{{Capability: "xbzrle", State: true}, {Capability: "events", State: false}}, caps)
+}
+
+func TestMigrationManager964_ErrorsAreTyped(t *testing.T) {
+	commands := []string{
+		"migrate", "migrate-incoming", "migrate_cancel", "migrate-continue", "migrate-start-postcopy",
+		"migrate-set-capabilities", "migrate-set-parameters",
+		"query-migrate", "query-migrate-parameters", "query-migrate-capabilities",
+	}
+	replies := make(map[string]string, len(commands))
+	for _, c := range commands {
+		replies[c] = qmpGenericError
+	}
+	m, _ := connectFakeMonitor(t, replies)
+	mm := NewMigrationManager(m, nil)
+	ctx := context.Background()
+
+	var failed ErrMigrationFailed
+	assert.True(t, errors.As(mm.Migrate(ctx, "unix:/run/m.sock"), &failed))
+
+	var setup ErrMigrationSetupFailed
+	assert.True(t, errors.As(mm.MigrateIncoming(ctx, "unix:/run/m.sock"), &setup))
+	assert.True(t, errors.As(mm.SetCapabilities(ctx, []string{"events"}), &setup))
+	assert.True(t, errors.As(mm.SetParameters(ctx, &MigrationParams{MaxBandwidth: 1}), &setup))
+
+	commandErrs := map[string]func() error{
+		"migrate_cancel":             func() error { return mm.Cancel(ctx) },
+		"migrate-continue":           func() error { return mm.ContinueMigration(ctx) },
+		"migrate-start-postcopy":     func() error { return mm.StartPostcopy(ctx) },
+		"query-migrate":              func() error { _, err := mm.Status(ctx); return err },
+		"query-migrate-parameters":   func() error { _, err := mm.GetParameters(ctx); return err },
+		"query-migrate-capabilities": func() error { _, err := mm.GetCapabilities(ctx); return err },
+	}
+	for name, call := range commandErrs {
+		t.Run(name, func(t *testing.T) {
+			var target ErrMonitorCommandFailed
+			require.True(t, errors.As(call(), &target))
+			assert.Equal(t, name, target.Command)
+		})
+	}
+}
+
+func TestMigrationManager964_InvalidResponses(t *testing.T) {
+	m, _ := connectFakeMonitor(t, map[string]string{
+		"query-migrate":              `{"return":[]}`,
+		"query-migrate-parameters":   `{"return":[]}`,
+		"query-migrate-capabilities": `{"return":{}}`,
+	})
+	mm := NewMigrationManager(m, nil)
+	ctx := context.Background()
+
+	calls := map[string]func() error{
+		"query-migrate":              func() error { _, err := mm.Status(ctx); return err },
+		"query-migrate-parameters":   func() error { _, err := mm.GetParameters(ctx); return err },
+		"query-migrate-capabilities": func() error { _, err := mm.GetCapabilities(ctx); return err },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			var target ErrMonitorInvalidResponse
+			require.True(t, errors.As(call(), &target))
+			assert.Equal(t, name, target.Command)
+		})
+	}
+}

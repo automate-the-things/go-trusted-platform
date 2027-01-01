@@ -3,6 +3,7 @@ package luks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -74,5 +75,49 @@ func TestEnrollRecovery_OutputJSONIsTheFormatFlag(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "json")); err == nil {
 		t.Errorf("--output json wrote the recovery key to a file named json")
+	}
+}
+
+// The recovery key the service returns is written to --output, readable by
+// the owner only.
+func TestRunEnrollRecovery_WritesTheRecoveryKey(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "recovery.key")
+	cf, _ := embeddedLUKS(t, &fakeLUKSServer{recoveryKey: "abcd-efgh-ijkl"})
+
+	err := runEnrollRecovery(cf, &enrollRecoveryFlags{device: "/dev/vda2", existingPassphrase: "old", output: out})
+	if err != nil {
+		t.Fatalf("runEnrollRecovery() error = %v", err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read recovery key: %v", err)
+	}
+	if string(data) != "abcd-efgh-ijkl" {
+		t.Errorf("recovery key file = %q; want abcd-efgh-ijkl", data)
+	}
+	info, err := os.Stat(out)
+	if err != nil {
+		t.Fatalf("stat recovery key: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("recovery key mode = %o; want 600", perm)
+	}
+}
+
+// A key the command cannot write is reported with its path and cause.
+func TestRunEnrollRecovery_UnwritableOutputIsTyped(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "missing-dir", "recovery.key")
+	cf, _ := embeddedLUKS(t, &fakeLUKSServer{recoveryKey: "abcd-efgh-ijkl"})
+
+	err := runEnrollRecovery(cf, &enrollRecoveryFlags{device: "/dev/vda2", existingPassphrase: "old", output: out})
+	var writeErr ErrRecoveryKeyWrite
+	if !errors.As(err, &writeErr) {
+		t.Fatalf("runEnrollRecovery() error = %T %v; want ErrRecoveryKeyWrite", err, err)
+	}
+	if writeErr.Path != out {
+		t.Errorf("ErrRecoveryKeyWrite.Path = %q; want %q", writeErr.Path, out)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ErrRecoveryKeyWrite does not unwrap to os.ErrNotExist: %v", err)
 	}
 }

@@ -21,7 +21,7 @@ appears here.
   (`sdk/go/transport/embedded/adapter.go`), dispatched by gRPC method string
   through `registerDeviceHandlers` (`sdk/go/transport/embedded/dispatch.go`).
 - gRPC: `DeviceService`, **33 RPCs** (`pkg/api/grpc/proto/device.proto`).
-- REST: `/api/v1/devices/*`, `/api/v1/device/*`
+- REST: `/api/v1/platform/devices/*`, `/api/v1/device/*`
   (`pkg/webservice/v1/router/device.go`, `pkg/webservice/v1/rest/device/router.go`),
   served by the webservice and by the daemon's REST listener (§2.2).
 - QUIC: top-level opcodes **`0x30`–`0x3D`** (`0x3C` is unassigned), dispatched by
@@ -92,7 +92,7 @@ handlers.
 | `CreateProfile`, `UpdateProfile` | the profile **flat** — the `ProfileRequest` fields at the top level, never `{"profile": {...}}` | bare `ProfileFullResponse` → `reply.profile` |
 | `CreateProfileFromTemplate` | `{"overrides": {...}}`, the overrides as a flat `ProfileRequest`; `{}` when there are none | bare `ProfileFullResponse` → `reply.profile` |
 | `CreateDevice`, `GetDevice`, `UpdateDevice`, `FindDeviceBySerial` | unchanged | bare `DeviceResponse` → `reply.device` |
-| the other single-profile RPCs (find, match, assign, config) | unchanged | bare `ProfileFullResponse` → `reply.profile` |
+| the other single-profile RPCs (get, find, match, assign, unassign, config) | unchanged | bare `ProfileFullResponse` → `reply.profile` |
 | `ListDevices`, `ListProfiles` | unchanged | `pagination.total` → `pagination.total_items` |
 | `ActivateDevice` | unchanged | `status` → `activation_status` |
 
@@ -107,34 +107,35 @@ Field mapping on profiles, both directions:
 - a zero `assigned_at` in a reply (`0001-01-01T00:00:00Z`) is dropped rather
   than decoded as a timestamp.
 
-REST does not carry `tenant_id` or `bmc` on a profile, nor `pcr_baseline` on a
-write, so those fields are lost on a round trip over REST and survive one over
-gRPC, Unix, QUIC and embedded.
+REST does not carry `tenant_id` or `bmc` on a profile: a REST reply leaves them
+out, and a REST write ignores them, so the stored values stay as they are
+(§3.6). gRPC, Unix, QUIC and embedded carry both. No transport accepts
+`pcr_baseline` on a write (§3.6).
 
 ## 2. Devices
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Create device (the server assigns the id — see below) | `POST /api/v1/devices` | `CreateDevice` | `OpDeviceRegister` (`0x30`) | `device_register` | ✅ |
-| Get device | `GET /api/v1/devices/{id}` | `GetDevice` | `OpDeviceGet` (`0x32`) | `device_get` | ✅ |
-| Update device | `PUT /api/v1/devices/{id}` | `UpdateDevice` | `OpDeviceUpdate` (`0x34`) | `device_update` | ✅ |
-| Delete device | `DELETE /api/v1/devices/{id}` | `DeleteDevice` | `OpDeviceUnregister` (`0x31`) | `device_delete` | ✅ |
-| List devices | `GET /api/v1/devices` | `ListDevices` | `OpDeviceList` (`0x33`) | `device_list` | ✅ |
-| Count devices | `GET /api/v1/devices/count` | `CountDevices` | `OpDeviceList` (`0x33`) — total in the list reply's pagination | `MISSING — docs/13 G7` | ✅ |
-| Find device by serial | `GET /api/v1/devices/serial/{serial}` | `FindDeviceBySerial` | `OpDeviceGet` (`0x32`) — union on `Serial` | `device_find_by_serial` | ✅ |
+| Create device (the server assigns the id — see below) | `POST /api/v1/platform/devices` | `CreateDevice` | `OpDeviceRegister` (`0x30`) | `device_register` | ✅ |
+| Get device | `GET /api/v1/platform/devices/{id}` | `GetDevice` | `OpDeviceGet` (`0x32`) | `device_get` | ✅ |
+| Update device | `PUT /api/v1/platform/devices/{id}` | `UpdateDevice` | `OpDeviceUpdate` (`0x34`) | `device_update` | ✅ |
+| Delete device | `DELETE /api/v1/platform/devices/{id}` | `DeleteDevice` | `OpDeviceUnregister` (`0x31`) | `device_delete` | ✅ |
+| List devices | `GET /api/v1/platform/devices` | `ListDevices` | `OpDeviceList` (`0x33`) | `device_list` | ✅ |
+| Count devices | `GET /api/v1/platform/devices/count` | `CountDevices` | `OpDeviceList` (`0x33`) — total in the list reply's pagination | `MISSING — docs/13 G7` | ✅ |
+| Find device by serial | `GET /api/v1/platform/devices/serial/{serial}` | `FindDeviceBySerial` | `OpDeviceGet` (`0x32`) — union on `Serial` | `device_find_by_serial` | ✅ |
 | Find device by hostname (IDevID CN) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | in-process Go only: `(*device.Service).FindByHostname` — no adapter route |
 | Activate device (mTLS, serial from client cert; machine-facing) | `POST /api/v1/device/activate` | machine-facing REST only | machine-facing REST only | machine-facing REST only | machine-facing REST only |
 | Check that a device may be activated and read its admitted VLAN (see below) | `POST /api/v1/device/activate-json` | `ActivateDevice` | `OpDeviceActivate` (`0x3B`) | `MISSING — docs/13 G7` | ✅ |
-| Record a device as `activated` (see below) | `POST /api/v1/devices/{id}/activate` — daemon REST listener only | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Record a device as `activated` (see below) | `POST /api/v1/platform/devices/{id}/activate` — daemon REST listener only | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Device heartbeat (mTLS, identity from client cert) | `POST /api/v1/device/heartbeat` | machine-facing REST only — see note | machine-facing REST only | machine-facing REST only | in-process Go only: `(*device.Service).RecordHeartbeat` |
-| Get device lifecycle state | `GET /api/v1/devices/{id}/state` — daemon REST listener only; every device read also carries `state` | `MISSING — docs/13 G7` | `OpDeviceGetState` (`0x3D`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Attest device (verify submitted quote evidence) | `POST /api/v1/devices/{id}/attest` | `AttestDevice` | `OpDeviceAttest` (`0x3A`) | `device_attest` | ✅ |
-| Issue attestation challenge (single use, for the next attest; the device is looked up first: unknown device `NOT_FOUND` / 404, malformed id `INVALID_ARGUMENT` / 400) | `POST /api/v1/devices/{id}/attest/challenge` | `IssueAttestationChallenge` | `MISSING — docs/13 G7`; `0x3A` carries the `challenge_id` of a challenge issued elsewhere | `device_attest_challenge` | ✅ |
-| Record attestation certificate without re-enrolling (§4.5) | `POST /api/v1/devices/{id}/attest-cert/record` | `RecordAttestationCertificate` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubRecordAttestCert` (`0x22`) | `device_record_attest_cert` | ✅ |
+| Get device lifecycle state | `GET /api/v1/platform/devices/{id}/state` — daemon REST listener only; every device read also carries `state` | `MISSING — docs/13 G7` | `OpDeviceGetState` (`0x3D`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Attest device (verify submitted quote evidence) | `POST /api/v1/platform/devices/{id}/attest` | `AttestDevice` | `OpDeviceAttest` (`0x3A`) | `device_attest` | ✅ |
+| Issue attestation challenge (single use, for the next attest; the device is looked up first: unknown device `NOT_FOUND` / 404, malformed id `INVALID_ARGUMENT` / 400) | `POST /api/v1/platform/devices/{id}/attest/challenge` | `IssueAttestationChallenge` | `MISSING — docs/13 G7`; `0x3A` carries the `challenge_id` of a challenge issued elsewhere | `device_attest_challenge` | ✅ |
+| Record attestation certificate without re-enrolling (§4.5) | `POST /api/v1/platform/devices/{id}/attest-cert/record` | `RecordAttestationCertificate` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubRecordAttestCert` (`0x22`) | `device_record_attest_cert` | ✅ |
 | Diskless boot certificate (§4.6; machine-facing) | `POST /api/v1/device/boot/certificate` | `BootCertificate` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubBootCertificate` (`0x23`) | `device_boot_certificate` — always refused, no channel | refused by the SDK, no channel |
 | Diskless boot delivery (§4.6; machine-facing) | `POST /api/v1/device/boot` | `BootDelivery` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubBootDelivery` (`0x24`) | `device_boot_delivery` — always refused, no channel | refused by the SDK, no channel |
-| Disable device (block its port, record `suspended`) | `POST /api/v1/devices/{id}/disable` | `DisableDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubDisable` (`0x25`) | `device_disable` | ✅ |
-| Enable device (re-admit to quarantine, request re-attestation) | `POST /api/v1/devices/{id}/enable` | `EnableDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubEnable` (`0x26`) | `device_enable` | ✅ |
+| Disable device (block its port, record `suspended`) | `POST /api/v1/platform/devices/{id}/disable` | `DisableDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubDisable` (`0x25`) | `device_disable` | ✅ |
+| Enable device (re-admit to quarantine, request re-attestation) | `POST /api/v1/platform/devices/{id}/enable` | `EnableDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceSubEnable` (`0x26`) | `device_enable` | ✅ |
 | Check that a device can be provisioned (stores and applies nothing — §6) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `device_provision` | `MISSING — docs/13 G7` |
 
 **Create assigns the device id; a caller does not have to supply one.** Every
@@ -158,6 +159,37 @@ unless the caller supplied them, whichever transport created it.
 — which gRPC, Unix and QUIC `0x30` share — `InvalidArgument` (`StatusInvalidArgument`
 on QUIC) with the text `device serial is required`.
 
+**`network_port_id` is recorded by activation, not by a caller.** It names the
+fabric port the device was activated on, and quarantine, disable and enable act
+on it. The device service holds the rule for every transport: a create that
+names a port is refused, and an update that names a port other than the stored
+one is refused and changes nothing. An update that omits the field, or names the
+stored port, keeps the stored one, so a client may send back a device it read. The
+refusal is `ErrNetworkPortNotAssignable`: `400` on both REST listeners,
+`InvalidArgument` on gRPC and Unix, `StatusInvalidArgument` on QUIC, and an
+error on the MCP tools `device_register` and `device_update`, which take
+`network_port_id` under the same rule and refuse one that is not a string with
+`InvalidArgument`.
+
+**A device with a recorded port keeps its identity.** While the stored record
+has a `network_port_id`, a create that names its ID and an update are refused
+when they name another serial, `ek_cert`, `attest_cert`, `attest_pub`,
+`signing_pub` or IDevID certificate than the stored one. The refusal wraps
+`ErrNetworkPortNotAssignable` and is mapped as that error is; the stored record
+stays unchanged. An omitted value keeps the stored one, but a create must repeat
+the serial. Certificates are compared by their DER, so the same certificate with
+other line endings is the same value; one that does not decode is compared as
+text. A serial or an EK certificate the record does not have yet may be added.
+The attestation values may not: only an enrollment for the same serial and the
+attestation certificate recorder (§4.5) set or renew them. A stored device
+without a port accepts another identity.
+
+**A create onto the ID of a device with a recorded port changes only what the
+request sets**: `model`, `hash_algo_id`, `event_log`, `switch_name` and
+`switch_port`. Everything else, the lifecycle state, the tenant and the port
+included, stays as stored, and the reply shows the stored record. A create onto
+the ID of a device without a port replaces the record.
+
 **The device carries two attestation-key fields, and only one is a trust
 anchor.** `attest_pub` is the bare attestation public key from the TCG CSR.
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued for that key
@@ -176,7 +208,7 @@ embedded and REST `activate-json` require the device serial, refuse a `revoked`
 or `suspended` device (`FailedPrecondition`; `409` `ErrDeviceNotAdmissible` on
 REST), find the matching profile by MAC address, serial and model, and answer
 `activated` with the VLAN of the profile's post-enrollment network. The device
-record does not change. `POST /api/v1/devices/{id}/activate` on the daemon's
+record does not change. `POST /api/v1/platform/devices/{id}/activate` on the daemon's
 REST listener is the call that records the state `activated`; it answers `400`
 (`ErrDeviceActivationFailed`) when the device's current state does not allow it.
 
@@ -191,10 +223,13 @@ device out of service is **Disable** (`suspended`, §4.7). The opcodes `0x3C` an
 device under the same `Device` field. `OpDeviceList` serves both `ListDevices`
 and `CountDevices`: the list reply's pagination carries the total.
 
-**REST device ids are numerically constrained.** `/devices/{id:[0-9]+}` — a
-non-numeric id 404s before reaching a handler. The attest and attest-challenge
-routes take any `{id}` and answer `400` for a malformed one. `/devices/count` and
-`/devices/serial/{serial}` are registered before `/devices/{id}` so they are
+**REST device ids are numerically constrained.** On the webservice the route is
+`/platform/devices/{id:[0-9]+}`, so a non-numeric id gets `404` before it reaches a
+handler. On the daemon's REST listener the same request falls through to the
+daemon's own `/platform/devices/{id}` route, which answers `400`. The attest and
+attest-challenge routes take any `{id}` and answer `400` for a malformed one.
+`/platform/devices/count` and `/platform/devices/serial/{serial}` are registered
+before `/platform/devices/{id}` so they are
 not swallowed.
 
 ### 2.1 One verifier behind every transport
@@ -214,7 +249,7 @@ the single verifier exists for: the same evidence answers identically on
 gRPC, REST and QUIC, including a quote signed by a key the device never
 enrolled.
 
-### 2.2 `POST /api/v1/devices` — one contract on both REST listeners
+### 2.2 `POST /api/v1/platform/devices` — one contract on both REST listeners
 
 Two servers mount this method and path: the webservice and the daemon's REST
 listener. When the daemon has the device, profile and template services, its
@@ -222,8 +257,8 @@ listener mounts the webservice's own device router
 (`RESTServer.SetDeviceRouterHandlers`, `pkg/api/daemon/device_rest.go`), so both
 listeners run the same handlers. It mounts the handlers of
 `pkg/api/rest/device_handlers.go` after them; those serve the routes only the
-daemon listener has (`POST /devices/{id}/activate`, `GET /devices/{id}/state`,
-and the profile CRUD paths under `/devices/profiles`) and answer the device
+daemon listener has (`POST /platform/devices/{id}/activate`, `GET /platform/devices/{id}/state`,
+and the profile CRUD paths under `/platform/devices/profiles`) and answer the device
 routes when the template service is absent.
 
 Both handler sets decode the body with the one shared
@@ -239,6 +274,8 @@ the same status and persists the same device on either listener:
 | No serial: `{}`, `{"serial":""}`, `{"device":{}}`, a name-only body | `400` — `ErrDeviceSerialRequired` |
 | Empty body, invalid JSON, a field of the wrong type, a negative id | `400` — `ErrDeviceRequestBody` |
 | A serial another device already carries | `409` — `ErrDeviceSerialExists` |
+| A `network_port_id` | `400` — `ErrNetworkPortNotAssignable` |
+| The `id` of a device with a recorded network port, and another serial, certificate or attestation key than the stored one (§2) | `400` — wraps `ErrNetworkPortNotAssignable` |
 
 **The serial is required.** It is the key enrollment and `RecordHeartbeat`
 match a TPM against (`pkg/device/service.go`), so a device created without one
@@ -294,25 +331,25 @@ different statuses.
 
 ### 3.1 One name per resource
 
-Device **records** live under the plural `/api/v1/devices`. Their **profiles
+Device **records** live under the plural `/api/v1/platform/devices`. Their **profiles
 and templates** live under the singular `/api/v1/device`. On the webservice no
 path is served under both, and a plural profile request gets `404`.
 `TestDeviceRoutesHaveOneName` (`pkg/webservice/v1/device_route_names_test.go`)
 walks the router platformd builds and fails if any path below one prefix is
 also registered below the other. The bootstrap seeder's two plural routes on
-that router are the only exemption: `POST /devices/templates` and
-`POST /devices/templates/{id}/create-profile` (§4.1, §4.3). The exemption
+that router are the only exemption: `POST /platform/devices/templates` and
+`POST /platform/devices/templates/{id}/create-profile` (§4.1, §4.3). The exemption
 is keyed by method and path, so a CRUD alias on one of those paths is still
-caught. The seeder's third route, `GET /devices/config`, is served only by the
+caught. The seeder's third route, `GET /platform/devices/config`, is served only by the
 provisioning listener (§5).
 
 The daemon's REST listener serves the same singular routes and, in addition,
-`POST`/`GET /api/v1/devices/profiles` and `GET`/`PUT`/`DELETE
-/api/v1/devices/profiles/{id}` (`pkg/api/rest`). Use the singular paths: they
+`POST`/`GET /api/v1/platform/devices/profiles` and `GET`/`PUT`/`DELETE
+/api/v1/platform/devices/profiles/{id}` (`pkg/api/rest`). Use the singular paths: they
 work on both listeners and they are the only ones with count, match, lookup,
 assign and unassign.
 
-The JS SDK's `DeviceService` calls device records under `/v1/devices` and
+The JS SDK's `DeviceService` calls device records under `/v1/platform/devices` and
 profiles, templates and `activate-json` under `/v1/device`. The route
 table in `sdk/javascript/src/services/__tests__/device-service.test.ts` pins the
 verb and the path of every method.
@@ -433,19 +470,29 @@ the clear through the `device.ClearTLSServerName` option on
 
 ### 3.3 Partial versus full update
 
-**`PUT /api/v1/devices/{id}` is a partial merge, and the merge happens in the
+**`PUT /api/v1/platform/devices/{id}` is a partial merge, and the merge happens in the
 service, not the handler.** The handler builds its entity from the request
 alone, so a field the caller omits arrives zero; `device.Service.Update` then
 restores it from the stored record, on every transport.
 
 Two consequences worth knowing before writing a client:
 
-- **Omitting a field does not clear it.** Lifecycle state, the switch port
-  (`SwitchName`, `SwitchPort`, `NetworkPortID`) and the identity/enrollment set
+- **Omitting a field does not clear it.** Lifecycle state (`State` with its
+  reason, `PriorState`, `PriorZone`), `Hostname`, the BMC enrollment, the
+  switch port (`SwitchName`, `SwitchPort`, `NetworkPortID`) and the identity/enrollment set
   (`TenantID`, `EKCert`, `AttestPub`,
   `AttestCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial`,
   `LastHeartbeatAddr`, `PriorPortClass`, `IDevIDCert`) are restored, so
   a partial `PUT` cannot erase a device's TPM identity.
+- **`NetworkPortID` cannot be changed through this route.** A `PUT` that names a
+  port other than the stored one is `400` (`ErrNetworkPortNotAssignable`) and
+  changes nothing; only activation records a port.
+- **The handler passes on only the ID and the request's fields.** The device
+  service merges them into the record as it is at the time of the update, so a
+  port or a lifecycle state recorded since the handler's read stays.
+- **The identity of a device with a recorded port cannot be replaced**: another
+  serial, certificate or attestation key is `400` (it wraps
+  `ErrNetworkPortNotAssignable`) and changes nothing (§2).
 - **`TenantID` cannot be set through this route at all.** `device.Request` has
   no tenant field, so a device's tenant binding is not editable over REST; it
   is established at enrollment.
@@ -459,7 +506,7 @@ state, `tls_server_name` ("Device heartbeat" above), `dice_device_id`,
 the REST request type does not carry. Only the explicit clear blanks
 `tls_server_name`. Every other field is replaced.
 `profile_update_by_id` (MCP), the daemon listener's plural
-`PUT /devices/profiles/{id}` and `platformctl device profile update` are
+`PUT /platform/devices/profiles/{id}` and `platformctl device profile update` are
 **partial merges**: they fetch the profile and apply only the supplied fields.
 A client that switches transports and keeps the same payload gets different
 semantics.
@@ -494,7 +541,9 @@ profile's networks as:
 - **`networks` is open-keyed.** `provisioning`, `admitted` and `quarantine` are
   the keys the selectors fall back to when unset (`entities.Default*Network`),
   not an enumeration; `lab` above (an owner-defined zone) is as valid as any of
-  them.
+  them. One name is refused: `trusted`, as a key of `networks`, a selector, the
+  profile's `zone` or a network's `zone`, fails with `ErrRetiredNetworkKey`. Use
+  `admitted`.
 - **The three selectors are strings naming a key**, and each is `omitempty`.
   Absent on the wire means the default applies — it never means "no network".
   Resolve before reading (the JavaScript SDK's `networkPhaseSelectors`).
@@ -543,11 +592,12 @@ verified quote or by a signed manifest, never by a caller:
   Baseline` in the table; a `pcr_baseline` object in `--output json`) and
   have no flag to set it.
 
-The update route is otherwise a full replace, but the baseline is
-server-owned: `ProfileService.Update` restores `PCRBaseline` (and
-`Assigned` / `AssignedAt`, which only the assign/unassign flows may change,
-and `tls_server_name` unless the update carries the explicit clear)
-from the stored record when the incoming entity carries none, the same way
+An update replaces the stored profile, except for the fields that
+`ProfileService.Update` restores from the stored record when the incoming entity
+carries none: the PCR baseline, `assigned` / `assigned_at` (only unassign clears
+them), `tls_server_name` (unless the update carries the explicit clear),
+`dice_device_id`, `device_class`, `golden_fw_hash`, `tenant_id`, `bmc` and the
+workload PCR. This is the same way
 `device.Service.Update` restores a device's enrollment material (§3.3). A `PUT`
 that edits a profile's name or networks cannot erase the baseline the verifier
 captured, and a pb `UpdateProfile` that supplies a different baseline does not
@@ -579,7 +629,8 @@ payloads are the `platform.v1` messages named below in the build's payload codec
 The remaining operations travel under `OpProvisioningCategory` (`0xCF`):
 `payload[0]` is the sub-opcode and the rest is the request message.
 `handleDeviceProfileCategorySub` (`pkg/api/daemon/quic_device_handlers.go`)
-routes `0x20`–`0x2E`; the EAB and config-delivery sub-opcodes share the category.
+routes `0x20`–`0x2E`; the EAB, PXE and config-delivery sub-opcodes share the
+category.
 
 | Sub-opcode | Constant | Request → response |
 |---|---|---|
@@ -617,7 +668,7 @@ device messages between the SDK and the daemon.
 | Delete template | `DELETE /api/v1/device/templates/{id}` → `204` | `DeleteTemplate` — unknown id `NotFound` | `OpProvisioningCategory` (`0xCF`) sub-op `DeviceSubTemplateDelete` (`0x2D`) | `device_template_delete` | ✅ |
 | List templates | `GET /api/v1/device/templates?page=&page_size=` | `ListTemplates` — paged by `pagination` | `OpProvisioningCategory` (`0xCF`) sub-op `DeviceSubTemplateList` (`0x2B`) | `device_template_list` | ✅ |
 | Find template by name | `GET /api/v1/device/templates/name/{name}` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Create profile from template | `POST /api/v1/device/templates/{id}/create-profile`; the seeder's own `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope, `payload.id` string (§4.3) | `CreateProfileFromTemplate` — unset override fields (an unspecified role included) keep the template's value; unknown template `NotFound`, a daemon without a template or profile service `Unavailable` | `OpProvisioningCategory` (`0xCF`) sub-op `DeviceSubProfileFromTemplate` (`0x28`) | `profile_create_from_template` | ✅ |
+| Create profile from template | `POST /api/v1/device/templates/{id}/create-profile`; the seeder's own `POST /api/v1/platform/devices/templates/{id}/create-profile` → `201` envelope, `payload.id` string (§4.3) | `CreateProfileFromTemplate` — unset override fields (an unspecified role included) keep the template's value; unknown template `NotFound`, a daemon without a template or profile service `Unavailable` | `OpProvisioningCategory` (`0xCF`) sub-op `DeviceSubProfileFromTemplate` (`0x28`) | `profile_create_from_template` | ✅ |
 
 **Every transport reaches the same code.** The gRPC and Unix template methods
 (`pkg/api/daemon/device_grpc_template.go`) store through the template service
@@ -689,7 +740,7 @@ and registers no device routes at all. It does not serve a broken half.
 `TestNewDeviceRouter_RequiresTheHandlersRegisterRoutesDereferences` and
 `TestRegisterRoutes_MountsTheTemplateRoutes` pin both halves of this.
 
-### 4.1 `POST /api/v1/devices/templates` belongs to the bootstrap seeder
+### 4.1 `POST /api/v1/platform/devices/templates` belongs to the bootstrap seeder
 
 Two routers register device-template routes on the same `mux.Router`:
 `registerProfileCRUD` (`pkg/webservice/v1/router/device.go`) and the
@@ -707,10 +758,10 @@ only (§3.1). One handler per route — a request is never
 interpreted by guessing its shape; `pkg/webservice/v1/router/device_templates_test.go`
 pins which handler answers the plural `POST`.
 
-The seeder's other two routes do not collide either. `GET /api/v1/devices/config`
+The seeder's other two routes do not collide either. `GET /api/v1/platform/devices/config`
 is unique to it and is not on this router at all: only the provisioning
 listener mounts it (§5). Its
-`POST /api/v1/devices/templates/{id}/create-profile` sits beside the singular
+`POST /api/v1/platform/devices/templates/{id}/create-profile` sits beside the singular
 CRUD `create-profile` under the other prefix, with a different body (§4.3).
 
 ### 4.2 Role vocabulary
@@ -736,7 +787,7 @@ exactly these ten REST strings, with no index signature.
 
 ### 4.3 `create-profile` request and response (seeder shape)
 
-`POST /api/v1/devices/templates/{id}/create-profile` takes
+`POST /api/v1/platform/devices/templates/{id}/create-profile` takes
 `{"mac", "hostname", "role", "config", "ek_cert", "overrides"}`. `overrides`
 is deep-merged onto the template config; `config`, when present, is the
 caller's fully merged configuration and is stored on the profile verbatim,
@@ -758,7 +809,7 @@ example response: [`docs/bootstrap/api.md`](../bootstrap/api.md) §6.
 
 ### 4.4 Device attestation is the VERIFIER half only
 
-`POST /api/v1/devices/{id}/attest` verifies TPM quote evidence **the caller
+`POST /api/v1/platform/devices/{id}/attest` verifies TPM quote evidence **the caller
 supplies**. It does not ask a device for a fresh quote; that is the attestation
 collector's work (`pkg/attestation/reporting/collector.go`,
 [attestation/user.md](../attestation/user.md)). Do not read this
@@ -788,20 +839,26 @@ verifier proves they hash to the digest the TPM signed and only then treats
 them as evidence. The attester never supplies the expected state:
 
 ```json
-{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>"}
+{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>", "challenge_id": "<challenge_id of the issued challenge>"}
 ```
 
-The optional `challenge_id` names a challenge the server issued for this device
-(`POST /api/v1/devices/{id}/attest/challenge`, `IssueAttestationChallenge`,
+The required `challenge_id` names a challenge the server issued for this device
+(`POST /api/v1/platform/devices/{id}/attest/challenge`, `IssueAttestationChallenge`,
 `device_attest_challenge`). The nonce is 32 bytes and expires after five
-minutes. A request without `challenge_id` is evaluated against the nonce in its
-evidence. A challenge is consumed on the first attempt, whether or not the
+minutes. A request without `challenge_id` is refused with `InvalidArgument`
+(400) on every transport, before its evidence is evaluated, and changes
+nothing. A challenge is consumed on the first attempt, whether or not the
 quote verifies:
 
-| Cause | gRPC code |
-|---|---|
-| Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` |
-| A challenge issued for another tenant | `PermissionDenied` |
+| Cause | gRPC code | REST |
+|---|---|---|
+| No `challenge_id` in the request | `InvalidArgument` | 400 |
+| Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` | 409 |
+| A challenge issued for another tenant | `PermissionDenied` | 403 |
+
+The Go SDK always needs a challenge. `AttestDeviceWithChallenge` with an empty
+challenge id returns `ErrAttestChallengeIDRequired` and sends nothing.
+`AttestDevice` takes no challenge id, so it always returns that error.
 
 The checks, in order, and what each one means:
 
@@ -856,9 +913,14 @@ failed rather than only that one did:
 {"device_id": "42", "serial": "SN-42", "verified": false,
  "ak_certificate_verified": true,
  "signature_valid": false, "nonce_valid": true, "pcrs_valid": false,
- "pcr_baseline_source": "", "pcr_baseline_captured": false,
+ "pcr_baseline_captured": false,
  "attestation_status": "failed", "message": "…", "attested_at": "…"}
 ```
+
+Empty fields such as `serial`, `message` and `pcr_baseline_source` are left out
+of the REST body. `pcr_baseline_recorded_at` is there when a baseline was
+compared. The MCP tool returns the verifier's own result: it names the verdict
+`status` instead of `attestation_status` and adds `cryptographic_failure`.
 
 **Gating.** The REST route is on the admin gate — it reads a device's
 enrolled key and reports a security verdict about that machine, so it is
@@ -871,7 +933,7 @@ all rather than answering 503.
 <a id="45-recording-the-attestation-certificate-without-re-enrolling-473"></a>
 ### 4.5 Recording the attestation certificate without re-enrolling
 
-`POST /api/v1/devices/{id}/attest-cert/record` (admin gate) records — or
+`POST /api/v1/platform/devices/{id}/attest-cert/record` (admin gate) records — or
 re-records — the device's attestation (IAK/AK) certificate on its platform
 record. It exists for a device whose record has no certificate: such a device has
 `attest_cert == ""`, and §4.4's verifier denies its quotes in the *absence*
@@ -1020,8 +1082,8 @@ under that serial and Common Name, and registration refuses either unless it is
 the identity of the enrollment's proven EK certificate. The delivery route takes the identity from the
 verified client certificate, like the heartbeat, and its body is
 `{"evidence":"<base64 vm.QuoteEvidence JSON>"}` — the evidence shape
-`POST /api/v1/device/attest` takes. The control plane serves it only when all
-of these hold:
+`POST /api/v1/platform/devices/{id}/attest` takes (§4.4). The control plane serves it
+only when all of these hold:
 
 1. the presented leaf is byte-for-byte the recorded IDevID, and it chains to
    the platform CA bundle with the client-auth usage;
@@ -1031,10 +1093,15 @@ of these hold:
    valid only on the connection that produced it, and a TLS 1.2 connection
    cannot be bound and is refused;
 3. the device quote verifier (§4.4) returns a verified verdict for that
-   device; and
+   device;
 4. the device is not `revoked` or `suspended`. A `quarantined` device may
    boot, because quarantine is enforced on its port and remediation needs it
-   up.
+   up;
+5. it is the first delivery on this connection. A second one is refused,
+   whatever the first one's outcome, so a retry needs a new connection; and
+6. the quote is verified within the delivery window, counted from the TLS
+   handshake. The window is `boot-deliver-window` of the webservice
+   configuration, 60 seconds by default.
 
 ```json
 {"serial":"SN0042","idevidChain":"-----BEGIN CERTIFICATE-----…",
@@ -1050,7 +1117,7 @@ boot proved freshness and IAK possession, not the expected boot state.
 | Status | Cause |
 |---|---|
 | 400 | no identity, or a body that is not the JSON above |
-| 403 | certificate: any request that does not prove the recorded IDevID key, one body for all of them. Delivery: wrong or unchained certificate, a quote nonce that is not this connection's, failed or unevaluable attestation, revoked or suspended device |
+| 403 | certificate: any request that does not prove the recorded IDevID key, one body for all of them. Delivery: wrong or unchained certificate, a quote nonce that is not this connection's, failed or unevaluable attestation, revoked or suspended device, a second delivery on one connection, or a delivery past its window |
 | 404 | delivery: identity unknown, or no profile bound to the device |
 | 409 | a connection with no TLS 1.3 exporter to bind to (`ErrBootChannelRequired`, `FailedPrecondition`) |
 | 500 | recorded chain unparseable, CA bundle, storage or verifier fault |
@@ -1113,7 +1180,8 @@ it, before the boot service runs — an empty nonce never reaches it:
   node has none yet); `BootDelivery` and every other RPC or QUIC opcode are
   refused (`Unauthenticated` / `StatusUnauthorized`) without a verified
   certificate. A certificate that does not chain to the client CA fails the
-  handshake. On QUIC the handshake and the request authenticator verify
+  handshake. No listener with mutual TLS resumes a session: every connection
+  makes a full handshake. On QUIC the handshake and the request authenticator verify
   against one client CA pool, read once when the daemon is constructed.
   Both boot calls therefore share one listener.
 - A TLS-terminating proxy or load balancer in front of the control plane breaks
@@ -1150,7 +1218,7 @@ without calling the function or sending anything. The CLI is
 <a id="47-operator-disable-and-enable-250"></a>
 ### 4.7 Operator Disable and Enable
 
-`POST /api/v1/devices/{id}/disable` and `POST /api/v1/devices/{id}/enable`
+`POST /api/v1/platform/devices/{id}/disable` and `POST /api/v1/platform/devices/{id}/enable`
 (admin gate) are the operator's lifecycle transitions. They are dedicated
 verbs, not a `PUT` of the `state` field: each programs the device's switch port
 through the SDN policy engine **before** it records the state, so a recorded
@@ -1170,7 +1238,8 @@ fields under proto names:
 
 ```json
 {"device_id":"42","state":"quarantined","previous_state":"suspended",
- "state_reason":"","reattestation_requested":true}
+ "state_reason":"operator: re-enabled; awaiting re-attestation",
+ "reattestation_requested":true}
 ```
 
 `reattestation_requested` is `false` on Disable, and on Enable when no
@@ -1214,11 +1283,16 @@ only so an operator reading firewall or proxy rules recognises them:
 | GET | `/api/v1/provisioning/sessions/{sessionID}/poll` |
 | POST | `/api/v1/provisioning/sessions/{sessionID}/fulfill` |
 
+A configuration with a `diskless_nbd` object is delivered only to the node's
+recorded IDevID over mutual TLS: any other caller of
+`/api/v1/provisioning/config` gets 403 (`PermissionDenied` on gRPC). It is never
+delivered through a provisioning session.
+
 They are registered **without mTLS**, with the source comment *"These routes
 are UNPROTECTED (no mTLS) since devices at boot have no client cert"* — they
 authenticate at the application layer via EAB and EK binding instead.
 
-**`GET /api/v1/devices/config` is on no general listener.** The
+**`GET /api/v1/platform/devices/config` is on no general listener.** The
 boot-time config fetch is unauthenticated by design: a candidate asks with
 `?mac=` or `?serial=` and gets its profile's config back as YAML. It is mounted
 only on a webservice whose `surface` is `provisioning`, and that listener serves
@@ -1259,13 +1333,13 @@ stored entity as JSON (`id`, `serial`, `model`, `ek_cert`, `att_pub`,
 
 | Tool | Arguments (**bold** = required) | Scope |
 |---|---|---|
-| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused) | `device:write` |
+| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
 | `device_get` | **`device_id`** | `device:read` |
 | `device_find_by_serial` | **`serial`** | `device:read` |
 | `device_list` | `device_type`, `status` (filters) | `device:read` |
-| `device_update` | **`device_id`**, `model`, `serial`; the attestation fields are server-owned (§3.3) and ignored | `device:write` |
+| `device_update` | **`device_id`**, `model`, `serial`, `network_port_id` (only the stored one, §3.3); the attestation fields are server-owned (§3.3) and ignored | `device:write` |
 | `device_delete` | **`device_id`** | `device:delete` |
-| `device_attest` | **`device_id`**, **`evidence`** (base64), `challenge_id` (§4.4) | `device:write` |
+| `device_attest` | **`device_id`**, **`evidence`** (base64), **`challenge_id`** (§4.4; optional in the tool schema, the server refuses its absence) | `device:write` |
 | `device_attest_challenge` | **`device_id`** → `challenge_id`, `nonce`, `expires_at`, `status` | `device:write` |
 | `device_record_attest_cert` | **`device_id`**, `reissue` (default `false`), `clear_on_refusal` (default `false`) (§4.5) | `device:write` |
 | `device_provision` | **`device_id`**, **`profile`** (below) | `device:write` |
@@ -1417,14 +1491,14 @@ the daemon's REST listener `ScopeGuard` applies the scope of each device route:
 
 | Scope | Routes (under `/api/v1`) | gRPC twin |
 |---|---|---|
-| `device:read` | `GET /devices`, `GET /devices/count`, `GET /devices/serial/{serial}`, `GET /devices/{id}` | `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetDevice` |
+| `device:read` | `GET /platform/devices`, `GET /platform/devices/count`, `GET /platform/devices/serial/{serial}`, `GET /platform/devices/{id}` | `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetDevice` |
 | `device:read` | `GET /device/profiles`, `GET /device/profiles/count`, `POST /device/profiles/match`, `GET /device/profiles/serial/{serial}`, `GET /device/profiles/mac/{mac}`, `GET /device/profiles/{id}`, `GET /device/profiles/find-config` | `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileBySerial`, `FindProfileByMACAddress`, `GetProfile`, `FindConfigForDevice` |
 | `device:read` | `GET /device/templates`, `GET /device/templates/{id}`, `GET /device/templates/name/{name}` | `ListTemplates`, `GetTemplate`; the lookup by name is REST-only |
-| `device:write` | `POST /devices`, `PUT /devices/{id}`, `POST /device/activate-json` | `CreateDevice`, `UpdateDevice`, `ActivateDevice` |
+| `device:write` | `POST /platform/devices`, `PUT /platform/devices/{id}`, `POST /device/activate-json` | `CreateDevice`, `UpdateDevice`, `ActivateDevice` |
 | `device:write` | `POST /device/profiles`, `PUT /device/profiles/{id}`, `POST /device/profiles/{id}/assign`, `POST /device/profiles/{id}/unassign` | `CreateProfile`, `UpdateProfile`, `AssignProfileToDevice`, `UnassignProfileFromDevice` |
 | `device:write` | `POST /device/templates`, `PUT /device/templates/{id}`, `POST /device/templates/{id}/create-profile` | `CreateTemplate`, `UpdateTemplate`, `CreateProfileFromTemplate` |
-| `device:write` | `POST /devices/{id}/attest`, `POST /devices/{id}/attest/challenge`, `POST /devices/{id}/attest-cert/record`, `POST /devices/{id}/disable`, `POST /devices/{id}/enable` | `AttestDevice`, `IssueAttestationChallenge`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
-| `device:delete` | `DELETE /devices/{id}`, `DELETE /device/profiles/{id}`, `DELETE /device/templates/{id}` | `DeleteDevice`, `DeleteProfile`, `DeleteTemplate` |
+| `device:write` | `POST /platform/devices/{id}/attest`, `POST /platform/devices/{id}/attest/challenge`, `POST /platform/devices/{id}/attest-cert/record`, `POST /platform/devices/{id}/disable`, `POST /platform/devices/{id}/enable` | `AttestDevice`, `IssueAttestationChallenge`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
+| `device:delete` | `DELETE /platform/devices/{id}`, `DELETE /device/profiles/{id}`, `DELETE /device/templates/{id}` | `DeleteDevice`, `DeleteProfile`, `DeleteTemplate` |
 | `provisioning:read` | `GET /provisioning/sessions`, `GET /provisioning/sessions/{sessionID}` (webservice only) | `ConfigDeliveryService/ListSessions`, `GetSession` |
 | `provisioning:write` | `POST /provisioning/sessions/{sessionID}/fulfill` (webservice only) | `ConfigDeliveryService/FulfillSession` |
 
@@ -1450,11 +1524,11 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 
 | gRPC code | QUIC | REST | Device cause |
 |---|---|---|---|
-| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
+| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; `ErrNetworkPortNotAssignable` (a create that names a network port, an update that names one other than the stored, or a create or an update that names another identity for a device with a recorded network port, §2); an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
-| `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6) |
+| `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6); `ActivateDevice` for a `revoked` or `suspended` device; assigning a profile to a device whose stored EK certificate gives no binding |
 | `Unauthenticated` | `0x03` `StatusUnauthorized` | 401 | Token missing or invalid; missing or unverified mTLS client certificate |
 | `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof |
 | `Unavailable` | `0x0A` `StatusUnavailable` | 503 | A service the operation needs is not wired into the daemon; `ErrTemplateProfileDependency` |
@@ -1470,14 +1544,21 @@ unassigned opcode in the device range. An operation with no scope entry is
 
 | Handler set | Function | Differences from the table |
 |---|---|---|
-| Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | a nil service is `500`, not `503` |
-| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | adds `ErrTemplateNameRequired` → 400 and `ErrNoMatchingConfig` → 404 |
-| Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | a missing service is `503` |
-| Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | `ErrProfileVLANsNotDistinct` → 400; "not found" → 404; "already exists" or "duplicate" → 409; an invalid id → 400; anything else → 500 `ErrProfileOperationFailed`; a missing service → 503 |
+| Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
+| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
+| Webservice attest, challenge, attest-cert, disable and enable routes (`pkg/webservice/v1/device/attestcert_handler.go`) | `writeGRPCStatusError` | the gRPC code of the operation decides, as in the table, but `Unavailable` is `500`, not `503` |
+| Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
+| Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |
 
-`ErrProfileVLANsNotDistinct` is matched **by type** with `errors.As`, so a
-wrapped instance maps identically. A new typed error must be added to
-`deviceStatusError` and to the REST functions above.
+`handleServiceError`, `writeDeviceError` and `writeProfileError` share one
+classification, `deviceclass.Code` (`pkg/api/errclass/deviceclass`). It decides
+**by type**, so a wrapped error maps as the bare one does, and never by text: an
+invalid id or a refused profile is 400, a typed miss 404, a taken serial or a
+typed store conflict 409, and everything else 500. A storage fault whose message
+says "not found" is 500. The daemon mounts the webservice routes first, so
+`handleServiceError` also answers `/api/v1/platform/devices` there. A new typed error must
+be added to `deviceStatusError`, `deviceclass.Code` and, when a route of
+`handleServiceErr` returns it, that function.
 `ErrDuplicateTemplateName` is declared in `pkg/device/errors.go` and never
 returned: creating a second template with an existing name succeeds.
 
@@ -1488,10 +1569,11 @@ a full platform config; a very large config reaches that ceiling.
 
 ## 9. Pagination
 
-`ListDevices` and `ListProfiles` page their results; the total in the reply is
-also how `CountDevices`/`CountProfiles` are satisfied over QUIC.
-Over REST the query parameters are `page` and `page_size` (at most 100) and the
-reply carries `pagination` with `page`, `page_size`, `total`, `total_pages` and
+`ListDevices`, `ListProfiles` and `ListTemplates` page their results; the total
+in the reply is also how `CountDevices`/`CountProfiles` are satisfied over QUIC.
+Over REST the query parameters are `page` (default 1), `page_size` (default 25,
+at most 100 on the webservice routes) and `sort_order` (`desc` for descending
+key order, else ascending). The reply carries `pagination` with `page`, `page_size`, `total`, `total_pages` and
 `has_more`; the SDK renames `total` to `total_items` (§1b). The CLI defaults are
 `--page 1 --page-size 20`; the MCP `profile_list_all` default is `page 1,
 page_size 50`. Always paginate.

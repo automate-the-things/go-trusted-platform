@@ -39,7 +39,7 @@ const (
 	mcpClientVersion   = "1.0.0"
 )
 
-// MCP PIV tool names per pkg/api/mcp/phase35_tools.go.
+// MCP PIV tool names per pkg/api/mcp/ceremony_piv_luks_fido2_tools.go.
 const (
 	mcpToolListDevices = "platform_piv_list_devices"
 	mcpToolListSlots   = "platform_piv_list_slots"

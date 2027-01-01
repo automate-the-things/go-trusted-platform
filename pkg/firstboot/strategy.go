@@ -236,7 +236,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	sealingSucceeded := false
 	wipePasses := s.getSecureWipePasses()
 	if wipePasses <= 0 {
-		wipePasses = 1 // Default to NIST SP 800-88
+		wipePasses = 1 // NIST SP 800-88 Rev. 2: one overwrite clears
 	}
 	defer func() {
 		s.closeInstaller(loopDev, installerPath, wipePasses, sealingSucceeded)
@@ -642,7 +642,7 @@ func (s *FirstbootSealStrategy) openInstaller(installerPath string) (string, err
 // closeInstaller unmounts and closes the installer, optionally wiping it
 // Only wipes the installer.luks file if sealing succeeded - preserves it on fallback
 // so the tpm-firstboot-seal service can retry sealing after boot
-// passes: number of wipe passes (1=NIST, 3=DoD, 7=DoD-ECE)
+// passes: number of wipe passes (see securewipe.File)
 // sealingSucceeded: if true, securely wipe the installer; if false, preserve it for retry
 func (s *FirstbootSealStrategy) closeInstaller(loopDev, installerPath string, passes int, sealingSucceeded bool) {
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Closing installer...\n")
@@ -1206,6 +1206,12 @@ func (s *FirstbootSealStrategy) copyInstallerToRoot(mappingName, recoveryKey, se
 		}
 	}
 
+	// Gateway-role nodes also get gatewayd (#66), in the root that boots next.
+	// Neither a failure nor a missing control-plane identity stops the boot.
+	if err := installGatewaydInRoot(rootMountPoint, func(msg string, kv ...any) { s.logger.Info(msg, kv...) }); err != nil {
+		fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] WARNING: gatewayd: %v\n", err)
+	}
+
 	// Recovery key disposition is handled by applyRecoveryKeyStrategy()
 	// after copyInstallerToRoot returns. DO NOT write the recovery key
 	// unconditionally to /root/luks-recovery.txt — that would leak the
@@ -1649,7 +1655,7 @@ func (s *FirstbootSealStrategy) escalateToPPIForceClear(cause error) {
 
 // getSecureWipePasses returns the number of secure wipe passes from config
 func (s *FirstbootSealStrategy) getSecureWipePasses() int {
-	// Default to 1 (NIST SP 800-88)
+	// NIST SP 800-88 Rev. 2: one overwrite clears
 	return 1
 }
 

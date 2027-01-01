@@ -36,9 +36,11 @@ type RequestFields struct {
 	SigningPub string `json:"signing_pub,omitempty"`
 	SwitchName string `json:"switch_name,omitempty"`
 	SwitchPort string `json:"switch_port,omitempty"`
+
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
-// Request is the one body POST and PUT /api/v1/devices accept on every REST
+// Request is the one body POST and PUT /api/v1/platform/devices accept on every REST
 // listener (#484). It takes the fields flat, inside the proto envelope
 // {"device":{...}}, or split across both; a field set in both places to
 // different values is refused rather than resolved by precedence.
@@ -102,6 +104,8 @@ func (r *Request) ToDevice() (*entities.Device, error) {
 		SigningPub: fields.SigningPub,
 		SwitchName: fields.SwitchName,
 		SwitchPort: fields.SwitchPort,
+
+		NetworkPortID: fields.NetworkPortID,
 	}, nil
 }
 
@@ -124,6 +128,8 @@ func (r *Request) merged() (RequestFields, error) {
 		SigningPub: pick(m, "signing_pub", flat.SigningPub, envelope.SigningPub),
 		SwitchName: pick(m, "switch_name", flat.SwitchName, envelope.SwitchName),
 		SwitchPort: pick(m, "switch_port", flat.SwitchPort, envelope.SwitchPort),
+
+		NetworkPortID: pick(m, "network_port_id", flat.NetworkPortID, envelope.NetworkPortID),
 	}
 	return fields, m.err
 }

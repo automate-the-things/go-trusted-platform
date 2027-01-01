@@ -24,12 +24,14 @@ why they are separate.
 ## 2. Build FIPS binaries
 
 ```sh
-GOFIPS140=latest make build WITH_FIPS=1
+make build WITH_FIPS=1
 ```
 
 - `WITH_FIPS=1` selects the FIPS implementations.
-- `GOFIPS140=latest` links in Go's FIPS 140-3 module. `make` does not set it for
-  you.
+- It also links in the Go Cryptographic Module the Makefile pins as
+  `FIPS_MODULE`. Built on the Go Cryptographic Module v1.26.0, NIST certificate
+  5581, run in its approved mode. Section 4 turns that mode on. `go version -m bin/platformd` shows it as
+  `GOFIPS140=v1.26.0-<hash>`. A `GOFIPS140` you set yourself is replaced.
 - Never pass the tag through `BUILD_TAGS=` on the command line. That drops every
   other tag. Use `WITH_FIPS=1`.
 
@@ -48,7 +50,8 @@ On the installed system:
 - `/proc/sys/crypto/fips_enabled` reads `1`;
 - new disk-encryption keyslots use PBKDF2-SHA256, not Argon2id;
 - existing Argon2id keyslots still open, but the daemon refuses to change the
-  passphrase of one.
+  passphrase of one. A process that runs with `GODEBUG=fips140=on` or `only`
+  cannot open them: add a PBKDF2 keyslot before you set it.
 
 ## 4. Run the daemons in FIPS mode
 
@@ -68,7 +71,7 @@ Use `only`, not `on`: `on` still permits non-approved algorithms.
 | An IPMI controller is refused for an unapproved algorithm | It offers only MD5 or SHA-1 for RMCP+ | Manage it over Redfish |
 | A BGP peer with `auth-type: md5` is refused | TCP-MD5 is not in FIPS builds | Use `auth-type: none` until TCP-AO works: a `tcp-ao` peer is refused at start. See the [BGP user guide](../bgp/user.md) |
 | ISO creation fails while prefetching packages | A FIPS-built `platformctl` cannot verify the Alpine package index (its checksums are SHA-1) | Build the ISO with a default `platformctl`; `--fips` still makes a FIPS ISO |
-| Adding a disk keyslot with Argon2id, `pbkdf2-sha1` or a SHA-1 hash is refused | The kernel is in FIPS mode | Use PBKDF2 with SHA-256 or SHA-512 |
+| Adding a disk keyslot with Argon2id, `pbkdf2-sha1` or a SHA-1 hash is refused | The kernel is in FIPS mode, or the process runs with `GODEBUG=fips140=on` or `only` | Use PBKDF2 with SHA-256 or SHA-512 |
 | Changing the passphrase of a disk keyslot is refused: "the keyslot KDF is not FIPS-approved" | The slot uses Argon2, or PBKDF2 with SHA-1, and a passphrase change would keep it | Add a new keyslot, which uses PBKDF2, then remove the old one |
 | A `diskless-nbd` node does not attach its root device | Its overlay uses WireGuard, which is not in FIPS builds | Run that node without a FIPS build |
 | The Noise bootstrap listener does not start in a FIPS build | Its only suite uses Curve25519 | Bootstrap another way; the approved P-256 suite is **Planned** |

@@ -18,7 +18,7 @@ This software is intended for use by OEM device manufacturers, enterprise admini
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
 
-The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore). A deployment grows by adding nodes to its one cluster; go-qrdb places a tenant's data on the nodes its policy names, and a dedicated key machine is a key store that go-xkms reaches by KMIP. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
 
 
 ## Features
@@ -119,7 +119,11 @@ make isos
 * [YubiHSM](https://www.yubico.com/products/hardware-security-module/)
 * Other PKCS #11 HSM
 
-> For FIPS compliance, a FIPS certified token is required.
+> A FIPS deployment needs a token that has its own FIPS 140 validation.
+
+`make build WITH_FIPS=1` builds the FIPS binaries. Built on the Go Cryptographic
+Module v1.26.0, NIST certificate 5581, run in its approved mode. See
+[FIPS mode](docs/fips/user.md).
 
 ### Supported operating systems
 

@@ -1,6 +1,6 @@
 # Workload Attestation
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How workloads are measured; [architecture.md](architecture.md) is normative.
 
 Two pieces of code measure workloads, and they do not share a log:
@@ -20,14 +20,18 @@ extended by the platform.
 On a host with a TPM and a supported container runtime, the orchestrator measures
 each container in this order:
 
-1. The image reference is resolved to its content digest.
-2. The launch configuration is derived once and hashed into `ConfigDigest`.
+1. The launch configuration is derived once, and the container is created from
+   it. It does not run yet.
+2. The image reference is resolved to its content digest, and the launch
+   configuration is hashed into `ConfigDigest`.
 3. A `container_create` entry with both digests is extended into the PCR and
-   appended to the log. When this fails, the container is removed and the call
-   returns `UnmeasuredLaunchError`.
+   appended to the log. When step 2 or 3 fails, the container is removed and the
+   call returns `UnmeasuredLaunchError`.
 4. A `container_start` entry is extended and appended **before** the container
-   runs.
+   runs. When this fails, the container is not started and the call returns
+   `UnmeasuredLaunchError`.
 5. `container_stop` and `container_remove` entries follow at the end of its life.
+   They are made after the fact: a failure is logged and the call succeeds.
 
 The PCR is extended before the entry is appended. An extension with no entry
 makes a later replay fail; an entry with no extension is never written.
@@ -87,7 +91,7 @@ first line and `ComputeExpectedPCRFromLog` the second. `Timestamp`,
 | `WithMeasurementBank` | `sha256` |
 | `WithThreadSafeMeasurementLog` | A new empty log |
 | `WithAttestingRuntime` | None: `Attest` returns `AttestationRuntimeUnavailableError` |
-| `WithQuoteVerifier` | None: `VerifyAttestation` returns `QuoteVerifierUnavailableError` |
+| `WithQuoteVerifier` | The host TPM, when it can verify quotes (`HostTPMProvider` can). Otherwise none: `VerifyAttestation` returns `QuoteVerifierUnavailableError` |
 
 | Error | Meaning |
 |---|---|
@@ -95,6 +99,7 @@ first line and `ComputeExpectedPCRFromLog` the second. `Timestamp`,
 | `ErrContainerNotFound` | The log has no create entry for the container |
 | `ErrQuoteVerificationFailed` | The quote's signature did not verify |
 | `UnmeasuredLaunchError` | A launch was refused because it could not be measured; it carries the container, the stage and the cause |
+| `MeasuredRuntimeUnavailableError` | A launch was refused because the host has a TPM but neither docker nor podman to measure it with |
 | `MeasurementDigestError` | An entry's image or configuration digest is not valid |
 
 How the host itself is checked before a container is accepted is in
@@ -183,13 +188,13 @@ recording golden values again.
 
 | Field | Why it matters | Closed by |
 |-------|----------------|-----------|
-| `MountConfig.Propagation` | `rshared` propagation can leak mount events back to the host; a shared mount can be substituted for a private one | `orchestration.ContainerMount.Propagation` |
+| `MountConfig.Propagation` | `rshared` propagation can leak mount events back to the host; a shared mount can be substituted for a private one. Inert today: the launch configuration does not carry it | `orchestration.ContainerMount.Propagation` |
 | `Network.Hostname` | Reaches the container as the OCI process hostname | `orchestration.ContainerSpec.Hostname` |
 | `Network.DNSServers` | Changes name resolution, and therefore reachability. Also dropped at the podman adapter today, so it currently reaches nothing | `orchestration.ContainerSpec.DNS` |
 | `Network.DNSSearch` | Same as DNS servers | `orchestration.ContainerSpec.DNSSearch` |
 | `Network.ExtraHosts` | Would override `/etc/hosts` entries. Inert today: no launch path applies it | `orchestration.ContainerSpec.ExtraHosts` |
 | Read-only rootfs | Whether the container can write its own filesystem. Inert today: nothing sets it | `orchestration.ContainerSpec.ReadOnlyRootFS` |
-| `Network.SDN` | Bridge, VLAN, static IP, security groups and OpenFlow rules decide reachability. Applied by the network manager after create, outside the configuration the backend receives, so it is not part of the container-config digest at all | An SDN attachment digest folded into the measurement |
+| `Network.SDN` | Bridge, VLAN, static IP, security groups and OpenFlow rules decide reachability. A network manager applies it when the container starts, outside the configuration the backend receives, so it is not part of the container-config digest at all. Inert today: `platformd` sets no network manager on the orchestrator | An SDN attachment digest folded into the measurement |
 
 **Deliberate exclusions.** These are availability, lifecycle or management
 concerns rather than integrity, or nothing in the launch path reads them.
@@ -264,7 +269,8 @@ new PCR = HASH(current PCR || digest)
 ### LifecycleManager
 
 `NewLifecycleManager(chain, cfg, opts...)` with `WithLifecycleLogger`. It
-implements `LifecycleHook`: `OnWorkloadStart` measures the workload, and
+implements `LifecycleHook`: `OnWorkloadStart` records the workload and, when
+`Enabled` is true, measures it into the chain, and
 `OnWorkloadStop` records an event without changing the PCR. `GetActiveWorkloads`,
 `GetEventHistory`, `IsWorkloadActive`, `GetEventCount` and
 `GetActiveWorkloadCount` read its state.
@@ -293,7 +299,7 @@ Banks are `sha256`, `sha384` and `sha512`, and `sha1` except in a FIPS build.
 | `ErrInvalidConfig`, `ErrInvalidHashAlgorithm` | The configuration or the bank is not valid |
 | `ErrPCRExtensionFailed`, `ErrPCRReadFailed`, `ErrTPMNotAvailable` | The TPM operation failed |
 | `ErrChainVerificationFailed` | The replay does not match the expected value |
-| `ErrLifecycleNotInitialized` | The lifecycle manager has no usable chain or is closed |
+| `ErrLifecycleNotInitialized` | The lifecycle manager is closed. A nil chain or configuration is `ErrInvalidConfig` |
 | `ErrContextCanceled` | The context ended |
 
 ## Related Documentation

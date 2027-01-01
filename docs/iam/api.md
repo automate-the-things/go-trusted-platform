@@ -363,7 +363,8 @@ served only from its own tenant:
 |---|---|---|---|
 | REST | the session — token `tenant_id` claim, or the mTLS certificate | `403` from `RequireOwnTenant`, on `/tenants/{tenant}/...` and on an unscoped route's `?tenant_id=`; `403` `ErrConflictingQueryTenant` for a `?tenant_id=` on `/tenants/{tenant}/...` that differs from the path; `403` `ErrForeignBodyTenant` from the handler for a body `tenant_id` / `tenantId` | unscoped routes use the session tenant |
 | gRPC, QUIC | the platform token's `tenant_id` claim, or the mTLS certificate | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument`, `tenant_id` is required |
-| Unix | none — peer-credential operator | served (the operator is not tenant-bound) | `InvalidArgument` |
+| Unix, users, roles, policies and invitations | the system tenant — peer-credential operator | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument` |
+| Unix, every other IAM request | none — peer-credential operator | served | `InvalidArgument` |
 | MCP | the token's `tenant_id` claim, from the MCP authorized context | `PermissionDenied`, `ErrIAMTenantForbidden` | `InvalidArgument`, `tenant_id` is required |
 
 These tenant checks, and the unbound Unix peer-credential operator, are the
@@ -382,13 +383,22 @@ handler decodes it once and refuses a body tenant that differs from the one
 the route acts on (`ownBodyTenant`, `pkg/webservice/v1/rest/iam/handlers.go`),
 before any IAM lookup or write.
 
-On gRPC, QUIC and MCP the check is `authorizeIAMTenant`
-(`pkg/api/daemon/iam_tenant_authz.go`); MCP reaches it because its IAM tools
-answer through the same `IAMGRPCService` methods. It covers every user, role,
-group, policy and application RPC, `CheckPermission`, and `GetTenant`,
-`UpdateTenant` and `DeleteTenant`. `CreateTenant` and `ListTenants` act
-across tenants, so they admit the system tenant only, the rule REST applies
-with `RequireSystemTenant`: `authorizeSystemCaller` (same file) refuses any
+On gRPC, Unix, QUIC and MCP two checks apply the rule, both in
+`pkg/api/daemon/iam_tenant_authz.go`; MCP reaches them because its IAM tools
+answer through the same `IAMGRPCService` methods.
+
+- `authorizeIAMAccounts` covers every user, role and policy RPC, and creating,
+  reading, listing, revoking and deleting an invitation. A tenant's accounts are
+  administered from inside that tenant: a caller of the system tenant is refused
+  another tenant's, and the Unix operator acts in the system tenant. Where no
+  system tenant is configured the operator is refused. Reading an invitation by
+  its token and accepting it carry no tenant check: the token is the credential.
+- `authorizeIAMTenant` covers every group and application RPC,
+  `CheckPermission`, and `GetTenant`, `UpdateTenant` and `DeleteTenant`. It
+  admits the Unix operator for any tenant.
+
+`CreateTenant` and `ListTenants` act across tenants, so they admit the system
+tenant only, the rule REST applies with `RequireSystemTenant`: `authorizeSystemCaller` (same file) refuses any
 other tenant-bound caller with `PermissionDenied` (`ErrTenantSystemOnly`), and
 the unbound Unix operator is admitted. The daemon hands the service its
 system tenant with `SetSystemTenant`; without one, no tenant-bound caller is
@@ -713,7 +723,9 @@ clean-up rows in [SPEC.md §Interfaces](../SPEC.md#interfaces) move to go-qrdb.
 
 Applications: an absent application and another tenant's answer the same 404
 and text on get, update, rotate and delete, whatever the backend answers for
-the miss. A backend error with an explicit code other than NotFound is never
+the miss. The backend's list skips a record it cannot read, so an ID minted
+for the caller's own tenant that the list omits is read directly: a failed
+read answers its own failure (503, 504 or 500), never a 404. A backend error with an explicit code other than NotFound is never
 read as a miss, whatever its text. A failed application list takes no
 application: an explicit NotFound is the unknown tenant (404), and the
 embedded store's missing-record error is a missing index record (500).
@@ -723,7 +735,9 @@ message text, and before the type of any error it wraps: a gRPC or SDK
 Unavailable is 503 (even when it wraps an Unimplemented), DeadlineExceeded or
 Timeout 504, ResourceExhausted 429, AlreadyExists 409, PermissionDenied 403,
 Unauthenticated 401, whatever words (`invalid`, `required`, `not found`,
-`permission denied`) the backend's message holds. An explicit Unknown or
+`permission denied`) the backend's message holds. An Unavailable whose cause
+is a service not configured keeps the `SERVICE_NOT_CONFIGURED` reason and the
+service name on its 503. An explicit Unknown or
 Internal is 500, and its text is never read. The embedded store's bare error
 is classified by its database code the same way: unavailable is 503, timed
 out 504, a conflict 409, an internal error 500. Only an error with no code

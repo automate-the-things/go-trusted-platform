@@ -1,7 +1,7 @@
 {
   "gateway_id": "node-01-gateway",
   "hostname": "node-01",
-  "mode": "firewall,hostfw,nat,transit,tunnels",
+  "mode": "firewall,hostfw,nat,rib,transit,tunnels",
   "reported_at": "2026-09-08T22:30:00Z",
   "received_at": "0001-01-01T00:00:00Z",
   "health": {
@@ -10,6 +10,7 @@
       "firewall": "healthy",
       "hostfw": "healthy",
       "nat": "healthy",
+      "rib": "healthy",
       "transit": "healthy",
       "tunnels": "healthy"
     }
@@ -82,6 +83,11 @@
       "healthy": true
     },
     {
+      "name": "rib",
+      "active": true,
+      "healthy": true
+    },
+    {
       "name": "transit",
       "active": true,
       "healthy": true
@@ -146,7 +152,7 @@
   },
   "firewall": {
     "active": true,
-    "flow_count": 25,
+    "flow_count": 27,
     "last_reconcile": "2026-09-08T22:29:00Z",
     "ct_zones": {
       "backup": 43027,

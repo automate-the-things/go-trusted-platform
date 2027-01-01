@@ -62,7 +62,7 @@ func (s *GatewayService) LoadBalancer() GatewayLoadBalancerInterface {
 // configured.
 func (s *GatewayService) requireLB() error {
 	if s.lb == nil {
-		return status.Error(codes.Unavailable, "load balancer not configured")
+		return serviceNotConfigured("gateway", lbNotConfiguredDetail)
 	}
 	return nil
 }
@@ -176,6 +176,8 @@ func lbErrToGRPC(err error) error {
 	}
 	var notActive *gateway.ErrServiceNotActive
 	switch {
+	case gatewayBackendAbsent(err):
+		return serviceNotConfigured("gateway", lbNotConfiguredDetail)
 	case errors.As(err, &notActive), errors.Is(err, loadbalancer.ErrNotStarted):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, loadbalancer.ErrVIPNotFound), errors.Is(err, loadbalancer.ErrBackendNotFound):
@@ -189,7 +191,9 @@ func lbErrToGRPC(err error) error {
 		errors.Is(err, loadbalancer.ErrNoBackends),
 		errors.Is(err, loadbalancer.ErrTooManyBackends),
 		errors.Is(err, loadbalancer.ErrInvalidBackend),
-		errors.Is(err, loadbalancer.ErrDuplicateBackend):
+		errors.Is(err, loadbalancer.ErrDuplicateBackend),
+		errors.Is(err, loadbalancer.ErrBackendFamily),
+		errors.Is(err, loadbalancer.ErrBackendInUse):
 		return status.Error(codes.InvalidArgument, err.Error())
 	default:
 		return status.Errorf(codes.Internal, "load balancer operation failed: %v", err)

@@ -141,7 +141,7 @@ func TestNew_Overrides(t *testing.T) {
 		ID:  4,
 		ULA: ula,
 		Overrides: []netplan.Override{
-			{Zone: zone.ZoneControlPlane, VLAN: 50, Subnet: netip.MustParsePrefix("172.30.50.0/24")},
+			{Zone: zone.ZoneControlPlane, VLAN: 50, Subnet: netip.MustParsePrefix("198.18.50.0/24")},
 			{Zone: zone.ZoneFabric, Subnet: netip.MustParsePrefix("10.4.100.0/22")},
 			{Zone: zone.ZoneStorage, Subnet6: netip.MustParsePrefix("fd00:1:2:3::/64")},
 		},
@@ -151,9 +151,9 @@ func TestNew_Overrides(t *testing.T) {
 
 	cp, _ := p.Zone(zone.ZoneControlPlane)
 	assert.Equal(t, uint16(50), cp.VLAN)
-	assert.Equal(t, "172.30.50.0/24", cp.Subnet4.String())
+	assert.Equal(t, "198.18.50.0/24", cp.Subnet4.String())
 	assert.Equal(t, "fd12:3456:789a:406::/64", cp.Subnet6.String(), "IPv6 follows the reference VLAN digits")
-	assert.Equal(t, "172.30.50.1", cp.Gateway.String())
+	assert.Equal(t, "198.18.50.1", cp.Gateway.String())
 
 	fabric, _ := p.Zone(zone.ZoneFabric)
 	assert.Equal(t, uint16(401), fabric.VLAN)
@@ -248,4 +248,29 @@ func ownerAt(t *testing.T, off zone.Offset) []zone.ZoneConfig {
 	}})
 	require.NoError(t, err)
 	return zones
+}
+
+// TestNew_ZoneOffsetPastBlock pins that a zone whose offset lies outside the
+// environment block is refused with ErrOffset, and that a VLAN override does
+// not rescue it: the IPv4 subnet still derives from the offset.
+func TestNew_ZoneOffsetPastBlock(t *testing.T) {
+	past := zone.MaxOffset + 1
+	zones := []zone.ZoneConfig{{Name: "lab", Offset: past, PortClasses: []zone.PortClass{zone.PortClassGateway}}}
+	tests := []struct {
+		name string
+		env  netplan.Environment
+	}{
+		{"derived VLAN", netplan.Environment{ID: 4, ULA: ula}},
+		{"overridden VLAN", netplan.Environment{ID: 4, ULA: ula, Overrides: []netplan.Override{{Zone: "lab", VLAN: 900}}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := netplan.New(tc.env, zones)
+			require.Error(t, err)
+			assert.Nil(t, p)
+			var target netplan.ErrOffset
+			require.True(t, errors.As(err, &target), "got %T: %v", err, err)
+			assert.Equal(t, past, target.Offset)
+		})
+	}
 }

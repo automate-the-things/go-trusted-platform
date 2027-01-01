@@ -142,10 +142,11 @@ type InvitationData struct {
 
 // CreateTenantOptions contains options for creating a tenant
 type CreateTenantOptions struct {
-	Name        string            `json:"name"`
-	DisplayName string            `json:"display_name,omitempty"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	Annotations map[string]string `json:"annotations,omitempty"`
+	Name           string            `json:"name"`
+	DisplayName    string            `json:"display_name,omitempty"`
+	IsolationClass string            `json:"isolation_class,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Annotations    map[string]string `json:"annotations,omitempty"`
 }
 
 // CreateTenantResult contains the result of tenant creation
@@ -162,10 +163,17 @@ type TenantData struct {
 	ComputeQuota *ComputeQuotaData `json:"compute_quota,omitempty"`
 	NetworkQuota *NetworkQuotaData `json:"network_quota,omitempty"`
 	StorageQuota *StorageQuotaData `json:"storage_quota,omitempty"`
+	VRF          *VRFData          `json:"vrf,omitempty"`
 	Labels       map[string]string `json:"labels,omitempty"`
 	Annotations  map[string]string `json:"annotations,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+}
+
+// VRFData represents a tenant's virtual routing domain in results
+type VRFData struct {
+	Name  string `json:"name"`
+	L3VNI uint32 `json:"l3vni"`
 }
 
 // ComputeQuotaData represents compute quota in results

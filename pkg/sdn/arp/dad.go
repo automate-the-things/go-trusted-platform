@@ -20,6 +20,8 @@ import (
 	"errors"
 	"net"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // ARP-over-Ethernet wire constants (RFC 826).
@@ -280,7 +282,7 @@ func (s *connSession) Receive(deadline time.Time) (*Packet, error) {
 	for {
 		n, _, err := s.conn.ReadFrom(buf)
 		if err != nil {
-			if isTimeout(err) {
+			if util.IsTimeout(err) {
 				return nil, ErrProbeTimeout
 			}
 			return nil, &SentinelCauseError{Sentinel: ErrProbeReceive, Cause: err}
@@ -298,15 +300,6 @@ func (s *connSession) Receive(deadline time.Time) (*Packet, error) {
 
 // Close releases the underlying socket.
 func (s *connSession) Close() error { return s.conn.Close() }
-
-// isTimeout reports whether err is a read deadline expiry.
-func isTimeout(err error) bool {
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return netErr.Timeout()
-	}
-	return false
-}
 
 // DuplicateAddressDetector probes a segment for an address before the
 // platform assigns it, in the style of RFC 5227.
