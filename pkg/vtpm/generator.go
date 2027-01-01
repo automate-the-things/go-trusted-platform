@@ -154,6 +154,9 @@ func (g *GeneratorService) Generate(ctx context.Context, opts *GenerateOptions) 
 // failed, a waiting call creates the vTPM itself. A profile that has a vTPM
 // already is refused with ErrVTPMAlreadyExists. Both hold for the tenant ctx is
 // bound to: the calls of another tenant are neither joined nor reported.
+//
+// A profile without an ID names no device profile. Every such call creates a
+// vTPM of its own, which GetByProfile does not find.
 func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
 	if profile == nil {
 		return nil, ErrInvalidConfig{Field: "profile", Reason: "cannot be nil"}
@@ -162,6 +165,9 @@ func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *enti
 	tenantID, err := creationTenant(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if profile.ID == 0 {
+		return g.createWithoutProfile(ctx, profile, opts)
 	}
 	key := tenantProfile{tenantID, profile.ID}
 
@@ -188,6 +194,17 @@ func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *enti
 			return nil, err
 		}
 	}
+}
+
+// createWithoutProfile creates a vTPM for a machine that names no device
+// profile. It enters no index and is assigned to no profile.
+func (g *GeneratorService) createWithoutProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
+	instance, err := g.generateInternal(ctx, opts, 0)
+	if err != nil {
+		return nil, err
+	}
+	instance.DeviceProfile = profile
+	return instance, nil
 }
 
 // joinProfileCreation returns the creation that runs for the profile. When none

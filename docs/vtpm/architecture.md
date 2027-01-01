@@ -378,6 +378,11 @@ creates the VM, and the same profile has a separate bundle in each tenant.
 A bundle made with `platformctl vtpm create` belongs to no profile and is not
 found this way.
 
+A create that names no device profile (profile ID 0) looks nothing up: each such
+machine gets a new bundle of its own, which no profile names. The machine keeps
+the bundle recorded at its create. When such a create fails, its bundle is
+removed. Deleting the machine leaves the bundle in the store.
+
 ### No-CA / attestation-disabled behavior
 
 The generator is injected into the orchestrator via the compute `Deps`
@@ -385,8 +390,8 @@ The generator is injected into the orchestrator via the compute `Deps`
 enabled for the instance:
 
 - **Generator present** — always route through it (`GetByProfile` →
-  `GenerateForProfile`). This yields a profile-bound bundle in every case, and
-  a CA-issued EK certificate whenever the vTPM service was constructed with a
+  `GenerateForProfile`). This yields a bundle in every case, bound to the
+  profile when the create names one, and a CA-issued EK certificate whenever the vTPM service was constructed with a
   CA.
 - **Generator absent** — the orchestrator fails closed with the typed
   `compute.ErrVTPMIdentityRequired`, whatever the profile carries, and starts no

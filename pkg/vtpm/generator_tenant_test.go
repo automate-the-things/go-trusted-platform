@@ -58,6 +58,53 @@ func TestGenerateForProfile_ProfilesAreEachTenantsOwn(t *testing.T) {
 	assert.ErrorIs(t, err, ErrProfileNotAssociated{ProfileID: profile.ID})
 }
 
+// A profile without an ID names no device: each machine created for one has its
+// own vTPM, and no lookup finds another machine's.
+func TestGenerateForProfile_WithoutAProfileIDEachHasItsOwn(t *testing.T) {
+	service := newGatedVTPMService(nil)
+	gen := newGatedGenerator(t, service)
+	gen.SetProfileAssigner(assignFunc(func(context.Context) error {
+		t.Error("an EK is assigned to a profile that does not exist")
+		return nil
+	}))
+
+	first, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{Name: "vm"}, nil)
+	require.NoError(t, err)
+	_, err = gen.GetByProfile(tenantCtx(), 0)
+	assert.ErrorIs(t, err, ErrProfileNotAssociated{})
+	second, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{Name: "vm"}, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, second.ID)
+
+	require.NoError(t, gen.Delete(tenantCtx(), first.ID))
+	_, err = gen.Get(tenantCtx(), second.ID)
+	assert.NoError(t, err)
+	_, err = gen.GetByProfile(tenantCtx(), 0)
+	assert.ErrorIs(t, err, ErrProfileNotAssociated{})
+}
+
+// Two creations without a profile ID at once share nothing either.
+func TestGenerateForProfile_WithoutAProfileIDNoneIsJoined(t *testing.T) {
+	gate := make(chan struct{})
+	service := newGatedVTPMService(map[uint64]chan struct{}{0: gate})
+	gen := newGatedGenerator(t, service)
+	ctx := newWaitSignalContext(tenantCtx())
+
+	one := generateAsync(tenantCtx(), gen, &entities.DeviceProfile{})
+	<-service.entered
+	two := generateAsync(ctx, gen, &entities.DeviceProfile{})
+	select {
+	case <-service.entered:
+	case <-ctx.waiting:
+		t.Error("the second creation waits for the first")
+	}
+	close(gate)
+	first, second := <-one, <-two
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	assert.NotEqual(t, first.instance.ID, second.instance.ID)
+}
+
 func TestGenerateForProfile_NoTenantRefused(t *testing.T) {
 	service := newGatedVTPMService(nil)
 	gen := newGatedGenerator(t, service)
