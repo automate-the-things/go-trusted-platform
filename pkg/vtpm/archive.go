@@ -283,43 +283,10 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	}
 	defer gzr.Close()
 
-	// Create tar reader
-	tr := tar.NewReader(&expansionBudget{ctx: ctx, r: gzr, remaining: a.maxExpandedBytes, limit: a.maxExpandedBytes})
-
-	// First pass: find manifest
-	var manifest *Manifest
-	var archivePrefix string
-
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
-		}
-
-		if path.Base(cleanArchiveName(header.Name)) == "manifest.json" && !header.FileInfo().IsDir() {
-			data, err := io.ReadAll(io.LimitReader(tr, a.maxExpandedBytes+1))
-			if err != nil {
-				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: err}
-			}
-			if int64(len(data)) > a.maxExpandedBytes {
-				return nil, ErrArchiveOperationFailed{Operation: "import", Cause: ErrArchiveTooLarge{Limit: a.maxExpandedBytes}}
-			}
-
-			manifest = &Manifest{}
-			if err := decodeManifest(data, manifest, ""); err != nil {
-				return nil, err
-			}
-
-			archivePrefix = path.Dir(cleanArchiveName(header.Name))
-			break
-		}
-	}
-
-	if manifest == nil {
-		return nil, ErrInvalidManifest{Reason: "manifest.json not found"}
+	// First pass: find the manifest
+	manifest, archivePrefix, err := a.readArchiveManifest(ctx, gzr, "import")
+	if err != nil {
+		return nil, err
 	}
 
 	// The manifest ID names the bundle directory: it must be exactly one
@@ -459,22 +426,10 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	if err := ctx.Err(); err != nil {
 		return refuse(err)
 	}
-	// An archive whose entries all fell outside the manifest's prefix would
-	// otherwise publish an empty bundle that GetBundle cannot find (#2021).
-	stagedData, err := os.ReadFile(filepath.Join(stagePath, "manifest.json"))
+	manifest, err = readStagedManifest(ctx, stagePath, id)
 	if err != nil {
-		return nil, ErrInvalidManifest{Reason: "manifest.json not extracted"}
-	}
-	// The staged manifest is the one published: validate it, not only the
-	// one the first pass read (#2021 Codex round 5).
-	staged := &Manifest{}
-	if err := decodeManifest(stagedData, staged, ""); err != nil {
 		return nil, err
 	}
-	if staged.ID != id {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("staged manifest ID %q differs from the validated ID %q", staged.ID, id)}
-	}
-	manifest = staged
 	// A refused checksum publishes nothing: the deferred clean-up removes the stage.
 	if err := verifyStagedChecksums(stagePath, manifest.Checksums); err != nil {
 		return nil, err
@@ -552,6 +507,86 @@ func archiveRelPath(prefix, name string) (string, bool) {
 		return "", false
 	}
 	return rel, true
+}
+
+// isManifestEntry reports whether a tar entry is a manifest. It is the one rule
+// for which entries count, whatever reads the archive.
+func isManifestEntry(header *tar.Header) bool {
+	return path.Base(cleanArchiveName(header.Name)) == "manifest.json"
+}
+
+// readArchiveManifest reads the tar stream r to its end and returns its
+// manifest and the directory the manifest is in. An archive has exactly one
+// manifest entry and that one is a regular file, which is what the extraction
+// writes: any other archive is refused with ErrInvalidManifest. Every
+// decompressed byte, those of skipped entries included, counts against the
+// expansion budget. operation names the caller in an archive error.
+func (a *Archiver) readArchiveManifest(ctx context.Context, r io.Reader, operation string) (*Manifest, string, error) {
+	refuse := func(cause error) (*Manifest, string, error) {
+		return nil, "", ErrArchiveOperationFailed{Operation: operation, Cause: cause}
+	}
+	tr := tar.NewReader(&expansionBudget{ctx: ctx, r: r, remaining: a.maxExpandedBytes, limit: a.maxExpandedBytes})
+
+	var manifest *Manifest
+	var prefix string
+	for entries := 1; ; entries++ {
+		header, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return refuse(err)
+		}
+		if entries > a.maxEntries {
+			return refuse(ErrArchiveTooManyEntries{Limit: a.maxEntries})
+		}
+		if !isManifestEntry(header) {
+			continue
+		}
+		if header.Typeflag != tar.TypeReg {
+			return nil, "", ErrInvalidManifest{Reason: fmt.Sprintf("archive entry %q is not a regular file", header.Name)}
+		}
+		if manifest != nil {
+			return nil, "", ErrInvalidManifest{Reason: fmt.Sprintf("archive entry %q is a second manifest", header.Name)}
+		}
+
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return refuse(err)
+		}
+		manifest = &Manifest{}
+		if err := decodeManifest(data, manifest, ""); err != nil {
+			return nil, "", err
+		}
+		prefix = path.Dir(cleanArchiveName(header.Name))
+	}
+	if manifest == nil {
+		return nil, "", ErrInvalidManifest{Reason: "manifest.json not found"}
+	}
+	return manifest, prefix, nil
+}
+
+// readStagedManifest reads the manifest under stagePath, which is the one a
+// publication makes visible, and checks it: the first pass over the archive
+// read its own copy.
+func readStagedManifest(ctx context.Context, stagePath, id string) (*Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(stagePath, "manifest.json"))
+	if err != nil {
+		// An archive whose entries all fell outside the manifest's prefix
+		// would otherwise publish an empty bundle that GetBundle cannot find.
+		return nil, ErrInvalidManifest{Reason: "manifest.json not extracted"}
+	}
+	staged := &Manifest{}
+	if err := decodeManifest(data, staged, ""); err != nil {
+		return nil, err
+	}
+	if !ownedByCaller(ctx, staged.TenantID) {
+		return nil, ErrOtherTenantsPackage{}
+	}
+	if staged.ID != id {
+		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("staged manifest ID %q differs from the validated ID %q", staged.ID, id)}
+	}
+	return staged, nil
 }
 
 func publishStagedBundle(stagePath, bundlePath string) error {
@@ -639,38 +674,9 @@ func (a *Archiver) ValidateArchive(ctx context.Context, r io.Reader) (*Manifest,
 	}
 	defer gzr.Close()
 
-	// Every decompressed byte, the manifest's and those of the entries tar
-	// skips before it, counts against the expansion budget, so a gzip bomb
-	// is refused here as it is on import.
-	tr := tar.NewReader(&expansionBudget{ctx: ctx, r: gzr, remaining: a.maxExpandedBytes, limit: a.maxExpandedBytes})
-
-	var manifest *Manifest
-
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, ErrArchiveOperationFailed{Operation: "validate", Cause: err}
-		}
-
-		if path.Base(cleanArchiveName(header.Name)) == "manifest.json" && !header.FileInfo().IsDir() {
-			data, err := io.ReadAll(tr)
-			if err != nil {
-				return nil, ErrArchiveOperationFailed{Operation: "validate", Cause: err}
-			}
-
-			manifest = &Manifest{}
-			if err := decodeManifest(data, manifest, ""); err != nil {
-				return nil, err
-			}
-			break
-		}
-	}
-
-	if manifest == nil {
-		return nil, ErrInvalidManifest{Reason: "manifest.json not found"}
+	manifest, _, err := a.readArchiveManifest(ctx, gzr, "validate")
+	if err != nil {
+		return nil, err
 	}
 
 	a.logger.Debug("Archive validation passed", "bundleID", manifest.ID)
