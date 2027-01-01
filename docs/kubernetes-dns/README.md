@@ -29,7 +29,7 @@ A `loadBalancer` exposure is named like `cluster`. A port with no name has no SR
 
 **The tag.** The names are compiled only under `kubernetes`. Without the tag `Built` is false and only the errors `ErrNotBuilt` and `InvalidNameError` remain; `make test-nokubernetes` tests that state.
 
-**Status.** The names are built. Writing them to the zone and serving the address are not: the [plan](../plans/2975.md) has their slices and the open questions.
+**Status.** The names are built. Writing them to the zone and serving the address are not: the [plan](../plans/2975.md) has their slices.
 
 ## Acceptance
 
