@@ -28,9 +28,13 @@ import (
 // platformdReady is what the entrypoints take for a successful first start.
 const platformdReady = "Platform daemon running with webservices."
 
-// platformdStub records its arguments. An --init start then fails with the
-// message INIT_FAILURE, or says INIT_READY and serves until it is stopped.
+// platformdStub records which of its descriptors name the pipe INIT_PIPE, and
+// then its arguments. An --init start then fails with the message INIT_FAILURE,
+// or says INIT_READY and serves until it is stopped.
 const platformdStub = `#!/bin/bash
+for fd in /proc/$$/fd/*; do
+  [ "$fd" -ef "$INIT_PIPE" ] && echo "${fd##*/}" >> "$PIPE_FDS_LOG"
+done
 if [ "$1" = --init ] && [ -n "$INIT_FAILURE" ]; then
   echo "init" >> "$STUB_LOG"
   echo "$INIT_FAILURE" >&2
@@ -125,13 +129,29 @@ func (e *localhostExample) readerLog() string {
 	return filepath.Join(e.root, "reader.log")
 }
 
+// pipeFDsLog holds the descriptors of the pipe that platformd started with.
+func (e *localhostExample) pipeFDsLog() string {
+	return filepath.Join(e.root, "pipe-fds.log")
+}
+
+// requireNoPipeHandedOver checks that platformd had the pipe as its standard
+// output and standard error, which shows that the stub sees it, and under no
+// other descriptor.
+func (e *localhostExample) requireNoPipeHandedOver() {
+	e.t.Helper()
+	data, err := os.ReadFile(e.pipeFDsLog())
+	require.NoError(e.t, err)
+	require.Equal(e.t, []string{"1", "2"}, strings.Fields(string(data)), "the descriptors of platformd that name the pipe")
+}
+
 // start runs the entrypoint in its own process group, which the test ends.
 func (e *localhostExample) start() {
 	e.t.Helper()
 	e.cmd = exec.Command("bash", filepath.Join(e.root, "entrypoint.sh"))
 	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "INIT_READY="+e.ready,
 		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"),
-		"BASH_ENV="+e.bashEnv, "INIT_PIPE="+filepath.Join(e.root, "tmp", "init.pipe"), "READER_LOG="+e.readerLog())
+		"BASH_ENV="+e.bashEnv, "INIT_PIPE="+filepath.Join(e.root, "tmp", "init.pipe"), "READER_LOG="+e.readerLog(),
+		"PIPE_FDS_LOG="+e.pipeFDsLog())
 	output, err := os.Create(e.outputFile())
 	require.NoError(e.t, err)
 	defer func() { _ = output.Close() }()
@@ -182,6 +202,7 @@ func TestLocalhostExampleStopReachesPlatformd(t *testing.T) {
 				require.Equal(t, 0, e.waitExit())
 				require.Equal(t, []string{call, "stopped"}, e.calls())
 				if start == "first" {
+					e.requireNoPipeHandedOver()
 					require.NoFileExists(t, e.marker(), "platformd did not say it is ready")
 				}
 			})
@@ -223,6 +244,7 @@ func TestLocalhostExampleMarksAReadyPlatform(t *testing.T) {
 				return err == nil
 			}, 10*time.Second, 20*time.Millisecond)
 			require.Equal(t, []string{"init"}, e.calls(), "platformd still serves")
+			e.requireNoPipeHandedOver()
 			require.NoError(t, e.cmd.Process.Signal(syscall.SIGTERM))
 			require.Equal(t, 0, e.waitExit())
 			require.FileExists(t, e.marker())
@@ -245,6 +267,7 @@ func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
 				e.start()
 				require.Equal(t, 3, e.waitExit())
 				require.Equal(t, []string{"init"}, e.calls())
+				e.requireNoPipeHandedOver()
 				require.NoFileExists(t, e.marker())
 			})
 		}
