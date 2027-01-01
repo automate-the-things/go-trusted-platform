@@ -427,7 +427,10 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 		if genErr != nil {
 			logger.Warn("failed to construct vTPM generator for compute; a VM that asks for a TPM is refused", "error", genErr)
 		} else {
-			deps.VTPMGenerator = gen
+			// The generator gets the service itself, because it lists the
+			// bundles of every tenant once at the start; each create after
+			// that is held to the tenant of its caller.
+			deps.VTPMGenerator = daemon.NewTenantVTPMGenerator(gen, platformTenantID(a))
 		}
 	}
 
@@ -540,11 +543,8 @@ func seedSDNVLANsFromConfig(logger *logging.Logger, a *app.App, sdnSvc *daemon.S
 // (/var/lib/trusted-platform/vtpm) so the surface no longer requires
 // operator boilerplate to be reachable.
 //
-// Both runWithWebservices and runDaemonOnly call this. The webservices
-// path used to leave cfg.VTPMService nil, which the REST router (lines
-// 821-823) then read back as nil — surfacing as a permanently dark
-// /api/v1/vtpm/* surface even though the service + handlers + SDK
-// methods were all in tree.
+// Both runWithWebservices and runDaemonOnly call this before daemon.New, which
+// holds the service to its callers' tenants for every transport.
 func initVTPMServiceOnConfig(logger *logging.Logger, a *app.App, cfg *daemon.Config) {
 	if a == nil || cfg == nil {
 		return
@@ -1036,9 +1036,8 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 	// Wire the vTPM service into daemonConfig before daemon.New runs.
 	// The runDaemonOnly path does the same; both paths need it because
-	// the REST router reads daemonConfig.VTPMService back through the
-	// daemon.Service handle. Skipping it here is what left
-	// /api/v1/vtpm/* dark on the webservices-mode CP.
+	// daemon.New holds this service to its callers' tenants and the REST
+	// router takes the result from Daemon.VTPMService.
 	initVTPMServiceOnConfig(logger, App, daemonConfig)
 
 	// Wire the OCI artifact registry. Backed by a local file store
@@ -1508,12 +1507,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				// into IPAM pools.
 				seedSDNVLANsFromConfig(logger, App, svc)
 			}
-		}
-		// vtpm.VTPMService is wired by the daemon-only path (config.VTPMService)
-		// — surface the same instance to the REST router by reading it back
-		// from the daemon configuration that was already populated above.
-		if daemonConfig.VTPMService != nil {
-			params.VTPMService = daemonConfig.VTPMService
+			// The web service gets the daemon's tenant-bound vTPM service, as
+			// gRPC, QUIC, REST and MCP do, never the unbound one.
+			if svc := platformDaemon.VTPMService(); svc != nil {
+				params.VTPMService = svc
+			}
 		}
 		// Physical switch service built from the switches config block; nil (dark) when none.
 		params.SwitchService = switchServiceProvider(switchSvc)

@@ -2294,6 +2294,7 @@ func TestHandleValidateBundle(t *testing.T) {
 func TestHandleGetBundlePath(t *testing.T) {
 	t.Run("returns bundle path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/path", nil)
@@ -2329,6 +2330,7 @@ func TestHandleGetBundlePath(t *testing.T) {
 func TestHandleGetTPMSocketPath(t *testing.T) {
 	t.Run("returns TPM socket path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/tpm-socket", nil)
@@ -2364,6 +2366,7 @@ func TestHandleGetTPMSocketPath(t *testing.T) {
 func TestHandleGetNVRAMPath(t *testing.T) {
 	t.Run("returns NVRAM path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/nvram", nil)

@@ -771,6 +771,13 @@ func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 
 // ListBundles lists bundles matching the filter options.
 func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle, error) {
+	allTenants := ctx.Value(allTenantsContextKey{}) != nil
+	if !allTenants {
+		if _, err := creationTenant(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -804,7 +811,7 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 
 		// Another tenant's bundle is left out before the page is cut, so
 		// neither the list nor its paging shows that it exists.
-		if !ownedByCaller(ctx, bundle.TenantID) {
+		if !allTenants && !ownedByCaller(ctx, bundle.TenantID) {
 			continue
 		}
 

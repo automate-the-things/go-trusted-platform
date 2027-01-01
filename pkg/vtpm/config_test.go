@@ -231,9 +231,9 @@ func TestConfig_BundlePath(t *testing.T) {
 
 func TestConfig_TemplatePath(t *testing.T) {
 	config := &Config{BaseDir: "/var/lib/vtpm"}
-	expected := "/var/lib/vtpm/templates/base-template"
+	expected := "/var/lib/vtpm/templates/tenant-a/base-template"
 
-	if got := config.TemplatePath("base-template"); got != expected {
+	if got := config.TemplatePath("tenant-a", "base-template"); got != expected {
 		t.Errorf("TemplatePath() = %v, want %v", got, expected)
 	}
 }

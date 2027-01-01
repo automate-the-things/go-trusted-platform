@@ -393,6 +393,9 @@ func (s *VTPMServiceServer) GetBundlePath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
+	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+		return nil, s.mapError(err)
+	}
 	path := s.service.GetBundlePath(req.GetId())
 
 	return &platformv1.GetBundlePathResponse{
@@ -410,6 +413,9 @@ func (s *VTPMServiceServer) GetTPMSocketPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
+	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+		return nil, s.mapError(err)
+	}
 	path := s.service.GetTPMSocketPath(req.GetId())
 
 	return &platformv1.GetTPMSocketPathResponse{
@@ -427,6 +433,9 @@ func (s *VTPMServiceServer) GetNVRAMPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
+	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+		return nil, s.mapError(err)
+	}
 	path := s.service.GetNVRAMPath(req.GetId())
 
 	return &platformv1.GetNVRAMPathResponse{
@@ -502,6 +511,9 @@ func (s *VTPMServiceServer) IsVTPMRunning(
 
 	if req.GetBundleId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
+	}
+	if err := ownBundle(ctx, s.service, req.GetBundleId()); err != nil {
+		return nil, s.mapError(err)
 	}
 
 	return &platformv1.IsVTPMRunningResponse{
@@ -915,6 +927,10 @@ func mapVTPMError(err error) error {
 
 	// Check for known error types and map to appropriate gRPC codes
 	errMsg := err.Error()
+
+	if code, refused := vtpmRefusalCode(err); refused {
+		return status.Error(code, errMsg)
+	}
 
 	var invalidEKAlgorithm vtpm.ErrInvalidEKAlgorithm
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion

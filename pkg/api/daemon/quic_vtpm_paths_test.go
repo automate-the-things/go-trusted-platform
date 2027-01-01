@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -27,7 +28,8 @@ import (
 // =============================================================================
 
 func TestVTPMGetTPMSocketPath_Success(t *testing.T) {
-	handler, _ := createQUICTestHandler()
+	handler, mockSvc := createQUICTestHandler()
+	mockSvc.bundles["test-001"] = &vtpm.Bundle{ID: "test-001"}
 	ctx := context.Background()
 
 	pathReq := VTPMGetPathRequest{ID: "test-001"}
@@ -100,7 +102,8 @@ func TestVTPMGetTPMSocketPath_InvalidPayload(t *testing.T) {
 // =============================================================================
 
 func TestVTPMGetNVRAMPath_Success(t *testing.T) {
-	handler, _ := createQUICTestHandler()
+	handler, mockSvc := createQUICTestHandler()
+	mockSvc.bundles["test-001"] = &vtpm.Bundle{ID: "test-001"}
 	ctx := context.Background()
 
 	pathReq := VTPMGetPathRequest{ID: "test-001"}

@@ -74,11 +74,14 @@ func (m *mockVTPMService) CreateBundle(ctx context.Context, opts *CreateBundleOp
 		}
 	}
 
+	tenantID, _ := tenantFromContext(ctx)
 	bundle := &Bundle{
-		ID:   id,
-		Mode: opts.Mode,
+		ID:       id,
+		TenantID: tenantID,
+		Mode:     opts.Mode,
 		Manifest: &Manifest{
 			ID:              id,
+			TenantID:        tenantID,
 			Mode:            opts.Mode,
 			Hostname:        opts.Hostname,
 			EKAlgorithm:     opts.EKAlgorithm,
@@ -359,15 +362,19 @@ func TestNewGenerator(t *testing.T) {
 
 		// Pre-populate bundles with profile associations
 		mockService.bundles["bundle-1"] = &Bundle{
-			ID: "bundle-1",
+			ID:       "bundle-1",
+			TenantID: testTenant,
 			Manifest: &Manifest{
+				TenantID:        testTenant,
 				ID:              "bundle-1",
 				DeviceProfileID: 100,
 			},
 		}
 		mockService.bundles["bundle-2"] = &Bundle{
-			ID: "bundle-2",
+			ID:       "bundle-2",
+			TenantID: testTenant,
 			Manifest: &Manifest{
+				TenantID:        testTenant,
 				ID:              "bundle-2",
 				DeviceProfileID: 200,
 			},
@@ -375,7 +382,8 @@ func TestNewGenerator(t *testing.T) {
 		// Bundle without profile association
 		mockService.bundles["bundle-3"] = &Bundle{
 			ID:       "bundle-3",
-			Manifest: &Manifest{ID: "bundle-3"},
+			TenantID: testTenant,
+			Manifest: &Manifest{TenantID: testTenant, ID: "bundle-3"},
 		}
 
 		config := &VTPMConfig{StoragePath: "/tmp/vtpm"}
@@ -385,7 +393,7 @@ func TestNewGenerator(t *testing.T) {
 		}
 
 		// Verify profile index was loaded
-		ctx := context.Background()
+		ctx := tenantCtx()
 
 		instance, err := gen.GetByProfile(ctx, 100)
 		if err != nil {
@@ -432,7 +440,7 @@ func TestGenerator_Generate(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, err := gen.Generate(ctx, nil)
 		if err != nil {
 			t.Fatalf("Generate failed: %v", err)
@@ -454,7 +462,7 @@ func TestGenerator_Generate(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		opts := &GenerateOptions{
 			Hostname:          "test-vm",
 			EKAlgorithm:       EKAlgorithmECC,
@@ -478,7 +486,7 @@ func TestGenerator_Generate(t *testing.T) {
 		mockService.createErr = errors.New("creation failed")
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.Generate(ctx, nil)
 		if err == nil {
 			t.Fatal("expected error when creation fails")
@@ -497,7 +505,7 @@ func TestGenerator_GenerateForProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{
 			ID:   123,
 			Name: "test-profile",
@@ -523,7 +531,7 @@ func TestGenerator_GenerateForProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.GenerateForProfile(ctx, nil, nil)
 		if err == nil {
 			t.Fatal("expected error for nil profile")
@@ -535,7 +543,7 @@ func TestGenerator_GenerateForProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{ID: 456}
 
 		// First generation should succeed
@@ -561,7 +569,7 @@ func TestGenerator_GenerateForProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{ID: 789}
 
 		// Set error after initial setup
@@ -591,7 +599,7 @@ func TestGenerateForProfile_AssignsEKSerial(t *testing.T) {
 		assigner := &mockProfileAssigner{}
 		gen.SetProfileAssigner(assigner)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{
 			ID:   500,
 			Name: "ek-serial-test",
@@ -645,7 +653,7 @@ func TestGenerateForProfile_AssignsEKSerial(t *testing.T) {
 		gen.SetProfileAssigner(assigner)
 
 		profile := &entities.DeviceProfile{ID: 501, Name: "ek-cert-test"}
-		if _, err := gen.GenerateForProfile(context.Background(), profile, &GenerateOptions{Hostname: "ek-cert-vm"}); err != nil {
+		if _, err := gen.GenerateForProfile(tenantCtx(), profile, &GenerateOptions{Hostname: "ek-cert-vm"}); err != nil {
 			t.Fatalf("GenerateForProfile failed: %v", err)
 		}
 
@@ -667,7 +675,7 @@ func TestGenerateForProfile_NoAssigner(t *testing.T) {
 
 		// No SetProfileAssigner call - assigner is nil
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{
 			ID:   600,
 			Name: "no-assigner-test",
@@ -704,7 +712,7 @@ func TestGenerateForProfile_AssignerError(t *testing.T) {
 		}
 		gen.SetProfileAssigner(assigner)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{
 			ID:   700,
 			Name: "assigner-error-test",
@@ -742,7 +750,7 @@ func TestGenerator_Get(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 
 		// Create an instance first
 		created, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "get-test"})
@@ -763,7 +771,7 @@ func TestGenerator_Get(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.Get(ctx, "non-existent")
 		if err == nil {
 			t.Fatal("expected error for non-existent instance")
@@ -783,7 +791,7 @@ func TestGenerator_Get(t *testing.T) {
 		// Set a non-BundleNotFound error
 		mockService.getErr = errors.New("database connection failed")
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.Get(ctx, "some-id")
 		if err == nil {
 			t.Fatal("expected error")
@@ -807,7 +815,7 @@ func TestGenerator_GetByProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{ID: 789}
 
 		created, _ := gen.GenerateForProfile(ctx, profile, nil)
@@ -827,7 +835,7 @@ func TestGenerator_GetByProfile(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.GetByProfile(ctx, 999)
 		if err == nil {
 			t.Fatal("expected error for unassociated profile")
@@ -846,7 +854,7 @@ func TestGenerator_Delete(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		created, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "delete-test"})
 
 		err := gen.Delete(ctx, created.ID)
@@ -866,7 +874,7 @@ func TestGenerator_Delete(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		profile := &entities.DeviceProfile{ID: 1000}
 
 		created, _ := gen.GenerateForProfile(ctx, profile, nil)
@@ -888,7 +896,7 @@ func TestGenerator_Delete(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		err := gen.Delete(ctx, "non-existent")
 		if err == nil {
 			t.Fatal("expected error for non-existent instance")
@@ -903,7 +911,7 @@ func TestGenerator_Delete(t *testing.T) {
 		// Set a non-BundleNotFound error
 		mockService.getErr = errors.New("storage error")
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		err := gen.Delete(ctx, "some-id")
 		if err == nil {
 			t.Fatal("expected error")
@@ -919,7 +927,7 @@ func TestGenerator_Delete(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		created, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "delete-err-test"})
 
 		// Set delete error after creation
@@ -942,7 +950,7 @@ func TestGenerator_List(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 
 		// Create multiple instances
 		gen.Generate(ctx, &GenerateOptions{Hostname: "list-1"})
@@ -964,7 +972,7 @@ func TestGenerator_List(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instances, err := gen.List(ctx)
 		if err != nil {
 			t.Fatalf("List failed: %v", err)
@@ -981,7 +989,7 @@ func TestGenerator_List(t *testing.T) {
 		mockService.listErr = errors.New("list bundles failed")
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.List(ctx)
 		if err == nil {
 			t.Fatal("expected error from ListBundles")
@@ -999,7 +1007,7 @@ func TestGenerator_StartStop(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "lifecycle-test"})
 
 		// Start
@@ -1038,7 +1046,7 @@ func TestGenerator_StartStop(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "start-err-test"})
 
 		mockService.startErr = errors.New("start failed")
@@ -1058,7 +1066,7 @@ func TestGenerator_StartStop(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "stop-err-test"})
 
 		// Start first
@@ -1083,7 +1091,7 @@ func TestGenerator_GetEKFingerprint(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "fingerprint-test"})
 
 		fingerprint, err := gen.GetEKFingerprint(ctx, instance.ID)
@@ -1101,7 +1109,7 @@ func TestGenerator_GetEKFingerprint(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.GetEKFingerprint(ctx, "non-existent")
 		if err == nil {
 			t.Fatal("expected error for non-existent instance")
@@ -1115,7 +1123,7 @@ func TestGenerator_GetEKFingerprint(t *testing.T) {
 
 		mockService.getErr = errors.New("storage unavailable")
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.GetEKFingerprint(ctx, "some-id")
 		if err == nil {
 			t.Fatal("expected error")
@@ -1134,10 +1142,11 @@ func TestGenerator_GetEKFingerprint(t *testing.T) {
 		// Create bundle with no EK certificate in manifest
 		mockService.bundles["no-ek"] = &Bundle{
 			ID:       "no-ek",
+			TenantID: testTenant,
 			Manifest: &Manifest{ID: "no-ek"},
 		}
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		// This will try to export EK certificate which will fail
 		_, err := gen.GetEKFingerprint(ctx, "no-ek")
 		// Expected to fail since no EK cert file exists and vTPM isn't running
@@ -1153,7 +1162,7 @@ func TestGenerator_ExportEKCertificate(t *testing.T) {
 		mockService := newMockVTPMService()
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.ExportEKCertificate(ctx, "non-existent")
 		if err == nil {
 			t.Fatal("expected error for non-existent instance")
@@ -1172,7 +1181,7 @@ func TestGenerator_ExportEKCertificate(t *testing.T) {
 
 		mockService.getErr = errors.New("storage error")
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		_, err := gen.ExportEKCertificate(ctx, "some-id")
 		if err == nil {
 			t.Fatal("expected error")
@@ -1190,7 +1199,7 @@ func TestGenerator_ExportEKCertificate(t *testing.T) {
 		mockService.storagePath = tmpDir
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "export-test"})
 
 		// vTPM is not running, certificate file doesn't exist
@@ -1214,7 +1223,7 @@ func TestGenerator_SaveLoadMetadata(t *testing.T) {
 		mockService.storagePath = tmpDir
 		gen, _ := NewGenerator(config, mockService, nil)
 
-		ctx := context.Background()
+		ctx := tenantCtx()
 		instance, _ := gen.Generate(ctx, &GenerateOptions{Hostname: "metadata-test"})
 
 		// Create the storage directory for the instance
@@ -1557,6 +1566,7 @@ func TestBundleToInstance(t *testing.T) {
 			ID:        "test-bundle",
 			CreatedAt: now,
 			Manifest: &Manifest{
+				TenantID:        testTenant,
 				ID:              "test-bundle",
 				DeviceProfileID: 999,
 			},

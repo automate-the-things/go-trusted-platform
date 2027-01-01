@@ -66,25 +66,35 @@ type tenantScope struct {
 // tenant is bound under the name QuicBaaS knows it by, and the local operator
 // on the Unix socket acts in it. A caller without a tenant is refused.
 func tenantCall(ctx context.Context, systemTenant string) (context.Context, tenantScope, error) {
-	tenantID, bound := callerTenant(ctx)
-	if !bound {
-		if err := admitUnboundCaller(ctx); err != nil {
-			refused := status.Convert(err)
-			return nil, tenantScope{}, ErrTenantCallRefused{Code: refused.Code(), Reason: refused.Message()}
-		}
-		tenantID = systemTenant
-	}
-	if tenantID == "" {
-		return nil, tenantScope{}, ErrTenantCallRefused{Code: codes.PermissionDenied, Reason: "the caller has no tenant"}
+	tenantID, err := callTenant(ctx, systemTenant)
+	if err != nil {
+		return nil, tenantScope{}, err
 	}
 	if tenantID == systemTenant {
 		return bindTenant(ctx, quicbaas.SystemTenantID), tenantScope{system: true}, nil
 	}
-	// QuicBaaS reads this name as its system tenant, which the caller is not.
-	if quicbaas.IsSystemTenant(tenantID) {
-		return nil, tenantScope{}, ErrTenantCallRefused{Code: codes.PermissionDenied, Reason: "the caller's tenant is not the system tenant"}
-	}
 	return bindTenant(ctx, tenantID), tenantScope{}, nil
+}
+
+// callTenant returns the tenant a call acts in, by the rule of tenantCall. The
+// system tenant is returned under its configured name.
+func callTenant(ctx context.Context, systemTenant string) (string, error) {
+	tenantID, bound := callerTenant(ctx)
+	if !bound {
+		if err := admitUnboundCaller(ctx); err != nil {
+			refused := status.Convert(err)
+			return "", ErrTenantCallRefused{Code: refused.Code(), Reason: refused.Message()}
+		}
+		tenantID = systemTenant
+	}
+	if tenantID == "" {
+		return "", ErrTenantCallRefused{Code: codes.PermissionDenied, Reason: "the caller has no tenant"}
+	}
+	// QuicBaaS reads this name as its system tenant, which the caller is not.
+	if tenantID != systemTenant && quicbaas.IsSystemTenant(tenantID) {
+		return "", ErrTenantCallRefused{Code: codes.PermissionDenied, Reason: "the caller's tenant is not the system tenant"}
+	}
+	return tenantID, nil
 }
 
 // tenantNameCall binds a call that gives one name, and refuses a name outside
