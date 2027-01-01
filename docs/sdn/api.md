@@ -231,8 +231,10 @@ one port on the port's bridge.
 
 A VLAN created on one transport is listed and deleted on the others, and all of
 them enforce the same rules: `vlan_id` 1–4095 and `bridge_id` required (`400`),
-unknown bridge or VLAN (`404`), a VLAN ID already on the bridge (`409`), a port
-that refuses the tag (`500`).
+unknown bridge, VLAN or port (`404`), a VLAN ID already on the bridge (`409`), a
+port that refuses the tag (`500`), a switch that is not reachable (`503`). When
+one port cannot be tagged, no VLAN is created and the ports before it get back
+the tag they had; the error names a port that could not be put back.
 
 The webservice names the bridge `{name}` in its port and flow routes and
 `{bridge_id}` in its VLAN routes. It is the same identifier.
