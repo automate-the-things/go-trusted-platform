@@ -16,6 +16,7 @@ package nexus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -59,26 +60,32 @@ type Executor interface {
 type nexusDriver struct {
 	config fabric.SwitchConfig
 	logger *slog.Logger
-	// transports finds a transport by name.
-	transports func(name string) (transport.Transport, error)
-	sess       transport.Session
-	executor   Executor
+	// carrier is the transport the config names.
+	carrier  transport.Transport
+	sess     transport.Session
+	executor Executor
 	// injected says that executor came from NewDriverWithExecutor, so
 	// Connect opens no session.
 	injected  bool
 	connected atomic.Bool
 }
 
-// NewDriver creates a new Nexus fabric driver for the given switch config.
+// NewDriver creates a new Nexus fabric driver for the given switch config. It
+// refuses a config that names a transport nobody registered.
 func NewDriver(cfg fabric.SwitchConfig, logger *slog.Logger) (fabric.Driver, error) {
 	if cfg.MgmtIP == "" {
 		return nil, ErrInvalidConfig{Reason: "mgmt-ip is required"}
 	}
 
+	carrier, err := transport.Configured(cfg.Transport)
+	if err != nil {
+		return nil, fmt.Errorf("nexus: %w", err)
+	}
+
 	return &nexusDriver{
-		config:     cfg,
-		logger:     logger,
-		transports: transport.Get,
+		config:  cfg,
+		logger:  logger,
+		carrier: carrier,
 	}, nil
 }
 
@@ -107,11 +114,7 @@ func (d *nexusDriver) Connect(ctx context.Context) error {
 		return nil
 	}
 
-	carrier, err := d.transports(transport.SSH)
-	if err != nil {
-		return connectError(err)
-	}
-	sess, err := carrier.Open(ctx, transport.Target{
+	sess, err := d.carrier.Open(ctx, transport.Target{
 		Host:           d.config.MgmtIP,
 		Port:           d.config.SSHPort,
 		User:           d.config.SSHUser,

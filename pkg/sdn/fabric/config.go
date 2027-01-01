@@ -126,6 +126,11 @@ type SwitchConfig struct {
 	// CredentialsRef is a reference to stored credentials (e.g., a secret name).
 	CredentialsRef string `yaml:"credentials-ref" json:"credentials_ref" mapstructure:"credentials-ref"`
 
+	// Transport names the transport that reaches the switch, as it is
+	// registered in pkg/switch/transport. Empty is SSH. The switch's driver
+	// refuses a name that is not registered when it is made.
+	Transport string `yaml:"transport,omitempty" json:"transport,omitempty" mapstructure:"transport"`
+
 	// SSHPort overrides the default SSH port (22).
 	SSHPort int `yaml:"ssh-port,omitempty" json:"ssh_port,omitempty" mapstructure:"ssh-port"`
 

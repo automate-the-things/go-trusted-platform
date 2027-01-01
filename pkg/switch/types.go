@@ -66,6 +66,10 @@ type Config struct {
 	User     string       `yaml:"user" json:"user" mapstructure:"user"`
 	Password string       `yaml:"password,omitempty" json:"password,omitempty" mapstructure:"password" secret:"true"`
 	SSHKey   string       `yaml:"ssh_key,omitempty" json:"ssh_key,omitempty" mapstructure:"ssh_key"`
+	// Transport names the transport that reaches the switch, as it is
+	// registered in pkg/switch/transport. Empty is SSH. NewManager and
+	// NewConfigurator refuse a name that is not registered.
+	Transport string `yaml:"transport,omitempty" json:"transport,omitempty" mapstructure:"transport"`
 	// KnownHostsPath is the directory of pinned SSH host-key envelopes used
 	// to verify the switch host key during the handshake. Required for any
 	// SSH-backed vendor: switch SSH is fail-closed (no trust-on-first-use).

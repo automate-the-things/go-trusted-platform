@@ -28,6 +28,7 @@ decode hook (platformd) accept the same YAML. `sdn.Config.Validate` runs `Fabric
 | `model` | string | no | empty | Hardware model |
 | `mgmt-ip` | string | yes | — | Management address used for SSH |
 | `credentials-ref` | string | no | empty | Reference to stored credentials; parsed, but the Nexus driver does not read it |
+| `transport` | string | no | `ssh` | Name of the transport that reaches the switch. `ssh` is the only one that ships; the Nexus driver refuses an unknown name when it is made (`transport.ErrUnknownTransport`) |
 | `ssh-port` | int | no | 22 | SSH port; `0` is the default |
 | `ssh-user` | string | Nexus driver | — | SSH user |
 | `ssh-password` | string | no | empty | SSH password (secret); parsed, but the Nexus driver does not read it |
