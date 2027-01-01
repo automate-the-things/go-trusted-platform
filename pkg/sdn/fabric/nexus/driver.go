@@ -15,28 +15,16 @@ package nexus
 
 import (
 	"context"
+	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 
-	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/keys"
-	knownhosts "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/knownhosts"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/scope"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/session"
-	filestorage "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/storage/file"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 )
 
 const vendorName = "cisco-nexus"
-
-// hostKeyOwnerScope is the scope under which Nexus host-key pins are
-// stored. Switches are infrastructure assets, so service scope is the
-// natural fit; the switch ID acts as the owner so each switch's pin is
-// addressed independently.
-const hostKeyOwnerScope = scope.Service
 
 func init() {
 	fabric.RegisterDriver(vendorName, NewDriver)
@@ -59,7 +47,7 @@ type Result struct {
 	Err error
 }
 
-// Executor abstracts SSH command execution for testability. The real
+// Executor abstracts command execution for testability. The real
 // implementation is sessionExecutor (driver-internal); tests inject
 // their own mockExecutor.
 type Executor interface {
@@ -69,10 +57,15 @@ type Executor interface {
 
 // nexusDriver implements fabric.Driver for Cisco Nexus NX-OS switches.
 type nexusDriver struct {
-	config    fabric.SwitchConfig
-	logger    *slog.Logger
-	sshSess   session.Session
-	executor  Executor
+	config fabric.SwitchConfig
+	logger *slog.Logger
+	// transports finds a transport by name.
+	transports func(name string) (transport.Transport, error)
+	sess       transport.Session
+	executor   Executor
+	// injected says that executor came from NewDriverWithExecutor, so
+	// Connect opens no session.
+	injected  bool
 	connected atomic.Bool
 }
 
@@ -83,8 +76,9 @@ func NewDriver(cfg fabric.SwitchConfig, logger *slog.Logger) (fabric.Driver, err
 	}
 
 	return &nexusDriver{
-		config: cfg,
-		logger: logger,
+		config:     cfg,
+		logger:     logger,
+		transports: transport.Get,
 	}, nil
 }
 
@@ -95,61 +89,42 @@ func NewDriverWithExecutor(cfg fabric.SwitchConfig, logger *slog.Logger, exec Ex
 		config:   cfg,
 		logger:   logger,
 		executor: exec,
+		injected: true,
 	}
 }
 
-// Connect establishes an SSH session to the Nexus switch. The session
-// is built on top of the xkms enclave-backed key + pinned host-key
-// stack: the SSH private key is sealed into a secure.Buffer before
-// being parsed, and host-key verification is rooted in a
-// known_hosts.BackendStore — there is no trust-on-first-use path.
+// Connect opens a session to the switch over its transport. The transport
+// proves the switch before it sends a credential; for SSH that is the host key
+// pinned under the switch's ID, and a switch without a pin is not dialed.
 func (d *nexusDriver) Connect(ctx context.Context) error {
 	if d.connected.Load() {
 		return nil
 	}
 
 	// If an executor was injected (testing), mark connected and return.
-	if d.executor != nil {
+	if d.injected {
 		d.connected.Store(true)
 		return nil
 	}
 
-	if d.config.SSHKeyPath == "" {
-		return ErrInvalidConfig{Reason: "ssh-key-path is required"}
-	}
-	if d.config.KnownHostsPath == "" {
-		return ErrInvalidConfig{Reason: "known-hosts-path is required"}
-	}
-
-	key, err := loadSSHKey(ctx, d.config.SSHKeyPath)
+	carrier, err := d.transports(transport.SSH)
 	if err != nil {
-		return ErrSSHKeyLoad{Path: d.config.SSHKeyPath, Cause: err}
+		return connectError(err)
 	}
-
-	hosts, err := newKnownHostsStore(d.config.KnownHostsPath)
-	if err != nil {
-		key.Destroy()
-		return ErrSSHKeyLoad{Path: d.config.KnownHostsPath, Cause: err}
-	}
-
-	sess, err := session.Dial(ctx, session.DialRequest{
-		Host:            d.config.MgmtIP,
-		Port:            d.config.SSHPort,
-		User:            d.config.SSHUser,
-		Key:             key,
-		HostKeyScope:    hostKeyOwnerScope,
-		HostKeyOwner:    d.config.ID,
-		KnownHostsStore: hosts,
+	sess, err := carrier.Open(ctx, transport.Target{
+		Host:           d.config.MgmtIP,
+		Port:           d.config.SSHPort,
+		User:           d.config.SSHUser,
+		KeyPath:        d.config.SSHKeyPath,
+		KnownHostsPath: d.config.KnownHostsPath,
+		PinOwner:       d.config.ID,
 	})
 	if err != nil {
-		// Dial does not consume Key on the error path; the caller owns
-		// destruction.
-		key.Destroy()
-		return ErrCommandExec{Command: "connect", Cause: err}
+		return connectError(err)
 	}
 
-	d.sshSess = sess
-	d.executor = &sessionExecutor{sess: sess}
+	d.sess = sess
+	d.executor = newSessionExecutor(sess)
 	d.connected.Store(true)
 
 	d.logger.Info("nexus: connected",
@@ -159,12 +134,40 @@ func (d *nexusDriver) Connect(ctx context.Context) error {
 	return nil
 }
 
-// Close releases the SSH session.
+// settingKeys names the setting of a fabric's switch behind a field of the
+// transport's target.
+var settingKeys = map[string]string{
+	"ssh_key":          "ssh-key-path",
+	"known_hosts_path": "known-hosts-path",
+}
+
+// connectError says a transport's refusal in this package's terms.
+func connectError(err error) error {
+	var invalid transport.ErrInvalidTarget
+	if errors.As(err, &invalid) {
+		setting, ok := settingKeys[invalid.Field]
+		if !ok {
+			setting = invalid.Field
+		}
+		return ErrInvalidConfig{Reason: setting + ": " + invalid.Reason}
+	}
+	var key transport.ErrKeyLoad
+	if errors.As(err, &key) {
+		return ErrSSHKeyLoad{Path: key.Path, Cause: key.Cause}
+	}
+	var pins transport.ErrPinStore
+	if errors.As(err, &pins) {
+		return ErrSSHKeyLoad{Path: pins.Path, Cause: pins.Cause}
+	}
+	return ErrCommandExec{Command: "connect", Cause: err}
+}
+
+// Close ends the session, which destroys the credential it holds.
 func (d *nexusDriver) Close() error {
 	d.connected.Store(false)
-	if d.sshSess != nil {
-		err := d.sshSess.Close()
-		d.sshSess = nil
+	if d.sess != nil {
+		err := d.sess.Close()
+		d.sess = nil
 		return err
 	}
 	return nil
@@ -333,18 +336,30 @@ func (d *nexusDriver) executeBatch(ctx context.Context, cmds []string, operation
 	return nil
 }
 
-// sessionExecutor is the production Executor. It runs each command as
-// its own SSH exec channel against the session.Session — this matches
-// NX-OS's preferred non-interactive command model and keeps each
-// command's stdout/stderr cleanly separated.
+// errNoResult is returned when a transport does not give one result for each
+// command it was given.
+var errNoResult = errors.New("nexus: the transport did not give one result for each command")
+
+// sessionExecutor is the production Executor. It sends the commands over a
+// transport's session and gives back what the switch answered.
 type sessionExecutor struct {
-	sess session.Session
+	sess transport.Session
+	// slot lets one call at a time use the session: a session must not be
+	// used concurrently, and the fabric manager may be.
+	slot chan struct{}
+}
+
+func newSessionExecutor(sess transport.Session) *sessionExecutor {
+	return &sessionExecutor{sess: sess, slot: make(chan struct{}, 1)}
 }
 
 // Execute implements Executor.Execute.
 func (e *sessionExecutor) Execute(ctx context.Context, command string) (string, string, error) {
-	stdout, stderr, err := e.sess.Run(ctx, command)
-	return string(stdout), string(stderr), err
+	results, err := e.ExecuteBatch(ctx, []string{command})
+	if err != nil {
+		return "", "", err
+	}
+	return results[0].Stdout, results[0].Stderr, results[0].Err
 }
 
 // ExecuteBatch implements Executor.ExecuteBatch. Per-command failures
@@ -352,55 +367,29 @@ func (e *sessionExecutor) Execute(ctx context.Context, command string) (string, 
 // (e.g., context cancellation between commands) returns a non-nil
 // error.
 func (e *sessionExecutor) ExecuteBatch(ctx context.Context, commands []string) ([]Result, error) {
-	results := make([]Result, 0, len(commands))
-	for _, cmd := range commands {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
-		stdout, stderr, runErr := e.sess.Run(ctx, cmd)
+	select {
+	case e.slot <- struct{}{}:
+		defer func() { <-e.slot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	answers, err := e.sess.Execute(ctx, commands)
+	results := make([]Result, 0, len(answers))
+	for _, a := range answers {
 		results = append(results, Result{
-			Command: cmd,
-			Stdout:  string(stdout),
-			Stderr:  string(stderr),
-			Err:     runErr,
+			Command: a.Command,
+			Stdout:  string(a.Stdout),
+			Stderr:  string(a.Stderr),
+			Err:     a.Err,
 		})
 	}
+	if err != nil {
+		return results, err
+	}
+	if len(results) != len(commands) {
+		return results, errNoResult
+	}
 	return results, nil
-}
-
-// loadSSHKey reads the PEM-encoded private key at path, seals it into
-// an enclave-backed Buffer, and parses it via keys.ParsePEM. The
-// returned *keys.Key owns its enclave; callers MUST Destroy on any
-// failure path that does not hand the key to a Session.
-func loadSSHKey(ctx context.Context, path string) (*keys.Key, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	buf, err := secure.NewBufferFromBytes(data)
-	if err != nil {
-		return nil, err
-	}
-	defer buf.Destroy()
-	return keys.ParsePEM(ctx, buf, nil)
-}
-
-// newKnownHostsStore constructs a known_hosts.BackendStore rooted in
-// the directory containing the configured KnownHostsPath. The legacy
-// flat OpenSSH known_hosts file is not consumed by the new
-// known_hosts API (which expects per-pin envelopes); operators must
-// pre-populate the directory with pin envelopes via deployer-pin
-// --owner <switch id> (docs/sdn/fabric/configuration.md).
-func newKnownHostsStore(path string) (knownhosts.Store, error) {
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
-	backend, err := filestorage.New(dir)
-	if err != nil {
-		return nil, err
-	}
-	return knownhosts.NewBackendStore(backend)
 }
 
 // Compile-time interface check.
