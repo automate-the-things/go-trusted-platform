@@ -29,6 +29,8 @@ import (
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // =============================================================================
@@ -528,7 +530,7 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse PEM certificate
-	block, _ := pem.Decode([]byte(req.CertificatePEM))
+	block, rest := pem.Decode([]byte(req.CertificatePEM))
 	if block == nil {
 		s.writeError(w, http.StatusBadRequest, ErrInvalidCertificatePEM{})
 		return
@@ -540,9 +542,15 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := s.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
+	// The route holds the TPM command lock.
+	if err := idevidInstaller(s.idevidService).installIDevIDChain(s.tpm2Service, cert, rest); err != nil {
 		s.logger.Error("Failed to install IDevID certificate", "error", err)
-		s.writeError(w, installCertHTTPStatus(err), ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: err})
+		var refused *idevidProvisionError
+		if errors.As(err, &refused) {
+			s.writeError(w, installCertHTTPStatus(refused.cause), ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: refused.cause})
+			return
+		}
+		s.writeError(w, idevidGRPCToHTTPStatus(err), err)
 		return
 	}
 
@@ -555,8 +563,13 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 	s.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleIDevIDGetChain handles GET /api/v1/idevid/chain. The body is the JSON
-// encoding of platformv1.GetIDevIDChainResponse.
+// idevidChainJSON writes the IDevID chain with the conventions of the web
+// service, so both REST listeners answer the same fields and enum names.
+var idevidChainJSON = protojson.MarshalOptions{EmitUnpopulated: true}
+
+// handleIDevIDGetChain handles GET /api/v1/idevid/chain. The body is the
+// protobuf JSON encoding of platformv1.GetIDevIDChainResponse, as the web
+// service's route writes it.
 func (s *RESTServer) handleIDevIDGetChain(w http.ResponseWriter, r *http.Request) {
 	if s.idevidService == nil {
 		s.writeError(w, http.StatusServiceUnavailable, ErrIDevIDServiceNotConfigured{})
@@ -567,7 +580,12 @@ func (s *RESTServer) handleIDevIDGetChain(w http.ResponseWriter, r *http.Request
 		s.writeError(w, idevidGRPCToHTTPStatus(err), err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, resp)
+	payload, err := idevidChainJSON.Marshal(resp)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, json.RawMessage(payload))
 }
 
 // handleIDevIDGetCert handles GET /api/v1/tpm/idevid/cert

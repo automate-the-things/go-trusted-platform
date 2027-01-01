@@ -15,7 +15,9 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -44,6 +46,33 @@ func TestCreateDomain_RefusesAnUnknownIsolationClass(t *testing.T) {
 	var unknown errUnknownIsolationClass
 	if !errors.As(err, &unknown) || unknown.class != "shared" {
 		t.Fatalf("err = %v, want errUnknownIsolationClass for the word", err)
+	}
+}
+
+// TestTenantFromProto_CarriesVRF checks the VRF of a converted tenant, and that
+// a tenant without one encodes to JSON with no vrf key.
+func TestTenantFromProto_CarriesVRF(t *testing.T) {
+	with := tenantFromProto(&platformv1.Tenant{Id: "t-1", Vrf: &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}})
+	if with.VRF == nil || *with.VRF != (VRF{Name: "vrf-acme", L3VNI: 50001}) {
+		t.Errorf("VRF = %+v, want vrf-acme with L3VNI 50001", with.VRF)
+	}
+	raw, err := json.Marshal(with)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"vrf":{"name":"vrf-acme","l3vni":50001}`) {
+		t.Errorf("JSON = %s, want the vrf object", raw)
+	}
+
+	without := tenantFromProto(&platformv1.Tenant{Id: "t-2"})
+	if without.VRF != nil {
+		t.Errorf("VRF = %+v, want nil", without.VRF)
+	}
+	if raw, err = json.Marshal(without); err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "vrf") {
+		t.Errorf("JSON = %s, want no vrf key", raw)
 	}
 }
 

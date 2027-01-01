@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -641,6 +642,58 @@ func TestFormatTenant_ShowsIsolationClass(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, out["isolation_class"])
 		})
+	}
+}
+
+// vrfTenantServer answers tenant reads with a tenant of the given VRF.
+type vrfTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	vrf *platformv1.TenantVRF
+}
+
+func (s *vrfTenantServer) GetTenant(_ context.Context, req *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: &platformv1.Tenant{Id: req.GetTenantId(), Vrf: s.vrf}}, nil
+}
+
+func (s *vrfTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{{Id: "t1", Vrf: s.vrf}}, Total: 1}, nil
+}
+
+// TestTenantTools_Get_CarriesVRF asserts the tenant_get and tenant_list tools
+// show the tenant's VRF, and no vrf key for a tenant without one.
+func TestTenantTools_Get_CarriesVRF(t *testing.T) {
+	read := func(t *testing.T, vrf *platformv1.TenantVRF) []map[string]interface{} {
+		t.Helper()
+		registry := newTenantToolRegistry(&vrfTenantServer{vrf: vrf})
+		got, err := registry.ExecuteTool(boundContext("t1"), "tenant_get", map[string]interface{}{"tenant_id": "t1"})
+		require.NoError(t, err)
+		list, err := registry.ExecuteTool(boundContext("t1"), "tenant_list", map[string]interface{}{})
+		require.NoError(t, err)
+
+		raw, err := json.Marshal([]interface{}{got, list})
+		require.NoError(t, err)
+		var replies []struct {
+			ID      string                   `json:"id"`
+			VRF     json.RawMessage          `json:"vrf"`
+			Tenants []map[string]interface{} `json:"tenants"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &replies))
+		require.Equal(t, "t1", replies[0].ID)
+		require.Len(t, replies[1].Tenants, 1)
+		single := map[string]interface{}{}
+		if replies[0].VRF != nil {
+			var value interface{}
+			require.NoError(t, json.Unmarshal(replies[0].VRF, &value))
+			single["vrf"] = value
+		}
+		return []map[string]interface{}{single, replies[1].Tenants[0]}
+	}
+
+	for _, shown := range read(t, &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}) {
+		assert.Equal(t, map[string]interface{}{"name": "vrf-acme", "l3vni": float64(50001)}, shown["vrf"])
+	}
+	for _, shown := range read(t, nil) {
+		assert.NotContains(t, shown, "vrf")
 	}
 }
 
