@@ -2097,8 +2097,12 @@ message is a route with its state, or the key of a route `rib` no longer holds.
 of links, IPv4 addresses and routes only tell it when to compare what it
 installed with what the kernel holds. A deleted link takes its IPv4 routes
 without a message for each, and the kernel drops notifications when the socket's
-buffer is full. After a link or an address goes, `rib` compares again one second
-later, because the kernel sends that notification before it removes the routes.
+buffer is full. `rib` compares after each notification that can mean a lost
+route: a deleted or replaced route of its own, a link that is deleted or goes
+down, a removed address. It also compares when notifications were dropped. After
+a link or an address goes, and after dropped notifications, `rib` compares again
+one second later, because the kernel sends the notification of a lost link or
+address before it removes the routes.
 
 `rib` does not put a lost route back. The route has `installed` false and a
 reason until its producer sends it again. If another producer has a route for
