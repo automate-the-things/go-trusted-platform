@@ -42,6 +42,9 @@ type RouteOwner interface {
 	AddRoutes(p rib.Producer, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
 	WithdrawRoutes(p rib.Producer, keys []rib.RouteKey, rules []rib.Rule) error
 	EndOfSync(p rib.Producer) error
+	// WatchInstalled gives send the producer's feed until ctx or the feed
+	// ends, or send fails.
+	WatchInstalled(ctx context.Context, p rib.Producer, send func(rib.FeedEvent) error) error
 	ListRoutes() ([]rib.RouteStatus, error)
 }
 
@@ -80,6 +83,7 @@ func routeError(err error) error {
 		invalid    *rib.ErrInvalidRoute
 		unknown    *rib.ErrUnknownProducer
 		unregister *rib.ErrNotRegistered
+		behind     *rib.ErrFeedBehind
 	)
 	code := codes.Internal
 	switch {
@@ -87,6 +91,8 @@ func routeError(err error) error {
 		code = codes.InvalidArgument
 	case errors.As(err, &unknown), errors.As(err, &unregister):
 		code = codes.FailedPrecondition
+	case errors.As(err, &behind):
+		code = codes.ResourceExhausted
 	case errors.As(err, &inactive):
 		code = codes.Unavailable
 		if inactive.NotConfigured {
@@ -160,11 +166,11 @@ func (s *Server) WithdrawRoutes(ctx context.Context, req *ipcv1.WithdrawRoutesRe
 	}
 	keys := make([]rib.RouteKey, 0, len(req.GetRoutes()))
 	for _, key := range req.GetRoutes() {
-		prefix, err := prefixFromWire(key.GetFamily(), key.GetPrefix())
+		named, err := keyFromWire(key)
 		if err != nil {
 			return nil, routeError(err)
 		}
-		keys = append(keys, rib.RouteKey{Table: int(key.GetTable()), Prefix: prefix})
+		keys = append(keys, named)
 	}
 	rules, err := rulesFromWire(req.GetRules())
 	if err != nil {
@@ -186,6 +192,38 @@ func (s *Server) EndOfSync(ctx context.Context, _ *ipcv1.EndOfSyncRequest) (*ipc
 		return nil, routeError(err)
 	}
 	return &ipcv1.EndOfSyncResponse{}, nil
+}
+
+// WatchInstalled implements RouteService: the caller's own routes, for as long
+// as the caller is registered.
+func (s *Server) WatchInstalled(_ *ipcv1.WatchInstalledRequest, stream grpc.ServerStreamingServer[ipcv1.WatchInstalledResponse]) error {
+	s.openFeeds.Add(1)
+	defer s.openFeeds.Add(-1)
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	defer context.AfterFunc(s.serving, cancel)()
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return err
+	}
+	var sendErr error
+	err = owner.WatchInstalled(ctx, producer, func(event rib.FeedEvent) error {
+		w, err := feedEventToWire(event)
+		if err != nil {
+			return err
+		}
+		sendErr = stream.Send(w)
+		return sendErr
+	})
+	switch {
+	case sendErr != nil:
+		return sendErr
+	case stream.Context().Err() != nil:
+		return status.FromContextError(stream.Context().Err()).Err()
+	case s.serving.Err() != nil:
+		return status.Error(codes.Unavailable, "the route owner is stopping")
+	}
+	return routeError(err)
 }
 
 // ListRoutes implements RouteService: the routes of every producer.
@@ -249,13 +287,11 @@ func (c *Client) AddRoutes(ctx context.Context, routes []rib.Route, rules []rib.
 func (c *Client) WithdrawRoutes(ctx context.Context, keys []rib.RouteKey, rules []rib.Rule) error {
 	req := &ipcv1.WithdrawRoutesRequest{Routes: make([]*ipcv1.RouteKey, 0, len(keys))}
 	for _, key := range keys {
-		table, err := numberToWire("table", key.Table)
+		w, err := keyToWire(key)
 		if err != nil {
 			return err
 		}
-		req.Routes = append(req.Routes, &ipcv1.RouteKey{
-			Family: familyOf(key.Prefix), Table: table, Prefix: key.Prefix.String(),
-		})
+		req.Routes = append(req.Routes, w)
 	}
 	var err error
 	if req.Rules, err = rulesToWire(rules); err != nil {
@@ -270,6 +306,36 @@ func (c *Client) WithdrawRoutes(ctx context.Context, keys []rib.RouteKey, rules 
 func (c *Client) EndOfSync(ctx context.Context) error {
 	_, err := c.routes.EndOfSync(ctx, &ipcv1.EndOfSyncRequest{})
 	return err
+}
+
+// WatchInstalled gives each the caller's feed: every route `rib` holds for it,
+// the end of that snapshot, then each change. It returns when ctx ends, when
+// each fails, and when `rib` ends the feed. The caller opens it again then,
+// and a gap in the numbers is such an end too: ErrFeedGap.
+func (c *Client) WatchInstalled(ctx context.Context, each func(rib.FeedEvent) error) error {
+	// Leaving the function ends the stream.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.routes.WatchInstalled(ctx, &ipcv1.WatchInstalledRequest{})
+	if err != nil {
+		return err
+	}
+	for want := uint64(1); ; want++ {
+		w, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		event, err := feedEventFromWire(w)
+		if err != nil {
+			return err
+		}
+		if event.Sequence != want {
+			return &ErrFeedGap{Want: want, Got: event.Sequence}
+		}
+		if err := each(event); err != nil {
+			return err
+		}
+	}
 }
 
 // ListRoutes returns the routes of every producer. Only the supervisor may
@@ -308,6 +374,68 @@ func numberToWire(what string, n int) (uint32, error) {
 		return 0, &rib.ErrInvalidRoute{Subject: fmt.Sprintf("%s %d", what, n), Reason: "out of range"}
 	}
 	return uint32(n), nil
+}
+
+func keyFromWire(w *ipcv1.RouteKey) (rib.RouteKey, error) {
+	prefix, err := prefixFromWire(w.GetFamily(), w.GetPrefix())
+	if err != nil {
+		return rib.RouteKey{}, err
+	}
+	return rib.RouteKey{Table: int(w.GetTable()), Prefix: prefix}, nil
+}
+
+func keyToWire(key rib.RouteKey) (*ipcv1.RouteKey, error) {
+	table, err := numberToWire("table", key.Table)
+	if err != nil {
+		return nil, err
+	}
+	return &ipcv1.RouteKey{Family: familyOf(key.Prefix), Table: table, Prefix: key.Prefix.String()}, nil
+}
+
+func feedEventToWire(event rib.FeedEvent) (*ipcv1.WatchInstalledResponse, error) {
+	w := &ipcv1.WatchInstalledResponse{Sequence: event.Sequence}
+	switch {
+	case event.Route != nil:
+		states, err := statesToWire([]rib.RouteStatus{*event.Route})
+		if err != nil {
+			return nil, err
+		}
+		w.Event = &ipcv1.WatchInstalledResponse_Route{Route: states[0]}
+	case event.Removed != nil:
+		key, err := keyToWire(*event.Removed)
+		if err != nil {
+			return nil, err
+		}
+		w.Event = &ipcv1.WatchInstalledResponse_Removed{Removed: key}
+	case event.SnapshotEnd:
+		w.Event = &ipcv1.WatchInstalledResponse_SnapshotEnd{SnapshotEnd: &ipcv1.SnapshotEnd{}}
+	default:
+		return nil, &ErrDocument{Document: "feed message", Cause: errors.New("no event")}
+	}
+	return w, nil
+}
+
+func feedEventFromWire(w *ipcv1.WatchInstalledResponse) (rib.FeedEvent, error) {
+	event := rib.FeedEvent{Sequence: w.GetSequence()}
+	switch e := w.GetEvent().(type) {
+	case *ipcv1.WatchInstalledResponse_Route:
+		states, err := statesFromWire([]*ipcv1.RouteState{e.Route})
+		if err != nil {
+			return rib.FeedEvent{}, err
+		}
+		event.Route = &states[0]
+	case *ipcv1.WatchInstalledResponse_SnapshotEnd:
+		event.SnapshotEnd = true
+	case *ipcv1.WatchInstalledResponse_Removed:
+		key, err := keyFromWire(e.Removed)
+		if err != nil {
+			return rib.FeedEvent{}, &ErrDocument{Document: "removed route", Cause: err}
+		}
+		event.Removed = &key
+	default:
+		return rib.FeedEvent{}, &ErrDocument{Document: "feed message", Cause: errors.New("no event this version knows")}
+	}
+	return event, nil
 }
 
 func changeFromWire(wireRoutes []*ipcv1.Route, wireRules []*ipcv1.RouteRule) ([]rib.Route, []rib.Rule, error) {
