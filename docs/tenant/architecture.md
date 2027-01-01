@@ -1,6 +1,6 @@
 # Tenant Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -15,30 +15,52 @@ detect it.
 
 ## The shape chosen
 
-A tenant is an IAM tenant record with a lifecycle and quotas. Two cryptographic
-mechanisms can be added to it, each behind its own client:
+A tenant is an IAM tenant record with a lifecycle and quotas. A network identity
+and two cryptographic mechanisms can be added to it, each behind its own client:
 
 | Part | What it does |
 |---|---|
 | **IAM tenant record** | The identity boundary: users, groups, roles and policies belong to a tenant, and a caller acts only on its own tenant unless it belongs to the system tenant |
 | **Quota** | Limits held per tenant; `CheckQuota` answers whether an amount fits before it is used |
+| **VRF** (optional) | The name and number of the tenant's IP-VRF, assigned by SDN when the tenant is created |
 | **DEK** (optional) | A data encryption key per tenant, created with the tenant and rotated on its own |
 | **Barrier** (optional) | Seals the tenant's data until an unseal key is given |
 
-platformd turns on the first two only. It runs the manager with DEK isolation off
-and with no barrier client, so the DEK and barrier operations are refused
+platformd always has the first two, and the VRF when SDN has a network plan. It
+runs the manager with DEK isolation off and with no barrier client, so the DEK
+and barrier operations are refused
 ([engineering.md](engineering.md) §9).
 
 `pkg/tenant/keyspace.go` names the key paths for tenant-owned values,
 `tenants/{tenant}/{kind}/{id}`. It composes paths; it enforces nothing.
 
-### Network identity: none
+### Network identity: a VRF number
+
+**A tenant's network identity is one IP-VRF: a name and a number.** The tenant
+record (`TenantEntity.VRF`) holds the VRF's name, such as `vrf-t1`, and its
+L3VNI, the number that names the VRF in the network plan. SDN assigns both
+(`pkg/sdn/vrf`): it takes the lowest tenant VRF number that is free, from 1 to
+99,999, and the plan computes the L3VNI from it
+([SDN](../sdn/architecture.md#tenant-vrfs-pkgsdnvrf)). The caller cannot choose
+either. The tenant manager reaches SDN through the `NetworkIdentity` interface
+(`pkg/tenant/network.go`) and does not import it.
+
+The VRF is assigned when the tenant is created and released when it is deleted.
+Every reply that carries a tenant shows it, on every transport and in the CLI
+([api.md](api.md) §2, [cli.md](cli.md) §2).
+
+**A tenant can have no VRF.** platformd assigns VRFs only when SDN is enabled
+with a network plan (`sdn.environment`). A tenant created without one has no VRF
+and shows none, and a later start with a plan does not assign it one.
+
+**The VRF is a record; no traffic uses it yet.** No bridge, overlay, gateway or
+workload port is configured from it, so two tenants with two VRFs are not
+separated on the network by them. Separating two tenants' traffic is not
+something this feature provides.
 
 **A tenant has no VLAN range and no per-tenant OVS bridge.** Switch VLANs are
 underlay zones numbered per environment and tenants never create zones
-([reference network](../architecture/reference-network.md)). This feature
-allocates no network resource, and separating two tenants' traffic is not
-something it provides.
+([reference network](../architecture/reference-network.md)).
 
 ### Alternatives rejected
 
@@ -95,15 +117,15 @@ DEK client and names a DEK by its path.
   IAM has its own tenant scoping, which is a different thing from a platform
   tenant — see [api.md](api.md) §6.
 - **It does not manage keys.** DEKs and barriers come from the stack.
-- **It does not program the datapath or allocate network resources.** Overlays
-  and routing domains belong to SDN.
+- **It does not program the datapath.** Overlays and routing domains belong to
+  SDN, which also assigns the VRF number a tenant's record shows.
 - **It does not meter workloads.** Creating a VM or a container does not consult
   the tenant quota, and platformd runs without a usage tracker.
 - **It does not support undeleting a tenant.** See the rejected alternatives.
 
 ## Creating a tenant
 
-`Manager.CreateTenant` runs these steps. The IAM record and the DEK each
+`Manager.CreateTenant` runs these steps. The IAM record, the DEK and the VRF each
 register a rollback, and a later failure undoes them in reverse order. The
 rollback runs even when the request was cancelled or timed out, for at most 30
 seconds.
@@ -114,10 +136,13 @@ seconds.
 4. Apply the quotas: a section the request carries, else the default.
 5. With DEK isolation on, create the tenant's DEK (`ErrDEKOperationFailed` on
    failure).
-6. Move the tenant to `active` and cache it.
+6. With a network identity configured, attach the tenant's VRF
+   (`ErrVRFOperationFailed` on failure).
+7. Store the quota limits the request carries.
+8. Move the tenant to `active` and cache it.
 
-No network resource is created, and no barrier is started: only the operator
-holds the passphrase a tenant's barrier starts with, and gives it to
+No barrier is started: only the operator holds the passphrase a tenant's barrier
+starts with, and gives it to
 `InitTenantBarrier` ([api.md](api.md) §5).
 
 ## Lifecycle
@@ -138,10 +163,15 @@ annotations are held in the manager's memory ([engineering.md](engineering.md) �
 After a restart every tenant is `created` again, and a `created` tenant can be
 neither suspended nor resumed.
 
-`Manager.DeleteTenant` moves the tenant to `deleting`, removes the DEK, seals the
-barrier and removes the IAM record. A DEK or barrier failure is only logged. An
-IAM failure is returned (`ErrStorageFailed`) and the tenant stays `deleting`, so
-the delete can be repeated.
+`Manager.DeleteTenant` moves the tenant to `deleting`, releases its VRF, removes
+the DEK, seals the barrier and removes the IAM record. A VRF failure is returned
+(`ErrVRFOperationFailed`) before anything is destroyed. A DEK or barrier failure
+is only logged. An IAM failure is returned (`ErrStorageFailed`); if the tenant
+still exists, the manager attaches a VRF to it again, and its number can differ
+from the one it had. After a VRF or an IAM failure the tenant stays `deleting`,
+so the delete can be repeated.
+
+A released number is free: the next tenant created can get it.
 
 ## User-Tenant Relationship
 
