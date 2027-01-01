@@ -99,7 +99,13 @@ func NewFileSnapshotStore(root string) (*FileSnapshotStore, error) {
 	if err := makeDirectory(root); err != nil {
 		return nil, &WrappedError{Msg: fmt.Sprintf("config: mkdir snapshots %s", root), Err: err}
 	}
-	return &FileSnapshotStore{root: root}, nil
+	// The paths of the snapshots are joined and cleaned, which changes the
+	// directory when ".." comes after a symbolic link, so the links go first.
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, &WrappedError{Msg: fmt.Sprintf("config: resolve snapshots %s", root), Err: err}
+	}
+	return &FileSnapshotStore{root: resolved}, nil
 }
 
 // makeDir makes one directory; a test replaces it to record it.
@@ -443,7 +449,9 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if snap.SourcePath == "" {
 		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: "snapshot does not record a source path; cannot rollback safely"}
 	}
-	if active := viper.ConfigFileUsed(); filepath.Clean(snap.SourcePath) != filepath.Clean(active) {
+	// From here on the path is the one that the running daemon reads.
+	active := viper.ConfigFileUsed()
+	if !sameFile(snap.SourcePath, active) {
 		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: fmt.Sprintf("the snapshot is of %q and the active configuration file is %q", snap.SourcePath, active)}
 	}
 	if snap.FileContent == nil {
@@ -453,10 +461,10 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		return "", ErrSnapshotContentInvalid{ID: id, cause: err}
 	}
 	if !exchangeSupported {
-		return "", ErrConfigFileNotReplaceable{Path: snap.SourcePath, Cause: errors.ErrUnsupported}
+		return "", ErrConfigFileNotReplaceable{Path: active, Cause: errors.ErrUnsupported}
 	}
 	// The path is resolved once, so each step below works on the same name.
-	path, err := filepath.EvalSymlinks(snap.SourcePath)
+	path, err := filepath.EvalSymlinks(active)
 	if err != nil {
 		return "", &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
 	}
@@ -506,6 +514,22 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		changed = ErrConfigFileChanged{Path: path}
 	}
 	return preRollback.ID, changed
+}
+
+// sameFile says whether two paths name one file. The spelling of a path does not
+// tell: after a symbolic link, ".." is the directory above the one the link
+// names, so "link/../config.yaml" need not be "config.yaml". Equal paths are the
+// same file even when there is none, which the read of the file then reports.
+func sameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
 }
 
 // The steps of giving a file its access; a test replaces one to record it or
