@@ -145,6 +145,27 @@ func TestService_DamagedManifestKeepsItsOwner(t *testing.T) {
 	}
 }
 
+// A validation answers that a bundle is invalid only to the bundle's own tenant.
+// A manifest that names no tenant at all leaves the owner unknown, and that is a
+// validation that could not run.
+func TestService_ValidateWithAnUnknownOwnerIsAnError(t *testing.T) {
+	svc := newTenantTestService(t)
+	writeBundleManifestJSON(t, svc.config, "broken", `{"version":`)
+	writeBundleManifestJSON(t, svc.config, "future", `{"version":"99.0","tenant_id":"tenant-a","id":"future"}`)
+
+	for _, tenant := range []string{"tenant-a", "tenant-b"} {
+		err := svc.ValidateBundle(ContextWithTenant(context.Background(), tenant), "broken")
+		var unreadable ErrBundleUnreadable
+		require.ErrorAs(t, err, &unreadable, tenant)
+		assert.Equal(t, "broken", unreadable.ID)
+		assert.Error(t, ValidationFault("broken", err), tenant)
+	}
+
+	err := svc.ValidateBundle(tenantCtx(), "future")
+	require.Error(t, err)
+	assert.NoError(t, ValidationFault("future", err), "the owner is told that the bundle is invalid")
+}
+
 func TestService_OtherTenantsBundleNotFound(t *testing.T) {
 	svc := newTenantTestService(t)
 	path := svc.config.BundlePath("vm-a")
