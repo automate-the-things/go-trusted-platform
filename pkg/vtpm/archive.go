@@ -300,8 +300,7 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 		return nil, ErrOtherTenantsPackage{}
 	}
 	id := manifest.ID
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) ||
-		!filepath.IsLocal(id) || filepath.Base(id) != id {
+	if !isPathComponent(id) {
 		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("bundle ID %q is not a single path component", id)}
 	}
 	if strings.HasPrefix(id, importStagingPrefix) {

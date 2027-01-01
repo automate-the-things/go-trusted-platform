@@ -1241,8 +1241,10 @@ func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error
 func (s *Service) ValidateBundle(ctx context.Context, id string) error {
 	release, err := s.holdOwnBundle(ctx, id, 1)
 	if err != nil {
-		if _, known := s.recordedTenant(id); !known && ValidationFault(id, err) == nil {
-			return ErrBundleUnreadable{ID: id, Cause: err}
+		if ValidationFault(id, err) == nil {
+			if _, known := s.recordedTenant(id); !known {
+				return ErrBundleUnreadable{ID: id, Cause: err}
+			}
 		}
 		return err
 	}

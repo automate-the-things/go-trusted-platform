@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -143,6 +144,31 @@ func TestService_DamagedManifestKeepsItsOwner(t *testing.T) {
 		}
 		assert.DirExists(t, svc.config.BundlePath(id))
 	}
+}
+
+// A bundle has one ID. Another spelling of its path names no bundle, to its
+// owner as well, so the folder and the running instance always have one name.
+func TestService_OtherSpellingsOfABundleIDNotFound(t *testing.T) {
+	svc := newTenantTestService(t)
+	writeTenantManifest(t, svc.config.BundlePath("vm-1"), "vm-1", testTenant, BundleModePreAssigned)
+	stage := importStagingPrefix + "vm-1-1"
+	writeTenantManifest(t, svc.config.BundlePath(stage), "vm-1", testTenant, BundleModePreAssigned)
+
+	spellings := []string{
+		"", ".", "..", "./vm-1", "vm-1/", "vm-1/.", "vm-1//", "/vm-1", "x/../vm-1", "../bundles/vm-1", "vm-1/tpm/..",
+		`vm-1\\`, "vm-1\x00", stage,
+	}
+	for _, id := range spellings {
+		for name, call := range bundleVerbs(svc, tenantCtx(), id) {
+			t.Run(name+" "+strconv.Quote(id), func(t *testing.T) {
+				assert.ErrorIs(t, call(), ErrBundleNotFound{ID: id})
+			})
+		}
+		assert.False(t, svc.IsRunning(id), id)
+	}
+	assert.Empty(t, svc.instances)
+	_, err := svc.GetBundle(tenantCtx(), "vm-1")
+	assert.NoError(t, err)
 }
 
 // A validation answers that a bundle is invalid only to the bundle's own tenant.
