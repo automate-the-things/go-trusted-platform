@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -327,6 +328,12 @@ func sortedTopLevelSections() []string {
 // section must be non-empty; each entry in values is applied under the
 // dotted key "<section>.<key>". Returns the sorted top-level section
 // list after the apply.
+//
+// When another program changed the file while it was being written, the update is
+// in the live state all the same, and the error wraps an ErrConfigFileChanged
+// that says where the change is. Where two files cannot be exchanged in one step,
+// a persisted update is refused with ErrConfigFileNotReplaceable and changes
+// nothing.
 func ApplySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
@@ -364,9 +371,12 @@ func applySection(target interface{}, section string, values map[string]string, 
 	}
 
 	// Persist before the live merge, so a failed write leaves the live
-	// state, and every pending in-memory edit in it, untouched.
+	// state, and every pending in-memory edit in it, untouched. An update that
+	// met an edit of the file was written, so it is merged too.
+	var changed error
 	if persist {
-		if err := persistSectionToFile(section, values); err != nil {
+		var err error
+		if changed, err = persistSectionToFile(section, values); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
 	}
@@ -381,6 +391,9 @@ func applySection(target interface{}, section string, values map[string]string, 
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
 	}
+	if changed != nil {
+		return nil, ErrApplySectionFailed{Cause: changed}
+	}
 	return sortedTopLevelSections(), nil
 }
 
@@ -393,49 +406,104 @@ func applySection(target interface{}, section string, values map[string]string, 
 // file, but they are not running, so the recorded content becomes the
 // content last loaded plus the section values, not the file as written.
 //
+// The new file is written beside the old one, with its access, and exchanged
+// with it, so the path names a whole file at each moment. When another program
+// changed the file meanwhile, changed says so: the changed file is kept beside
+// it, or, when the change came after the exchange, is the file. After an error
+// the recorded content stays what it was.
+//
 // The caller holds configFileMu.
-func persistSectionToFile(section string, values map[string]string) error {
+func persistSectionToFile(section string, values map[string]string) (changed, err error) {
 	path := viper.ConfigFileUsed()
-	onDisk, err := os.ReadFile(path)
-	if err != nil {
-		return err
+	if !exchangeSupported {
+		return nil, ErrConfigFileNotReplaceable{Path: path, Cause: errors.ErrUnsupported}
 	}
-	fv, err := configWithSection(onDisk, section, values)
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	file, err := readStandingFile(real)
+	if err != nil {
+		return nil, err
+	}
+	written, err := encodeWithSection(file.content, section, values)
+	if err != nil {
+		return nil, err
 	}
 	var running []byte
 	if loadedFile.path == path && loadedFile.content != nil {
-		lv, err := configWithSection(loadedFile.content, section, values)
-		if err != nil {
-			return err
+		if running, err = encodeWithSection(loadedFile.content, section, values); err != nil {
+			return nil, err
 		}
-		var buf bytes.Buffer
-		if err := lv.WriteConfigTo(&buf); err != nil {
-			return err
-		}
-		running = buf.Bytes()
 	}
-	fv.SetConfigFile(path)
-	if err := fv.WriteConfig(); err != nil {
-		return err
+	displaced, err := file.replace(written, real+".replaced-"+fileStamp())
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case displaced.edited:
+		displaced.restrict()
+		changed = ErrConfigFileChanged{Path: real, SavedAs: displaced.name}
+	case displaced.linked || displaced.writer == noWriter:
+		// Nobody can write to the file any more, or it has another name.
+		// When it cannot be removed it stays, as a copy.
+		_ = removeFile(displaced.name)
+	default:
+		// A process can have it open and write to it later.
+		displaced.restrict()
+	}
+	if err := errors.Join(displaced.accessErr, syncDir(filepath.Dir(real))); err != nil {
+		return nil, errors.Join(err, changed)
 	}
 	loadedFile.path, loadedFile.content = path, running
-	return nil
+	if changed == nil {
+		// An edit after the exchange, or a link that names another file now,
+		// can have left the update out of the file the next start reads.
+		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, written) {
+			changed = ErrConfigFileChanged{Path: real}
+		}
+	}
+	return changed, nil
 }
 
-// configWithSection returns a Viper that holds content, in the active config
-// file's format, plus the section values, and nothing else.
-func configWithSection(content []byte, section string, values map[string]string) (*viper.Viper, error) {
+// encodeWithSection returns content plus the section values, and nothing else,
+// in a format the active config file is read in.
+func encodeWithSection(content []byte, section string, values map[string]string) ([]byte, error) {
+	read := readFormat()
 	fv := viper.New()
-	fv.SetConfigType(viperFormat())
+	fv.SetConfigType(read)
 	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
 		return nil, err
 	}
 	if err := fv.MergeConfigMap(nestSectionValues(section, values)); err != nil {
 		return nil, err
 	}
-	return fv, nil
+	if read == "yaml" && strings.HasSuffix(viper.ConfigFileUsed(), ".json") {
+		// JSON is YAML too, and it is what the name of the file says.
+		fv.SetConfigType("json")
+	}
+	var buf bytes.Buffer
+	if err := fv.WriteConfigTo(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// readFormat returns the format the live Viper reads the config file in: the
+// one viper.SetConfigType set, or the one of the file's name. Viper does not
+// say which it is, so a copy of it is asked to read a line of each. The setting
+// config-type is a value of the configuration and has no part in it.
+func readFormat() string {
+	for _, f := range []struct{ name, line string }{
+		{"yaml", "a: 1"},
+		{"toml", "a = 1"},
+	} {
+		fv := *viper.GetViper()
+		if fv.ReadConfig(strings.NewReader(f.line)) == nil {
+			return f.name
+		}
+	}
+	return "json"
 }
 
 // nestSectionValues turns the dotted keys "<section>.<key>" into the
