@@ -381,10 +381,33 @@ func authCapabilitiesResponse() []byte {
 	return append(header, msg...)
 }
 
+// RMCP+ status codes of an Open Session Response (IPMI 2.0 Table 13-15).
+const (
+	rmcpStatusOK                     = 0x00
+	rmcpStatusInvalidAuth            = 0x04
+	rmcpStatusInvalidIntegrity       = 0x05
+	rmcpStatusInvalidConfidentiality = 0x10
+)
+
+// suiteStatus returns the status of a request for these algorithms. The
+// simulator has no session without authentication, integrity or
+// confidentiality, and none with an algorithm it does not implement.
+func suiteStatus(authAlgo, integrityAlgo, cryptoAlgo uint8) uint8 {
+	switch {
+	case authAlgo != bmc.AuthAlgoHMACSHA1 && authAlgo != bmc.AuthAlgoHMACSHA256:
+		return rmcpStatusInvalidAuth
+	case integrityAlgo != bmc.IntegrityAlgoHMACSHA1_96 && integrityAlgo != bmc.IntegrityAlgoHMACSHA256_128:
+		return rmcpStatusInvalidIntegrity
+	case cryptoAlgo != bmc.CryptoAlgoAESCBC128:
+		return rmcpStatusInvalidConfidentiality
+	}
+	return rmcpStatusOK
+}
+
 // handleOpenSession handles Open Session Request and returns Open
-// Session Response. Each call creates a new session entry with a
-// unique BMC session ID so that concurrent sessions do not share
-// crypto state.
+// Session Response. Each request for a suite the simulator has creates a new
+// session entry with a unique BMC session ID so that concurrent sessions do
+// not share crypto state; any other is refused and leaves no session.
 func (s *Simulator) handleOpenSession(packet []byte) []byte {
 	payload, err := bmc.ExtractUnauthPayload(packet, bmc.PayloadTypeOpenSessionReq)
 	if err != nil {
@@ -404,6 +427,16 @@ func (s *Simulator) handleOpenSession(packet []byte) []byte {
 	authAlgo := payload[12]
 	integAlgo := payload[20]
 	cryptoAlgo := payload[28]
+
+	if status := suiteStatus(authAlgo, integAlgo, cryptoAlgo); status != rmcpStatusOK {
+		s.logger.Debug("rmcpsim: open session refused", "status", status,
+			"auth", authAlgo, "integrity", integAlgo, "confidentiality", cryptoAlgo)
+		resp := make([]byte, 8)
+		resp[0] = payload[0]
+		resp[1] = status
+		binary.LittleEndian.PutUint32(resp[4:8], clientSessionID)
+		return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionResp, 0, 0, resp)
+	}
 
 	// Assign a unique, non-zero BMC session ID for this session.
 	bmcSessionID := s.sessionCounter.Add(1)

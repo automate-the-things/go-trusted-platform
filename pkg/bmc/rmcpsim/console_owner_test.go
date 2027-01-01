@@ -158,15 +158,67 @@ func TestConsole_TakesOnlyProtectedPackets(t *testing.T) {
 	}
 }
 
+// openSession is an Open Session Request of the client for the three algorithms.
+func openSession(clientID uint32, authAlgo, integrityAlgo, cryptoAlgo byte) []byte {
+	open := make([]byte, 32)
+	binary.LittleEndian.PutUint32(open[4:8], clientID)
+	open[12], open[20], open[28] = authAlgo, integrityAlgo, cryptoAlgo
+	return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionReq, 0, 0, open)
+}
+
+func TestOpenSession_TakesOnlyProtectedSuites(t *testing.T) {
+	const (
+		clientID  = 0x0C
+		none      = 0
+		unknown   = 0x3F
+		sha256    = bmc.AuthAlgoHMACSHA256
+		integrity = bmc.IntegrityAlgoHMACSHA256_128
+		aes       = bmc.CryptoAlgoAESCBC128
+	)
+	for _, tc := range []struct {
+		name                    string
+		auth, integrity, crypto byte
+		want                    byte
+	}{
+		{"nothing protected", none, none, none, rmcpStatusInvalidAuth},
+		{"no authentication", none, integrity, aes, rmcpStatusInvalidAuth},
+		{"no integrity", sha256, none, aes, rmcpStatusInvalidIntegrity},
+		{"no confidentiality", sha256, integrity, none, rmcpStatusInvalidConfidentiality},
+		{"authentication alone", sha256, none, none, rmcpStatusInvalidIntegrity},
+		{"unknown authentication", unknown, integrity, aes, rmcpStatusInvalidAuth},
+		{"unknown integrity", sha256, unknown, aes, rmcpStatusInvalidIntegrity},
+		{"unknown confidentiality", sha256, integrity, unknown, rmcpStatusInvalidConfidentiality},
+		{"protected", sha256, integrity, aes, rmcpStatusOK},
+		{"protected with SHA-1", bmc.AuthAlgoHMACSHA1, bmc.IntegrityAlgoHMACSHA1_96, aes, rmcpStatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := newConsoleSim(t)
+			before := len(sim.sessions)
+			answer, err := bmc.ExtractUnauthPayload(
+				sim.handlePacket(openSession(clientID, tc.auth, tc.integrity, tc.crypto)), bmc.PayloadTypeOpenSessionResp)
+			if err != nil {
+				t.Fatalf("Open Session was not answered: %v", err)
+			}
+			if answer[1] != tc.want || binary.LittleEndian.Uint32(answer[4:8]) != clientID {
+				t.Errorf("Open Session was answered with %x, want status %#x for client %#x", answer, tc.want, clientID)
+			}
+			want := 0
+			if tc.want == rmcpStatusOK {
+				want = 1
+			}
+			if got := len(sim.sessions) - before; got != want || sim.sessionCounter.Load() != uint32(want) {
+				t.Errorf("the request left %d sessions after %d IDs, want %d", got, sim.sessionCounter.Load(), want)
+			}
+		})
+	}
+}
+
 // The keys of a session exist after RAKP Message 1, but only the code of RAKP
 // Message 3 proves that the client has the password.
 func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 	sim := newConsoleSim(t)
 	const clientID = 0x0C
-	open := make([]byte, 32)
-	binary.LittleEndian.PutUint32(open[4:8], clientID)
-	open[12], open[20], open[28] = bmc.AuthAlgoHMACSHA256, bmc.IntegrityAlgoHMACSHA256_128, bmc.CryptoAlgoAESCBC128
-	if sim.handlePacket(bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionReq, 0, 0, open)) == nil {
+	if sim.handlePacket(openSession(clientID, bmc.AuthAlgoHMACSHA256, bmc.IntegrityAlgoHMACSHA256_128, bmc.CryptoAlgoAESCBC128)) == nil {
 		t.Fatal("Open Session was not answered")
 	}
 	id := sim.sessionCounter.Load()
