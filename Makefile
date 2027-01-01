@@ -999,6 +999,23 @@ platform-initrd-debug:
 platform-initrd-static: platform-initrd
 	@echo "platform-initrd-static target is deprecated. Use 'make platform-initrd' instead (already produces static binaries)."
 
+# platform-login is the login program of the terminals at a node's screen. The
+# installation medium takes it from the directory of platform-initrd, so it is
+# built whenever platform-initrd is, for the same architecture.
+.PHONY: platform-login platform-login-arm64
+platform-initrd platform-initrd-debug: platform-login
+platform-initrd-arm64: platform-login-arm64
+## platform-login: Build platform-login, the hardware-key login at a node's screen
+platform-login:
+	CGO_ENABLED=0 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD))platform-login ./cmd/platform-login
+## platform-login-arm64: Cross-compile platform-login for linux/arm64 into bin/aarch64
+platform-login-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD_ARM64))platform-login ./cmd/platform-login
+
 # Cross-compile ARM 64-bit for initrd: same pure-Go build as `platform-initrd`,
 # written to $(ARM64_BIN_DIR) so it never overwrites the native binary.
 .PHONY: platform-initrd-arm64
@@ -3050,7 +3067,6 @@ coverage-vtpm:
 # - pkg/sdn/netlink$$: Requires root privileges and netlink
 # - pkg/ipxe$$: Requires network services
 # - pkg/testenv$$: Test helper utilities (not production code)
-# - pkg/api/grpc/proto: Generated protobuf code (DO NOT EDIT)
 # - pkg/dns/dao$$: DAO types; its one test file (types_test.go) runs nowhere (#34)
 # - pkg/initrd$$: Requires TPM, LUKS, block devices, mount
 # - pkg/installer$$: STALE as of 2026-12-07 (#2858) — the package's own tests
@@ -3086,7 +3102,7 @@ coverage-vtpm:
 # - pkg/webservice/v1/webauthn$$: WebAuthn ceremonies need real authenticator
 # - pkg/webservice/v1/rest/platform$$: REST handlers need running gRPC services
 # - pkg/platform/system$$: System info gathering depends on host
-TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
+TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
 
 # TEST_UNIT_PKGS: packages that TEST_EXCLUDE drops from discovery but whose
 # _test.go files are self-contained — no platformd, no TPM, no network. They are
@@ -5049,9 +5065,11 @@ deps-check:
 # when a dependency's licence is unknown or not on docs/licence-allowlist.json.
 # go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
 # under build/tools-src and the JavaScript SDK's dev packages are build only and
-# fail all the same. Go modules are those that give a package to the build
-# under BUILD_TAGS; their licence files are read from the module cache, so a
-# module not downloaded fails with a `go mod download` hint. Not in any gate.
+# fail all the same. Go modules are the whole build list, a module nothing
+# builds from under BUILD_TAGS included; their licence files are read from the
+# module cache, so a module not downloaded fails with a hint to run
+# `go mod download`, or `go mod download all` for one not in the build (that
+# adds go.sum lines, which `go mod tidy` removes). Not in any gate.
 .PHONY: licence-check
 ## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
 licence-check:

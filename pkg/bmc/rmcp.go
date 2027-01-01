@@ -221,8 +221,10 @@ func newRMCPSession(config *Config, logger *slog.Logger) *rmcpSession {
 }
 
 // Open establishes an RMCP+ session with the BMC by performing the
-// full RAKP (Remote Authenticated Key Exchange Protocol) handshake.
-func (s *rmcpSession) Open(ctx context.Context) error {
+// full RAKP (Remote Authenticated Key Exchange Protocol) handshake. It stops
+// as soon as ctx ends, and it closes its socket whenever it fails. An open
+// session does not depend on ctx.
+func (s *rmcpSession) Open(ctx context.Context) (err error) {
 	if s.closed.Load() {
 		return ErrSessionClosed{}
 	}
@@ -236,15 +238,23 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 		return err
 	}
 
-	conn, err := net.DialTimeout("udp", s.addr, s.timeout)
+	conn, err := (&net.Dialer{Timeout: s.timeout}).DialContext(ctx, "udp", s.addr)
 	if err != nil {
 		return ErrConnectionFailed{Address: s.addr, Cause: err}
 	}
 	s.conn = conn
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
 
 	// Pre-session: Get Channel Authentication Capabilities (IPMI 1.5 unauthenticated).
 	// Required by some BMCs (Dell iDRAC) before accepting Open Session Request.
-	if err := s.getChannelAuthCapabilities(); err != nil {
+	if err := s.getChannelAuthCapabilities(ctx); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
 		s.logger.Debug("bmc: get auth capabilities failed (non-fatal)", "error", err)
 		// Non-fatal — some BMCs don't require this step.
 	}
@@ -281,7 +291,6 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 
 			// Re-generate session ID for each retry
 			if _, err := rand.Read(sidBuf[:]); err != nil {
-				s.conn.Close()
 				return ErrConnectionFailed{Address: s.addr, Cause: err}
 			}
 			s.clientSessionID = binary.LittleEndian.Uint32(sidBuf[:])
@@ -308,25 +317,21 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 				continue
 			}
 			// Non-0x11 error — stop trying
-			s.conn.Close()
 			return openErr
 		}
 	}
 	if !opened {
-		s.conn.Close()
 		return openErr
 	}
 
 	// Step 3-4: RAKP Message 1/2
 	if err := s.rakpExchange12(ctx); err != nil {
-		s.conn.Close()
 		return err
 	}
 	s.logger.Debug("bmc: RAKP 1/2 complete")
 
 	// Derive session keys from the RAKP exchange.
 	if err := s.deriveKeys(); err != nil {
-		s.conn.Close()
 		return err
 	}
 	s.logger.Debug("bmc: keys derived",
@@ -336,14 +341,12 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 
 	// Step 5-6: RAKP Message 3/4
 	if err := s.rakpExchange34(ctx); err != nil {
-		s.conn.Close()
 		return err
 	}
 	s.logger.Debug("bmc: RAKP 3/4 complete, session established")
 
 	// Set session privilege level.
 	if err := s.setPrivilegeLevel(ctx); err != nil {
-		s.conn.Close()
 		return err
 	}
 	s.logger.Debug("bmc: privilege level set")
@@ -384,7 +387,7 @@ func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
 	if s.lost.Load() {
 		return nil, errSessionLost{}
 	}
-	return s.exchange(netfn, cmd, data)
+	return s.exchange(context.Background(), netfn, cmd, data)
 }
 
 // send is Send without the closed and lost checks, for the commands that
@@ -392,12 +395,12 @@ func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
 func (s *rmcpSession) send(netfn, cmd byte, data []byte) ([]byte, error) {
 	s.exchangeMu.Lock()
 	defer s.exchangeMu.Unlock()
-	return s.exchange(netfn, cmd, data)
+	return s.exchange(context.Background(), netfn, cmd, data)
 }
 
-// exchange sends one command and reads its answer. The caller holds
-// exchangeMu.
-func (s *rmcpSession) exchange(netfn, cmd byte, data []byte) ([]byte, error) {
+// exchange sends one command and reads its answer, and stops when ctx ends.
+// The caller holds exchangeMu.
+func (s *rmcpSession) exchange(ctx context.Context, netfn, cmd byte, data []byte) ([]byte, error) {
 	// Build IPMI message body (inside the session wrapper).
 	// rsAddr=0x20 (BMC), netFn/rsLUN, checksum, rqAddr=0x81, rqSeq/rqLUN, cmd, data, checksum
 	ipmiMsg := buildIPMIMessage(netfn, cmd, data)
@@ -412,7 +415,7 @@ func (s *rmcpSession) exchange(netfn, cmd byte, data []byte) ([]byte, error) {
 		"packet_len", len(packet), "hex", fmt.Sprintf("%x", packet))
 
 	// Send and receive.
-	resp, err := s.sendRecv(packet)
+	resp, err := s.sendRecv(ctx, packet)
 	if err != nil {
 		s.lost.Store(true)
 		return nil, err
@@ -471,7 +474,7 @@ func (s *rmcpSession) abandon() {
 // getChannelAuthCapabilities sends an IPMI 1.5 unauthenticated Get Channel
 // Authentication Capabilities command. Some BMCs (Dell iDRAC) require this
 // before accepting an RMCP+ Open Session Request.
-func (s *rmcpSession) getChannelAuthCapabilities() error {
+func (s *rmcpSession) getChannelAuthCapabilities(ctx context.Context) error {
 	// Build IPMI 1.5 unauthenticated packet.
 	// RMCP header (4) + Auth type (1) + Seq (4) + Session ID (4) + Msg len (1) + IPMI msg
 	ipmiMsg := []byte{
@@ -497,7 +500,7 @@ func (s *rmcpSession) getChannelAuthCapabilities() error {
 	packet = append(packet, byte(len(ipmiMsg)))                                   // Message length
 	packet = append(packet, ipmiMsg...)
 
-	resp, err := s.sendRecv(packet)
+	resp, err := s.sendRecv(ctx, packet)
 	if err != nil {
 		return err
 	}
@@ -512,7 +515,7 @@ func (s *rmcpSession) getChannelAuthCapabilities() error {
 }
 
 // openSession performs the Open Session Request/Response exchange (steps 1-2).
-func (s *rmcpSession) openSession(_ context.Context) error {
+func (s *rmcpSession) openSession(ctx context.Context) error {
 	// Build Open Session Request.
 	// Per Table 13-17: Open Session Request format.
 	payload := make([]byte, 32)
@@ -550,7 +553,7 @@ func (s *rmcpSession) openSession(_ context.Context) error {
 
 	s.logger.Debug("bmc: open session request", "hex", fmt.Sprintf("%x", packet))
 
-	resp, err := s.sendRecv(packet)
+	resp, err := s.sendRecv(ctx, packet)
 	if err != nil {
 		return err
 	}
@@ -611,7 +614,7 @@ func (s *rmcpSession) openSession(_ context.Context) error {
 }
 
 // rakpExchange12 performs RAKP Message 1/2 exchange (steps 3-4).
-func (s *rmcpSession) rakpExchange12(_ context.Context) error {
+func (s *rmcpSession) rakpExchange12(ctx context.Context) error {
 	// Build RAKP Message 1.
 	// Per Table 13-18: RAKP Message 1 format.
 	userBytes := []byte(s.username)
@@ -631,7 +634,7 @@ func (s *rmcpSession) rakpExchange12(_ context.Context) error {
 
 	packet := buildRMCPPlusUnauthPacket(payloadTypeRAKP1, 0, 0, payload)
 
-	resp, err := s.sendRecv(packet)
+	resp, err := s.sendRecv(ctx, packet)
 	if err != nil {
 		return err
 	}
@@ -711,7 +714,7 @@ func (s *rmcpSession) rakpExchange12(_ context.Context) error {
 }
 
 // rakpExchange34 performs RAKP Message 3/4 exchange (steps 5-6).
-func (s *rmcpSession) rakpExchange34(_ context.Context) error {
+func (s *rmcpSession) rakpExchange34(ctx context.Context) error {
 	// Build RAKP Message 3.
 	// HMAC is computed over:
 	//   bmcRand(16) + clientSessionID(4) + roleM(1) + userNameLengthM(1) + userNameM(n)
@@ -739,7 +742,7 @@ func (s *rmcpSession) rakpExchange34(_ context.Context) error {
 
 	packet := buildRMCPPlusUnauthPacket(payloadTypeRAKP3, 0, 0, payload)
 
-	resp, err := s.sendRecv(packet)
+	resp, err := s.sendRecv(ctx, packet)
 	if err != nil {
 		return err
 	}
@@ -843,13 +846,18 @@ func (s *rmcpSession) deriveKeys() error {
 }
 
 // setPrivilegeLevel activates the requested privilege level on the session.
-func (s *rmcpSession) setPrivilegeLevel(_ context.Context) error {
+func (s *rmcpSession) setPrivilegeLevel(ctx context.Context) error {
 	s.logger.Debug("bmc: sending set privilege level",
 		"privilege", s.privilege,
 		"bmcSessionID", fmt.Sprintf("%08x", s.bmcSessionID),
 		"clientSessionID", fmt.Sprintf("%08x", s.clientSessionID))
-	resp, err := s.Send(netFnApp, cmdSetSessionPrivilege, []byte{s.privilege})
+	s.exchangeMu.Lock()
+	resp, err := s.exchange(ctx, netFnApp, cmdSetSessionPrivilege, []byte{s.privilege})
+	s.exchangeMu.Unlock()
 	if err != nil {
+		if ctx.Err() != nil {
+			return err // the caller stopped; the BMC refused nothing
+		}
 		return ErrRAKPAuthFailed{Stage: "set privilege level", Reason: err.Error()}
 	}
 	if len(resp) < 1 {
@@ -1185,26 +1193,50 @@ func (s *rmcpSession) integrityHMACTruncLen() int {
 }
 
 // sendRecv sends a packet and reads the response with the configured timeout.
-func (s *rmcpSession) sendRecv(packet []byte) ([]byte, error) {
-	if err := s.conn.SetWriteDeadline(time.Now().Add(s.timeout)); err != nil {
+// It stops as soon as ctx ends; the error then holds the error of ctx. A
+// packet that was sent stays sent.
+func (s *rmcpSession) sendRecv(ctx context.Context, packet []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, ErrUDPSend{Cause: err}
 	}
-	if _, err := s.conn.Write(packet); err != nil {
+	conn := s.conn
+	if err := conn.SetWriteDeadline(time.Now().Add(s.timeout)); err != nil {
 		return nil, ErrUDPSend{Cause: err}
 	}
-
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.timeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(s.timeout)); err != nil {
 		return nil, ErrUDPRecv{Cause: err}
+	}
+	// Both deadlines are set before, so that nothing moves the one that the
+	// end of ctx sets.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
+
+	if _, err := conn.Write(packet); err != nil {
+		return nil, ErrUDPSend{Cause: causeOf(ctx, err)}
 	}
 	buf := make([]byte, maxUDPRecvSize)
-	n, err := s.conn.Read(buf)
+	n, err := conn.Read(buf)
 	if err != nil {
-		return nil, ErrUDPRecv{Cause: err}
+		return nil, ErrUDPRecv{Cause: causeOf(ctx, err)}
+	}
+	if !stop() {
+		// ctx ended beside the answer: its deadline can still be set, and
+		// would hit the next exchange.
+		return nil, ErrUDPRecv{Cause: ctx.Err()}
 	}
 
 	s.logger.Debug("bmc: recv", "bytes", n, "hex", fmt.Sprintf("%x", buf[:n]))
 
 	return buf[:n], nil
+}
+
+// causeOf returns the error of ctx when ctx has ended, because its end is what
+// interrupted the I/O that failed with err, and err otherwise.
+func causeOf(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 // buildRMCPPlusUnauthPacket builds an unauthenticated RMCP+ packet for

@@ -96,7 +96,7 @@ type Options struct {
 	MaxMessageSize int
 
 	// PreferredProtocol specifies a preferred protocol to try first.
-	// If empty, the default priority order is used (Unix > gRPC > REST > QUIC > MCP).
+	// If empty, the default priority order is used (Unix > gRPC > REST > QUIC > MCP > Embedded).
 	PreferredProtocol Protocol
 
 	// OnlyProtocol restricts connection to a single protocol.
@@ -116,8 +116,8 @@ type Options struct {
 	QuicBaaSAddr string
 
 	// QuicBaaSTransport selects the transport used to dial quicbaasd.
-	// Accepted values: "unix", "grpc", "rest", "quic", "mcp",
-	// "embedded". Empty defers to the go-quicbaas SDK auto-detection
+	// Accepted values: "unix", "grpc", "rest", "quic", "mcp".
+	// Empty defers to the go-quicbaas SDK auto-detection
 	// rules (HTTP URLs -> REST, .sock paths -> Unix, otherwise gRPC).
 	QuicBaaSTransport string
 
@@ -264,8 +264,8 @@ func WithQuicBaaSAddr(addr string) Option {
 }
 
 // WithQuicBaaSTransport selects the transport used to dial quicbaasd.
-// Accepted values: "unix", "grpc", "rest", "quic", "mcp",
-// "embedded". Empty defers to the go-quicbaas SDK auto-detection
+// Accepted values: "unix", "grpc", "rest", "quic", "mcp".
+// Empty defers to the go-quicbaas SDK auto-detection
 // rules.
 func WithQuicBaaSTransport(transport string) Option {
 	return func(o *Options) {

@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"testing"
 	"time"
 
@@ -585,6 +587,120 @@ func TestTenantListPassesPagination(t *testing.T) {
 	out := result.(map[string]interface{})
 	assert.Equal(t, 1, out["count"])
 	assert.Equal(t, int32(1), out["total"])
+}
+
+// TestTenantToolsNumberArguments: a number that does not fit its field is
+// refused by an error that names the argument, and no RPC is called. A zero, a
+// decimal string and a missing argument reach the RPC.
+func TestTenantToolsNumberArguments(t *testing.T) {
+	// current is the limit every quota has before tenant_update_quotas.
+	const current = int64(7)
+	type number struct {
+		tool, key, method string
+		base              map[string]interface{}
+		limit             float64
+		unset             int64
+		got               func(req interface{}) int64
+	}
+	numbers := []number{
+		{"tenant_list", "limit", "ListTenants", nil, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.ListTenantsRequest).GetLimit()) }},
+		{"tenant_list", "offset", "ListTenants", nil, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.ListTenantsRequest).GetOffset()) }},
+		{"tenant_check_quota", "amount", "CheckQuota",
+			map[string]interface{}{"tenant_id": "t1", "resource_type": "vms"}, math.MaxInt64, 0,
+			func(req interface{}) int64 { return req.(*platformv1.CheckQuotaRequest).GetAmount() }},
+		{"platform_tenant_barrier_init", "threshold", "InitTenantBarrier",
+			map[string]interface{}{"tenant_id": "t1"}, math.MaxInt32, 0,
+			func(req interface{}) int64 {
+				return int64(req.(*platformv1.InitTenantBarrierRequest).GetThreshold())
+			}},
+		{"platform_tenant_barrier_init", "shares", "InitTenantBarrier",
+			map[string]interface{}{"tenant_id": "t1"}, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.InitTenantBarrierRequest).GetShares()) }},
+	}
+	// Both requests carry the three quota sections under the same getters.
+	type quotaRequest struct {
+		compute *platformv1.ComputeQuota
+		network *platformv1.NetworkQuota
+		storage *platformv1.StorageQuota
+	}
+	sections := func(req interface{}) quotaRequest {
+		if create, ok := req.(*platformv1.CreateTenantRequest); ok {
+			return quotaRequest{create.GetComputeQuota(), create.GetNetworkQuota(), create.GetStorageQuota()}
+		}
+		update := req.(*platformv1.UpdateQuotasRequest)
+		return quotaRequest{update.GetCompute(), update.GetNetwork(), update.GetStorage()}
+	}
+	for key, get := range map[string]func(quotaRequest) int64{
+		"max_vms":            func(q quotaRequest) int64 { return q.compute.GetMaxVms() },
+		"max_containers":     func(q quotaRequest) int64 { return q.compute.GetMaxContainers() },
+		"max_vcpus":          func(q quotaRequest) int64 { return q.compute.GetMaxVcpus() },
+		"max_memory_mb":      func(q quotaRequest) int64 { return q.compute.GetMaxMemoryMb() },
+		"max_bridges":        func(q quotaRequest) int64 { return q.network.GetMaxBridges() },
+		"max_ports":          func(q quotaRequest) int64 { return q.network.GetMaxPorts() },
+		"max_bandwidth_mbps": func(q quotaRequest) int64 { return q.network.GetMaxBandwidthMbps() },
+		"max_volumes_gb":     func(q quotaRequest) int64 { return q.storage.GetMaxVolumesGb() },
+		"max_snapshots":      func(q quotaRequest) int64 { return q.storage.GetMaxSnapshots() },
+	} {
+		got := func(req interface{}) int64 { return get(sections(req)) }
+		numbers = append(numbers,
+			number{"tenant_create", key, "CreateTenant", map[string]interface{}{"name": "n"}, math.MaxInt64, 0, got},
+			number{"tenant_update_quotas", key, "UpdateQuotas", map[string]interface{}{"tenant_id": "t1"}, math.MaxInt64, current, got})
+	}
+
+	for _, n := range numbers {
+		// call runs the tool with value under the argument, or without the
+		// argument when value is nil.
+		call := func(value interface{}) (*recordingTenantServer, error) {
+			server := newRecordingTenantServer()
+			server.quotas = &platformv1.GetQuotasResponse{
+				Compute: &platformv1.ComputeQuota{MaxVms: current, MaxContainers: current, MaxVcpus: current, MaxMemoryMb: current},
+				Network: &platformv1.NetworkQuota{MaxBridges: current, MaxPorts: current, MaxBandwidthMbps: current},
+				Storage: &platformv1.StorageQuota{MaxVolumesGb: current, MaxSnapshots: current},
+			}
+			args := maps.Clone(n.base)
+			if args == nil {
+				args = map[string]interface{}{}
+			}
+			if value != nil {
+				args[n.key] = value
+			}
+			_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), n.tool, args)
+			return server, err
+		}
+		for name, value := range map[string]interface{}{
+			"negative":                float64(-1),
+			"negative decimal string": "-1",
+			"fraction":                1.5,
+			"above the range":         n.limit * 4,
+			"string above the range":  "18446744073709551615",
+			"text":                    "many",
+		} {
+			t.Run(n.tool+" "+n.key+" "+name, func(t *testing.T) {
+				server, err := call(value)
+				var invalid ErrInvalidArgument
+				assert.ErrorAs(t, err, &invalid)
+				assert.ErrorContains(t, err, n.key)
+				assert.Empty(t, server.calls)
+			})
+		}
+		for name, tc := range map[string]struct {
+			value interface{}
+			want  int64
+		}{
+			"decimal string": {"3", 3},
+			"zero":           {float64(0), n.unset},
+			"missing":        {nil, n.unset},
+		} {
+			t.Run(n.tool+" "+n.key+" "+name, func(t *testing.T) {
+				server, err := call(tc.value)
+				require.NoError(t, err)
+				require.Contains(t, server.requests, n.method)
+				assert.Equal(t, tc.want, n.got(server.requests[n.method]))
+			})
+		}
+	}
 }
 
 // TestTenantDEKStatusIncludesProgress: re-encryption progress is answered

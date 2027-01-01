@@ -1,6 +1,6 @@
 # Platform Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -182,6 +182,14 @@ an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
 `shared-network`, `dedicated-cluster`, or `none` for a tenant that shows no
 class. The JSON and YAML output does not carry it. No tenant is given a class
 yet, so every tenant prints `none` ([api.md](api.md) §2).
+
+**`create`, `show` and `update` print the tenant's VRF.** The table output has a
+`VRF` line with the VRF's name, such as `vrf-t1`, and an `L3VNI` line with its
+number in the network plan. For a tenant with no VRF the `VRF` line says `none`
+and there is no `L3VNI` line. The JSON and YAML output has `vrf: {name, l3vni}`,
+left out for a tenant with no VRF. `list` does not show it, and no flag sets it:
+the platform assigns the VRF when it creates the tenant and releases it on
+`delete`. No traffic uses the VRF yet ([architecture.md](architecture.md)).
 
 ### `invite-owner`
 

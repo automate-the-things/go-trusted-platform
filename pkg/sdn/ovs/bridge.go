@@ -519,65 +519,53 @@ func parseBridge(row map[string]interface{}) (*Bridge, error) {
 	return bridge, nil
 }
 
-// parseUUIDSet parses an OVSDB set of UUIDs
-func parseUUIDSet(val interface{}) []string {
-	if val == nil {
-		return nil
+// parseSet returns the elements of an OVSDB set, ["set", [e1, e2]], that elem
+// accepts. OVSDB writes a set of one element as that element alone, so any
+// other value is read as an element. A value that is neither is nil.
+func parseSet(val interface{}, elem func(interface{}) (string, bool)) []string {
+	if arr, ok := val.([]interface{}); ok && len(arr) == 2 && arr[0] == "set" {
+		if items, ok := arr[1].([]interface{}); ok {
+			result := make([]string, 0, len(items))
+			for _, item := range items {
+				if s, ok := elem(item); ok {
+					result = append(result, s)
+				}
+			}
+			return result
+		}
 	}
 
-	// Handle set format: ["set", [["uuid", "xxx"], ["uuid", "yyy"]]]
-	if arr, ok := val.([]interface{}); ok {
-		if len(arr) == 2 && arr[0] == "set" {
-			if items, ok := arr[1].([]interface{}); ok {
-				result := make([]string, 0, len(items))
-				for _, item := range items {
-					if uuidArr, ok := item.([]interface{}); ok && len(uuidArr) == 2 {
-						if uuidStr, ok := uuidArr[1].(string); ok {
-							result = append(result, uuidStr)
-						}
-					}
-				}
-				return result
-			}
-		}
-		// Handle single UUID: ["uuid", "xxx"]
-		if len(arr) == 2 && arr[0] == "uuid" {
-			if uuidStr, ok := arr[1].(string); ok {
-				return []string{uuidStr}
-			}
-		}
+	if s, ok := elem(val); ok {
+		return []string{s}
 	}
 
 	return nil
 }
 
+// uuidElement reads one ["uuid", "xxx"] pair. A bare string names no row, so
+// only the pair is accepted.
+func uuidElement(val interface{}) (string, bool) {
+	if _, ok := val.([]interface{}); !ok {
+		return "", false
+	}
+	id, err := UnmarshalUUID(val)
+	return id, err == nil
+}
+
+// stringElement reads one string.
+func stringElement(val interface{}) (string, bool) {
+	s, ok := val.(string)
+	return s, ok
+}
+
+// parseUUIDSet parses an OVSDB set of UUIDs
+func parseUUIDSet(val interface{}) []string {
+	return parseSet(val, uuidElement)
+}
+
 // parseStringSet parses an OVSDB set of strings
 func parseStringSet(val interface{}) []string {
-	if val == nil {
-		return nil
-	}
-
-	// Handle set format: ["set", ["str1", "str2"]]
-	if arr, ok := val.([]interface{}); ok {
-		if len(arr) == 2 && arr[0] == "set" {
-			if items, ok := arr[1].([]interface{}); ok {
-				result := make([]string, 0, len(items))
-				for _, item := range items {
-					if s, ok := item.(string); ok {
-						result = append(result, s)
-					}
-				}
-				return result
-			}
-		}
-	}
-
-	// Handle single string
-	if s, ok := val.(string); ok {
-		return []string{s}
-	}
-
-	return nil
+	return parseSet(val, stringElement)
 }
 
 // parseMap parses an OVSDB map

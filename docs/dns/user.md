@@ -438,7 +438,7 @@ dig @127.0.0.1 -p 8053 example.com. DNSKEY         # signed?
 | A name in no platform zone gets an upstream answer or SERVFAIL | No zone found: the query goes to `forward` if forwarders are set (`ServeDNS`) | Expected; add the zone if it should be local |
 | A malformed name is not answered from a zone | `validateQuery` (`pkg/dns/parser.go`) failed; logged as `Invalid query` | Fix the query name |
 | Editing a zone in the configuration file changes nothing | `processZone` (`pkg/dns/plugin.go`) saves a configured zone only when it is not already stored | Change the stored zone through the API |
-| AXFR or IXFR gets REFUSED | Transfer disabled, or no matching TSIG key ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) | Read the `Refusing zone transfer` reason |
+| AXFR or IXFR gets REFUSED | Transfer disabled, no matching TSIG key, or a request signed with another algorithm than the key's ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) | Read the `Refusing zone transfer` reason |
 | Validating resolvers return SERVFAIL for a zone with a DS at its parent | Answers carry no signatures ([Signatures in answers](engineering.md#signatures-in-answers)) | Remove the DS at the parent |
 | A query for RRSIG returns expired signatures | Nothing re-signs on a schedule | Re-sign the zone ([Routine task: re-sign before signatures expire](#routine-task-re-sign-before-signatures-expire)) |
 | `nsupdate` has no effect | DNS UPDATE is not implemented ([Dynamic updates](engineering.md#dynamic-updates)) | Change records through the API |

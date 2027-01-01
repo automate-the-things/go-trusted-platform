@@ -534,6 +534,26 @@ func TestParseUUIDSet(t *testing.T) {
 			expected: []string{"uuid1", "uuid2"},
 		},
 		{
+			name: "set elements that name no row are left out",
+			input: []interface{}{"set", []interface{}{
+				[]interface{}{"named-uuid", "row1"},
+				"uuid1",
+				[]interface{}{"uuid", 7},
+				[]interface{}{"uuid", "uuid2"},
+			}},
+			expected: []string{"uuid2"},
+		},
+		{
+			name:     "bare string",
+			input:    "uuid1",
+			expected: nil,
+		},
+		{
+			name:     "set without an element list",
+			input:    []interface{}{"set", "uuid1"},
+			expected: nil,
+		},
+		{
 			name:     "empty set",
 			input:    []interface{}{"set", []interface{}{}},
 			expected: []string{},

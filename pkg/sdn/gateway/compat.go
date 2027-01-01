@@ -101,13 +101,41 @@ func (g *Gateway) GetActiveModes() GatewayMode {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
+	return modesOf(g.node.ActiveServices)
+}
+
+// modesOf returns the bitmask of the modes the named services stand for. A
+// service with no mode adds nothing. It takes no lock: the caller holds the
+// one that guards services.
+func modesOf(services map[string]bool) GatewayMode {
 	var modes GatewayMode
-	for name := range g.node.ActiveServices {
-		if mode, ok := serviceToMode[name]; ok {
-			modes |= mode
-		}
+	for name := range services {
+		modes |= serviceToMode[name]
 	}
 	return modes
+}
+
+// resolveMode returns the service a single mode stands for and its handler.
+// It refuses a gateway that is not running, a value that is not a mode, a
+// combination of modes and a mode whose service has no handler here.
+func (g *Gateway) resolveMode(mode GatewayMode) (string, ServiceHandler, error) {
+	if !g.IsRunning() {
+		return "", nil, ErrGatewayNotRunning
+	}
+	if !mode.Valid() {
+		return "", nil, &ErrModeNotSupported{Mode: mode}
+	}
+
+	service, ok := modeToService[mode]
+	if !ok {
+		return "", nil, &ErrModeNotSupported{Mode: mode}
+	}
+
+	handler, ok := g.serviceHandlers[service]
+	if !ok {
+		return "", nil, &ErrModeNotSupported{Mode: mode}
+	}
+	return service, handler, nil
 }
 
 // HasMode returns true if the specified mode is active.
@@ -127,21 +155,9 @@ func (g *Gateway) HasMode(mode GatewayMode) bool {
 // Deprecated: Services are config-driven. This method provides backward
 // compatibility for API layers that still use mode-based activation.
 func (g *Gateway) ActivateMode(ctx context.Context, mode GatewayMode) error {
-	if !g.IsRunning() {
-		return ErrGatewayNotRunning
-	}
-	if !mode.Valid() {
-		return &ErrModeNotSupported{Mode: mode}
-	}
-
-	service, ok := modeToService[mode]
-	if !ok {
-		return &ErrModeNotSupported{Mode: mode}
-	}
-
-	handler, ok := g.serviceHandlers[service]
-	if !ok {
-		return &ErrModeNotSupported{Mode: mode}
+	service, handler, err := g.resolveMode(mode)
+	if err != nil {
+		return err
 	}
 
 	if handler.IsActive() {
@@ -166,21 +182,9 @@ func (g *Gateway) ActivateMode(ctx context.Context, mode GatewayMode) error {
 // Deprecated: Services are config-driven. This method provides backward
 // compatibility for API layers that still use mode-based deactivation.
 func (g *Gateway) DeactivateMode(ctx context.Context, mode GatewayMode) error {
-	if !g.IsRunning() {
-		return ErrGatewayNotRunning
-	}
-	if !mode.Valid() {
-		return &ErrModeNotSupported{Mode: mode}
-	}
-
-	service, ok := modeToService[mode]
-	if !ok {
-		return &ErrModeNotSupported{Mode: mode}
-	}
-
-	handler, ok := g.serviceHandlers[service]
-	if !ok {
-		return &ErrModeNotSupported{Mode: mode}
+	service, handler, err := g.resolveMode(mode)
+	if err != nil {
+		return err
 	}
 
 	if !handler.IsActive() {
@@ -319,7 +323,9 @@ func (g *Gateway) ActiveModeBitmask() uint32 {
 // The translation lives here, beside the mode/service maps it depends on,
 // so an API layer implementing the platform.v1 SetGatewayMode RPC never
 // has to name GatewayMode. It returns the first activation or deactivation
-// error, wrapped so the caller can report which mode failed.
+// error, always wrapped in an ErrModeActivationFailed or
+// ErrModeDeactivationFailed that names the mode. A handler that fails to
+// start or stop already returns that type, so its error is wrapped twice.
 func (g *Gateway) SetModeBitmask(ctx context.Context, modes uint32) error {
 	requested := GatewayMode(modes)
 	current := g.GetActiveModes()

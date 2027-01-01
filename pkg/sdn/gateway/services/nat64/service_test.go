@@ -788,6 +788,39 @@ func TestStop_LeavesTheTranslatorAloneWhenTheFlowsWillNotGo(t *testing.T) {
 	}
 }
 
+// TestStop_KeepsReconcilingWhenTheFlowsWillNotGo: a service that stays
+// active because its flows would not go is still reconciled, and a stop that
+// succeeds ends the loop.
+func TestStop_KeepsReconcilingWhenTheFlowsWillNotGo(t *testing.T) {
+	calls := make(chan struct{})
+	svc, driver, _, client := newTestService(t, func(d *Deps) {
+		d.ReconcileInterval = time.Millisecond
+	})
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	client.set(func(f *fakeOVS) { f.cookieErr = errors.New("ovs is unreachable") })
+	if err := svc.Stop(context.Background()); err == nil {
+		t.Fatal("Stop() reported success with the flows still installed")
+	}
+
+	driver.set(func(d *fakeDriver) { d.statsCalls = calls })
+	select {
+	case <-calls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reconcile pass ran after the failed Stop()")
+	}
+	driver.set(func(d *fakeDriver) { d.statsCalls = nil })
+
+	client.set(func(f *fakeOVS) { f.cookieErr = nil })
+	if err := svc.Stop(context.Background()); err != nil {
+		t.Fatalf("retried Stop() = %v", err)
+	}
+	if svc.loopCancel != nil {
+		t.Fatal("the reconcile loop is still running after Stop()")
+	}
+}
+
 func TestStop_StaysActiveWhenTheTranslatorWillNotGo(t *testing.T) {
 	// The flows are gone, so nothing is diverted at the translator any
 	// more and no traffic is harmed, but the kernel instance is still

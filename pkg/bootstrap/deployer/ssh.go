@@ -33,7 +33,7 @@ import (
 // hostKeyScope is the ownership scope under which deployer host-key pins are
 // stored. The deployer connects to stable infrastructure (the jumpbox /
 // deployer host), so service scope is the natural fit — this mirrors
-// pkg/switch's SSH executor so a deployer host's pin is addressed the same
+// pkg/switch/transport's SSH transport so a deployer host's pin is addressed the same
 // way across both code paths.
 const hostKeyScope = scope.Service
 

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/miekg/dns"
+
 	xkmsadapter "github.com/jeremyhahn/go-trusted-platform/internal/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -171,8 +173,8 @@ func (c *Config) RecordTTL() uint32 {
 
 // Validate refuses a configuration the DNS service cannot honour: a
 // default-ttl outside RFC 2181 §8, a DNSSEC section that cannot be signed
-// with, a DNS64 prefix no translator can reverse, or a resolver section with
-// no usable server.
+// with, a DNS64 prefix no translator can reverse, a zone transfer key with an
+// algorithm that is not accepted, or a resolver section with no usable server.
 func (c *Config) Validate() error {
 	if c.DefaultTTL < 0 || c.DefaultTTL > maxTTL {
 		return &DetailError{Err: ErrInvalidTTL, Detail: ": default-ttl " + strconv.Itoa(c.DefaultTTL)}
@@ -181,6 +183,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.DNS64.Validate(c); err != nil {
+		return err
+	}
+	if err := c.Transfer.Validate(); err != nil {
 		return err
 	}
 	if c.Resolver != nil {
@@ -322,11 +327,51 @@ type TSIGKey struct {
 	// Name is the TSIG key name (e.g. "secondary1."). It is canonicalized
 	// (lowercased, fully qualified) before use.
 	Name string `yaml:"name" json:"name" mapstructure:"name"`
-	// Algorithm is the TSIG HMAC algorithm (e.g. "hmac-sha256."). Defaults
-	// to hmac-sha256 when empty.
+	// Algorithm is the only TSIG HMAC algorithm the key works with:
+	// hmac-sha256 (when empty), hmac-sha384 or hmac-sha512.
 	Algorithm string `yaml:"algorithm" json:"algorithm" mapstructure:"algorithm"`
 	// Secret is the base64-encoded shared HMAC secret.
 	Secret string `yaml:"secret" json:"secret" mapstructure:"secret" secret:"true"`
+}
+
+// ErrTransferKeyAlgorithm reports a zone transfer key whose algorithm is
+// unknown or refused, as SHA-1 and MD5 are.
+type ErrTransferKeyAlgorithm struct {
+	// Key is the configured name of the key.
+	Key string
+	// Algorithm is the configured value.
+	Algorithm string
+}
+
+// Error names the key, the value and the accepted values.
+func (e ErrTransferKeyAlgorithm) Error() string {
+	return "dns: transfer.tsig-keys " + strconv.Quote(e.Key) + ": algorithm " + strconv.Quote(e.Algorithm) +
+		" is not accepted, use hmac-sha256, hmac-sha384 or hmac-sha512"
+}
+
+// Validate refuses a transfer section with a key whose algorithm is not
+// accepted, also while transfers are disabled.
+func (c *TransferConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	for i := range c.TSIGKeys {
+		if err := c.TSIGKeys[i].validateAlgorithm(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAlgorithm returns ErrTransferKeyAlgorithm unless the key's algorithm
+// is one a transfer may be signed with.
+func (k *TSIGKey) validateAlgorithm() error {
+	switch canonicalTSIGAlgorithm(k.Algorithm) {
+	case dns.HmacSHA256, dns.HmacSHA384, dns.HmacSHA512:
+		return nil
+	default:
+		return ErrTransferKeyAlgorithm{Key: k.Name, Algorithm: k.Algorithm}
+	}
 }
 
 // DNSSECConfig configures DNSSEC zone signing.

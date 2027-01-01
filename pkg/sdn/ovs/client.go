@@ -159,11 +159,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	}
 
-	// Wait for any old dispatcher to exit before proceeding.
-	// Unlock briefly so the dispatcher goroutine can finish if needed.
-	c.mu.Unlock()
+	// Wait for any old dispatcher to exit before proceeding. The dispatcher
+	// never takes c.mu, and holding it keeps a second call from connecting too.
 	c.wg.Wait()
-	c.mu.Lock()
 
 	// Connect to the Unix socket
 	var d net.Dialer
@@ -361,11 +359,6 @@ func connectionError(err error) error {
 	return err
 }
 
-// isConnectionLoss reports whether err is a connection that failed or closed.
-func isConnectionLoss(err error) bool {
-	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, ErrConnectionFailed)
-}
-
 // markDisconnected sets the client state to disconnected. Safe to call from
 // the dispatcher goroutine only.
 func (c *Client) markDisconnected() {
@@ -406,13 +399,18 @@ func (c *Client) call(ctx context.Context, method string, params []interface{}) 
 		result: make(chan callResult, 1),
 	}
 
+	// Connect replaces both channels under c.mu: read them together there.
+	c.mu.Lock()
+	done, requests := c.done, c.requests
+	c.mu.Unlock()
+
 	// Send to dispatcher, respecting context cancellation and shutdown
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-c.done:
+	case <-done:
 		return nil, ErrConnectionClosed
-	case c.requests <- req:
+	case requests <- req:
 	}
 
 	// Wait for the dispatcher to process the request and return a result

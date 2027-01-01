@@ -298,8 +298,8 @@ func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[strin
 	if req.Serial == "" {
 		return nil, ErrDeviceSerialRequired
 	}
-	hashAlgoID := getInt64(args, "hash_algo_id")
-	if hashAlgoID < 0 || hashAlgoID > math.MaxUint32 {
+	hashAlgoID, err := uintArgUpTo(args, "hash_algo_id", math.MaxUint32)
+	if err != nil {
 		return nil, ErrDeviceHashAlgoInvalid
 	}
 	req.HashAlgoID = uint32(hashAlgoID)
@@ -1040,9 +1040,13 @@ func (r *ToolRegistry) executeIAMUpdateUser(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeIAMListUsers(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &IAMListUsersRequest{
 		TenantID:    getString(args, "tenant_id"),
-		Pagination:  getIAMPagination(args),
+		Pagination:  page,
 		EmailFilter: getString(args, "email_filter"),
 		RoleFilter:  getString(args, "role_filter"),
 		GroupFilter: getString(args, "group_filter"),
@@ -1057,24 +1061,51 @@ func (r *ToolRegistry) executeIAMListUsers(ctx context.Context, args map[string]
 
 // getIAMPagination reads the "pagination" object of an IAM list tool, the
 // gRPC PaginationRequest. A negative page or page size reads as unset.
-func getIAMPagination(args map[string]interface{}) IAMPagination {
-	page := getMap(args, "pagination")
-	return IAMPagination{
-		Page:     nonNegativeUint32(getInt64(page, "page")),
-		PageSize: nonNegativeUint32(getInt64(page, "page_size")),
+func getIAMPagination(args map[string]interface{}) (IAMPagination, error) {
+	pagination := getMap(args, "pagination")
+	page, err := iamPageArg(pagination, "page")
+	if err != nil {
+		return IAMPagination{}, err
 	}
+	pageSize, err := iamPageArg(pagination, "page_size")
+	if err != nil {
+		return IAMPagination{}, err
+	}
+	return IAMPagination{Page: page, PageSize: pageSize}, nil
 }
 
-// nonNegativeUint32 narrows v to a uint32, reading a negative value as 0 and
-// capping one beyond the uint32 range.
-func nonNegativeUint32(v int64) uint32 {
-	if v <= 0 {
-		return 0
+// iamPageArg reads one number of the pagination object. A negative whole
+// number is 0, which the service reads as unset; a fraction, text or a number
+// beyond the uint32 range is refused by an error that names key.
+func iamPageArg(pagination map[string]interface{}, key string) (uint32, error) {
+	if isNegativeWholeNumber(pagination[key]) {
+		return 0, nil
 	}
-	if v > math.MaxUint32 {
-		return math.MaxUint32
+	value, err := uintArgUpTo(pagination, key, math.MaxUint32)
+	if err != nil {
+		return 0, err
 	}
-	return uint32(v)
+	return uint32(value), nil
+}
+
+// isNegativeWholeNumber reports whether v is a whole number below zero, as a
+// JSON number or a decimal string.
+func isNegativeWholeNumber(v interface{}) bool {
+	switch n := v.(type) {
+	case float64:
+		return n < 0 && n == math.Trunc(n)
+	case int:
+		return n < 0
+	case int64:
+		return n < 0
+	case json.Number:
+		return isNegativeWholeNumber(n.String())
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return err == nil && parsed < 0
+	default:
+		return false
+	}
 }
 
 // IAM Role tool execution handlers
@@ -1128,7 +1159,11 @@ func (r *ToolRegistry) executeIAMUpdateRole(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeIAMListRoles(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	roles, err := r.service.IAMListRoles(ctx, getString(args, "tenant_id"), getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := r.service.IAMListRoles(ctx, getString(args, "tenant_id"), page)
 	if err != nil {
 		return nil, err
 	}
@@ -1237,7 +1272,11 @@ func (r *ToolRegistry) executeIAMUpdateGroup(ctx context.Context, args map[strin
 }
 
 func (r *ToolRegistry) executeIAMListGroups(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	groups, err := r.service.IAMListGroups(ctx, getString(args, "tenant_id"), getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := r.service.IAMListGroups(ctx, getString(args, "tenant_id"), page)
 	if err != nil {
 		return nil, err
 	}
@@ -1304,7 +1343,11 @@ func (r *ToolRegistry) executeIAMGetTenant(ctx context.Context, args map[string]
 }
 
 func (r *ToolRegistry) executeIAMListTenants(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	tenants, err := r.service.IAMListTenants(ctx, getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	tenants, err := r.service.IAMListTenants(ctx, page)
 	if err != nil {
 		return nil, err
 	}
@@ -1314,11 +1357,15 @@ func (r *ToolRegistry) executeIAMListTenants(ctx context.Context, args map[strin
 // IAM Token tool execution handlers
 
 func (r *ToolRegistry) executeIAMCreateToken(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	expiresIn, err := uintArgUpTo(args, "expires_in", math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
 	req := &IAMCreateTokenRequest{
 		TenantID:    getString(args, "tenant_id"),
 		UserID:      getString(args, "user_id"),
 		Scopes:      getStringSlice(args, "scopes"),
-		ExpiresIn:   getInt64(args, "expires_in"),
+		ExpiresIn:   int64(expiresIn),
 		Description: getString(args, "description"),
 	}
 

@@ -199,6 +199,12 @@ type Service struct {
 	rotatedCertHash []byte
 	rotatedKeyHash  []byte
 
+	// restartDue says that new configuration or NTS material is on disk and
+	// chronyd has not restarted since. It outlives a failed Apply, so the
+	// next one, which finds the files unchanged, restarts chronyd all the
+	// same. Set and read only under mu.
+	restartDue bool
+
 	firstSyncDone atomic.Bool
 	anomaly       atomic.Pointer[anomalyState]
 	lastStatus    atomic.Pointer[Status]
@@ -305,7 +311,8 @@ func (s *Service) Mode() Mode { return s.current().Mode }
 // on a running daemon is a no-op, so a platformd restart never disturbs a
 // converged clock. Rotated NTS material alone triggers a restart because
 // chronyd reads the NTS-KE certificate and key only at startup — this is
-// how certificate renewal deploys to the running server.
+// how certificate renewal deploys to the running server. When the restart
+// fails, it stays due and the next Apply tries again.
 func (s *Service) Apply(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -361,6 +368,7 @@ func (s *Service) applyLocked(ctx context.Context, config *Config) error {
 	if err != nil {
 		return err
 	}
+	s.restartDue = s.restartDue || ntsChanged
 
 	rendered, err := Render(config, s.paths)
 	if err != nil {
@@ -371,18 +379,23 @@ func (s *Service) applyLocked(ctx context.Context, config *Config) error {
 	if err != nil {
 		return err
 	}
+	s.restartDue = s.restartDue || changed
 
 	if err := s.enableService(ctx); err != nil {
 		return err
 	}
 
-	if !changed && !ntsChanged && s.serviceRunning(ctx) {
+	if !s.restartDue && s.serviceRunning(ctx) {
 		s.logger.Debug("ntp: chrony configuration unchanged and daemon running",
 			slog.String("config", s.paths.ConfigFile))
 		return nil
 	}
 
-	return s.restartService(ctx, config.Mode)
+	if err := s.restartService(ctx, config.Mode); err != nil {
+		return err
+	}
+	s.restartDue = false
+	return nil
 }
 
 // writeNTSMaterial materializes the NTS certificate and key and reports

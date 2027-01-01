@@ -17,10 +17,13 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // newKMSToolTestRegistry builds a registry backed by the given mock provider.
@@ -61,6 +64,295 @@ func TestDispatchKMSToolUnknownToolNotHandled(t *testing.T) {
 // =============================================================================
 // kms_generate_key
 // =============================================================================
+
+// TestKMSToolNumberArguments checks that the kms_* and secret_* tools refuse
+// a number their field does not hold before the service is called.
+func TestKMSToolNumberArguments(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString([]byte("data"))
+	key := map[string]interface{}{"key_id": "key-1"}
+	secret := map[string]interface{}{"secret_id": "secret-1"}
+	spec := func(name string) func(args map[string]interface{}, value interface{}) {
+		return func(args map[string]interface{}, value interface{}) {
+			args["key_spec"] = map[string]interface{}{name: value}
+		}
+	}
+	generate := map[string]interface{}{"name": "key", "algorithm": "AES-256-GCM", "usage": []interface{}{"encrypt"}}
+	imported := map[string]interface{}{"key_material": data, "key_spec": map[string]interface{}{"exportable": true}}
+
+	// mock builds the tools on a mock that wire prepares to report a value.
+	mock := func(wire func(svc *mockServiceProvider, got func(uint64))) func(func(uint64)) *ToolRegistry {
+		return func(got func(uint64)) *ToolRegistry {
+			svc := newMockServiceProvider()
+			wire(svc, got)
+			return newKMSToolTestRegistry(svc)
+		}
+	}
+	answer := map[string]interface{}{}
+	createKey := mock(func(svc *mockServiceProvider, got func(uint64)) {
+		svc.kmsCreateKeyFunc = func(_ context.Context, req *KMSCreateKeyRequest) (interface{}, error) {
+			got(uint64(req.KeySize))
+			return answer, nil
+		}
+	})
+	importKey := func(field func(*KMSImportKeyRequest) uint64) func(func(uint64)) *ToolRegistry {
+		return mock(func(svc *mockServiceProvider, got func(uint64)) {
+			svc.kmsImportKeyFunc = func(_ context.Context, req *KMSImportKeyRequest) (interface{}, error) {
+				got(field(req))
+				return answer, nil
+			}
+		})
+	}
+	setPolicy := func(field func(*KMSSetKeyPolicyRequest) uint64) func(func(uint64)) *ToolRegistry {
+		return mock(func(svc *mockServiceProvider, got func(uint64)) {
+			svc.kmsSetKeyPolicyFunc = func(_ context.Context, req *KMSSetKeyPolicyRequest) (interface{}, error) {
+				got(field(req))
+				return answer, nil
+			}
+		})
+	}
+	setRotation := func(field func(*SecretSetRotationPolicyRequest) uint64) func(func(uint64)) *ToolRegistry {
+		return mock(func(svc *mockServiceProvider, got func(uint64)) {
+			svc.secretSetRotationPolicyFunc = func(_ context.Context, req *SecretSetRotationPolicyRequest) (interface{}, error) {
+				got(field(req))
+				return answer, nil
+			}
+		})
+	}
+	verifyHMAC := func(field func(*KMSVerifyHMACRequest) uint64) func(func(uint64)) *ToolRegistry {
+		return mock(func(svc *mockServiceProvider, got func(uint64)) {
+			svc.kmsVerifyHMACFunc = func(_ context.Context, req *KMSVerifyHMACRequest) (interface{}, error) {
+				got(field(req))
+				return answer, nil
+			}
+		})
+	}
+	updateStatus := func(field func(*KMSUpdateKeyStatusRequest) uint64) func(func(uint64)) *ToolRegistry {
+		return mock(func(svc *mockServiceProvider, got func(uint64)) {
+			svc.kmsUpdateKeyStatusFunc = func(_ context.Context, req *KMSUpdateKeyStatusRequest) (interface{}, error) {
+				got(field(req))
+				return answer, nil
+			}
+		})
+	}
+
+	for _, arg := range []numberArgument{
+		{tool: "kms_generate_key", name: "key_size", others: generate, top: math.MaxInt32, registry: createKey},
+		{tool: "kms_generate_key", name: "key_size", others: generate, set: spec("key_size"),
+			top: math.MaxInt32, registry: createKey},
+		{tool: "kms_random", name: "num_bytes", top: math.MaxInt32, missingErr: ErrKMSNumBytesRequired,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsGenerateRandomFunc = func(_ context.Context, numBytes int) ([]byte, error) {
+					got(uint64(numBytes))
+					return nil, nil
+				}
+			})},
+		{tool: "kms_get_key", name: "version", others: key, top: math.MaxUint64,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsGetKeyFunc = func(_ context.Context, _ string, version uint64) (interface{}, error) {
+					got(version)
+					return answer, nil
+				}
+			})},
+		{tool: "kms_list_keys", name: "limit", top: math.MaxInt32, missing: 50,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsListKeysFunc = func(_ context.Context, limit int, _ string) (interface{}, error) {
+					got(uint64(limit))
+					return answer, nil
+				}
+			})},
+		{tool: "kms_export_public_key", name: "version", others: key, top: math.MaxUint64,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsExportPublicKeyFunc = func(_ context.Context, req *KMSExportPublicKeyRequest) (interface{}, error) {
+					got(req.Version)
+					return answer, nil
+				}
+			})},
+		{tool: "kms_set_key_policy", name: "expires_at", others: key, top: math.MaxInt64,
+			registry: setPolicy(func(req *KMSSetKeyPolicyRequest) uint64 { return uint64(req.ExpiresAt) })},
+		{tool: "kms_set_key_policy", name: "max_usage_count", others: key, top: math.MaxUint64,
+			registry: setPolicy(func(req *KMSSetKeyPolicyRequest) uint64 { return req.MaxUsageCount })},
+		{tool: "kms_decrypt", name: "key_version", others: map[string]interface{}{"key_id": "key-1", "ciphertext": data}, top: math.MaxInt,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsDecryptFunc = func(_ context.Context, req *KMSDecryptRequest) (interface{}, error) {
+					got(uint64(req.KeyVersion))
+					return answer, nil
+				}
+			})},
+		{tool: "kms_verify", name: "key_version", others: map[string]interface{}{"key_id": "key-1", "message": data, "signature": data}, top: math.MaxInt,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsVerifyFunc = func(_ context.Context, req *KMSVerifyRequest) (interface{}, error) {
+					got(uint64(req.KeyVersion))
+					return answer, nil
+				}
+			})},
+		{tool: "kms_hash", name: "algorithm", others: map[string]interface{}{"data": data}, top: math.MaxInt32,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsHashFunc = func(_ context.Context, req *KMSHashRequest) (interface{}, error) {
+					got(uint64(req.HashAlgorithm))
+					return answer, nil
+				}
+			})},
+		{tool: "kms_hmac", name: "hash_algorithm", others: map[string]interface{}{"key_id": "key-1", "message": data}, top: math.MaxInt32,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsHMACFunc = func(_ context.Context, req *KMSHMACRequest) (interface{}, error) {
+					got(uint64(req.HashAlgorithm))
+					return answer, nil
+				}
+			})},
+		{tool: "kms_verify_hmac", name: "hash_algorithm", others: map[string]interface{}{"key_id": "key-1", "message": data, "hmac": data}, top: math.MaxInt32,
+			registry: verifyHMAC(func(req *KMSVerifyHMACRequest) uint64 { return uint64(req.HashAlgorithm) })},
+		{tool: "kms_verify_hmac", name: "key_version", others: map[string]interface{}{"key_id": "key-1", "message": data, "hmac": data}, top: math.MaxUint64,
+			registry: verifyHMAC(func(req *KMSVerifyHMACRequest) uint64 { return req.KeyVersion })},
+		{tool: "kms_rewrap", name: "source_version", others: map[string]interface{}{"key_id": "key-1", "ciphertext": data}, top: math.MaxUint64,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsRewrapFunc = func(_ context.Context, req *KMSRewrapRequest) (interface{}, error) {
+					got(req.SourceVersion)
+					return answer, nil
+				}
+			})},
+		{tool: "kms_import_key", name: "algorithm", others: imported, set: spec("algorithm"), top: math.MaxInt32,
+			registry: importKey(func(req *KMSImportKeyRequest) uint64 { return uint64(req.Algorithm) })},
+		{tool: "kms_import_key", name: "key_size", others: imported, set: spec("key_size"), top: math.MaxInt32,
+			registry: importKey(func(req *KMSImportKeyRequest) uint64 { return uint64(req.KeySize) })},
+		{tool: "kms_import_key", name: "usage", others: imported, top: math.MaxInt32,
+			set: func(args map[string]interface{}, value interface{}) {
+				args["key_spec"] = map[string]interface{}{"usage": []interface{}{float64(1), value}}
+			},
+			registry: importKey(func(req *KMSImportKeyRequest) uint64 {
+				if len(req.Usage) != 2 {
+					return uint64(len(req.Usage))
+				}
+				return uint64(req.Usage[1])
+			})},
+		{tool: "kms_update_key_status", name: "version", others: key, top: math.MaxUint64,
+			registry: updateStatus(func(req *KMSUpdateKeyStatusRequest) uint64 { return req.Version })},
+		{tool: "kms_update_key_status", name: "status", others: key, top: math.MaxInt32,
+			registry: updateStatus(func(req *KMSUpdateKeyStatusRequest) uint64 { return uint64(req.Status) })},
+		{tool: "kms_list_key_versions", name: "limit", others: key, top: math.MaxInt32,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.kmsListKeyVersionsFunc = func(_ context.Context, req *KMSListKeyVersionsRequest) (interface{}, error) {
+					got(uint64(req.Limit))
+					return answer, nil
+				}
+			})},
+		{tool: "secret_get", name: "version", others: secret, top: math.MaxUint64,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretGetFunc = func(_ context.Context, _ string, version uint64) (interface{}, error) {
+					got(version)
+					return answer, nil
+				}
+			})},
+		{tool: "secret_list", name: "limit", top: math.MaxInt32, missing: 50,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretListFunc = func(_ context.Context, limit int) (interface{}, error) {
+					got(uint64(limit))
+					return answer, nil
+				}
+			})},
+		{tool: "secret_set_rotation_policy", name: "interval_seconds", others: secret, top: maxDurationSeconds,
+			registry: setRotation(func(req *SecretSetRotationPolicyRequest) uint64 { return uint64(req.IntervalSeconds) })},
+		{tool: "secret_set_rotation_policy", name: "retain_versions", others: secret, top: math.MaxInt32,
+			registry: setRotation(func(req *SecretSetRotationPolicyRequest) uint64 { return uint64(req.RetainVersions) })},
+		{tool: "secret_get_version", name: "version", others: secret, top: math.MaxUint64, missingErr: ErrSecretVersionRequired,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretGetVersionFunc = func(_ context.Context, _ string, version uint64) (interface{}, error) {
+					got(version)
+					return answer, nil
+				}
+			})},
+		{tool: "secret_list_versions", name: "limit", others: secret, top: math.MaxInt32,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretListVersionsFunc = func(_ context.Context, _ string, limit int) (interface{}, error) {
+					got(uint64(limit))
+					return answer, nil
+				}
+			})},
+		{tool: "secret_rollback", name: "target_version", others: secret, top: math.MaxUint64, missingErr: ErrSecretVersionRequired,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretRollbackFunc = func(_ context.Context, _ string, version uint64) (interface{}, error) {
+					got(version)
+					return answer, nil
+				}
+			})},
+		{tool: "secret_get_by_prefix", name: "limit", others: map[string]interface{}{"prefix": "app/"}, top: math.MaxInt32,
+			registry: mock(func(svc *mockServiceProvider, got func(uint64)) {
+				svc.secretGetByPrefixFunc = func(_ context.Context, _ string, _ bool, limit int, _ string) (interface{}, error) {
+					got(uint64(limit))
+					return answer, nil
+				}
+			})},
+	} {
+		t.Run(arg.tool+" "+arg.name, func(t *testing.T) { checkNumberArgument(t, arg) })
+	}
+}
+
+// TestKMSVersionArgumentNegative checks that every tool with a version
+// argument answers a negative one with ErrKMSVersionNegative.
+func TestKMSVersionArgumentNegative(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString([]byte("data"))
+	registry := newKMSToolTestRegistry(newMockServiceProvider())
+	for tool, name := range map[string]string{
+		"kms_get_key":           "version",
+		"kms_export_public_key": "version",
+		"kms_decrypt":           "key_version",
+		"kms_verify":            "key_version",
+		"kms_verify_hmac":       "key_version",
+		"kms_rewrap":            "source_version",
+		"kms_update_key_status": "version",
+		"secret_get":            "version",
+		"secret_get_version":    "version",
+		"secret_rollback":       "target_version",
+	} {
+		t.Run(tool, func(t *testing.T) {
+			_, err := executeKMSToolViaDispatch(t, registry, tool, map[string]interface{}{
+				"key_id": "key-1", "secret_id": "secret-1", "ciphertext": data,
+				"message": data, "signature": data, "hmac": data, name: float64(-1),
+			})
+			require.ErrorIs(t, err, ErrKMSVersionNegative)
+			assert.Contains(t, err.Error(), name)
+		})
+	}
+}
+
+// TestKMSGenerateKeySpecNumbers checks that kms_generate_key refuses a
+// key_spec number that is not an enum value, and does not read it as another.
+func TestKMSGenerateKeySpecNumbers(t *testing.T) {
+	generate := func(spec map[string]interface{}) (*KMSCreateKeyRequest, error) {
+		svc := newMockServiceProvider()
+		var captured *KMSCreateKeyRequest
+		svc.kmsCreateKeyFunc = func(_ context.Context, req *KMSCreateKeyRequest) (interface{}, error) {
+			captured = req
+			return map[string]interface{}{}, nil
+		}
+		_, err := executeKMSToolViaDispatch(t, newKMSToolTestRegistry(svc), "kms_generate_key",
+			map[string]interface{}{"name": "key", "key_spec": spec})
+		return captured, err
+	}
+
+	for name, value := range map[string]interface{}{
+		"negative": float64(-1), "fraction": 3.5, "far too large": 1e20,
+	} {
+		t.Run("algorithm "+name, func(t *testing.T) {
+			captured, err := generate(map[string]interface{}{"algorithm": value, "usage": []interface{}{float64(3)}})
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.ErrorContains(t, err, "algorithm must be")
+			assert.Nil(t, captured, "the service was called")
+		})
+		t.Run("usage "+name, func(t *testing.T) {
+			captured, err := generate(map[string]interface{}{"algorithm": float64(4), "usage": []interface{}{float64(3), value}})
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.ErrorContains(t, err, "usage must be")
+			assert.Nil(t, captured, "the service was called")
+		})
+	}
+
+	t.Run("enum values", func(t *testing.T) {
+		captured, err := generate(map[string]interface{}{"algorithm": float64(4), "usage": []interface{}{float64(3), 4, "derive"}})
+		require.NoError(t, err)
+		assert.Equal(t, "ECDSA-P256", captured.Algorithm)
+		assert.Equal(t, []string{"sign", "verify", "derive"}, captured.KeyUsage)
+	})
+}
 
 func TestExecuteKMSGenerateKey(t *testing.T) {
 	t.Run("SuccessWithExportableAndDeletionProtection", func(t *testing.T) {

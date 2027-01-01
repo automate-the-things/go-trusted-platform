@@ -13,14 +13,7 @@
 
 package commands
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
-type MessageError struct {
-	Msg string
-}
+import "github.com/jeremyhahn/go-trusted-platform/pkg/common"
 
-// Error implements the error interface.
-func (e *MessageError) Error() string {
-	return e.Msg
-}
+// MessageError is the shared error that carries a message and no cause.
+type MessageError = common.MessageError

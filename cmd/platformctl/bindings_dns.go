@@ -15,7 +15,6 @@ package main
 
 import (
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -265,20 +264,8 @@ func (e *UnsupportedRecordTypeError) Error() string {
 
 // parseRecordType converts a record type string to the protobuf enum.
 func parseRecordType(input string) (platformv1.RecordType, error) {
-	upper := strings.ToUpper(input)
-
-	// Try full enum name first.
-	if val, ok := platformv1.RecordType_value[upper]; ok {
-		return platformv1.RecordType(val), nil
-	}
-
-	// Try with RECORD_TYPE_ prefix.
-	prefixed := "RECORD_TYPE_" + upper
-	if val, ok := platformv1.RecordType_value[prefixed]; ok {
-		return platformv1.RecordType(val), nil
-	}
-
-	return platformv1.RecordType(0), &InvalidRecordTypeError{Input: input}
+	return parseEnum[platformv1.RecordType](input, platformv1.RecordType_value, "RECORD_TYPE_",
+		&InvalidRecordTypeError{Input: input})
 }
 
 // buildRecord constructs a Record protobuf message with the correct oneof

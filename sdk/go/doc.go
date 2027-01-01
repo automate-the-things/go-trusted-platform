@@ -21,6 +21,7 @@
 //   - REST over HTTP/HTTPS (ProtocolREST) - port 8443
 //   - QUIC over UDP (ProtocolQUIC) - port 9444
 //   - MCP over stdio/HTTP (ProtocolMCP) - port 9445
+//   - Embedded (ProtocolEmbedded) - in-process calls to a service registry
 //
 // # Basic Usage
 //
@@ -40,8 +41,9 @@
 //
 // # Protocol Selection
 //
-// By default, the client tries protocols in this order: Unix > gRPC > REST > QUIC > MCP.
-// Unix socket requires root privileges.
+// By default, the client tries protocols in this order: Unix > gRPC > REST > QUIC > MCP > Embedded.
+// Unix socket requires root privileges. Embedded is tried only when
+// Options.EmbeddedServices is set.
 //
 // To force a specific protocol:
 //

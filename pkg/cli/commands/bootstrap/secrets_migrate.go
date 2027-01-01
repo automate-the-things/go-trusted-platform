@@ -50,25 +50,31 @@ type migrationEntry struct {
 	alreadyKMS bool
 }
 
+// valuesNotStoredWarning tells what a migration leaves to the operator.
+const valuesNotStoredWarning = "The secret values are not stored: store each one as raw bytes " +
+	"under the path its new kms:// reference names before platformd starts with the new file"
+
 // newSecretsMigrateCommand creates the secrets migrate command
 func newSecretsMigrateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmdFlags := &secretsMigrateFlags{}
 
 	cmd := &cobra.Command{
 		Use:   "migrate",
-		Short: "Migrate secrets to KMS-managed storage",
-		Long: `Migrate secrets from environment variables or files to KMS-managed secrets.
+		Short: "Migrate secret references to KMS URIs",
+		Long: `Migrate secret references from environment variables or files to KMS URIs.
 
-This command scans the configuration file for secret URIs and migrates them
-to the local KMS, replacing the original values with KMS URIs.
+This command scans the configuration file for secret URIs and replaces them
+with KMS URIs. It does not store the secret values. Store each value first, as
+raw bytes under the path that --dry-run --output json gives in new_uri, and keep
+the old source until platformd has started with the new file.
 
 The migration process:
   1. Scans configuration for secret fields (identified by URI scheme)
   2. Resolves each secret using the appropriate resolver
-  3. Encrypts and stores resolved secrets in the local KMS
-  4. Updates the configuration file with KMS URIs
-  5. Creates a backup of the original configuration (unless --no-backup)
-  6. Verifies all migrated secrets can be resolved
+  3. Encrypts each value with the KMS key and drops the result, to check the key
+  4. Creates a backup of the original configuration (unless --no-backup)
+  5. Updates the configuration file with KMS URIs
+  6. Encrypts a test value for each new URI, to check the key again
 
 Supported source schemes for migration:
   - env://       - Environment variable references
@@ -189,7 +195,7 @@ func runSecretsMigrate(flags *cli.CommonFlags, cmdFlags *secretsMigrateFlags) er
 		return printDryRunResults(printer, flags.OutputFormat, entries, cmdFlags.configPath)
 	}
 
-	// Phase 2: Store secrets in KMS
+	// Phase 2: Encrypt each value with the KMS key; the result is not kept
 	storedCount, storeFailedCount := storeSecretsInKMS(ctx, kmsClient, entries, cmdFlags.keyID, printer)
 
 	if storeFailedCount > 0 && !cmdFlags.force {
@@ -388,7 +394,9 @@ func resolveSecretByScheme(_ context.Context, uri, scheme string) ([]byte, error
 	}
 }
 
-// storeSecretsInKMS stores resolved secrets in KMS using encryption
+// storeSecretsInKMS encrypts each resolved secret with the KMS key and sets the
+// KMS URI that replaces its reference. It drops the ciphertext: nothing is
+// stored under that URI.
 func storeSecretsInKMS(ctx context.Context, kmsClient *kmssvc.Client, entries []migrationEntry, keyID string, printer *cli.Printer) (stored, failed int) {
 	if kmsClient == nil {
 		printer.PrintError("KMS client not available")
@@ -448,7 +456,8 @@ func buildConfigUpdates(entries []migrationEntry) []bootstrap.SecretUpdate {
 	return updates
 }
 
-// verifyMigratedSecrets verifies that migrated secrets can be decrypted
+// verifyMigratedSecrets checks that the KMS key encrypts a test value for each
+// new URI. It does not read a stored secret.
 func verifyMigratedSecrets(ctx context.Context, kmsClient *kmssvc.Client, entries []migrationEntry, keyID string, printer *cli.Printer) (verified, failed int) {
 	if kmsClient == nil {
 		printer.PrintError("KMS client not available")
@@ -458,7 +467,7 @@ func verifyMigratedSecrets(ctx context.Context, kmsClient *kmssvc.Client, entrie
 	for i := range entries {
 		entry := &entries[i]
 
-		// Only verify entries that were stored in KMS
+		// Only verify entries that got a KMS URI
 		if entry.kmsPath == "" || entry.alreadyKMS {
 			continue
 		}
@@ -490,6 +499,7 @@ func verifyMigratedSecrets(ctx context.Context, kmsClient *kmssvc.Client, entrie
 func printDryRunResults(printer *cli.Printer, format cli.OutputFormat, entries []migrationEntry, configPath string) error {
 	fmt.Println()
 	printer.PrintInfo("DRY RUN - No changes will be made")
+	printer.PrintWarning(valuesNotStoredWarning)
 	fmt.Println()
 
 	switch format {
@@ -588,6 +598,7 @@ func printMigrationSummary(printer *cli.Printer, format cli.OutputFormat, entrie
 			}
 		}
 
+		printer.PrintWarning(valuesNotStoredWarning)
 		printer.Print(result) //nolint:errcheck
 
 	default:
@@ -598,7 +609,7 @@ func printMigrationSummary(printer *cli.Printer, format cli.OutputFormat, entrie
 		}
 		printer.PrintKeyValue("  Total secrets", fmt.Sprintf("%d", len(entries)))
 		printer.PrintKeyValue("  Resolved", fmt.Sprintf("%d", resolved))
-		printer.PrintKeyValue("  Stored in KMS", fmt.Sprintf("%d", stored))
+		printer.PrintKeyValue("  Encrypted with the key, not Stored in KMS", fmt.Sprintf("%d", stored))
 		printer.PrintKeyValue("  Verified", fmt.Sprintf("%d", verified))
 
 		skippedKMS := 0
@@ -621,5 +632,6 @@ func printMigrationSummary(printer *cli.Printer, format cli.OutputFormat, entrie
 		} else {
 			printer.PrintWarning(fmt.Sprintf("Migration completed with %d error(s)", failed))
 		}
+		printer.PrintWarning(valuesNotStoredWarning)
 	}
 }

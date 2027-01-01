@@ -77,6 +77,12 @@ func (r *recordedRoutes) WithdrawRoutes(p rib.Producer, _ []rib.RouteKey, _ []ri
 func (r *recordedRoutes) EndOfSync(p rib.Producer) error         { r.record("end", p); return nil }
 func (r *recordedRoutes) ListRoutes() ([]rib.RouteStatus, error) { return nil, nil }
 
+func (r *recordedRoutes) WatchInstalled(ctx context.Context, p rib.Producer, _ func(rib.FeedEvent) error) error {
+	r.record("watch", p)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 // serveRIB serves owner on the rib process's socket in dir, with this test
 // process registered there as the datapath process.
 func serveRIB(t *testing.T, dir string, owner ipc.RouteOwner) {

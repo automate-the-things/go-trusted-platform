@@ -60,8 +60,11 @@ bundle id. The web service reads at most 100 MiB of an upload and answers 200;
 the daemon answers 201.
 
 Validate answers 200 with `valid: false` and the reason in `errors` for a bundle
-that fails its checks. For an absent bundle the web service does the same, and
-the daemon answers 404.
+that was read and fails its checks; gRPC, QUIC and MCP answer the same way with
+`valid` and `errors`. When the validation could not run, every transport answers
+an error (§7): not found for an absent bundle, and an internal error for a
+bundle that the store holds but cannot read. That error names the bundle and no
+path; the cause is in the log.
 
 `GET /api/v1/vtpm/bundles` filters on the query parameters `mode`, `labels`
 (repeated, each `key=value`), `limit`, `offset` and `device_profile_id`. `mode`
@@ -199,7 +202,7 @@ fail with the same gRPC class as that method:
 
 `vtpm_export` sits in the read tier because gRPC `ExportBundle` does, although
 the archive is key material ([user.md](user.md), "Moving a vTPM"). `vtpm_validate` answers
-`valid: false` for an absent bundle, as gRPC `ValidateBundle` does.
+`NotFound` for an absent bundle, as gRPC `ValidateBundle` does.
 
 ---
 
@@ -246,6 +249,7 @@ itself.
 | `ErrInvalidEKAlgorithm`, `ErrInvalidConfig` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidNonce`, `ErrInvalidPCRIndex` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidManifest`, `ErrUnsupportedManifestVersion` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrBundleUnreadable` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 500 |
 | `ErrVTPMNotRunning` | `FailedPrecondition` | `StatusUnavailable` (`0x0A`) | 409 | 409 |
 | `ErrVTPMAlreadyRunning` | `FailedPrecondition` | `StatusAlreadyExists` (`0x06`) | 409 | 409 |
 | `ErrChecksumMismatch` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 422 |

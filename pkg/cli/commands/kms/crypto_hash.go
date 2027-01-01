@@ -93,6 +93,11 @@ Examples:
 
 // runCryptoHash executes the hash computation
 func runCryptoHash(flags *cli.CommonFlags, cmdFlags *hashFlags) error {
+	format, err := parseHashFormat(cmdFlags.format)
+	if err != nil {
+		return err
+	}
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -131,8 +136,8 @@ func runCryptoHash(flags *cli.CommonFlags, cmdFlags *hashFlags) error {
 			Timestamp string `json:"timestamp" yaml:"timestamp"`
 		}{
 			Algorithm: formatHashAlgorithm(resp.Algorithm),
-			Hash:      formatHashOutput(resp.Hash, cmdFlags.format),
-			Format:    cmdFlags.format,
+			Hash:      formatHashOutput(resp.Hash, format),
+			Format:    format,
 			Size:      len(resp.Hash),
 			Timestamp: formatTimestamp(resp.Timestamp),
 		}
@@ -140,7 +145,7 @@ func runCryptoHash(flags *cli.CommonFlags, cmdFlags *hashFlags) error {
 
 	case cli.OutputFormatTable:
 		// Format hash based on output format
-		hashStr := formatHashOutput(resp.Hash, cmdFlags.format)
+		hashStr := formatHashOutput(resp.Hash, format)
 
 		// Write to output
 		if cmdFlags.outputPath != "" {
@@ -159,6 +164,18 @@ func runCryptoHash(flags *cli.CommonFlags, cmdFlags *hashFlags) error {
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+}
+
+// parseHashFormat returns the encoding --format names; hex when it is empty.
+func parseHashFormat(format string) (string, error) {
+	switch format {
+	case "", "hex":
+		return "hex", nil
+	case "base64":
+		return format, nil
+	default:
+		return "", errInvalidEncoding{Format: format, Reason: "use hex or base64"}
 	}
 }
 

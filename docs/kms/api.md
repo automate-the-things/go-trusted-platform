@@ -325,7 +325,8 @@ optionally `algorithm` (the quicbaas.kms.v1 `KeyAlgorithm` number),
 `dek_list` takes `prefix`, `recursive`, `limit` and `cursor`. `dek_get` and
 `dek_status` take `path`; `dek_rotate` takes `path` and `background`;
 `dek_delete` takes `path`, `force` and `migrate_to`. A missing path is
-InvalidArgument before the adapter runs.
+InvalidArgument before the adapter runs. So is a number that is negative, has a
+fraction or is too large for its field; the message names the argument.
 
 **QUIC secrets subs `0x07`–`0x0B` carry the quicbaas.kms.v1 messages.** Their
 payload after the sub-opcode byte is the `SecretsManagement` request message
@@ -524,10 +525,10 @@ operations and large ciphertexts.
 
 | Calls | Classes they answer |
 |---|---|
-| Key lifecycle (generate, import, get, metadata, list, update, enable, disable, delete, schedule/cancel deletion, rotate, policy) | The backend's class; `InvalidArgument` for a missing key ID or spec, an unsupported value, filter or cursor |
+| Key lifecycle (generate, import, get, metadata, list, update, enable, disable, delete, schedule/cancel deletion, rotate, policy) | The backend's class; `InvalidArgument` for a missing key ID or spec, an unsupported value, filter or cursor; an MCP `kms_*` tool also for a number argument that is negative, has a fraction or is too large for its field, naming the argument |
 | Crypto (encrypt, decrypt, sign, verify, MAC, data key, re-encrypt) | The backend's class; `InvalidArgument` for a missing input or a ciphertext the key did not seal |
 | Batch (REST) | `InvalidArgument` for an empty or oversize batch; 207 Multi-Status when some items fail (`pkg/api/rest/kms_handlers.go` `writeKMSError`) |
-| Secrets (`secret_*`, secret routes, `SecretsManagement`) | `InvalidArgument` for a missing ID, a rotate without data, a rollback without a target version or an unspecified status (MCP also for a status other than `enabled`, `disabled` or `deleted`); MCP answers a rotate, rollback or status failure with the SDK error's own class; gRPC and QUIC still answer store, list, rotate, rollback and status failures `Internal` and read failures (secret, version, version list) `NotFound`, whatever the cause |
+| Secrets (`secret_*`, secret routes, `SecretsManagement`) | `InvalidArgument` for a missing ID, a rotate without data, a rollback without a target version or an unspecified status (MCP also for a status other than `enabled`, `disabled` or `deleted`, and for a number argument that is negative, has a fraction or is too large for its field); MCP answers a rotate, rollback or status failure with the SDK error's own class; gRPC and QUIC still answer store, list, rotate, rollback and status failures `Internal` and read failures (secret, version, version list) `NotFound`, whatever the cause |
 | DEK (`DEKManagement`, DEK routes) | gRPC: `InvalidArgument` for a missing path; create, list, rotate and delete failures `Internal`, get and status failures `NotFound`, whatever the cause; the REST 400/404 rules are in §4 |
 | Rotation policy | Update failures `Internal`, get failures `NotFound`, whatever the cause |
 
