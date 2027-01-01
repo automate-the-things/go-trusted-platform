@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 )
 
 // PeerAuthenticator turns a verified mTLS client chain into the caller's
@@ -91,6 +93,15 @@ type CallerHandlerFunc func(w http.ResponseWriter, r *http.Request, caller *plat
 // caller: next runs only for a caller holding scope, and receives it.
 func (g *ScopeGuard) RequireCaller(scope string, next CallerHandlerFunc) http.HandlerFunc {
 	return g.require(scope, false, next)
+}
+
+// requireBound is Require for a handler that passes its request context to an
+// in-process service: the caller the guard authenticated is in that context
+// where the service's tenant rule reads it, as on gRPC.
+func (g *ScopeGuard) requireBound(scope string, next http.HandlerFunc) http.HandlerFunc {
+	return g.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		next(w, r.WithContext(grpcapi.ContextWithAuthorizedContext(r.Context(), caller)))
+	})
 }
 
 // RequireToken is Require for a route that a platform bearer token alone may

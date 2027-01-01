@@ -138,7 +138,8 @@ func TestScopeGuardAuthenticate(t *testing.T) {
 	}
 }
 
-// grantingPeers admits any verified chain with scopes, or fails with err.
+// grantingPeers admits any verified chain with scopes in the tenant its
+// certificate names, or fails with err.
 type grantingPeers struct {
 	scopes []string
 	err    error
@@ -148,7 +149,11 @@ func (p grantingPeers) AuthenticatePeer(_ context.Context, chain []*x509.Certifi
 	if p.err != nil {
 		return nil, p.err
 	}
-	return &platformtoken.AuthorizedContext{Subject: chain[0].Subject.CommonName, Scopes: p.scopes}, nil
+	caller := &platformtoken.AuthorizedContext{Subject: chain[0].Subject.CommonName, Scopes: p.scopes}
+	if units := chain[0].Subject.OrganizationalUnit; len(units) > 0 {
+		caller.TenantID = units[0]
+	}
+	return caller, nil
 }
 
 // guardedRoute is one daemon REST route and the scope it requires.
