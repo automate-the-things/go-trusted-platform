@@ -172,6 +172,10 @@ type Simulator struct {
 	// console is the state of the serial console. Only the serve
 	// goroutine touches it.
 	console consoleState
+
+	// requestSession is the BMC session ID of the IPMI command being handled.
+	// Only the serve goroutine touches it.
+	requestSession uint32
 }
 
 // New constructs a Simulator with the given options. The UDP socket
@@ -328,7 +332,7 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 	case bmc.PayloadTypeIPMI:
 		return s.handleIPMI(packet, isEncrypted, isAuthenticated)
 	case bmc.PayloadTypeSOL:
-		return s.handleSOL(packet, isEncrypted)
+		return s.handleSOL(packet, isEncrypted, isAuthenticated)
 	default:
 		s.logger.Debug("rmcpsim: unknown payload type", "type", payloadType)
 		return nil
@@ -680,6 +684,7 @@ func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool)
 	netfn := payload[1] >> 2
 	cmd := payload[5]
 
+	s.requestSession = bmcSessionID
 	respData, completionCode, handled := s.dispatchIPMI(netfn, cmd, payload)
 	if !handled {
 		s.logger.Debug("rmcpsim: unhandled IPMI command", "netfn", netfn, "cmd", cmd)
@@ -727,6 +732,7 @@ func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool)
 		s.sessMu.Lock()
 		delete(s.sessions, bmcSessionID)
 		s.sessMu.Unlock()
+		s.releaseConsole(bmcSessionID)
 	}
 
 	return wrapped

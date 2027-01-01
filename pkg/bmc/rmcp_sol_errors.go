@@ -67,6 +67,53 @@ func (e ErrSOLWriteTooLarge) Error() string {
 	return fmt.Sprintf("bmc: SOL write of %d bytes exceeds the %d-byte packet bound", e.Size, e.Max)
 }
 
+// ErrSOLDeliveryFailed indicates that the BMC did not take console input, or a
+// serial break, within the bounded retries. Undelivered counts the characters
+// of the packet it did not take.
+type ErrSOLDeliveryFailed struct {
+	Undelivered int
+	Attempts    int
+	// Cause is ErrSOLTimeout when the BMC did not answer, and ErrSOLRefused
+	// when it answered that it took nothing.
+	Cause error
+}
+
+func (e ErrSOLDeliveryFailed) Error() string {
+	return fmt.Sprintf("bmc: SOL input not delivered after %d attempts, %d characters left: %v", e.Attempts, e.Undelivered, e.Cause)
+}
+
+func (e ErrSOLDeliveryFailed) Unwrap() error {
+	return e.Cause
+}
+
+// ErrSOLRefused indicates the BMC answered a SOL packet without taking it.
+type ErrSOLRefused struct{}
+
+func (e ErrSOLRefused) Error() string {
+	return "bmc: the controller did not accept the SOL packet"
+}
+
+// ErrSOLProtectionMismatch indicates a packet on the console's connection
+// whose integrity or confidentiality is not what the session negotiated.
+type ErrSOLProtectionMismatch struct {
+	Authenticated bool
+	Encrypted     bool
+}
+
+func (e ErrSOLProtectionMismatch) Error() string {
+	return fmt.Sprintf("bmc: SOL packet protection is not the negotiated one (authenticated %t, encrypted %t)", e.Authenticated, e.Encrypted)
+}
+
+// ErrSOLSessionMismatch indicates a packet on the console's connection that
+// names another session.
+type ErrSOLSessionMismatch struct {
+	SessionID uint32
+}
+
+func (e ErrSOLSessionMismatch) Error() string {
+	return fmt.Sprintf("bmc: SOL packet names session %08x, not the console's", e.SessionID)
+}
+
 // ErrSOLTimeout indicates a SOL operation timed out.
 type ErrSOLTimeout struct{}
 

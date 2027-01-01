@@ -38,8 +38,15 @@ const (
 // consoleState is the state of the simulator's one serial console.
 type consoleState struct {
 	active bool
+	// owner is the BMC session ID of the session that activated the console.
+	owner uint32
 	// seq is the sequence number of the last packet with data, 1 to 15.
 	seq byte
+	// clientSeq is the sequence number of the last packet of the client, 0
+	// before the first one.
+	clientSeq byte
+	// answer is the reply to that packet, sent again when it comes again.
+	answer []byte
 }
 
 func (s *Simulator) registerConsoleHandlers() {
@@ -52,7 +59,7 @@ func (s *Simulator) activateConsole(_ []byte) ([]byte, byte) {
 	if s.console.active {
 		return nil, ccPayloadActive
 	}
-	s.console = consoleState{active: true}
+	s.console = consoleState{active: true, owner: s.requestSession}
 	// Auxiliary data(4), inbound size(2), outbound size(2), UDP port(2) and
 	// VLAN(2). Port 0 keeps the console on the port of the session.
 	resp := make([]byte, 12)
@@ -61,19 +68,31 @@ func (s *Simulator) activateConsole(_ []byte) ([]byte, byte) {
 	return resp, ccSuccess
 }
 
+// deactivateConsole answers Deactivate Payload. Only the session that
+// activated the console ends it.
 func (s *Simulator) deactivateConsole(_ []byte) ([]byte, byte) {
-	if !s.console.active {
+	if !s.console.active || s.console.owner != s.requestSession {
 		return nil, ccPayloadInactive
 	}
 	s.console = consoleState{}
 	return nil, ccSuccess
 }
 
+// releaseConsole ends the console of a session that has closed.
+func (s *Simulator) releaseConsole(bmcSessionID uint32) {
+	if s.console.active && s.console.owner == bmcSessionID {
+		s.console = consoleState{}
+	}
+}
+
 // handleSOL answers a Serial Over LAN packet: it acknowledges the packet and
-// sends back what it carries.
-func (s *Simulator) handleSOL(packet []byte, isEncrypted bool) []byte {
+// sends back what it carries. It takes packets only from the session that
+// activated the console, and only in sequence: 1 to 15, then 1 again. A copy of
+// the last packet gets the answer of the first one; any other number is dropped.
+func (s *Simulator) handleSOL(packet []byte, isEncrypted, isAuthenticated bool) []byte {
+	bmcSessionID := binary.LittleEndian.Uint32(packet[6:10])
 	s.sessMu.Lock()
-	sess, ok := s.sessions[binary.LittleEndian.Uint32(packet[6:10])]
+	sess, ok := s.sessions[bmcSessionID]
 	if !ok || sess.k2 == nil {
 		s.sessMu.Unlock()
 		return nil
@@ -83,7 +102,7 @@ func (s *Simulator) handleSOL(packet []byte, isEncrypted bool) []byte {
 	s.sessMu.Unlock()
 
 	end := 16 + int(binary.LittleEndian.Uint16(packet[14:16]))
-	if !s.console.active || !isEncrypted || end > len(packet) {
+	if !s.console.active || s.console.owner != bmcSessionID || !isEncrypted || !isAuthenticated || end > len(packet) {
 		return nil
 	}
 	sol, err := bmc.DecryptSessionPayload(bmc.CryptoAlgoAESCBC128, k2, packet[16:end])
@@ -93,6 +112,14 @@ func (s *Simulator) handleSOL(packet []byte, isEncrypted bool) []byte {
 	}
 	// Sequence number 0 marks a packet that only acknowledges.
 	if len(sol) < solHeaderSize || sol[0] == 0 {
+		return nil
+	}
+
+	if sol[0] == s.console.clientSeq {
+		return s.console.answer
+	}
+	if want := s.console.clientSeq%solMaxSequence + 1; sol[0] != want {
+		s.logger.Debug("rmcpsim: console packet out of sequence", "seq", sol[0], "want", want)
 		return nil
 	}
 
@@ -113,5 +140,7 @@ func (s *Simulator) handleSOL(packet []byte, isEncrypted bool) []byte {
 		s.logger.Debug("rmcpsim: wrap console packet", "err", err)
 		return nil
 	}
+	s.console.clientSeq = sol[0]
+	s.console.answer = wrapped
 	return wrapped
 }

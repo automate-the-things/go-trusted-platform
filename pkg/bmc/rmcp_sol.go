@@ -41,12 +41,35 @@ const (
 	solPayloadInstanceDefault = 0x01
 )
 
-// SOL operation/status bits per IPMI 2.0 spec Table 15-3.
+// Status bits of a SOL packet from the BMC (IPMI 2.0 Table 15-2, byte 4).
 const (
-	solStatusNACK            = 0x01
-	solStatusRingDetect      = 0x02
 	solStatusBreakDetect     = 0x04
 	solStatusTransmitOverrun = 0x08
+	// solStatusDeactivating says the payload is deactivated or being
+	// deactivated.
+	solStatusDeactivating = 0x10
+	// solStatusUnavailable says the BMC cannot take characters now.
+	solStatusUnavailable = 0x20
+	// solStatusNACK says the packet the BMC names was not taken as sent.
+	solStatusNACK = 0x40
+)
+
+// solOpGenerateBreak is the operation bit of a SOL packet to the BMC that
+// asks for a serial break (IPMI 2.0 Table 15-2, byte 4).
+const solOpGenerateBreak = 0x10
+
+// solMaxSequence is the last packet sequence number. The field is 4 bits
+// wide and 0 marks a packet that only acknowledges, so a packet with data
+// or a break takes 1 to 15 (IPMI 2.0 Table 15-2).
+const solMaxSequence = 0x0F
+
+const (
+	// solAckTimeout is how long one packet waits for the BMC's answer, and
+	// how long a refused packet waits before it is sent again.
+	solAckTimeout = 500 * time.Millisecond
+	// solMaxAttempts bounds how often characters, or a break, are sent with
+	// none of them taken.
+	solMaxAttempts = 6
 )
 
 // SOL Activate Payload auxiliary data byte 2 bit definitions
@@ -66,10 +89,6 @@ const (
 // (sequence, ack sequence, accepted char count, operation/status).
 const solHeaderSize = 4
 
-// solStatusDeactivating is the status bit of a SOL packet from the BMC that
-// says the payload is deactivated or being deactivated (IPMI 2.0 Table 15-2).
-const solStatusDeactivating = 0x10
-
 // maxSOLWriteSize bounds the character data of one SOL packet. The SOL
 // accepted character count is a single byte (IPMI 2.0 Table 15-2), so a
 // packet never carries more than 255 characters.
@@ -79,9 +98,20 @@ const maxSOLWriteSize = 255
 // session. It implements io.ReadWriteCloser for bidirectional character
 // streaming with the BMC serial console.
 type SOLSession struct {
-	session          *rmcpSession
-	logger           *slog.Logger
-	seqNum           atomic.Uint32
+	session *rmcpSession
+	logger  *slog.Logger
+	// writeMu admits one writer at a time: a packet is in flight until the
+	// BMC has answered it. It guards lastSeq.
+	writeMu sync.Mutex
+	// lastSeq is the sequence number of the last packet sent, 0 before the
+	// first one.
+	lastSeq byte
+	// answers carries the BMC's acknowledgements from the receive loop to the
+	// writer.
+	answers chan solAnswer
+	// maxChunk is the most characters one packet to this BMC carries; 0 is
+	// maxSOLWriteSize.
+	maxChunk         int
 	lastBMCSeqNum    atomic.Uint32
 	lastBMCCharCount atomic.Uint32
 	output           chan []byte
@@ -105,6 +135,13 @@ type SOLSession struct {
 	// runs exactly once, from the first Deactivate.
 	release     func()
 	releaseOnce sync.Once
+}
+
+// solAnswer is what the BMC said about one packet of the console.
+type solAnswer struct {
+	seq      byte
+	accepted int
+	nack     bool
 }
 
 // releasePin returns the owning client's lifecycle pin, once.
@@ -235,6 +272,8 @@ func (s *rmcpSession) ActivateSOL(ctx context.Context, payloadInstance byte) (*S
 		output:          make(chan []byte, 64),
 		done:            make(chan struct{}),
 		loopDone:        make(chan struct{}),
+		answers:         make(chan solAnswer, solMaxSequence),
+		maxChunk:        solChunkSize(inboundSize),
 		payloadInstance: payloadInstance,
 	}
 	sol.active.Store(true)
@@ -243,6 +282,15 @@ func (s *rmcpSession) ActivateSOL(ctx context.Context, payloadInstance byte) (*S
 	go sol.receiveLoop()
 
 	return sol, nil
+}
+
+// solChunkSize returns how many characters one packet carries to a BMC whose
+// inbound payload size is inboundSize, a size that counts the SOL header.
+func solChunkSize(inboundSize uint16) int {
+	if inboundSize <= solHeaderSize {
+		return maxSOLWriteSize
+	}
+	return min(int(inboundSize)-solHeaderSize, maxSOLWriteSize)
 }
 
 // receiveLoop continuously reads RMCP+ messages from the UDP connection and
@@ -279,6 +327,12 @@ func (sol *SOLSession) receiveLoop() {
 		// byte 4+: character data
 		bmcSeqNum := data[0]
 		charData := data[solHeaderSize:]
+
+		// The answer goes to the writer before the characters go to the
+		// reader, so a slow reader does not hold it back.
+		if data[1] != 0 {
+			sol.answer(solAnswer{seq: data[1], accepted: int(data[2]), nack: data[3]&solStatusNACK != 0})
+		}
 
 		// Track the BMC's sequence number and character count for ACK responses.
 		// These are read atomically by Write() and sendACK() to populate ACK fields.
@@ -317,6 +371,15 @@ func (sol *SOLSession) receiveLoop() {
 	}
 }
 
+// answer hands the BMC's answer to the writer. With no writer waiting the
+// buffer fills, and an answer nobody waits for is dropped.
+func (sol *SOLSession) answer(a solAnswer) {
+	select {
+	case sol.answers <- a:
+	default:
+	}
+}
+
 // sendACK sends an ACK-only SOL packet to the BMC acknowledging receipt of
 // the last data packet. ACK-only packets have a sequence number of 0 and
 // carry no character data.
@@ -349,83 +412,156 @@ func (sol *SOLSession) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Write sends character data to the BMC serial console. The ACK fields are
-// populated from the last received BMC packet so the BMC knows its data was
-// accepted, enabling bidirectional communication.
-//
-// Data longer than one SOL packet holds is sent as consecutive packets of at
-// most maxSOLWriteSize characters each.
+// Write sends character data to the BMC serial console and returns how many
+// characters the BMC acknowledged. Data longer than one SOL packet holds is
+// sent as consecutive packets, each after the BMC has taken the one before.
+// Characters the BMC does not take within the bounded retries are
+// ErrSOLDeliveryFailed.
 func (sol *SOLSession) Write(p []byte) (int, error) {
+	sol.writeMu.Lock()
+	defer sol.writeMu.Unlock()
 	if !sol.active.Load() {
 		return 0, ErrSOLSessionClosed{}
 	}
+	limit := sol.maxChunk
+	if limit == 0 {
+		limit = maxSOLWriteSize
+	}
 	written := 0
-	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > maxSOLWriteSize {
-			chunk = chunk[:maxSOLWriteSize]
-		}
-		if err := sol.writePacket(chunk); err != nil {
+	for written < len(p) {
+		n, err := sol.deliver(0, p[written:min(written+limit, len(p))])
+		written += n
+		if err != nil {
 			return written, err
 		}
-		written += len(chunk)
-		p = p[len(chunk):]
 	}
 	return written, nil
 }
 
-// writePacket sends one SOL data packet carrying p, refusing data past
-// maxSOLWriteSize.
-func (sol *SOLSession) writePacket(p []byte) error {
-
-	// Build SOL data packet.
-	// byte 0: packet sequence number (console -> BMC)
-	// byte 1: packet ACK/NACK sequence number
-	// byte 2: accepted character count
-	// byte 3: operation/status (0 = normal data)
-	// byte 4+: character data
-	// Bound the data before sizing the packet: the SOL character count is
-	// one byte, and an unbounded length would overflow the allocation size.
-	if len(p) > maxSOLWriteSize {
-		return ErrSOLWriteTooLarge{Size: len(p), Max: maxSOLWriteSize}
-	}
-
-	seq := sol.seqNum.Add(1)
-	ackSeq := sol.lastBMCSeqNum.Load()
-	ackCharCount := sol.lastBMCCharCount.Load()
-
-	solPacket := make([]byte, solHeaderSize+len(p))
-	solPacket[0] = byte(seq & 0xFF)    // Sequence number wraps at 255
-	solPacket[1] = byte(ackSeq & 0xFF) // ACK the BMC's last sequence number
-	solPacket[2] = byte(ackCharCount)  // Accepted character count from last BMC packet
-	solPacket[3] = 0x00                // Normal operation
-	copy(solPacket[solHeaderSize:], p)
-
-	return sol.session.sendSOLMessage(solPacket)
-}
-
-// SendBreak transmits a SOL serial-break to the BMC. The break is encoded by
-// asserting the operation/status "generate break" bit (bit 4 of byte 3) per
-// IPMI 2.0 spec Table 15-3 in an otherwise empty data packet. This is useful
-// for entering kernel debuggers or interrupting boot loaders over the serial
-// console.
+// SendBreak transmits a SOL serial-break to the BMC, and returns once the BMC
+// has acknowledged it. The break is the "generate break" operation bit in an
+// otherwise empty packet. This is useful for entering kernel debuggers or
+// interrupting boot loaders over the serial console.
 func (sol *SOLSession) SendBreak() error {
+	sol.writeMu.Lock()
+	defer sol.writeMu.Unlock()
 	if !sol.active.Load() {
 		return ErrSOLSessionClosed{}
 	}
+	_, err := sol.deliver(solOpGenerateBreak, nil)
+	return err
+}
 
-	seq := sol.seqNum.Add(1)
-	ackSeq := sol.lastBMCSeqNum.Load()
-	ackCharCount := sol.lastBMCCharCount.Load()
+// deliver sends p, or the operation alone when p is empty, until the BMC has
+// taken all of it, and returns how many characters it took. A packet without
+// an answer is sent again as it was, under its own sequence number, so the BMC
+// can tell the copy from new input. An answered packet is finished: what it
+// left over goes out under the next number. The caller holds writeMu.
+func (sol *SOLSession) deliver(operation byte, p []byte) (int, error) {
+	delivered := 0
+	var seq byte
+	for attempt := 1; ; attempt++ {
+		if seq == 0 {
+			seq = sol.nextSequence()
+		}
+		answer, answered, err := sol.exchange(seq, operation, p[delivered:])
+		if err != nil {
+			return delivered, err
+		}
+		if answered {
+			seq = 0
+			accepted := min(answer.accepted, len(p)-delivered)
+			delivered += accepted
+			if delivered == len(p) && (len(p) > 0 || !answer.nack) {
+				return delivered, nil
+			}
+			if accepted > 0 {
+				attempt = 0
+				continue
+			}
+		}
+		if attempt >= solMaxAttempts {
+			failed := ErrSOLDeliveryFailed{Undelivered: len(p) - delivered, Attempts: attempt, Cause: ErrSOLTimeout{}}
+			if answered {
+				failed.Cause = ErrSOLRefused{}
+			}
+			return delivered, failed
+		}
+		if answered {
+			if err := sol.pause(solAckTimeout); err != nil {
+				return delivered, err
+			}
+		}
+	}
+}
 
-	const solOpGenerateBreak = 0x10
+// nextSequence returns the sequence number of the next packet, and drops the
+// answers to earlier ones. The caller holds writeMu.
+func (sol *SOLSession) nextSequence() byte {
+	for {
+		select {
+		case <-sol.answers:
+			continue
+		default:
+		}
+		break
+	}
+	sol.lastSeq = sol.lastSeq%solMaxSequence + 1
+	return sol.lastSeq
+}
 
-	solPacket := make([]byte, solHeaderSize)
-	solPacket[0] = byte(seq & 0xFF)
-	solPacket[1] = byte(ackSeq & 0xFF)
-	solPacket[2] = byte(ackCharCount)
-	solPacket[3] = solOpGenerateBreak
+// exchange sends one packet and waits for the BMC's answer to it. answered is
+// false when none came in time; the error says the session failed or ended.
+func (sol *SOLSession) exchange(seq, operation byte, p []byte) (answer solAnswer, answered bool, err error) {
+	if err := sol.writePacket(seq, operation, p); err != nil {
+		return solAnswer{}, false, err
+	}
+	timeout := time.NewTimer(solAckTimeout)
+	defer timeout.Stop()
+	for {
+		select {
+		case answer := <-sol.answers:
+			if answer.seq == seq {
+				return answer, true, nil
+			}
+		case <-timeout.C:
+			return solAnswer{}, false, nil
+		case <-sol.done:
+			return solAnswer{}, false, ErrSOLSessionClosed{}
+		case <-sol.loopDone:
+			return solAnswer{}, false, ErrSOLSessionClosed{}
+		}
+	}
+}
 
+// pause waits for d, or returns ErrSOLSessionClosed when the session ends.
+func (sol *SOLSession) pause(d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-sol.done:
+		return ErrSOLSessionClosed{}
+	case <-sol.loopDone:
+		return ErrSOLSessionClosed{}
+	}
+}
+
+// writePacket sends one SOL packet carrying p, refusing data past
+// maxSOLWriteSize: the SOL character count is one byte, and an unbounded
+// length would overflow the allocation size. The ACK fields are those of the
+// last BMC packet, so the BMC knows its data was accepted.
+func (sol *SOLSession) writePacket(seq, operation byte, p []byte) error {
+	if len(p) > maxSOLWriteSize {
+		return ErrSOLWriteTooLarge{Size: len(p), Max: maxSOLWriteSize}
+	}
+	solPacket := make([]byte, solHeaderSize+len(p))
+	solPacket[0] = seq
+	solPacket[1] = byte(sol.lastBMCSeqNum.Load())
+	solPacket[2] = byte(sol.lastBMCCharCount.Load())
+	solPacket[3] = operation
+	copy(solPacket[solHeaderSize:], p)
 	return sol.session.sendSOLMessage(solPacket)
 }
 
@@ -656,7 +792,10 @@ func (s *rmcpSession) sendSOLMessage(solData []byte) error {
 
 // receiveSOLMessage reads an RMCP+ message and returns the decrypted payload
 // and its payload type. This is used by the SOL receive loop to demux SOL
-// packets from IPMI responses on the shared UDP connection.
+// packets from IPMI responses on the shared UDP connection. A packet must have
+// the session ID and the protection the session negotiated: one of another
+// session is ErrSOLSessionMismatch, and one without the negotiated integrity
+// or confidentiality is ErrSOLProtectionMismatch.
 func (s *rmcpSession) receiveSOLMessage() ([]byte, byte, error) {
 	if s.conn == nil {
 		return nil, 0, ErrSessionClosed{}
@@ -694,12 +833,21 @@ func (s *rmcpSession) receiveSOLMessage() ([]byte, byte, error) {
 	payloadStart := 16
 	payloadEnd := payloadStart + int(payloadLen)
 
+	// What the session negotiated decides, never the flags of the packet.
+	wantAuthenticated := s.integrityAlgo != integrityAlgoNone
+	wantEncrypted := s.cryptoAlgo != cryptoAlgoNone
+	if resp[4] != authTypeRMCPPlus || isAuthenticated != wantAuthenticated || isEncrypted != wantEncrypted {
+		return nil, 0, ErrSOLProtectionMismatch{Authenticated: isAuthenticated, Encrypted: isEncrypted}
+	}
+	if got := binary.LittleEndian.Uint32(resp[6:10]); got != s.clientSessionID {
+		return nil, 0, ErrSOLSessionMismatch{SessionID: got}
+	}
+
 	if payloadEnd > len(resp) {
 		return nil, 0, ErrPacketTooShort{Expected: payloadEnd, Actual: len(resp)}
 	}
 
-	// Verify integrity if authenticated.
-	if isAuthenticated && s.integrityAlgo != integrityAlgoNone {
+	if wantAuthenticated {
 		if err := s.verifyResponseIntegrity(resp, payloadEnd); err != nil {
 			return nil, 0, err
 		}
@@ -707,8 +855,7 @@ func (s *rmcpSession) receiveSOLMessage() ([]byte, byte, error) {
 
 	payload := resp[payloadStart:payloadEnd]
 
-	// Decrypt if encrypted.
-	if isEncrypted && s.cryptoAlgo != cryptoAlgoNone {
+	if wantEncrypted {
 		decrypted, err := s.decryptPayload(payload)
 		if err != nil {
 			return nil, 0, err

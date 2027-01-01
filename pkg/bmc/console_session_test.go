@@ -288,9 +288,9 @@ func TestSOLSession_ControllerEndsThePayload(t *testing.T) {
 	sol.active.Store(true)
 	go sol.receiveLoop()
 
-	// The first write tells the listener where the session is.
-	if _, err := sol.Write([]byte("hi")); err != nil {
-		t.Fatalf("Write: %v", err)
+	// The first packet tells the listener where the session is.
+	if err := sol.writePacket(1, 0, []byte("hi")); err != nil {
+		t.Fatalf("writePacket: %v", err)
 	}
 	_, from, err := listener.ReadFromUDP(make([]byte, maxUDPRecvSize))
 	if err != nil {

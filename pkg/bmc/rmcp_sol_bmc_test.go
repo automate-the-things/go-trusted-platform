@@ -74,6 +74,11 @@ func solDataPacket(seq byte, chars []byte) []byte {
 	return buildRMCPPlusUnauthPacket(payloadTypeSOL, 0x12345678, uint32(seq), payload)
 }
 
+// solAnswerPacket is a BMC packet that only answers the console's packet seq.
+func solAnswerPacket(seq, accepted, status byte) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, 1, []byte{0, seq, accepted, status})
+}
+
 // activateOverLoopback activates SOL on s, answering the Activate Payload
 // request on listener with the given completion code and data.
 func activateOverLoopback(t *testing.T, s *rmcpSession, listener *net.UDPConn, completion byte, data []byte) (*SOLSession, []byte, error) {
@@ -154,14 +159,25 @@ func TestActivateSOL_FullConsoleExchange(t *testing.T) {
 	}
 
 	// Console data carries its own sequence and the last BMC ACK state.
-	if n, err := sol.Write([]byte("ok")); err != nil || n != 2 {
-		t.Fatalf("Write = %d, %v; want 2, nil", n, err)
-	}
+	wrote := make(chan error, 1)
+	go func() {
+		n, err := sol.Write([]byte("ok"))
+		if err == nil && n != 2 {
+			err = io.ErrShortWrite
+		}
+		wrote <- err
+	}()
 	expectSOL([]byte{0x01, 0x01, 0x02, 0x00, 'o', 'k'})
-	if err := sol.SendBreak(); err != nil {
+	send(solAnswerPacket(1, 2, 0))
+	if err := <-wrote; err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	go func() { wrote <- sol.SendBreak() }()
+	expectSOL([]byte{0x02, 0x01, 0x02, 0x10})
+	send(solAnswerPacket(2, 0, 0))
+	if err := <-wrote; err != nil {
 		t.Fatalf("SendBreak: %v", err)
 	}
-	expectSOL([]byte{0x02, 0x01, 0x02, 0x10})
 
 	// Non-SOL and truncated packets are dropped; an ACK-only packet is
 	// ACKed but produces no output; a sequence-0 packet is delivered
@@ -376,6 +392,14 @@ func TestSendSOLMessage_Errors(t *testing.T) {
 	})
 }
 
+func isProtectionMismatch(err error) bool {
+	return errors.As(err, new(ErrSOLProtectionMismatch))
+}
+
+func solSessionPacket(sessionID uint32) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, sessionID, 1, []byte{1, 0, 0, 0, 'a'})
+}
+
 func TestReceiveSOLMessage_Errors(t *testing.T) {
 	valid := solDataPacket(1, []byte("a"))
 	badVersion := append([]byte(nil), valid...)
@@ -405,6 +429,20 @@ func TestReceiveSOLMessage_Errors(t *testing.T) {
 			var e ErrPacketTooShort
 			return errors.As(err, &e) && e.Expected == 216 && e.Actual == len(overlong)
 		}},
+		{"another session", solSessionPacket(testSOLSessionID + 1), nil, func(err error) bool {
+			var e ErrSOLSessionMismatch
+			return errors.As(err, &e) && e.SessionID == testSOLSessionID+1
+		}},
+		{"no integrity where it was negotiated", valid, func(s *rmcpSession) {
+			s.integrityAlgo = integrityAlgoHMACSHA1_96
+			s.k1 = bytes.Repeat([]byte{0x11}, 20)
+		}, isProtectionMismatch},
+		{"no confidentiality where it was negotiated", valid, func(s *rmcpSession) {
+			s.cryptoAlgo = cryptoAlgoAESCBC128
+			s.k2 = bytes.Repeat([]byte{0x22}, 20)
+		}, isProtectionMismatch},
+		{"integrity flag that was not negotiated", unsignedAuth, nil, isProtectionMismatch},
+		{"confidentiality flag that was not negotiated", shortCipher, nil, isProtectionMismatch},
 		{"integrity failure", unsignedAuth, func(s *rmcpSession) {
 			s.integrityAlgo = integrityAlgoHMACSHA1_96
 			s.k1 = bytes.Repeat([]byte{0x11}, 20)
