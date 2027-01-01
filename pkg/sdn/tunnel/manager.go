@@ -362,7 +362,9 @@ func linkOperState(attrs *vnl.LinkAttrs) TunnelState {
 	}
 }
 
-// ListTunnels returns the status of all managed tunnels.
+// ListTunnels returns the status of all managed tunnels. The tunnels whose
+// status cannot be read are named by the error, which is returned together
+// with the status of the others.
 func (m *Manager) ListTunnels(ctx context.Context) ([]*TunnelStatus, error) {
 	m.mu.RLock()
 	names := make([]string, 0, len(m.tunnels))
@@ -372,18 +374,22 @@ func (m *Manager) ListTunnels(ctx context.Context) ([]*TunnelStatus, error) {
 	m.mu.RUnlock()
 
 	result := make([]*TunnelStatus, 0, len(names))
+	var errs []error
 	for _, name := range names {
 		status, err := m.Status(ctx, name)
+		var removed *ErrTunnelNotFound
+		if errors.As(err, &removed) {
+			// Removed since the names were read: not a tunnel any more.
+			continue
+		}
 		if err != nil {
-			m.logger.Warn("failed to get tunnel status",
-				slog.String("name", name),
-				slog.Any("error", err))
+			errs = append(errs, err)
 			continue
 		}
 		result = append(result, status)
 	}
 
-	return result, nil
+	return result, errors.Join(errs...)
 }
 
 // Uplinks reports the policy-routing state of every uplink this manager

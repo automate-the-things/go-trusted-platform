@@ -560,6 +560,35 @@ func TestManager_ListTunnels(t *testing.T) {
 	assert.True(t, names["gre2"])
 }
 
+func TestManager_ListTunnels_ReportsTheUnreadableOnes(t *testing.T) {
+	mock := newMockNetlinkOps()
+	mgr := newManagerWithOps(testLogger(), mock)
+	ctx := context.Background()
+	for _, name := range []string{"gre1", "gre2", "gre3"} {
+		config := validGREConfig()
+		config.Name = name
+		require.NoError(t, mgr.EnsureTunnel(ctx, config))
+	}
+	cause := errors.New("netlink failed")
+	readable := mock.links["gre2"]
+	mock.linkByNameFn = func(name string) (vnl.Link, error) {
+		if name == "gre2" {
+			return readable, nil
+		}
+		return nil, cause
+	}
+
+	tunnels, err := mgr.ListTunnels(ctx)
+
+	require.Len(t, tunnels, 1, "the readable tunnel is still listed")
+	assert.Equal(t, "gre2", tunnels[0].Name)
+	require.ErrorIs(t, err, cause)
+	var statusErr *ErrTunnelStatusFailed
+	require.ErrorAs(t, err, &statusErr)
+	assert.ErrorContains(t, err, "gre1")
+	assert.ErrorContains(t, err, "gre3")
+}
+
 func TestManager_Close(t *testing.T) {
 	mock := newMockNetlinkOps()
 	mgr := newManagerWithOps(testLogger(), mock)
