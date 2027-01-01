@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !linux
+//go:build !linux && !darwin
 
 package config
 
@@ -31,9 +31,21 @@ func exchangePaths(a, b string) error {
 // findWriter: the system does not tell who has a file open.
 func findWriter(*os.File) writerState { return writerUnknown }
 
-// readAccessACL finds no ACL: only Linux keeps a file's access ACL in the
-// extended attribute that a rollback carries over.
-func readAccessACL(*os.File) ([]byte, error) { return nil, nil }
+// aclHoldsMode: no ACL is carried over here.
+const aclHoldsMode = false
 
-// writeAccessACL does nothing; see readAccessACL.
-func writeAccessACL(*os.File, []byte) error { return nil }
+// readAccessACL cannot tell whether the file has an ACL: nothing here reads the
+// ones that some of these systems have.
+func readAccessACL(f *os.File) ([]byte, error) {
+	return nil, &os.PathError{Op: "read ACL", Path: f.Name(), Err: errors.ErrUnsupported}
+}
+
+// writeAccessACL cannot give a file an ACL. Without one to give it does
+// nothing, as the files of this package are then new ones of mode 0600 that
+// take the place of no file with an ACL: see canExchange.
+func writeAccessACL(f *os.File, acl []byte) error {
+	if acl == nil {
+		return nil
+	}
+	return &os.PathError{Op: "set ACL", Path: f.Name(), Err: errors.ErrUnsupported}
+}

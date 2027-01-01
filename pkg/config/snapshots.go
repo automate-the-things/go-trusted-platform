@@ -587,7 +587,7 @@ func readStandingFile(path string) (*standingFile, error) {
 	}
 	acl, err := readACL(f)
 	if err != nil {
-		return nil, err
+		return nil, ErrConfigFileACL{Path: path, Cause: err}
 	}
 	// Asked before the read: a writer that ended before this has written all
 	// that the read sees.
@@ -616,9 +616,12 @@ func (s *standingFile) giveAccess(f *os.File) error {
 		return err
 	}
 	if s.acl != nil {
-		// The ACL holds the permission bits too. A chmod after it would
-		// change its mask.
-		return setACL(f, s.acl)
+		if err := setACL(f, s.acl); err != nil {
+			return ErrConfigFileACL{Path: s.path, Cause: err}
+		}
+		if aclHoldsMode {
+			return nil
+		}
 	}
 	return f.Chmod(s.info.Mode().Perm())
 }
@@ -880,6 +883,23 @@ func (e ErrConfigFileNotReplaceable) Error() string {
 }
 
 func (e ErrConfigFileNotReplaceable) Unwrap() error {
+	return e.Cause
+}
+
+// ErrConfigFileACL is returned when it cannot be shown that the configuration
+// file has no access control list, or when the one it has cannot be given to the
+// file that replaces it. A file open to other users than before must not take
+// its place, so the file is not replaced.
+type ErrConfigFileACL struct {
+	Path  string
+	Cause error
+}
+
+func (e ErrConfigFileACL) Error() string {
+	return fmt.Sprintf("config: the access control list of %s cannot be read or carried over: %v", e.Path, e.Cause)
+}
+
+func (e ErrConfigFileACL) Unwrap() error {
 	return e.Cause
 }
 

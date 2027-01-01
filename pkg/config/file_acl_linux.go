@@ -24,6 +24,10 @@ import (
 // two files must offer it too.
 const canExchange = true
 
+// aclHoldsMode: an access ACL holds the permission bits too, and a chmod after
+// it would change its mask.
+const aclHoldsMode = true
+
 // exchangePaths exchanges the files at two paths in one step.
 func exchangePaths(a, b string) error {
 	if err := unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE); err != nil {
