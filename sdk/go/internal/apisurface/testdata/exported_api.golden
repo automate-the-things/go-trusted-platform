@@ -808,6 +808,7 @@ sdk/go/services/bmc.CertificateInfo.SerialNumber field string
 sdk/go/services/bmc.CertificateInfo.Subject field string
 sdk/go/services/bmc.CertificateInfo.SubjectAlternativeNames field []string
 sdk/go/services/bmc.Client type struct
+sdk/go/services/bmc.Client.AttachConsole method (*Client) func(context.Context, uint64) (*Console, error)
 sdk/go/services/bmc.Client.CreateUser method (*Client) func(context.Context, uint64, *User, string) (uint32, error)
 sdk/go/services/bmc.Client.DeleteUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.DisableUser method (*Client) func(context.Context, uint64, uint32) error
@@ -834,6 +835,11 @@ sdk/go/services/bmc.Client.SetUserPassword method (*Client) func(context.Context
 sdk/go/services/bmc.Client.SetUserPrivilege method (*Client) func(context.Context, uint64, uint32, uint32, Privilege) error
 sdk/go/services/bmc.Client.UnmountISO method (*Client) func(context.Context, uint64) error
 sdk/go/services/bmc.Client.VirtualMediaStatus method (*Client) func(context.Context, uint64) (*VirtualMediaInfo, error)
+sdk/go/services/bmc.Console type struct
+sdk/go/services/bmc.Console.Close method (*Console) func() error
+sdk/go/services/bmc.Console.Read method (*Console) func([]byte) (int, error)
+sdk/go/services/bmc.Console.SendBreak method (*Console) func() error
+sdk/go/services/bmc.Console.Write method (*Console) func([]byte) (int, error)
 sdk/go/services/bmc.DiscoverMACsReplyWindow const = 15 * time.Minute
 sdk/go/services/bmc.EnrollOptions type struct
 sdk/go/services/bmc.EnrollOptions.DANEPublish field *bool
@@ -867,6 +873,11 @@ sdk/go/services/bmc.ErrCertificateFailed.Cause field error
 sdk/go/services/bmc.ErrCertificateFailed.Error method (*ErrCertificateFailed) func() string
 sdk/go/services/bmc.ErrCertificateFailed.ProfileID field uint64
 sdk/go/services/bmc.ErrCertificateFailed.Unwrap method (*ErrCertificateFailed) func() error
+sdk/go/services/bmc.ErrConsoleFailed type struct
+sdk/go/services/bmc.ErrConsoleFailed.Cause field error
+sdk/go/services/bmc.ErrConsoleFailed.Error method (*ErrConsoleFailed) func() string
+sdk/go/services/bmc.ErrConsoleFailed.ProfileID field uint64
+sdk/go/services/bmc.ErrConsoleFailed.Unwrap method (*ErrConsoleFailed) func() error
 sdk/go/services/bmc.ErrDiscoverMACsFailed type struct
 sdk/go/services/bmc.ErrDiscoverMACsFailed.Cause field error
 sdk/go/services/bmc.ErrDiscoverMACsFailed.Error method (*ErrDiscoverMACsFailed) func() string

@@ -28,6 +28,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // RMCP header constants per IPMI 2.0 spec section 13.1.
@@ -44,7 +46,7 @@ const (
 
 	// Payload types per Table 13-16.
 	payloadTypeIPMI            = 0x00
-	payloadTypeSOL             = 0x01
+	payloadTypeSOL             = rmcpwire.PayloadTypeSOL
 	payloadTypeOpenSessionReq  = 0x10
 	payloadTypeOpenSessionResp = 0x11
 	payloadTypeRAKP1           = 0x12
@@ -97,7 +99,7 @@ const (
 // IPMI command codes.
 const (
 	cmdGetDeviceID          = 0x01
-	cmdGetAuthCapabilities  = 0x38
+	cmdGetAuthCapabilities  = rmcpwire.CmdGetAuthCapabilities
 	cmdSetSessionPrivilege  = 0x3B
 	cmdCloseSession         = 0x3C
 	cmdChassisStatus        = 0x01
@@ -159,6 +161,15 @@ type rmcpSession struct {
 	clientSessionID uint32
 	bmcSessionID    uint32
 	clientSeqNum    atomic.Uint32
+
+	// inboundSeq is the session sequence number of the last packet the
+	// console took from the BMC, 0 before the first one. Only the console's
+	// one reader touches it: its receive loop, then its Deactivate.
+	inboundSeq uint32
+
+	// solSendMu keeps the packets of the console in the order of their
+	// numbers, from the numbering to the socket.
+	solSendMu sync.Mutex
 
 	// RAKP state
 	clientRand [16]byte
@@ -1002,9 +1013,15 @@ func (s *rmcpSession) unwrapResponse(resp []byte, cmd, netfn byte) ([]byte, erro
 		payload = decrypted
 	}
 
-	// Parse the IPMI response message.
-	// Minimum: rsAddr(1) + netFn/rsLUN(1) + checksum(1) + rqAddr(1) +
-	//          rqSeq/rqLUN(1) + cmd(1) + completionCode(1) + checksum(1) = 8
+	return commandAnswer(payload, cmd, netfn)
+}
+
+// commandAnswer returns the data of payload, an IPMI response message, when it
+// answers the command that was sent, or the error the BMC answered with.
+func commandAnswer(payload []byte, cmd, netfn byte) ([]byte, error) {
+	// The shortest response has eight fields of one byte each: rsAddr,
+	// netFn/rsLUN, checksum, rqAddr, rqSeq/rqLUN, cmd, completion code and
+	// checksum.
 	if len(payload) < 8 {
 		return nil, ErrPacketTooShort{Expected: 8, Actual: len(payload)}
 	}

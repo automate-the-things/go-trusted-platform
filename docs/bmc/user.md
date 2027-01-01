@@ -559,16 +559,17 @@ other than 623).
 
 **Every BMC operation needs a scope.** `bmc:read` observes, `bmc:write` powers on
 and sets the boot device, `bmc:power` powers off, resets and cycles, `bmc:media`
-mounts images, and `bmc:admin` changes certificates and accounts, enrolls and
-provisions. REST, gRPC, QUIC and MCP check the same scopes. `bmc:media`,
-`bmc:power` and `bmc:admin` are close to physical access, so restrict who holds
+mounts images, `bmc:console` opens the serial console, and `bmc:admin` changes
+certificates and accounts, enrolls and provisions. REST, gRPC, QUIC and MCP check the same scopes. `bmc:media`,
+`bmc:power`, `bmc:console` and `bmc:admin` are close to physical access, so restrict who holds
 them. The full table is in [api.md](api.md) §8.
 
 **`--transport embedded` reaches only the SDK-path verbs** (`cert`, `enroll`,
 `user`), through a `platformd` hosted in the `platformctl` process. If you need
 to work without a daemon at all, that is what standalone mode is for.
 
-**MCP clients reach every BMC operation gRPC does.** That includes
+**MCP clients reach every BMC operation gRPC does, except the serial
+console** ([api.md](api.md) §2.1). That includes
 `platform_bmc_create_user` and `platform_bmc_set_user_password`, whose
 arguments carry the password, and `platform_bmc_replace_web_certificate`, whose
 arguments carry the private key. Grant `bmc:admin` to an AI or MCP client only
