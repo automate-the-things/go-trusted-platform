@@ -153,7 +153,7 @@ that name is taken it adds `-2`, `-3` and so on, so it never replaces a copy. Th
 new file is written beside the old one, gets its owner, group, mode and access
 ACL, and is exchanged with it in one step. A file without an access ACL gets
 none, also when its directory has a default ACL. When one of these cannot be
-kept, the rollback stops and the file stays as it is.
+kept, the file is not exchanged but written in place, as described below.
 
 The exchange takes the old file to the other name instead of overwriting it, so
 an edit that comes after the read is not lost. Both a rollback and a persisted
@@ -167,24 +167,63 @@ section update then compare the old file with what they read:
 - Nothing changed: the old file takes the place of the copy (rollback) or is
   removed (section update).
 
-Both are refused, and change nothing in the configuration file:
+The exchange is not possible when the file is itself a mount point, as a single
+file mounted into a container is, when the system or the file system cannot
+exchange two files (only Linux and macOS can), when no file can be made beside
+it, or when its owner, mode or access ACL cannot be given to another file. Both
+operations then write the same file in place (`pkg/config/in_place.go`), so its
+owner, mode and ACL stay:
 
-- with `ErrConfigFileNotReplaceable` when the system or the file system cannot
-  exchange two files, or the file is itself a mount point, as a single file
-  mounted into a container is. Mount its directory instead;
-- with `ErrConfigFileACL` when the access ACL (the POSIX one on Linux, its own on
-  macOS) cannot be read or set.
+1. The content of the file is saved and synced in the snapshot store, which is
+   `<platform-dir>/config-snapshots`, as `<file>.rolled-back-<time>` or
+   `<file>.replaced-<time>`. When the store cannot take it, the copy goes beside
+   the file, but not when the file is a mount point: what is beside it goes away
+   with the container.
+2. The record `unfinished-write` in the store names the file, the copy and the new
+   content.
+3. The file is read again. An edit since the first read is saved as one more copy.
+4. The new content is written over the old one, cut to its length, synced and read
+   back. An edit that came after the write stays in the file.
+5. The record is removed. The copy of a rollback stays. The one of a section
+   update is removed, unless an edit was seen.
 
-Linux and macOS can exchange two files. On any other system a rollback and a
-persisted section update are refused.
+An edit is reported with `ErrConfigFileChanged` as above. Two edits cannot be kept
+in full. One that is made in the file between step 3 and the write is written
+over, and no system says so; when another process had the file open for writing at
+step 3, the error is returned anyway and names the copy. Of one that is made
+during the write only a part can stay in the file, which is reported.
 
-After a crash the path names the old file or the new one, whole. The other one
-can stay beside it, as `<file>.rolled-back-<time>` or `<file>.replaced-<time>`,
-each with a `-<n>` when the name was taken. `pkg/config/rollback_cases_test.go` lists each crash
-and each race with what holds then, and has a test for each line.
+When the write fails, the file gets back what it held. When that fails too, the
+error is `ErrConfigFileHalfWritten` with the name of the copy.
+
+Both are refused with `ErrConfigFileNotReplaceable`, and change nothing in the
+configuration file, only when the exchange is not possible and there is no safe
+place for the copy either.
+
+A crash leaves this:
+
+- After an exchange the path names the old file or the new one, whole. The other
+  one can stay beside it, as `<file>.rolled-back-<time>` or
+  `<file>.replaced-<time>`, each with a `-<n>` when the name was taken.
+- After a write in place the file holds the old content, the new one, or a part
+  of the new one over the old one. The copy in the store is complete. The next
+  start calls `config.RestoreConfigFile` before it reads the file: it puts a
+  partly written file back from the copy, and keeps the partly written content as
+  `<copy>.half-written`. A file that is whole, or that somebody has repaired,
+  stays. When the copy cannot be put back, the start stops with
+  `ErrConfigFileHalfWritten`.
+
+The start finds the copy by the platform directory. When only the configuration
+file sets that directory, the start has to read the partly written file first. If
+it can, it restores the file and stops with `app.ErrConfigFileRestored`, and the
+next start reads the file. If it cannot, or if the copy is beside the file, the
+file is put back by hand.
+
+`pkg/config/rollback_cases_test.go` lists each crash and each race with what holds
+then, and has a test for each line.
 
 A snapshot, the copy and the new file are synced, with their directory, before
-the call reports success. When only the sync of the directory after the rename
+the call reports success. When only the sync of the directory after the exchange
 fails, the rollback returns the error and does not reload: the file already has
 the restored content, and the running configuration is the old one.
 

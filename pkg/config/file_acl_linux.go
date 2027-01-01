@@ -36,6 +36,18 @@ func exchangePaths(a, b string) error {
 	return nil
 }
 
+// isMountPoint says whether a file is mounted at path itself, as a single file is
+// in a container. A kernel before 5.8 does not tell; the devices do then, except
+// for a file of the same file system.
+func isMountPoint(path string) bool {
+	var st unix.Statx_t
+	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, 0, &st)
+	if err == nil && st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT != 0 {
+		return st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
+	}
+	return onOtherDevice(path)
+}
+
 // findWriter reports whether a process has the file open for writing. It takes
 // a read lease, which the system grants only when none has; the lease ends when
 // f is closed, and a process that opens the file for writing meanwhile waits

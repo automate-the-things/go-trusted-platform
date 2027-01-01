@@ -14,11 +14,13 @@
 package config
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -98,61 +100,155 @@ var crashCases = []crashCase{
 	{"edited section update/edited file synced", "edited section update", "close displaced file", "the edit has a name, and the file is whole", false},
 	{"edited section update/edited file closed", "edited section update", "sync directory", "the edit has a name, and the file is whole", false},
 	{"edited section update/returned", "edited section update", "", "the edit has a name, and the file is whole; the caller was told of the edit", true},
+	{"rollback without an exchange/first way given up", "rollback without an exchange", "remove replacement", "the file is the old one", false},
+	{"rollback without an exchange/new file removed", "rollback without an exchange", "remove copy", "the file is the old one", false},
+	{"rollback without an exchange/copy made", "rollback without an exchange", "access of saved copy", "the file is the old one", false},
+	{"rollback without an exchange/copy written", "rollback without an exchange", "sync saved copy", "the file is the old one", false},
+	{"rollback without an exchange/copy synced", "rollback without an exchange", "close saved copy", "the file is the old one", false},
+	{"rollback without an exchange/copy closed", "rollback without an exchange", "sync store", "the file is the old one", false},
+	{"rollback without an exchange/copy has its name", "rollback without an exchange", "access of new record", "the file is the old one", false},
+	{"rollback without an exchange/record made", "rollback without an exchange", "sync new record", "the file is the old one", false},
+	{"rollback without an exchange/record synced", "rollback without an exchange", "close new record", "the file is the old one", false},
+	{"rollback without an exchange/record closed", "rollback without an exchange", "rename to record", "the file is the old one", false},
+	{"rollback without an exchange/record renamed", "rollback without an exchange", "sync store again", "the file is the old one", false},
+	{"rollback without an exchange/record has its name", "rollback without an exchange", "write first half of file", "the file is the old one", false},
+	{"rollback without an exchange/half written", "rollback without an exchange", "write rest of file", "the next start makes the file the old one, from the copy", false},
+	{"rollback without an exchange/all written, end of the old content left", "rollback without an exchange", "cut file", "the next start makes the file the old one, from the copy", false},
+	{"rollback without an exchange/old end cut off", "rollback without an exchange", "sync file", "the file is the new one; the old content is in the copy, or the next start makes the file the old one after a loss of power", false},
+	{"rollback without an exchange/file synced", "rollback without an exchange", "remove record", "the file is the new one; the old content is in the copy", false},
+	{"rollback without an exchange/record removed", "rollback without an exchange", "sync store again again", "the file is the new one; the old content is in the copy", false},
+	{"rollback without an exchange/returned", "rollback without an exchange", "", "the file is the new one; the old content is in the copy", true},
+	{"section update without an exchange/first way given up", "section update without an exchange", "remove replacement", "the file is the old one", false},
+	{"section update without an exchange/copy made", "section update without an exchange", "access of saved copy", "the file is the old one", false},
+	{"section update without an exchange/copy written", "section update without an exchange", "sync saved copy", "the file is the old one", false},
+	{"section update without an exchange/copy synced", "section update without an exchange", "close saved copy", "the file is the old one", false},
+	{"section update without an exchange/copy closed", "section update without an exchange", "sync store", "the file is the old one", false},
+	{"section update without an exchange/copy has its name", "section update without an exchange", "access of new record", "the file is the old one", false},
+	{"section update without an exchange/record made", "section update without an exchange", "sync new record", "the file is the old one", false},
+	{"section update without an exchange/record synced", "section update without an exchange", "close new record", "the file is the old one", false},
+	{"section update without an exchange/record closed", "section update without an exchange", "rename to record", "the file is the old one", false},
+	{"section update without an exchange/record renamed", "section update without an exchange", "sync store again", "the file is the old one", false},
+	{"section update without an exchange/record has its name", "section update without an exchange", "write first half of file", "the file is the old one", false},
+	{"section update without an exchange/half written", "section update without an exchange", "write rest of file", "the next start makes the file the old one, from the copy", false},
+	{"section update without an exchange/all written, end of the old content left", "section update without an exchange", "cut file", "the file holds the update, or the next start makes the file the old one after a loss of power", false},
+	{"section update without an exchange/old end cut off", "section update without an exchange", "sync file", "the file holds the update, or the next start makes the file the old one after a loss of power", false},
+	{"section update without an exchange/file synced", "section update without an exchange", "remove record", "the file holds the update", false},
+	{"section update without an exchange/record removed", "section update without an exchange", "sync store again again", "the file holds the update", false},
+	{"section update without an exchange/record removal synced", "section update without an exchange", "remove saved copy", "the file holds the update", false},
+	{"section update without an exchange/returned", "section update without an exchange", "", "the file holds the update", true},
+	{"start after a crash/copy of the partly written file made", "start after a crash", "access of half-written copy", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/copy of it written", "start after a crash", "sync half-written copy", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/copy of it synced", "start after a crash", "close half-written copy", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/copy of it closed", "start after a crash", "sync store", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/nothing put back", "start after a crash", "write first half of file", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/half put back", "start after a crash", "write rest of file", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/all put back", "start after a crash", "cut file", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/end cut off", "start after a crash", "sync file", "the next start makes the file the old one, from the copy", false},
+	{"start after a crash/file synced", "start after a crash", "remove record", "the file is the old one", false},
+	{"start after a crash/record removed", "start after a crash", "sync store again", "the file is the old one", false},
+	{"start after a crash/returned", "start after a crash", "", "the file is the old one", true},
 }
 
 var crashTests = map[string]func(*testing.T, crashCase){
-	"store/nothing made":                                  storeCrash,
-	"store/first level made":                              storeCrash,
-	"store/directories made":                              storeCrash,
-	"store/store directory synced into its parent":        storeCrash,
-	"store/returned":                                      storeCrash,
-	"put/file made":                                       putCrash(false, false),
-	"put/file written":                                    putCrash(false, false),
-	"put/file synced":                                     putCrash(false, false),
-	"put/file closed":                                     putCrash(false, false),
-	"put/file renamed":                                    putCrash(true, false),
-	"put/returned":                                        putCrash(true, true),
-	"delete/nothing done":                                 putCrash(true, true),
-	"delete/file removed":                                 putCrash(false, true),
-	"delete/returned":                                     putCrash(false, false),
-	"rollback/undo snapshot made":                         rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/undo snapshot written":                      rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/undo snapshot synced":                       rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/undo snapshot closed":                       rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/undo snapshot renamed":                      rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/copy made":                                  rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/copy written":                               rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/copy synced":                                rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/copy closed":                                rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/new file made":                              rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/new file written":                           rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/new file has its access":                    rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/new file synced":                            rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/new file closed":                            rollbackCrash("a: 2\n", "a: 2\n"),
-	"rollback/files exchanged":                            rollbackCrash("a: 1\n", "a: 2\n"),
-	"rollback/displaced file has its access":              rollbackCrash("a: 1\n", "a: 2\n"),
-	"rollback/displaced file synced":                      rollbackCrash("a: 1\n", "a: 2\n"),
-	"rollback/displaced file closed":                      rollbackCrash("a: 1\n", "a: 2\n"),
-	"rollback/displaced file renamed to the copy":         rollbackCrash("a: 1\n", "a: 2\n"),
-	"rollback/returned":                                   rollbackCrash("a: 1\n", "a: 1\n"),
-	"edited rollback/files exchanged, not compared":       editedRollbackCrash,
-	"edited rollback/edited file has its access":          editedRollbackCrash,
-	"edited rollback/edited file synced":                  editedRollbackCrash,
-	"edited rollback/edited file closed":                  editedRollbackCrash,
-	"edited rollback/returned":                            editedRollbackCrash,
-	"section update/new file made":                        sectionCrash("a: 2\n", "a: 2\n"),
-	"section update/new file written":                     sectionCrash("a: 2\n", "a: 2\n"),
-	"section update/new file has its access":              sectionCrash("a: 2\n", "a: 2\n"),
-	"section update/new file synced":                      sectionCrash("a: 2\n", "a: 2\n"),
-	"section update/new file closed":                      sectionCrash("a: 2\n", "a: 2\n"),
-	"section update/files exchanged":                      sectionCrash(updatedContent, "a: 2\n"),
-	"section update/displaced file removed":               sectionCrash(updatedContent, "a: 2\n"),
-	"section update/returned":                             sectionCrash(updatedContent, updatedContent),
-	"edited section update/files exchanged, not compared": editedSectionCrash,
-	"edited section update/edited file has its access":    editedSectionCrash,
-	"edited section update/edited file synced":            editedSectionCrash,
-	"edited section update/edited file closed":            editedSectionCrash,
-	"edited section update/returned":                      editedSectionCrash,
+	"store/nothing made":                                                          storeCrash,
+	"store/first level made":                                                      storeCrash,
+	"store/directories made":                                                      storeCrash,
+	"store/store directory synced into its parent":                                storeCrash,
+	"store/returned":                                                              storeCrash,
+	"put/file made":                                                               putCrash(false, false),
+	"put/file written":                                                            putCrash(false, false),
+	"put/file synced":                                                             putCrash(false, false),
+	"put/file closed":                                                             putCrash(false, false),
+	"put/file renamed":                                                            putCrash(true, false),
+	"put/returned":                                                                putCrash(true, true),
+	"delete/nothing done":                                                         putCrash(true, true),
+	"delete/file removed":                                                         putCrash(false, true),
+	"delete/returned":                                                             putCrash(false, false),
+	"rollback/undo snapshot made":                                                 rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot written":                                              rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot synced":                                               rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot closed":                                               rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot renamed":                                              rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy made":                                                          rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy written":                                                       rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy synced":                                                        rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy closed":                                                        rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file made":                                                      rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file written":                                                   rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file has its access":                                            rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file synced":                                                    rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file closed":                                                    rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/files exchanged":                                                    rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file has its access":                                      rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file synced":                                              rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file closed":                                              rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file renamed to the copy":                                 rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/returned":                                                           rollbackCrash("a: 1\n", "a: 1\n"),
+	"edited rollback/files exchanged, not compared":                               editedRollbackCrash,
+	"edited rollback/edited file has its access":                                  editedRollbackCrash,
+	"edited rollback/edited file synced":                                          editedRollbackCrash,
+	"edited rollback/edited file closed":                                          editedRollbackCrash,
+	"edited rollback/returned":                                                    editedRollbackCrash,
+	"section update/new file made":                                                sectionCrash("a: 2\n", "a: 2\n"),
+	"section update/new file written":                                             sectionCrash("a: 2\n", "a: 2\n"),
+	"section update/new file has its access":                                      sectionCrash("a: 2\n", "a: 2\n"),
+	"section update/new file synced":                                              sectionCrash("a: 2\n", "a: 2\n"),
+	"section update/new file closed":                                              sectionCrash("a: 2\n", "a: 2\n"),
+	"section update/files exchanged":                                              sectionCrash(updatedContent, "a: 2\n"),
+	"section update/displaced file removed":                                       sectionCrash(updatedContent, "a: 2\n"),
+	"section update/returned":                                                     sectionCrash(updatedContent, updatedContent),
+	"edited section update/files exchanged, not compared":                         editedSectionCrash,
+	"edited section update/edited file has its access":                            editedSectionCrash,
+	"edited section update/edited file synced":                                    editedSectionCrash,
+	"edited section update/edited file closed":                                    editedSectionCrash,
+	"edited section update/returned":                                              editedSectionCrash,
+	"rollback without an exchange/first way given up":                             inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/new file removed":                               inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/copy made":                                      inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/copy written":                                   inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/copy synced":                                    inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/copy closed":                                    inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/copy has its name":                              inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/record made":                                    inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/record synced":                                  inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/record closed":                                  inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/record renamed":                                 inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/record has its name":                            inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/half written":                                   inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/all written, end of the old content left":       inPlaceCrash(inPlaceOld, inPlaceOld),
+	"rollback without an exchange/old end cut off":                                inPlaceCrash("a: 1\n", inPlaceOld),
+	"rollback without an exchange/file synced":                                    inPlaceCrash("a: 1\n", "a: 1\n"),
+	"rollback without an exchange/record removed":                                 inPlaceCrash("a: 1\n", "a: 1\n"),
+	"rollback without an exchange/returned":                                       inPlaceCrash("a: 1\n", "a: 1\n"),
+	"section update without an exchange/first way given up":                       inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/copy made":                                inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/copy written":                             inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/copy synced":                              inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/copy closed":                              inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/copy has its name":                        inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/record made":                              inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/record synced":                            inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/record closed":                            inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/record renamed":                           inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/record has its name":                      inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/half written":                             inPlaceCrash("a: 2\n", "a: 2\n"),
+	"section update without an exchange/all written, end of the old content left": inPlaceCrash(updatedContent, "a: 2\n"),
+	"section update without an exchange/old end cut off":                          inPlaceCrash(updatedContent, "a: 2\n"),
+	"section update without an exchange/file synced":                              inPlaceCrash(updatedContent, updatedContent),
+	"section update without an exchange/record removed":                           inPlaceCrash(updatedContent, updatedContent),
+	"section update without an exchange/record removal synced":                    inPlaceCrash(updatedContent, updatedContent),
+	"section update without an exchange/returned":                                 inPlaceCrash(updatedContent, updatedContent),
+	"start after a crash/copy of the partly written file made":                    inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/copy of it written":                                      inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/copy of it synced":                                       inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/copy of it closed":                                       inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/nothing put back":                                        inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/half put back":                                           inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/all put back":                                            inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/end cut off":                                             inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/file synced":                                             inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/record removed":                                          inPlaceCrash(inPlaceOld, inPlaceOld),
+	"start after a crash/returned":                                                inPlaceCrash(inPlaceOld, inPlaceOld),
 }
 
 // raceCase is another writer or reader at a moment of an operation.
@@ -227,6 +323,48 @@ var raceCases = []raceCase{
 	{"section update/reader of live settings/between read and rename", "the reader does not wait and has the settings in force"},
 	{"section update/reader of live settings/after the rename", "the reader does not wait and has the settings in force"},
 	{"section update/reader of live settings/while the settings are decoded", "the reader waits and has all the updated settings"},
+	{"rollback without an exchange/in-place edit/between read and write", "the edit is in a copy and the caller is told"},
+	{"rollback without an exchange/in-place edit/between the last look and the write", "the edit is written over and nobody is told, as no system shows it"},
+	{"rollback without an exchange/in-place edit/during the write", "what the end of the write leaves of the edit is in the file, and the caller is told"},
+	{"rollback without an exchange/in-place edit/after the write", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/in-place edit/after the file was read back", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/replaced file/between read and write", "the edit is in a copy and the caller is told"},
+	{"rollback without an exchange/replaced file/between the last look and the write", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/replaced file/after the write", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/replaced file/after the file was read back", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/edit through a file opened before/before the read", "the edit is in the copy, and as the editor can still write, the caller is told"},
+	{"rollback without an exchange/edit through a file opened before/between read and write", "the edit is in a copy and the caller is told"},
+	{"rollback without an exchange/edit through a file opened before/between the last look and the write", "the edit is written over, and the caller is told that the file was open for writing"},
+	{"rollback without an exchange/edit through a file opened before/after the write", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/edit through a file opened before/after the file was read back", "the edit is in the file and runs, and the caller is told"},
+	{"rollback without an exchange/access taken away/between read and write", "the file stays closed to the same users"},
+	{"rollback without an exchange/link to another file/between read and write", "the file the link names now stays and runs, and the caller is told"},
+	{"rollback without an exchange/link to another file/after the write", "the file the link names now stays and runs, and the caller is told"},
+	{"rollback without an exchange/reload/during the write", "the reload waits and reads the whole file"},
+	{"rollback without an exchange/second section update/during the write", "the second update waits and is made on the whole file"},
+	{"rollback without an exchange/second rollback/during the write", "the second rollback waits for the first operation"},
+	{"rollback without an exchange/reader of live settings/during the write", "the reader does not wait and has the settings in force"},
+	{"section update without an exchange/in-place edit/between read and write", "the edit is in a copy and the caller is told"},
+	{"section update without an exchange/in-place edit/between the last look and the write", "the edit is written over and nobody is told, as no system shows it"},
+	{"section update without an exchange/in-place edit/during the write", "what the end of the write leaves of the edit is in the file, and the caller is told"},
+	{"section update without an exchange/in-place edit/after the write", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/in-place edit/after the file was read back", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/replaced file/between read and write", "the edit is in a copy and the caller is told"},
+	{"section update without an exchange/replaced file/between the last look and the write", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/replaced file/after the write", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/replaced file/after the file was read back", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/edit through a file opened before/before the read", "the edit is in the copy, and as the editor can still write, the caller is told"},
+	{"section update without an exchange/edit through a file opened before/between read and write", "the edit is in a copy and the caller is told"},
+	{"section update without an exchange/edit through a file opened before/between the last look and the write", "the edit is written over, and the caller is told that the file was open for writing"},
+	{"section update without an exchange/edit through a file opened before/after the write", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/edit through a file opened before/after the file was read back", "the edit is in the file, the update runs and the caller is told"},
+	{"section update without an exchange/access taken away/between read and write", "the file stays closed to the same users"},
+	{"section update without an exchange/link to another file/between read and write", "the file the link names now stays, the update runs and the caller is told"},
+	{"section update without an exchange/link to another file/after the write", "the file the link names now stays, the update runs and the caller is told"},
+	{"section update without an exchange/reload/during the write", "the reload waits and reads the whole file"},
+	{"section update without an exchange/second section update/during the write", "the second update waits and is made on the whole file"},
+	{"section update without an exchange/second rollback/during the write", "the second rollback waits for the first operation"},
+	{"section update without an exchange/reader of live settings/during the write", "the reader does not wait and has the settings in force"},
 }
 
 var raceTests = map[string]func(*testing.T){
@@ -590,6 +728,294 @@ var raceTests = map[string]func(*testing.T){
 	"section update/reader of live settings/between read and rename":        func(t *testing.T) { updateWithReader(t, beforeRename) },
 	"section update/reader of live settings/after the rename":               func(t *testing.T) { updateWithReader(t, afterRename) },
 	"section update/reader of live settings/while the settings are decoded": func(t *testing.T) { updateWithReader(t, duringDecode) },
+	"rollback without an exchange/in-place edit/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback without an exchange/in-place edit/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, func() { r.editInPlace("a: 3\n") })
+		r.rollback()
+		require.Nil(t, r.act, "the moment did not come")
+		r.requireDone("a: 1\n", 1, "a: 2\n")
+	},
+	"rollback without an exchange/in-place edit/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(duringWrite, func() { r.editInPlace("a: 3\nsection:\n    key: another value\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/in-place edit/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/in-place edit/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/replaced file/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback without an exchange/replaced file/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/replaced file/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/replaced file/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/edit through a file opened before/before the read": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.openedEditor("a: 3\n")()
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 3\n")
+	},
+	"rollback without an exchange/edit through a file opened before/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, r.openedEditor("a: 3\n"))
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback without an exchange/edit through a file opened before/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, r.openedEditor("a: 3\n"))
+		r.rollbackTold("a: 2\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n")
+	},
+	"rollback without an exchange/edit through a file opened before/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, r.openedEditor("a: 3\n"))
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/edit through a file opened before/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, r.openedEditor("a: 3\n"))
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback without an exchange/access taken away/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		require.NoError(t, os.Chmod(r.path, 0o644))
+		r.when(afterRead, func() { require.NoError(t, os.Chmod(r.path, 0o600)) })
+		r.rollback()
+		require.Nil(t, r.act, "the moment did not come")
+		r.requireDone("a: 1\n", 1, "a: 2\n")
+		info, err := os.Stat(r.path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	},
+	"rollback without an exchange/link to another file/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, r.linkToOther())
+		r.rollbackTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, 3, viper.GetInt("a"))
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"rollback without an exchange/link to another file/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, r.linkToOther())
+		r.rollbackTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, 3, viper.GetInt("a"))
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"rollback without an exchange/reload/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, err := ReloadFromDisk(nil)
+			return err
+		})
+		r.rollback()
+		wait()
+		r.requireDone("a: 1\n", 1, "a: 2\n")
+	},
+	"rollback without an exchange/second section update/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, _, _, err := ApplySectionWithSnapshot(r.store, nil, "section", map[string]string{"other": "value"}, true, "other")
+			return err
+		})
+		r.rollback()
+		wait()
+		r.requireDone("a: 1\nsection:\n    other: value\n", 1, "a: 2\n")
+	},
+	"rollback without an exchange/second rollback/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, err := RollbackTo(r.store, r.snap, "other", nil)
+			return err
+		})
+		r.rollback()
+		wait()
+		r.requireDone("a: 1\n", 1, "a: 1\n", "a: 2\n")
+	},
+	"rollback without an exchange/reader of live settings/during the write": func(t *testing.T) {
+		rollbackWithReaderInPlace(t, duringWrite)
+	},
+	"section update without an exchange/in-place edit/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, func() { r.editInPlace("a: 3\n") })
+		r.updateTold("a: 3\n")
+		r.requireDone(updatedContent, 2, "a: 2\n", "a: 3\n")
+	},
+	"section update without an exchange/in-place edit/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, func() { r.editInPlace("a: 3\n") })
+		r.updateSection()
+		require.Nil(t, r.act, "the moment did not come")
+		r.requireDone(updatedContent, 2)
+	},
+	"section update without an exchange/in-place edit/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(duringWrite, func() { r.editInPlace("a: 3\nsection:\n    key: another value\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\nsection:\n    key: anothe", 2, "a: 2\n")
+	},
+	"section update without an exchange/in-place edit/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, func() { r.editInPlace("a: 3\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/in-place edit/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, func() { r.editInPlace("a: 3\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/replaced file/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, func() { r.replaceByRename("a: 3\n") })
+		r.updateTold("a: 3\n")
+		r.requireDone(updatedContent, 2, "a: 2\n", "a: 3\n")
+	},
+	"section update without an exchange/replaced file/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, func() { r.replaceByRename("a: 3\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/replaced file/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, func() { r.replaceByRename("a: 3\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/replaced file/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, func() { r.replaceByRename("a: 3\n") })
+		r.updateTold("")
+		r.requireDone("a: 3\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/edit through a file opened before/before the read": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.openedEditor("a: 3\n")()
+		r.updateTold("a: 3\n")
+		r.requireDone("a: 3\nsection:\n    key: value\n", 2, "a: 3\n")
+	},
+	"section update without an exchange/edit through a file opened before/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, r.openedEditor("a: 3\n"))
+		r.updateTold("a: 3\n")
+		r.requireDone(updatedContent, 2, "a: 2\n", "a: 3\n")
+	},
+	"section update without an exchange/edit through a file opened before/between the last look and the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterLastLook, r.openedEditor("a: 3\n"))
+		r.updateTold("a: 2\n")
+		r.requireDone(updatedContent, 2, "a: 2\n")
+	},
+	"section update without an exchange/edit through a file opened before/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, r.openedEditor("a: 3\n"))
+		r.updateTold("")
+		r.requireDone("a: 3\nsection:\n    key: value\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/edit through a file opened before/after the file was read back": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterReadBack, r.openedEditor("a: 3\n"))
+		r.updateTold("")
+		r.requireDone("a: 3\nsection:\n    key: value\n", 2, "a: 2\n")
+	},
+	"section update without an exchange/access taken away/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		require.NoError(t, os.Chmod(r.path, 0o644))
+		r.when(afterRead, func() { require.NoError(t, os.Chmod(r.path, 0o600)) })
+		r.updateSection()
+		require.Nil(t, r.act, "the moment did not come")
+		r.requireDone(updatedContent, 2)
+		info, err := os.Stat(r.path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	},
+	"section update without an exchange/link to another file/between read and write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterRead, r.linkToOther())
+		r.updateTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"section update without an exchange/link to another file/after the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		r.when(afterWrite, r.linkToOther())
+		r.updateTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"section update without an exchange/reload/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, err := ReloadFromDisk(nil)
+			return err
+		})
+		r.updateSection()
+		wait()
+		r.requireDone(updatedContent, 2)
+	},
+	"section update without an exchange/second section update/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, _, _, err := ApplySectionWithSnapshot(r.store, nil, "section", map[string]string{"other": "value"}, true, "other")
+			return err
+		})
+		r.updateSection()
+		wait()
+		r.requireDone("a: 2\nsection:\n    key: value\n    other: value\n", 2)
+	},
+	"section update without an exchange/second rollback/during the write": func(t *testing.T) {
+		r := newRaceInPlace(t)
+		wait := r.waiting(duringWrite, func() error {
+			_, err := RollbackTo(r.store, r.snap, "other", nil)
+			return err
+		})
+		r.updateSection()
+		wait()
+		r.requireDone("a: 1\n", 1, updatedContent)
+	},
+	"section update without an exchange/reader of live settings/during the write": func(t *testing.T) {
+		updateWithReaderInPlace(t, duringWrite)
+	},
 }
 
 func TestRollbackCases_Crash(t *testing.T) {
@@ -699,6 +1125,41 @@ var crashOperations = map[string]func(*crashDisk) func() error{
 			return nil
 		}
 	},
+	"rollback without an exchange": func(d *crashDisk) func() error {
+		run := rollbackOperation(d)
+		require.NoError(d.t, os.WriteFile(filepath.Join(d.root, "etc", "config.yaml"), []byte(inPlaceOld), 0o600))
+		require.NoError(d.t, ReadConfigFile())
+		d.withoutExchange("config.yaml.rolled-back-20260102T030405Z")
+		return run
+	},
+	"section update without an exchange": func(d *crashDisk) func() error {
+		sectionOperation(d)
+		d.withoutExchange("config.yaml.replaced-20260102T030405Z")
+		store := &FileSnapshotStore{root: filepath.Join(d.root, "snapshots")}
+		return func() error {
+			_, _, snapErr, err := ApplySectionWithSnapshot(store, nil, "section", map[string]string{"key": "value"}, true, "tester")
+			require.NoError(d.t, snapErr)
+			return err
+		}
+	},
+	"start after a crash": func(d *crashDisk) func() error {
+		rollbackOperation(d)
+		const copied = "config.yaml.rolled-back-20260102T030405Z"
+		store := &FileSnapshotStore{root: filepath.Join(d.root, "snapshots")}
+		path := filepath.Join(d.root, "etc", "config.yaml")
+		_, err := store.keepCopy(copied, []byte(inPlaceOld))
+		require.NoError(d.t, err)
+		require.NoError(d.t, store.beginWrite(unfinishedWrite{Path: path, Copy: copied, Content: []byte("a: 1\n")}))
+		require.NoError(d.t, os.WriteFile(path, []byte("a: 5\na: 2\n"), 0o600))
+		d.withoutExchange(copied)
+		d.from = ""
+		d.names[filepath.Join(store.root, copied+".half-written")] = "half-written copy"
+		return func() error {
+			restored, err := RestoreConfigFile(store.root)
+			assert.Equal(d.t, path, restored)
+			return err
+		}
+	},
 	"delete": func(d *crashDisk) func() error {
 		root := filepath.Join(d.root, "snapshots")
 		store, err := NewFileSnapshotStore(root)
@@ -742,6 +1203,50 @@ func rollbackOperation(d *crashDisk) func() error {
 	return func() error {
 		_, err := RollbackTo(store, snap.ID, "tester", nil)
 		return err
+	}
+}
+
+// inPlaceOld is what the file holds before the rollback without an exchange. Half
+// of the restored content over it is neither the old content nor the new one.
+const inPlaceOld = "b: 5\na: 2\n"
+
+// withoutExchange makes the file one that cannot be exchanged, so the steps of the
+// case are those after the exchange failed. copied is the name of the copy.
+func (d *crashDisk) withoutExchange(copied string) {
+	root := filepath.Join(d.root, "snapshots")
+	d.mounted, d.from, d.newFile = true, "remove replacement", "new record"
+	d.names[filepath.Join(root, copied)] = "saved copy"
+	d.names[filepath.Join(root, unfinishedName)] = "record"
+}
+
+// inPlaceCrash lets the next start come after the process ended, after the power
+// was lost, and after a loss of power when the disk had got what was written to
+// the file and not synced. The start makes the file whole: afterPowerLoss is what
+// it then holds after the second, afterExit after the two others. The old content
+// has a name too as long as the operation has not returned.
+func inPlaceCrash(afterExit, afterPowerLoss string) func(*testing.T, crashCase) {
+	return func(t *testing.T, line crashCase) {
+		d := crash(t, line)
+		running, err := os.ReadFile(filepath.Join(d.root, "etc", "config.yaml"))
+		require.NoError(t, err)
+		partly := d.powerLost()
+		require.NoError(t, os.WriteFile(filepath.Join(partly, "etc", "config.yaml"), running, 0o600))
+		for state, want := range map[string]string{d.exited(): afterExit, d.powerLost(): afterPowerLoss, partly: afterExit} {
+			path, root := filepath.Join(state, "etc", "config.yaml"), filepath.Join(state, "snapshots")
+			record := filepath.Join(root, unfinishedName)
+			if body, err := os.ReadFile(record); err == nil {
+				// The state is a copy of the disk at another path.
+				require.NoError(t, os.WriteFile(record, bytes.ReplaceAll(body, []byte(d.root+"/"), []byte(state+"/")), 0o600))
+			}
+			_, err := RestoreConfigFile(root)
+			require.NoError(t, err)
+			requireFile(t, path, want)
+			_, err = os.Lstat(record)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			if line.operation == "rollback without an exchange" && want == "a: 1\n" {
+				requireFile(t, filepath.Join(root, "config.yaml.rolled-back-20260102T030405Z"), inPlaceOld)
+			}
+		}
 	}
 }
 
@@ -899,6 +1404,9 @@ type crashDisk struct {
 	from string
 	// beforeExchange runs just before two files are exchanged.
 	beforeExchange func()
+	// mounted is set when the file is a mount point, so no file is exchanged
+	// with it.
+	mounted bool
 	// synced is the content of each file at its last sync, entries the names
 	// in each directory at its last sync.
 	synced  []syncedFile
@@ -933,7 +1441,7 @@ func (d *crashDisk) step(name string, run func() error) error {
 		return run()
 	}
 	d.from = ""
-	if slices.Contains(d.done, name) {
+	for slices.Contains(d.done, name) {
 		name += " again"
 	}
 	if name == d.stop {
@@ -956,14 +1464,35 @@ func (d *crashDisk) name(path string) string {
 func (d *crashDisk) replaceSteps() {
 	origSync, origClose, origRename, origSyncDir, origACL, origChown := syncFile, closeFile, renameFile, syncDir, setACL, chownFile
 	origMake, origRemove, origExchange := makeDir, removeFile, exchangeFiles
+	origWrite, origTruncate := writeFileAt, truncateFile
 	d.t.Cleanup(func() {
 		syncFile, closeFile, renameFile, syncDir, setACL, chownFile = origSync, origClose, origRename, origSyncDir, origACL, origChown
 		makeDir, removeFile, exchangeFiles = origMake, origRemove, origExchange
+		writeFileAt, truncateFile = origWrite, origTruncate
 	})
+	writeFileAt = func(f *os.File, content []byte, at int64) (int, error) {
+		half := len(content) / 2
+		for i, part := range [][]byte{content[:half], content[half:]} {
+			err := d.step([]string{"write first half of ", "write rest of "}[i]+d.name(f.Name()), func() error {
+				_, err := origWrite(f, part, at+int64(i*half))
+				return err
+			})
+			if err != nil {
+				return 0, err
+			}
+		}
+		return len(content), nil
+	}
+	truncateFile = func(f *os.File, size int64) error {
+		return d.step("cut "+d.name(f.Name()), func() error { return origTruncate(f, size) })
+	}
 	exchangeFiles = func(from, to string) error {
 		return d.step("exchange with "+d.name(to), func() error {
 			if d.beforeExchange != nil {
 				d.beforeExchange()
+			}
+			if d.mounted {
+				return syscall.EBUSY
 			}
 			d.names[from] = "displaced file"
 			return origExchange(from, to)
@@ -1117,6 +1646,8 @@ type race struct {
 	snap  string
 	undo  string
 	link  string
+	// inPlace is set when the file cannot be exchanged.
+	inPlace bool
 	// act runs at the moment at of the operation.
 	at  string
 	act func()
@@ -1147,6 +1678,50 @@ func newRace(t *testing.T) *race {
 	syncDir = func(dir string) error {
 		if exchanged {
 			r.moment(afterCompare)
+		}
+		return origSyncDir(dir)
+	}
+	return r
+}
+
+// The moments of an operation that writes over the file.
+const (
+	afterRead     = "between read and write"
+	afterLastLook = "between the last look and the write"
+	duringWrite   = "during the write"
+	afterWrite    = "after the write"
+	afterReadBack = "after the file was read back"
+)
+
+// newRaceInPlace is newRace for a file that is a mount point.
+func newRaceInPlace(t *testing.T) *race {
+	t.Helper()
+	r := newRace(t)
+	r.inPlace = true
+	origWrite, origSync, origSyncDir := writeFileAt, syncFile, syncDir
+	t.Cleanup(func() { writeFileAt, syncFile = origWrite, origSync })
+	written := false
+	exchangeFiles = func(string, string) error {
+		r.moment(afterRead)
+		return syscall.EBUSY
+	}
+	writeFileAt = func(f *os.File, content []byte, at int64) (int, error) {
+		r.moment(afterLastLook)
+		n, err := origWrite(f, content, at)
+		r.moment(duringWrite)
+		return n, err
+	}
+	syncFile = func(f *os.File) error {
+		err := origSync(f)
+		if f.Name() == r.path {
+			r.moment(afterWrite)
+			written = true
+		}
+		return err
+	}
+	syncDir = func(dir string) error {
+		if written {
+			r.moment(afterReadBack)
 		}
 		return origSyncDir(dir)
 	}
@@ -1186,7 +1761,7 @@ func (r *race) rollbackTold(saved string) {
 // does for a rollback. The update runs all the same.
 func (r *race) updateTold(saved string) {
 	r.t.Helper()
-	_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
+	err := r.update(nil)
 	require.ErrorAs(r.t, err, new(ErrApplySectionFailed))
 	require.Nil(r.t, r.act, "the moment did not come")
 	r.requireTold(err, saved)
@@ -1250,9 +1825,19 @@ func (r *race) replaceByRename(content string) {
 	require.NoError(r.t, os.Rename(from, r.path))
 }
 
-func (r *race) updateSection() {
-	_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
-	require.NoError(r.t, err)
+func (r *race) updateSection() { require.NoError(r.t, r.update(nil)) }
+
+// update persists a section update. Where the file is written over, it gives the
+// store, which keeps the copy.
+func (r *race) update(target interface{}) error {
+	values := map[string]string{"key": "value"}
+	if !r.inPlace {
+		_, err := ApplySection(target, "section", values, true)
+		return err
+	}
+	_, _, snapErr, err := ApplySectionWithSnapshot(r.store, target, "section", values, true, "tester")
+	require.NoError(r.t, snapErr)
+	return err
 }
 
 func (r *race) reload() {
@@ -1269,9 +1854,16 @@ func (r *race) putSeven() { r.putAgain("a: 7\n") }
 func (r *race) deleteSnapshot() { require.NoError(r.t, r.store.Delete(r.snap)) }
 
 // copies returns the content of each file beside the configuration file, in
-// the order of the contents.
+// the order of the contents. When the file is written over, the copies are those
+// in the directory of the store, and there is none beside the file.
 func (r *race) copies() []string {
 	r.t.Helper()
+	if r.inPlace {
+		beside, err := os.ReadDir(filepath.Dir(r.path))
+		require.NoError(r.t, err)
+		assert.Len(r.t, beside, 1)
+		return r.storedCopies()
+	}
 	entries, err := os.ReadDir(filepath.Dir(r.path))
 	require.NoError(r.t, err)
 	var out []string
@@ -1285,6 +1877,22 @@ func (r *race) copies() []string {
 		out = append(out, string(content))
 	}
 	slices.Sort(out)
+	return out
+}
+
+func (r *race) storedCopies() []string {
+	r.t.Helper()
+	paths, err := filepath.Glob(filepath.Join(r.store.root, "config.yaml.*"))
+	require.NoError(r.t, err)
+	var out []string
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		require.NoError(r.t, err)
+		out = append(out, string(content))
+	}
+	slices.Sort(out)
+	_, err = os.Lstat(filepath.Join(r.store.root, unfinishedName))
+	require.ErrorIs(r.t, err, os.ErrNotExist)
 	return out
 }
 
@@ -1421,8 +2029,14 @@ func (r *race) withReader(moment string, live *liveSettings, operate func()) liv
 	return had
 }
 
-func rollbackWithReader(t *testing.T, moment string) {
-	r := newRace(t)
+func rollbackWithReader(t *testing.T, moment string) { newRace(t).rollbackWithReader(moment) }
+
+func rollbackWithReaderInPlace(t *testing.T, moment string) {
+	newRaceInPlace(t).rollbackWithReader(moment)
+}
+
+func (r *race) rollbackWithReader(moment string) {
+	t := r.t
 	restored := "a: 1\nsection:\n    key: value\n"
 	r.putAgain(restored)
 	var live liveSettings
@@ -1434,12 +2048,15 @@ func rollbackWithReader(t *testing.T, moment string) {
 	r.requireDone(restored, 1, "a: 2\n")
 }
 
-func updateWithReader(t *testing.T, moment string) {
-	r := newRace(t)
+func updateWithReader(t *testing.T, moment string) { newRace(t).updateWithReader(moment) }
+
+func updateWithReaderInPlace(t *testing.T, moment string) { newRaceInPlace(t).updateWithReader(moment) }
+
+func (r *race) updateWithReader(moment string) {
+	t := r.t
 	var live liveSettings
 	had := r.withReader(moment, &live, func() {
-		_, err := ApplySection(&live, "section", map[string]string{"key": "value"}, true)
-		require.NoError(t, err)
+		require.NoError(t, r.update(&live))
 	})
 	requireReader(t, moment, had, live, 2)
 	r.requireDone(updatedContent, 2)

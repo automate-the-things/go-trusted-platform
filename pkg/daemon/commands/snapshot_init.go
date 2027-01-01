@@ -14,8 +14,6 @@
 package commands
 
 import (
-	"path/filepath"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -30,7 +28,7 @@ func initSnapshotStore(logger *logging.Logger, a *app.App) tpconfig.SnapshotStor
 	if a == nil {
 		return nil
 	}
-	root := filepath.Join(a.PlatformDir, "config-snapshots")
+	root := a.ConfigSnapshotDir()
 	store, err := tpconfig.NewFileSnapshotStore(root)
 	if err != nil {
 		logger.Warnf("config snapshot store unavailable: %v", err)
