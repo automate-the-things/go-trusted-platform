@@ -93,9 +93,9 @@ func wantReconciled(t *testing.T, s *quicbaasSynchronizer, want int) {
 func cookielessFlows() []*FlowState {
 	ipv4 := uint16(0x0800)
 	return []*FlowState{
-		{ID: "match", Table: 0, Priority: 100, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "10.1.2.3/16"}},
-		{ID: "priority", Table: 0, Priority: 200, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "10.1.2.3/16"}},
-		{ID: "table", Table: 1, Priority: 100, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "10.1.2.3/16"}},
+		{ID: "match", Table: 0, Priority: 100, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "198.18.2.3/16"}},
+		{ID: "priority", Table: 0, Priority: 200, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "198.18.2.3/16"}},
+		{ID: "table", Table: 1, Priority: 100, Match: &FlowMatch{EthType: &ipv4, IPv4Dst: "198.18.2.3/16"}},
 		{ID: "any", Table: 0, Priority: 100, Match: nil},
 	}
 }
@@ -115,7 +115,7 @@ func TestReconcileFlows_SecondRunInstallsNothing(t *testing.T) {
 	flows := append(cookielessFlows(), &FlowState{ID: "cookie", Priority: 7, Cookie: 0x2a})
 	s, client := newSwitchSync(t, flows...)
 	// The switch clears the host bits and prints the fields in its own order.
-	client.printed["dl_type=0x0800,nw_dst=10.1.2.3/16"] = "nw_dst=10.1.0.0/16,dl_type=0x0800"
+	client.printed["dl_type=0x0800,nw_dst=198.18.2.3/16"] = "nw_dst=198.18.0.0/16,dl_type=0x0800"
 
 	wantReconciled(t, s, 5)
 	wantReconciled(t, s, 0)
