@@ -56,8 +56,7 @@ func init() {
 	// The server creates a policy of any non-empty name, and one that no path
 	// can carry could not be read or deleted over REST.
 	createPolicy := tenantItemRoute(policies, http.MethodPost)
-	createPolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
-		"name", (*platformv1.CreateIAMPolicyRequest).GetName)
+	createPolicy.checkRequest = checkCreateIAMPolicy
 	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] = createPolicy
 	listPolicies := tenantItemRoute(policies, http.MethodGet)
 	listPolicies.queryParams = iamPageParams
@@ -121,11 +120,38 @@ func iamPolicyNameCheck[M proto.Message](method, field string, name func(M) stri
 	}
 }
 
+// checkCreateIAMPolicy is the checkRequest of Create. Only the body carries
+// the name there, so no path parameter refuses an empty one.
+func checkCreateIAMPolicy(args interface{}) (proto.Message, error) {
+	const field = "name"
+	checked, err := iamPolicyNameCheck(platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+		field, (*platformv1.CreateIAMPolicyRequest).GetName)(args)
+	if err != nil {
+		return nil, err
+	}
+	if checked.(*platformv1.CreateIAMPolicyRequest).GetName() == "" {
+		return nil, errIAMPolicyNameNotSet{field: field}
+	}
+	return checked, nil
+}
+
+// errIAMPolicyNameNotSet is an empty policy name in a request that carries
+// the name in its body. Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotSet struct {
+	field string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotSet) Error() string {
+	return e.field + " is not set"
+}
+
 // isIAMPolicyPathSegment reports whether name keeps its place in the policy
 // path. The webservice's router decodes the path, resolves ".", ".." and
 // empty segments in it and redirects to the result, so a request for "." or
-// "a/.." would be answered by another route. An empty name passes: the route
-// refuses it as not set.
+// "a/.." would be answered by another route. An empty name passes:
+// checkCreateIAMPolicy refuses it for Create, and the path parameter of the
+// other routes refuses it as not set.
 func isIAMPolicyPathSegment(name string) bool {
 	return name == "" || path.Clean("/"+name) == "/"+name
 }

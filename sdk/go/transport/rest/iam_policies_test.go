@@ -550,6 +550,21 @@ func TestIAMPolicyName_InvalidUTF8Refused(t *testing.T) {
 	}
 }
 
+// TestIAMPolicyEmptyName_RefusedBeforeTheWire: Create has the name in its body
+// only, so its check refuses an empty one. The route of the other methods
+// refuses it as a path parameter that is not set.
+func TestIAMPolicyEmptyName_RefusedBeforeTheWire(t *testing.T) {
+	create := iamPolicyCreateRequest("")
+	t.Run(create.name, func(t *testing.T) {
+		requireRefusedBeforeTheWire(t, create, "name is not set")
+	})
+	for _, tc := range iamPolicyNameRequests("") {
+		t.Run(tc.name, func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, tc, "requires non-zero policy_name for templated REST route")
+		})
+	}
+}
+
 // iamPolicySpecRequests builds, for each method that sends a policy
 // document, the request that carries spec.
 func iamPolicySpecRequests(spec []byte) []iamPolicyRouteCase {
