@@ -20,6 +20,34 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// canExchange says that the system has exchangePaths. The file system of the
+// two files must offer it too.
+const canExchange = true
+
+// exchangePaths exchanges the files at two paths in one step.
+func exchangePaths(a, b string) error {
+	if err := unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE); err != nil {
+		return &os.LinkError{Op: "exchange", Old: a, New: b, Err: err}
+	}
+	return nil
+}
+
+// findWriter reports whether a process has the file open for writing. It takes
+// a read lease, which the system grants only when none has; the lease ends when
+// f is closed, and a process that opens the file for writing meanwhile waits
+// for that.
+func findWriter(f *os.File) writerState {
+	_, err := unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_RDLCK)
+	switch {
+	case err == nil:
+		return noWriter
+	case errors.Is(err, unix.EAGAIN):
+		return hasWriter
+	default:
+		return writerUnknown
+	}
+}
+
 // accessACLAttr is the extended attribute that holds the POSIX access ACL of
 // a file.
 const accessACLAttr = "system.posix_acl_access"
