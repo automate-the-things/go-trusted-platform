@@ -131,7 +131,7 @@ const maxListBytes = 32 << 20
 
 // maxListEntries is the most entries platformd builds from one list. A few
 // bytes of JSON make an entry that takes hundreds in memory, so maxListBytes
-// alone lets a hostile list grow a hundredfold. The routing process writes
+// alone lets a hostile list grow a hundredfold. The bgp process writes
 // every field of a peer and of a prefix, which takes over 256 bytes even when
 // all are empty: a list of its own reaches maxListBytes first, so this limit
 // refuses no routing table that maxListBytes lets through.
@@ -281,7 +281,7 @@ const (
 )
 
 // RoutingClient is platformd's BGP backend: every call goes to the routing
-// child. A gateway without a bgp: section launches no routing child, so its
+// child. A gateway without a bgp: section launches no bgp child, so its
 // socket does not answer; the supervisor, which runs whatever sections are
 // enabled, is asked then, which tells "not configured" from "unreachable".
 type RoutingClient struct {
@@ -292,7 +292,7 @@ type RoutingClient struct {
 	configTimeout time.Duration
 }
 
-// NewRoutingClient returns the BGP backend over the clients of the routing
+// NewRoutingClient returns the BGP backend over the clients of the bgp
 // child and the supervisor.
 func NewRoutingClient(routing, supervisor *Client) *RoutingClient {
 	return &RoutingClient{
@@ -304,7 +304,7 @@ func NewRoutingClient(routing, supervisor *Client) *RoutingClient {
 	}
 }
 
-// ask runs one call on the routing child within the call timeout. The error
+// ask runs one call on the bgp child within the call timeout. The error
 // of a child that is unreachable, or does not answer in time, is replaced
 // with *gateway.ErrBGPNotConfigured when the supervisor says so.
 func (r *RoutingClient) ask(ctx context.Context, call func(ctx context.Context) error) error {

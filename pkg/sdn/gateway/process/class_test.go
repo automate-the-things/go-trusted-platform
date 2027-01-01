@@ -153,7 +153,7 @@ func TestClassTable_ProcessHostsOneProducer(t *testing.T) {
 		hosts[producer] = def.Name
 		admitted = append(admitted, def.Name)
 	}
-	assert.Equal(t, map[rib.Producer]string{rib.Tunnels: "datapath", rib.BGP: "routing"}, hosts)
+	assert.Equal(t, map[rib.Producer]string{rib.Tunnels: "datapath", rib.BGP: "bgp"}, hosts)
 
 	def, err := DefinitionByName(RIBProcess)
 	require.NoError(t, err)

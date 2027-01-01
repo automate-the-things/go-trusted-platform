@@ -75,7 +75,7 @@ type Settings struct {
 	WatchdogInterval *time.Duration `yaml:"watchdog-interval" json:"watchdog_interval" mapstructure:"watchdog-interval"`
 	// PlatformUIDs are the platformd accounts admitted to gatewayd's live
 	// calls: load balancer, NAT64 and perf on the datapath child (#660), BGP
-	// on the routing child, and on supervisor.sock the BGP calls whose answer
+	// on the bgp child, and on supervisor.sock the BGP calls whose answer
 	// says whether the gateway has a bgp: section. A root platformd needs no
 	// entry: root is a control uid already.
 	PlatformUIDs []uint32 `yaml:"platform-uids" json:"platform_uids" mapstructure:"platform-uids"`

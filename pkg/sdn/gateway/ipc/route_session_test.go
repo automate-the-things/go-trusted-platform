@@ -50,7 +50,7 @@ func TestRouteSession_EndOfTheConnectionLosesTheProducer(t *testing.T) {
 	requirePidfs(t)
 	ctx := testContext(t)
 	owner := newFakeRoutes()
-	client := serveRoutes(t, owner, "routing")
+	client := serveRoutes(t, owner, "bgp")
 	for range 2 {
 		if err := client.RegisterRoutes(ctx); err != nil {
 			t.Fatalf("RegisterRoutes: %v", err)

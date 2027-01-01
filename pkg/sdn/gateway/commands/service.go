@@ -454,7 +454,7 @@ func vpnLeaseControl(ctx context.Context, cfg *ServeConfig, gw *gateway.Gateway,
 // parser processes reach the kernel state they may not program themselves;
 // a parser process admits no other parser. platformd's accounts are admitted
 // by the two processes that serve it live: the datapath process and the
-// routing process, which runs the BGP speaker. Only the `wireguard` process
+// bgp process, which runs the BGP speaker. Only the `wireguard` process
 // serves the VPN plane (VPNPlaneService).
 func servicePolicy(def process.Definition, opts serviceOptions, settings *process.Settings) ipc.Policy {
 	// Only the wireguard child's socket admits VPNPlaneService (ruling 942).
@@ -504,7 +504,7 @@ func hostsTransit(def process.Definition) bool {
 
 // liveServices is what a child serves live on GatewayServicesService (#660)
 // and RouteService. The datapath child serves the gateway's load balancer and
-// NAT64, and a perf service on the runtime's OVS client; the routing child,
+// NAT64, and a perf service on the runtime's OVS client; the bgp child,
 // and no other, serves BGP; the rib child serves its route owner. Every other
 // parser serves none, so those calls refuse with ErrServiceNotActive.
 func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
