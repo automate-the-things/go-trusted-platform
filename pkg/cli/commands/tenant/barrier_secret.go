@@ -15,8 +15,6 @@ package tenant
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -30,8 +28,6 @@ import (
 const (
 	flagPassphraseFile = "passphrase-file"
 	flagKeyFile        = "key-file"
-	flagKeyHex         = "key-hex"
-	flagKeyBase64      = "key-base64"
 
 	// stdinPath names standard input as the file of a secret.
 	stdinPath = "-"
@@ -65,8 +61,6 @@ func (e ErrBarrierSecretRead) Unwrap() error {
 type barrierSecretFlags struct {
 	passphraseFile string
 	keyFile        string
-	keyHex         string
-	keyBase64      string
 
 	// confirm asks for the passphrase twice at the terminal.
 	confirm bool
@@ -79,8 +73,6 @@ func (f *barrierSecretFlags) read(cmd *cobra.Command) ([]byte, error) {
 	for _, source := range []struct{ flag, value string }{
 		{flagPassphraseFile, f.passphraseFile},
 		{flagKeyFile, f.keyFile},
-		{flagKeyHex, f.keyHex},
-		{flagKeyBase64, f.keyBase64},
 	} {
 		if source.value != "" {
 			named = append(named, "--"+source.flag)
@@ -98,18 +90,6 @@ func (f *barrierSecretFlags) read(cmd *cobra.Command) ([]byte, error) {
 		secret = trimLineEnd(secret)
 	case f.keyFile != "":
 		secret, err = readSecretFile(cmd.InOrStdin(), f.keyFile)
-	case f.keyHex != "":
-		// The decoder's error quotes the byte it refuses, which is part of
-		// the key, so it is not reported.
-		if secret, err = hex.DecodeString(strings.TrimPrefix(f.keyHex, "0x")); err != nil {
-			clear(secret)
-			return nil, ErrInvalidArguments{Reason: "invalid --key-hex: not an even number of hexadecimal digits"}
-		}
-	case f.keyBase64 != "":
-		if secret, err = base64.StdEncoding.DecodeString(f.keyBase64); err != nil {
-			clear(secret)
-			return nil, ErrInvalidArguments{Reason: fmt.Sprintf("invalid --key-base64: %v", err)}
-		}
 	case secretFlagGiven(cmd):
 		// A flag with an empty value, as an unset shell variable leaves it:
 		// refused below, not taken as a request to prompt.
@@ -128,7 +108,7 @@ func (f *barrierSecretFlags) read(cmd *cobra.Command) ([]byte, error) {
 // secretFlagGiven reports whether the command line carries a flag that names a
 // source, whatever its value.
 func secretFlagGiven(cmd *cobra.Command) bool {
-	for _, name := range []string{flagPassphraseFile, flagKeyFile, flagKeyHex, flagKeyBase64} {
+	for _, name := range []string{flagPassphraseFile, flagKeyFile} {
 		if cmd.Flags().Changed(name) {
 			return true
 		}
