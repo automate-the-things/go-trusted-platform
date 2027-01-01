@@ -325,6 +325,11 @@ func CopyISO(ctx context.Context, src, dst string) error {
 		return &MessageError{Msg: fmt.Sprintf("incomplete copy: expected %d bytes, got %d", srcInfo.Size(), written)}
 	}
 
+	if err := closeOutput(dstFile); err != nil {
+		os.Remove(dst)
+		return &WrappedError{Msg: "failed to close destination ISO", Err: err}
+	}
+
 	// Preserve permissions
 	if err := os.Chmod(dst, srcInfo.Mode()); err != nil {
 		return &WrappedError{Msg: "failed to set permissions", Err: err}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 )
@@ -161,6 +162,55 @@ func TestFIPSInstaller_ConfigureOpenSSL_964_Success(t *testing.T) {
 	}
 	if err := f.installer.Verify(); err != nil {
 		t.Errorf("Verify after ConfigureOpenSSL: %v", err)
+	}
+}
+
+// hangingChrootScript stands in for a chroot(8) whose openssl never returns:
+// it reports the start and then waits for a release file.
+const hangingChrootScript = `#!/bin/sh
+shift
+if [ "$1" = "openssl" ]; then
+	: > "$FAKE_CHROOT_LOG.started"
+	while [ ! -e "$FAKE_CHROOT_LOG.release" ]; do sleep 0.01; done
+fi
+exit 0
+`
+
+// Cancelling the installation ends a running openssl fipsinstall.
+func TestFIPSInstaller_ConfigureOpenSSL_CancelStopsFipsinstall(t *testing.T) {
+	f := newFIPSFixture(t, "", false)
+	chroot := filepath.Join(filepath.Dir(f.chrootLog), "bin", "chroot")
+	if err := os.WriteFile(chroot, []byte(hangingChrootScript), 0755); err != nil {
+		t.Fatalf("write hanging chroot: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.installer.ConfigureOpenSSL(ctx) }()
+
+	for {
+		if _, err := os.Stat(f.chrootLog + ".started"); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("ConfigureOpenSSL returned before fipsinstall ran: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ConfigureOpenSSL = %v, want the cancellation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("fipsinstall kept running after the cancellation")
+		if err := os.WriteFile(f.chrootLog+".release", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		<-done
 	}
 }
 
