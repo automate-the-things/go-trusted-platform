@@ -20,7 +20,6 @@ import (
 	"unicode"
 )
 
-// showVLANCommand returns the NX-OS command to display a specific VLAN.
 // commandLine joins the commands of one operation into one NX-OS command line.
 // A transport may run every line in a channel of its own, and configuration
 // mode and the selected interface end with the channel. NX-OS takes ";" as the
@@ -39,6 +38,7 @@ func checkCommandText(field, value string) error {
 	return nil
 }
 
+// showVLANCommand returns the NX-OS command to display a specific VLAN.
 func showVLANCommand(vlan uint16) string {
 	return fmt.Sprintf("show vlan id %d", vlan)
 }
