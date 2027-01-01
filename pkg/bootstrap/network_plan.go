@@ -136,6 +136,7 @@ func buildSwitchConfig(sc *SwitchConfig, plan *netplan.Plan) (*switchmgmt.Config
 		Host:           sc.Host,
 		User:           sc.User,
 		SSHKey:         sc.SSHKey,
+		Transport:      sc.Transport,
 		KnownHostsPath: sc.KnownHostsPath,
 		VLANs:          vlans,
 		Ports:          ports,

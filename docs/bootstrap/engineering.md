@@ -1112,6 +1112,7 @@ rather than silently ignored.
 | `switch.vendor` | string | **required** with `switch` | `cisco-nexus`, or `noop` or `memory`, which both configure nothing in this phase; anything else fails the switch phase with `switchmgmt.ErrUnsupportedVendor` |
 | `switch.host`, `switch.user`, `switch.ssh_key` | string | — | The switch's SSH address, user and private key; `cisco-nexus` requires all three |
 | `switch.known_hosts_path` | string | — | The pinned SSH host keys. **Required** for `cisco-nexus`: switch SSH fails closed without it |
+| `switch.transport` | string | `ssh` | Name of the transport that reaches the switch. `ssh` is the only one that ships; an unknown name is refused when the configuration is checked (`transport.ErrUnknownTransport`) |
 | `switch.port_assignments[]` | list | — | `{port, class, description}`; `class` is a `zone.PortClass` the plan can realise (`ErrSwitchPortClass` otherwise) |
 | `platform.domain` | string | **required** | |
 | `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment` | string | — | Injected into merged device configs, with `platform.domain`: `hostmaster`, `tenant_id` (as `tenant-id`) and `environment` replace the template's value when set. `internal_domain` joins the DNS search list and becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |

@@ -85,12 +85,25 @@ func (f *fakeTransport) Open(_ context.Context, target transport.Target) (transp
 	return f.sess, nil
 }
 
-// driverOver returns a driver of cfg whose transport is t.
+// secondName is the name the tests register a second transport by.
+const secondName = "second"
+
+// second is that transport. It is registered once for the process, as a
+// plug-in is, and opens whatever session the test gives it.
+var second = func() *fakeTransport {
+	f := &fakeTransport{}
+	if err := transport.Register(secondName, f); err != nil {
+		panic(err)
+	}
+	return f
+}()
+
+// driverOver returns a driver of cfg whose transport is carrier.
 func driverOver(cfg fabric.SwitchConfig, carrier transport.Transport) *nexusDriver {
 	return &nexusDriver{
-		config:     cfg,
-		logger:     testLogger(),
-		transports: func(string) (transport.Transport, error) { return carrier, nil },
+		config:  cfg,
+		logger:  testLogger(),
+		carrier: carrier,
 	}
 }
 
@@ -104,6 +117,54 @@ func switchConfigFor(target transport.Target) fabric.SwitchConfig {
 		SSHUser:        target.User,
 		SSHKeyPath:     target.KeyPath,
 		KnownHostsPath: target.KnownHostsPath,
+	}
+}
+
+// TestDriver_TransportByName reaches the switch over the transport its config
+// names, and the driver is the same one.
+func TestDriver_TransportByName(t *testing.T) {
+	sess := &fakeSession{}
+	second.sess, second.targets = sess, nil
+	cfg := testSwitchConfig()
+	cfg.Transport = secondName
+	drv, err := NewDriver(cfg, testLogger())
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	ctx := context.Background()
+	if err := drv.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := drv.DisablePort(ctx, fabric.PortRef{SwitchID: cfg.ID, Port: "Ethernet1/3"}); err != nil {
+		t.Fatalf("DisablePort: %v", err)
+	}
+	if err := drv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if len(second.targets) != 1 || second.targets[0].Host != cfg.MgmtIP || second.targets[0].PinOwner != cfg.ID {
+		t.Fatalf("the second transport was asked for %+v, want the one switch", second.targets)
+	}
+	want := []string{
+		"show running-config interface Ethernet1/3",
+		"configure terminal", "interface Ethernet1/3", "  shutdown", "end",
+	}
+	if !slices.Equal(sess.ran, want) {
+		t.Fatalf("the switch was sent %q, want %q", sess.ran, want)
+	}
+}
+
+// TestNewDriver_UnknownTransportRefused refuses the name when the driver is
+// made, before anything is dialed.
+func TestNewDriver_UnknownTransportRefused(t *testing.T) {
+	cfg := testSwitchConfig()
+	cfg.Transport = "carrier-pigeon"
+	drv, err := NewDriver(cfg, testLogger())
+	var unknown transport.ErrUnknownTransport
+	if !errors.As(err, &unknown) || unknown.Name != cfg.Transport {
+		t.Fatalf("NewDriver() error = %T %v, want ErrUnknownTransport", err, err)
+	}
+	if drv != nil {
+		t.Fatal("NewDriver() gave a driver with the error")
 	}
 }
 
