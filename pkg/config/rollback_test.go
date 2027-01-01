@@ -876,3 +876,70 @@ func TestReloadFromDisk_SectionGoesWithItsLastSetting(t *testing.T) {
 		})
 	}
 }
+
+// A persisted update writes the format the file is read in and records what it
+// wrote, whatever the setting config-type of the file says. A snapshot taken
+// after it holds the file as it is and can be restored.
+func TestApplySection_RecordsTheWrittenFormat(t *testing.T) {
+	for _, tc := range []struct{ name, file, readAs, content, want string }{
+		{"json file that says yaml", "config.json", "", "{\"config-type\": \"yaml\", \"a\": 1}", "{\n  \"a\": 1,\n  \"config-type\": \"yaml\",\n  \"section\": {\n    \"key\": \"value\"\n  }\n}"},
+		{"yaml file that says json", "config.yaml", "", "config-type: json\na: 1\n", "a: 1\nconfig-type: json\nsection:\n    key: value\n"},
+		{"toml file that says yaml", "config.toml", "", "a = 1\nconfig-type = 'yaml'\n", "a = 1\nconfig-type = 'yaml'\n\n[section]\nkey = 'value'\n"},
+		{"json file read as yaml", "config.json", "yaml", "{\"a\": 1}", "{\n  \"a\": 1,\n  \"section\": {\n    \"key\": \"value\"\n  }\n}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			path := filepath.Join(t.TempDir(), tc.file)
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			viper.SetConfigFile(path)
+			if tc.readAs != "" {
+				viper.SetConfigType(tc.readAs)
+			}
+			require.NoError(t, ReadConfigFile())
+			store, err := NewFileSnapshotStore(filepath.Join(t.TempDir(), "snapshots"))
+			require.NoError(t, err)
+
+			_, err = ApplySection(nil, "section", map[string]string{"key": "value"}, true)
+			require.NoError(t, err)
+			requireFile(t, path, tc.want)
+			snap, err := CaptureCurrent(store, "manual", "tester")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(snap.FileContent))
+
+			_, err = ApplySection(nil, "section", map[string]string{"key": "other"}, true)
+			require.NoError(t, err)
+			_, err = RollbackTo(store, snap.ID, "tester", nil)
+			require.NoError(t, err)
+			requireFile(t, path, tc.want)
+			assert.Equal(t, "value", viper.GetString("section.key"))
+		})
+	}
+}
+
+// Where a file cannot be exchanged, and where the exchange fails, a persisted
+// update changes neither the file nor what runs, and leaves no file beside it.
+func TestApplySection_RefusesWithoutAnExchange(t *testing.T) {
+	for name, without := range map[string]func(){
+		"system": func() { exchangeSupported = false },
+		"file system": func() {
+			exchangeFiles = func(string, string) error { return errors.ErrUnsupported }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
+			origSupported, origExchange := exchangeSupported, exchangeFiles
+			t.Cleanup(func() { exchangeSupported, exchangeFiles = origSupported, origExchange })
+			without()
+
+			_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
+			require.ErrorAs(t, err, new(ErrConfigFileNotReplaceable))
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			requireFile(t, path, "a: 1\n")
+			assert.False(t, viper.IsSet("section.key"))
+			entries, err := os.ReadDir(filepath.Dir(path))
+			require.NoError(t, err)
+			assert.Len(t, entries, 1)
+		})
+	}
+}

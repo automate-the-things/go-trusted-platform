@@ -827,8 +827,9 @@ func saveAside(name string, content []byte) (string, error) {
 // changed the configuration file while it was being replaced, or had it open for
 // writing and so could still change it. The operation was
 // completed all the same. No edit is lost: SavedAs is the file that holds it.
-// When SavedAs is empty, the edit came after the replacement, so it is in the
-// configuration file and is what was loaded.
+// When SavedAs is empty, the edit came after the replacement, so it is what the
+// configuration file holds: a rollback loaded it, and a section update runs but
+// is in the file only if the edit kept it.
 type ErrConfigFileChanged struct {
 	Path    string
 	SavedAs string
@@ -836,7 +837,7 @@ type ErrConfigFileChanged struct {
 
 func (e ErrConfigFileChanged) Error() string {
 	if e.SavedAs == "" {
-		return fmt.Sprintf("config: %s was edited just after it was replaced; the edit is in the file and was loaded", e.Path)
+		return fmt.Sprintf("config: %s was edited just after it was replaced; the file holds the edit", e.Path)
 	}
 	return fmt.Sprintf("config: %s was edited, or was open for writing, while it was being replaced; the replacement is done and the file as it was then is kept as %s", e.Path, e.SavedAs)
 }
@@ -870,8 +871,6 @@ func newSnapshotID() (string, error) {
 	return strings.ReplaceAll(ts, ".", "") + "-" + hex.EncodeToString(suffix), nil
 }
 
-// ErrSnapshotNotFound is returned when a snapshot ID has no
-// corresponding row.
 // ErrSnapshotContentInvalid is returned when a rollback is asked to restore
 // file content that does not parse or decode into the configuration. The
 // message leaves out the decoder's, which can quote a secret value; that one
@@ -889,6 +888,8 @@ func (e ErrSnapshotContentInvalid) Unwrap() error {
 	return e.cause
 }
 
+// ErrSnapshotNotFound is returned when a snapshot ID has no
+// corresponding row.
 type ErrSnapshotNotFound struct {
 	ID string
 }
