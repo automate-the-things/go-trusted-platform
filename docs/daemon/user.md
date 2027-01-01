@@ -159,21 +159,18 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   file stays as it is. Unknown and missing required keys are checked only when
   `platformd` starts.
 - **`rollback` keeps the owner, group, permissions and access ACL** of the
-  configuration file. When it cannot, it stops with an error and leaves the file
-  as it is. `platformctl config set --persist` does the same.
+  configuration file, and so does `platformctl config set --persist`.
 - **An edit made while `rollback` or `config set --persist` writes the file is not
   lost.** The command is done, and returns an error that names the file the edit is in:
   `<file>.rolled-back-<time>…`, `<file>.replaced-<time>…`, or the configuration
   file itself when the edit came last. Read it, then decide which one to keep.
-- **Both need a file that can be exchanged.** They are refused on a system other
-  than Linux and macOS, on a file system that cannot exchange two files, and when
-  the configuration file alone is mounted into a container. Mount its
-  directory instead.
-- **`rollback` keeps the current file** beside the configuration file as
-  `<file>.rolled-back-<time>`, readable only by the owner. When that name is
-  taken it adds `-2`, `-3` and so on, and never replaces an earlier copy. When it
-  cannot save the copy, it stops with an error and leaves the configuration file
-  as it is.
+  A file written in place has two limits, described [below](#how-the-file-is-written).
+- **`rollback` keeps the current file** as `<file>.rolled-back-<time>`, readable
+  only by the owner. When that name is taken it adds `-2`, `-3` and so on, and
+  never replaces an earlier copy. When it cannot save the copy, it stops with an
+  error and leaves the configuration file as it is. The copy is beside the
+  configuration file, or in `<platform-dir>/config-snapshots` when the file was
+  written in place.
 - **A snapshot and a rollback are on disk when they report success.** When a
   rollback fails only at the last step, making the replaced file durable, the
   file already has the restored content and the old configuration still runs.
@@ -185,6 +182,43 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   the snapshot and change the file by hand.
 - A listener reads its address when it starts. Restart `platformd` after a change
   to a bind host or port.
+
+### How the file is written
+
+`rollback` and `config set --persist` have two ways to write the configuration
+file. They choose by themselves.
+
+| | Exchange | In place |
+|---|---|---|
+| Used | On Linux and macOS, whenever it is possible | When the file alone is mounted into a container, the system or the file system cannot exchange two files, no file can be made beside it, or its owner, permissions or ACL cannot be given to a new file |
+| How | The new file is made beside the old one and takes its place in one step | The old content is saved in `<platform-dir>/config-snapshots`, then the same file is written over |
+| An edit made meanwhile | Always kept | Kept, except one made in the instant before the write, which is lost without a message, and one made during the write, of which a part can stay |
+| A crash leaves | The old file or the new one, whole | The old content, the new one, or a mix of both. The saved copy is complete |
+
+To get the exchange in a container, mount the directory of the configuration file
+instead of the file alone. If you mount the file alone, keep the platform
+directory on a volume that outlives the container, because the saved copy is
+there.
+
+**After a crash during a write in place, start `platformd` again.** It puts a
+partly written file back to the content from before the write, and keeps the
+partly written content as `<copy>.half-written` in
+`<platform-dir>/config-snapshots`.
+
+`platformd` finds the saved copy by its platform directory, so start it with
+`--platform-dir`. When only the configuration file sets `platform-dir`:
+
+- if the partly written file can still be read, `platformd` restores it and stops
+  with an error that says so. Start it again;
+- if it cannot be read, `platformd` stops with the parse error. Start it with
+  `--platform-dir`, or copy the newest `<file>.rolled-back-<time>` or
+  `<file>.replaced-<time>` in `<platform-dir>/config-snapshots` over the
+  configuration file by hand.
+
+When the copy could not be saved in `<platform-dir>/config-snapshots`, it is
+beside the configuration file, and you put it back by hand. When there is no safe
+place for it at all, the command is refused and the configuration file stays as it
+is.
 
 To change single keys, use `platformctl config set` ([cli.md](cli.md) §4.5).
 
