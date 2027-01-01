@@ -113,7 +113,8 @@ func (s *FileSnapshotStore) pathFor(id string) string {
 	return filepath.Join(s.root, id+".json")
 }
 
-// Put writes a snapshot to disk atomically (temp-file + rename).
+// Put writes a snapshot to disk atomically (temp-file + rename). It returns
+// nil only when the snapshot is on stable storage.
 func (s *FileSnapshotStore) Put(snap *Snapshot) error {
 	if snap == nil || snap.ID == "" {
 		return ErrInvalidSnapshotConfig{Field: "snapshot.id", Reason: "cannot be empty"}
@@ -122,14 +123,9 @@ func (s *FileSnapshotStore) Put(snap *Snapshot) error {
 	if err != nil {
 		return err
 	}
-	path := s.pathFor(snap.ID)
-	tmp := path + ".tmp"
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFile(s.pathFor(snap.ID), body, nil)
 }
 
 // Get loads a snapshot by ID. Missing returns ErrSnapshotNotFound.
@@ -355,10 +351,10 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		return preRollback.ID, &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
 	}
 	backupPath := snap.SourcePath + ".rolled-back-" + time.Now().UTC().Format("20060102T150405Z")
-	if err := replaceFile(backupPath, current, false); err != nil {
+	if err := writeFile(backupPath, current, nil); err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file aside", Err: err}
 	}
-	if err := replaceFile(snap.SourcePath, snap.FileContent, true); err != nil {
+	if err := replaceFile(snap.SourcePath, snap.FileContent); err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: err}
 	}
 	// Re-read into Viper + the app struct.
@@ -385,39 +381,72 @@ func keepAccess(f *os.File, path string) error {
 	return f.Chmod(info.Mode().Perm())
 }
 
-// replaceFile puts content at path in one step: it writes a temporary file in
-// the same directory and renames it, so path holds the old content or the new
-// one, never a part. With keep, path must exist and the new file has its
-// owner, group and permissions; without, the new file has mode 0600. A path
-// that is a symbolic link stays one; the file it names is replaced.
-func replaceFile(path string, content []byte, keep bool) error {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	} else if !errors.Is(err, os.ErrNotExist) {
+// The steps of writing a file; a test replaces one to record it or make it
+// fail.
+var (
+	syncFile   = (*os.File).Sync
+	closeFile  = (*os.File).Close
+	renameFile = os.Rename
+	syncDir    = syncDirectory
+)
+
+// syncDirectory makes the names in the directory dir durable.
+func syncDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
 		return err
 	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+// fillFile writes content to the new file f, lets setAccess (when not nil)
+// set its access, syncs it and closes it. When a step fails it removes f.
+func fillFile(f *os.File, content []byte, setAccess func(*os.File) error) error {
+	_, err := f.Write(content)
+	if err == nil && setAccess != nil {
+		err = setAccess(f)
+	}
+	if err == nil {
+		err = syncFile(f)
+	}
+	if cerr := closeFile(f); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
+}
+
+// writeFile puts content at path in one step: it writes a temporary file in
+// the same directory and renames it, so path holds the old content or the new
+// one, never a part. The file has mode 0600 unless setAccess changes it. When
+// writeFile returns nil, the file and its name are on stable storage. When only
+// the last step, the sync of the directory, fails, path holds the new content.
+func writeFile(path string, content []byte, setAccess func(*os.File) error) error {
 	// os.CreateTemp creates the file with mode 0600.
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
 	if err != nil {
 		return err
 	}
-	_, err = tmp.Write(content)
-	if err == nil && keep {
-		err = keepAccess(tmp, path)
+	if err := fillFile(tmp, content, setAccess); err != nil {
+		return err
 	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
+	if err := renameFile(tmp.Name(), path); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	return nil
+	return syncDir(filepath.Dir(path))
+}
+
+// replaceFile is writeFile for a path that exists: the new file has the access
+// of the old one. A path that is a symbolic link stays one; the file it names
+// is replaced.
+func replaceFile(path string, content []byte) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	return writeFile(path, content, func(f *os.File) error { return keepAccess(f, path) })
 }
 
 // newSnapshotID returns a short, time-ordered identifier. We use a

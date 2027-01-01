@@ -18,6 +18,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -254,4 +256,114 @@ func TestCov964DeleteExistingThenMissing(t *testing.T) {
 	if !errors.As(err, &notFound) || notFound.ID != "snap-1" {
 		t.Fatalf("Delete missing = %v, want ErrSnapshotNotFound{snap-1}", err)
 	}
+}
+
+// fileSteps records the steps of writing files, and makes the one called fail
+// fail from its failAt-th call on.
+type fileSteps struct {
+	done   []string
+	fail   string
+	failAt int
+}
+
+var errFileStep = errors.New("the step fails")
+
+// recordFileSteps replaces the steps for the length of the test.
+func recordFileSteps(t *testing.T) *fileSteps {
+	t.Helper()
+	r := &fileSteps{failAt: 1}
+	origSync, origClose, origRename, origSyncDir := syncFile, closeFile, renameFile, syncDir
+	t.Cleanup(func() {
+		syncFile, closeFile, renameFile, syncDir = origSync, origClose, origRename, origSyncDir
+	})
+	step := func(name, arg string, run func() error) error {
+		r.done = append(r.done, name+" "+arg)
+		if name == r.fail {
+			if r.failAt--; r.failAt <= 0 {
+				return errFileStep
+			}
+		}
+		return run()
+	}
+	kind := func(path string) string {
+		if filepath.Ext(path) == ".tmp" {
+			return "temporary file"
+		}
+		return path
+	}
+	syncFile = func(f *os.File) error {
+		return step("sync", kind(f.Name()), func() error { return origSync(f) })
+	}
+	closeFile = func(f *os.File) error {
+		// A file whose close fails is closed all the same.
+		err := origClose(f)
+		return step("close", kind(f.Name()), func() error { return err })
+	}
+	renameFile = func(from, to string) error {
+		return step("rename", to, func() error { return origRename(from, to) })
+	}
+	syncDir = func(dir string) error {
+		return step("sync directory", dir, func() error { return origSyncDir(dir) })
+	}
+	return r
+}
+
+// requireNoTemporaryFile fails when dir holds a file that a write left over.
+func requireNoTemporaryFile(t *testing.T, dir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	hidden, err := filepath.Glob(filepath.Join(dir, ".*.tmp"))
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	if left = append(left, hidden...); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+// Put reports success only after the file and its name are on stable storage.
+func TestFileSnapshotStore_PutSyncsBeforeItReturns(t *testing.T) {
+	store := newTestStore(t)
+	steps := recordFileSteps(t)
+	if err := store.Put(&Snapshot{ID: "abc"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	want := []string{
+		"sync temporary file",
+		"close temporary file",
+		"rename " + store.pathFor("abc"),
+		"sync directory " + store.root,
+	}
+	if !slices.Equal(steps.done, want) {
+		t.Errorf("steps = %q, want %q", steps.done, want)
+	}
+}
+
+func TestFileSnapshotStore_PutReturnsEachFailure(t *testing.T) {
+	for _, name := range []string{"sync", "close", "rename", "sync directory"} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestStore(t)
+			steps := recordFileSteps(t)
+			steps.fail = name
+			if err := store.Put(&Snapshot{ID: "abc"}); !errors.Is(err, errFileStep) {
+				t.Errorf("Put = %v, want the failure of the step", err)
+			}
+			if last := steps.done[len(steps.done)-1]; name != "sync" && !strings.HasPrefix(last, name) {
+				t.Errorf("the last step is %q, want none after %q", last, name)
+			}
+			requireNoTemporaryFile(t, store.root)
+		})
+	}
+	t.Run("create", func(t *testing.T) {
+		store := newTestStore(t)
+		if err := os.Remove(store.root); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if err := store.Put(&Snapshot{ID: "abc"}); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Put = %v, want os.ErrNotExist", err)
+		}
+	})
 }
