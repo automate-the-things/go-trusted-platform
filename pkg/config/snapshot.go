@@ -14,8 +14,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -212,35 +214,66 @@ func ReloadFromDisk(target interface{}) ([]string, error) {
 // reloadFromDisk is ReloadFromDisk without the lock; the caller holds
 // configFileMu.
 func reloadFromDisk(target interface{}) ([]string, error) {
-	if err := probeConfigFile(target); err != nil {
+	before := settingsByField(target)
+	if err := readConfigFile(target); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
-	if err := viper.ReadInConfig(); err != nil {
-		return nil, ErrReloadFailed{Cause: err}
-	}
-	recordLoadedFile()
 	if target != nil {
-		if err := unmarshalWithHooks(target); err != nil {
+		if err := decodeLive(target, before); err != nil {
 			return nil, ErrReloadFailed{Cause: err}
 		}
 	}
 	return sortedTopLevelSections(), nil
 }
 
-// probeConfigFile decodes the active config file into a fresh value of
-// target's type, so a file that does not decode is refused before Viper's
-// live state holds it. There is nothing to probe without a config file or a
-// pointer target.
-func probeConfigFile(target interface{}) error {
-	rt := reflect.TypeOf(target)
-	if rt == nil || rt.Kind() != reflect.Ptr || viper.ConfigFileUsed() == "" {
-		return nil
+// ReadConfigFile reads the active config file into Viper, as
+// viper.ReadInConfig does, and records the content it read, so that the
+// snapshot taken before a later reload holds exactly what the replaced
+// configuration was read from. platformd reads its file with it at start.
+func ReadConfigFile() error {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return readConfigFile(nil)
+}
+
+// readConfigFile is ReadConfigFile without the lock; the caller holds
+// configFileMu. The file is read once: the bytes that are probed against
+// target, the bytes Viper decodes and the recorded bytes are the same.
+func readConfigFile(target interface{}) error {
+	if viper.ConfigFileUsed() == "" {
+		// This finds the file on Viper's search path.
+		if err := viper.ReadInConfig(); err != nil {
+			return err
+		}
 	}
-	fv := viper.New()
-	fv.SetConfigFile(viper.ConfigFileUsed())
-	fv.SetConfigType(viperFormat())
-	if err := fv.ReadInConfig(); err != nil {
+	path := viper.ConfigFileUsed()
+	content, err := os.ReadFile(path)
+	if err != nil {
 		return err
+	}
+	if err := probeConfig(content, target); err != nil {
+		return err
+	}
+	if err := viper.ReadConfig(bytes.NewReader(content)); err != nil {
+		return err
+	}
+	loadedFile.path, loadedFile.content = path, content
+	return nil
+}
+
+// probeConfig parses content in the active config file's format and, when
+// target is a pointer, decodes it into a fresh value of target's type, so
+// content that does not load is refused before the file or Viper's live state
+// holds it.
+func probeConfig(content []byte, target interface{}) error {
+	fv := viper.New()
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
+		return err
+	}
+	rt := reflect.TypeOf(target)
+	if rt == nil || rt.Kind() != reflect.Ptr {
+		return nil
 	}
 	return fv.Unmarshal(reflect.New(rt.Elem()).Interface(), DecodeHook())
 }
@@ -337,41 +370,75 @@ func applySection(target interface{}, section string, values map[string]string, 
 		}
 	}
 
+	before := settingsByField(target)
 	if err := viper.MergeConfigMap(nestSectionValues(section, values)); err != nil {
 		return nil, ErrApplySectionFailed{Cause: err}
 	}
-	if persist {
-		recordLoadedFile()
-	}
 
 	if target != nil {
-		if err := unmarshalWithHooks(target); err != nil {
+		if err := decodeLive(target, before); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
 	}
 	return sortedTopLevelSections(), nil
 }
 
-// nestSectionValues turns the dotted keys "<section>.<key>" into the
-// nested map shape MergeConfigMap expects.
 // persistSectionToFile rewrites the active config file with the file's
 // own contents plus the section values. It works on a file-layer Viper,
 // not the global one, whose WriteConfig would marshal AllSettings and so
 // write every bound flag, default and environment value into the file.
 //
+// The file can hold edits that no reload has read yet. They stay in the
+// file, but they are not running, so the recorded content becomes the
+// content last loaded plus the section values, not the file as written.
+//
 // The caller holds configFileMu.
 func persistSectionToFile(section string, values map[string]string) error {
-	fv := viper.New()
-	fv.SetConfigFile(viper.ConfigFileUsed())
-	fv.SetConfigType(viperFormat())
-	if err := fv.ReadInConfig(); err != nil {
+	path := viper.ConfigFileUsed()
+	onDisk, err := os.ReadFile(path)
+	if err != nil {
 		return err
+	}
+	fv, err := configWithSection(onDisk, section, values)
+	if err != nil {
+		return err
+	}
+	var running []byte
+	if loadedFile.path == path && loadedFile.content != nil {
+		lv, err := configWithSection(loadedFile.content, section, values)
+		if err != nil {
+			return err
+		}
+		var buf bytes.Buffer
+		if err := lv.WriteConfigTo(&buf); err != nil {
+			return err
+		}
+		running = buf.Bytes()
+	}
+	fv.SetConfigFile(path)
+	if err := fv.WriteConfig(); err != nil {
+		return err
+	}
+	loadedFile.path, loadedFile.content = path, running
+	return nil
+}
+
+// configWithSection returns a Viper that holds content, in the active config
+// file's format, plus the section values, and nothing else.
+func configWithSection(content []byte, section string, values map[string]string) (*viper.Viper, error) {
+	fv := viper.New()
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
+		return nil, err
 	}
 	if err := fv.MergeConfigMap(nestSectionValues(section, values)); err != nil {
-		return err
+		return nil, err
 	}
-	return fv.WriteConfig()
+	return fv, nil
 }
+
+// nestSectionValues turns the dotted keys "<section>.<key>" into the
+// nested map shape MergeConfigMap expects.
 
 func nestSectionValues(section string, values map[string]string) map[string]interface{} {
 	root := map[string]interface{}{}

@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/spf13/viper"
@@ -51,9 +52,9 @@ type Snapshot struct {
 	Tree       map[string]interface{} `json:"tree"`
 	// FileContent is the content of the configuration file at SourcePath
 	// that a rollback restores; nil when none was recorded. It can state
-	// secrets, so it is not part of the JSON form of a snapshot: a store
-	// keeps it apart, as FileSnapshotStore does.
-	FileContent []byte `json:"-"`
+	// secrets, so it is not part of the JSON or YAML form of a snapshot: a
+	// store keeps it apart, as FileSnapshotStore does.
+	FileContent []byte `json:"-" yaml:"-"`
 }
 
 // SnapshotSummary is the listing shape (no Tree). Returned by
@@ -235,32 +236,11 @@ func (s *FileSnapshotStore) Delete(id string) error {
 }
 
 // loadedFile is the content of the config file that Viper's live state was
-// last read from. configFileMu guards it.
+// last read from, with the updates persisted since. readConfigFile and
+// persistSectionToFile keep it. configFileMu guards it.
 var loadedFile struct {
 	path    string
 	content []byte
-}
-
-// RecordLoadedFile records the content of the active config file. A caller
-// that reads the file into Viper itself calls it right after the read, so
-// that the snapshot taken before a later reload holds the content the
-// replaced configuration was read from. A file that cannot be read leaves
-// nothing recorded.
-func RecordLoadedFile() {
-	configFileMu.Lock()
-	defer configFileMu.Unlock()
-	recordLoadedFile()
-}
-
-// recordLoadedFile is RecordLoadedFile without the lock; the caller holds
-// configFileMu.
-func recordLoadedFile() {
-	loadedFile.path = viper.ConfigFileUsed()
-	content, err := os.ReadFile(loadedFile.path)
-	if err != nil {
-		content = nil
-	}
-	loadedFile.content = content
 }
 
 // CaptureCurrent snaps Viper's current AllSettings and the content of the
@@ -290,11 +270,14 @@ func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 
 // captureLoaded is captureCurrent for the moment before a reload, when the
 // file on disk is already the new one: it records the content that Viper's
-// live state was read from, or none when that is not known. The caller
-// holds configFileMu.
+// live state was read from. When that is not known it takes no snapshot, as
+// a rollback to it would be refused. The caller holds configFileMu.
 func captureLoaded(store SnapshotStore, reason, actor string) (*Snapshot, error) {
 	var content []byte
-	if path := viper.ConfigFileUsed(); path != "" && path == loadedFile.path {
+	if path := viper.ConfigFileUsed(); path != "" {
+		if path != loadedFile.path || loadedFile.content == nil {
+			return nil, ErrInvalidSnapshotConfig{Field: "snapshot.file_content", Reason: "the content the running configuration was read from is not known"}
+		}
 		content = loadedFile.content
 	}
 	return captureWith(store, reason, actor, content)
@@ -330,11 +313,13 @@ func captureWith(store SnapshotStore, reason, actor string, content []byte) (*Sn
 // representing the pre-rollback state.
 //
 // A snapshot that records no file content is refused with
-// ErrSnapshotWithoutFileContent. When the current file cannot be read or
-// saved aside, the rollback stops and the file stays as it is.
+// ErrSnapshotWithoutFileContent, and one whose content does not load into
+// target with ErrSnapshotContentInvalid. When the current file cannot be read
+// or saved aside, the rollback stops. The file stays as it is in each case.
 //
-// target is forwarded to viper.Unmarshal so the running daemon's
-// *app.App picks up the rolled-back values.
+// The running daemon's *app.App is passed as target and picks up the
+// rolled-back values; a field whose setting the restored file does not have
+// gets the value it had before that setting was loaded.
 func RollbackTo(store SnapshotStore, id string, actor string, target interface{}) (string, error) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
@@ -357,6 +342,9 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if snap.FileContent == nil {
 		return "", ErrSnapshotWithoutFileContent{ID: id}
 	}
+	if err := probeConfig(snap.FileContent, target); err != nil {
+		return "", ErrSnapshotContentInvalid{ID: id, cause: err}
+	}
 	// Capture the current state first so the rollback is undoable.
 	preRollback, err := captureCurrent(store, "pre-rollback to "+id, actor)
 	if err != nil {
@@ -367,10 +355,10 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		return preRollback.ID, &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
 	}
 	backupPath := snap.SourcePath + ".rolled-back-" + time.Now().UTC().Format("20060102T150405Z")
-	if err := replaceFile(backupPath, current); err != nil {
+	if err := replaceFile(backupPath, current, false); err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file aside", Err: err}
 	}
-	if err := replaceFile(snap.SourcePath, snap.FileContent); err != nil {
+	if err := replaceFile(snap.SourcePath, snap.FileContent, true); err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: err}
 	}
 	// Re-read into Viper + the app struct.
@@ -380,11 +368,29 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	return preRollback.ID, nil
 }
 
-// replaceFile puts content at path with mode 0600 in one step: it writes a
-// temporary file in the same directory and renames it, so path holds the old
-// content or the new one, never a part. A path that is a symbolic link stays
-// one; the file it names is replaced.
-func replaceFile(path string, content []byte) error {
+// chownFile sets the owner and group of an open file; a test replaces it.
+var chownFile = (*os.File).Chown
+
+// keepAccess gives f the owner, group and permissions of the file at path.
+func keepAccess(f *os.File, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		if err := chownFile(f, int(st.Uid), int(st.Gid)); err != nil {
+			return err
+		}
+	}
+	return f.Chmod(info.Mode().Perm())
+}
+
+// replaceFile puts content at path in one step: it writes a temporary file in
+// the same directory and renames it, so path holds the old content or the new
+// one, never a part. With keep, path must exist and the new file has its
+// owner, group and permissions; without, the new file has mode 0600. A path
+// that is a symbolic link stays one; the file it names is replaced.
+func replaceFile(path string, content []byte, keep bool) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -396,6 +402,9 @@ func replaceFile(path string, content []byte) error {
 		return err
 	}
 	_, err = tmp.Write(content)
+	if err == nil && keep {
+		err = keepAccess(tmp, path)
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -425,6 +434,23 @@ func newSnapshotID() (string, error) {
 
 // ErrSnapshotNotFound is returned when a snapshot ID has no
 // corresponding row.
+// ErrSnapshotContentInvalid is returned when a rollback is asked to restore
+// file content that does not parse or decode into the configuration. The
+// message leaves out the decoder's, which can quote a secret value; that one
+// is reachable through Unwrap.
+type ErrSnapshotContentInvalid struct {
+	ID    string
+	cause error
+}
+
+func (e ErrSnapshotContentInvalid) Error() string {
+	return "config: snapshot " + e.ID + " holds a configuration file that does not load; the configuration file is unchanged"
+}
+
+func (e ErrSnapshotContentInvalid) Unwrap() error {
+	return e.cause
+}
+
 type ErrSnapshotNotFound struct {
 	ID string
 }

@@ -2144,7 +2144,7 @@ func (app *App) initConfig(env string) error {
 	configFile := viper.ConfigFileUsed()
 	if configFile != "" {
 		// Config file was explicitly specified - read it directly
-		if err := viper.ReadInConfig(); err != nil {
+		if err := config.ReadConfigFile(); err != nil {
 			return err
 		}
 	} else {
@@ -2157,13 +2157,13 @@ func (app *App) initConfig(env string) error {
 		viper.AddConfigPath(app.ConfigDir)
 		viper.AddConfigPath(".")
 
-		if err := viper.ReadInConfig(); err != nil {
+		if err := config.ReadConfigFile(); err != nil {
 			_, ok := err.(viper.ConfigFileNotFoundError)
 			if ok {
 				// Try to load a config based on the environment flag
 				envConfig := fmt.Sprintf("config.%s", env)
 				viper.SetConfigName(envConfig)
-				if err := viper.ReadInConfig(); err != nil {
+				if err := config.ReadConfigFile(); err != nil {
 					return err
 				}
 			} else {
@@ -2171,9 +2171,6 @@ func (app *App) initConfig(env string) error {
 			}
 		}
 	}
-
-	// A snapshot taken before a later reload holds this content.
-	config.RecordLoadedFile()
 
 	// Unmarshal with TextUnmarshaler support for custom types
 	// (e.g., quicbaas.ConsistencyLevel, Environment)

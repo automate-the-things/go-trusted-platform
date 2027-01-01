@@ -14,12 +14,16 @@
 package platform
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 )
@@ -251,23 +255,45 @@ func TestGetAndDeleteSnapshot_StatusByStoreOutcome(t *testing.T) {
 // The answers about a snapshot do not carry the recorded content of the
 // configuration file.
 func TestSnapshotAnswers_LeaveOutTheFileContent(t *testing.T) {
-	store := newMemSnapshotStore()
-	store.snaps["s1"] = &tpconfig.Snapshot{
-		ID:          "s1",
-		Tree:        map[string]interface{}{"a": 1},
-		FileContent: []byte("a: 1\n"),
+	cases := []struct {
+		accept string
+		decode func([]byte, any) error
+		keys   []string
+	}{
+		{"application/json", json.Unmarshal,
+			[]string{"actor", "created_at", "id", "reason", "source_path", "tree"}},
+		{"application/yaml", yaml.Unmarshal,
+			[]string{"actor", "createdat", "id", "reason", "sourcepath", "tree"}},
 	}
-	pr, root := newMountedRouter(t)
-	pr.SetConfigReloader(&storeReloader{store: store})
+	for _, tc := range cases {
+		t.Run(tc.accept, func(t *testing.T) {
+			store := newMemSnapshotStore()
+			store.snaps["s1"] = &tpconfig.Snapshot{
+				ID: "s1", Reason: "manual", Actor: "alice", SourcePath: "/etc/config.yaml",
+				Tree:        map[string]interface{}{"a": 1},
+				FileContent: []byte("a: 1\n"),
+			}
+			pr, root := newMountedRouter(t)
+			pr.SetConfigReloader(&storeReloader{store: store})
 
-	rec := serve(root, http.MethodGet, "/api/v1/platform/config/snapshots/s1", "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
-	}
-	var got map[string]any
-	payloadOf(t, rec, &got)
-	if len(got) != 3 || got["id"] != "s1" || got["created_at"] == nil || got["tree"] == nil {
-		t.Errorf("payload = %v, want only id, created_at and tree", got)
+			rec := serve(root, http.MethodGet, "/api/v1/platform/config/snapshots/s1", "",
+				map[string]string{"Accept": tc.accept})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d (body %s)", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != tc.accept {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.accept)
+			}
+			var answer struct {
+				Payload map[string]any `json:"payload" yaml:"payload"`
+			}
+			if err := tc.decode(rec.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode: %v (body %s)", err, rec.Body.String())
+			}
+			if got := slices.Sorted(maps.Keys(answer.Payload)); !slices.Equal(got, tc.keys) {
+				t.Errorf("payload keys = %v, want %v", got, tc.keys)
+			}
+		})
 	}
 }
 
