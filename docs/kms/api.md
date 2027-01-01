@@ -325,7 +325,8 @@ optionally `algorithm` (the quicbaas.kms.v1 `KeyAlgorithm` number),
 `dek_list` takes `prefix`, `recursive`, `limit` and `cursor`. `dek_get` and
 `dek_status` take `path`; `dek_rotate` takes `path` and `background`;
 `dek_delete` takes `path`, `force` and `migrate_to`. A missing path is
-InvalidArgument before the adapter runs.
+InvalidArgument before the adapter runs. So is a number that is negative, has a
+fraction or is too large for its field; the message names the argument.
 
 **QUIC secrets subs `0x07`–`0x0B` carry the quicbaas.kms.v1 messages.** Their
 payload after the sub-opcode byte is the `SecretsManagement` request message
