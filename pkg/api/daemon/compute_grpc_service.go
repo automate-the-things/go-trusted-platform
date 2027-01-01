@@ -900,6 +900,10 @@ func (s *ComputeGRPCService) CreateContainer(ctx context.Context, req *platformv
 	}
 	if err != nil {
 		s.logger.Error(err, "Failed to create container")
+		// A VM orchestrator takes a vTPM bundle for what it creates.
+		if code, refused := vtpmRefusalCode(err); refused {
+			return nil, status.Error(code, "failed to create container: "+err.Error())
+		}
 		return nil, status.Error(codes.Internal, "failed to create container: "+err.Error())
 	}
 	if creation.AttestErr != nil {
