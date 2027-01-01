@@ -124,9 +124,9 @@ func (m *Manager) createWireGuard(ctx context.Context, config TunnelConfig) erro
 	if err := m.nl.LinkAdd(link); err != nil {
 		return &ErrTunnelCreateFailed{Name: config.Name, Cause: err}
 	}
-	created, err := m.nl.LinkByName(config.Name)
+	created, err := m.readBack(link)
 	if err != nil {
-		return &ErrTunnelCreateFailed{Name: config.Name, Cause: err}
+		return err
 	}
 	if err := ops.ConfigureDevice(config.Name, devCfg); err != nil {
 		_ = m.nl.LinkDel(created)

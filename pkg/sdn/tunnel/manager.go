@@ -441,9 +441,9 @@ func (m *Manager) createTunnel(config TunnelConfig) error {
 	}
 
 	// Retrieve the created link for subsequent operations
-	createdLink, err := m.nl.LinkByName(config.Name)
+	createdLink, err := m.readBack(link)
 	if err != nil {
-		return &ErrTunnelCreateFailed{Name: config.Name, Cause: err}
+		return err
 	}
 
 	// Set MTU
@@ -469,6 +469,25 @@ func (m *Manager) createTunnel(config TunnelConfig) error {
 	}
 
 	return nil
+}
+
+// readBack returns the link the kernel made of added. A link that is there
+// but cannot be read is deleted, so the failed start leaves none behind.
+func (m *Manager) readBack(added vnl.Link) (vnl.Link, error) {
+	name := added.Attrs().Name
+	created, err := m.nl.LinkByName(name)
+	if err == nil {
+		return created, nil
+	}
+	failed := &ErrTunnelCreateFailed{Name: name, Cause: err}
+	var gone vnl.LinkNotFoundError
+	if errors.As(err, &gone) {
+		return nil, failed
+	}
+	if err := m.nl.LinkDel(added); err != nil {
+		return nil, withRollback(failed, &ErrTunnelRemoveFailed{Name: name, Cause: err})
+	}
+	return nil, failed
 }
 
 // buildLink constructs the appropriate netlink link type for the tunnel.

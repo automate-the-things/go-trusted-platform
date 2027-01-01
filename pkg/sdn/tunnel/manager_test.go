@@ -275,6 +275,74 @@ func TestManager_EnsureTunnel_GRECarrierThatWillNotGoIsReportedWithTheFailure(t 
 	assert.Equal(t, config.Name, removeErr.Name)
 }
 
+func TestManager_EnsureTunnel_EveryFailedStepRemovesTheLink(t *testing.T) {
+	cause := errors.New("netlink failed")
+	steps := map[string]func(*mockNetlinkOps){
+		"read back": func(m *mockNetlinkOps) { m.linkByNameFn = unreadableOnceAdded(m, cause) },
+		"mtu":       func(m *mockNetlinkOps) { m.linkSetMTUFn = func(vnl.Link, int) error { return cause } },
+		"address":   func(m *mockNetlinkOps) { m.addrAddFn = func(vnl.Link, *vnl.Addr) error { return cause } },
+		"set up":    func(m *mockNetlinkOps) { m.linkSetUpFn = func(vnl.Link) error { return cause } },
+	}
+	gre6 := validGREConfig()
+	gre6.Type = TunnelTypeGRE6
+	gre6.Local, gre6.Remote = "2001:db8::1", "2001:db8::2"
+	ipip := validGREConfig()
+	ipip.Type = TunnelTypeIPIP
+	configs := map[string]TunnelConfig{"gre": validGREConfig(), "gre6": gre6, "ipip": ipip}
+
+	for kind, config := range configs {
+		for step, fail := range steps {
+			t.Run(kind+" "+step, func(t *testing.T) {
+				mock := newMockNetlinkOps()
+				fail(mock)
+				err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), config)
+
+				require.ErrorIs(t, err, cause)
+				var createErr *ErrTunnelCreateFailed
+				require.ErrorAs(t, err, &createErr)
+				assert.NotContains(t, mock.links, config.Name)
+			})
+		}
+	}
+
+	t.Run("a link that will not go is reported", func(t *testing.T) {
+		mock := newMockNetlinkOps()
+		mock.linkByNameFn = unreadableOnceAdded(mock, cause)
+		stuck := errors.New("link busy")
+		mock.linkDelFn = func(vnl.Link) error { return stuck }
+		err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), validGREConfig())
+
+		assert.ErrorIs(t, err, cause)
+		assert.ErrorIs(t, err, stuck)
+		var removeErr *ErrTunnelRemoveFailed
+		assert.ErrorAs(t, err, &removeErr)
+	})
+
+	t.Run("a link already gone is only the failed start", func(t *testing.T) {
+		mock := newMockNetlinkOps()
+		mock.linkAddFn = func(vnl.Link) error { return nil }
+		err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), validGREConfig())
+
+		var createErr *ErrTunnelCreateFailed
+		require.ErrorAs(t, err, &createErr)
+		var removeErr *ErrTunnelRemoveFailed
+		assert.False(t, errors.As(err, &removeErr))
+	})
+}
+
+// unreadableOnceAdded is a LinkByName that fails with err for a link the
+// mock holds, and finds no other.
+func unreadableOnceAdded(m *mockNetlinkOps, err error) func(string) (vnl.Link, error) {
+	return func(name string) (vnl.Link, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if _, ok := m.links[name]; ok {
+			return nil, err
+		}
+		return nil, mockLinkNotFound{}
+	}
+}
+
 func TestManager_RemoveTunnel(t *testing.T) {
 	mock := newMockNetlinkOps()
 	mgr := newManagerWithOps(testLogger(), mock)
