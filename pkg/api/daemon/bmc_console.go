@@ -172,30 +172,23 @@ func (l *liveConsoles) stop(ctx context.Context, forced <-chan struct{}, grace t
 	for _, session := range sessions {
 		session.cancel(ErrConsoleStopping{})
 	}
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		for _, session := range sessions {
-			<-session.done
+	var bound <-chan time.Time
+	for _, session := range sessions {
+		for recorded := false; !recorded; {
+			select {
+			case <-session.done:
+				recorded = true
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case <-forced:
+				// A nil channel is never ready: the grace starts once.
+				forced, bound = nil, time.After(grace)
+			case <-bound:
+				return ErrConsoleStopping{}
+			}
 		}
-	}()
-	select {
-	case <-drained:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-forced:
 	}
-	bound := time.NewTimer(grace)
-	defer bound.Stop()
-	select {
-	case <-drained:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-bound.C:
-		return ErrConsoleStopping{}
-	}
+	return nil
 }
 
 // readmit accepts sessions again after a stop.

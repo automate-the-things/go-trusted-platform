@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -347,6 +348,33 @@ func TestLiveConsoles_StopIsBounded(t *testing.T) {
 	if err := consoles.stop(t.Context(), forced, time.Millisecond); !errors.As(err, new(ErrConsoleStopping)) {
 		t.Errorf("forced stop = %v, want ErrConsoleStopping", err)
 	}
+}
+
+// A stop that gives up leaves nothing behind that waits for the sessions: the
+// bubble fails the test when one of its goroutines still waits at its end.
+func TestLiveConsoles_StopLeavesNoWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var consoles liveConsoles
+		for range 2 {
+			if _, err := consoles.begin(func(error) {}); err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if err := consoles.stop(ctx, nil, time.Hour); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("stop = %v, want DeadlineExceeded", err)
+		}
+		forced := make(chan struct{})
+		close(forced)
+		start := time.Now()
+		if err := consoles.stop(t.Context(), forced, time.Minute); !errors.As(err, new(ErrConsoleStopping)) {
+			t.Errorf("forced stop = %v, want ErrConsoleStopping", err)
+		}
+		if took := time.Since(start); took != time.Minute {
+			t.Errorf("a forced stop waited %v, want its grace of one minute", took)
+		}
+	})
 }
 
 // silentStream is a caller that has not named its machine yet.
