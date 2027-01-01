@@ -477,7 +477,18 @@ func TestInitOnlyServer_FailedStartReportsNoAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			socket, blocker := tt.socket(t.TempDir())
+			// t.TempDir would put the test's name into the path, which a unix
+			// socket path has no room for.
+			dir, err := os.MkdirTemp("", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Errorf("remove %s: %v", dir, err)
+				}
+			})
+			socket, blocker := tt.socket(dir)
 			if blocker != "" {
 				if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 					t.Fatal(err)
