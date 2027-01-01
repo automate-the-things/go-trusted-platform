@@ -498,6 +498,63 @@ func TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt(t *testing.T) {
 	}
 }
 
+// iamPolicySpecRequests builds, for each method that sends a policy
+// document, the request that carries spec.
+func iamPolicySpecRequests(spec []byte) []iamPolicyRouteCase {
+	return []iamPolicyRouteCase{
+		{
+			name:       "CreatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+			req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: "p1", SpecYaml: spec},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "UpdatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", SpecYaml: spec},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "ValidatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_ValidatePolicy_FullMethodName,
+			req:        &platformv1.ValidateIAMPolicyRequest{TenantId: "t1", SpecYaml: spec},
+			resp:       &platformv1.ValidateIAMPolicyResponse{},
+			reply:      `{"valid":true}`,
+		},
+	}
+}
+
+// TestIAMPolicySpecYAML_InvalidUTF8Refused: the document travels as a JSON
+// string, in which bytes that are not UTF-8 would be replaced, so such a
+// document is refused before anything is sent. A valid document with
+// characters outside ASCII arrives unchanged.
+func TestIAMPolicySpecYAML_InvalidUTF8Refused(t *testing.T) {
+	for _, tc := range iamPolicySpecRequests([]byte("rules: [] # caf\xe9\n")) {
+		t.Run(tc.name+" invalid", func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, tc, "spec_yaml is not valid UTF-8")
+		})
+	}
+	const doc = "rules: [] # café, 方針, \U0001F512, \u2028, \uFFFD <&>\n"
+	for _, tc := range iamPolicySpecRequests([]byte(doc)) {
+		t.Run(tc.name+" valid", func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+			if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var got string
+			if err := json.Unmarshal(rec.body["spec_yaml"], &got); err != nil {
+				t.Fatalf("spec_yaml %s is not a JSON string: %v", rec.body["spec_yaml"], err)
+			}
+			if got != doc {
+				t.Errorf("spec_yaml = %q, want %q", got, doc)
+			}
+		})
+	}
+}
+
 // TestIAMListPolicies_SendsPaginationAsLimitAndOffset: the IAM handlers read
 // pagination only from the limit and offset query parameters.
 func TestIAMListPolicies_SendsPaginationAsLimitAndOffset(t *testing.T) {

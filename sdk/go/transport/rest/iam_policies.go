@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -134,13 +135,36 @@ func (e errIAMPolicyNameNotPathSegment) Error() string {
 	return fmt.Sprintf("%s %q cannot be used as a path segment", e.field, e.name)
 }
 
+// iamPolicySpecText returns a policy document as the text the handlers read.
+// Bytes that are not UTF-8 are refused, because encoding/json would replace
+// them and the server would store another document.
+func iamPolicySpecText(spec []byte) (string, error) {
+	if !utf8.Valid(spec) {
+		return "", errIAMPolicySpecNotUTF8{}
+	}
+	return string(spec), nil
+}
+
+// errIAMPolicySpecNotUTF8 is a policy document that JSON cannot carry
+// unchanged. Callers receive it as codes.InvalidArgument.
+type errIAMPolicySpecNotUTF8 struct{}
+
+// Error implements the error interface.
+func (errIAMPolicySpecNotUTF8) Error() string {
+	return "spec_yaml is not valid UTF-8"
+}
+
 // encodeCreateIAMPolicy renders CreateIAMPolicyRequest as the handler's
 // CreatePolicyRequest, with spec_yaml as text. The tenant travels in the
 // path.
 func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]interface{}, error) {
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{
 		"name":      req.GetName(),
-		"spec_yaml": string(req.GetSpecYaml()),
+		"spec_yaml": spec,
 	}
 	if req.GetDescription() != "" {
 		body["description"] = req.GetDescription()
@@ -160,6 +184,10 @@ func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]i
 // are left out: an update changes only what the caller set. The tenant and
 // the policy name travel in the path.
 func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]interface{}, error) {
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{}
 	if req.GetDescription() != "" {
 		body["description"] = req.GetDescription()
@@ -167,8 +195,8 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 	if req.GetPriority() != 0 {
 		body["priority"] = req.GetPriority()
 	}
-	if len(req.GetSpecYaml()) > 0 {
-		body["spec_yaml"] = string(req.GetSpecYaml())
+	if spec != "" {
+		body["spec_yaml"] = spec
 	}
 	if len(req.GetLabels()) > 0 {
 		body["labels"] = req.GetLabels()
@@ -179,7 +207,11 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 // encodeValidateIAMPolicy renders ValidateIAMPolicyRequest as the handler's
 // ValidatePolicyRequest, with spec_yaml as text.
 func encodeValidateIAMPolicy(req *platformv1.ValidateIAMPolicyRequest) (map[string]interface{}, error) {
-	return map[string]interface{}{"spec_yaml": string(req.GetSpecYaml())}, nil
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"spec_yaml": spec}, nil
 }
 
 // decodeIAMPolicy decodes the bare policy the handlers answer. spec_yaml is
