@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -549,6 +550,46 @@ func TestRollbackTo_RefusesAnotherConfigurationFile(t *testing.T) {
 	requireUntouched(t, store, path, "a: 2\n")
 	requireUntouched(t, store, other, "a: 9\n")
 	assert.Equal(t, 9, viper.GetInt("a"))
+}
+
+// Every rollback keeps its own copy: one made in the same second gets another
+// name, and a file that already has the name stays.
+func TestRollbackTo_NeverReplacesACopy(t *testing.T) {
+	path, store, snap := rollbackAfterReload(t)
+	restore := rollbackTime
+	t.Cleanup(func() { rollbackTime = restore })
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	rollbackTime = func() time.Time { return at }
+	first := path + ".rolled-back-20260304T050607Z"
+	require.NoError(t, os.WriteFile(first, []byte("kept\n"), 0o600))
+
+	undo, err := RollbackTo(store, snap.ID, "tester", nil)
+	require.NoError(t, err)
+	_, err = RollbackTo(store, undo, "tester", nil)
+	require.NoError(t, err)
+
+	requireFile(t, first, "kept\n")
+	requireFile(t, first+"-2", "a: 2\n")
+	requireFile(t, first+"-3", "a: 1\n")
+	requireFile(t, path, "a: 2\n")
+}
+
+// A name that is a symbolic link is taken too: the copy is not written to
+// the file it names.
+func TestRollbackTo_TheCopyFollowsNoLink(t *testing.T) {
+	path, store, snap := rollbackAfterReload(t)
+	restore := rollbackTime
+	t.Cleanup(func() { rollbackTime = restore })
+	rollbackTime = func() time.Time { return time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC) }
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	first := path + ".rolled-back-20260304T050607Z"
+	require.NoError(t, os.Symlink(elsewhere, first))
+
+	_, err := RollbackTo(store, snap.ID, "tester", nil)
+	require.NoError(t, err)
+	_, err = os.Stat(elsewhere)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	requireFile(t, first+"-2", "a: 2\n")
 }
 
 // rollbackTarget stands in for the daemon's App.

@@ -360,8 +360,7 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err != nil {
 		return "", err
 	}
-	backupPath := snap.SourcePath + ".rolled-back-" + time.Now().UTC().Format("20060102T150405Z")
-	if err := writeFile(backupPath, current, nil); err != nil {
+	if err := saveAside(snap.SourcePath, current); err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file aside", Err: err}
 	}
 	if err := replaceFile(snap.SourcePath, snap.FileContent); err != nil {
@@ -483,6 +482,36 @@ func replaceFile(path string, content []byte) error {
 		return err
 	}
 	return writeFile(path, content, func(f *os.File) error { return keepAccess(f, path) })
+}
+
+// rollbackTime is the time in the name of a copy saved aside; a test replaces
+// it.
+var rollbackTime = time.Now
+
+// saveAside writes content to a new file <path>.rolled-back-<ts> of mode 0600.
+// When that name is taken it adds -2, -3 and so on, so it never replaces an
+// earlier copy. When saveAside returns nil, the copy is on stable storage; when
+// it fails, it leaves no copy.
+func saveAside(path string, content []byte) error {
+	base := path + ".rolled-back-" + rollbackTime().UTC().Format("20060102T150405Z")
+	name := base
+	for n := 2; ; n++ {
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			name = fmt.Sprintf("%s-%d", base, n)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := fillFile(f, content, nil); err != nil {
+			return err
+		}
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			return errors.Join(err, os.Remove(name))
+		}
+		return nil
+	}
 }
 
 // newSnapshotID returns a short, time-ordered identifier. We use a
