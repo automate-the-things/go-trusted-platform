@@ -28,6 +28,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // RMCP header constants per IPMI 2.0 spec section 13.1.
@@ -44,7 +46,7 @@ const (
 
 	// Payload types per Table 13-16.
 	payloadTypeIPMI            = 0x00
-	payloadTypeSOL             = 0x01
+	payloadTypeSOL             = rmcpwire.PayloadTypeSOL
 	payloadTypeOpenSessionReq  = 0x10
 	payloadTypeOpenSessionResp = 0x11
 	payloadTypeRAKP1           = 0x12
@@ -97,7 +99,7 @@ const (
 // IPMI command codes.
 const (
 	cmdGetDeviceID          = 0x01
-	cmdGetAuthCapabilities  = 0x38
+	cmdGetAuthCapabilities  = rmcpwire.CmdGetAuthCapabilities
 	cmdSetSessionPrivilege  = 0x3B
 	cmdCloseSession         = 0x3C
 	cmdChassisStatus        = 0x01

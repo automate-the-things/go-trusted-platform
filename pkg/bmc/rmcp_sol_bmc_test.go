@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // solTestTimeout bounds every socket read in these tests. The receive loop
@@ -319,7 +321,7 @@ func TestSOLSession_DeactivateOfAnEndedPayloadSucceeds(t *testing.T) {
 // A packet that only looks like the answer must not say that the console is
 // free: the BMC can still hold it.
 func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
-	negotiated := SessionEnvelopeParams{
+	negotiated := rmcpwire.Params{
 		CryptoAlgo:    cryptoAlgoAESCBC128,
 		IntegrityAlgo: integrityAlgoHMACSHA1_96,
 		PeerID:        testSOLSessionID,
@@ -328,13 +330,13 @@ func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
 	}
 	// last is the number of the last packet the console took.
 	const last = 100
-	answer := func(t *testing.T, change func(*SessionEnvelopeParams), after uint32, cmd, completion byte) []byte {
+	answer := func(t *testing.T, change func(*rmcpwire.Params), after uint32, cmd, completion byte) []byte {
 		t.Helper()
 		params := negotiated
 		if change != nil {
 			change(&params)
 		}
-		controller := NewSessionEnvelope(params)
+		controller := newSimEnvelope(params)
 		controller.session.clientSeqNum.Store(after)
 		packet, err := controller.WrapIPMI(solIPMIMessage(cmd, completion, nil))
 		if err != nil {
@@ -344,17 +346,17 @@ func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		change func(*SessionEnvelopeParams)
+		change func(*rmcpwire.Params)
 		after  uint32
 		cmd    byte
 	}{
-		{"another session", func(p *SessionEnvelopeParams) { p.PeerID++ }, last, cmdDeactivatePayload},
-		{"no protection", func(p *SessionEnvelopeParams) {
+		{"another session", func(p *rmcpwire.Params) { p.PeerID++ }, last, cmdDeactivatePayload},
+		{"no protection", func(p *rmcpwire.Params) {
 			p.CryptoAlgo, p.IntegrityAlgo = cryptoAlgoNone, integrityAlgoNone
 		}, last, cmdDeactivatePayload},
-		{"no integrity", func(p *SessionEnvelopeParams) { p.IntegrityAlgo = integrityAlgoNone }, last, cmdDeactivatePayload},
-		{"no confidentiality", func(p *SessionEnvelopeParams) { p.CryptoAlgo = cryptoAlgoNone }, last, cmdDeactivatePayload},
-		{"wrong integrity key", func(p *SessionEnvelopeParams) { p.K1 = p.K2 }, last, cmdDeactivatePayload},
+		{"no integrity", func(p *rmcpwire.Params) { p.IntegrityAlgo = integrityAlgoNone }, last, cmdDeactivatePayload},
+		{"no confidentiality", func(p *rmcpwire.Params) { p.CryptoAlgo = cryptoAlgoNone }, last, cmdDeactivatePayload},
+		{"wrong integrity key", func(p *rmcpwire.Params) { p.K1 = p.K2 }, last, cmdDeactivatePayload},
 		{"an old packet", nil, last - 1, cmdDeactivatePayload},
 		{"another command", nil, last, cmdCloseSession},
 	} {

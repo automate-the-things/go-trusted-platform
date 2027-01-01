@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 const (
@@ -32,8 +33,8 @@ var (
 )
 
 // params are the parameters of one end of the session id.
-func params(id uint32) bmc.SessionEnvelopeParams {
-	return bmc.SessionEnvelopeParams{
+func params(id uint32) rmcpwire.Params {
+	return rmcpwire.Params{
 		CryptoAlgo: bmc.CryptoAlgoAESCBC128, IntegrityAlgo: bmc.IntegrityAlgoHMACSHA256_128,
 		LocalID: id, PeerID: id, K1: consoleK1, K2: consoleK2,
 	}
@@ -48,7 +49,7 @@ func consoleSim(t *testing.T) *Simulator {
 		t.Fatalf("New: %v", err)
 	}
 	for _, id := range []uint32{ownerSession, otherSession} {
-		sim.sessions[id] = &session{bmcSessionID: id, clientSessionID: id, envelope: bmc.NewSessionEnvelope(params(id))}
+		sim.sessions[id] = &session{bmcSessionID: id, clientSessionID: id, envelope: rmcpwire.NewEnvelope(params(id))}
 	}
 	return sim
 }
@@ -59,7 +60,7 @@ func reply(t *testing.T, sessionID uint32, packet []byte) []byte {
 	if packet == nil {
 		return nil
 	}
-	plain, _, err := bmc.NewSessionEnvelope(params(sessionID)).Open(packet)
+	plain, _, err := rmcpwire.NewEnvelope(params(sessionID)).Open(packet)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -67,10 +68,10 @@ func reply(t *testing.T, sessionID uint32, packet []byte) []byte {
 }
 
 // commandPacket is one App command in the envelope p describes.
-func commandPacket(t *testing.T, p bmc.SessionEnvelopeParams, cmd byte) []byte {
+func commandPacket(t *testing.T, p rmcpwire.Params, cmd byte) []byte {
 	t.Helper()
-	packet, err := bmc.NewSessionEnvelope(p).WrapIPMI(
-		[]byte{0x20, bmc.NetFnApp << 2, 0, 0x81, 0, cmd, bmc.PayloadTypeSOL, 1, 0, 0, 0, 0, 0})
+	packet, err := rmcpwire.NewEnvelope(p).WrapIPMI(
+		[]byte{0x20, bmc.NetFnApp << 2, 0, 0x81, 0, cmd, rmcpwire.PayloadTypeSOL, 1, 0, 0, 0, 0, 0})
 	if err != nil {
 		t.Fatalf("WrapIPMI: %v", err)
 	}
@@ -78,9 +79,9 @@ func commandPacket(t *testing.T, p bmc.SessionEnvelopeParams, cmd byte) []byte {
 }
 
 // typedPacket is one console packet in the envelope p describes.
-func typedPacket(t *testing.T, p bmc.SessionEnvelopeParams, seq byte, chars string) []byte {
+func typedPacket(t *testing.T, p rmcpwire.Params, seq byte, chars string) []byte {
 	t.Helper()
-	packet, err := bmc.NewSessionEnvelope(p).WrapSOL(append([]byte{seq, 0, 0, 0}, chars...))
+	packet, err := rmcpwire.NewEnvelope(p).WrapSOL(append([]byte{seq, 0, 0, 0}, chars...))
 	if err != nil {
 		t.Fatalf("WrapSOL: %v", err)
 	}
@@ -108,29 +109,29 @@ func typed(t *testing.T, sim *Simulator, sessionID uint32, seq byte, chars strin
 func TestConsole_TakesOnlyProtectedPackets(t *testing.T) {
 	for _, forgery := range []struct {
 		name   string
-		change func(*bmc.SessionEnvelopeParams)
+		change func(*rmcpwire.Params)
 	}{
-		{"no protection", func(p *bmc.SessionEnvelopeParams) {
+		{"no protection", func(p *rmcpwire.Params) {
 			p.CryptoAlgo, p.IntegrityAlgo = bmc.CryptoAlgoNone, bmc.IntegrityAlgoNone
 		}},
-		{"no integrity", func(p *bmc.SessionEnvelopeParams) { p.IntegrityAlgo = bmc.IntegrityAlgoNone }},
-		{"no confidentiality", func(p *bmc.SessionEnvelopeParams) { p.CryptoAlgo = bmc.CryptoAlgoNone }},
-		{"wrong integrity key", func(p *bmc.SessionEnvelopeParams) { p.K1 = consoleK2 }},
-		{"unknown session", func(p *bmc.SessionEnvelopeParams) { p.PeerID = otherSession + 1 }},
+		{"no integrity", func(p *rmcpwire.Params) { p.IntegrityAlgo = bmc.IntegrityAlgoNone }},
+		{"no confidentiality", func(p *rmcpwire.Params) { p.CryptoAlgo = bmc.CryptoAlgoNone }},
+		{"wrong integrity key", func(p *rmcpwire.Params) { p.K1 = consoleK2 }},
+		{"unknown session", func(p *rmcpwire.Params) { p.PeerID = otherSession + 1 }},
 	} {
 		t.Run(forgery.name, func(t *testing.T) {
 			forged := params(ownerSession)
 			forgery.change(&forged)
 
 			sim := consoleSim(t)
-			if got := sim.handlePacket(commandPacket(t, forged, bmc.CmdActivatePayload)); got != nil || sim.console.active {
+			if got := sim.handlePacket(commandPacket(t, forged, rmcpwire.CmdActivatePayload)); got != nil || sim.console.active {
 				t.Fatalf("Activate Payload was answered with %x, console active %t", got, sim.console.active)
 			}
-			if code := command(t, sim, ownerSession, bmc.CmdActivatePayload); code != ccSuccess {
+			if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 				t.Fatalf("Activate Payload of the owner = %#x", code)
 			}
 			for _, packet := range [][]byte{
-				commandPacket(t, forged, bmc.CmdDeactivatePayload),
+				commandPacket(t, forged, rmcpwire.CmdDeactivatePayload),
 				commandPacket(t, forged, bmc.CmdCloseSession),
 				typedPacket(t, forged, 1, "evil"),
 			} {
@@ -174,7 +175,7 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 		if sess.k1 == nil {
 			p.K1, p.K2 = consoleK1, consoleK2
 		}
-		if got := sim.handlePacket(commandPacket(t, p, bmc.CmdActivatePayload)); got != nil || sim.console.active {
+		if got := sim.handlePacket(commandPacket(t, p, rmcpwire.CmdActivatePayload)); got != nil || sim.console.active {
 			t.Fatalf("%s: Activate Payload was answered with %x, console active %t", step, got, sim.console.active)
 		}
 	}
@@ -193,16 +194,16 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 
 func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
 	sim := consoleSim(t)
-	if code := command(t, sim, ownerSession, bmc.CmdActivatePayload); code != ccSuccess {
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
-	if code := command(t, sim, otherSession, bmc.CmdActivatePayload); code != ccPayloadActive {
+	if code := command(t, sim, otherSession, rmcpwire.CmdActivatePayload); code != ccPayloadActive {
 		t.Errorf("Activate Payload of another session = %#x, want %#x", code, ccPayloadActive)
 	}
 	if got := typed(t, sim, otherSession, 1, "x"); got != nil {
 		t.Errorf("another session's packet was answered with %x", got)
 	}
-	if code := command(t, sim, otherSession, bmc.CmdDeactivatePayload); code != ccPayloadInactive {
+	if code := command(t, sim, otherSession, rmcpwire.CmdDeactivatePayload); code != ccPayloadInactive {
 		t.Errorf("Deactivate Payload of another session = %#x, want %#x", code, ccPayloadInactive)
 	}
 	// Another session's end leaves the console open.
@@ -212,27 +213,27 @@ func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
 	if got := typed(t, sim, ownerSession, 1, "x"); string(got) != string([]byte{1, 1, 1, 0, 'x'}) {
 		t.Errorf("the owner's packet was answered with %x", got)
 	}
-	if code := command(t, sim, ownerSession, bmc.CmdDeactivatePayload); code != ccSuccess {
+	if code := command(t, sim, ownerSession, rmcpwire.CmdDeactivatePayload); code != ccSuccess {
 		t.Errorf("Deactivate Payload of the owner = %#x", code)
 	}
 }
 
 func TestConsole_ReleasedWhenItsSessionCloses(t *testing.T) {
 	sim := consoleSim(t)
-	if code := command(t, sim, ownerSession, bmc.CmdActivatePayload); code != ccSuccess {
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
 	if code := command(t, sim, ownerSession, bmc.CmdCloseSession); code != ccSuccess {
 		t.Fatalf("Close Session = %#x", code)
 	}
-	if code := command(t, sim, otherSession, bmc.CmdActivatePayload); code != ccSuccess {
+	if code := command(t, sim, otherSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Errorf("Activate Payload after the owner's session closed = %#x", code)
 	}
 }
 
 func TestConsole_ChecksTheSequence(t *testing.T) {
 	sim := consoleSim(t)
-	if code := command(t, sim, ownerSession, bmc.CmdActivatePayload); code != ccSuccess {
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
 	for i := range 2 * solMaxSequence {

@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // ConsoleBreakEcho is what the console sends back for a serial break.
@@ -50,8 +51,8 @@ type consoleState struct {
 }
 
 func (s *Simulator) registerConsoleHandlers() {
-	s.handlers[ipmiKey{bmc.NetFnApp, bmc.CmdActivatePayload}] = s.activateConsole
-	s.handlers[ipmiKey{bmc.NetFnApp, bmc.CmdDeactivatePayload}] = s.deactivateConsole
+	s.handlers[ipmiKey{bmc.NetFnApp, rmcpwire.CmdActivatePayload}] = s.activateConsole
+	s.handlers[ipmiKey{bmc.NetFnApp, rmcpwire.CmdDeactivatePayload}] = s.deactivateConsole
 }
 
 // activateConsole answers Activate Payload. The console has one session.

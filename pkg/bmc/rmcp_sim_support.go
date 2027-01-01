@@ -13,7 +13,11 @@
 
 package bmc
 
-import "log/slog"
+import (
+	"log/slog"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
+)
 
 // Exported re-exports of the unexported RMCP+ wire constants so the
 // simulator package (pkg/bmc/rmcpsim) can speak the same
@@ -24,7 +28,6 @@ const (
 	RMCPClassIPMI = rmcpClassIPMI
 
 	PayloadTypeIPMI            = payloadTypeIPMI
-	PayloadTypeSOL             = payloadTypeSOL
 	PayloadTypeOpenSessionReq  = payloadTypeOpenSessionReq
 	PayloadTypeOpenSessionResp = payloadTypeOpenSessionResp
 	PayloadTypeRAKP1           = payloadTypeRAKP1
@@ -49,16 +52,12 @@ const (
 	NetFnStorage = netFnStorage
 
 	CmdGetDeviceID          = cmdGetDeviceID
-	CmdGetAuthCapabilities  = cmdGetAuthCapabilities
 	CmdSetSessionPrivilege  = cmdSetSessionPrivilege
 	CmdCloseSession         = cmdCloseSession
 	CmdChassisStatus        = cmdChassisStatus
 	CmdChassisControl       = cmdChassisControl
 	CmdGetSystemBootOptions = cmdGetSystemBootOptions
 	CmdSetSystemBootOptions = cmdSetSystemBootOptions
-
-	CmdActivatePayload   = cmdActivatePayload
-	CmdDeactivatePayload = cmdDeactivatePayload
 
 	CmdSetUserAccess   = cmdSetUserAccess
 	CmdGetUserAccess   = cmdGetUserAccess
@@ -96,35 +95,42 @@ func IPMIChecksum(data []byte) byte {
 	return ipmiChecksum(data)
 }
 
-// SessionEnvelopeParams is what the two ends of an RMCP+ session agreed on.
-type SessionEnvelopeParams struct {
-	// CryptoAlgo and IntegrityAlgo are the negotiated algorithms.
-	CryptoAlgo    uint8
-	IntegrityAlgo uint8
-	// LocalID is the session ID of packets to this end, PeerID the one of
-	// packets from it (IPMI 2.0 Table 13-8).
-	LocalID uint32
-	PeerID  uint32
-	// K1 is the integrity key and K2 the confidentiality key.
-	K1, K2 []byte
-	// Logger defaults to slog.Default() when nil.
-	Logger *slog.Logger
+// DecryptSessionPayload decrypts an authenticated, AES-CBC-128 encrypted
+// IPMI payload using the supplied K2 key. Returns the plaintext IPMI
+// message bytes. It checks neither the session nor the integrity of a packet.
+func DecryptSessionPayload(cryptoAlgo uint8, k2, data []byte) ([]byte, error) {
+	s := &rmcpSession{cryptoAlgo: cryptoAlgo, k2: k2}
+	return s.decryptPayload(data)
 }
 
-// SessionEnvelope opens and wraps the packets of one end of an established
-// RMCP+ session with the code of the client, so that pkg/bmc/rmcpsim speaks
-// the same wire protocol. It numbers the packets it wraps in order.
-type SessionEnvelope struct {
+// WrapSessionPayload wraps a raw IPMI response in an RMCP+ session
+// envelope with the negotiated confidentiality + integrity algorithms.
+// The clientSessionID parameter is the BMC's peer session ID -- the
+// value placed in the outgoing session header per IPMI 2.0 Table 13-8.
+// Every packet has session sequence number 1.
+func WrapSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32, k1, k2, ipmiMsg []byte, logger *slog.Logger) ([]byte, error) {
+	return newSimEnvelope(rmcpwire.Params{
+		CryptoAlgo: cryptoAlgo, IntegrityAlgo: integrityAlgo, PeerID: clientSessionID, K1: k1, K2: k2, Logger: logger,
+	}).WrapIPMI(ipmiMsg)
+}
+
+func init() {
+	rmcpwire.Register(func(p rmcpwire.Params) rmcpwire.Envelope { return newSimEnvelope(p) })
+}
+
+// simEnvelope is the rmcpwire.Envelope of the simulator: the code of the
+// client, so that pkg/bmc/rmcpsim speaks the same wire protocol.
+type simEnvelope struct {
 	session *rmcpSession
 }
 
-// NewSessionEnvelope returns the envelope of one end of a session.
-func NewSessionEnvelope(p SessionEnvelopeParams) *SessionEnvelope {
+// newSimEnvelope returns the envelope of one end of a session.
+func newSimEnvelope(p rmcpwire.Params) *simEnvelope {
 	logger := p.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &SessionEnvelope{session: &rmcpSession{
+	return &simEnvelope{session: &rmcpSession{
 		cryptoAlgo:      p.CryptoAlgo,
 		integrityAlgo:   p.IntegrityAlgo,
 		clientSessionID: p.LocalID,
@@ -135,19 +141,14 @@ func NewSessionEnvelope(p SessionEnvelopeParams) *SessionEnvelope {
 	}}
 }
 
-// Open returns the payload and the payload type of a packet to this end. It
-// refuses a packet of another session, one without the negotiated protection
-// and one whose integrity check fails.
-func (e *SessionEnvelope) Open(packet []byte) (payload []byte, payloadType byte, err error) {
+func (e *simEnvelope) Open(packet []byte) (payload []byte, payloadType byte, err error) {
 	return e.session.openPacket(packet)
 }
 
-// WrapIPMI wraps an IPMI message for the other end.
-func (e *SessionEnvelope) WrapIPMI(ipmiMsg []byte) ([]byte, error) {
+func (e *simEnvelope) WrapIPMI(ipmiMsg []byte) ([]byte, error) {
 	return e.session.wrapPayload(ipmiMsg)
 }
 
-// WrapSOL wraps a Serial Over LAN packet for the other end.
-func (e *SessionEnvelope) WrapSOL(solPacket []byte) ([]byte, error) {
+func (e *simEnvelope) WrapSOL(solPacket []byte) ([]byte, error) {
 	return e.session.wrapSOLPayload(solPacket)
 }

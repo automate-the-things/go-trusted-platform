@@ -24,12 +24,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // IPMI command codes for SOL payload activation.
 const (
-	cmdActivatePayload   = 0x48
-	cmdDeactivatePayload = 0x49
+	cmdActivatePayload   = rmcpwire.CmdActivatePayload
+	cmdDeactivatePayload = rmcpwire.CmdDeactivatePayload
 )
 
 // SOL payload constants.

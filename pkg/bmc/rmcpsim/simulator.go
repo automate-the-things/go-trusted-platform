@@ -64,6 +64,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // Options controls simulator construction.
@@ -138,7 +139,7 @@ type session struct {
 	rakp3Code []byte
 	// envelope opens and wraps the packets of the session. It is nil until
 	// the client has proved the password, and no command is taken before.
-	envelope *bmc.SessionEnvelope
+	envelope rmcpwire.Envelope
 }
 
 // Simulator is a minimal IPMI 2.0 RMCP+ BMC simulator bound to a UDP
@@ -337,7 +338,7 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 		return s.handleRAKP3(packet)
 	case bmc.PayloadTypeIPMI:
 		return s.handleIPMI(packet)
-	case bmc.PayloadTypeSOL:
+	case rmcpwire.PayloadTypeSOL:
 		return s.handleSOL(packet)
 	default:
 		s.logger.Debug("rmcpsim: unknown payload type", "type", payloadType)
@@ -359,7 +360,7 @@ func isAuthCapabilitiesRequest(packet []byte) bool {
 	return len(packet) == ipmi15RequestSize &&
 		packet[ipmi15AuthTypeOffset] == 0 &&
 		packet[ipmi15HeaderSize+1] == bmc.NetFnApp<<2 &&
-		packet[ipmi15HeaderSize+5] == bmc.CmdGetAuthCapabilities
+		packet[ipmi15HeaderSize+5] == rmcpwire.CmdGetAuthCapabilities
 }
 
 // authCapabilitiesResponse says that the BMC takes IPMI 2.0 sessions (IPMI 2.0
@@ -367,7 +368,7 @@ func isAuthCapabilitiesRequest(packet []byte) bool {
 func authCapabilitiesResponse() []byte {
 	msg := []byte{
 		0x81, (bmc.NetFnApp + 1) << 2, 0, // rqAddr, netFn, checksum
-		0x20, 0, bmc.CmdGetAuthCapabilities, ccSuccess, // rsAddr, rsSeq, command, completion code
+		0x20, 0, rmcpwire.CmdGetAuthCapabilities, ccSuccess, // rsAddr, rsSeq, command, completion code
 		0x01, 0x80, 0x04, 0x02, // channel, IPMI 2.0 extended data, named users, IPMI 2.0
 		0, 0, 0, 0, // OEM ID and data
 		0, // checksum
@@ -625,7 +626,7 @@ func (s *Simulator) handleRAKP3(packet []byte) []byte {
 	sik := sess.sik
 	proved := sess.rakp3Code != nil && hmac.Equal(sess.rakp3Code, payload[8:])
 	if proved && sess.envelope == nil {
-		sess.envelope = bmc.NewSessionEnvelope(bmc.SessionEnvelopeParams{
+		sess.envelope = rmcpwire.NewEnvelope(rmcpwire.Params{
 			CryptoAlgo:    sess.cryptoAlgo,
 			IntegrityAlgo: sess.integrityAlgo,
 			LocalID:       bmcSessionID,
@@ -682,7 +683,7 @@ func (s *Simulator) openPacket(packet []byte) (sess *session, payload []byte, ok
 	bmcSessionID := binary.LittleEndian.Uint32(packet[6:10])
 	s.sessMu.Lock()
 	sess = s.sessions[bmcSessionID]
-	var envelope *bmc.SessionEnvelope
+	var envelope rmcpwire.Envelope
 	if sess != nil {
 		envelope = sess.envelope
 	}
