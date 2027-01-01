@@ -397,10 +397,13 @@ var selectionRunsOn = map[string]string{
 	"integration":       selectionDocker,
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
-	"signatures":        selectionRunner,
-	"template-harness":  hostedRunner,   // v1.78: hosted on every event
-	"gitleaks":          gitleaksRunsOn, // v1.80, v1.89.1: hosted on github.com
-	"ci-gate":           selectionGate,
+	// #3451: each leg builds in the toolchain image, the comparison does not.
+	"reproducible-build":   selectionDocker,
+	"reproducible-compare": selectionRunner,
+	"signatures":           selectionRunner,
+	"template-harness":     hostedRunner,   // v1.78: hosted on every event
+	"gitleaks":             gitleaksRunsOn, // v1.80, v1.89.1: hosted on github.com
+	"ci-gate":              selectionGate,
 	// ci-template v1.85 (#3026): the toolchain image is built once, and the
 	// integration image published, on a hosted runner on github.com.
 	"toolchain":                 hostedRunner,
