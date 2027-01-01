@@ -20,6 +20,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -498,6 +500,52 @@ func TestSendSOLMessage_Errors(t *testing.T) {
 			t.Fatalf("err = %v, want ErrUDPSend", err)
 		}
 	})
+}
+
+// numberedConn records the session sequence numbers in the order of the writes.
+type numberedConn struct {
+	net.Conn
+	numbers []uint32
+}
+
+// SetWriteDeadline comes between the numbering of a packet and its write, and
+// lets another sender run there.
+func (*numberedConn) SetWriteDeadline(time.Time) error {
+	runtime.Gosched()
+	return nil
+}
+
+func (c *numberedConn) Write(packet []byte) (int, error) {
+	c.numbers = append(c.numbers, binary.LittleEndian.Uint32(packet[10:14]))
+	return len(packet), nil
+}
+
+// The writer and the receive loop send at the same time. The BMC drops a packet
+// that arrives after its successor, so they leave in the order of their numbers.
+func TestSendSOLMessage_KeepsTheOrderOfTheNumbers(t *testing.T) {
+	s := newTestSOLSession(t)
+	conn := &numberedConn{}
+	s.conn = conn
+	const senders, packets = 4, 500
+	var sending sync.WaitGroup
+	for range senders {
+		sending.Go(func() {
+			for range packets {
+				if err := s.sendSOLMessage([]byte{0, 0, 0, 0}); err != nil {
+					t.Errorf("sendSOLMessage: %v", err)
+				}
+			}
+		})
+	}
+	sending.Wait()
+	if len(conn.numbers) != senders*packets {
+		t.Fatalf("%d packets were sent, want %d", len(conn.numbers), senders*packets)
+	}
+	for i, number := range conn.numbers {
+		if number != uint32(i+1) {
+			t.Fatalf("packet %d left with number %d", i+1, number)
+		}
+	}
 }
 
 func isProtectionMismatch(err error) bool {

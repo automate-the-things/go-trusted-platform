@@ -142,7 +142,7 @@ func newSimEnvelope(p rmcpwire.Params) *simEnvelope {
 }
 
 func (e *simEnvelope) Open(packet []byte) (payload []byte, payloadType byte, err error) {
-	return e.session.openPacket(packet)
+	return e.session.acceptPacket(packet)
 }
 
 func (e *simEnvelope) WrapIPMI(ipmiMsg []byte) ([]byte, error) {

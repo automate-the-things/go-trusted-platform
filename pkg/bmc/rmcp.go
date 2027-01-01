@@ -167,6 +167,10 @@ type rmcpSession struct {
 	// one reader touches it: its receive loop, then its Deactivate.
 	inboundSeq uint32
 
+	// solSendMu keeps the packets of the console in the order of their
+	// numbers, from the numbering to the socket.
+	solSendMu sync.Mutex
+
 	// RAKP state
 	clientRand [16]byte
 	bmcRand    [16]byte

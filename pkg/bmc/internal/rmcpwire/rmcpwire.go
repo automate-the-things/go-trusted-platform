@@ -50,7 +50,8 @@ type Params struct {
 type Envelope interface {
 	// Open returns the payload and the payload type of a packet to this end.
 	// It refuses a packet of another session, one without the negotiated
-	// protection and one whose integrity check fails.
+	// protection, one whose integrity check fails, and one that is not newer
+	// than the last it returned.
 	Open(packet []byte) (payload []byte, payloadType byte, err error)
 	// WrapIPMI wraps an IPMI message for the other end.
 	WrapIPMI(ipmiMsg []byte) ([]byte, error)

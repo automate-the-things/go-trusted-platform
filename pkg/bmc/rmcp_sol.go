@@ -823,7 +823,9 @@ func (s *rmcpSession) rebindForSOL(newPort uint16) error {
 	return nil
 }
 
-// sendSOLMessage sends a SOL data packet over the encrypted RMCP+ session.
+// sendSOLMessage sends a SOL data packet over the encrypted RMCP+ session. The
+// writer and the receive loop both send; the packets leave in the order of
+// their session sequence numbers, because the BMC drops one that is late.
 func (s *rmcpSession) sendSOLMessage(solData []byte) error {
 	if s.conn == nil {
 		return ErrSessionClosed{}
@@ -832,6 +834,8 @@ func (s *rmcpSession) sendSOLMessage(solData []byte) error {
 		return ErrSessionClosed{}
 	}
 
+	s.solSendMu.Lock()
+	defer s.solSendMu.Unlock()
 	packet, err := s.wrapSOLPayload(solData)
 	if err != nil {
 		return err
@@ -881,10 +885,10 @@ func (s *rmcpSession) readPacket(deadline time.Time) ([]byte, error) {
 	return buf[:n], nil
 }
 
-// acceptPacket opens a packet of the BMC and refuses one that is not newer than
-// the last it took. The BMC numbers the packets of a session in order, so an
-// answer that the network held back or delivered twice cannot pass for the
-// answer to later input, whose 4-bit sequence number comes round again.
+// acceptPacket opens a packet of the other end and refuses one that is not
+// newer than the last it took. Each end numbers the packets of a session in
+// order, so an answer that the network held back or delivered twice cannot pass
+// for the answer to later input, whose 4-bit sequence number comes round again.
 func (s *rmcpSession) acceptPacket(resp []byte) ([]byte, byte, error) {
 	payload, payloadType, err := s.openPacket(resp)
 	if err != nil {

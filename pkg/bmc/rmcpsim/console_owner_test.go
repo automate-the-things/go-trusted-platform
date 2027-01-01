@@ -40,37 +40,45 @@ func params(id uint32) rmcpwire.Params {
 	}
 }
 
-// consoleSim returns a simulator with two sessions signed in and no socket.
-func consoleSim(t *testing.T) *Simulator {
+// consoleSim is a simulator with two sessions signed in and no socket, and the
+// client's end of each. An end numbers its packets for as long as it lives.
+type consoleSim struct {
+	*Simulator
+	clients map[uint32]rmcpwire.Envelope
+}
+
+func newConsoleSim(t *testing.T) *consoleSim {
 	t.Helper()
 	// The FIPS build refuses HMAC-SHA1, and a password under 14 bytes as an HMAC key.
 	sim, err := New(Options{Addr: "127.0.0.1:0", Username: "admin", Password: "rmcpsim-password"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	clients := make(map[uint32]rmcpwire.Envelope)
 	for _, id := range []uint32{ownerSession, otherSession} {
 		sim.sessions[id] = &session{bmcSessionID: id, clientSessionID: id, envelope: rmcpwire.NewEnvelope(params(id))}
+		clients[id] = rmcpwire.NewEnvelope(params(id))
 	}
-	return sim
+	return &consoleSim{Simulator: sim, clients: clients}
 }
 
 // reply opens an answer of the simulator to the session.
-func reply(t *testing.T, sessionID uint32, packet []byte) []byte {
+func reply(t *testing.T, sim *consoleSim, sessionID uint32, packet []byte) []byte {
 	t.Helper()
 	if packet == nil {
 		return nil
 	}
-	plain, _, err := rmcpwire.NewEnvelope(params(sessionID)).Open(packet)
+	plain, _, err := sim.clients[sessionID].Open(packet)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	return plain
 }
 
-// commandPacket is one App command in the envelope p describes.
-func commandPacket(t *testing.T, p rmcpwire.Params, cmd byte) []byte {
+// commandPacket is one App command from client.
+func commandPacket(t *testing.T, client rmcpwire.Envelope, cmd byte) []byte {
 	t.Helper()
-	packet, err := rmcpwire.NewEnvelope(p).WrapIPMI(
+	packet, err := client.WrapIPMI(
 		[]byte{0x20, bmc.NetFnApp << 2, 0, 0x81, 0, cmd, rmcpwire.PayloadTypeSOL, 1, 0, 0, 0, 0, 0})
 	if err != nil {
 		t.Fatalf("WrapIPMI: %v", err)
@@ -78,10 +86,10 @@ func commandPacket(t *testing.T, p rmcpwire.Params, cmd byte) []byte {
 	return packet
 }
 
-// typedPacket is one console packet in the envelope p describes.
-func typedPacket(t *testing.T, p rmcpwire.Params, seq byte, chars string) []byte {
+// typedPacket is one console packet from client.
+func typedPacket(t *testing.T, client rmcpwire.Envelope, seq byte, chars string) []byte {
 	t.Helper()
-	packet, err := rmcpwire.NewEnvelope(p).WrapSOL(append([]byte{seq, 0, 0, 0}, chars...))
+	packet, err := client.WrapSOL(append([]byte{seq, 0, 0, 0}, chars...))
 	if err != nil {
 		t.Fatalf("WrapSOL: %v", err)
 	}
@@ -89,9 +97,9 @@ func typedPacket(t *testing.T, p rmcpwire.Params, seq byte, chars string) []byte
 }
 
 // command sends one App command on the session and returns its completion code.
-func command(t *testing.T, sim *Simulator, sessionID uint32, cmd byte) byte {
+func command(t *testing.T, sim *consoleSim, sessionID uint32, cmd byte) byte {
 	t.Helper()
-	answer := reply(t, sessionID, sim.handlePacket(commandPacket(t, params(sessionID), cmd)))
+	answer := reply(t, sim, sessionID, sim.handlePacket(commandPacket(t, sim.clients[sessionID], cmd)))
 	if len(answer) < 7 {
 		t.Fatalf("command %#x was answered with %x", cmd, answer)
 	}
@@ -99,9 +107,9 @@ func command(t *testing.T, sim *Simulator, sessionID uint32, cmd byte) byte {
 }
 
 // typed sends one console packet on the session and returns the answer to it.
-func typed(t *testing.T, sim *Simulator, sessionID uint32, seq byte, chars string) []byte {
+func typed(t *testing.T, sim *consoleSim, sessionID uint32, seq byte, chars string) []byte {
 	t.Helper()
-	return reply(t, sessionID, sim.handlePacket(typedPacket(t, params(sessionID), seq, chars)))
+	return reply(t, sim, sessionID, sim.handlePacket(typedPacket(t, sim.clients[sessionID], seq, chars)))
 }
 
 // A packet that names the owner's session, but does not carry its protection,
@@ -120,10 +128,13 @@ func TestConsole_TakesOnlyProtectedPackets(t *testing.T) {
 		{"unknown session", func(p *rmcpwire.Params) { p.PeerID = otherSession + 1 }},
 	} {
 		t.Run(forgery.name, func(t *testing.T) {
-			forged := params(ownerSession)
-			forgery.change(&forged)
+			p := params(ownerSession)
+			forgery.change(&p)
+			// Its numbers stay ahead of the owner's, so that none of its
+			// packets is refused for being old.
+			forged := rmcpwire.NewEnvelope(p)
 
-			sim := consoleSim(t)
+			sim := newConsoleSim(t)
 			if got := sim.handlePacket(commandPacket(t, forged, rmcpwire.CmdActivatePayload)); got != nil || sim.console.active {
 				t.Fatalf("Activate Payload was answered with %x, console active %t", got, sim.console.active)
 			}
@@ -150,7 +161,7 @@ func TestConsole_TakesOnlyProtectedPackets(t *testing.T) {
 // The keys of a session exist after RAKP Message 1, but only the code of RAKP
 // Message 3 proves that the client has the password.
 func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
-	sim := consoleSim(t)
+	sim := newConsoleSim(t)
 	const clientID = 0x0C
 	open := make([]byte, 32)
 	binary.LittleEndian.PutUint32(open[4:8], clientID)
@@ -175,7 +186,7 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 		if sess.k1 == nil {
 			p.K1, p.K2 = consoleK1, consoleK2
 		}
-		if got := sim.handlePacket(commandPacket(t, p, rmcpwire.CmdActivatePayload)); got != nil || sim.console.active {
+		if got := sim.handlePacket(commandPacket(t, rmcpwire.NewEnvelope(p), rmcpwire.CmdActivatePayload)); got != nil || sim.console.active {
 			t.Fatalf("%s: Activate Payload was answered with %x, console active %t", step, got, sim.console.active)
 		}
 	}
@@ -193,7 +204,7 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 }
 
 func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
-	sim := consoleSim(t)
+	sim := newConsoleSim(t)
 	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
@@ -218,8 +229,31 @@ func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
 	}
 }
 
+// The network can deliver a packet again. A copy of an earlier Deactivate
+// Payload does not end the console that the same session opened after it.
+func TestConsole_TakesNoPacketTwice(t *testing.T) {
+	sim := newConsoleSim(t)
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload = %#x", code)
+	}
+	deactivate := commandPacket(t, sim.clients[ownerSession], rmcpwire.CmdDeactivatePayload)
+	if answer := reply(t, sim, ownerSession, sim.handlePacket(bytes.Clone(deactivate))); len(answer) < 7 || answer[6] != ccSuccess {
+		t.Fatalf("Deactivate Payload was answered with %x", answer)
+	}
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload again = %#x", code)
+	}
+
+	if got := sim.handlePacket(bytes.Clone(deactivate)); got != nil {
+		t.Errorf("the copy of Deactivate Payload was answered with %x", got)
+	}
+	if got := typed(t, sim, ownerSession, 1, "x"); string(got) != string([]byte{1, 1, 1, 0, 'x'}) {
+		t.Errorf("the later console answered its first packet with %x", got)
+	}
+}
+
 func TestConsole_ReleasedWhenItsSessionCloses(t *testing.T) {
-	sim := consoleSim(t)
+	sim := newConsoleSim(t)
 	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
@@ -232,7 +266,7 @@ func TestConsole_ReleasedWhenItsSessionCloses(t *testing.T) {
 }
 
 func TestConsole_ChecksTheSequence(t *testing.T) {
-	sim := consoleSim(t)
+	sim := newConsoleSim(t)
 	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
 		t.Fatalf("Activate Payload = %#x", code)
 	}
