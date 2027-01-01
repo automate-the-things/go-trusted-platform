@@ -26,7 +26,6 @@ import (
 	"github.com/gorilla/mux"
 
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // getSecretsClient answers Get with a fixed secret, the shape the quicbaas
@@ -39,6 +38,25 @@ type getSecretsClient struct {
 
 func (f *getSecretsClient) Get(_ context.Context, _ string, _ ...secretsclient.GetOption) (*secretsclient.Secret, error) {
 	return f.secret, nil
+}
+
+// TestGetSecret_StoredThroughGRPC checks a secret gRPC stored is not read back
+// empty.
+func TestGetSecret_StoredThroughGRPC(t *testing.T) {
+	stored := []byte{0, 1, 2, 255}
+	h := newParityTestHandlers(nil, &getSecretsClient{secret: &secretsclient.Secret{
+		Path: "db/password",
+		Data: map[string]interface{}{"_raw": base64.StdEncoding.EncodeToString(stored)},
+	}})
+
+	w := httptest.NewRecorder()
+	h.GetSecret(w, parityRequest(t, http.MethodGet, "/api/v1/kms/secrets/db/password", "db/password", nil))
+
+	var got SecretResponse
+	decodeEnvelope(t, w, &got)
+	if w.Code != http.StatusOK || string(got.Value) != string(stored) {
+		t.Fatalf("answer = %d %q, want 200 and the stored bytes %q", w.Code, got.Value, stored)
+	}
 }
 
 func TestGetSecret_ReturnsStoredBytes(t *testing.T) {
@@ -103,34 +121,31 @@ func getSecretVersion(t *testing.T, data []byte) *httptest.ResponseRecorder {
 	return w
 }
 
-// TestGetSecretVersion_ReturnsStoredBytes checks one version answers the bytes
-// that were stored, as GetSecret does.
-func TestGetSecretVersion_ReturnsStoredBytes(t *testing.T) {
-	stored := []byte{0, 1, 2, 255}
-	data, err := common.EncodeSecretData(map[string]interface{}{"value": stored, "description": "db"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	w := getSecretVersion(t, data)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
-	}
-	var got SecretVersionResponse
-	decodeEnvelope(t, w, &got)
-	if string(got.Value) != string(stored) {
-		t.Fatalf("value = %q, want the stored bytes %q", got.Value, stored)
-	}
-	if got.Path != "db/password" || got.Version != 2 {
-		t.Fatalf("answer = %s version %d, want db/password version 2", got.Path, got.Version)
+// TestGetSecretVersion_RotatedToJSON checks a rotation to bytes that are JSON,
+// but no data map with a value, reads back as those bytes. The daemon's
+// TestRESTSecrets_VersionStoredByEachTransport covers what each transport
+// writes.
+func TestGetSecretVersion_RotatedToJSON(t *testing.T) {
+	for _, stored := range []string{`{"user":"db"}`, "null", "[1]"} {
+		t.Run(stored, func(t *testing.T) {
+			w := getSecretVersion(t, []byte(stored))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+			}
+			var got SecretVersionResponse
+			decodeEnvelope(t, w, &got)
+			if string(got.Value) != stored {
+				t.Fatalf("value = %q, want the stored bytes %q", got.Value, stored)
+			}
+		})
 	}
 }
 
 func TestGetSecretVersion_MalformedStoredData(t *testing.T) {
 	for name, data := range map[string]string{
-		"not a data map":   "raw",
 		"value not base64": `{"value":"not base64!"}`,
+		"raw not base64":   `{"_raw":"not base64!"}`,
+		"value not bytes":  `{"value":7}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if w := getSecretVersion(t, []byte(data)); w.Code != http.StatusInternalServerError {
