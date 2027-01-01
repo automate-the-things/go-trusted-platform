@@ -74,6 +74,7 @@ func TestArchiver_Export(t *testing.T) {
 	// Create manifest
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		Hostname:  "test.example.com",
@@ -95,7 +96,7 @@ func TestArchiver_Export(t *testing.T) {
 
 	// Export to buffer
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, bundleID, &buf)
 	if err != nil {
 		t.Fatalf("Export failed: %v", err)
@@ -164,7 +165,7 @@ func TestArchiver_Export_WithSubdirectories(t *testing.T) {
 	archiver := NewArchiver(config, nil)
 
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, bundleID, &buf)
 	if err != nil {
 		t.Fatalf("Export failed: %v", err)
@@ -196,7 +197,7 @@ func TestArchiver_Export_BundleNotFound(t *testing.T) {
 	archiver := NewArchiver(config, nil)
 
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, "nonexistent-bundle", &buf)
 
 	if err == nil {
@@ -217,6 +218,7 @@ func TestArchiver_ValidateArchive(t *testing.T) {
 	// Create manifest
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "test-bundle",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -243,7 +245,7 @@ func TestArchiver_ValidateArchive(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	validatedManifest, err := archiver.ValidateArchive(ctx, &buf)
 	if err != nil {
 		t.Fatalf("ValidateArchive failed: %v", err)
@@ -275,7 +277,7 @@ func TestArchiver_ValidateArchive_NoManifest(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ValidateArchive(ctx, &buf)
 	if err == nil {
 		t.Error("ValidateArchive should fail without manifest")
@@ -292,7 +294,7 @@ func TestArchiver_ValidateArchive_InvalidGzip(t *testing.T) {
 
 	// Invalid gzip data
 	buf := bytes.NewReader([]byte("not gzip data"))
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ValidateArchive(ctx, buf)
 	if err == nil {
 		t.Error("ValidateArchive should fail for invalid gzip")
@@ -325,7 +327,7 @@ func TestArchiver_ValidateArchive_InvalidManifestJSON(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ValidateArchive(ctx, &buf)
 	if err == nil {
 		t.Error("ValidateArchive should fail for invalid JSON")
@@ -346,6 +348,7 @@ func TestArchiver_Import(t *testing.T) {
 	bundleID := "import-test-bundle"
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		Hostname:          "imported.example.com",
@@ -370,7 +373,7 @@ func TestArchiver_Import(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := archiver.Import(ctx, &buf)
 	if err != nil {
 		t.Fatalf("Import failed: %v", err)
@@ -397,7 +400,7 @@ func TestArchiver_Import_InvalidGzip(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.Import(ctx, bytes.NewReader([]byte("not gzip")))
 	if err == nil {
 		t.Error("Import should fail for invalid gzip")
@@ -426,7 +429,7 @@ func TestArchiver_Import_InvalidManifest(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.Import(ctx, &buf)
 	if err == nil {
 		t.Error("Import should fail for invalid manifest JSON")
@@ -453,7 +456,7 @@ func TestArchiver_Import_NoManifest(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.Import(ctx, &buf)
 	if err == nil {
 		t.Error("Import should fail without manifest")
@@ -470,6 +473,7 @@ func TestArchiver_Import_BundleAlreadyExists(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -495,7 +499,7 @@ func TestArchiver_Import_BundleAlreadyExists(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.Import(ctx, &buf)
 	if err == nil {
 		t.Error("Import should fail when bundle already exists")
@@ -521,6 +525,7 @@ func TestArchiver_ImportFromFile(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		Hostname:          "file-import.example.com",
@@ -570,7 +575,7 @@ func TestArchiver_ImportFromFile(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := archiver.ImportFromFile(ctx, archivePath)
 	if err != nil {
 		t.Fatalf("ImportFromFile failed: %v", err)
@@ -601,7 +606,7 @@ func TestArchiver_ImportFromFile_NotFound(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ImportFromFile(ctx, "/nonexistent/path/archive.tar.gz")
 	if err == nil {
 		t.Error("ImportFromFile should fail for nonexistent file")
@@ -616,7 +621,7 @@ func TestArchiver_ImportFromFile_InvalidGzip(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ImportFromFile(ctx, archivePath)
 	if err == nil {
 		t.Error("ImportFromFile should fail for invalid gzip")
@@ -645,7 +650,7 @@ func TestArchiver_ImportFromFile_NoManifest(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ImportFromFile(ctx, archivePath)
 	if err == nil {
 		t.Error("ImportFromFile should fail without manifest")
@@ -662,6 +667,7 @@ func TestArchiver_ImportFromFile_BundleAlreadyExists(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -686,7 +692,7 @@ func TestArchiver_ImportFromFile_BundleAlreadyExists(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ImportFromFile(ctx, archivePath)
 	if err == nil {
 		t.Error("ImportFromFile should fail when bundle exists")
@@ -708,6 +714,7 @@ func TestArchiver_ImportFromFile_WithOVMFAndSecureBootFiles(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		CreatedAt:         time.Now(),
@@ -756,7 +763,7 @@ func TestArchiver_ImportFromFile_WithOVMFAndSecureBootFiles(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := archiver.ImportFromFile(ctx, archivePath)
 	if err != nil {
 		t.Fatalf("ImportFromFile failed: %v", err)
@@ -790,6 +797,7 @@ func TestArchiver_ExportImport_RoundTripRestoresState(t *testing.T) {
 	}
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		CreatedAt:         time.Now(),
@@ -808,7 +816,7 @@ func TestArchiver_ExportImport_RoundTripRestoresState(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	var buf bytes.Buffer
 	if err := NewArchiver(&Config{BaseDir: srcDir}, nil).Export(ctx, bundleID, &buf); err != nil {
 		t.Fatalf("Export failed: %v", err)
@@ -865,6 +873,7 @@ func TestArchiver_ImportFromFile_RejectsSiblingPrefix(t *testing.T) {
 
 	manifestData, _ := json.Marshal(&Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -884,7 +893,7 @@ func TestArchiver_ImportFromFile_RejectsSiblingPrefix(t *testing.T) {
 	f.Close()
 
 	config := &Config{BaseDir: t.TempDir()}
-	if _, err := NewArchiver(config, nil).ImportFromFile(context.Background(), archivePath); err != nil {
+	if _, err := NewArchiver(config, nil).ImportFromFile(tenantCtx(), archivePath); err != nil {
 		t.Fatalf("ImportFromFile failed: %v", err)
 	}
 	evil := filepath.Join(config.BundlesDir(), "x-evil")
@@ -907,6 +916,7 @@ func writeBudgetTestArchive(t *testing.T, id string, entries map[string][]byte) 
 
 	manifestData, _ := json.Marshal(&Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        id,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -945,7 +955,7 @@ func TestArchiver_ImportFromFile_RefusesExpansionBeyondBudget(t *testing.T) {
 	a := NewArchiver(config, nil)
 	a.maxExpandedBytes = 1024
 
-	_, err := a.ImportFromFile(context.Background(), archivePath)
+	_, err := a.ImportFromFile(tenantCtx(), archivePath)
 	var tooLarge ErrArchiveTooLarge
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("ImportFromFile error = %v, want ErrArchiveTooLarge", err)
@@ -972,6 +982,7 @@ func writeForeignEntryArchive(t *testing.T, id, name string, size int) string {
 
 	manifestData, _ := json.Marshal(&Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        id,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1009,7 +1020,7 @@ func TestArchiver_ImportFromFile_BudgetsSkippedEntries(t *testing.T) {
 			a := NewArchiver(config, nil)
 			a.maxExpandedBytes = 1024
 
-			_, err := a.ImportFromFile(context.Background(), archivePath)
+			_, err := a.ImportFromFile(tenantCtx(), archivePath)
 			var tooLarge ErrArchiveTooLarge
 			if !errors.As(err, &tooLarge) {
 				t.Fatalf("ImportFromFile error = %v, want ErrArchiveTooLarge", err)
@@ -1026,7 +1037,7 @@ func TestArchiver_ImportFromFile_BudgetsSkippedEntries(t *testing.T) {
 
 func TestArchiver_ImportFromFile_CancelledDuringASkippedEntry(t *testing.T) {
 	t.Run("cancelled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(tenantCtx())
 		b := &expansionBudget{ctx: ctx, r: bytes.NewReader(make([]byte, 64)), remaining: 1024, limit: 1024}
 		buf := make([]byte, 16)
 		if _, err := b.Read(buf); err != nil {
@@ -1038,7 +1049,7 @@ func TestArchiver_ImportFromFile_CancelledDuringASkippedEntry(t *testing.T) {
 		}
 	})
 	t.Run("first byte past the limit", func(t *testing.T) {
-		b := &expansionBudget{ctx: context.Background(), r: bytes.NewReader(make([]byte, 17)), remaining: 16, limit: 16}
+		b := &expansionBudget{ctx: tenantCtx(), r: bytes.NewReader(make([]byte, 17)), remaining: 16, limit: 16}
 		n, err := io.ReadAll(b)
 		var tooLarge ErrArchiveTooLarge
 		if !errors.As(err, &tooLarge) || tooLarge.Limit != 16 {
@@ -1049,7 +1060,7 @@ func TestArchiver_ImportFromFile_CancelledDuringASkippedEntry(t *testing.T) {
 		}
 	})
 	t.Run("exactly the limit", func(t *testing.T) {
-		b := &expansionBudget{ctx: context.Background(), r: bytes.NewReader(make([]byte, 16)), remaining: 16, limit: 16}
+		b := &expansionBudget{ctx: tenantCtx(), r: bytes.NewReader(make([]byte, 16)), remaining: 16, limit: 16}
 		n, err := io.ReadAll(b)
 		if err != nil || len(n) != 16 {
 			t.Fatalf("ReadAll = %d bytes, %v; want 16 bytes, nil", len(n), err)
@@ -1070,7 +1081,7 @@ func TestArchiver_ImportFromFile_RefusesTooManyEntries(t *testing.T) {
 	a := NewArchiver(config, nil)
 	a.maxEntries = 2
 
-	_, err := a.ImportFromFile(context.Background(), archivePath)
+	_, err := a.ImportFromFile(tenantCtx(), archivePath)
 	var tooMany ErrArchiveTooManyEntries
 	if !errors.As(err, &tooMany) {
 		t.Fatalf("ImportFromFile error = %v, want ErrArchiveTooManyEntries", err)
@@ -1090,7 +1101,7 @@ func TestArchiver_ImportFromFile_CancelledRemovesPartialOutput(t *testing.T) {
 	})
 
 	config := &Config{BaseDir: t.TempDir()}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantCtx())
 	cancel()
 
 	_, err := NewArchiver(config, nil).ImportFromFile(ctx, archivePath)
@@ -1115,6 +1126,7 @@ func writeHostileIDArchive(t *testing.T, id string) string {
 	tw := tar.NewWriter(gzw)
 	manifestData, err := json.Marshal(&Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        id,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1170,7 +1182,7 @@ func TestArchiver_Import_HostileManifestID(t *testing.T) {
 				run  func() error
 			}{
 				{"ImportFromFile", func() error {
-					_, err := NewArchiver(config, nil).ImportFromFile(context.Background(), archivePath)
+					_, err := NewArchiver(config, nil).ImportFromFile(tenantCtx(), archivePath)
 					return err
 				}},
 				{"Import", func() error {
@@ -1179,7 +1191,7 @@ func TestArchiver_Import_HostileManifestID(t *testing.T) {
 						t.Fatalf("open archive: %v", err)
 					}
 					defer f.Close()
-					_, err = NewArchiver(config, nil).Import(context.Background(), f)
+					_, err = NewArchiver(config, nil).Import(tenantCtx(), f)
 					return err
 				}},
 			} {
@@ -1218,6 +1230,7 @@ func TestArchiver_Export_EmptyBundle(t *testing.T) {
 	// Only manifest, no other files
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1229,7 +1242,7 @@ func TestArchiver_Export_EmptyBundle(t *testing.T) {
 	archiver := NewArchiver(config, nil)
 
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, bundleID, &buf)
 	if err != nil {
 		t.Fatalf("Export should succeed for minimal bundle: %v", err)
@@ -1274,7 +1287,7 @@ func TestArchiver_ImportFromFile_InvalidManifestJSON(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ImportFromFile(ctx, archivePath)
 	if err == nil {
 		t.Error("ImportFromFile should fail for invalid manifest JSON")
@@ -1300,6 +1313,7 @@ func TestArchiver_Export_LargeFile(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1311,7 +1325,7 @@ func TestArchiver_Export_LargeFile(t *testing.T) {
 	archiver := NewArchiver(config, nil)
 
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, bundleID, &buf)
 	if err != nil {
 		t.Fatalf("Export failed for large file: %v", err)
@@ -1334,7 +1348,7 @@ func TestArchiver_ValidateArchive_EmptyArchive(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.ValidateArchive(ctx, &buf)
 	if err == nil {
 		t.Error("ValidateArchive should fail for empty archive")
@@ -1351,6 +1365,7 @@ func TestArchiver_ImportFromFile_RegularFiles(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1384,7 +1399,7 @@ func TestArchiver_ImportFromFile_RegularFiles(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := archiver.ImportFromFile(ctx, archivePath)
 	if err != nil {
 		t.Fatalf("ImportFromFile failed: %v", err)
@@ -1413,6 +1428,7 @@ func TestArchiver_Export_WithSecureBootKeys(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		CreatedAt:         time.Now(),
@@ -1425,7 +1441,7 @@ func TestArchiver_Export_WithSecureBootKeys(t *testing.T) {
 	archiver := NewArchiver(config, nil)
 
 	var buf bytes.Buffer
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := archiver.Export(ctx, bundleID, &buf)
 	if err != nil {
 		t.Fatalf("Export failed: %v", err)
@@ -1459,6 +1475,7 @@ func TestArchiver_ValidateArchive_ManifestInDirectory(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "nested-manifest",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1486,7 +1503,7 @@ func TestArchiver_ValidateArchive_ManifestInDirectory(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	validatedManifest, err := archiver.ValidateArchive(ctx, &buf)
 	if err != nil {
 		t.Fatalf("ValidateArchive failed: %v", err)
@@ -1531,6 +1548,7 @@ func writeValidateArchive(t *testing.T, entries []struct {
 func TestArchiver_ValidateArchive_BudgetsTheManifestRead(t *testing.T) {
 	manifestData, err := json.Marshal(&Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "x",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1559,7 +1577,7 @@ func TestArchiver_ValidateArchive_BudgetsTheManifestRead(t *testing.T) {
 			a := NewArchiver(&Config{BaseDir: t.TempDir()}, nil)
 			a.maxExpandedBytes = 1024
 
-			_, err := a.ValidateArchive(context.Background(), writeValidateArchive(t, tt.entries))
+			_, err := a.ValidateArchive(tenantCtx(), writeValidateArchive(t, tt.entries))
 			var tooLarge ErrArchiveTooLarge
 			if !errors.As(err, &tooLarge) {
 				t.Fatalf("ValidateArchive error = %v, want ErrArchiveTooLarge", err)
@@ -1571,7 +1589,7 @@ func TestArchiver_ValidateArchive_BudgetsTheManifestRead(t *testing.T) {
 	}
 
 	t.Run("cancelled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(tenantCtx())
 		cancel()
 		a := NewArchiver(&Config{BaseDir: t.TempDir()}, nil)
 		_, err := a.ValidateArchive(ctx, writeValidateArchive(t, []entry{{"vtpm-bundle-x/manifest.json", manifestData}}))
@@ -1589,6 +1607,7 @@ func TestArchiver_Import_WithSecureBootEnabled(t *testing.T) {
 	bundleID := "sb-import-test"
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		Hostname:          "sb-host.example.com",
@@ -1611,7 +1630,7 @@ func TestArchiver_Import_WithSecureBootEnabled(t *testing.T) {
 	config := &Config{BaseDir: tmpDir}
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := archiver.Import(ctx, &buf)
 	if err != nil {
 		t.Fatalf("Import failed: %v", err)
@@ -1654,6 +1673,7 @@ func TestArchiver_ExportArchivesTheCheckedManifest(t *testing.T) {
 	encode := func(version, hostname string) []byte {
 		data, err := json.Marshal(&Manifest{
 			Version:   version,
+			TenantID:  testTenant,
 			ID:        bundleID,
 			Mode:      BundleModePreAssigned,
 			Hostname:  hostname,
@@ -1671,7 +1691,7 @@ func TestArchiver_ExportArchivesTheCheckedManifest(t *testing.T) {
 	changed := encode("99", "changed.example.com")
 
 	w := &changeOnFirstWrite{change: func() error { return os.WriteFile(manifestPath, changed, 0600) }}
-	if err := NewArchiver(&Config{BaseDir: tmpDir}, nil).Export(context.Background(), bundleID, w); err != nil {
+	if err := NewArchiver(&Config{BaseDir: tmpDir}, nil).Export(tenantCtx(), bundleID, w); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
 	if onDisk, err := os.ReadFile(manifestPath); err != nil || !bytes.Equal(onDisk, changed) {

@@ -26,6 +26,9 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
 
@@ -685,6 +688,14 @@ func (h *VTPMHandlers) handleGetBundlePath(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// The path methods answer for every ID: the lookup holds the call to the
+	// caller's tenant.
+	if _, err := h.service.GetBundle(r.Context(), bundleID); err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
+		return
+	}
+
 	path := h.service.GetBundlePath(bundleID)
 
 	resp := PathResponse{
@@ -708,6 +719,14 @@ func (h *VTPMHandlers) handleGetTPMSocketPath(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// The path methods answer for every ID: the lookup holds the call to the
+	// caller's tenant.
+	if _, err := h.service.GetBundle(r.Context(), bundleID); err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
+		return
+	}
+
 	path := h.service.GetTPMSocketPath(bundleID)
 
 	resp := PathResponse{
@@ -728,6 +747,14 @@ func (h *VTPMHandlers) handleGetNVRAMPath(w http.ResponseWriter, r *http.Request
 	bundleID := vars["id"]
 	if bundleID == "" {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidBundleID{})
+		return
+	}
+
+	// The path methods answer for every ID: the lookup holds the call to the
+	// caller's tenant.
+	if _, err := h.service.GetBundle(r.Context(), bundleID); err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
 		return
 	}
 
@@ -1443,9 +1470,22 @@ func (h *VTPMHandlers) writeError(w http.ResponseWriter, status int, err error) 
 	})
 }
 
+// isVTPMTenantRefusal reports whether err refuses a call because of its tenant:
+// one of the service's tenant errors, or the PermissionDenied with which the
+// daemon refuses a caller before the service.
+func isVTPMTenantRefusal(err error) bool {
+	var noTenant vtpm.ErrTenantRequired
+	var otherTenants vtpm.ErrOtherTenantsPackage
+	if errors.As(err, &noTenant) || errors.As(err, &otherTenants) {
+		return true
+	}
+	var refused interface{ GRPCStatus() *status.Status }
+	return errors.As(err, &refused) && refused.GRPCStatus().Code() == codes.PermissionDenied
+}
+
 // writeVTPMError maps vTPM errors to appropriate HTTP status codes.
 func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, err error) {
-	var status int
+	var httpStatus int
 
 	var bundleUnreadable vtpm.ErrBundleUnreadable
 	var bundleNotFound vtpm.ErrBundleNotFound
@@ -1464,42 +1504,44 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 
 	switch {
+	case isVTPMTenantRefusal(err):
+		httpStatus = http.StatusForbidden
 	// Before the invalid manifest, which can be the cause of this error.
 	case errors.As(err, &bundleUnreadable):
-		status = http.StatusInternalServerError
+		httpStatus = http.StatusInternalServerError
 	case errors.As(err, &bundleNotFound):
-		status = http.StatusNotFound
+		httpStatus = http.StatusNotFound
 	case errors.As(err, &bundleExists):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &templateNotFound):
-		status = http.StatusNotFound
+		httpStatus = http.StatusNotFound
 	case errors.As(err, &templateExists):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &invalidConfig):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidEKAlgorithm):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidManifest):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &unsupportedVersion):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &vtpmNotRunning):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &vtpmAlreadyRunning):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &invalidNonce):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidPCR):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &checksumMismatch):
-		status = http.StatusUnprocessableEntity
+		httpStatus = http.StatusUnprocessableEntity
 	case errors.As(err, &caUnavailable):
-		status = http.StatusServiceUnavailable
+		httpStatus = http.StatusServiceUnavailable
 	default:
-		status = http.StatusInternalServerError
+		httpStatus = http.StatusInternalServerError
 	}
 
-	h.writeError(w, status, ErrVTPMOperationFailed{
+	h.writeError(w, httpStatus, ErrVTPMOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})

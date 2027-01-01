@@ -67,9 +67,81 @@ func TestService_BundleWithoutATenantRefused(t *testing.T) {
 	// A bundle that records no tenant belongs to no caller, one with an empty
 	// tenant included.
 	writeTenantManifest(t, svc.config.BundlePath("old"), "old", "", BundleModePreAssigned)
-	for _, ctx := range []context.Context{noTenant, ContextWithTenant(context.Background(), "tenant-a")} {
-		_, err = svc.GetBundle(ctx, "old")
-		assert.ErrorIs(t, err, ErrBundleNotFound{ID: "old"})
+	_, err = svc.GetBundle(tenantCtx(), "old")
+	assert.ErrorIs(t, err, ErrBundleNotFound{ID: "old"})
+	bundles, err := svc.ListBundles(tenantCtx(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, bundles)
+
+	// A call that is bound to no tenant is refused by every verb.
+	unbound := map[string]context.Context{"no tenant": context.Background(), "empty tenant": noTenant}
+	for caller, ctx := range unbound {
+		for name, call := range serviceVerbs(svc, ctx, "old") {
+			t.Run(caller+"/"+name, func(t *testing.T) {
+				assert.ErrorIs(t, call(), ErrTenantRequired{})
+			})
+		}
+	}
+	assert.FileExists(t, filepath.Join(svc.config.BundlePath("old"), "manifest.json"))
+}
+
+// bundleVerbs are the verbs of the service that name one bundle.
+func bundleVerbs(svc *Service, ctx context.Context, id string) map[string]func() error {
+	return map[string]func() error{
+		"get":      func() error { _, err := svc.GetBundle(ctx, id); return err },
+		"delete":   func() error { return svc.DeleteBundle(ctx, id) },
+		"export":   func() error { return svc.ExportBundle(ctx, id, &bytes.Buffer{}) },
+		"validate": func() error { return svc.ValidateBundle(ctx, id) },
+		"start":    func() error { return svc.Start(ctx, id) },
+		"stop":     func() error { return svc.Stop(ctx, id) },
+		"quote":    func() error { _, err := svc.Quote(ctx, id, []byte("n"), []int{0}); return err },
+		"seal":     func() error { _, err := svc.Seal(ctx, id, []byte("d"), nil); return err },
+		"unseal":   func() error { _, err := svc.Unseal(ctx, id, []byte("d"), ""); return err },
+		"read":     func() error { _, err := svc.ReadPCR(ctx, id, 0); return err },
+		"extend":   func() error { return svc.ExtendPCR(ctx, id, 0, []byte("d")) },
+	}
+}
+
+// serviceVerbs are the verbs of the service that take a context.
+func serviceVerbs(svc *Service, ctx context.Context, id string) map[string]func() error {
+	verbs := bundleVerbs(svc, ctx, id)
+	verbs["create"] = func() error { _, err := svc.CreateBundle(ctx, &CreateBundleOptions{Hostname: "vm"}); return err }
+	verbs["list"] = func() error { _, err := svc.ListBundles(ctx, nil); return err }
+	verbs["import"] = func() error { _, err := svc.ImportBundle(ctx, &bytes.Buffer{}); return err }
+	verbs["create template"] = func() error { _, err := svc.CreateTemplate(ctx, &CreateTemplateOptions{ID: "base"}); return err }
+	verbs["get template"] = func() error { _, err := svc.GetTemplate(ctx, "base"); return err }
+	verbs["list templates"] = func() error { _, err := svc.ListTemplates(ctx); return err }
+	verbs["delete template"] = func() error { return svc.DeleteTemplate(ctx, "base") }
+	verbs["clone template"] = func() error {
+		_, err := svc.CloneTemplate(ctx, &CloneOptions{TemplateID: "base", Hostname: "vm"})
+		return err
+	}
+	return verbs
+}
+
+// A manifest this build cannot use still keeps its owner: another tenant does
+// not learn that the bundle exists, and its own tenant gets the error of the
+// read.
+func TestService_DamagedManifestKeepsItsOwner(t *testing.T) {
+	svc := newTenantTestService(t)
+	writeBundleManifestJSON(t, svc.config, "future", `{"version":"99.0","tenant_id":"tenant-a","id":"future"}`)
+	writeBundleManifestJSON(t, svc.config, "broken", `{"version":`)
+
+	other := ContextWithTenant(context.Background(), "tenant-b")
+	for name, call := range bundleVerbs(svc, other, "future") {
+		t.Run("other tenant/"+name, func(t *testing.T) {
+			assert.ErrorIs(t, call(), ErrBundleNotFound{ID: "future"})
+		})
+	}
+	for _, id := range []string{"future", "broken"} {
+		for name, call := range bundleVerbs(svc, tenantCtx(), id) {
+			t.Run(id+"/"+name, func(t *testing.T) {
+				err := call()
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, ErrBundleNotFound{ID: id})
+			})
+		}
+		assert.DirExists(t, svc.config.BundlePath(id))
 	}
 }
 
@@ -79,20 +151,7 @@ func TestService_OtherTenantsBundleNotFound(t *testing.T) {
 	writeTenantManifest(t, path, "vm-a", "tenant-a", BundleModePreAssigned)
 	ctx := ContextWithTenant(context.Background(), "tenant-b")
 
-	calls := map[string]func() error{
-		"get":      func() error { _, err := svc.GetBundle(ctx, "vm-a"); return err },
-		"delete":   func() error { return svc.DeleteBundle(ctx, "vm-a") },
-		"export":   func() error { return svc.ExportBundle(ctx, "vm-a", &bytes.Buffer{}) },
-		"validate": func() error { return svc.ValidateBundle(ctx, "vm-a") },
-		"start":    func() error { return svc.Start(ctx, "vm-a") },
-		"stop":     func() error { return svc.Stop(ctx, "vm-a") },
-		"quote":    func() error { _, err := svc.Quote(ctx, "vm-a", []byte("n"), []int{0}); return err },
-		"seal":     func() error { _, err := svc.Seal(ctx, "vm-a", []byte("d"), nil); return err },
-		"unseal":   func() error { _, err := svc.Unseal(ctx, "vm-a", []byte("d"), ""); return err },
-		"read":     func() error { _, err := svc.ReadPCR(ctx, "vm-a", 0); return err },
-		"extend":   func() error { return svc.ExtendPCR(ctx, "vm-a", 0, []byte("d")) },
-	}
-	for name, call := range calls {
+	for name, call := range bundleVerbs(svc, ctx, "vm-a") {
 		t.Run(name, func(t *testing.T) {
 			assert.ErrorIs(t, call(), ErrBundleNotFound{ID: "vm-a"})
 		})

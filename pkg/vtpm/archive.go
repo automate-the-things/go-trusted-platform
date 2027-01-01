@@ -193,6 +193,9 @@ func (a *Archiver) Export(ctx context.Context, bundleID string, w io.Writer) err
 
 // Import imports a bundle from a tar.gz archive.
 func (a *Archiver) Import(ctx context.Context, r io.Reader) (*Bundle, error) {
+	if _, err := creationTenant(ctx); err != nil {
+		return nil, err
+	}
 	a.logger.Info("Importing bundle from archive")
 
 	// Spool the stream to a seekable temp file inside the bundles directory,
@@ -262,6 +265,9 @@ func (b *expansionBudget) Read(p []byte) (int, error) {
 }
 
 func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bundle, error) {
+	if _, err := creationTenant(ctx); err != nil {
+		return nil, err
+	}
 	a.logger.Info("Importing bundle from file", "path", archivePath)
 
 	f, err := os.Open(archivePath)

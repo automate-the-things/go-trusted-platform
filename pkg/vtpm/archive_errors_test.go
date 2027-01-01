@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"net"
 	"os"
@@ -23,7 +22,7 @@ var errWriteRejected = errors.New("write rejected")
 func (failingWriter) Write([]byte) (int, error) { return 0, errWriteRejected }
 
 func TestCoverage964_ExportErrors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	cfg := createTestConfig(t)
 	archiver := NewArchiver(cfg, logging.DefaultLogger())
 	writeBundleManifest(t, cfg, "export-964")
@@ -80,7 +79,7 @@ func buildArchive(t *testing.T, entries []tarEntry, cut int) []byte {
 }
 
 func manifestEntry(id string) tarEntry {
-	return tarEntry{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"` + id + `"}`}
+	return tarEntry{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","tenant_id":"tenant-a","id":"` + id + `"}`}
 }
 
 func TestCoverage964_ImportFromFileRejectsBrokenArchives(t *testing.T) {
@@ -110,7 +109,7 @@ func TestCoverage964_ImportFromFileRejectsBrokenArchives(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "bundle.tar.gz")
 			require.NoError(t, os.WriteFile(path, data, 0600))
 
-			bundle, err := archiver.ImportFromFile(context.Background(), path)
+			bundle, err := archiver.ImportFromFile(tenantCtx(), path)
 
 			require.Nil(t, bundle)
 			var archiveErr ErrArchiveOperationFailed
@@ -146,7 +145,7 @@ func TestCoverage964_ImportFromFileSkipsForeignMembers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bundle.tar.gz")
 	require.NoError(t, os.WriteFile(path, data, 0600))
 
-	bundle, err := archiver.ImportFromFile(context.Background(), path)
+	bundle, err := archiver.ImportFromFile(tenantCtx(), path)
 
 	require.NoError(t, err)
 	require.Equal(t, "skip-964", bundle.ID)
@@ -171,12 +170,12 @@ func TestCoverage964_ImportAndValidateRejectBrokenArchives(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			archiver := NewArchiver(createTestConfig(t), logging.DefaultLogger())
 
-			_, err := archiver.Import(context.Background(), bytes.NewReader(tt.data(t)))
+			_, err := archiver.Import(tenantCtx(), bytes.NewReader(tt.data(t)))
 			var archiveErr ErrArchiveOperationFailed
 			require.ErrorAs(t, err, &archiveErr)
 			require.Equal(t, "import", archiveErr.Operation)
 
-			_, err = archiver.ValidateArchive(context.Background(), bytes.NewReader(tt.data(t)))
+			_, err = archiver.ValidateArchive(tenantCtx(), bytes.NewReader(tt.data(t)))
 			require.Error(t, err)
 		})
 	}
@@ -187,7 +186,7 @@ func TestCoverage964_ImportRejectsUnusableBundleID(t *testing.T) {
 	archiver := NewArchiver(cfg, logging.DefaultLogger())
 	data := buildArchive(t, []tarEntry{manifestEntry(`bad\u0000id`)}, 0)
 
-	_, err := archiver.Import(context.Background(), bytes.NewReader(data))
+	_, err := archiver.Import(tenantCtx(), bytes.NewReader(data))
 
 	var archiveErr ErrArchiveOperationFailed
 	require.ErrorAs(t, err, &archiveErr)

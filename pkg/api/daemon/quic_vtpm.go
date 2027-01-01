@@ -523,6 +523,9 @@ func (h *QUICServiceHandler) handleVTPMIsRunning(ctx context.Context, req *quicw
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "bundle_id"})
 	}
 
+	if err := ownBundle(ctx, h.vtpmService, checkReq.BundleID); err != nil {
+		return h.mapVTPMError(err)
+	}
 	running := h.vtpmService.IsRunning(checkReq.BundleID)
 
 	resp := &VTPMIsRunningResponse{
@@ -1074,6 +1077,9 @@ func (h *QUICServiceHandler) handleVTPMGetBundlePath(ctx context.Context, req *q
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
+	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+		return h.mapVTPMError(err)
+	}
 	path := h.vtpmService.GetBundlePath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
@@ -1104,6 +1110,9 @@ func (h *QUICServiceHandler) handleVTPMGetTPMSocketPath(ctx context.Context, req
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
+	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+		return h.mapVTPMError(err)
+	}
 	path := h.vtpmService.GetTPMSocketPath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
@@ -1134,6 +1143,9 @@ func (h *QUICServiceHandler) handleVTPMGetNVRAMPath(ctx context.Context, req *qu
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
+	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+		return h.mapVTPMError(err)
+	}
 	path := h.vtpmService.GetNVRAMPath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
@@ -1222,6 +1234,10 @@ func (h *QUICServiceHandler) mapVTPMError(err error) *quicwire.Response {
 	}
 
 	errMsg := err.Error()
+
+	if _, refused := vtpmRefusalCode(err); refused {
+		return h.errorResponse(quicwire.StatusPermissionDenied, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
+	}
 
 	// A manifest of a version this build does not read is the client's.
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion

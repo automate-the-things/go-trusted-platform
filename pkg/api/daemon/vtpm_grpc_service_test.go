@@ -850,6 +850,9 @@ func TestVTPMServiceServer_ValidateBundle_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetBundlePath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getBundlePathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id
 		},
@@ -897,6 +900,9 @@ func TestVTPMServiceServer_GetBundlePath_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetTPMSocketPath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getTPMSocketPathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/swtpm.sock"
 		},
@@ -944,6 +950,9 @@ func TestVTPMServiceServer_GetTPMSocketPath_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetNVRAMPath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getNVRAMPathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 		},

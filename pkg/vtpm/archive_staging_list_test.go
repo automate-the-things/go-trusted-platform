@@ -1,7 +1,6 @@
 package vtpm
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -26,6 +25,7 @@ func TestService_ListBundles_SkipsImportStaging(t *testing.T) {
 		}
 		data, err := json.Marshal(&Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        id,
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -43,7 +43,7 @@ func TestService_ListBundles_SkipsImportStaging(t *testing.T) {
 	writeManifest(filepath.Join(config.BundlesDir(), ".import-staged-111"), "staged")
 	writeManifest(filepath.Join(config.BundlesDir(), ".import-staged-222"), "staged")
 
-	bundles, err := service.ListBundles(context.Background(), nil)
+	bundles, err := service.ListBundles(tenantCtx(), nil)
 	if err != nil {
 		t.Fatalf("ListBundles failed: %v", err)
 	}

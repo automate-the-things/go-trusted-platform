@@ -869,7 +869,8 @@ func TestVTPMReadPCR_Success(t *testing.T) {
 }
 
 func TestVTPMGetBundlePath_Success(t *testing.T) {
-	handler, _ := createQUICTestHandler()
+	handler, mockSvc := createQUICTestHandler()
+	mockSvc.bundles["test-001"] = &vtpm.Bundle{ID: "test-001"}
 	ctx := context.Background()
 
 	pathReq := VTPMGetPathRequest{ID: "test-001"}

@@ -1477,6 +1477,7 @@ func TestValidateBundle_ValidationFails(t *testing.T) {
 
 func TestGetBundlePath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getBundlePathFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id
 		},
@@ -1512,6 +1513,7 @@ func TestGetBundlePath_MissingID(t *testing.T) {
 
 func TestGetTPMSocketPath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getTPMSocketFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/tpm/swtpm.sock"
 		},
@@ -1547,6 +1549,7 @@ func TestGetTPMSocketPath_MissingID(t *testing.T) {
 
 func TestGetNVRAMPath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getNVRAMPathFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/ovmf/OVMF_VARS.fd"
 		},
@@ -1950,8 +1953,14 @@ func TestExportWriter_Write(t *testing.T) {
 func TestCreateContext(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockVTPMService{})
 
-	ctx, cancel := handlers.createContext()
+	type callerKey struct{}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req = req.WithContext(context.WithValue(req.Context(), callerKey{}, "tenant-a"))
+	ctx, cancel := handlers.createContext(req)
 	defer cancel()
+
+	// The caller's identity travels in the context of the request.
+	assert.Equal(t, "tenant-a", ctx.Value(callerKey{}))
 
 	deadline, ok := ctx.Deadline()
 	assert.True(t, ok)

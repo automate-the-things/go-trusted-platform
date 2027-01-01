@@ -42,7 +42,7 @@ func TestImport_RefusesUploadBeyondCompressedLimit(t *testing.T) {
 	a := NewArchiver(config, nil)
 	a.maxCompressedBytes = 1024
 
-	_, err := a.Import(context.Background(), bytes.NewReader(make([]byte, 4096)))
+	_, err := a.Import(tenantCtx(), bytes.NewReader(make([]byte, 4096)))
 	var tooLarge ErrArchiveTooLarge
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("Import of an oversized upload: got %v, want ErrArchiveTooLarge", err)
@@ -57,7 +57,7 @@ func TestImport_CancelledContextStopsSpooling(t *testing.T) {
 	config := &Config{BaseDir: t.TempDir()}
 	a := NewArchiver(config, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantCtx())
 	cancel()
 
 	done := make(chan error, 1)

@@ -71,7 +71,7 @@ func (h *VTPMHandlers) StartVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	if err := h.service.Start(ctx, id); err != nil {
@@ -95,7 +95,7 @@ func (h *VTPMHandlers) StopVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	if err := h.service.Stop(ctx, id); err != nil {
@@ -118,7 +118,7 @@ func (h *VTPMHandlers) GetVTPMState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	// IsRunning reports false for an unknown id; look the bundle up first
@@ -149,7 +149,7 @@ func (h *VTPMHandlers) QuoteVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	result, err := h.service.Quote(ctx, id, req.Nonce, req.PCRs)
@@ -182,7 +182,7 @@ func (h *VTPMHandlers) SealVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	sealed, err := h.service.Seal(ctx, id, req.Data, &vtpm.SealOptions{
@@ -215,7 +215,7 @@ func (h *VTPMHandlers) UnsealVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	data, err := h.service.Unseal(ctx, id, req.SealedData, req.AuthValue)
@@ -245,7 +245,7 @@ func (h *VTPMHandlers) ExtendVTPMPCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	if err := h.service.ExtendPCR(ctx, id, req.PCRIndex, req.Data); err != nil {
@@ -276,7 +276,7 @@ func (h *VTPMHandlers) ReadVTPMPCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	value, err := h.service.ReadPCR(ctx, id, pcrIndex)

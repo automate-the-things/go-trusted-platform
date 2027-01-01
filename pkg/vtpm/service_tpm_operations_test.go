@@ -1,7 +1,6 @@
 package vtpm
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -19,6 +18,7 @@ func newServiceWithInstance(t *testing.T, bundleID string) (*Service, *TPMOperat
 
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), &mockCA{})
 	require.NoError(t, err)
+	writeBundleManifest(t, service.config, bundleID)
 	ops, socketPath := newSocketTPMOperations(t)
 	service.mu.Lock()
 	service.instances[bundleID] = &runningInstance{swtpm: &swtpm.SWTPM{}, socketPath: socketPath, tpmOps: ops}
@@ -27,7 +27,7 @@ func newServiceWithInstance(t *testing.T, bundleID string) (*Service, *TPMOperat
 }
 
 func TestCoverage964_ServiceTPMOperations(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	service, _ := newServiceWithInstance(t, "bundle-964")
 
 	quote, err := service.Quote(ctx, "bundle-964", []byte("nonce"), []int{0})
@@ -52,9 +52,10 @@ func TestCoverage964_ServiceTPMOperations(t *testing.T) {
 }
 
 func TestCoverage964_ServiceTPMOperationsAfterClose(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), &mockCA{})
 	require.NoError(t, err)
+	writeBundleManifest(t, service.config, "bundle-964")
 	ops, socketPath, hangUp := newHangUpTPMOperations(t)
 	service.instances["bundle-964"] = &runningInstance{swtpm: &swtpm.SWTPM{}, socketPath: socketPath, tpmOps: ops}
 	blob, err := service.Seal(ctx, "bundle-964", []byte("payload"), nil)
@@ -81,7 +82,7 @@ func TestCoverage964_ServiceTPMOperationsAfterClose(t *testing.T) {
 func TestCoverage964_ExtendPCRRejectsEmptyData(t *testing.T) {
 	service, _ := newServiceWithInstance(t, "pcr-964")
 
-	err := service.ExtendPCR(context.Background(), "pcr-964", 16, nil)
+	err := service.ExtendPCR(tenantCtx(), "pcr-964", 16, nil)
 
 	var extendErr ErrPCRExtendFailed
 	require.ErrorAs(t, err, &extendErr)
