@@ -123,7 +123,7 @@ func TestNewFileHeartbeatClient_HalfConfigured(t *testing.T) {
 		Logger:          logging.DefaultLogger(),
 		HeartbeatConfig: &HeartbeatConfig{Enabled: true, CertFile: "/etc/x/client.pem"},
 	}
-	_, err := app.newHeartbeatClient("https://cp.example.internal:9443")
+	_, err := app.newHeartbeatClient(app.heartbeatSettings(), "https://cp.example.internal:9443")
 	var incomplete ErrHeartbeatIdentityIncomplete
 	assert.ErrorAs(t, err, &incomplete)
 }
@@ -139,7 +139,7 @@ func TestNewFileHeartbeatClient_MissingFiles(t *testing.T) {
 			KeyFile:  "/nonexistent/client-key.pem",
 		},
 	}
-	_, err := app.newHeartbeatClient("https://cp.example.internal:9443")
+	_, err := app.newHeartbeatClient(app.heartbeatSettings(), "https://cp.example.internal:9443")
 	assert.Error(t, err)
 }
 
@@ -247,7 +247,7 @@ func TestCoverage964b_FileHeartbeatClient(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := tt.cfg
 			a := &App{Logger: logging.DefaultLogger(), HeartbeatConfig: &cfg}
-			client, err := a.newHeartbeatClient("https://127.0.0.1:1")
+			client, err := a.newHeartbeatClient(a.heartbeatSettings(), "https://127.0.0.1:1")
 			if tt.wantErr != nil {
 				tt.wantErr(t, err)
 				require.Nil(t, client)
@@ -260,12 +260,13 @@ func TestCoverage964b_FileHeartbeatClient(t *testing.T) {
 }
 
 func TestCoverage964b_HeartbeatIDevIDClient(t *testing.T) {
-	_, err := (&App{Logger: logging.DefaultLogger(), HeartbeatConfig: &HeartbeatConfig{}}).newHeartbeatClient("https://127.0.0.1:1")
+	bare := &App{Logger: logging.DefaultLogger(), HeartbeatConfig: &HeartbeatConfig{}}
+	_, err := bare.newHeartbeatClient(bare.heartbeatSettings(), "https://127.0.0.1:1")
 	require.ErrorIs(t, err, provisioning.ErrMissingCertificate, "no TPM, no IDevID identity")
 
 	a := newCAHarness(t)
 	a.HeartbeatConfig = &HeartbeatConfig{}
-	_, err = a.newHeartbeatClient("https://127.0.0.1:1")
+	_, err = a.newHeartbeatClient(a.heartbeatSettings(), "https://127.0.0.1:1")
 	require.ErrorAs(t, err, new(*WrappedError), "the harness TPM holds no IDevID certificate")
 
 	root, err := a.CA.TrustedRoot()
