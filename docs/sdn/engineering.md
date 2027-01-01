@@ -238,7 +238,9 @@ for that address: `arp.DuplicateAddressDetector.Check` sends three
 RFC 5227 ARP probes on the zone port — sender protocol address
 `0.0.0.0`, so no receiver caches the probe itself — and listens one second
 after each. A reply, or another host's request, carrying that address from a
-MAC that is not ours is a defence, and the address is refused.
+MAC that is not ours is a defence, and the address is refused. Another host's
+probe for the address is refused the same way, so two hosts that probe at once
+do not both take it.
 
 The refusal is narrow by design, and the boundaries matter:
 

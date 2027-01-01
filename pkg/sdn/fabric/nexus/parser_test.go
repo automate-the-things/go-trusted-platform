@@ -81,6 +81,26 @@ func TestParseShowPortChannelSummary_NotFound(t *testing.T) {
 	}
 }
 
+// A port-channel number is matched whole: 1 is neither 10 nor 100, whether
+// the longer one is the row's own channel or named elsewhere on the line.
+func TestParseShowPortChannelSummary_LongerNumber(t *testing.T) {
+	output := `Group Port-channel Protocol    Member Ports
+10    Po10(SU)     LACP        Eth1/1(P)    Eth1/2(P)
+100   Po100(SD)    LACP        Eth1/3(D)
+`
+	if parseShowPortChannelSummary(output, 1) {
+		t.Fatal("expected port-channel 1 to not be found when only 10 and 100 exist")
+	}
+	for _, id := range []uint16{10, 100} {
+		if !parseShowPortChannelSummary(output, id) {
+			t.Fatalf("expected port-channel %d to be found", id)
+		}
+	}
+	if !parseShowPortChannelSummary("1     Po1         Eth      NONE      --\n", 1) {
+		t.Fatal("expected port-channel 1 without status flags to be found")
+	}
+}
+
 func TestParseShowPortChannelSummary_EmptyOutput(t *testing.T) {
 	if parseShowPortChannelSummary("", 10) {
 		t.Fatal("expected not found for empty output")
