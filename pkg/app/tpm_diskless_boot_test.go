@@ -376,6 +376,7 @@ func TestInstallDisklessIdentity_StoresWhereEnrollmentDoes(t *testing.T) {
 	app := disklessApp(tpm.strictDisklessTPM)
 	app.TPM = tpm
 	app.CA = ca
+	app.PlatformDir = t.TempDir()
 	identity, err := app.checkDisklessIdentity(pki.delivery())
 	require.NoError(t, err)
 
@@ -393,6 +394,7 @@ func TestInstallDisklessIdentity_CARefusalIsLoggedTPMRefusalIsFatal(t *testing.T
 	app := disklessApp(tpm.strictDisklessTPM)
 	app.TPM = tpm
 	app.CA = &importingCA{refuse: errors.New("already imported")}
+	app.PlatformDir = t.TempDir()
 	identity, err := app.checkDisklessIdentity(pki.delivery())
 	require.NoError(t, err)
 

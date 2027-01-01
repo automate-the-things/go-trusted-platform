@@ -283,7 +283,7 @@ func TestRunCommands_InProcess(t *testing.T) {
 		require.NoError(t, runTenantSuspend(f, name))
 		require.NoError(t, runTenantResume(f, name))
 		require.NoError(t, runBarrierInit(secretCmd("operator passphrase\n"), f, name, &barrierSecretFlags{passphraseFile: stdinPath}, 2, 3))
-		require.NoError(t, runBarrierUnseal(secretCmd(""), f, name, &barrierSecretFlags{keyHex: "00112233"}))
+		require.NoError(t, runBarrierUnseal(secretCmd("\x00\x11\x22\x33"), f, name, &barrierSecretFlags{keyFile: stdinPath}))
 		require.NoError(t, runBarrierSeal(f, name))
 		require.NoError(t, runBarrierStatus(f, name))
 		require.NoError(t, runTenantDelete(f, name, true))
@@ -307,7 +307,7 @@ func TestRunCommands_UnknownTenant(t *testing.T) {
 			return runBarrierInit(secretCmd("pass"), f, "ghost", &barrierSecretFlags{passphraseFile: stdinPath}, 2, 3)
 		},
 		"unseal": func() error {
-			return runBarrierUnseal(secretCmd(""), f, "ghost", &barrierSecretFlags{keyHex: "00"})
+			return runBarrierUnseal(secretCmd("\x00"), f, "ghost", &barrierSecretFlags{keyFile: stdinPath})
 		},
 		"seal":   func() error { return runBarrierSeal(f, "ghost") },
 		"status": func() error { return runBarrierStatus(f, "ghost") },

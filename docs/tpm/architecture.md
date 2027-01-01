@@ -714,7 +714,7 @@ https://blog.salrashid.dev/articles/2022/golang-jwt-signer/
 
 ### Endorsement Keys
 
-* [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_Credential_Profile_EK_V2.1_R13.pdf)
+* [TCG EK Credential Profile for TPM Family 2.0, version 2.7](https://www.trustedcomputinggroup.org/resources/documents/http-trustedcomputinggroup-org-wp-content-uploads-tcg-ek-credential-profile)
 
 ---
 

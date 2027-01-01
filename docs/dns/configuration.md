@@ -238,7 +238,7 @@ dns:
 |-----|------|---------|-------------|
 | `enabled` | bool | `false` | Serve AXFR to TSIG-authenticated secondaries. Absent or disabled refuses every transfer |
 | `tsig-keys[].name` | string | none | TSIG key name, read as a lower-case fully qualified name |
-| `tsig-keys[].algorithm` | string | none | **Parsed, no effect**: the answer uses the algorithm of the request |
+| `tsig-keys[].algorithm` | string | `hmac-sha256` | The only algorithm the key works with: `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Any other value ends the start |
 | `tsig-keys[].secret` | string | none | Shared secret in base64 |
 
 A key without a name or a secret is ignored. See [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr).

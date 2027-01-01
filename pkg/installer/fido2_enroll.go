@@ -58,6 +58,13 @@ type FIDO2EnrollmentConfig struct {
 	// FIPSMode forces use of FIPS-approved algorithms (PBKDF2 instead of Argon2id)
 	FIPSMode bool
 
+	// InstalledRoot is where the installed system is mounted (default: "/mnt")
+	InstalledRoot string
+
+	// LoginAccount is the account the key logs in to at the screen
+	// (default: "root")
+	LoginAccount string
+
 	// Debug enables verbose output
 	Debug bool
 }
@@ -87,6 +94,12 @@ func NewFIDO2Enrollment(config *FIDO2EnrollmentConfig) (*FIDO2Enrollment, error)
 	}
 	if config.UserName == "" {
 		config.UserName = "luks-user"
+	}
+	if config.InstalledRoot == "" {
+		config.InstalledRoot = installedRoot
+	}
+	if config.LoginAccount == "" {
+		config.LoginAccount = consoleLoginAccount
 	}
 
 	return &FIDO2Enrollment{config: config}, nil
@@ -343,7 +356,12 @@ func (f *FIDO2Enrollment) Enroll(ctx context.Context) error {
 		fmt.Printf("Using credential ID from line 4: %s\n", credentialIDB64)
 	}
 
-	return f.enrollWithCredentialID(ctx, credentialIDB64, saltB64)
+	if err := f.enrollWithCredentialID(ctx, credentialIDB64, saltB64); err != nil {
+		return err
+	}
+
+	// The disk opens with the key from here on, whatever the login does.
+	return f.registerConsoleLogin(ctx, devicePath, strings.Join(credLines, "\n"))
 }
 
 // findFreeTokenSlot finds the next available LUKS token slot using pure Go

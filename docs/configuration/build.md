@@ -13,6 +13,7 @@ go-trusted-platform builds seven binaries, one per directory under `cmd/`:
 | `gatewayd` | Edge gateway daemon | serve, service, version |
 | `platformctl` | CLI operations | firstboot + all operational commands |
 | `platform-initrd` | Initramfs boot | boot, recovery, version |
+| `platform-login` | Login with a hardware key at a node's screen, started by getty; built with `platform-initrd` | none |
 | `pxeboot` | PXE boot server (DHCP, TFTP, HTTP), the entrypoint of its container image | flags only |
 | `deployer-pin` | Captures SSH host keys and pins them against fingerprints the operator verified | flags only |
 | `deploy-agent` | QUIC deploy agent on a deploy target ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)) | flags, and `csr` |
