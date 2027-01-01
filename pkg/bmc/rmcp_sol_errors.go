@@ -104,6 +104,17 @@ func (e ErrSOLProtectionMismatch) Error() string {
 	return fmt.Sprintf("bmc: SOL packet protection is not the negotiated one (authenticated %t, encrypted %t)", e.Authenticated, e.Encrypted)
 }
 
+// ErrSOLStalePacket indicates a packet on the console's connection that is not
+// newer than one the console already took: a copy the network delivered again,
+// or one that arrived after its successor.
+type ErrSOLStalePacket struct {
+	Sequence uint32
+}
+
+func (e ErrSOLStalePacket) Error() string {
+	return fmt.Sprintf("bmc: SOL packet %d is not newer than the last one", e.Sequence)
+}
+
 // ErrSOLSessionMismatch indicates a packet on the console's connection that
 // names another session.
 type ErrSOLSessionMismatch struct {

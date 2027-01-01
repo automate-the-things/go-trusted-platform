@@ -35,11 +35,34 @@ type solScript func(n int, p solPacketSent) (accepted, status byte, reply bool)
 // script says. packets returns what the controller got so far.
 func scriptedController(t *testing.T, script solScript) (sol *SOLSession, packets func() []solPacketSent) {
 	t.Helper()
+	var mu sync.Mutex
+	var got []solPacketSent
+	sol = solController(t, solOutputPackets, func(payload []byte, send func([]byte)) {
+		p := solPacketSent{seq: payload[0], op: payload[3], chars: string(payload[solHeaderSize:])}
+		mu.Lock()
+		index := len(got)
+		got = append(got, p)
+		mu.Unlock()
+		if accepted, status, reply := script(index, p); reply {
+			send(solAnswerPacket(p.seq, accepted, status))
+		}
+	})
+	return sol, func() []solPacketSent {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]solPacketSent(nil), got...)
+	}
+}
+
+// solController runs a SOL session, with room for output packets of output,
+// against a controller that gives handle the payload of each packet.
+func solController(t *testing.T, output int, handle func(payload []byte, send func([]byte))) *SOLSession {
+	t.Helper()
 	s, listener := loopbackSession(t, 200*time.Millisecond)
-	sol = &SOLSession{
+	sol := &SOLSession{
 		session:  s,
 		logger:   s.logger,
-		output:   make(chan []byte, 64),
+		output:   make(chan []byte, output),
 		done:     make(chan struct{}),
 		loopDone: make(chan struct{}),
 		answers:  make(chan solAnswer, solMaxSequence),
@@ -47,8 +70,6 @@ func scriptedController(t *testing.T, script solScript) (sol *SOLSession, packet
 	sol.active.Store(true)
 	go sol.receiveLoop()
 
-	var mu sync.Mutex
-	var got []solPacketSent
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -62,14 +83,7 @@ func scriptedController(t *testing.T, script solScript) (sol *SOLSession, packet
 			if err != nil {
 				continue
 			}
-			p := solPacketSent{seq: payload[0], op: payload[3], chars: string(payload[solHeaderSize:])}
-			mu.Lock()
-			index := len(got)
-			got = append(got, p)
-			mu.Unlock()
-			if accepted, status, reply := script(index, p); reply {
-				_, _ = listener.WriteToUDP(solAnswerPacket(p.seq, accepted, status), from)
-			}
+			handle(payload, func(packet []byte) { _, _ = listener.WriteToUDP(packet, from) })
 		}
 	}()
 	t.Cleanup(func() {
@@ -78,11 +92,7 @@ func scriptedController(t *testing.T, script solScript) (sol *SOLSession, packet
 		_ = listener.Close()
 		<-ended
 	})
-	return sol, func() []solPacketSent {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]solPacketSent(nil), got...)
-	}
+	return sol
 }
 
 func acceptAll(_ int, p solPacketSent) (byte, byte, bool) { return byte(len(p.chars)), 0, true }
@@ -220,6 +230,149 @@ func TestSOLSession_LongWriteStopsAtTheUndeliveredByte(t *testing.T) {
 				t.Errorf("controller got %d packets, want %d", sent, 1+solMaxAttempts)
 			}
 		})
+	}
+}
+
+// The sequence number of a packet comes round every 15 packets, so an answer
+// the network held back names the number of later input.
+func TestSOLSession_DelayedAnswerDoesNotAckLaterInput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// delivered says that the delayed answer also arrived in time.
+		delivered bool
+	}{{"delivered twice", true}, {"delivered late", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex // guards the three below
+			var delayed, got []byte
+			lost := false
+			sol := solController(t, solOutputPackets, func(payload []byte, send func([]byte)) {
+				mu.Lock()
+				defer mu.Unlock()
+				seq, chars := payload[0], payload[solHeaderSize:]
+				if delayed == nil {
+					delayed = solAnswerPacket(seq, 1, 0)
+					if tc.delivered {
+						send(delayed)
+					} else {
+						send(solAnswerPacket(seq, 1, 0))
+					}
+					got = append(got, chars...)
+					return
+				}
+				if len(got) == solMaxSequence && !lost {
+					// The network loses this packet, and delivers the
+					// answer to the first one.
+					lost = true
+					send(delayed)
+					return
+				}
+				got = append(got, chars...)
+				send(solAnswerPacket(seq, byte(len(chars)), 0))
+			})
+			const input = "abcdefghijklmnopq"
+			for i := range input {
+				if n, err := sol.Write([]byte{input[i]}); n != 1 || err != nil {
+					t.Fatalf("Write %d = %d, %v", i, n, err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if string(got) != input {
+				t.Fatalf("the controller took %q, want %q", got, input)
+			}
+		})
+	}
+}
+
+// echoingController sends back what it gets, one packet of output at a time. It
+// keeps a packet until the console acknowledges it, and sends it again.
+type echoingController struct {
+	mu       sync.Mutex
+	pending  []byte
+	inflight []byte
+	seq      byte
+}
+
+func (c *echoingController) handle(payload []byte, send func([]byte)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflight != nil && payload[1] == c.seq {
+		c.inflight = nil
+	}
+	chars := payload[solHeaderSize:]
+	c.pending = append(c.pending, chars...)
+	if c.inflight == nil && len(c.pending) > 0 {
+		c.seq = c.seq%solMaxSequence + 1
+		c.inflight, c.pending = c.pending[:1:1], c.pending[1:]
+	}
+	if payload[0] != 0 || c.inflight != nil {
+		c.send(payload[0], byte(len(chars)), send)
+	}
+}
+
+// send sends the output in flight with the answer to packet seq, 0 for none.
+func (c *echoingController) send(seq, accepted byte, send func([]byte)) {
+	out := []byte{0, seq, accepted, 0}
+	if c.inflight != nil {
+		out[0] = c.seq
+		out = append(out, c.inflight...)
+	}
+	send(buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), out))
+}
+
+// The output of a controller that echoes fills up before the write that causes
+// it has ended. The write still gets its answers, and no output is lost.
+func TestSOLSession_FullOutputKeepsTheAnswersComing(t *testing.T) {
+	const room = 4
+	input := bytes.Repeat([]byte("0123456789abcdef"), room)
+	controller := &echoingController{}
+	resend := make(chan func([]byte), 1)
+	sol := solController(t, room, func(payload []byte, send func([]byte)) {
+		select {
+		case resend <- send:
+		default:
+		}
+		controller.handle(payload, send)
+	})
+	sol.maxChunk = 1
+	if n, err := sol.Write(input); n != len(input) || err != nil {
+		t.Fatalf("Write = %d, %v with nobody reading; want %d", n, err, len(input))
+	}
+
+	send := <-resend
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				controller.mu.Lock()
+				if controller.inflight != nil {
+					controller.send(0, 0, send)
+				}
+				controller.mu.Unlock()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+	var got []byte
+	buf := make([]byte, 16)
+	for len(got) < len(input) {
+		n, err := sol.Read(buf)
+		if err != nil {
+			t.Fatalf("Read after %q: %v", got, err)
+		}
+		got = append(got, buf[:n]...)
+	}
+	if !bytes.Equal(got, input) {
+		t.Fatalf("the reader got %q, want %q", got, input)
 	}
 }
 

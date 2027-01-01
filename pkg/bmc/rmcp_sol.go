@@ -14,6 +14,7 @@
 package bmc
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -63,6 +64,10 @@ const solOpGenerateBreak = 0x10
 // wide and 0 marks a packet that only acknowledges, so a packet with data
 // or a break takes 1 to 15 (IPMI 2.0 Table 15-2).
 const solMaxSequence = 0x0F
+
+// solOutputPackets is how many packets of output wait for the reader. At most
+// maxUDPRecvSize bytes each, they bound what a console that nobody reads holds.
+const solOutputPackets = 1024
 
 const (
 	// solAckTimeout is how long one packet waits for the BMC's answer, and
@@ -270,7 +275,7 @@ func (s *rmcpSession) ActivateSOL(ctx context.Context, payloadInstance byte) (*S
 	sol := &SOLSession{
 		session:         s,
 		logger:          s.logger,
-		output:          make(chan []byte, 64),
+		output:          make(chan []byte, solOutputPackets),
 		done:            make(chan struct{}),
 		loopDone:        make(chan struct{}),
 		answers:         make(chan solAnswer, solMaxSequence),
@@ -295,7 +300,9 @@ func solChunkSize(inboundSize uint16) int {
 }
 
 // receiveLoop continuously reads RMCP+ messages from the UDP connection and
-// demuxes SOL data packets into the output channel.
+// demuxes SOL data packets into the output channel. It never waits for the
+// reader, because the writer needs the answers it reads: output that has no
+// room is not acknowledged, so the BMC keeps it and sends it again.
 func (sol *SOLSession) receiveLoop() {
 	defer close(sol.output)
 	if sol.loopDone != nil {
@@ -329,10 +336,29 @@ func (sol *SOLSession) receiveLoop() {
 		bmcSeqNum := data[0]
 		charData := data[solHeaderSize:]
 
-		// The answer goes to the writer before the characters go to the
-		// reader, so a slow reader does not hold it back.
 		if data[1] != 0 {
 			sol.answer(solAnswer{seq: data[1], accepted: int(data[2]), nack: data[3]&solStatusNACK != 0})
+		}
+
+		ended := data[3]&solStatusDeactivating != 0
+		// The BMC sends a packet again when the acknowledgement was lost. The
+		// reader has its characters already.
+		repeated := bmcSeqNum != 0 && uint32(bmcSeqNum) == sol.lastBMCSeqNum.Load()
+		if len(charData) > 0 && !repeated {
+			// Only this loop fills the channel, so room seen here is still
+			// there for the send below.
+			if len(sol.output) == cap(sol.output) && !ended {
+				sol.logger.Debug("bmc: SOL output not taken, its reader is behind", "sequence", bmcSeqNum)
+				continue
+			}
+			// Count before the hand-off: a reader that has the bytes must
+			// see them counted.
+			sol.bytesReceived.Add(uint64(len(charData)))
+			select {
+			case sol.output <- bytes.Clone(charData):
+			case <-sol.done:
+				return
+			}
 		}
 
 		// Track the BMC's sequence number and character count for ACK responses.
@@ -348,22 +374,7 @@ func (sol *SOLSession) receiveLoop() {
 			}
 		}
 
-		if len(charData) > 0 {
-			// Send the character data to the output channel.
-			buf := make([]byte, len(charData))
-			copy(buf, charData)
-
-			// Count before the hand-off: a reader that has the bytes must
-			// see them counted.
-			sol.bytesReceived.Add(uint64(len(buf)))
-			select {
-			case sol.output <- buf:
-			case <-sol.done:
-				return
-			}
-		}
-
-		if data[3]&solStatusDeactivating != 0 {
+		if ended {
 			// The BMC ended the payload: the output ends after its last
 			// characters, and a reader gets io.EOF.
 			sol.logger.Info("bmc: SOL payload ended by the BMC")
@@ -575,7 +586,7 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 	defer sol.releasePin()
 
 	// Signal the receive loop to stop, and wait for it to give the socket
-	// back so the Deactivate Payload response below is read by Send, not
+	// back so the Deactivate Payload response below is read here, not
 	// swallowed by the loop as a non-SOL datagram.
 	close(sol.done)
 	sol.waitLoop()
@@ -591,8 +602,8 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 		deactivateData[1] = sol.payloadInstance
 		// bytes 2-5: reserved
 
-		// send, not Send: a lost session must still free the payload.
-		_, err := sol.session.send(netFnApp, cmdDeactivatePayload, deactivateData)
+		// A lost session must still free the payload.
+		err := sol.session.deactivatePayload(deactivateData)
 		var completion ErrCompletionCode
 		if errors.As(err, &completion) && completion.Code == ccPayloadAlreadyDeactivated {
 			// The BMC ended the payload before: there is nothing to free.
@@ -605,6 +616,47 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 
 	sol.logger.Info("bmc: SOL payload deactivated")
 	return nil
+}
+
+// deactivatePayload sends Deactivate Payload and waits for the BMC's answer to
+// it. The answer must belong to the session, carry the protection the session
+// negotiated and be newer than what the console read before; every other packet
+// is ignored until the session timeout.
+func (s *rmcpSession) deactivatePayload(data []byte) error {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	packet, err := s.wrapPayload(buildIPMIMessage(netFnApp, cmdDeactivatePayload, data))
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(s.timeout)
+	if err := s.conn.SetWriteDeadline(deadline); err != nil {
+		return ErrUDPSend{Cause: err}
+	}
+	if _, err := s.conn.Write(packet); err != nil {
+		s.lost.Store(true)
+		return ErrUDPSend{Cause: err}
+	}
+	for {
+		resp, err := s.readPacket(deadline)
+		if err != nil {
+			s.lost.Store(true)
+			return err
+		}
+		payload, payloadType, err := s.acceptPacket(resp)
+		if err != nil || payloadType != payloadTypeIPMI {
+			s.logger.Debug("bmc: packet is not the answer to Deactivate Payload", "payload_type", payloadType, "error", err)
+			continue
+		}
+		_, err = commandAnswer(payload, cmdDeactivatePayload, netFnApp)
+		var completion ErrCompletionCode
+		if err != nil && !errors.As(err, &completion) {
+			s.logger.Debug("bmc: answer to another command", "error", err)
+			continue
+		}
+		s.noteAnswer(err)
+		return err
+	}
 }
 
 // solLoopWake is how often waitLoop ends the read of the receive loop.
@@ -798,10 +850,7 @@ func (s *rmcpSession) sendSOLMessage(solData []byte) error {
 
 // receiveSOLMessage reads an RMCP+ message and returns the decrypted payload
 // and its payload type. This is used by the SOL receive loop to demux SOL
-// packets from IPMI responses on the shared UDP connection. A packet must have
-// the session ID and the protection the session negotiated: one of another
-// session is ErrSOLSessionMismatch, and one without the negotiated integrity
-// or confidentiality is ErrSOLProtectionMismatch.
+// packets from IPMI responses on the shared UDP connection.
 func (s *rmcpSession) receiveSOLMessage() ([]byte, byte, error) {
 	if s.conn == nil {
 		return nil, 0, ErrSessionClosed{}
@@ -810,18 +859,50 @@ func (s *rmcpSession) receiveSOLMessage() ([]byte, byte, error) {
 		return nil, 0, ErrSessionClosed{}
 	}
 
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.timeout)); err != nil {
-		return nil, 0, ErrUDPRecv{Cause: err}
+	resp, err := s.readPacket(time.Now().Add(s.timeout))
+	if err != nil {
+		return nil, 0, err
 	}
+	return s.acceptPacket(resp)
+}
 
+// readPacket reads one datagram of the connection before deadline.
+func (s *rmcpSession) readPacket(deadline time.Time) ([]byte, error) {
+	if err := s.conn.SetReadDeadline(deadline); err != nil {
+		return nil, ErrUDPRecv{Cause: err}
+	}
 	buf := make([]byte, maxUDPRecvSize)
 	n, err := s.conn.Read(buf)
 	if err != nil {
-		return nil, 0, ErrUDPRecv{Cause: err}
+		return nil, ErrUDPRecv{Cause: err}
 	}
+	return buf[:n], nil
+}
 
-	resp := buf[:n]
+// acceptPacket opens a packet of the BMC and refuses one that is not newer than
+// the last it took. The BMC numbers the packets of a session in order, so an
+// answer that the network held back or delivered twice cannot pass for the
+// answer to later input, whose 4-bit sequence number comes round again.
+func (s *rmcpSession) acceptPacket(resp []byte) ([]byte, byte, error) {
+	payload, payloadType, err := s.openPacket(resp)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The difference is signed, so the order survives the wrap of the number.
+	// Number 0 is for packets outside a session.
+	seq := binary.LittleEndian.Uint32(resp[10:14])
+	if seq == 0 || (s.inboundSeq != 0 && int32(seq-s.inboundSeq) <= 0) {
+		return nil, 0, ErrSOLStalePacket{Sequence: seq}
+	}
+	s.inboundSeq = seq
+	return payload, payloadType, nil
+}
 
+// openPacket returns the decrypted payload and the payload type of a packet.
+// The packet must have the session ID and the protection the session
+// negotiated: one of another session is ErrSOLSessionMismatch, and one without
+// the negotiated integrity or confidentiality is ErrSOLProtectionMismatch.
+func (s *rmcpSession) openPacket(resp []byte) ([]byte, byte, error) {
 	if len(resp) < 16 {
 		return nil, 0, ErrPacketTooShort{Expected: 16, Actual: len(resp)}
 	}

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -47,14 +48,21 @@ func solReadPayload(t *testing.T, conn *net.UDPConn, payloadType byte) ([]byte, 
 	return append([]byte(nil), payload...), from
 }
 
-// solIPMIResponse builds an App netFn response the session's Send accepts:
-// the command echo, a completion code and the response data.
+// solTestSequence numbers the packets of the fake controllers.
+var solTestSequence atomic.Uint32
+
+// solIPMIResponse builds an App netFn response the session's Send accepts.
 func solIPMIResponse(cmd, completion byte, data []byte) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeIPMI, testSOLSessionID, solTestSequence.Add(1), solIPMIMessage(cmd, completion, data))
+}
+
+// solIPMIMessage is an App netFn answer: the command echo, a completion code
+// and the response data.
+func solIPMIMessage(cmd, completion byte, data []byte) []byte {
 	msg := []byte{0x81, (netFnApp + 1) << 2, 0x00, 0x20, 0x00, cmd, completion}
 	msg[2] = ipmiChecksum(msg[0:2])
 	msg = append(msg, data...)
-	msg = append(msg, ipmiChecksum(msg[3:]))
-	return buildRMCPPlusUnauthPacket(payloadTypeIPMI, 0x12345678, 1, msg)
+	return append(msg, ipmiChecksum(msg[3:]))
 }
 
 // solActivateData is an Activate Payload response body (IPMI 2.0 Table
@@ -71,12 +79,12 @@ func solActivateData(port uint16) []byte {
 // solDataPacket is a BMC-to-console SOL packet carrying chars.
 func solDataPacket(seq byte, chars []byte) []byte {
 	payload := append([]byte{seq, 0x00, 0x00, 0x00}, chars...)
-	return buildRMCPPlusUnauthPacket(payloadTypeSOL, 0x12345678, uint32(seq), payload)
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), payload)
 }
 
 // solAnswerPacket is a BMC packet that only answers the console's packet seq.
 func solAnswerPacket(seq, accepted, status byte) []byte {
-	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, 1, []byte{0, seq, accepted, status})
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), []byte{0, seq, accepted, status})
 }
 
 // activateOverLoopback activates SOL on s, answering the Activate Payload
@@ -182,8 +190,8 @@ func TestActivateSOL_FullConsoleExchange(t *testing.T) {
 	// Non-SOL and truncated packets are dropped; an ACK-only packet is
 	// ACKed but produces no output; a sequence-0 packet is delivered
 	// without an ACK.
-	send(buildRMCPPlusUnauthPacket(payloadTypeIPMI, 0x12345678, 9, []byte{1, 2, 3, 4, 5}))
-	send(buildRMCPPlusUnauthPacket(payloadTypeSOL, 0x12345678, 9, []byte{1, 2, 3}))
+	send(buildRMCPPlusUnauthPacket(payloadTypeIPMI, testSOLSessionID, solTestSequence.Add(1), []byte{1, 2, 3, 4, 5}))
+	send(buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), []byte{1, 2, 3}))
 	send(solDataPacket(3, nil))
 	expectSOL([]byte{0x00, 0x03, 0x00, 0x00})
 	send(solDataPacket(0, []byte("z")))
@@ -305,6 +313,82 @@ func TestSOLSession_DeactivateOfAnEndedPayloadSucceeds(t *testing.T) {
 	}
 	if err := <-errc; err != nil {
 		t.Errorf("Deactivate = %v, want nil", err)
+	}
+}
+
+// A packet that only looks like the answer must not say that the console is
+// free: the BMC can still hold it.
+func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
+	negotiated := SessionEnvelopeParams{
+		CryptoAlgo:    cryptoAlgoAESCBC128,
+		IntegrityAlgo: integrityAlgoHMACSHA1_96,
+		PeerID:        testSOLSessionID,
+		K1:            bytes.Repeat([]byte{0x11}, 20),
+		K2:            bytes.Repeat([]byte{0x22}, 20),
+	}
+	// last is the number of the last packet the console took.
+	const last = 100
+	answer := func(t *testing.T, change func(*SessionEnvelopeParams), after uint32, cmd, completion byte) []byte {
+		t.Helper()
+		params := negotiated
+		if change != nil {
+			change(&params)
+		}
+		controller := NewSessionEnvelope(params)
+		controller.session.clientSeqNum.Store(after)
+		packet, err := controller.WrapIPMI(solIPMIMessage(cmd, completion, nil))
+		if err != nil {
+			t.Fatalf("WrapIPMI: %v", err)
+		}
+		return packet
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*SessionEnvelopeParams)
+		after  uint32
+		cmd    byte
+	}{
+		{"another session", func(p *SessionEnvelopeParams) { p.PeerID++ }, last, cmdDeactivatePayload},
+		{"no protection", func(p *SessionEnvelopeParams) {
+			p.CryptoAlgo, p.IntegrityAlgo = cryptoAlgoNone, integrityAlgoNone
+		}, last, cmdDeactivatePayload},
+		{"no integrity", func(p *SessionEnvelopeParams) { p.IntegrityAlgo = integrityAlgoNone }, last, cmdDeactivatePayload},
+		{"no confidentiality", func(p *SessionEnvelopeParams) { p.CryptoAlgo = cryptoAlgoNone }, last, cmdDeactivatePayload},
+		{"wrong integrity key", func(p *SessionEnvelopeParams) { p.K1 = p.K2 }, last, cmdDeactivatePayload},
+		{"an old packet", nil, last - 1, cmdDeactivatePayload},
+		{"another command", nil, last, cmdCloseSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, answered := range []bool{false, true} {
+				s, listener := loopbackSession(t, solTestTimeout)
+				s.cryptoAlgo, s.integrityAlgo = negotiated.CryptoAlgo, negotiated.IntegrityAlgo
+				s.k1, s.k2 = negotiated.K1, negotiated.K2
+				s.inboundSeq = last
+				sol := &SOLSession{session: s, logger: s.logger, done: make(chan struct{}), payloadInstance: solPayloadInstanceDefault}
+				sol.active.Store(true)
+
+				packets := [][]byte{answer(t, tc.change, tc.after, tc.cmd, 0)}
+				if answered {
+					packets = append(packets, answer(t, nil, last+1, cmdDeactivatePayload, 0x81))
+				}
+				for _, packet := range packets {
+					if _, err := listener.WriteToUDP(packet, s.conn.LocalAddr().(*net.UDPAddr)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := sol.Deactivate(context.Background())
+				if !errors.As(err, new(ErrSOLDeactivateFailed)) {
+					t.Fatalf("Deactivate = %v, want ErrSOLDeactivateFailed", err)
+				}
+				var completion ErrCompletionCode
+				if answered && (!errors.As(err, &completion) || completion.Code != 0x81) {
+					t.Errorf("Deactivate = %v, want the BMC's own answer 0x81", err)
+				}
+				if !answered && !errors.As(err, new(ErrUDPRecv)) {
+					t.Errorf("Deactivate = %v, want the timeout", err)
+				}
+			}
+		})
 	}
 }
 

@@ -45,7 +45,7 @@ type consoleState struct {
 	// clientSeq is the sequence number of the last packet of the client, 0
 	// before the first one.
 	clientSeq byte
-	// answer is the reply to that packet, sent again when it comes again.
+	// answer is the SOL packet that answers it, sent again when it comes again.
 	answer []byte
 }
 
@@ -89,25 +89,9 @@ func (s *Simulator) releaseConsole(bmcSessionID uint32) {
 // sends back what it carries. It takes packets only from the session that
 // activated the console, and only in sequence: 1 to 15, then 1 again. A copy of
 // the last packet gets the answer of the first one; any other number is dropped.
-func (s *Simulator) handleSOL(packet []byte, isEncrypted, isAuthenticated bool) []byte {
-	bmcSessionID := binary.LittleEndian.Uint32(packet[6:10])
-	s.sessMu.Lock()
-	sess, ok := s.sessions[bmcSessionID]
-	if !ok || sess.k2 == nil {
-		s.sessMu.Unlock()
-		return nil
-	}
-	k1, k2 := sess.k1, sess.k2
-	authAlgo, clientSessionID := sess.authAlgo, sess.clientSessionID
-	s.sessMu.Unlock()
-
-	end := 16 + int(binary.LittleEndian.Uint16(packet[14:16]))
-	if !s.console.active || s.console.owner != bmcSessionID || !isEncrypted || !isAuthenticated || end > len(packet) {
-		return nil
-	}
-	sol, err := bmc.DecryptSessionPayload(bmc.CryptoAlgoAESCBC128, k2, packet[16:end])
-	if err != nil {
-		s.logger.Debug("rmcpsim: decrypt console packet", "err", err)
+func (s *Simulator) handleSOL(packet []byte) []byte {
+	sess, sol, ok := s.openPacket(packet)
+	if !ok || !s.console.active || s.console.owner != sess.bmcSessionID {
 		return nil
 	}
 	// Sequence number 0 marks a packet that only acknowledges.
@@ -116,7 +100,7 @@ func (s *Simulator) handleSOL(packet []byte, isEncrypted, isAuthenticated bool) 
 	}
 
 	if sol[0] == s.console.clientSeq {
-		return s.console.answer
+		return s.wrapAnswer(sess)
 	}
 	if want := s.console.clientSeq%solMaxSequence + 1; sol[0] != want {
 		s.logger.Debug("rmcpsim: console packet out of sequence", "seq", sol[0], "want", want)
@@ -131,16 +115,18 @@ func (s *Simulator) handleSOL(packet []byte, isEncrypted, isAuthenticated bool) 
 	s.console.seq = s.console.seq%solMaxSequence + 1
 	reply := append([]byte{s.console.seq, sol[0], byte(len(typed)), 0}, echo...)
 
-	integAlgo := uint8(bmc.IntegrityAlgoHMACSHA1_96)
-	if authAlgo == bmc.AuthAlgoHMACSHA256 {
-		integAlgo = uint8(bmc.IntegrityAlgoHMACSHA256_128)
-	}
-	wrapped, err := bmc.WrapSOLSessionPayload(bmc.CryptoAlgoAESCBC128, integAlgo, clientSessionID, k1, k2, reply)
+	s.console.clientSeq = sol[0]
+	s.console.answer = reply
+	return s.wrapAnswer(sess)
+}
+
+// wrapAnswer wraps the console's last answer in a new packet: a copy of an
+// answer is a packet of its own, with its own session sequence number.
+func (s *Simulator) wrapAnswer(sess *session) []byte {
+	wrapped, err := sess.envelope.WrapSOL(s.console.answer)
 	if err != nil {
 		s.logger.Debug("rmcpsim: wrap console packet", "err", err)
 		return nil
 	}
-	s.console.clientSeq = sol[0]
-	s.console.answer = wrapped
 	return wrapped
 }

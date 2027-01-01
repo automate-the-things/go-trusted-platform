@@ -160,6 +160,11 @@ type rmcpSession struct {
 	bmcSessionID    uint32
 	clientSeqNum    atomic.Uint32
 
+	// inboundSeq is the session sequence number of the last packet the
+	// console took from the BMC, 0 before the first one. Only the console's
+	// one reader touches it: its receive loop, then its Deactivate.
+	inboundSeq uint32
+
 	// RAKP state
 	clientRand [16]byte
 	bmcRand    [16]byte
@@ -994,7 +999,12 @@ func (s *rmcpSession) unwrapResponse(resp []byte, cmd, netfn byte) ([]byte, erro
 		payload = decrypted
 	}
 
-	// Parse the IPMI response message.
+	return commandAnswer(payload, cmd, netfn)
+}
+
+// commandAnswer returns the data of payload, an IPMI response message, when it
+// answers the command that was sent, or the error the BMC answered with.
+func commandAnswer(payload []byte, cmd, netfn byte) ([]byte, error) {
 	// Minimum: rsAddr(1) + netFn/rsLUN(1) + checksum(1) + rqAddr(1) +
 	//          rqSeq/rqLUN(1) + cmd(1) + completionCode(1) + checksum(1) = 8
 	if len(payload) < 8 {

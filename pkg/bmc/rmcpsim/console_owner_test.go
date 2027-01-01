@@ -15,7 +15,6 @@ package rmcpsim
 import (
 	"bytes"
 	"encoding/binary"
-	"log/slog"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -31,6 +30,14 @@ var (
 	consoleK2 = bytes.Repeat([]byte{0x22}, 20)
 )
 
+// params are the parameters of one end of the session id.
+func params(id uint32) bmc.SessionEnvelopeParams {
+	return bmc.SessionEnvelopeParams{
+		CryptoAlgo: bmc.CryptoAlgoAESCBC128, IntegrityAlgo: bmc.IntegrityAlgoHMACSHA1_96,
+		LocalID: id, PeerID: id, K1: consoleK1, K2: consoleK2,
+	}
+}
+
 // consoleSim returns a simulator with two sessions signed in and no socket.
 func consoleSim(t *testing.T) *Simulator {
 	t.Helper()
@@ -39,48 +46,147 @@ func consoleSim(t *testing.T) *Simulator {
 		t.Fatalf("New: %v", err)
 	}
 	for _, id := range []uint32{ownerSession, otherSession} {
-		sim.sessions[id] = &session{
-			bmcSessionID: id, clientSessionID: id, authAlgo: bmc.AuthAlgoHMACSHA1, k1: consoleK1, k2: consoleK2,
-		}
+		sim.sessions[id] = &session{bmcSessionID: id, clientSessionID: id, envelope: bmc.NewSessionEnvelope(params(id))}
 	}
 	return sim
 }
 
-// reply decrypts an answer of the simulator.
-func reply(t *testing.T, packet []byte) []byte {
+// reply opens an answer of the simulator to the session.
+func reply(t *testing.T, sessionID uint32, packet []byte) []byte {
 	t.Helper()
 	if packet == nil {
 		return nil
 	}
-	end := 16 + int(binary.LittleEndian.Uint16(packet[14:16]))
-	plain, err := bmc.DecryptSessionPayload(bmc.CryptoAlgoAESCBC128, consoleK2, packet[16:end])
+	plain, _, err := bmc.NewSessionEnvelope(params(sessionID)).Open(packet)
 	if err != nil {
-		t.Fatalf("DecryptSessionPayload: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	return plain
+}
+
+// commandPacket is one App command in the envelope p describes.
+func commandPacket(t *testing.T, p bmc.SessionEnvelopeParams, cmd byte) []byte {
+	t.Helper()
+	packet, err := bmc.NewSessionEnvelope(p).WrapIPMI(
+		[]byte{0x20, bmc.NetFnApp << 2, 0, 0x81, 0, cmd, bmc.PayloadTypeSOL, 1, 0, 0, 0, 0, 0})
+	if err != nil {
+		t.Fatalf("WrapIPMI: %v", err)
+	}
+	return packet
+}
+
+// typedPacket is one console packet in the envelope p describes.
+func typedPacket(t *testing.T, p bmc.SessionEnvelopeParams, seq byte, chars string) []byte {
+	t.Helper()
+	packet, err := bmc.NewSessionEnvelope(p).WrapSOL(append([]byte{seq, 0, 0, 0}, chars...))
+	if err != nil {
+		t.Fatalf("WrapSOL: %v", err)
+	}
+	return packet
 }
 
 // command sends one App command on the session and returns its completion code.
 func command(t *testing.T, sim *Simulator, sessionID uint32, cmd byte) byte {
 	t.Helper()
-	msg := []byte{0x20, bmc.NetFnApp << 2, 0, 0x81, 0, cmd, bmc.PayloadTypeSOL, 1, 0, 0, 0, 0, 0}
-	packet, err := bmc.WrapSessionPayload(bmc.CryptoAlgoAESCBC128, bmc.IntegrityAlgoHMACSHA1_96,
-		sessionID, consoleK1, consoleK2, msg, slog.Default())
-	if err != nil {
-		t.Fatalf("WrapSessionPayload: %v", err)
+	answer := reply(t, sessionID, sim.handlePacket(commandPacket(t, params(sessionID), cmd)))
+	if len(answer) < 7 {
+		t.Fatalf("command %#x was answered with %x", cmd, answer)
 	}
-	return reply(t, sim.handleIPMI(packet, true, true))[6]
+	return answer[6]
 }
 
 // typed sends one console packet on the session and returns the answer to it.
 func typed(t *testing.T, sim *Simulator, sessionID uint32, seq byte, chars string) []byte {
 	t.Helper()
-	packet, err := bmc.WrapSOLSessionPayload(bmc.CryptoAlgoAESCBC128, bmc.IntegrityAlgoHMACSHA1_96,
-		sessionID, consoleK1, consoleK2, append([]byte{seq, 0, 0, 0}, chars...))
-	if err != nil {
-		t.Fatalf("WrapSOLSessionPayload: %v", err)
+	return reply(t, sessionID, sim.handlePacket(typedPacket(t, params(sessionID), seq, chars)))
+}
+
+// A packet that names the owner's session, but does not carry its protection,
+// changes nothing: the session ID goes over the network in the clear.
+func TestConsole_TakesOnlyProtectedPackets(t *testing.T) {
+	for _, forgery := range []struct {
+		name   string
+		change func(*bmc.SessionEnvelopeParams)
+	}{
+		{"no protection", func(p *bmc.SessionEnvelopeParams) {
+			p.CryptoAlgo, p.IntegrityAlgo = bmc.CryptoAlgoNone, bmc.IntegrityAlgoNone
+		}},
+		{"no integrity", func(p *bmc.SessionEnvelopeParams) { p.IntegrityAlgo = bmc.IntegrityAlgoNone }},
+		{"no confidentiality", func(p *bmc.SessionEnvelopeParams) { p.CryptoAlgo = bmc.CryptoAlgoNone }},
+		{"wrong integrity key", func(p *bmc.SessionEnvelopeParams) { p.K1 = consoleK2 }},
+		{"unknown session", func(p *bmc.SessionEnvelopeParams) { p.PeerID = otherSession + 1 }},
+	} {
+		t.Run(forgery.name, func(t *testing.T) {
+			forged := params(ownerSession)
+			forgery.change(&forged)
+
+			sim := consoleSim(t)
+			if got := sim.handlePacket(commandPacket(t, forged, bmc.CmdActivatePayload)); got != nil || sim.console.active {
+				t.Fatalf("Activate Payload was answered with %x, console active %t", got, sim.console.active)
+			}
+			if code := command(t, sim, ownerSession, bmc.CmdActivatePayload); code != ccSuccess {
+				t.Fatalf("Activate Payload of the owner = %#x", code)
+			}
+			for _, packet := range [][]byte{
+				commandPacket(t, forged, bmc.CmdDeactivatePayload),
+				commandPacket(t, forged, bmc.CmdCloseSession),
+				typedPacket(t, forged, 1, "evil"),
+			} {
+				if got := sim.handlePacket(packet); got != nil {
+					t.Errorf("packet %x was answered with %x", packet, got)
+				}
+			}
+			// The console and its session are as they were.
+			if got := typed(t, sim, ownerSession, 1, "x"); string(got) != string([]byte{1, 1, 1, 0, 'x'}) {
+				t.Errorf("the owner's first packet was answered with %x", got)
+			}
+		})
 	}
-	return reply(t, sim.handleSOL(packet, true, true))
+}
+
+// The keys of a session exist after RAKP Message 1, but only the code of RAKP
+// Message 3 proves that the client has the password.
+func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
+	sim := consoleSim(t)
+	const clientID = 0x0C
+	open := make([]byte, 32)
+	binary.LittleEndian.PutUint32(open[4:8], clientID)
+	open[12], open[20], open[28] = bmc.AuthAlgoHMACSHA1, bmc.IntegrityAlgoHMACSHA1_96, bmc.CryptoAlgoAESCBC128
+	if sim.handlePacket(bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionReq, 0, 0, open)) == nil {
+		t.Fatal("Open Session was not answered")
+	}
+	id := sim.sessionCounter.Load()
+	sess := sim.sessions[id]
+
+	refuse := func(step string, code []byte) {
+		t.Helper()
+		rakp3 := append(make([]byte, 8), code...)
+		binary.LittleEndian.PutUint32(rakp3[4:8], id)
+		answer, err := bmc.ExtractUnauthPayload(
+			sim.handlePacket(bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeRAKP3, 0, 0, rakp3)), bmc.PayloadTypeRAKP4)
+		if err != nil || answer[1] != rakpInvalidIntegrityCheck {
+			t.Fatalf("%s: RAKP Message 3 was answered with %x, %v", step, answer, err)
+		}
+		p := params(id)
+		p.K1, p.K2 = sess.k1, sess.k2
+		if sess.k1 == nil {
+			p.K1, p.K2 = consoleK1, consoleK2
+		}
+		if got := sim.handlePacket(commandPacket(t, p, bmc.CmdActivatePayload)); got != nil || sim.console.active {
+			t.Fatalf("%s: Activate Payload was answered with %x, console active %t", step, got, sim.console.active)
+		}
+	}
+	refuse("before RAKP Message 1", nil)
+
+	rakp1 := make([]byte, 28, 33)
+	binary.LittleEndian.PutUint32(rakp1[4:8], id)
+	rakp1[24], rakp1[27] = bmc.RMCPPrivilegeAdministrator, 5
+	rakp1 = append(rakp1, "admin"...)
+	if sim.handlePacket(bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeRAKP1, 0, 0, rakp1)) == nil {
+		t.Fatal("RAKP Message 1 was not answered")
+	}
+	refuse("no code", nil)
+	refuse("wrong code", bytes.Repeat([]byte{0x33}, 20))
 }
 
 func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
