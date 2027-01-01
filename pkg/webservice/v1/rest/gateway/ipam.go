@@ -41,14 +41,20 @@ const ipamBasePath = "/sdn/gateway/ipam"
 // The JSON contract is snake_case to match the documented surface —
 // protorest/protojson is deliberately not used here.
 type IPAMPoolRequest struct {
-	ID                     string `json:"id,omitempty"`
-	Name                   string `json:"name,omitempty"`
-	CIDR                   string `json:"cidr,omitempty"`
-	Gateway                string `json:"gateway,omitempty"`
-	Zone                   string `json:"zone,omitempty"`
-	Description            string `json:"description,omitempty"`
-	DefaultLeaseDurationNs int64  `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNs    int64  `json:"inactivity_timeout_nanos,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	CIDR        string `json:"cidr,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DefaultLeaseDurationNs is the default lease time; 0 means that
+	// allocations never expire. On update, an omitted, null or negative value
+	// keeps the pool's lease time.
+	DefaultLeaseDurationNs *int64 `json:"default_lease_duration_nanos,omitempty"`
+	// InactivityTimeoutNs is the inactivity timeout; 0 stores no timeout,
+	// which leaves the choice to the allocator. On update, an omitted, null or
+	// negative value keeps the pool's timeout.
+	InactivityTimeoutNs *int64 `json:"inactivity_timeout_nanos,omitempty"`
 	// Reserved lists never-allocatable prefixes. On update, an omitted
 	// field keeps the pool's list and an empty list clears it.
 	Reserved []string `json:"reserved,omitempty"`
@@ -272,8 +278,8 @@ func (r *IPAMRouter) createPool(w http.ResponseWriter, req *http.Request) {
 		Gateway:                   body.Gateway,
 		Zone:                      body.Zone,
 		Description:               body.Description,
-		DefaultLeaseDurationNanos: body.DefaultLeaseDurationNs,
-		InactivityTimeoutNanos:    body.InactivityTimeoutNs,
+		DefaultLeaseDurationNanos: derefInt64(body.DefaultLeaseDurationNs),
+		InactivityTimeoutNanos:    derefInt64(body.InactivityTimeoutNs),
 		Reserved:                  body.Reserved,
 		RangeStart:                derefString(body.RangeStart),
 		RangeEnd:                  derefString(body.RangeEnd),
@@ -431,4 +437,12 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// derefInt64 returns the number n points to, 0 when n is nil.
+func derefInt64(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
