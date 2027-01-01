@@ -1,0 +1,2 @@
+{"Path": "example.com/app", "Main": true}
+{"Path": "example.com/testonly", "Version": "v9.9.9", "Dir": "testdata/licences/gpl3"}

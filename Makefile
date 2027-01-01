@@ -5066,9 +5066,11 @@ deps-check:
 # when a dependency's licence is unknown or not on docs/licence-allowlist.json.
 # go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
 # under build/tools-src and the JavaScript SDK's dev packages are build only and
-# fail all the same. Go modules are those that give a package to the build
-# under BUILD_TAGS; their licence files are read from the module cache, so a
-# module not downloaded fails with a `go mod download` hint. Not in any gate.
+# fail all the same. Go modules are the whole build list, a module nothing
+# builds from under BUILD_TAGS included; their licence files are read from the
+# module cache, so a module not downloaded fails with a hint to run
+# `go mod download`, or `go mod download all` for one not in the build (that
+# adds go.sum lines, which `go mod tidy` removes). Not in any gate.
 .PHONY: licence-check
 ## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
 licence-check:
