@@ -20,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/semaphore"
@@ -161,6 +162,9 @@ func (s *Service) requireOwnBundleLocked(ctx context.Context, id string) error {
 	if _, err := creationTenant(ctx); err != nil {
 		return err
 	}
+	if !isBundleID(id) {
+		return ErrBundleNotFound{ID: id}
+	}
 	bundle, err := s.getBundleLocked(id)
 	if err != nil {
 		var notFound ErrBundleNotFound
@@ -176,6 +180,20 @@ func (s *Service) requireOwnBundleLocked(ctx context.Context, id string) error {
 		return ErrBundleNotFound{ID: id}
 	}
 	return nil
+}
+
+// isPathComponent reports whether id is exactly one component of a path in the
+// one spelling it has: "./vm" and "vm/" name the same folder as "vm".
+func isPathComponent(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`) &&
+		filepath.IsLocal(id) && filepath.Base(id) == id
+}
+
+// isBundleID reports whether id can name a bundle. The folder of a bundle and
+// its running instance are both found by this ID, so every other spelling of
+// the folder is no bundle. Neither is a folder an import still writes.
+func isBundleID(id string) bool {
+	return isPathComponent(id) && !strings.ContainsRune(id, 0) && !strings.HasPrefix(id, importStagingPrefix)
 }
 
 // recordedTenant returns the tenant a manifest names that this build refuses to
