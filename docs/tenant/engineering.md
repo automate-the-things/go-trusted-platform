@@ -193,7 +193,8 @@ unusual; compare it with `errors.Is` like any other sentinel.
 ## 6. Persistence
 
 Three parts of a tenant are stored: its IAM tenant record, its quota record when
-quotas were set, and its VRF record when it has a VRF. `CreateTenant` writes the IAM record through
+quotas were set, and its VRF record when it has a VRF. `CreateTenant` writes the
+IAM record through
 `iam.TenantClient`, and `ErrStorageFailed` wraps a failure there. It holds the
 ID, the name, the display name and the timestamps.
 

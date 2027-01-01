@@ -57,9 +57,10 @@ platformctl tenant show tenant-a
 
 The `show` output gives the tenant's ID, state, VRF and quotas. The `VRF` line has
 the VRF's name and the `L3VNI` line its number. `VRF: none` means the tenant has
-no VRF: the daemon that created it had no network plan. You cannot choose the
-VRF, and a tenant created without one is not given one when a plan is configured
-later. `list` does not show it.
+no VRF, because it was created without a network plan or before the daemon gave
+VRFs, or that the daemon has no network plan now. You cannot choose the VRF, and a
+tenant created without one is not given one when a plan is configured later.
+`list` does not show it.
 
 `list` and `show` print the tenant's isolation class: `shared-network` (the
 provider's cluster, confined to the tenant's own serving set) or

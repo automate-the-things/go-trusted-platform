@@ -27,7 +27,8 @@ and two cryptographic mechanisms can be added to it, each behind its own client:
 | **Barrier** (optional) | Seals the tenant's data until an unseal key is given |
 
 platformd always has the first two, and the VRF when SDN has a network plan. It
-runs the manager with DEK isolation off and with no barrier client, so the DEK and barrier operations are refused
+runs the manager with DEK isolation off and with no barrier client, so the DEK
+and barrier operations are refused
 ([engineering.md](engineering.md) §9).
 
 `pkg/tenant/keyspace.go` names the key paths for tenant-owned values,
@@ -140,7 +141,8 @@ seconds.
 7. Store the quota limits the request carries.
 8. Move the tenant to `active` and cache it.
 
-No barrier is started: only the operator holds the passphrase a tenant's barrier starts with, and gives it to
+No barrier is started: only the operator holds the passphrase a tenant's barrier
+starts with, and gives it to
 `InitTenantBarrier` ([api.md](api.md) §5).
 
 ## Lifecycle
@@ -166,8 +168,8 @@ the DEK, seals the barrier and removes the IAM record. A VRF failure is returned
 (`ErrVRFOperationFailed`) before anything is destroyed. A DEK or barrier failure
 is only logged. An IAM failure is returned (`ErrStorageFailed`); if the tenant
 still exists, the manager attaches a VRF to it again, and its number can differ
-from the one it had. After either failure the tenant stays `deleting`, so the
-delete can be repeated.
+from the one it had. After a VRF or an IAM failure the tenant stays `deleting`,
+so the delete can be repeated.
 
 A released number is free: the next tenant created can get it.
 

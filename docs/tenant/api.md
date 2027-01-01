@@ -84,7 +84,8 @@ L3VNI, the number that names it in the network plan:
 
 The platform assigns the VRF when it creates the tenant; no request takes one. A
 delete releases it, and a later tenant can get the same name and number. A tenant
-has no VRF when the daemon that created it had no network plan
+shows no VRF when it was created without a network plan or before the daemon gave
+VRFs, and when the daemon has no network plan now
 ([engineering.md](engineering.md) §9). The VRF is a record: no bridge, overlay or
 gateway is configured from it yet, so it does not separate the tenant's traffic.
 
