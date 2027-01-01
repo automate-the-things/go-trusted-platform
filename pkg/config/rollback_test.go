@@ -378,6 +378,65 @@ func TestRollbackTo_StopsWhenTheOwnerCannotBeKept(t *testing.T) {
 	assert.Empty(t, left)
 }
 
+// rollbackAfterReload returns the configuration file, which a reload changed
+// from "a: 1" to "a: 2", the store, and the snapshot of "a: 1".
+func rollbackAfterReload(t *testing.T) (string, *FileSnapshotStore, *Snapshot) {
+	t.Helper()
+	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
+	store := newTestStore(t)
+	snap, err := CaptureCurrent(store, "manual", "tester")
+	require.NoError(t, err)
+	replaceAndReload(t, path, "a: 2\n")
+	return path, store, snap
+}
+
+// The copy is on stable storage before the file is replaced, and the
+// replacement before the rollback reports success.
+func TestRollbackTo_SyncsTheCopyAndTheReplacement(t *testing.T) {
+	path, store, snap := rollbackAfterReload(t)
+	dir := filepath.Dir(path)
+	steps := recordFileSteps(t)
+	_, err := RollbackTo(store, snap.ID, "tester", nil)
+	require.NoError(t, err)
+	var order []string
+	for _, step := range steps.done {
+		switch {
+		case step == "sync directory "+store.root:
+			order = append(order, "snapshot")
+		case step == "sync directory "+dir:
+			order = append(order, "directory")
+		case step == "rename "+path:
+			order = append(order, "replace")
+		}
+	}
+	assert.Equal(t, []string{"snapshot", "directory", "replace", "directory"}, order)
+}
+
+// A directory that cannot be synced is an error. Before the copy is durable
+// the file is not replaced.
+func TestRollbackTo_StopsWhenTheDirectoryCannotBeSynced(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failAt int
+		want   string
+	}{
+		{"for the copy", 2, "a: 2\n"},
+		{"for the replacement", 3, "a: 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, store, snap := rollbackAfterReload(t)
+			steps := recordFileSteps(t)
+			steps.fail, steps.failAt = "sync directory", tc.failAt
+			undo, err := RollbackTo(store, snap.ID, "tester", nil)
+			require.ErrorIs(t, err, errFileStep)
+			assert.NotEmpty(t, undo)
+			requireFile(t, path, tc.want)
+			assert.Equal(t, 2, viper.GetInt("a"), "the running configuration stays")
+			requireNoTemporaryFile(t, filepath.Dir(path))
+		})
+	}
+}
+
 // rollbackTarget stands in for the daemon's App.
 type rollbackTarget struct {
 	Name    string            `mapstructure:"name"`
