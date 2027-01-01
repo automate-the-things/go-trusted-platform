@@ -401,12 +401,12 @@ func TestRollbackTo_SyncsTheCopyAndTheReplacement(t *testing.T) {
 	require.NoError(t, err)
 	var order []string
 	for _, step := range steps.done {
-		switch {
-		case step == "sync directory "+store.root:
+		switch step {
+		case "sync directory " + store.root:
 			order = append(order, "snapshot")
-		case step == "sync directory "+dir:
+		case "sync directory " + dir:
 			order = append(order, "directory")
-		case step == "rename "+path:
+		case "rename " + path:
 			order = append(order, "replace")
 		}
 	}

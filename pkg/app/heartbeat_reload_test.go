@@ -15,6 +15,9 @@ package app
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/pem"
 	"fmt"
@@ -26,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -122,26 +127,39 @@ func TestStartDeviceHeartbeat_ReadsNoSettingAReloadWrites(t *testing.T) {
 	assert.GreaterOrEqual(t, reports.Load(), int32(2))
 }
 
+// describedTPM is an enrolled TPM as far as building a client goes: it has the
+// certificate and a policy digest, and no key signs.
+type describedTPM struct{ anchorTPM }
+
+func (*describedTPM) PlatformPolicyDigest() (tpm2.TPM2BDigest, error) {
+	return tpm2.TPM2BDigest{}, nil
+}
+
+// describedKeyStore is the platform key store of a describedTPM.
+type describedKeyStore struct{ xkmssdk.PlatformKeyStorer }
+
+func (describedKeyStore) Backend() xkmssdk.TPMKeyBackend { return nil }
+
 // The IDevID identity is described by the settings the reporter was started
 // with too, those in the key's own section included.
 func TestNewHeartbeatClient_KeepsTheIDevIDSettings(t *testing.T) {
-	idevid := newSimulatedIDevID(t)
-	a := newIDevIDApp(t, idevid)
-	pub, err := idevid.TPM.IDevID()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	a.TPM = &anchorTPM{TrustedPlatformModule: idevid.TPM, idevid: newTestIssuer(t).issueClient(t, activationSerial, pub)}
-	a.CA = &anchorCA{}
-	a.HeartbeatConfig = &HeartbeatConfig{Enabled: true}
+	a := &App{
+		Logger:          logging.DefaultLogger(),
+		TPM:             &describedTPM{anchorTPM{idevid: newTestIssuer(t).issueClient(t, activationSerial, &key.PublicKey)}},
+		TPMConfig:       *simulatedIDevIDConfig(),
+		CA:              &anchorCA{},
+		PlatformKS:      describedKeyStore{},
+		HeartbeatConfig: &HeartbeatConfig{Enabled: true},
+	}
+	a.TPMConfig.IDevID.ECCConfig = &xkmssdk.ECCConfig{Curve: elliptic.P256().Params().Name}
 
 	settings := a.heartbeatSettings()
 	require.Equal(t, a.TPMConfig.IDevID, settings.idevid)
 	assert.NotSame(t, a.TPMConfig.IDevID, settings.idevid)
-	if a.TPMConfig.IDevID.RSAConfig != nil {
-		assert.NotSame(t, a.TPMConfig.IDevID.RSAConfig, settings.idevid.RSAConfig)
-	}
-	if a.TPMConfig.IDevID.ECCConfig != nil {
-		assert.NotSame(t, a.TPMConfig.IDevID.ECCConfig, settings.idevid.ECCConfig)
-	}
+	assert.NotSame(t, a.TPMConfig.IDevID.RSAConfig, settings.idevid.RSAConfig)
+	assert.NotSame(t, a.TPMConfig.IDevID.ECCConfig, settings.idevid.ECCConfig)
 
 	a.TPMConfig.IDevID = nil
 	client, err := a.newHeartbeatClient(settings, "https://127.0.0.1:1")
