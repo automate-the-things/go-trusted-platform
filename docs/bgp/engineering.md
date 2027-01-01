@@ -304,7 +304,7 @@ best-path watch delivers.
 | Service stop | Transit `Stop` with no speaker returns nil. Overlay `Stop` stops its speaker |
 
 **Supervised mode.** The gateway can run the transit service in a separate
-`routing` process class whose only capability is `CAP_NET_BIND_SERVICE`, and
+`bgp` process class whose only capability is `CAP_NET_BIND_SERVICE`, and
 the overlay service in the `datapath` class (`definitions`,
 `pkg/sdn/gateway/process/class.go`). The supervisor restarts a child
 that exits:
@@ -327,7 +327,7 @@ The gateway snapshot (`Gateway.collectBGP`, `pkg/sdn/gateway/snapshot.go`) repor
   `ReceivedPrefixes`. `ReceivedPrefixes` adds up the prefixes each peer's import
   policy accepted, not all the prefixes the peers sent.
 
-In supervised mode, the BGP section comes from the routing child
+In supervised mode, the BGP section comes from the bgp child
 (`collectSupervisedBGP`). When the child cannot be read, the section keeps the
 configured ASN and router ID and records the reason in `BGPState.Error`. The API
 does not carry that field (`snapshotBGPToProto`), so a caller sees a section

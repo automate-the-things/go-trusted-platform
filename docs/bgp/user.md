@@ -168,5 +168,5 @@ down; a warning is logged at 80%
 - Graceful restart is on by default (120 s). Turn it off with
   `graceful-restart: false`.
 - When the gateway runs its services as supervised processes, a crashed
-  routing process is restarted with backoff, at most 5 times in 5 minutes. See
+  bgp process is restarted with backoff, at most 5 times in 5 minutes. See
   [gateway architecture](../gateway/architecture.md).

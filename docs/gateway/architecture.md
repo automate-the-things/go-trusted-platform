@@ -404,7 +404,7 @@ overlay, and builds no trust resolver or proxy handler unless it hosts the
 proxy.
 
 The parent's telemetry snapshot does not lose what a child holds: its `bgp`
-section comes from the routing child's own snapshot, read over the control
+section comes from the bgp child's own snapshot, read over the control
 socket. When the child cannot be read, the section keeps its configured fields
 and says why in `bgp.error` (`ErrSupervisedSnapshot`) instead of showing a
 speaker with no peers.
