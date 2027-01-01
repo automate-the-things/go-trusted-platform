@@ -84,7 +84,7 @@ func TestIDevIDChainIssuedIdentity(t *testing.T) {
 	defer cancel()
 
 	startIdentityDaemon(t, ctx)
-	issued := keepIDevIDIssuers(t, ctx)
+	issued := checkKeptIDevIDIssuers(t, ctx)
 
 	adapters := []TPMCommands{
 		NewCLIAdapter(),
@@ -105,25 +105,31 @@ func TestIDevIDChainIssuedIdentity(t *testing.T) {
 			defer cancel()
 			chain, err := adapter.IDevIDChain(callCtx)
 			require.NoError(t, err)
-			require.NotNil(t, chain)
-
-			subjects := make([]string, 0, len(chain.Certificates))
-			for _, cert := range chain.Certificates {
-				subjects = append(subjects, cert.SubjectCN)
-			}
-			assert.Equal(t, []string{issued[0].Subject.CommonName, suiteIntermediateCN, suiteRootCN}, subjects,
-				"the chain runs from the device certificate to its root")
-			require.Len(t, chain.Certificates, len(issued))
-			for i, cert := range chain.Certificates {
-				returned := parseCertificates(t, []byte(cert.PEM))
-				require.Len(t, returned, 1, "certificate %d", i+1)
-				assert.Equal(t, issued[i].Raw, returned[0].Raw,
-					"certificate %d is the installed one, %s", i+1, issued[i].Subject)
-			}
-			assert.Equal(t, idevidsvc.IDevIDChainStatusValid, chain.Verdict.Status,
-				"verdict reason: %s", chain.Verdict.Reason)
+			requireIssuedChain(t, issued, chain)
 		})
 	}
+}
+
+// requireIssuedChain requires chain to be the certificates of issued, the
+// device's first and the root last, with the valid verdict.
+func requireIssuedChain(t *testing.T, issued []*x509.Certificate, chain *idevidsvc.IDevIDChain) {
+	t.Helper()
+	require.NotNil(t, chain)
+	subjects := make([]string, 0, len(chain.Certificates))
+	for _, cert := range chain.Certificates {
+		subjects = append(subjects, cert.SubjectCN)
+	}
+	require.Equal(t, []string{issued[0].Subject.CommonName, suiteIntermediateCN, suiteRootCN}, subjects,
+		"the chain runs from the device certificate to its root")
+	require.Len(t, chain.Certificates, len(issued))
+	for i, cert := range chain.Certificates {
+		returned := parseCertificates(t, []byte(cert.PEM))
+		require.Len(t, returned, 1, "certificate %d", i+1)
+		require.Equal(t, issued[i].Raw, returned[0].Raw,
+			"certificate %d is the issued one, %s", i+1, issued[i].Subject)
+	}
+	require.Equal(t, idevidsvc.IDevIDChainStatusValid, chain.Verdict.Status,
+		"verdict reason: %s", chain.Verdict.Reason)
 }
 
 // sdkMCPAdapter is the MCP adapter with the chain read through the Go SDK's
@@ -163,11 +169,12 @@ func (a *sdkMCPAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain
 	return idevidsvc.NewClientFromGRPC(a.client.IDevID()).GetIDevIDChainDomain(ctx)
 }
 
-// keepIDevIDIssuers installs the IDevID certificate the daemon issued itself
-// at first boot once more, followed by its issuers, which is what makes the
-// daemon keep them. It returns the installed chain, the device certificate
-// first and the root last.
-func keepIDevIDIssuers(t *testing.T, ctx context.Context) []*x509.Certificate {
+// checkKeptIDevIDIssuers requires that the daemon kept the issuers of the
+// IDevID certificate it issued itself at first boot. It then installs that
+// certificate once more, followed by its issuers, so that the tests after it
+// read a chain kept by an install. It returns the chain, the device
+// certificate first and the root last.
+func checkKeptIDevIDIssuers(t *testing.T, ctx context.Context) []*x509.Certificate {
 	t.Helper()
 	conn, err := grpc.NewClient(os.Getenv(EnvPlatformGRPCEndpoint), helpers.GRPCTransportCredentials())
 	require.NoError(t, err)
@@ -182,6 +189,10 @@ func keepIDevIDIssuers(t *testing.T, ctx context.Context) []*x509.Certificate {
 	bundle, err := pb.NewCAServiceClient(conn).GetCABundle(ctx, &pb.GetCABundleRequest{IncludeIntermediates: true})
 	require.NoError(t, err)
 	chain := append(device, issuersOf(t, device[0], parseCertificates(t, bundle.GetBundle().GetPem()))...)
+
+	kept, err := idevid.GetIDevIDChainDomain(ctx)
+	require.NoError(t, err)
+	requireIssuedChain(t, chain, kept)
 
 	var chainPEM bytes.Buffer
 	for _, cert := range chain {

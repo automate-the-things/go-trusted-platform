@@ -368,7 +368,9 @@ func (c *Config) validateConsume() error {
 		return ErrMissingConsumeSection{Mode: string(c.Mode)}
 	}
 
-	if len(c.Consume.Upstream) == 0 && !c.Consume.OrphanFallback {
+	// Without upstreams only a node that also serves has a time source: its
+	// own clock, which chrony.conf names in the server section.
+	if len(c.Consume.Upstream) == 0 && (!c.Consume.OrphanFallback || !c.Mode.Serves()) {
 		return ErrNoUpstream{}
 	}
 

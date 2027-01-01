@@ -164,6 +164,17 @@ func (e *ErrDocument) Unwrap() error {
 	return e.Cause
 }
 
+// ErrFeedGap reports a feed of installed routes that skipped a message: what
+// the caller knows of its routes is no longer whole.
+type ErrFeedGap struct {
+	Want uint64
+	Got  uint64
+}
+
+func (e *ErrFeedGap) Error() string {
+	return fmt.Sprintf("gatewayd ipc: the route feed gave message %d in place of %d", e.Got, e.Want)
+}
+
 // ErrRemoteApply carries the datapath child's Gateway.Apply error text to
 // the supervisor. The reconciliation state travels beside it.
 type ErrRemoteApply struct {

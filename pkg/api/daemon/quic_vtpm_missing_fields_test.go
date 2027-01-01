@@ -293,9 +293,10 @@ func TestVTPMValidateBundle_MissingID(t *testing.T) {
 
 func TestVTPMValidateBundle_Invalid(t *testing.T) {
 	handler, _ := createQUICTestHandler()
+	handler.SetVTPMService(validateStub(vtpm.ErrChecksumMismatch{File: "tpm/state"}))
 	ctx := context.Background()
 
-	validateReq := VTPMValidateBundleRequest{ID: "nonexistent"}
+	validateReq := VTPMValidateBundleRequest{ID: "damaged"}
 	payload, err := quicwire.EncodePayload(&validateReq)
 	if err != nil {
 		t.Fatalf("failed to encode payload: %v", err)

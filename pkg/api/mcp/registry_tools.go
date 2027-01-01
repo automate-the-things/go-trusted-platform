@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -292,11 +293,23 @@ func (r *ToolRegistry) executeRegistryList(ctx context.Context, args map[string]
 	if p == nil {
 		return nil, ErrRegistryNotConfigured
 	}
+	artifactType, err := uintArgUpTo(args, "artifact_type", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := uintArgUpTo(args, "limit", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := uintArgUpTo(args, "offset", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
 	return p.RegistryList(ctx, RegistryListQuery{
 		Repository:       getString(args, "repository"),
-		ArtifactType:     int32(getInt(args, "artifact_type")),
-		Limit:            int32(getInt(args, "limit")),
-		Offset:           int32(getInt(args, "offset")),
+		ArtifactType:     int32(artifactType),
+		Limit:            int32(limit),
+		Offset:           int32(offset),
 		Cursor:           getString(args, "cursor"),
 		SortBy:           getString(args, "sort_by"),
 		Ascending:        getBool(args, "ascending"),

@@ -14,6 +14,7 @@
 package vrf_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,11 @@ func newFakeClient() *fakeClient {
 func (f *fakeClient) Put(_ context.Context, entityType string, id uint64, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.putLocked(entityType, id, data)
+}
+
+// putLocked writes one value. The caller holds f.mu.
+func (f *fakeClient) putLocked(entityType string, id uint64, data []byte) error {
 	if f.failOp == "put" {
 		return errFake
 	}
@@ -62,15 +68,31 @@ func (f *fakeClient) Put(_ context.Context, entityType string, id uint64, data [
 	return nil
 }
 
-func (f *fakeClient) Delete(_ context.Context, entityType string, id uint64) error {
+func (f *fakeClient) Create(_ context.Context, entityType string, id uint64, data []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, taken := f.data[entityType][id]; taken && f.failOp != "put" {
+		return false, nil
+	}
+	if err := f.putLocked(entityType, id, data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (f *fakeClient) CompareAndDelete(_ context.Context, entityType string, id uint64, expected []byte) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failOp == "delete" {
-		return errFake
+		return false, errFake
+	}
+	stored, ok := f.data[entityType][id]
+	if !ok || !bytes.Equal(stored, expected) {
+		return false, nil
 	}
 	delete(f.data[entityType], id)
 	f.sorted = nil
-	return nil
+	return true, nil
 }
 
 func (f *fakeClient) List(_ context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
@@ -315,7 +337,8 @@ func TestStore_L3VNIOutsideEveryEnvironmentIsAnError(t *testing.T) {
 			v := vrf.VRF{TenantID: "tenant-a", Name: vrf.Name(1), Number: 1, L3VNI: l3vni}
 
 			var rec vrf.ErrRecord
-			require.ErrorAs(t, st.Put(ctx, v), &rec)
+			_, err = st.Create(ctx, v)
+			require.ErrorAs(t, err, &rec)
 			assert.Equal(t, uint64(l3vni), rec.ID)
 			assert.Equal(t, 0, c.count(), "a refused record is not stored")
 
@@ -343,7 +366,9 @@ func TestStore_EnvironmentBoundsAccepted(t *testing.T) {
 		for _, n := range []uint32{1, netplan.MaxTenantVRF} {
 			l3vni, err := testPlan(t, e).TenantL3VNI(n)
 			require.NoError(t, err)
-			require.NoError(t, st.Put(ctx, vrf.VRF{TenantID: "tenant-a", Name: vrf.Name(n), Number: n, L3VNI: l3vni}))
+			created, err := st.Create(ctx, vrf.VRF{TenantID: "tenant-a", Name: vrf.Name(n), Number: n, L3VNI: l3vni})
+			require.NoError(t, err)
+			assert.True(t, created)
 		}
 	}
 	got, err := st.List(ctx)

@@ -444,8 +444,9 @@ func (p *MCPServiceProvider) VTPMGet(ctx context.Context, name string) (interfac
 }
 
 // VTPMValidate validates bundle integrity. It answers as gRPC ValidateBundle
-// does: any validation error, including an absent bundle, is valid=false with
-// the error listed.
+// does: a bundle that was read and found invalid is valid=false with the error
+// listed, and a validation that could not run, for example of an absent bundle,
+// is an error.
 func (p *MCPServiceProvider) VTPMValidate(ctx context.Context, name string) (interface{}, error) {
 	if p.vtpmService == nil {
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
@@ -453,7 +454,12 @@ func (p *MCPServiceProvider) VTPMValidate(ctx context.Context, name string) (int
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle id"}
 	}
-	if err := p.vtpmService.ValidateBundle(ctx, name); err != nil {
+	err := p.vtpmService.ValidateBundle(ctx, name)
+	if fault := vtpm.ValidationFault(name, err); fault != nil {
+		p.logger.Error("Bundle validation could not run", "error", err, "id", name)
+		return nil, mapVTPMError(fault)
+	}
+	if err != nil {
 		return map[string]interface{}{
 			"id":     name,
 			"valid":  false,

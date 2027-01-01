@@ -23,9 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	ipamBackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // newQUICIPAMAdapter returns the daemon's QUIC gateway adapter over a real
@@ -62,6 +64,27 @@ func TestQUICAllocateRelease_RoundTrip(t *testing.T) {
 	listed, err = a.ListAllocations(ctx, "p1")
 	require.NoError(t, err)
 	assert.Empty(t, listed, "a released address is not listed as allocated")
+}
+
+// TestQUICDeleteIPAMPool_InUse checks that deleting a pool that still has
+// allocations is refused as a call the pool's state does not allow, with the
+// reason, and that the pool is deleted once it is empty.
+func TestQUICDeleteIPAMPool_InUse(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newQUICIPAMAdapter(t)
+	handler := quic.NewGatewayHandler(logging.DefaultLogger(), a)
+	payload, err := quicwire.EncodePayload(&quicwire.GatewayDeleteIPAMPoolRequest{PoolID: "p1"})
+	require.NoError(t, err)
+	req := &quicwire.Request{Opcode: quicwire.OpGatewayDeleteIPAMPool, Payload: payload}
+
+	info, err := a.AllocateIP(ctx, "p1", &quic.AllocateIPOptions{Owner: "dev-1"})
+	require.NoError(t, err)
+	resp := handler.HandleRequest(ctx, req)
+	assert.Equal(t, quicwire.StatusInvalidRequest, resp.Status)
+	assert.Contains(t, string(resp.Payload), ipam.ErrPoolHasAllocations.Error())
+
+	require.NoError(t, a.ReleaseIP(ctx, "", info.IPAddress))
+	assert.Equal(t, quicwire.StatusOK, handler.HandleRequest(ctx, req).Status)
 }
 
 func TestQUICAllocate_SpecificAddressAndConflict(t *testing.T) {

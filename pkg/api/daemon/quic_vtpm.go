@@ -1035,6 +1035,10 @@ func (h *QUICServiceHandler) handleVTPMValidateBundle(ctx context.Context, req *
 	}
 
 	err := h.vtpmService.ValidateBundle(ctx, validateReq.ID)
+	if fault := vtpm.ValidationFault(validateReq.ID, err); fault != nil {
+		h.logger.Errorf("bundle validation could not run: id=%s: %v", validateReq.ID, err)
+		return h.mapVTPMError(fault)
+	}
 
 	var errors []string
 	if err != nil {
@@ -1223,6 +1227,13 @@ func (h *QUICServiceHandler) mapVTPMError(err error) *quicwire.Response {
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 	if errors.As(err, &unsupportedVersion) {
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
+	}
+
+	// The text of this error holds the bundle's name, so it is classed before
+	// any text match.
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
 	}
 
 	// Check for not found errors
