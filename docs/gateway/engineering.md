@@ -2764,7 +2764,7 @@ Overlay status reports `NDSuppression`:
 | `Discarded` | Punted solicitations that were invalid, or that had no tunnel ID, `in_port` or segment |
 | `SendFailed` | Packet-outs the switch refused |
 | `QueueDropped` | Packet-ins dropped because the controller queue was full |
-| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics |
+| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics. The total keeps the drops from before a switch restart, which sets the meter's own count back to 0 |
 | `Fallbacks` | Times the controller removed the punts after a drop |
 
 #### Control plane
