@@ -33,6 +33,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 
@@ -41,6 +43,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // bundleStore creates a bundle as the vTPM service does, without an emulator:
@@ -244,6 +249,104 @@ func TestCreateVM_REST_BundleIsTheCallersTenants(t *testing.T) {
 			rec := create(tc.name, tc.tokens, tc.attach)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			f.assertOwnBundle(t, tc.name, tc.tenant)
+		})
+	}
+}
+
+// machineCreate creates a machine as the caller of ctx, or of tenant where the
+// transport authenticates the caller itself, and returns the answer's code.
+type machineCreate func(t *testing.T, ctx context.Context, tenant, name string) codes.Code
+
+// creates returns every call outside REST that creates a machine. A container
+// create counts, because a VM orchestrator serves it too.
+func (f *machineFixture) creates() map[string]machineCreate {
+	quicHandler := newTestQUICServiceHandler(logging.DefaultLogger())
+	quicHandler.SetComputeGRPCService(f.service)
+	overQUIC := func(t *testing.T, ctx context.Context, opcode byte, req any) codes.Code {
+		t.Helper()
+		payload, err := quicwire.EncodePayload(req)
+		require.NoError(t, err)
+		resp := quicHandler.handleVMServiceOperation(ctx, &quicwire.Request{
+			Opcode: quicwire.OpVMExtendedCategory, Payload: append([]byte{opcode}, payload...),
+		})
+		switch resp.Status {
+		case quicwire.StatusOK:
+			return codes.OK
+		case quicwire.StatusPermissionDenied:
+			return codes.PermissionDenied
+		}
+		return codes.Unknown
+	}
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{ComputeOrchestrator: f.orchestrator})
+	overMCP := func(t *testing.T, tenant, scope, tool string, args map[string]any) codes.Code {
+		t.Helper()
+		resp, _ := callMCPToolAs(t, provider, scope, tenant, tool, args)
+		if resp.Error == nil {
+			return codes.OK
+		}
+		if resp.Error.Code == mcpwire.PermissionDenied {
+			return codes.PermissionDenied
+		}
+		return codes.Unknown
+	}
+	vm := func(name string) *platformv1.CreateVMRequest {
+		return &platformv1.CreateVMRequest{Config: &platformv1.VMConfig{Name: name}}
+	}
+	container := func(name string) *platformv1.CreateContainerRequest {
+		return &platformv1.CreateContainerRequest{Config: &platformv1.ContainerConfig{Name: name, Image: "busybox"}}
+	}
+	return map[string]machineCreate{
+		"gRPC VM": func(_ *testing.T, ctx context.Context, _, name string) codes.Code {
+			_, err := f.service.CreateVM(ctx, vm(name))
+			return status.Code(err)
+		},
+		"gRPC container": func(_ *testing.T, ctx context.Context, _, name string) codes.Code {
+			_, err := f.service.CreateContainer(ctx, container(name))
+			return status.Code(err)
+		},
+		"QUIC VM": func(t *testing.T, ctx context.Context, _, name string) codes.Code {
+			return overQUIC(t, ctx, quicwire.OpVMCreate, vm(name))
+		},
+		"QUIC container": func(t *testing.T, ctx context.Context, _, name string) codes.Code {
+			return overQUIC(t, ctx, quicwire.OpContainerCreate, container(name))
+		},
+		"MCP VM": func(t *testing.T, _ context.Context, tenant, name string) codes.Code {
+			return overMCP(t, tenant, "vm:write", "vm_create", map[string]any{"config": map[string]any{"name": name}})
+		},
+		"MCP container": func(t *testing.T, _ context.Context, tenant, name string) codes.Code {
+			return overMCP(t, tenant, "container:write", "container_create", map[string]any{"name": name, "image": "busybox"})
+		},
+	}
+}
+
+// TestCreateMachine_BundleIsTheCallersTenants: the same rule holds for every
+// call outside REST that creates a machine.
+func TestCreateMachine_BundleIsTheCallersTenants(t *testing.T) {
+	f := newMachineFixture(t)
+	creates := f.creates()
+	for call, create := range creates {
+		transport, _, _ := strings.Cut(call, " ")
+		t.Run(call+" without a tenant", func(t *testing.T) {
+			assert.Equal(t, codes.PermissionDenied, create(t, callerOf("")[transport], "", "refused"))
+			f.assertNothingCreated(t)
+		})
+	}
+	for call, create := range creates {
+		transport, _, _ := strings.Cut(call, " ")
+		for _, tenant := range []string{vtpmTenantA, vtpmTenantB, callSystemTenant} {
+			t.Run(call+" of "+tenant, func(t *testing.T) {
+				machine := strings.ReplaceAll(strings.ToLower(call), " ", "-") + "-" + tenant
+				require.Equal(t, codes.OK, create(t, callerOf(tenant)[transport], tenant, machine))
+				f.assertOwnBundle(t, machine, tenant)
+			})
+		}
+	}
+	// The Unix socket carries the operator's peer credentials and no tenant.
+	for _, call := range []string{"gRPC VM", "gRPC container"} {
+		t.Run(call+" of the operator on the Unix socket", func(t *testing.T) {
+			machine := strings.ReplaceAll(strings.ToLower(call), " ", "-") + "-operator"
+			require.Equal(t, codes.OK, creates[call](t, operatorContext(), "", machine))
+			f.assertOwnBundle(t, machine, callSystemTenant)
 		})
 	}
 }
