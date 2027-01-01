@@ -17,8 +17,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // tenantContextKey is the context key ContextWithTenant sets.
@@ -71,6 +75,85 @@ func (s *Service) requireOwnBundle(ctx context.Context, id string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.requireOwnBundleLocked(ctx, id)
+}
+
+// bundleHolds are the bundles that calls of the service use at the moment. A
+// bundle is used by several calls at once, and a call that removes or publishes
+// it has it alone. The zero value holds nothing.
+type bundleHolds struct {
+	mu   sync.Mutex
+	byID map[string]*bundleHold
+}
+
+// bundleHold is the hold on one bundle. Calls counts the calls that have it or
+// wait for it, and the last of them drops the entry.
+type bundleHold struct {
+	uses  *semaphore.Weighted
+	calls int
+}
+
+// bundleAlone is the weight of a call that has the bundle alone. A call that
+// shares it has weight 1.
+const bundleAlone = math.MaxInt64
+
+// take waits until the bundle is free for a call of this weight and returns
+// the function that gives it back. It ends with the error of ctx when ctx ends
+// before that.
+func (h *bundleHolds) take(ctx context.Context, id string, weight int64) (func(), error) {
+	h.mu.Lock()
+	hold := h.byID[id]
+	if hold == nil {
+		hold = &bundleHold{uses: semaphore.NewWeighted(bundleAlone)}
+		if h.byID == nil {
+			h.byID = make(map[string]*bundleHold)
+		}
+		h.byID[id] = hold
+	}
+	hold.calls++
+	h.mu.Unlock()
+
+	leave := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if hold.calls--; hold.calls == 0 {
+			delete(h.byID, id)
+		}
+	}
+	// A bundle that is free is taken whatever the state of ctx.
+	if !hold.uses.TryAcquire(weight) {
+		if err := hold.uses.Acquire(ctx, weight); err != nil {
+			leave()
+			return nil, err
+		}
+	}
+	return func() {
+		hold.uses.Release(weight)
+		leave()
+	}, nil
+}
+
+// holdOwnBundle is requireOwnBundle whose answer stays true until the returned
+// function is called: no delete and no import changes the bundle before that.
+// It is taken before s.mu and never by a caller that holds s.mu. A call for a
+// bundle it does not own is refused at once, so that it neither waits for the
+// owner's calls nor keeps them waiting.
+func (s *Service) holdOwnBundle(ctx context.Context, id string, weight int64) (func(), error) {
+	if err := s.requireOwnBundle(ctx, id); err != nil {
+		return nil, err
+	}
+	release, err := s.holds.take(ctx, id, weight)
+	if err != nil {
+		return nil, err
+	}
+	// The bundle may have been replaced while this call waited.
+	if err := s.requireOwnBundle(ctx, id); err != nil {
+		release()
+		return nil, err
+	}
+	if s.onHold != nil {
+		s.onHold(id)
+	}
+	return release, nil
 }
 
 // requireOwnBundleLocked is requireOwnBundle for a caller that holds s.mu.

@@ -62,6 +62,12 @@ type Service struct {
 	mu        sync.RWMutex
 	instances map[string]*runningInstance // bundleID -> running instance
 
+	// holds keeps a bundle in place while a call uses it.
+	holds bundleHolds
+	// onHold, when set, is called with the ID of a bundle between the check of
+	// its owner and its use. Tests set it.
+	onHold func(id string)
+
 	// newCloneSWTPM builds the swtpm a clone uses for its TPM state.
 	// Tests replace it with a fake that needs no swtpm binary.
 	newCloneSWTPM func(*swtpm.Config, *logging.Logger) (cloneSWTPM, error)
@@ -737,6 +743,12 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 
 // DeleteBundle deletes a bundle.
 func (s *Service) DeleteBundle(ctx context.Context, id string) error {
+	release, err := s.holdOwnBundle(ctx, id, bundleAlone)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1202,9 +1214,11 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 
 // ExportBundle exports a bundle to a tar.gz archive.
 func (s *Service) ExportBundle(ctx context.Context, id string, w io.Writer) error {
-	if err := s.requireOwnBundle(ctx, id); err != nil {
+	release, err := s.holdOwnBundle(ctx, id, 1)
+	if err != nil {
 		return err
 	}
+	defer release()
 	// Delegate to archive.go
 	archiver := NewArchiver(s.config, s.logger)
 	return archiver.Export(ctx, id, w)
@@ -1214,6 +1228,9 @@ func (s *Service) ExportBundle(ctx context.Context, id string, w io.Writer) erro
 func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error) {
 	// Delegate to archive.go
 	archiver := NewArchiver(s.config, s.logger)
+	archiver.holdForPublication = func(ctx context.Context, id string) (func(), error) {
+		return s.holds.take(ctx, id, bundleAlone)
+	}
 	return archiver.Import(ctx, r)
 }
 
@@ -1222,11 +1239,16 @@ func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error
 // could not run. A manifest too damaged to name its tenant leaves the owner
 // unknown, so it is ErrBundleUnreadable for every caller and not that answer.
 func (s *Service) ValidateBundle(ctx context.Context, id string) error {
-	bundle, err := s.GetBundle(ctx, id)
+	release, err := s.holdOwnBundle(ctx, id, 1)
 	if err != nil {
 		if _, known := s.recordedTenant(id); !known && ValidationFault(id, err) == nil {
 			return ErrBundleUnreadable{ID: id, Cause: err}
 		}
+		return err
+	}
+	defer release()
+	bundle, err := s.GetBundle(ctx, id)
+	if err != nil {
 		return err
 	}
 
@@ -1280,9 +1302,11 @@ func (s *Service) GetNVRAMPath(id string) string {
 
 // Start starts the swtpm daemon for the specified bundle.
 func (s *Service) Start(ctx context.Context, bundleID string) error {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return err
 	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1367,9 +1391,11 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 
 // Stop stops the swtpm daemon for the specified bundle.
 func (s *Service) Stop(ctx context.Context, bundleID string) error {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return err
 	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1406,9 +1432,11 @@ func (s *Service) IsRunning(bundleID string) bool {
 
 // Quote generates a TPM quote over the specified PCRs using go-xkms.
 func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs []int) (*QuoteResult, error) {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1450,9 +1478,11 @@ func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs
 // Seal encrypts data to the TPM, optionally binding to PCR values.
 // This uses go-xkms's Seal method internally for TPM operations.
 func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *SealOptions) ([]byte, error) {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1502,9 +1532,11 @@ func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *
 // Unseal decrypts previously sealed data from the TPM.
 // This uses go-xkms's Unseal method internally for TPM operations.
 func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte, authValue string) ([]byte, error) {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1536,9 +1568,11 @@ func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte
 
 // ReadPCR reads a PCR value from the TPM.
 func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([]byte, error) {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1568,9 +1602,11 @@ func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([
 
 // ExtendPCR extends a PCR with the given data.
 func (s *Service) ExtendPCR(ctx context.Context, bundleID string, pcrIndex int, data []byte) error {
-	if err := s.requireOwnBundle(ctx, bundleID); err != nil {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
 		return err
 	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()

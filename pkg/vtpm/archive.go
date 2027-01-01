@@ -46,6 +46,10 @@ type Archiver struct {
 	maxEntries       int
 	// maxCompressedBytes bounds the archive bytes Import spools to disk.
 	maxCompressedBytes int64
+
+	// holdForPublication, when set, waits until no call uses the bundle with
+	// this ID and returns the function that ends the hold.
+	holdForPublication func(ctx context.Context, id string) (func(), error)
 }
 
 // DefaultMaxImportExpandedBytes and DefaultMaxImportEntries bound a bundle
@@ -433,6 +437,13 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	// A refused checksum publishes nothing: the deferred clean-up removes the stage.
 	if err := verifyStagedChecksums(stagePath, manifest.Checksums); err != nil {
 		return nil, err
+	}
+	if a.holdForPublication != nil {
+		release, err := a.holdForPublication(ctx, id)
+		if err != nil {
+			return refuse(err)
+		}
+		defer release()
 	}
 	if err := publishStagedBundle(stagePath, bundlePath); err != nil {
 		if errors.Is(err, fs.ErrExist) {
