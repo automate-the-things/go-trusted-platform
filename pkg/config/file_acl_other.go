@@ -28,6 +28,10 @@ func exchangePaths(a, b string) error {
 	return &os.LinkError{Op: "exchange", Old: a, New: b, Err: errors.ErrUnsupported}
 }
 
+// isMountPoint says whether a file is mounted at path itself, as far as its
+// device tells.
+func isMountPoint(path string) bool { return onOtherDevice(path) }
+
 // findWriter: the system does not tell who has a file open.
 func findWriter(*os.File) writerState { return writerUnknown }
 

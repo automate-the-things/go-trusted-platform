@@ -105,8 +105,10 @@ func TestRollbackTo_KeepsTheACL(t *testing.T) {
 	}
 }
 
-// When the ACL cannot be read or set, the file is not replaced.
-func TestRollbackTo_StopsWhenTheACLCannotBeKept(t *testing.T) {
+// When the ACL cannot be read or given to a new file, the old file stays and is
+// written over. When the copy could be open to others than its owner, there is
+// none, and so no rollback.
+func TestRollbackTo_KeepsTheFileWhenItsACLCannotBeGiven(t *testing.T) {
 	for name, fail := range map[string]func(){
 		"read": func() { readACL = func(*os.File) ([]byte, error) { return nil, os.ErrPermission } },
 		"set": func() {
@@ -128,13 +130,35 @@ func TestRollbackTo_StopsWhenTheACLCannotBeKept(t *testing.T) {
 			t.Cleanup(func() { readACL, setACL = restoreRead, restoreSet })
 			fail()
 
-			_, err := RollbackTo(store, snap.ID, "tester", nil)
-			require.ErrorIs(t, err, os.ErrPermission)
-			requireFile(t, path, "a: 2\n")
-			assert.Equal(t, 2, viper.GetInt("a"))
+			before, err := os.Stat(path)
+			require.NoError(t, err)
+
+			_, err = RollbackTo(store, snap.ID, "tester", nil)
+			after, serr := os.Stat(path)
+			require.NoError(t, serr)
+			assert.True(t, os.SameFile(before, after))
 			requireNoTemporaryFile(t, filepath.Dir(path))
+			if name == "remove the inherited one" {
+				require.ErrorIs(t, err, os.ErrPermission)
+				requireFile(t, path, "a: 2\n")
+				assert.Equal(t, 2, viper.GetInt("a"))
+				return
+			}
+			require.NoError(t, err)
+			requireWrittenOver(t, store, path, "a: 1\n", "a: 2\n")
 		})
 	}
+}
+
+// A file that is mounted at its path is told from one that is not.
+func TestIsMountPoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	assert.False(t, isMountPoint(path))
+	assert.False(t, onOtherDevice(path))
+	assert.False(t, isMountPoint(path+"-missing"))
+	assert.True(t, isMountPoint("/proc"))
+	assert.True(t, onOtherDevice("/proc"))
 }
 
 // A file system without ACLs, or a file without one, is not an error; a file

@@ -235,9 +235,10 @@ func TestRollbackTo_EmptyFile(t *testing.T) {
 	requireFile(t, path, "")
 }
 
-// Without a backup of the current file there is no rollback.
+// Without a backup of the current file there is no rollback. When no file can be
+// made beside it, the backup is in the store.
 func TestRollbackTo_StopsWhenTheBackupFails(t *testing.T) {
-	t.Run("write", func(t *testing.T) {
+	longName := func(t *testing.T) (string, *FileSnapshotStore, *Snapshot) {
 		// The file's name leaves no room for the backup's suffix.
 		name := strings.Repeat("c", 245) + ".yaml"
 		path := loadRollbackConfig(t, name, "a: 1\n")
@@ -245,14 +246,30 @@ func TestRollbackTo_StopsWhenTheBackupFails(t *testing.T) {
 		snap, err := CaptureCurrent(store, "manual", "tester")
 		require.NoError(t, err)
 		replaceAndReload(t, path, "a: 2\n")
-
-		_, err = RollbackTo(store, snap.ID, "tester", nil)
-		require.Error(t, err)
+		return path, store, snap
+	}
+	t.Run("write beside the file", func(t *testing.T) {
+		path, store, snap := longName(t)
+		_, err := RollbackTo(store, snap.ID, "tester", nil)
+		require.NoError(t, err)
+		requireWrittenOver(t, store, path, "a: 1\n", "a: 2\n")
+		assert.Equal(t, 1, viper.GetInt("a"))
+	})
+	t.Run("write", func(t *testing.T) {
+		path, store, snap := longName(t)
+		// A store of another kind keeps no copy.
+		_, err := RollbackTo(otherStore{store}, snap.ID, "tester", nil)
+		require.NoError(t, err, "a shorter name has room beside the file")
+		requireFile(t, path, "a: 1\n")
+		mountedAloneIs(t, true)
+		replaceAndReload(t, path, "a: 2\n")
+		_, err = RollbackTo(otherStore{store}, snap.ID, "tester", nil)
+		require.ErrorAs(t, err, new(ErrConfigFileNotReplaceable))
 		requireFile(t, path, "a: 2\n")
 		assert.Equal(t, 2, viper.GetInt("a"))
 		entries, err := os.ReadDir(filepath.Dir(path))
 		require.NoError(t, err)
-		assert.Len(t, entries, 1, "a failed rollback leaves no other file")
+		assert.Len(t, entries, 2, "a failed rollback leaves no other file than the copy of the first one")
 	})
 	t.Run("read", func(t *testing.T) {
 		path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
@@ -359,26 +376,35 @@ func TestRollbackTo_KeepsOwnerGroupAndPermissions(t *testing.T) {
 	}
 }
 
-// Where two files cannot be exchanged in one step, the rollback is refused: an
-// edit made meanwhile would be lost without a word.
-func TestRollbackTo_RefusesWithoutAnExchange(t *testing.T) {
+// Where two files cannot be exchanged in one step, the file is written over and
+// its copy is in the store. It is the same file then, with the access it had.
+func TestRollbackTo_WritesOverTheFileWithoutAnExchange(t *testing.T) {
 	t.Run("the system has none", func(t *testing.T) {
 		path, store, snap := rollbackAfterReload(t)
 		restore := exchangeSupported
 		t.Cleanup(func() { exchangeSupported = restore })
 		exchangeSupported = false
 
+		before, err := os.Stat(path)
+		require.NoError(t, err)
+
 		undo, err := RollbackTo(store, snap.ID, "tester", nil)
-		var refused ErrConfigFileNotReplaceable
-		require.ErrorAs(t, err, &refused)
-		assert.Equal(t, path, refused.Path)
-		assert.Empty(t, undo)
-		requireUntouched(t, store, path, "a: 2\n")
+		require.NoError(t, err)
+		requireWrittenOver(t, store, path, "a: 1\n", "a: 2\n")
+		after, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.True(t, os.SameFile(before, after))
+		assert.Equal(t, before.Mode(), after.Mode())
+
+		_, err = RollbackTo(store, undo, "tester", nil)
+		require.NoError(t, err)
+		requireFile(t, path, "a: 2\n")
 	})
 	for name, cause := range map[string]error{
 		"the file system has none":  syscall.EINVAL,
 		"the kernel has none":       syscall.ENOSYS,
 		"the file is a mount point": syscall.EBUSY,
+		"it is on another mount":    syscall.EXDEV,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, store, snap := rollbackAfterReload(t)
@@ -387,13 +413,9 @@ func TestRollbackTo_RefusesWithoutAnExchange(t *testing.T) {
 			exchangeFiles = func(string, string) error { return cause }
 
 			_, err := RollbackTo(store, snap.ID, "tester", nil)
-			require.ErrorAs(t, err, new(ErrConfigFileNotReplaceable))
-			require.ErrorIs(t, err, cause)
-			requireFile(t, path, "a: 2\n")
-			assert.Equal(t, 2, viper.GetInt("a"))
-			entries, err := os.ReadDir(filepath.Dir(path))
 			require.NoError(t, err)
-			assert.Len(t, entries, 1, "a refused rollback leaves no other file")
+			requireWrittenOver(t, store, path, "a: 1\n", "a: 2\n")
+			assert.Equal(t, 1, viper.GetInt("a"))
 		})
 	}
 }
@@ -410,8 +432,9 @@ func TestRollbackTo_StopsWhenTheFileGoesAway(t *testing.T) {
 	assert.Equal(t, []string{"a: 2\n"}, r.copies())
 }
 
-// When the owner cannot be kept, the file is not replaced.
-func TestRollbackTo_StopsWhenTheOwnerCannotBeKept(t *testing.T) {
+// When a new file cannot have the owner of the old one, the old one stays and is
+// written over.
+func TestRollbackTo_KeepsTheFileWhenItsOwnerCannotBeGiven(t *testing.T) {
 	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")
 	store := newTestStore(t)
 	snap, err := CaptureCurrent(store, "manual", "tester")
@@ -422,12 +445,9 @@ func TestRollbackTo_StopsWhenTheOwnerCannotBeKept(t *testing.T) {
 	chownFile = func(*os.File, int, int) error { return os.ErrPermission }
 
 	_, err = RollbackTo(store, snap.ID, "tester", nil)
-	require.ErrorIs(t, err, os.ErrPermission)
-	requireFile(t, path, "a: 2\n")
-	assert.Equal(t, 2, viper.GetInt("a"))
-	left, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".config-*.tmp"))
 	require.NoError(t, err)
-	assert.Empty(t, left)
+	requireWrittenOver(t, store, path, "a: 1\n", "a: 2\n")
+	assert.Equal(t, 1, viper.GetInt("a"))
 }
 
 // rollbackAfterReload returns the configuration file, which a reload changed
@@ -1006,8 +1026,10 @@ func TestApplySection_RecordsTheWrittenFormat(t *testing.T) {
 }
 
 // Where a file cannot be exchanged, and where the exchange fails, a persisted
-// update changes neither the file nor what runs, and leaves no file beside it.
-func TestApplySection_RefusesWithoutAnExchange(t *testing.T) {
+// update writes over the file and leaves no copy. Without a store the copy is
+// beside the file meanwhile; beside a file that is mounted alone it would go away
+// with the container, so the update changes neither the file nor what runs.
+func TestApplySection_WritesOverTheFileWithoutAnExchange(t *testing.T) {
 	for name, without := range map[string]func(){
 		"system": func() { exchangeSupported = false },
 		"file system": func() {
@@ -1020,11 +1042,26 @@ func TestApplySection_RefusesWithoutAnExchange(t *testing.T) {
 			t.Cleanup(func() { exchangeSupported, exchangeFiles = origSupported, origExchange })
 			without()
 
+			mountedAloneIs(t, true)
 			_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
-			require.ErrorAs(t, err, new(ErrConfigFileNotReplaceable))
+			var refused ErrConfigFileNotReplaceable
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, path, refused.Path)
 			require.ErrorIs(t, err, errors.ErrUnsupported)
 			requireFile(t, path, "a: 1\n")
 			assert.False(t, viper.IsSet("section.key"))
+
+			store := newTestStore(t)
+			_, _, snapErr, err := ApplySectionWithSnapshot(store, nil, "section", map[string]string{"key": "value"}, true, "tester")
+			require.NoError(t, snapErr)
+			require.NoError(t, err)
+			requireWrittenOver(t, store, path, "a: 1\nsection:\n    key: value\n")
+			assert.Equal(t, "value", viper.GetString("section.key"))
+
+			mountedAlone = func(string) bool { return false }
+			_, err = ApplySection(nil, "section", map[string]string{"key": "other"}, true)
+			require.NoError(t, err)
+			requireFile(t, path, "a: 1\nsection:\n    key: other\n")
 			entries, err := os.ReadDir(filepath.Dir(path))
 			require.NoError(t, err)
 			assert.Len(t, entries, 1)
@@ -1032,17 +1069,17 @@ func TestApplySection_RefusesWithoutAnExchange(t *testing.T) {
 	}
 }
 
-// When it cannot be shown that the file has no access control list, a rollback
-// and a persisted update are refused with an error of their own before they
-// write anything.
-func TestConfigFile_StaysWhenItsACLCannotBeShown(t *testing.T) {
+// When it cannot be shown that the file has no access control list, no new file
+// takes its place: a rollback and a persisted update write over it. Without a safe
+// place for the copy they are refused, and the error says why.
+func TestConfigFile_StaysTheSameWhenItsACLCannotBeShown(t *testing.T) {
 	for name, operation := range map[string]func(store SnapshotStore, id string) error{
 		"rollback": func(store SnapshotStore, id string) error {
 			_, err := RollbackTo(store, id, "tester", nil)
 			return err
 		},
-		"section update": func(SnapshotStore, string) error {
-			_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
+		"section update": func(store SnapshotStore, _ string) error {
+			_, _, _, err := ApplySectionWithSnapshot(store, nil, "section", map[string]string{"key": "value"}, true, "tester")
 			return err
 		},
 	} {
@@ -1054,15 +1091,27 @@ func TestConfigFile_StaysWhenItsACLCannotBeShown(t *testing.T) {
 				return nil, &os.PathError{Op: "read ACL", Path: f.Name(), Err: errors.ErrUnsupported}
 			}
 
-			err := operation(store, snap.ID)
+			mountedAloneIs(t, true)
+			before, err := os.Stat(path)
+			require.NoError(t, err)
+
+			err = operation(otherStore{store}, snap.ID)
 			var acl ErrConfigFileACL
 			require.ErrorAs(t, err, &acl)
 			assert.Equal(t, path, acl.Path)
 			assert.Contains(t, err.Error(), path)
 			require.ErrorIs(t, err, errors.ErrUnsupported)
-			requireUntouched(t, store, path, "a: 2\n")
+			requireWrittenOver(t, store, path, "a: 2\n")
 			assert.Equal(t, 2, viper.GetInt("a"))
 			assert.False(t, viper.IsSet("section.key"))
+
+			require.NoError(t, operation(store, snap.ID))
+			after, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(before, after))
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotEqual(t, "a: 2\n", string(content))
 		})
 	}
 }

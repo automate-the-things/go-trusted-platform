@@ -428,9 +428,10 @@ func captureWith(store SnapshotStore, reason, actor string, content []byte) (*Sn
 // or saved aside, the rollback stops. The file stays as it is in each case.
 //
 // The new file is exchanged with the old one in one step. Where that is not
-// possible the rollback is refused with ErrConfigFileNotReplaceable, and where
-// the access control list of the file cannot be carried over, with
-// ErrConfigFileACL. When another program changed the file meanwhile, the
+// possible, as for a file that is mounted alone into a container, the old file is
+// written over, and the copy of it is in the directory of the store. The rollback
+// is refused with ErrConfigFileNotReplaceable when there is no safe place for the
+// copy. When another program changed the file meanwhile, the
 // rollback is done and the error is an ErrConfigFileChanged, which says where
 // the change is.
 //
@@ -467,9 +468,6 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err := probeConfig(snap.FileContent, target); err != nil {
 		return "", ErrSnapshotContentInvalid{ID: id, cause: err}
 	}
-	if !exchangeSupported {
-		return "", ErrConfigFileNotReplaceable{Path: active, Cause: errors.ErrUnsupported}
-	}
 	// The path is resolved once, so each step below works on the same name.
 	path, err := filepath.EvalSymlinks(active)
 	if err != nil {
@@ -485,17 +483,12 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err != nil {
 		return "", err
 	}
-	aside := path + ".rolled-back-" + fileStamp()
-	saved, err := saveAside(aside, file.content)
-	if err != nil {
-		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file aside", Err: err}
+	suffix := ".rolled-back-" + fileStamp()
+	saved, displaced, err := file.replaceKeeping(snap.FileContent, path+suffix)
+	if err != nil && exchangeImpossible(err) {
+		return preRollback.ID, rollbackInPlace(store, file, snap.FileContent, suffix, err, target)
 	}
-	displaced, err := file.replace(snap.FileContent, aside)
 	if err != nil {
-		if errors.As(err, new(ErrConfigFileNotReplaceable)) {
-			// The file system cannot do it, so nothing stays of the attempt.
-			err = errors.Join(err, removeFile(saved))
-		}
 		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: err}
 	}
 	// An edit made meanwhile is not put back: that needs a second exchange,
@@ -523,6 +516,22 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	return preRollback.ID, changed
 }
 
+// rollbackInPlace is the part of rollbackTo from the write on, for a file that
+// cannot be exchanged for the reason cause.
+func rollbackInPlace(store SnapshotStore, file *standingFile, content []byte, suffix string, cause error, target interface{}) error {
+	written, err := file.writeOver(store, content, suffix, cause)
+	if err != nil {
+		return &WrappedError{Msg: "config: write the rolled-back configuration file", Err: errors.Join(err, written.changed())}
+	}
+	if _, err := reloadFromDisk(target); err != nil {
+		return errors.Join(err, written.changed())
+	}
+	if !bytes.Equal(loadedFile.content, content) {
+		written.late = true
+	}
+	return written.changed()
+}
+
 // sameFile says whether two paths name one file. The spelling of a path does not
 // tell: after a symbolic link, ".." is the directory above the one the link
 // names, so "link/../config.yaml" need not be "config.yaml". Equal paths are the
@@ -548,8 +557,7 @@ var (
 )
 
 // The steps that depend on the system; a test replaces one to make it fail.
-// Where exchangeSupported is false, no file can be replaced without losing an
-// edit that comes between the read and the replacement, so none is replaced.
+// Where exchangeSupported is false the file is written over: see writeOver.
 var (
 	exchangeSupported = canExchange
 	exchangeFiles     = exchangePaths
@@ -563,7 +571,10 @@ type standingFile struct {
 	info    os.FileInfo
 	content []byte
 	acl     []byte
-	writer  writerState
+	// aclErr is why it is not known whether the file has an access control
+	// list, and which.
+	aclErr error
+	writer writerState
 }
 
 // writerState says whether some process has a file open for writing.
@@ -592,10 +603,7 @@ func readStandingFile(path string) (*standingFile, error) {
 	if !info.Mode().IsRegular() {
 		return nil, &os.PathError{Op: "read", Path: path, Err: errNotRegular}
 	}
-	acl, err := readACL(f)
-	if err != nil {
-		return nil, ErrConfigFileACL{Path: path, Cause: err}
-	}
+	acl, aclErr := readACL(f)
 	// Asked before the read: a writer that ended before this has written all
 	// that the read sees.
 	writer := writerOf(f)
@@ -603,7 +611,7 @@ func readStandingFile(path string) (*standingFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &standingFile{path: path, info: info, content: content, acl: acl, writer: writer}, nil
+	return &standingFile{path: path, info: info, content: content, acl: acl, aclErr: aclErr, writer: writer}, nil
 }
 
 // owner returns the user, the group and whether the file has a second name.
@@ -655,6 +663,36 @@ type displacedFile struct {
 	accessErr error
 }
 
+// replaceKeeping saves the content of s in a file of its own, named as
+// createBeside names aside, and then does what replace does. When the exchange is
+// impossible, nothing stays beside the file.
+func (s *standingFile) replaceKeeping(content []byte, aside string) (string, displacedFile, error) {
+	if err := s.exchangeable(); err != nil {
+		return "", displacedFile{}, err
+	}
+	saved, err := saveAside(aside, s.content)
+	if err != nil {
+		return "", displacedFile{}, err
+	}
+	displaced, err := s.replace(content, aside)
+	if err != nil && exchangeImpossible(err) {
+		err = errors.Join(err, removeFile(saved))
+	}
+	return saved, displaced, err
+}
+
+// exchangeable returns why it is known, before anything is written, that no file
+// can take the place of s.
+func (s *standingFile) exchangeable() error {
+	if !exchangeSupported {
+		return errors.ErrUnsupported
+	}
+	if s.aclErr != nil {
+		return ErrConfigFileACL{Path: s.path, Cause: s.aclErr}
+	}
+	return nil
+}
+
 // replace puts content at the path of s in one step and returns the file that
 // was there. The new file has the access of the old one.
 //
@@ -665,6 +703,9 @@ type displacedFile struct {
 // since s was read. The caller removes it or keeps it, and then syncs the
 // directory. When replace fails, the path names what it named before.
 func (s *standingFile) replace(content []byte, aside string) (displacedFile, error) {
+	if err := s.exchangeable(); err != nil {
+		return displacedFile{}, err
+	}
 	f, err := createBeside(aside)
 	if err != nil {
 		return displacedFile{}, err
@@ -674,9 +715,6 @@ func (s *standingFile) replace(content []byte, aside string) (displacedFile, err
 		return displacedFile{}, err
 	}
 	if err := exchangeFiles(f.Name(), s.path); err != nil {
-		if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EBUSY) {
-			err = ErrConfigFileNotReplaceable{Path: s.path, Cause: err}
-		}
 		return displacedFile{}, errors.Join(err, removeFile(f.Name()))
 	}
 	return s.compareWith(f.Name()), nil
@@ -685,7 +723,7 @@ func (s *standingFile) replace(content []byte, aside string) (displacedFile, err
 // compareWith compares s with the file now at name.
 func (s *standingFile) compareWith(name string) displacedFile {
 	old, err := readStandingFile(name)
-	if err != nil {
+	if err != nil || old.aclErr != nil {
 		// It cannot be shown to be the file that was read.
 		return displacedFile{name: name, edited: true}
 	}
@@ -860,7 +898,9 @@ func saveAside(name string, content []byte) (string, error) {
 // ErrApplySectionFailed by a persisted section update, when another program
 // changed the configuration file while it was being replaced, or had it open for
 // writing and so could still change it. The operation was
-// completed all the same. No edit is lost: SavedAs is the file that holds it.
+// completed all the same. SavedAs is the file that holds the edit, or what the
+// file held when it was last looked at. No edit is lost, except one in a file that
+// cannot be exchanged, between the last look and the write.
 // When SavedAs is empty, the edit came after the replacement, so it is what the
 // configuration file holds: a rollback loaded it, and a section update runs but
 // is in the file only if the edit kept it.
@@ -876,17 +916,17 @@ func (e ErrConfigFileChanged) Error() string {
 	return fmt.Sprintf("config: %s was edited, or was open for writing, while it was being replaced; the replacement is done and the file as it was then is kept as %s", e.Path, e.SavedAs)
 }
 
-// ErrConfigFileNotReplaceable is returned when the system or the file system
-// cannot exchange two files in one step, or when the configuration file is a
-// mount point. An edit made meanwhile would be lost without a word, so the file
-// is not replaced.
+// ErrConfigFileNotReplaceable is returned when the configuration file cannot be
+// exchanged with another one, and what it holds can be saved nowhere that outlives
+// a crash and the file system of a container. Writing over the file would then put
+// its only copy at risk, so it is not done.
 type ErrConfigFileNotReplaceable struct {
 	Path  string
 	Cause error
 }
 
 func (e ErrConfigFileNotReplaceable) Error() string {
-	return fmt.Sprintf("config: %s cannot be replaced without the risk of losing an edit: this system or file system cannot exchange two files in one step; the file is unchanged: %v", e.Path, e.Cause)
+	return fmt.Sprintf("config: %s cannot be exchanged with another file, and there is no safe place for a copy of it, so it is not written over; the file is unchanged: %v", e.Path, e.Cause)
 }
 
 func (e ErrConfigFileNotReplaceable) Unwrap() error {
@@ -896,7 +936,9 @@ func (e ErrConfigFileNotReplaceable) Unwrap() error {
 // ErrConfigFileACL is returned when it cannot be shown that the configuration
 // file has no access control list, or when the one it has cannot be given to the
 // file that replaces it. A file open to other users than before must not take
-// its place, so the file is not replaced.
+// its place, so the file is written over instead. A caller sees this error when
+// there is no safe place for a copy either, and when an access that was changed
+// during the exchange cannot be carried over.
 type ErrConfigFileACL struct {
 	Path  string
 	Cause error

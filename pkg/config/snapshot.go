@@ -332,17 +332,20 @@ func sortedTopLevelSections() []string {
 // When another program changed the file while it was being written, the update is
 // in the live state all the same, and the error wraps an ErrConfigFileChanged
 // that says where the change is. Where two files cannot be exchanged in one step,
+// the file is written over, after a copy of it is saved beside it. When there is no
+// safe place for the copy, as beside a file that is mounted alone into a container,
 // a persisted update is refused with ErrConfigFileNotReplaceable and changes
-// nothing.
+// nothing. ApplySectionWithSnapshot saves the copy in the directory of its store.
 func ApplySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
-	return applySection(target, section, values, persist)
+	return applySection(nil, target, section, values, persist)
 }
 
 // applySection is ApplySection without the lock; the caller holds
-// configFileMu.
-func applySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
+// configFileMu. store, when not nil, keeps the copy of a file that is written
+// over.
+func applySection(store SnapshotStore, target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	if section == "" {
 		return nil, ErrApplySectionFailed{Cause: errEmptySection}
 	}
@@ -376,7 +379,7 @@ func applySection(target interface{}, section string, values map[string]string, 
 	var changed error
 	if persist {
 		var err error
-		if changed, err = persistSectionToFile(section, values); err != nil {
+		if changed, err = persistSectionToFile(store, section, values); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
 	}
@@ -412,12 +415,12 @@ func applySection(target interface{}, section string, values map[string]string, 
 // it, or, when the change came after the exchange, is the file. After an error
 // the recorded content stays what it was.
 //
+// A file that cannot be exchanged is written over, with a copy in the store: see
+// writeOver.
+//
 // The caller holds configFileMu.
-func persistSectionToFile(section string, values map[string]string) (changed, err error) {
+func persistSectionToFile(store SnapshotStore, section string, values map[string]string) (changed, err error) {
 	path := viper.ConfigFileUsed()
-	if !exchangeSupported {
-		return nil, ErrConfigFileNotReplaceable{Path: path, Cause: errors.ErrUnsupported}
-	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, err
@@ -436,7 +439,11 @@ func persistSectionToFile(section string, values map[string]string) (changed, er
 			return nil, err
 		}
 	}
-	displaced, err := file.replace(written, real+".replaced-"+fileStamp())
+	suffix := ".replaced-" + fileStamp()
+	displaced, err := file.replace(written, real+suffix)
+	if err != nil && exchangeImpossible(err) {
+		return persistInPlace(store, file, written, running, suffix, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +469,27 @@ func persistSectionToFile(section string, values map[string]string) (changed, er
 		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, written) {
 			changed = ErrConfigFileChanged{Path: real}
 		}
+	}
+	return changed, nil
+}
+
+// persistInPlace is the part of persistSectionToFile from the write on, for a file
+// that cannot be exchanged for the reason cause.
+func persistInPlace(store SnapshotStore, file *standingFile, content, running []byte, suffix string, cause error) (changed, err error) {
+	written, err := file.writeOver(store, content, suffix, cause)
+	if err != nil {
+		return nil, errors.Join(err, written.changed())
+	}
+	path := viper.ConfigFileUsed()
+	loadedFile.path, loadedFile.content = path, running
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, content) {
+		written.late = true
+	}
+	changed = written.changed()
+	if changed == nil {
+		// The file is whole and nobody else wrote to it. When the copy cannot
+		// be removed it stays.
+		_ = removeFile(written.saved)
 	}
 	return changed, nil
 }
@@ -605,7 +633,7 @@ func ApplySectionWithSnapshot(store SnapshotStore, target interface{}, section s
 			snapshotID = snap.ID
 		}
 	}
-	sections, applyErr = applySection(target, section, values, persist)
+	sections, applyErr = applySection(store, target, section, values, persist)
 	return
 }
 
