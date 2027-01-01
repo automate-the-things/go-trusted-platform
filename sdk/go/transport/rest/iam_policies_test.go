@@ -18,6 +18,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -379,6 +382,87 @@ func TestIAMPolicyMissingName_RejectedBeforeTheWire(t *testing.T) {
 				t.Errorf("server saw %d API hits; want 0 -- the request must not leave the client", apiHits)
 			}
 		})
+	}
+}
+
+// iamPolicyNameRequests builds, for each method that carries {id} in its
+// path, the request that names policy.
+func iamPolicyNameRequests(policy string) []iamPolicyRouteCase {
+	return []iamPolicyRouteCase{
+		{
+			name:       "GetPolicy",
+			grpcMethod: platformv1.PlatformIAMService_GetPolicy_FullMethodName,
+			req:        &platformv1.GetIAMPolicyRequest{TenantId: "t1", PolicyName: policy},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "UpdatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: policy, Priority: 1},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "DeletePolicy",
+			grpcMethod: platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
+			req:        &platformv1.DeleteIAMPolicyRequest{TenantId: "t1", PolicyName: policy},
+			resp:       &platformv1.DeleteIAMPolicyResponse{},
+			reply:      `{"status":{"success":true}}`,
+		},
+	}
+}
+
+// requireRefusedBeforeTheWire sends tc and requires InvalidArgument with
+// wantMessage in its text and no API request at the server.
+func requireRefusedBeforeTheWire(t *testing.T, tc iamPolicyRouteCase, wantMessage string) {
+	t.Helper()
+	var apiHits atomic.Int64
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health/live" {
+			apiHits.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(tc.reply))
+	})
+
+	err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("err = %v, want InvalidArgument", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), wantMessage) {
+		t.Errorf("err = %q, want it to contain %q", err, wantMessage)
+	}
+	if n := apiHits.Load(); n != 0 {
+		t.Errorf("server saw %d API requests, want 0", n)
+	}
+}
+
+// TestIAMPolicyPathSegments_RejectedBeforeTheWire: a router resolves the
+// segments ".", ".." and "" to another path, so a policy name with one of
+// them is refused with the reason before anything is sent. A name with dots among other
+// characters, or of three dots, is an ordinary segment.
+func TestIAMPolicyPathSegments_RejectedBeforeTheWire(t *testing.T) {
+	for _, policy := range []string{".", "..", "a/..", "./a", "a//b", "a/", "/"} {
+		for _, tc := range iamPolicyNameRequests(policy) {
+			t.Run(tc.name+" "+policy, func(t *testing.T) {
+				requireRefusedBeforeTheWire(t, tc, strconv.Quote(policy)+" cannot be used as a path segment")
+			})
+		}
+	}
+	for _, policy := range []string{"a.b", "...", ".a", "a.."} {
+		for _, tc := range iamPolicyNameRequests(policy) {
+			t.Run(tc.name+" "+policy, func(t *testing.T) {
+				rec := &policyBodyRecorder{}
+				a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+				if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				if want := "/api/v1/iam/tenants/t1/policies/" + policy; rec.path != want {
+					t.Errorf("path = %q, want %q", rec.path, want)
+				}
+			})
+		}
 	}
 }
 

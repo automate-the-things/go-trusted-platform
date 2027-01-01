@@ -15,7 +15,9 @@ package rest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path"
 
 	"google.golang.org/protobuf/proto"
 
@@ -55,12 +57,18 @@ func init() {
 	listPolicies := tenantItemRoute(policies, http.MethodGet)
 	listPolicies.queryParams = iamPageParams
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies
-	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodGet, policyName)
-	templatedRouteTable[platformv1.PlatformIAMService_UpdatePolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodPut, policyName)
-	templatedRouteTable[platformv1.PlatformIAMService_DeletePolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodDelete, policyName)
+	getPolicy := tenantItemRoute(policy, http.MethodGet, policyName)
+	getPolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_GetPolicy_FullMethodName,
+		policyName.field, (*platformv1.GetIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] = getPolicy
+	updatePolicy := tenantItemRoute(policy, http.MethodPut, policyName)
+	updatePolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+		policyName.field, (*platformv1.UpdateIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_UpdatePolicy_FullMethodName] = updatePolicy
+	deletePolicy := tenantItemRoute(policy, http.MethodDelete, policyName)
+	deletePolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
+		policyName.field, (*platformv1.DeleteIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_DeletePolicy_FullMethodName] = deletePolicy
 	templatedRouteTable[platformv1.PlatformIAMService_ValidatePolicy_FullMethodName] =
 		tenantItemRoute(policies+"/validate", http.MethodPost)
 	templatedRouteTable[platformv1.PlatformIAMService_TestPolicy_FullMethodName] =
@@ -84,6 +92,42 @@ func init() {
 		wireDecoder(platformv1.PlatformIAMService_ValidatePolicy_FullMethodName, decodeIAMValidatePolicy)
 	restResponseDecoders[platformv1.PlatformIAMService_TestPolicy_FullMethodName] =
 		wireDecoder(platformv1.PlatformIAMService_TestPolicy_FullMethodName, decodeIAMTestPolicy)
+}
+
+// iamPolicyNameCheck returns a route's checkRequest that refuses a policy
+// name no path can carry. name reads the field of that name from the request.
+func iamPolicyNameCheck[M proto.Message](method, field string, name func(M) string) func(interface{}) (proto.Message, error) {
+	return func(args interface{}) (proto.Message, error) {
+		in, ok := args.(M)
+		if !ok {
+			return nil, ErrUnexpectedRequestType{Method: method}
+		}
+		if n := name(in); !isIAMPolicyPathSegment(n) {
+			return nil, errIAMPolicyNameNotPathSegment{field: field, name: n}
+		}
+		return in, nil
+	}
+}
+
+// isIAMPolicyPathSegment reports whether name keeps its place in the policy
+// path. The webservice's router decodes the path, resolves ".", ".." and
+// empty segments in it and redirects to the result, so a request for "." or
+// "a/.." would be answered by another route. An empty name passes: the route
+// refuses it as not set.
+func isIAMPolicyPathSegment(name string) bool {
+	return name == "" || path.Clean("/"+name) == "/"+name
+}
+
+// errIAMPolicyNameNotPathSegment is a policy name that a router resolves to
+// another path. Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotPathSegment struct {
+	field string
+	name  string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotPathSegment) Error() string {
+	return fmt.Sprintf("%s %q cannot be used as a path segment", e.field, e.name)
 }
 
 // encodeCreateIAMPolicy renders CreateIAMPolicyRequest as the handler's
