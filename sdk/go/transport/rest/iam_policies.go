@@ -100,14 +100,21 @@ func init() {
 }
 
 // iamPolicyNameCheck returns a route's checkRequest that refuses a policy
-// name no path can carry. name reads the field of that name from the request.
+// name that is not valid UTF-8 or that no path can carry. encoding/json would
+// replace the invalid bytes in the body of Create, and the server would store
+// another name than the one the other methods put in the path. name reads the
+// field of that name from the request.
 func iamPolicyNameCheck[M proto.Message](method, field string, name func(M) string) func(interface{}) (proto.Message, error) {
 	return func(args interface{}) (proto.Message, error) {
 		in, ok := args.(M)
 		if !ok {
 			return nil, ErrUnexpectedRequestType{Method: method}
 		}
-		if n := name(in); !isIAMPolicyPathSegment(n) {
+		n := name(in)
+		if !utf8.ValidString(n) {
+			return nil, errIAMPolicyNameNotUTF8{field: field, name: n}
+		}
+		if !isIAMPolicyPathSegment(n) {
 			return nil, errIAMPolicyNameNotPathSegment{field: field, name: n}
 		}
 		return in, nil
@@ -133,6 +140,18 @@ type errIAMPolicyNameNotPathSegment struct {
 // Error implements the error interface.
 func (e errIAMPolicyNameNotPathSegment) Error() string {
 	return fmt.Sprintf("%s %q cannot be used as a path segment", e.field, e.name)
+}
+
+// errIAMPolicyNameNotUTF8 is a policy name that JSON cannot carry unchanged.
+// Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotUTF8 struct {
+	field string
+	name  string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotUTF8) Error() string {
+	return fmt.Sprintf("%s %q is not valid UTF-8", e.field, e.name)
 }
 
 // iamPolicySpecText returns a policy document as the text the handlers read.

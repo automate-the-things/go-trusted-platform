@@ -413,6 +413,17 @@ func iamPolicyNameRequests(policy string) []iamPolicyRouteCase {
 	}
 }
 
+// iamPolicyCreateRequest builds the request that creates a policy of name.
+func iamPolicyCreateRequest(name string) iamPolicyRouteCase {
+	return iamPolicyRouteCase{
+		name:       "CreatePolicy",
+		grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+		req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: name, SpecYaml: []byte("rules: []\n")},
+		resp:       &platformv1.IAMPolicyResponse{},
+		reply:      iamPolicyReply,
+	}
+}
+
 // requireRefusedBeforeTheWire sends tc and requires InvalidArgument with
 // wantMessage in its text and no API request at the server.
 func requireRefusedBeforeTheWire(t *testing.T, tc iamPolicyRouteCase, wantMessage string) {
@@ -470,14 +481,7 @@ func TestIAMPolicyPathSegments_RejectedBeforeTheWire(t *testing.T) {
 // non-empty name, and a policy whose name no path can carry could not be read
 // or deleted over REST, so Create refuses the names the other methods refuse.
 func TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt(t *testing.T) {
-	create := func(name string) iamPolicyRouteCase {
-		return iamPolicyRouteCase{
-			grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
-			req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: name, SpecYaml: []byte("rules: []\n")},
-			resp:       &platformv1.IAMPolicyResponse{},
-			reply:      iamPolicyReply,
-		}
-	}
+	create := iamPolicyCreateRequest
 	for _, name := range []string{".", "..", "a/..", "./a", "a//b", "a/", "/"} {
 		t.Run("refused "+name, func(t *testing.T) {
 			requireRefusedBeforeTheWire(t, create(name), "name "+strconv.Quote(name)+" cannot be used as a path segment")
@@ -495,6 +499,54 @@ func TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt(t *testing.T) {
 				t.Errorf("name = %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestIAMPolicyName_InvalidUTF8Refused: Create sends the name as a JSON
+// string, in which bytes that are not UTF-8 would be replaced, and the other
+// methods send it in the path, which carries them as they are. Every method
+// refuses such a name before anything is sent, so they all name one policy. A
+// valid name with characters outside ASCII arrives unchanged.
+func TestIAMPolicyName_InvalidUTF8Refused(t *testing.T) {
+	for _, name := range []string{"caf\xe9", "\xff", "a\xc3", "\xed\xa0\x80", "../\xff"} {
+		create := iamPolicyCreateRequest(name)
+		t.Run(create.name+" "+strconv.Quote(name), func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, create, "name "+strconv.Quote(name)+" is not valid UTF-8")
+		})
+		for _, tc := range iamPolicyNameRequests(name) {
+			t.Run(tc.name+" "+strconv.Quote(name), func(t *testing.T) {
+				requireRefusedBeforeTheWire(t, tc, "policy_name "+strconv.Quote(name)+" is not valid UTF-8")
+			})
+		}
+	}
+	for _, name := range []string{"café", "方針", "\U0001F512", "a\u2028b", "\uFFFD", "<&>"} {
+		create := iamPolicyCreateRequest(name)
+		t.Run(create.name+" sent "+strconv.Quote(name), func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, create.reply))
+			if err := a.Connection().Invoke(context.Background(), create.grpcMethod, create.req, create.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var got string
+			if err := json.Unmarshal(rec.body["name"], &got); err != nil {
+				t.Fatalf("name %s is not a JSON string: %v", rec.body["name"], err)
+			}
+			if got != name {
+				t.Errorf("name = %q, want %q", got, name)
+			}
+		})
+		for _, tc := range iamPolicyNameRequests(name) {
+			t.Run(tc.name+" sent "+strconv.Quote(name), func(t *testing.T) {
+				rec := &policyBodyRecorder{}
+				a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+				if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				if want := "/api/v1/iam/tenants/t1/policies/" + name; rec.path != want {
+					t.Errorf("path = %q, want %q", rec.path, want)
+				}
+			})
+		}
 	}
 }
 
