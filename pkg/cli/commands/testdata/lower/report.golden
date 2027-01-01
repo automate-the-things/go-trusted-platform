@@ -949,7 +949,7 @@ platformctl tenant create = xkmsctl tenant create
   lacks flag --max-vcpus int64
   lacks flag --max-vms int64
   lacks flag --max-volumes-gb int64
-  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state vrf.l3vni vrf.name
 
 platformctl tenant create = qrdb tenant create
   lacks flag --display-name string
@@ -966,7 +966,7 @@ platformctl tenant create = qrdb tenant create
   lacks a call without --admin-username, which is required below
   lacks a call without --id, which is required below
   lacks a call without --name, which is required below
-  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state vrf.l3vni vrf.name
 
 platformctl tenant delete = xkmsctl tenant delete
   lacks flag --force bool
@@ -989,14 +989,14 @@ platformctl tenant list = qrdb tenant list
   lacks output limit offset total
 
 platformctl tenant show = xkmsctl tenant show
-  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state vrf.l3vni vrf.name
   not compared: meaning of the arguments: here "<tenant-name>", below ""
 
 platformctl tenant update = qrdb tenant update
   lacks flag --annotations stringToString
   lacks flag --display-name string
   lacks flag --labels stringToString
-  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state vrf.l3vni vrf.name
   not compared: meaning of the arguments: here "<tenant-name>", below "<id>"
 
 platformctl tpm policy = xkmsctl tpm policy
