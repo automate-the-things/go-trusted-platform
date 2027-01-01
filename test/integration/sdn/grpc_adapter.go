@@ -602,7 +602,7 @@ func (g *GRPCAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       platformv1.FlowTable(opts.Table),
+			Table:       flowTableToProto(opts.Table),
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     protoActions,
@@ -657,7 +657,7 @@ func (g *GRPCAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (
 func (g *GRPCAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
 	req := &platformv1.ListFlowsRequest{
 		BridgeId: bridgeID,
-		Table:    platformv1.FlowTable(opts.Table),
+		Table:    flowTableToProto(opts.Table),
 	}
 
 	if opts.Limit > 0 {
@@ -1117,7 +1117,7 @@ func flowToAddResult(f *platformv1.Flow, bridgeID string) *FlowAddResult {
 	return &FlowAddResult{
 		BridgeID:  effectiveBridgeID,
 		FlowID:    f.GetId(),
-		Table:     int32(config.GetTable()),
+		Table:     flowTableFromProto(config.GetTable()),
 		Priority:  int32(config.GetPriority()),
 		CreatedAt: protoTimestampToTime(f.GetCreatedAt()),
 	}
@@ -1142,7 +1142,7 @@ func flowToSummary(f *platformv1.Flow) FlowSummary {
 
 	return FlowSummary{
 		FlowID:      f.GetId(),
-		Table:       int32(config.GetTable()),
+		Table:       flowTableFromProto(config.GetTable()),
 		Priority:    int32(config.GetPriority()),
 		PacketCount: packetCount,
 		ByteCount:   byteCount,
