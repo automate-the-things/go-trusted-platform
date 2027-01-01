@@ -30,20 +30,32 @@ import (
 )
 
 // fakeBootVM is a VM that has started; Wait returns waitErr at once, as
-// if the guest had powered off.
+// if the guest had powered off. With running set, Wait returns only when
+// that channel is closed, which Stop does.
 type fakeBootVM struct {
 	waitErr error
+	running chan struct{}
+	onWait  func()
 	waited  bool
 	stopped bool
 }
 
 func (f *fakeBootVM) Wait() error {
 	f.waited = true
+	if f.onWait != nil {
+		f.onWait()
+	}
+	if f.running != nil {
+		<-f.running
+	}
 	return f.waitErr
 }
 
 func (f *fakeBootVM) Stop() error {
 	f.stopped = true
+	if f.running != nil {
+		close(f.running)
+	}
 	return nil
 }
 
@@ -93,7 +105,7 @@ func TestWaitForBoot_MilestoneNeverSeenIsBootTimeoutWithTail(t *testing.T) {
 		path := consoleLog(t, 100)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		vm := &fakeBootVM{}
+		vm := &fakeBootVM{running: make(chan struct{})}
 
 		err := waitForBoot(ctx, logging.DefaultLogger(), vm, path, "login:")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -112,7 +124,7 @@ func TestWaitForBoot_InterruptBeforeMilestoneFails(t *testing.T) {
 		path := consoleLog(t, 3)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		vm := &fakeBootVM{}
+		vm := &fakeBootVM{running: make(chan struct{})}
 
 		err := waitForBoot(ctx, logging.DefaultLogger(), vm, path, "login:")
 
@@ -120,6 +132,62 @@ func TestWaitForBoot_InterruptBeforeMilestoneFails(t *testing.T) {
 		assert.NotErrorIs(t, err, context.DeadlineExceeded, "an interrupt is not a timeout")
 		assert.Contains(t, err.Error(), `waiting for "login:"`)
 		assert.True(t, vm.stopped)
+	})
+}
+
+// A VM that is gone cannot reach the milestone any more: the test fails with
+// its exit instead of waiting for the deadline.
+func TestWaitForBoot_VMExitBeforeMilestoneFailsAtOnce(t *testing.T) {
+	cause := errors.New("exit status 1")
+	for name, waitErr := range map[string]error{"QEMU failed": cause, "guest powered off": nil} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := consoleLog(t, 3)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+				defer cancel()
+				vm := &fakeBootVM{waitErr: waitErr}
+				started := time.Now()
+
+				err := waitForBoot(ctx, logging.DefaultLogger(), vm, path, "login:")
+
+				require.Error(t, err)
+				assert.Zero(t, time.Since(started), "the exit ends the wait")
+				assert.NotErrorIs(t, err, context.DeadlineExceeded)
+				assert.Contains(t, err.Error(), "the VM exited before")
+				if waitErr != nil {
+					assert.ErrorIs(t, err, waitErr)
+				}
+			})
+		})
+	}
+}
+
+// The guest prints the milestone and powers off between two reads of the log.
+func TestWaitForBoot_MilestoneThenExitSucceeds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := consoleLog(t, 3)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		vm := &fakeBootVM{onWait: func() {
+			assert.NoError(t, os.WriteFile(path, []byte("node-01 login: "), 0o600))
+		}}
+
+		assert.NoError(t, waitForBoot(ctx, logging.DefaultLogger(), vm, path, "login:"))
+	})
+}
+
+// The deadline kills QEMU, so its exit then is a timeout, not a failure of its
+// own.
+func TestWaitForBoot_ExitAtTheDeadlineIsATimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := consoleLog(t, 3)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		vm := &fakeBootVM{waitErr: errors.New("signal: killed"), onWait: func() { <-ctx.Done() }}
+
+		err := waitForBoot(ctx, logging.DefaultLogger(), vm, path, "login:")
+
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
@@ -123,10 +125,35 @@ func TestInitializeTPM_SucceedsAfterRetry(t *testing.T) {
 		return tpm, nil
 	})
 
-	got, backend, err := initializeTPM(fullTPMConfig(), testLogger())
+	got, backend, err := initializeTPM(context.Background(), fullTPMConfig(), testLogger())
 	if err != nil || got != tpm || backend == nil || attempts != 3 {
 		t.Fatalf("initializeTPM = %v, %v, %v after %d attempts", got, backend, err, attempts)
 	}
+}
+
+// A cancelled first boot does not sit out the pause between two attempts.
+func TestInitializeTPM_CancelEndsTheRetryPause(t *testing.T) {
+	useHostRoot(t)
+	synctest.Test(t, func(t *testing.T) {
+		swap(t, &tpmRetryDelay, time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		attempts := 0
+		swap(t, &openTPM2, func(*xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			attempts++
+			cancel()
+			return nil, errSeam
+		})
+
+		started := time.Now()
+		_, _, err := initializeTPM(ctx, fullTPMConfig(), testLogger())
+
+		if waited := time.Since(started); waited != 0 || attempts != 1 {
+			t.Errorf("returned after %s and %d attempts, want at once after 1", waited, attempts)
+		}
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, errSeam) {
+			t.Errorf("err = %v, want the cancellation and the last open error", err)
+		}
+	})
 }
 
 // TestExecutor_TPM_NilSafe verifies TPM accessor with nil TPM.
