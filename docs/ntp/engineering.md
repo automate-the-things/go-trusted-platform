@@ -249,7 +249,8 @@ before validation when the section is absent.
 
 Consume side (`validateConsume`):
 - `consume` must be present.
-- `upstream` non-empty **or** `orphan-fallback: true`, else `ErrNoUpstream`.
+- `upstream` non-empty, **or** `orphan-fallback: true` in a mode that also serves
+  (`both`), else `ErrNoUpstream`.
 - each address non-blank (`ErrEmptyUpstreamAddress`).
 - each address free of ` `, `\t`, `\r`, `\n`, `#` (`ErrInvalidUpstreamAddress`)
   — a `chrony.conf` injection guard.
