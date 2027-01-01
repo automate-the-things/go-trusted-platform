@@ -604,7 +604,9 @@ Remove a learned MAC address from the forwarding table.
 
 Tool failures return typed overlay errors, and these errors of the controller
 are mapped onto them. Any other controller error, such as
-`overlay.ErrVNIOutsideEnvironment`, passes through as it is:
+`overlay.ErrVNIOutsideEnvironment`, passes through as it is. A `vni` or `vlan`
+that is a fraction or is not a number is refused with `InvalidArgument` by an
+error that names the argument; a decimal string is read as its number:
 
 | Code | Class | Cause |
 |------|-------|-------|

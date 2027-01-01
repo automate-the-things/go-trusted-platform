@@ -82,8 +82,7 @@ func storedSerial(t *testing.T, svc *Service, name string) uint32 {
 	return zone.RecordSet.SOARecord.Serial
 }
 
-// editZone changes a zone the way the gRPC, REST and CLI handlers do: read,
-// change, Save.
+// editZone changes a zone the way a caller of Save does: read, change, Save.
 func editZone(t *testing.T, svc *Service, edit func(*entities.Zone)) {
 	t.Helper()
 	zone, err := svc.Zone(context.Background(), serialZone)

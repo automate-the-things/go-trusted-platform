@@ -16,6 +16,7 @@ package podman
 import (
 	"context"
 	"crypto/sha256"
+	"slices"
 	"testing"
 	"time"
 
@@ -423,30 +424,59 @@ func TestParsePCRValue(t *testing.T) {
 	})
 }
 
-func TestCompareBytes(t *testing.T) {
-	t.Run("equal slices", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4}
-		b := []byte{1, 2, 3, 4}
-		assert.True(t, compareBytes(a, b))
-	})
+// VerifyQuote accepts a PCR value only when every byte and the length are the
+// expected ones; with either side empty there is nothing to compare.
+func TestContainerAttestor_VerifyQuote_PCRComparison(t *testing.T) {
+	attestor, err := NewContainerAttestor(newMockTPMExtender(), nil, &mockLogger{})
+	require.NoError(t, err)
 
-	t.Run("different lengths", func(t *testing.T) {
-		a := []byte{1, 2, 3}
-		b := []byte{1, 2, 3, 4}
-		assert.False(t, compareBytes(a, b))
-	})
+	for _, tc := range []struct {
+		name     string
+		value    []byte
+		expected []byte
+		match    bool
+	}{
+		{"equal", []byte{1, 2, 3, 4}, []byte{1, 2, 3, 4}, true},
+		{"different lengths", []byte{1, 2, 3}, []byte{1, 2, 3, 4}, false},
+		{"different values", []byte{1, 2, 3, 4}, []byte{1, 2, 3, 5}, false},
+		{"empty", []byte{}, []byte{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := attestor.VerifyQuote(context.Background(), &ContainerQuote{ContainerID: "test", PCRValue: tc.value}, tc.expected)
+			if tc.match {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, ErrAttestationFailed)
+		})
+	}
+}
 
-	t.Run("different values", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4}
-		b := []byte{1, 2, 3, 5}
-		assert.False(t, compareBytes(a, b))
-	})
+// The replay of a quote's log, of a measurement list and of the digests
+// themselves is one computation: SHA-256 of the old value and the digest, from
+// a zero PCR.
+func TestReplayPCR(t *testing.T) {
+	first := sha256.Sum256([]byte("start"))
+	second := sha256.Sum256([]byte("stop"))
+	step := sha256.Sum256(append(make([]byte, sha256.Size), first[:]...))
+	want := sha256.Sum256(append(step[:], second[:]...))
 
-	t.Run("empty slices", func(t *testing.T) {
-		a := []byte{}
-		b := []byte{}
-		assert.True(t, compareBytes(a, b))
-	})
+	assert.Equal(t, make([]byte, sha256.Size), ReplayPCR(slices.Values([][]byte(nil))))
+	assert.Equal(t, step[:], ReplayPCR(slices.Values([][]byte{first[:]})))
+	assert.Equal(t, want[:], ReplayPCR(slices.Values([][]byte{first[:], second[:]})))
+	assert.Equal(t, want[:], ComputeExpectedPCR([]*ContainerMeasurement{{Digest: first[:]}, {Digest: second[:]}}))
+
+	attestor, err := NewContainerAttestor(newMockTPMExtender(), nil, &mockLogger{})
+	require.NoError(t, err)
+	log := append(append([]byte{}, first[:]...), second[:]...)
+	for name, tail := range map[string][]byte{"whole digests": nil, "short rest ignored": {1, 2, 3}} {
+		t.Run(name, func(t *testing.T) {
+			quote := &ContainerQuote{ContainerID: "test", PCRValue: want[:], MeasurementLog: append(slices.Clone(log), tail...)}
+			require.NoError(t, attestor.VerifyQuote(context.Background(), quote, nil))
+			quote.PCRValue = step[:]
+			require.ErrorIs(t, attestor.VerifyQuote(context.Background(), quote, nil), ErrAttestationFailed)
+		})
+	}
 }
 
 func TestContainerPCRIndex(t *testing.T) {

@@ -429,7 +429,7 @@ func TestOVSNetwork964_NewBuildsClientAndCloses(t *testing.T) {
 	assert.NoError(t, n.Close())
 }
 
-func TestOVSNetwork964_CleanupReportsFailuresAndForgetsTAP(t *testing.T) {
+func TestOVSNetwork964_CleanupReportsBothFailuresAndKeepsTAP(t *testing.T) {
 	// The netlink seam stands in for the kernel, so no host interface is
 	// looked up or deleted whatever name the TAP carries.
 	ops := &netlinkOps964{}
@@ -439,23 +439,24 @@ func TestOVSNetwork964_CleanupReportsFailuresAndForgetsTAP(t *testing.T) {
 	n := ovsNetwork964(t)
 	n.tapName = "tap964"
 
-	// The OVS client is not connected, so the port removal fails too; the
-	// TAP deletion runs last and is the error Cleanup reports.
-	err := n.Cleanup(context.Background())
-	var wrapped *WrappedError
-	require.ErrorAs(t, err, &wrapped)
-	assert.Equal(t, "failed to delete TAP device", wrapped.Msg)
-	var nlErr *netlink.NetlinkError
-	require.ErrorAs(t, err, &nlErr)
-	assert.Equal(t, netlink.ErrorTypeDeleteFailed, nlErr.Type)
-	var delErr *linkDelError964
-	require.ErrorAs(t, err, &delErr, "Cleanup must report the seam's deletion error")
-	assert.Equal(t, "tap964", delErr.name)
-	assert.Equal(t, []string{"tap964"}, ops.deleted, "Cleanup deletes the TAP through the seam")
+	// The OVS client is not connected, so the port removal fails too.
+	// Cleanup reports it beside the TAP deletion, on every call.
+	for call := 1; call <= 2; call++ {
+		err := n.Cleanup(context.Background())
+		assert.ErrorContains(t, err, "failed to delete OVS port")
+		assert.ErrorContains(t, err, "failed to delete TAP device")
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		var nlErr *netlink.NetlinkError
+		require.ErrorAs(t, err, &nlErr)
+		assert.Equal(t, netlink.ErrorTypeDeleteFailed, nlErr.Type)
+		var delErr *linkDelError964
+		require.ErrorAs(t, err, &delErr, "Cleanup must report the seam's deletion error")
+		assert.Equal(t, "tap964", delErr.name)
 
-	assert.Empty(t, n.GetTAPName(), "Cleanup must forget the TAP even when removal fails")
-	assert.NoError(t, n.Cleanup(context.Background()), "a second Cleanup has nothing to remove")
-	assert.Len(t, ops.deleted, 1, "a second Cleanup must not delete again")
+		assert.Equal(t, "tap964", n.GetTAPName(), "Cleanup keeps the name while the TAP is left")
+		assert.Len(t, ops.deleted, call, "each Cleanup tries to delete the TAP")
+	}
 }
 
 // linkDelError964 is the controlled deletion failure netlinkOps964 returns.

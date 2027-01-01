@@ -56,8 +56,17 @@ func (r *recordedRoutes) snapshot() []string {
 	return append([]string(nil), r.calls...)
 }
 
-func (r *recordedRoutes) Register(p rib.Producer) error { r.record("register", p); return nil }
-func (r *recordedRoutes) Lost(p rib.Producer) error     { r.record("lost", p); return nil }
+func (r *recordedRoutes) Lost(p rib.Producer) error { r.record("lost", p); return nil }
+
+func (r *recordedRoutes) StartSession(p rib.Producer) (rib.Session, error) {
+	r.record("register", p)
+	return rib.Session{}, nil
+}
+
+func (r *recordedRoutes) EndOfSyncOriginating(p rib.Producer, _ []netip.Prefix) error {
+	r.record("end originating", p)
+	return nil
+}
 
 func (r *recordedRoutes) SyncRoutes(p rib.Producer, _ int, _ []rib.Route, _ []rib.Rule) ([]rib.RouteStatus, error) {
 	r.record("sync", p)

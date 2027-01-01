@@ -37,9 +37,9 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 	StateEnrolling:       {StateEnrolled, StateQuarantined, StateFailed},
 	StateEnrolled:        {StateAuthorizing, StateQuarantined, StateFailed},
 	StateAuthorizing:     {StateAuthorized, StateQuarantined, StateFailed},
-	StateAuthorized:      {StateQuarantined, StateFailed},
+	StateAuthorized:      {StateQuarantined},
 	StateFailed:          {StateDiscovered, StateQuarantined},
-	StateQuarantined:     {StateDiscovered, StateFailed},
+	StateQuarantined:     {StateDiscovered},
 }
 
 // deviceEntry wraps DeviceInfo with a version field for CAS operations.

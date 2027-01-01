@@ -15,6 +15,8 @@ package ovs
 
 import (
 	"context"
+	"io"
+	"net"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -199,4 +201,115 @@ func TestCloseOpenFlowClient_Empty(t *testing.T) {
 		ofClients: make(map[string]*openflow.Client),
 	}
 	c.closeOpenFlowClient("nonexistent-bridge")
+}
+
+// fakeSwitch serves the OpenFlow management sockets of bridges: it answers
+// the handshake of every connection and reports each one its peer closes.
+type fakeSwitch struct {
+	dir    string
+	closed chan string
+}
+
+// newFakeSwitch returns a switch without bridges, its sockets in dir.
+func newFakeSwitch(dir string) *fakeSwitch {
+	return &fakeSwitch{dir: dir, closed: make(chan string, 16)}
+}
+
+// serve opens the management socket of a bridge until the test ends.
+func (f *fakeSwitch) serve(t *testing.T, bridgeName string) {
+	t.Helper()
+	listener, err := net.Listen("unix", filepath.Join(f.dir, bridgeName+".mgmt"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go f.handle(conn, bridgeName)
+		}
+	}()
+}
+
+// handle answers one connection until the peer closes it.
+func (f *fakeSwitch) handle(conn net.Conn, bridgeName string) {
+	defer func() {
+		_ = conn.Close()
+		f.closed <- bridgeName
+	}()
+	for {
+		raw := make([]byte, openflow.HeaderSize)
+		if _, err := io.ReadFull(conn, raw); err != nil {
+			return
+		}
+		var header openflow.Header
+		if err := header.UnmarshalBinary(raw); err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, conn, int64(header.Length)-openflow.HeaderSize); err != nil {
+			return
+		}
+
+		var reply []byte
+		var err error
+		switch header.Type {
+		case openflow.OFPTHello:
+			reply, err = openflow.NewHello(header.Xid).MarshalBinary()
+		case openflow.OFPTFeaturesRequest:
+			const length = 32
+			reply, err = openflow.NewHeader(openflow.OFPTFeaturesReply, length, header.Xid).MarshalBinary()
+			reply = append(reply, make([]byte, length-openflow.HeaderSize)...)
+		case openflow.OFPTGetConfigRequest:
+			config := openflow.SwitchConfig{
+				Header:      *openflow.NewHeader(openflow.OFPTGetConfigReply, 0, header.Xid),
+				MissSendLen: openflow.OFPCMLNoBuffer,
+			}
+			reply, err = config.MarshalBinary()
+		}
+		if err != nil {
+			return
+		}
+		if _, err := conn.Write(reply); err != nil {
+			return
+		}
+	}
+}
+
+// cachedOpenFlowClient returns the OpenFlow client the map holds for a
+// bridge, nil when it holds none.
+func cachedOpenFlowClient(c *Client, bridgeName string) *openflow.Client {
+	c.ofClientsMu.RLock()
+	defer c.ofClientsMu.RUnlock()
+	return c.ofClients[bridgeName]
+}
+
+// startClientWithSwitch connects a client to a mock OVSDB server and points
+// it at a fake switch.
+func startClientWithSwitch(t *testing.T) (*mockOVSDBServer, *Client, *fakeSwitch) {
+	t.Helper()
+	server, client := startUnoccupiedDeleteServer(t)
+	client.ofSocketDir = shortSocketDir(t)
+	return server, client, newFakeSwitch(client.ofSocketDir)
+}
+
+// Disconnect closes the OpenFlow client of every bridge and its socket.
+func TestDisconnect_ClosesEveryOpenFlowClient(t *testing.T) {
+	_, client, ofSwitch := startClientWithSwitch(t)
+	bridges := []string{"br-a", "br-b"}
+	ofClients := make([]*openflow.Client, 0, len(bridges))
+	for _, name := range bridges {
+		ofSwitch.serve(t, name)
+		ofClient, err := client.getOpenFlowClient(context.Background(), name)
+		require.NoError(t, err)
+		ofClients = append(ofClients, ofClient)
+	}
+
+	require.NoError(t, client.Disconnect())
+
+	for i, name := range bridges {
+		assert.Nil(t, cachedOpenFlowClient(client, name))
+		require.False(t, ofClients[i].IsConnected())
+	}
+	assert.ElementsMatch(t, bridges, []string{<-ofSwitch.closed, <-ofSwitch.closed})
 }
