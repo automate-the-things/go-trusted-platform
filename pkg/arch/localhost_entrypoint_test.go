@@ -52,12 +52,28 @@ exec mkfifo "$@"
 
 // lateReader is a BASH_ENV file. It holds the first command of the entrypoint's
 // background shell, which reads platformd's output, until the entrypoint has
-// closed descriptor 3, its own hold on the pipe.
+// closed descriptor 3, its own hold on the pipe. The background shell records in
+// READER_LOG what it saw, and the entrypoint goes on once that shell has looked
+// at descriptor 3, so the record does not depend on which of them is faster.
 const lateReader = `set -T
-trap 'if [ "$BASH_SUBSHELL" -gt 0 ] && [ -z "$reader_held" ]; then
-  reader_held=true
-  while [ -e "/proc/$$/fd/3" ]; do sleep 0.05; done
+trap 'if [ "$BASH_SUBSHELL" -gt 0 ]; then
+  if [ -z "$reader_held" ]; then
+    reader_held=true
+    [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ] && echo "entrypoint holds the pipe" >> "$READER_LOG" ||
+      echo "entrypoint does not hold the pipe" >> "$READER_LOG"
+    while [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ]; do sleep 0.05; done
+    [ -e "/proc/$$/fd/1" ] && [ ! -e "/proc/$$/fd/3" ] && echo "entrypoint closed the pipe" >> "$READER_LOG"
+    [ "/proc/$BASHPID/fd/0" -ef "$INIT_PIPE" ] && echo "this shell reads the pipe" >> "$READER_LOG"
+  fi
+elif [ -n "$!" ]; then
+  while [ ! -s "$READER_LOG" ]; do sleep 0.05; done
 fi' DEBUG
+`
+
+// lateReaderLog is what lateReader records when the reader was late.
+const lateReaderLog = `entrypoint holds the pipe
+entrypoint closed the pipe
+this shell reads the pipe
 `
 
 // localhostExample is one entrypoint of examples/docker/localhost, run on the
@@ -104,13 +120,18 @@ func (e *localhostExample) outputFile() string {
 	return filepath.Join(e.root, "output.log")
 }
 
+// readerLog holds what lateReader records.
+func (e *localhostExample) readerLog() string {
+	return filepath.Join(e.root, "reader.log")
+}
+
 // start runs the entrypoint in its own process group, which the test ends.
 func (e *localhostExample) start() {
 	e.t.Helper()
 	e.cmd = exec.Command("bash", filepath.Join(e.root, "entrypoint.sh"))
 	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "INIT_READY="+e.ready,
 		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"),
-		"BASH_ENV="+e.bashEnv)
+		"BASH_ENV="+e.bashEnv, "INIT_PIPE="+filepath.Join(e.root, "tmp", "init.pipe"), "READER_LOG="+e.readerLog())
 	output, err := os.Create(e.outputFile())
 	require.NoError(e.t, err)
 	defer func() { _ = output.Close() }()
@@ -246,6 +267,9 @@ func TestLocalhostExampleLateReaderEndsTheContainer(t *testing.T) {
 			output, err := os.ReadFile(e.outputFile())
 			require.NoError(t, err)
 			require.Contains(t, string(output), e.initErr)
+			record, err := os.ReadFile(e.readerLog())
+			require.NoError(t, err, "no background shell was held")
+			require.Equal(t, lateReaderLog, string(record), "the reader was not late")
 		})
 	}
 }
