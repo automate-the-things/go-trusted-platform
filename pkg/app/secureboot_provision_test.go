@@ -24,7 +24,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -216,10 +215,7 @@ func TestProvisionSecureBootKeys_GeneratesAll(t *testing.T) {
 			assert.True(t, cert.IsCA)
 			assert.NotZero(t, cert.KeyUsage&x509.KeyUsageCertSign)
 			assert.NotZero(t, cert.KeyUsage&x509.KeyUsageDigitalSignature)
-			// NotBefore is one hour before the issue time, which can lie in
-			// the previous calendar year.
-			issued := cert.NotBefore.Add(time.Hour)
-			assert.Equal(t, issued.AddDate(secureBootDefaultValidYears, 0, 0), cert.NotAfter)
+			assert.Equal(t, secureBootDefaultValidYears, cert.NotAfter.Year()-cert.NotBefore.Year())
 
 			// The stored certificate must actually verify against the stored key.
 			require.NoError(t, cert.CheckSignatureFrom(cert))

@@ -116,7 +116,8 @@ func TestApplySection_Errors(t *testing.T) {
 }
 
 // writeDNSConfig writes a config file with dns.default-ttl 60, points
-// Viper at it and reads it. It returns the path and the original bytes.
+// Viper at it and loads it as platformd does at start. It returns the path
+// and the original bytes.
 func writeDNSConfig(t *testing.T) (string, []byte) {
 	t.Helper()
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -125,7 +126,7 @@ func writeDNSConfig(t *testing.T) (string, []byte) {
 		t.Fatalf("write config: %v", err)
 	}
 	viper.SetConfigFile(cfgPath)
-	if err := viper.ReadInConfig(); err != nil {
+	if err := ReadConfigFile(); err != nil {
 		t.Fatalf("read config: %v", err)
 	}
 	return cfgPath, orig
