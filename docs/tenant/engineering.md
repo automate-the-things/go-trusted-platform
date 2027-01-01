@@ -301,9 +301,10 @@ with no IAM identity — the Unix-socket operator — with `ErrCallerNotSignedIn
 reports key state; `GetTenantBarrierStatus` reports barrier state. All four are
 read-only and safe to poll.
 
-Unseal keys pass through `--key-hex` / `--key-base64` on the CLI. **They must not
-be logged**, and a shell that records history will record them, so do not type an
-unseal key as an argument.
+The CLI reads an unseal key from a file or from standard input (`--key-file`);
+no flag takes the key itself. **Unseal keys must not be logged.** A key held as
+hex or base64 becomes a key file with `xxd -r -p tenant-a.hex > tenant-a.key` or
+`base64 -d tenant-a.b64 > tenant-a.key`, run under `umask 077`.
 
 ## 9. Configuration
 

@@ -69,6 +69,16 @@ export interface StorageQuota {
 }
 
 /**
+ * Virtual routing domain (VRF) of a tenant. The platform assigns it.
+ */
+export interface TenantVrf {
+  /** VRF name */
+  name: string;
+  /** Layer 3 VXLAN network identifier (L3VNI) */
+  l3vni: number;
+}
+
+/**
  * Tenant information
  */
 export interface Tenant {
@@ -82,6 +92,8 @@ export interface Tenant {
   state: TenantState;
   /** Isolation class; absent for a tenant that shows none */
   isolationClass?: TenantIsolationClass;
+  /** Virtual routing domain; absent for a tenant that has none */
+  vrf?: TenantVrf;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */

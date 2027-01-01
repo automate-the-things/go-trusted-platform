@@ -28,6 +28,7 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -136,6 +137,29 @@ func TestReadVMLogs_NotFoundAndMissingID(t *testing.T) {
 			assert.Nil(t, resp)
 			assert.Equal(t, tt.want, status.Code(err), "%v", err)
 			assert.ErrorContains(t, err, tt.text)
+		})
+	}
+}
+
+func TestLogPositionGone_IsInTheErrorDetails(t *testing.T) {
+	gone := fmt.Errorf("read: %w", &compute.LogPositionGoneError{Oldest: "first-place"})
+	for name, toStatus := range map[string]func(error) error{
+		"vm":        vmOpsErrToStatus,
+		"container": containerLogsErrToStatus,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := status.Convert(toStatus(gone))
+			assert.Equal(t, codes.OutOfRange, st.Code())
+			assert.Equal(t, gone.Error(), st.Message())
+			require.Len(t, st.Details(), 1)
+			info, ok := st.Details()[0].(*errdetails.ErrorInfo)
+			require.True(t, ok)
+			assert.Equal(t, "LOG_POSITION_GONE", info.GetReason())
+			assert.Equal(t, map[string]string{"oldest_position": "first-place"}, info.GetMetadata())
+
+			other := status.Convert(toStatus(fmt.Errorf("%w: %s", compute.ErrInvalidLogRequest, gone.Error())))
+			assert.Equal(t, codes.InvalidArgument, other.Code())
+			assert.Empty(t, other.Details())
 		})
 	}
 }

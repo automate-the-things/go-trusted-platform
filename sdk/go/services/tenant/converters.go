@@ -62,6 +62,10 @@ func tenantFromProto(p *platformv1.Tenant) *Tenant {
 		UpdatedAt:      timestampToTime(p.UpdatedAt),
 	}
 
+	if p.Vrf != nil {
+		t.VRF = &VRF{Name: p.Vrf.GetName(), L3VNI: p.Vrf.GetL3Vni()}
+	}
+
 	if p.ComputeQuota != nil {
 		t.ComputeQuota = computeQuotaFromProto(p.ComputeQuota)
 	}

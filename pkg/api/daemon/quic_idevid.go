@@ -531,7 +531,7 @@ func (h *QUICServiceHandler) handleIDevIDInstallCert(ctx context.Context, req *q
 	}
 
 	// Parse PEM certificate
-	block, _ := pem.Decode([]byte(installReq.CertificatePEM))
+	block, rest := pem.Decode([]byte(installReq.CertificatePEM))
 	if block == nil {
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "parse certificate PEM", Cause: ErrInvalidCertificatePEM{}})
 	}
@@ -541,10 +541,14 @@ func (h *QUICServiceHandler) handleIDevIDInstallCert(ctx context.Context, req *q
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "parse certificate", Cause: err})
 	}
 
-	// Install using TPM2
-	if err := h.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
+	// The dispatcher holds the TPM command lock.
+	if err := idevidInstaller(h.idevidService).installIDevIDChain(h.tpm2Service, cert, rest); err != nil {
 		h.logger.Error(err, "failed to install IDevID certificate")
-		return h.mapTPM2Error(err)
+		var refused *idevidProvisionError
+		if errors.As(err, &refused) {
+			return h.mapTPM2Error(refused.cause)
+		}
+		return h.errorResponse(idevidGRPCToQUICStatus(err), err)
 	}
 
 	// Get certificate info for response

@@ -916,8 +916,10 @@ command platformctl compute list aliases=ls
   flag --limit -l int32 default="100"
 
 command platformctl compute logs
+  flag --cursor string default=""
   flag --follow -f bool default="false"
   flag --help -h bool default="false"
+  flag --lines uint32 default="0"
   flag --since string default=""
   flag --tail -n uint32 default="0"
   flag --until string default=""
@@ -1011,8 +1013,10 @@ command platformctl container list aliases=ls,ps
   flag --limit -l int32 default="100"
 
 command platformctl container logs
+  flag --cursor string default=""
   flag --follow -f bool default="false"
   flag --help -h bool default="false"
+  flag --lines uint32 default="0"
   flag --since string default=""
   flag --stderr bool default="true"
   flag --stdout bool default="true"
@@ -3597,9 +3601,7 @@ command platformctl tenant barrier status
 
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
-  flag --key-base64 string default=""
   flag --key-file string default=""
-  flag --key-hex string default=""
   flag --passphrase-file string default=""
 
 command platformctl tenant create
