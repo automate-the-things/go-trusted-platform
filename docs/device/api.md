@@ -1333,7 +1333,7 @@ stored entity as JSON (`id`, `serial`, `model`, `ek_cert`, `att_pub`,
 
 | Tool | Arguments (**bold** = required) | Scope |
 |---|---|---|
-| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
+| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; a fraction, text or a number outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
 | `device_get` | **`device_id`** | `device:read` |
 | `device_find_by_serial` | **`serial`** | `device:read` |
 | `device_list` | `device_type`, `status` (filters) | `device:read` |

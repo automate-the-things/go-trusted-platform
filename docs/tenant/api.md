@@ -531,7 +531,11 @@ invitation service (`ErrInvitationNotConfigured`).
 The tools are in `pkg/api/mcp/tenant_tools.go`. The result is one JSON object in
 the `CallToolResult` text. A failure is a tool error (`isError: true`) whose text
 is the error. The SDK MCP transport (`sdk/go/transport/mcp/tenant.go`) consumes
-exactly these shapes. An integer argument may be a decimal string.
+exactly these shapes. An integer argument may be a decimal string. The `limit`
+and `offset` of `tenant_list`, the quota limits, `amount`, `threshold` and
+`shares` are whole numbers from 0: a negative number, a fraction, text or a
+number too large for the field is refused by an error that names the argument,
+before the service is called.
 
 Shared shapes:
 
@@ -551,7 +555,7 @@ Shared shapes:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
+| `tenant_list` | `limit` (0 means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
 | `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
