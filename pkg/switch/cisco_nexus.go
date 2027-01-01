@@ -143,9 +143,9 @@ func (c *ciscoNexusConfigurator) Verify(ctx context.Context, config *Config) err
 		if err != nil {
 			return ErrVerificationFailed{Details: fmt.Sprintf("failed to retrieve vlan info: %v", err)}
 		}
+		listed := nexusFirstColumn(output)
 		for _, vlan := range config.VLANs {
-			vlanIDStr := strconv.Itoa(vlan.ID)
-			if !strings.Contains(output, vlanIDStr) {
+			if !listed[strconv.Itoa(vlan.ID)] {
 				return ErrVerificationFailed{
 					Details: fmt.Sprintf("vlan %d not found in switch output", vlan.ID),
 				}
@@ -159,13 +159,14 @@ func (c *ciscoNexusConfigurator) Verify(ctx context.Context, config *Config) err
 		if err != nil {
 			return ErrVerificationFailed{Details: fmt.Sprintf("failed to retrieve interface info: %v", err)}
 		}
+		listed := nexusFirstColumn(output)
 		for _, port := range config.Ports {
 			expanded, expandErr := ExpandPortRange(port.Port)
 			if expandErr != nil {
 				return expandErr
 			}
 			for _, iface := range expanded {
-				if !strings.Contains(output, iface) {
+				if !listed[nexusShortName(iface)] {
 					return ErrVerificationFailed{
 						Details: fmt.Sprintf("port %s not found in interface status", iface),
 					}
@@ -175,6 +176,37 @@ func (c *ciscoNexusConfigurator) Verify(ctx context.Context, config *Config) err
 	}
 
 	return nil
+}
+
+// nexusFirstColumn returns the values in the first column of a table printed by
+// NX-OS, port names in their short form. A line that begins with white space
+// goes on with the row above it and has no first column. Header lines and rules
+// are in the result too; no VLAN number or port name is equal to one of them.
+func nexusFirstColumn(output string) map[string]bool {
+	column := make(map[string]bool)
+	for line := range strings.Lines(output) {
+		first := strings.TrimRight(line, "\r\n")
+		if end := strings.IndexAny(first, " \t"); end >= 0 {
+			first = first[:end]
+		}
+		if first != "" {
+			column[nexusShortName(first)] = true
+		}
+	}
+	return column
+}
+
+// nexusShortName returns the short form of a port name in lower case:
+// "Ethernet1/1" and "Eth1/1" are both "eth1/1", "port-channel10" and "Po10" are
+// both "po10". Any other value is returned in lower case.
+func nexusShortName(name string) string {
+	name = strings.ToLower(name)
+	for long, short := range map[string]string{"ethernet": "eth", "port-channel": "po"} {
+		if rest, found := strings.CutPrefix(name, long); found {
+			return short + rest
+		}
+	}
+	return name
 }
 
 func (c *ciscoNexusConfigurator) Close() error {
