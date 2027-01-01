@@ -505,7 +505,10 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	// configuration uses the embedded apks-prefetch repo instead of the
 	// upstream mirror.
 	markerPath := filepath.Join(b.config.ISODir, ".pre-fetch")
-	if err := os.WriteFile(markerPath, []byte("v1\n"), 0644); err != nil {
+	if err := writeWholeFile(markerPath, 0o644, func(out *os.File) error {
+		_, err := out.WriteString("v1\n")
+		return err
+	}); err != nil {
 		return &ErrPreFetchFailed{
 			Operation: "write_marker",
 			Reason:    fmt.Sprintf("failed to write pre-fetch marker: %s", markerPath),
@@ -704,15 +707,9 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 
 	// Create APKINDEX.tar.gz
 	apkIndexPath := filepath.Join(packagesDir, "APKINDEX.tar.gz")
-	outFile, err := os.Create(apkIndexPath)
-	if err != nil {
-		return &ErrAPKINDEXFailed{
-			Repository: packagesDir,
-			Err:        err,
-		}
-	}
-	err = writePackageIndex(outFile, []byte(indexContent.String()))
-	if err := errors.Join(err, closeOutput(outFile)); err != nil {
+	if err := writeWholeFile(apkIndexPath, 0o644, func(out *os.File) error {
+		return writePackageIndex(out, []byte(indexContent.String()))
+	}); err != nil {
 		return &ErrAPKINDEXFailed{
 			Repository: packagesDir,
 			Err:        err,
@@ -1146,8 +1143,8 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 }
 
 // downloadFile downloads url to destPath and returns the number of bytes. The
-// transfer goes to a temporary file beside destPath, so destPath exists only
-// when it is complete.
+// transfer goes to a temporary file of its own beside destPath, so destPath
+// exists only when it is complete, also when two builds fetch it at once.
 func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -1164,18 +1161,12 @@ func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string
 		return 0, &MessageError{Msg: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, url)}
 	}
 
-	tempPath := destPath + ".tmp"
-	out, err := os.Create(tempPath)
-	if err != nil {
+	var n int64
+	if err := writeWholeFile(destPath, 0o644, func(out *os.File) (err error) {
+		n, err = io.Copy(out, resp.Body)
+		return err
+	}); err != nil {
 		return 0, err
-	}
-
-	n, err := io.Copy(out, resp.Body)
-	if err = errors.Join(err, closeOutput(out)); err == nil {
-		err = os.Rename(tempPath, destPath)
-	}
-	if err != nil {
-		return 0, errors.Join(err, os.Remove(tempPath))
 	}
 	return n, nil
 }
