@@ -2,7 +2,7 @@
 
 ## Rows
 
-Slices of six rows of `docs/SPEC.md`: `attestation` (nine slices, `round-from-the-window` to `reporting-removed`), `factory-image` (slice `image-values-assigned`), `avr-attestation` (slice `devices-without-the-daemon`), `sdn` (the hold on quarantine), `tpm` (slices `ldevid-attested` and `tpm-auto-in-templates`) and `device-enrollment` (the fleet seam). The requirements are in the rows; this plan says what exists and orders the work. Every lower project is reached through the go-quicbaas SDK.
+Slices of six rows of `docs/SPEC.md`: `attestation` (nine slices, `round-from-the-window` to `reporting-removed`), `factory-image` (slice `image-values-assigned`), `avr-attestation` (slice `devices-without-the-daemon`), `sdn` (the hold on quarantine), `tpm` (slices `ldevid-attested`, `tpm-auto-in-templates` and `handles-from-the-registry`) and `device-enrollment` (the fleet seam). The requirements are in the rows; this plan says what exists and orders the work. Every lower project is reached through the go-quicbaas SDK.
 
 ## Goal
 
@@ -59,6 +59,7 @@ A device's standing is one record, go-xkms's. go-xkms gathers what any machine w
 | **The node side and the control plane side are removed in one release.** A node of that release serves no `/host`, `/quote` or `/clock`, and its control plane asks for none | There is no compatibility code in alpha |
 | **Code with no caller is deleted only after its history is read.** For each such package the commit that deletes it names the commit that took its last caller and why. A capability that lost its caller by mistake is not deleted: it gets a slice of its own | A feature is removed when something replaces it, not because nothing calls it |
 | **`ldevid create` uses ACME `device-attest-01`.** The IAK certifies the new key, so the CA sees proof | One way to make an LDevID in the stack |
+| **A device key sits where TCG puts that kind of key**, at the handles and NV indices of TPM 2.0 Keys for Device Identity and Attestation, version 1.1, section 7.3, tables 2 to 5. go-xkms holds the values; the platform holds none | Software of another maker finds the key, and one project states each value |
 | **Templates write `auto: true` per key block** and the IDevID's model and serial. A key block that is absent is not touched | The choice of algorithm and handle is go-xkms's |
 | **The simulator field has no reader left in the platform.** The TPM information verbs answer where the device is; the `is_simulator` answer goes with the field | go-xkms keeps the in-memory simulator in test code only |
 
@@ -84,7 +85,7 @@ Each slice waits on a go-quicbaas pin that re-exports the go-xkms row it names (
 | `devices-without-the-daemon` | slice `provider-through-sdk` of [773](773.md) | `continuous-attestation` (slices `channel-binding`, `one-collection`, `pulled-evidence-kinds`); go-quicbaas's re-export of the engine's interfaces |
 | `reporting-removed` | every slice above it in this table but `devices-without-the-daemon` | each row of [What moves to go-xkms](#what-moves-to-go-xkms), landed there with its history |
 
-`accepted-age-from-go-xkms` follows the keeper: go-xkms's window is read where go-xkms's rounds renew the evidence. `round-from-the-window` holds the same rule on the platform's collector until then, and goes with it in `reporting-removed`. The hold waits on go-xkms `attestation-keeper` and `identity-standing`; `ldevid-attested` on go-xkms `acme-order-profile`; `tpm-auto-in-templates` on go-xkms `tpm-auto-configuration`. The swtpm half of `tpm-auto-in-templates` waits on nothing.
+`accepted-age-from-go-xkms` follows the keeper: go-xkms's window is read where go-xkms's rounds renew the evidence. `round-from-the-window` holds the same rule on the platform's collector until then, and goes with it in `reporting-removed`. The hold waits on go-xkms `attestation-keeper` and `identity-standing`; `ldevid-attested` on go-xkms `acme-order-profile`; `tpm-auto-in-templates` on go-xkms `tpm-auto-configuration`; `handles-from-the-registry` on `ldevid-attested` and go-xkms `tpm-auto-configuration` and `current-standards`. The swtpm half of `tpm-auto-in-templates` waits on nothing.
 
 ## Slices
 
@@ -104,6 +105,7 @@ Each slice waits on a go-quicbaas pin that re-exports the go-xkms row it names (
 | hold on quarantine | `sdn` | The quarantine manager places the hold when it quarantines or blocks and lifts it when it restores |
 | `ldevid-attested` | `tpm` | `CreateLDevID` orders the certificate by `device-attest-01`; the plain-request path is removed |
 | `tpm-auto-in-templates` | `tpm` | The 32 files carry `auto: true` per key block and the device's model and serial. The eleven readers of the simulator field and the `is_simulator` answer go. `WITH_TPM_SIMULATOR` and its use in `scripts/release-assets.sh` go; the console's end-to-end server is started against swtpm |
+| `handles-from-the-registry` (#4564) | `tpm` | A request for a device key that names no handle gets go-xkms's default for that kind of key; the platform's own defaults go (`pkg/api/daemon/idevid_ldevid.go`, `pkg/api/grpc/proto/idevid.proto` and what is generated from it, `pkg/api/mcp/ldevid_tools.go`, `pkg/cli/commands/tpm/ldevid.go`, `sdk/javascript/src/types/idevid.ts`, the pages of `docs/tpm`). A key at another handle stays there and is used. The help and the examples of `platformctl tpm nvram` (`pkg/cli/commands/tpm/nvram.go`) give the NV ranges of the Registry of Reserved TPM 2.0 Handles and Localities, version 1.2, table 2 |
 | fleet seam | `device-enrollment` | A platform device that is to be a fleet node orders its fleet LDevID with the IAK the platform's enrollment issued; the platform's hooks decide no fleet order |
 
 ## Tests
@@ -124,6 +126,7 @@ Each slice waits on a go-quicbaas pin that re-exports the go-xkms row it names (
 | hold on quarantine | A blocked device is refused on every connection of the stack within go-xkms's stated bound; restoring it lifts the platform's hold and leaves another source's hold in place |
 | `ldevid-attested` | A request for a key that is not in the TPM that holds the IDevID is refused by the CA |
 | `tpm-auto-in-templates` | Every template loads and provisions a TPM that has no RSA-PSS with ECDSA keys; a release binary holds no simulator package; the console's end-to-end suite passes against swtpm |
+| `handles-from-the-registry` | `pkg/api/daemon` `TestCreateLDevID_NoHandleTakesTheDefaultOfGoXKMS` (0x81008001 on swtpm), `TestCreateLDevID_NamedHandleIsKept`; `pkg/cli/commands/tpm` `TestNVRAMHelp_RangesAreTheRegistrys` and `TestNVRAMHelp_ExamplesUseTheOwnersRange`; an architecture test finds no default handle or NV index of a device key outside the tests |
 | fleet seam | A platform-enrolled device joins a go-quicbaas fleet with nothing done to its TPM |
 
 ## What moves to go-xkms
