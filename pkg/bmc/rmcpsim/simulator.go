@@ -57,9 +57,11 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"hash"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -185,6 +187,10 @@ type Simulator struct {
 	// requestSession is the BMC session ID of the IPMI command being handled.
 	// Only the serve goroutine touches it.
 	requestSession uint32
+
+	// requestClient is where the packet being handled came from. Only the
+	// serve goroutine touches it.
+	requestClient *net.UDPAddr
 }
 
 // New constructs a Simulator with the given options. The UDP socket
@@ -293,7 +299,15 @@ func (s *Simulator) serve() {
 
 	buf := make([]byte, 2048)
 	for s.running.Load() {
+		if err := s.conn.SetReadDeadline(s.consoleDeadline()); err != nil {
+			s.logger.Debug("rmcpsim: set read deadline", "err", err)
+			return
+		}
 		n, remoteAddr, err := s.conn.ReadFromUDP(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.reply(s.resendConsole())
+			continue
+		}
 		if err != nil {
 			if s.running.Load() {
 				s.logger.Debug("rmcpsim: read error", "err", err)
@@ -307,12 +321,18 @@ func (s *Simulator) serve() {
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
 
-		resp := s.handlePacket(packet)
-		if resp != nil {
-			if _, err := s.conn.WriteToUDP(resp, remoteAddr); err != nil {
-				s.logger.Debug("rmcpsim: write error", "err", err)
-			}
-		}
+		s.requestClient = remoteAddr
+		s.reply(s.handlePacket(packet), remoteAddr)
+	}
+}
+
+// reply sends resp to a client; nil is nothing to send.
+func (s *Simulator) reply(resp []byte, client *net.UDPAddr) {
+	if resp == nil {
+		return
+	}
+	if _, err := s.conn.WriteToUDP(resp, client); err != nil {
+		s.logger.Debug("rmcpsim: write error", "err", err)
 	}
 }
 

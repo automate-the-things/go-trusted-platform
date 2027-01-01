@@ -13,6 +13,7 @@
 package rmcpsim_test
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -104,4 +105,35 @@ func TestSimulator_ConsoleEchoes(t *testing.T) {
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+}
+
+// The client takes 1024 packets of output and leaves the rest with the
+// controller until somebody reads. None of it is lost.
+func TestSimulator_ConsoleKeepsOutputNobodyReads(t *testing.T) {
+	sim, err := rmcpsim.New(rmcpsim.Options{Addr: "127.0.0.1:0", Username: "admin", Password: simPassword})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sim.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sim.Stop()
+	console, err := consoleClient(t, sim).Console(t.Context())
+	if err != nil {
+		t.Fatalf("Console: %v", err)
+	}
+	defer func() { _ = console.Close() }()
+
+	const (
+		clientPackets = 1024
+		packetChars   = 251
+	)
+	var input strings.Builder
+	for line := 0; input.Len() < (clientPackets+100)*packetChars; line++ {
+		fmt.Fprintf(&input, "line %d\r", line)
+	}
+	if n, err := console.Write([]byte(input.String())); err != nil || n != input.Len() {
+		t.Fatalf("Write = %d of %d, %v", n, input.Len(), err)
+	}
+	readEcho(t, console, input.String())
 }

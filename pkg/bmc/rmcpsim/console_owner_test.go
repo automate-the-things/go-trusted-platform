@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"net"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -336,5 +337,90 @@ func TestConsole_ChecksTheSequence(t *testing.T) {
 				t.Fatalf("packet %d after %d was answered with %x", wrong, seq, got)
 			}
 		}
+	}
+}
+
+// acknowledged sends one console packet that acknowledges the output packet
+// ack, and returns the answer to it.
+func acknowledged(t *testing.T, sim *consoleSim, seq, ack, accepted byte, chars string) []byte {
+	t.Helper()
+	packet, err := sim.clients[ownerSession].WrapSOL(append([]byte{seq, ack, accepted, 0}, chars...))
+	if err != nil {
+		t.Fatalf("WrapSOL: %v", err)
+	}
+	return reply(t, sim, ownerSession, sim.handlePacket(packet))
+}
+
+func TestConsole_KeepsOutputUntilItIsAcknowledged(t *testing.T) {
+	sim := newConsoleSim(t)
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload = %#x", code)
+	}
+	for _, step := range []struct {
+		name               string
+		seq, ack, accepted byte
+		chars              string
+		want               string
+	}{
+		{"first input", 1, 0, 0, "abc", "\x01\x01\x03\x00abc"},
+		{"input that acknowledges nothing", 2, 0, 0, "de", "\x01\x02\x02\x00abc"},
+		{"acknowledgement of another packet", 0, 7, 3, "", ""},
+		{"acknowledgement of no characters", 0, 1, 0, "", ""},
+		{"acknowledgement of a part", 0, 1, 2, "", "\x02\x02\x02\x00cde"},
+		{"late copy of an acknowledgement", 0, 1, 2, "", ""},
+		{"input that acknowledges", 3, 2, 3, "f", "\x03\x03\x01\x00f"},
+		{"acknowledgement of more than was sent", 0, 3, 200, "", ""},
+		{"input after all output was taken", 4, 3, 1, "g", "\x04\x04\x01\x00g"},
+	} {
+		if got := acknowledged(t, sim, step.seq, step.ack, step.accepted, step.chars); string(got) != step.want {
+			t.Fatalf("%s was answered with %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+func TestConsole_RefusesInputWithoutRoomForItsEcho(t *testing.T) {
+	sim := newConsoleSim(t)
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload = %#x", code)
+	}
+	sim.console.output = bytes.Repeat([]byte("."), consoleOutputBytes-1)
+
+	got := typed(t, sim, ownerSession, 1, "xy")
+	if len(got) < solHeaderSize || got[1] != 1 || got[2] != 0 || got[3] != solNACK {
+		t.Fatalf("input without room was answered with %x", got)
+	}
+	if len(sim.console.output) != consoleOutputBytes-1 {
+		t.Errorf("%d bytes wait, want %d", len(sim.console.output), consoleOutputBytes-1)
+	}
+	// The next input comes with the acknowledgement that makes room for it.
+	got = acknowledged(t, sim, 2, got[0], byte(len(got)-solHeaderSize), "xy")
+	if len(got) < solHeaderSize || got[1] != 2 || got[2] != 2 || got[3] != 0 {
+		t.Errorf("input with room was answered with %x", got)
+	}
+	if !bytes.HasSuffix(sim.console.output, []byte("xy")) {
+		t.Error("the echo of the input does not wait for the client")
+	}
+}
+
+func TestConsole_SendsUnacknowledgedOutputAgain(t *testing.T) {
+	sim := newConsoleSim(t)
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload = %#x", code)
+	}
+	if !sim.consoleDeadline().IsZero() {
+		t.Error("a silent console has output to send again")
+	}
+	sim.requestClient = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4000}
+	first := typed(t, sim, ownerSession, 1, "x")
+	if sim.consoleDeadline().IsZero() {
+		t.Fatal("unacknowledged output is never sent again")
+	}
+	packet, client := sim.resendConsole()
+	if got := reply(t, sim, ownerSession, packet); !bytes.Equal(got, first) || client != sim.requestClient {
+		t.Errorf("the output was sent again as %x to %v, want %x to %v", got, client, first, sim.requestClient)
+	}
+	acknowledged(t, sim, 0, first[0], 1, "")
+	if packet, _ := sim.resendConsole(); packet != nil || !sim.consoleDeadline().IsZero() {
+		t.Errorf("acknowledged output was sent again: %x", packet)
 	}
 }
