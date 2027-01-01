@@ -74,6 +74,9 @@ func checkConsoleActor(t *testing.T, audit *consoleAuditLog, actor string) {
 
 // The mTLS listener opens a console only for a token with bmc:console.
 func TestAttachConsole_MTLSListenerNeedsBMCConsole(t *testing.T) {
+	// The certificate and the tokens are of the system tenant, so the grant is
+	// all that a refused caller misses.
+	const certTenant = "gate-test"
 	pki := newGatePKI(t)
 	config := failClosedConfig()
 	config.EnableMTLS = true
@@ -83,7 +86,7 @@ func TestAttachConsole_MTLSListenerNeedsBMCConsole(t *testing.T) {
 	key := newPTIssuerKey(t)
 	shared := newSharedValidator(t, key.jwksHandler(t).URL, true)
 	sign := func(k *ptIssuerKey, scope string) string {
-		return k.sign(t, "user-1", toggleSystemTenant, []string{scope})
+		return k.sign(t, "user-1", certTenant, []string{scope})
 	}
 	cert := []tls.Certificate{pki.client}
 	for _, tc := range []struct {
@@ -115,7 +118,9 @@ func TestAttachConsole_MTLSListenerNeedsBMCConsole(t *testing.T) {
 			}
 			opener, audit := &fakeConsoleOpener{console: newFakeConsole()}, &consoleAuditLog{}
 			server := grpc.NewServer(append(opts, sel.options()...)...)
-			platformv1.RegisterBMCServiceServer(server, consoleService(opener, audit))
+			svc := consoleService(opener, audit)
+			svc.SetSystemTenant(certTenant)
+			platformv1.RegisterBMCServiceServer(server, svc)
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatalf("Listen: %v", err)
