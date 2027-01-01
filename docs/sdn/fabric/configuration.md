@@ -104,6 +104,10 @@ the two switches. It does not configure the vPC domain or its keepalive.
 The Nexus driver creates a port-channel that is missing and leaves one that exists as it is, so a changed
 member list, mode or rate is not applied to an existing port-channel.
 
+The driver sends each configuration operation as one command line. A port name, `lacp-mode` or `lacp-rate`
+that holds `;`, a line break or another control character would end its own command: the driver refuses it with
+`ErrInvalidConfig`, which names the field, before it sends anything.
+
 ## `ports[]`
 
 | Field | Type | Required | Default | Description |

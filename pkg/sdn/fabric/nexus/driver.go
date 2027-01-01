@@ -14,6 +14,7 @@
 package nexus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,11 +32,12 @@ func init() {
 	fabric.RegisterDriver(vendorName, NewDriver)
 }
 
-// Result captures the outcome of running a single NX-OS command on the
+// Result captures the outcome of running a single NX-OS command line on the
 // switch. It is the protocol-shaped output owned by the driver and
 // exposed to executor implementations and tests.
 type Result struct {
-	// Command is the NX-OS command line that was executed.
+	// Command is the NX-OS command line that was executed. It holds every
+	// command of an operation that was sent as one line.
 	Command string
 
 	// Stdout is the captured standard output.
@@ -52,7 +54,15 @@ type Result struct {
 // implementation is sessionExecutor (driver-internal); tests inject
 // their own mockExecutor.
 type Executor interface {
+	// Execute sends one command.
 	Execute(ctx context.Context, command string) (stdout string, stderr string, err error)
+	// ExecuteBatch runs the commands of one configuration operation in
+	// their order, in one configuration session: the mode and the interface
+	// a command selects hold for the ones after it. sessionExecutor sends
+	// them as one command line and gives one result for the line. An
+	// executor that can tell the commands' answers apart may give one
+	// result for each. A failure on the switch is in a result; the error
+	// says that the operation has no complete answer.
 	ExecuteBatch(ctx context.Context, commands []string) ([]Result, error)
 }
 
@@ -196,6 +206,9 @@ func (d *nexusDriver) EnsureVLAN(ctx context.Context, vlan uint16, name string) 
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("vlan name", name); err != nil {
+		return err
+	}
 
 	// Check if VLAN already exists.
 	stdout, _, err := d.executor.Execute(ctx, showVLANCommand(vlan))
@@ -218,6 +231,24 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("lacp-mode", lag.LACPMode); err != nil {
+		return err
+	}
+	if err := checkCommandText("lacp-rate", lag.LACPRate); err != nil {
+		return err
+	}
+
+	// Collect member ports that belong to this switch.
+	var memberPorts []string
+	for _, m := range lag.Members {
+		if m.SwitchID != d.config.ID {
+			continue
+		}
+		if err := checkCommandText("port", m.Port); err != nil {
+			return err
+		}
+		memberPorts = append(memberPorts, m.Port)
+	}
 
 	// Check if port-channel already exists.
 	stdout, _, err := d.executor.Execute(ctx, showPortChannelSummaryCommand())
@@ -226,14 +257,6 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 			slog.String("switch", d.config.ID),
 			slog.Uint64("port-channel", uint64(lag.PortChannelID)))
 		return nil
-	}
-
-	// Collect member ports that belong to this switch.
-	var memberPorts []string
-	for _, m := range lag.Members {
-		if m.SwitchID == d.config.ID {
-			memberPorts = append(memberPorts, m.Port)
-		}
 	}
 
 	cmds := createLAGCommands(lag.PortChannelID, memberPorts, lag.LACPMode, lag.LACPRate, lag.MCLAG)
@@ -245,6 +268,9 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 func (d *nexusDriver) SetPortAccess(ctx context.Context, port fabric.PortRef, vlan uint16, mtu int) error {
 	if !d.connected.Load() {
 		return ErrNotConnected{}
+	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
 	}
 	if cur, ok := d.interfaceConfig(ctx, port); ok &&
 		cur.mode == "access" && cur.accessVLAN == vlan && mtuMatches(cur, mtu) && !cur.shutdown {
@@ -264,6 +290,9 @@ func (d *nexusDriver) SetPortTrunk(ctx context.Context, port fabric.PortRef, all
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
+	}
 	want := slices.Clone(allowed)
 	slices.Sort(want)
 	if cur, ok := d.interfaceConfig(ctx, port); ok &&
@@ -282,6 +311,9 @@ func (d *nexusDriver) SetPortTrunk(ctx context.Context, port fabric.PortRef, all
 func (d *nexusDriver) DisablePort(ctx context.Context, port fabric.PortRef) error {
 	if !d.connected.Load() {
 		return ErrNotConnected{}
+	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
 	}
 	if cur, ok := d.interfaceConfig(ctx, port); ok && cur.shutdown {
 		return nil
@@ -319,7 +351,7 @@ func (d *nexusDriver) executeBatch(ctx context.Context, cmds []string, operation
 		if r.Err != nil {
 			return ErrCommandExec{
 				Command: r.Command,
-				Output:  r.Stderr,
+				Output:  cmp.Or(r.Stderr, r.Stdout),
 				Cause:   r.Err,
 			}
 		}
@@ -339,9 +371,9 @@ func (d *nexusDriver) executeBatch(ctx context.Context, cmds []string, operation
 	return nil
 }
 
-// errNoResult is returned when a transport does not give one result for each
-// command it was given.
-var errNoResult = errors.New("nexus: the transport did not give one result for each command")
+// errNoResult is returned when a transport does not give one result for the
+// command line it was given.
+var errNoResult = errors.New("nexus: the transport did not give one result for the command line")
 
 // sessionExecutor is the production Executor. It sends the commands over a
 // transport's session and gives back what the switch answered.
@@ -358,25 +390,37 @@ func newSessionExecutor(sess transport.Session) *sessionExecutor {
 
 // Execute implements Executor.Execute.
 func (e *sessionExecutor) Execute(ctx context.Context, command string) (string, string, error) {
-	results, err := e.ExecuteBatch(ctx, []string{command})
+	results, err := e.run(ctx, command)
 	if err != nil {
 		return "", "", err
 	}
 	return results[0].Stdout, results[0].Stderr, results[0].Err
 }
 
-// ExecuteBatch implements Executor.ExecuteBatch. Per-command failures
-// are surfaced inside the returned []Result; only an outer error
-// (e.g., context cancellation between commands) returns a non-nil
-// error.
+// ExecuteBatch implements Executor.ExecuteBatch. It sends the commands as one
+// line, so there is one result, and a failure of the line is in it. The outer
+// error says that the line has no answer, or that ctx ended before the answer
+// was in: then it is not known how much of the line the switch ran.
 func (e *sessionExecutor) ExecuteBatch(ctx context.Context, commands []string) ([]Result, error) {
+	if len(commands) == 0 {
+		return nil, nil
+	}
+	results, err := e.run(ctx, commandLine(commands))
+	if err != nil {
+		return results, err
+	}
+	return results, ctx.Err()
+}
+
+// run sends one command line over the session and gives back its one result.
+func (e *sessionExecutor) run(ctx context.Context, line string) ([]Result, error) {
 	select {
 	case e.slot <- struct{}{}:
 		defer func() { <-e.slot }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	answers, err := e.sess.Execute(ctx, commands)
+	answers, err := e.sess.Execute(ctx, []string{line})
 	results := make([]Result, 0, len(answers))
 	for _, a := range answers {
 		results = append(results, Result{
@@ -389,7 +433,7 @@ func (e *sessionExecutor) ExecuteBatch(ctx context.Context, commands []string) (
 	if err != nil {
 		return results, err
 	}
-	if len(results) != len(commands) {
+	if len(results) != 1 {
 		return results, errNoResult
 	}
 	return results, nil

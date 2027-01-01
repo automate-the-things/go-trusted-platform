@@ -17,9 +17,28 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // showVLANCommand returns the NX-OS command to display a specific VLAN.
+// commandLine joins the commands of one operation into one NX-OS command line.
+// A transport may run every line in a channel of its own, and configuration
+// mode and the selected interface end with the channel. NX-OS takes ";" as the
+// separator of commands on one line.
+func commandLine(commands []string) string {
+	return strings.Join(commands, " ; ")
+}
+
+// checkCommandText refuses a value that would end the command it is written
+// into: one with the separator, a line break or another control character.
+// field names the value in the error.
+func checkCommandText(field, value string) error {
+	if strings.ContainsFunc(value, func(r rune) bool { return r == ';' || unicode.IsControl(r) }) {
+		return ErrInvalidConfig{Reason: fmt.Sprintf("%s: %q must not hold \";\", a line break or another control character", field, value)}
+	}
+	return nil
+}
+
 func showVLANCommand(vlan uint16) string {
 	return fmt.Sprintf("show vlan id %d", vlan)
 }
