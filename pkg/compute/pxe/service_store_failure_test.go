@@ -218,7 +218,7 @@ func TestService_Stop_ContextBoundsServerStop(t *testing.T) {
 	case err := <-stopped:
 		require.ErrorIs(t, err, context.Canceled)
 		assert.True(t, svc.IsRunning(), "a server that has not exited is reported stopped")
-	case <-time.After(30 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Stop ignores its ended context while the iPXE server stops")
 	}
 }
