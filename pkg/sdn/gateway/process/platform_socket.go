@@ -36,7 +36,7 @@ const platformSocketMode = 0o660
 
 // claimsSocket reports whether the supervisor takes the process's control
 // socket over once the process serves on it. platformd acts on what the
-// routing process answers, and every parser process shares its account, so
+// bgp process answers, and every parser process shares its account, so
 // the socket's owner is what tells platformd which process it reached
 // (ipc.DialRouting).
 func claimsSocket(def Definition) bool {
@@ -106,7 +106,7 @@ func claimSocket(path string, pid int) (err error) {
 	return unix.Fchownat(fd, "", os.Geteuid(), -1, unix.AT_EMPTY_PATH)
 }
 
-// routingProcess returns the identity of the routing process that runs now,
+// routingProcess returns the identity of the bgp process that runs now,
 // or the zero value when none does.
 func (s *Supervisor) routingProcess() peercred.PidfdIdentity {
 	s.mu.Lock()
@@ -123,7 +123,7 @@ func (s *Supervisor) routingProcess() peercred.PidfdIdentity {
 }
 
 // ServeConfiguration answers platformd on ipc.SupervisorSocket: BGPStatus
-// from bgp, the supervisor's own gateway, and RoutingProcess with the routing
+// from bgp, the supervisor's own gateway, and RoutingProcess with the bgp
 // process that runs now. That gateway runs no speaker: its refusal says
 // whether the gateway has a bgp: section, whichever children run. The
 // supervisor's own account and platformUIDs may ask those two, and no caller

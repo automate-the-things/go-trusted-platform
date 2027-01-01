@@ -70,7 +70,7 @@ func TestClassTable_EveryGatewayServiceIsPlaced(t *testing.T) {
 func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 	sup := &Supervisor{}
 
-	assert.True(t, sup.Supervises(gateway.ServiceTransit), "routing is the first process moved out (#557)")
+	assert.True(t, sup.Supervises(gateway.ServiceTransit), "bgp is the first process moved out (#557)")
 	assert.True(t, sup.Supervises(gateway.ServiceProxy), "proxy is the second process moved out (#557)")
 	for _, service := range []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge} {
 		assert.Truef(t, sup.Supervises(service), "%s: provisioning is the third process moved out (#557)", service)
@@ -989,7 +989,7 @@ func TestStartService_LaunchesTheOwningProcessOncePerProcess(t *testing.T) {
 	assert.Equal(t, 1, launcher.launchCount(), "both services live in the datapath process")
 
 	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
-	assert.Equal(t, 2, launcher.launchCount(), "routing is its own process")
+	assert.Equal(t, 2, launcher.launchCount(), "bgp is its own process")
 
 	launched := launcher.launches[0]
 	assert.Equal(t, "datapath", launched.Definition.Name)
@@ -1234,7 +1234,7 @@ func TestServiceSnapshot_ReportsAChildWhoseSocketIsGone(t *testing.T) {
 
 	_, err = supervisor.ServiceSnapshot(ctx, gateway.ServiceTransit)
 	require.ErrorAs(t, err, &down)
-	assert.Equal(t, "routing", down.Process)
+	assert.Equal(t, "bgp", down.Process)
 	assert.Equal(t, gateway.ServiceTransit, down.Service)
 
 	_, err = supervisor.ServiceSnapshot(ctx, "no-such-service")
@@ -1609,7 +1609,7 @@ func TestRestart_KeepsTryingWhileTheBudgetHolds(t *testing.T) {
 	// Three relaunches fail, then the transient failure clears. The recovery
 	// is counted in launches, not timed: the collapsed backoff spends a whole
 	// budget in milliseconds, faster than a poll on a loaded runner (#742).
-	awaitRelaunch(t, supervisor, launcher, "routing", 2)
+	awaitRelaunch(t, supervisor, launcher, "bgp", 2)
 	assert.True(t, supervisor.ServiceActive(gateway.ServiceTransit), "the service comes back once the launcher recovers")
 	assert.Equal(t, 5, launcher.launchCount(), "the start, three failed relaunches, then the one that succeeded")
 }
@@ -1847,7 +1847,7 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		child.exit(errors.New("signal: killed"))
 		if i < 2 {
-			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+			child = awaitRelaunch(t, supervisor, launcher, "bgp", i+2)
 		}
 	}
 
@@ -1855,7 +1855,7 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return errors.As(supervisor.ServiceHealth(gateway.ServiceTransit), &exhausted)
 	}, 20*time.Second, 10*time.Millisecond, "the supervisor gives up and says so")
-	assert.Equal(t, "routing", exhausted.Process)
+	assert.Equal(t, "bgp", exhausted.Process)
 	assert.Contains(t, exhausted.Error(), "restart budget")
 	assert.Equal(t, 3, launcher.launchCount(), "no fourth launch after the budget is gone")
 }
@@ -1875,7 +1875,7 @@ func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		child.exit(errors.New("signal: killed (crash " + strconv.Itoa(i+1) + ")"))
 		if i < 2 {
-			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+			child = awaitRelaunch(t, supervisor, launcher, "bgp", i+2)
 		}
 	}
 
@@ -1885,7 +1885,7 @@ func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
 		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
 		return err == nil && view.State == gateway.ProcessExhausted
 	}, 20*time.Second, 10*time.Millisecond, "the report says the supervisor gave up")
-	assert.Equal(t, "routing", view.Process)
+	assert.Equal(t, "bgp", view.Process)
 	assert.Zero(t, view.PID, "no child runs")
 	assert.Equal(t, 3, view.RestartsInWindow)
 	assert.Positive(t, view.Backoff)
@@ -1916,7 +1916,7 @@ func TestSupervisor_ReportCarriesTheRunningChild(t *testing.T) {
 	assert.NoError(t, view.LastExit)
 
 	root := t.TempDir()
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 	writeLeafFile(t, leaf, "memory.current", "1048576\n")
 	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\noom_group_kill 0\n")
@@ -2322,7 +2322,7 @@ func (c *watchdogClock) setNow(now time.Time) {
 }
 
 // newWatchdogSupervisor is newSupervisor with a watchdogClock holding waits
-// of clockInterval, and the routing process (the transit service) given a
+// of clockInterval, and the bgp process (the transit service) given a
 // watchdog interval of defInterval. Every child reports this test's pid,
 // so the test's own Notify reaches the supervisor's notify socket.
 func newWatchdogSupervisor(t *testing.T, clockInterval, defInterval time.Duration, tune func(*Config)) (*Supervisor, *fakeLauncher, *watchdogClock) {
@@ -2380,9 +2380,9 @@ func TestWatchdog_AMissedKeepAliveRestartsTheChild(t *testing.T) {
 	require.Eventually(t, func() bool { return len(first.signalled()) > 0 },
 		10*time.Second, 5*time.Millisecond, "the silent child is stopped")
 	assert.Equal(t, syscall.SIGTERM, first.signalled()[0])
-	awaitRelaunch(t, supervisor, launcher, "routing", 2)
+	awaitRelaunch(t, supervisor, launcher, "bgp", 2)
 	supervisor.mu.Lock()
-	restarts := len(supervisor.processes["routing"].restarts)
+	restarts := len(supervisor.processes["bgp"].restarts)
 	supervisor.mu.Unlock()
 	assert.Equal(t, 1, restarts, "the missed keep-alive is counted against the restart budget, like a crash")
 
@@ -2398,7 +2398,7 @@ func TestWatchdog_AMissedKeepAliveRestartsTheChild(t *testing.T) {
 	}, 20*time.Second, 10*time.Millisecond, "the supervisor gives up and says so")
 	var missed *ErrWatchdogMissed
 	require.ErrorAs(t, exhausted.Last, &missed)
-	assert.Equal(t, "routing", missed.Process)
+	assert.Equal(t, "bgp", missed.Process)
 	assert.Equal(t, interval, missed.Interval)
 	assert.Contains(t, missed.Error(), "watchdog")
 	assert.Equal(t, 2, launcher.launchCount(), "no third launch after the budget is gone")
@@ -2675,7 +2675,7 @@ func TestWatchdog_AKeepAliveAfterTheDeadlineIsAMiss(t *testing.T) {
 	}
 
 	lateKeepAlive(1)
-	awaitRelaunch(t, supervisor, launcher, "routing", 2)
+	awaitRelaunch(t, supervisor, launcher, "bgp", 2)
 	lateKeepAlive(2)
 	var exhausted *ErrRestartBudgetExhausted
 	require.Eventually(t, func() bool {
@@ -2830,7 +2830,7 @@ func TestCrashLoop_ExhaustedBudgetClosesTheNotifySocket(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		child.exit(errors.New("signal: killed"))
 		if i < 2 {
-			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+			child = awaitRelaunch(t, supervisor, launcher, "bgp", i+2)
 		}
 	}
 	var exhausted *ErrRestartBudgetExhausted
@@ -3279,7 +3279,7 @@ func TestSupervisor_RegistersTheRouteProducersWithRib(t *testing.T) {
 	ribChild := launcher.lastChild()
 	want := map[string]peercred.PidfdIdentity{}
 	for process, service := range map[string]string{
-		"datapath": gateway.ServiceTunnels, "routing": gateway.ServiceTransit, "": gateway.ServiceHostFW,
+		"datapath": gateway.ServiceTunnels, "bgp": gateway.ServiceTransit, "": gateway.ServiceHostFW,
 	} {
 		require.NoError(t, supervisor.StartService(ctx, service))
 		if process != "" {
@@ -4573,9 +4573,9 @@ func TestCgroupManager_WritesTheClassLimitsIntoALeaf(t *testing.T) {
 func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
-	path := filepath.Join(root, "gatewayd", "routing")
+	path := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(path, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(path, "memory.swap.max"), []byte("0"), 0o600))
 
@@ -4593,14 +4593,14 @@ func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 func TestCgroupManager_LeavesAnAbsentSwapLimitAbsent(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 
 	leaf, err := manager.Prepare(def)
 	require.NoError(t, err)
 	t.Cleanup(func() { leaf.Close() })
 
-	_, err = os.Stat(filepath.Join(root, "gatewayd", "routing", "memory.swap.max"))
+	_, err = os.Stat(filepath.Join(root, "gatewayd", "bgp", "memory.swap.max"))
 	assert.True(t, os.IsNotExist(err), "Prepare created memory.swap.max: %v", err)
 }
 
@@ -4661,12 +4661,12 @@ func TestCgroupManager_ReportsAControllerItCannotDelegate(t *testing.T) {
 	require.NoError(t, os.MkdirAll(control, 0o750))
 
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	_, err := manager.Prepare(Definition{Name: "routing", MemoryMax: 1 << 20})
+	_, err := manager.Prepare(Definition{Name: "bgp", MemoryMax: 1 << 20})
 	var cgroupErr *ErrCgroup
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "write", cgroupErr.Op)
 	assert.Equal(t, control, cgroupErr.Path)
-	_, err = os.Stat(filepath.Join(root, "gatewayd", "routing", "memory.max"))
+	_, err = os.Stat(filepath.Join(root, "gatewayd", "bgp", "memory.max"))
 	assert.True(t, os.IsNotExist(err), "no limit is written below a parent that refused the controller")
 }
 
@@ -4681,7 +4681,7 @@ func writeLeafFile(t *testing.T, leaf, name, content string) {
 
 func TestCgroupManager_RemoveWaitsForTheKernelToEmptyTheLeaf(t *testing.T) {
 	root := t.TempDir()
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 	writeLeafFile(t, leaf, "cgroup.events", "populated 1\nfrozen 0\n")
 
@@ -4708,13 +4708,13 @@ func TestCgroupManager_RemoveWaitsForTheKernelToEmptyTheLeaf(t *testing.T) {
 func TestCgroupManager_RemoveRefusesALeafThatStaysPopulated(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 	writeLeafFile(t, leaf, "cgroup.events", "populated 1\nfrozen 0\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := manager.Remove(ctx, "routing")
+	err := manager.Remove(ctx, "bgp")
 	var cgroupErr *ErrCgroup
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "await empty", cgroupErr.Op)
@@ -4726,40 +4726,40 @@ func TestCgroupManager_RemoveRefusesALeafThatStaysPopulated(t *testing.T) {
 func TestCgroupManager_RemoveReportsAnUnreadableEventsFile(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 
 	writeLeafFile(t, leaf, "cgroup.events", "populated yes\n")
 	var format *ErrCgroupFormat
-	require.ErrorAs(t, manager.Remove(context.Background(), "routing"), &format)
+	require.ErrorAs(t, manager.Remove(context.Background(), "bgp"), &format)
 	assert.Equal(t, "populated yes", format.Line)
 
 	writeLeafFile(t, leaf, "cgroup.events", "frozen 0\n")
-	require.ErrorAs(t, manager.Remove(context.Background(), "routing"), &format)
+	require.ErrorAs(t, manager.Remove(context.Background(), "bgp"), &format)
 	assert.Contains(t, format.Error(), "populated missing")
 }
 
 func TestCgroupManager_MemoryReadsTheLeafAccounting(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 	writeLeafFile(t, leaf, "memory.current", "1048576\n")
 	writeLeafFile(t, leaf, "memory.peak", "41943040\n")
 	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 12\noom 3\noom_kill 1\noom_group_kill 0\n")
 
-	usage, err := manager.Memory("routing")
+	usage, err := manager.Memory("bgp")
 	require.NoError(t, err)
 	assert.Equal(t, MemoryUsage{Current: 1 << 20, Peak: 40 << 20, HasPeak: true, Max: 12, OOM: 3, OOMKill: 1}, usage)
 
 	// A kernel before 5.19 has no memory.peak: the rest is still read.
 	require.NoError(t, os.Remove(filepath.Join(leaf, "memory.peak")))
-	usage, err = manager.Memory("routing")
+	usage, err = manager.Memory("bgp")
 	require.NoError(t, err)
 	assert.Equal(t, MemoryUsage{Current: 1 << 20, Max: 12, OOM: 3, OOMKill: 1}, usage)
 
 	var disabled *CgroupManager
-	usage, err = disabled.Memory("routing")
+	usage, err = disabled.Memory("bgp")
 	require.NoError(t, err)
 	assert.Zero(t, usage, "a disabled manager accounts nothing")
 }
@@ -4767,36 +4767,36 @@ func TestCgroupManager_MemoryReadsTheLeafAccounting(t *testing.T) {
 func TestCgroupManager_MemoryReportsMissingAndMalformedFiles(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "gatewayd"}
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 
 	var cgroupErr *ErrCgroup
-	_, err := manager.Memory("routing")
+	_, err := manager.Memory("bgp")
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "read", cgroupErr.Op)
 	assert.Equal(t, filepath.Join(leaf, "memory.current"), cgroupErr.Path)
 
 	writeLeafFile(t, leaf, "memory.current", "lots\n")
 	var format *ErrCgroupFormat
-	_, err = manager.Memory("routing")
+	_, err = manager.Memory("bgp")
 	require.ErrorAs(t, err, &format)
 	assert.Equal(t, "lots", format.Line)
 
 	writeLeafFile(t, leaf, "memory.current", "4096\n")
 	writeLeafFile(t, leaf, "memory.peak", "most\n")
-	_, err = manager.Memory("routing")
+	_, err = manager.Memory("bgp")
 	require.ErrorAs(t, err, &format)
 	assert.Equal(t, filepath.Join(leaf, "memory.peak"), format.Path)
 
 	writeLeafFile(t, leaf, "memory.peak", "8192\n")
 	writeLeafFile(t, leaf, "memory.events", "max 0\noom 0\n")
-	_, err = manager.Memory("routing")
+	_, err = manager.Memory("bgp")
 	require.ErrorAs(t, err, &format)
 	assert.Equal(t, filepath.Join(leaf, "memory.events"), format.Path)
 	assert.Equal(t, "oom_kill missing", format.Line)
 
 	writeLeafFile(t, leaf, "memory.events", "max 0 0\n")
-	_, err = manager.Memory("routing")
+	_, err = manager.Memory("bgp")
 	require.ErrorAs(t, err, &format)
 	assert.Equal(t, "max 0 0", format.Line)
 }
@@ -4927,12 +4927,12 @@ func TestExecLauncher_PassesTheClassPrivilegeAndTheChildArguments(t *testing.T) 
 	// prove the argument shape and the clone attributes, without running a
 	// gateway.
 	launcher := &ExecLauncher{Binary: "/bin/true"}
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 
 	spec := Spec{
 		Definition: def,
-		Socket:     "/run/gatewayd/routing.sock",
+		Socket:     "/run/gatewayd/bgp.sock",
 		Inherited:  Inherited{ConfigFile: "/etc/gatewayd/config.yaml"},
 		UID:        1001,
 		GID:        1001,
@@ -5142,7 +5142,7 @@ func TestHarden_ReducesTheBoundingSetBeforeTheDropTakesCapSetpcapAway(t *testing
 	// class keeps at most CAP_NET_BIND_SERVICE. A bounding reduction placed
 	// after the uid drop therefore EPERMs and takes the whole child with it,
 	// so every unprivileged process fails to start.
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	ops := newRecordingHardenOps()
 	require.NoError(t, harden(def, 1001, 1002, ops))
@@ -5249,7 +5249,7 @@ func TestHarden_RefusesWhenTheSupervisorDiedDuringTheDrop(t *testing.T) {
 	// clone time. A supervisor that exits inside that window leaves a child
 	// the kernel will never signal, so the child refuses rather than becoming
 	// the orphan the signal exists to prevent.
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	ops := newRecordingHardenOps()
 	ops.ppid, ops.ppidAfter = 4242, 1
@@ -5265,7 +5265,7 @@ func TestHarden_RefusesWhenTheSupervisorDiedDuringTheDrop(t *testing.T) {
 }
 
 func TestHarden_ReportsTheStepThatFailed(t *testing.T) {
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		call string
@@ -5296,7 +5296,7 @@ func TestHarden_ToleratesACapabilityThisKernelDoesNotKnow(t *testing.T) {
 	// A capability the running kernel has never heard of is not in its
 	// bounding set either, so EINVAL from the drop is the expected answer
 	// on an older kernel, not a reason to refuse to start.
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	ops := newRecordingHardenOps()
 	ops.failAt, ops.failWith = "capbset_drop", unix.EINVAL
@@ -5339,7 +5339,7 @@ func TestStopDuringACrash_DoesNotLeaveARestartedOrphan(t *testing.T) {
 	// The watch goroutine closes watched only after any restart it started
 	// has finished, so waiting on it replaces waiting out the clock.
 	supervisor.mu.Lock()
-	watched := supervisor.processes["routing"].done
+	watched := supervisor.processes["bgp"].done
 	supervisor.mu.Unlock()
 	child.exit(errors.New("signal: killed"))
 	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
@@ -5524,13 +5524,13 @@ func TestStopService_CleansUpAProcessThatAlreadyExited(t *testing.T) {
 	ctx := testContext(t)
 	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
 
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	_, err := os.Stat(leaf)
 	require.NoError(t, err, "the leaf exists while the process runs")
 
 	// Crash past the budget: the supervisor gives up and no child remains.
 	launcher.lastChild().exit(errors.New("signal: killed"))
-	awaitRelaunch(t, supervisor, launcher, "routing", 2).exit(errors.New("signal: killed"))
+	awaitRelaunch(t, supervisor, launcher, "bgp", 2).exit(errors.New("signal: killed"))
 	var exhausted *ErrRestartBudgetExhausted
 	require.Eventually(t, func() bool {
 		return errors.As(supervisor.ServiceHealth(gateway.ServiceTransit), &exhausted)
@@ -5586,21 +5586,21 @@ func TestSupervisor_LogsTheLeafMemoryAtARestartAndAStop(t *testing.T) {
 	ctx := testContext(t)
 	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
 
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	writeLeafFile(t, leaf, "memory.current", "1048576\n")
 	writeLeafFile(t, leaf, "memory.peak", "41943040\n")
 	writeLeafFile(t, leaf, "memory.events", "max 9\noom 1\noom_kill 1\n")
 
 	launcher.lastChild().exit(errors.New("signal: killed"))
-	awaitRelaunch(t, supervisor, launcher, "routing", 2)
+	awaitRelaunch(t, supervisor, launcher, "bgp", 2)
 	assert.Contains(t, logs.String(),
-		`msg="gatewayd supervisor: process down, restarting" process=routing`)
+		`msg="gatewayd supervisor: process down, restarting" process=bgp`)
 	assert.Contains(t, logs.String(), "memory.current=1048576 memory.peak=41943040 memory.oom_kill=1")
 
 	writeLeafFile(t, leaf, "memory.peak", "52428800\n")
 	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
 	assert.Contains(t, logs.String(),
-		`msg="gatewayd supervisor: process memory" process=routing memory.current=1048576 memory.peak=52428800 memory.oom_kill=1`)
+		`msg="gatewayd supervisor: process memory" process=bgp memory.current=1048576 memory.peak=52428800 memory.oom_kill=1`)
 }
 
 func TestSupervisor_LogsAnAbsentMemoryPeak(t *testing.T) {
@@ -5615,12 +5615,12 @@ func TestSupervisor_LogsAnAbsentMemoryPeak(t *testing.T) {
 
 	// A kernel before 5.19 has no memory.peak: the log says so and keeps
 	// the rest of the accounting.
-	leaf := filepath.Join(root, "gatewayd", "routing")
+	leaf := filepath.Join(root, "gatewayd", "bgp")
 	writeLeafFile(t, leaf, "memory.current", "4096\n")
 	writeLeafFile(t, leaf, "memory.events", "max 0\noom 0\noom_kill 0\n")
 	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
 	assert.Contains(t, logs.String(),
-		`msg="gatewayd supervisor: process memory" process=routing memory.current=4096 memory.peak=absent memory.oom_kill=0`)
+		`msg="gatewayd supervisor: process memory" process=bgp memory.current=4096 memory.peak=absent memory.oom_kill=0`)
 }
 
 func TestSupervisor_LogsAMemoryReadFailureInsteadOfTheAccounting(t *testing.T) {
@@ -5636,7 +5636,7 @@ func TestSupervisor_LogsAMemoryReadFailureInsteadOfTheAccounting(t *testing.T) {
 	// The fixture leaf has no memory.current: the stop still happens and
 	// the log says why the accounting is missing.
 	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
-	assert.Contains(t, logs.String(), `msg="gatewayd supervisor: process memory" process=routing memory_error=`)
+	assert.Contains(t, logs.String(), `msg="gatewayd supervisor: process memory" process=bgp memory_error=`)
 	assert.NotContains(t, logs.String(), "memory.peak=")
 }
 

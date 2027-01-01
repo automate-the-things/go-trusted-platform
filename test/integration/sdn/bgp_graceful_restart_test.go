@@ -53,7 +53,7 @@ type grUpstream struct {
 }
 
 // TestBGPGracefulRestart_UpstreamKeepsTheGatewaysRoutes kills the gateway
-// speaker the way a SIGKILL of the routing child does — the TCP session
+// speaker the way a SIGKILL of the bgp child does — the TCP session
 // closes with no NOTIFICATION — and reads the upstream router's RIB while
 // the gateway is down. With graceful restart the gateway's prefix stays,
 // marked stale, until the successor's session refreshes it; without it the
@@ -128,7 +128,7 @@ func startGRGateway(t *testing.T, port uint16, gracefulRestart bool) bgp.BGPServ
 }
 
 // killGRGateway closes the gateway's sessions and listener without sending
-// a NOTIFICATION, which is what the peer sees when the routing child dies.
+// a NOTIFICATION, which is what the peer sees when the bgp child dies.
 func killGRGateway(t *testing.T, gateway bgp.BGPServerInterface) {
 	t.Helper()
 	require.NoError(t, gateway.StopBgp(context.Background(), &api.StopBgpRequest{AllowGracefulRestart: true}))

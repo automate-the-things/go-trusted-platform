@@ -154,7 +154,7 @@ func TestDatapathService(t *testing.T) {
 			HostedServices: []string{gateway.ServiceNAT},
 		}, gateway.ServiceNAT},
 		{"overlay", &gateway.GatewayConfig{Overlay: &gateway.OverlayServiceConfig{Enabled: true}}, gateway.ServiceOverlay},
-		// The routing child reads the same configuration as the datapath
+		// The bgp child reads the same configuration as the datapath
 		// process; an overlay it does not host opens nothing (#765).
 		{"overlay hosted elsewhere", &gateway.GatewayConfig{
 			Overlay:        &gateway.OverlayServiceConfig{Enabled: true},
@@ -356,10 +356,10 @@ func TestBuildGateway_RoutingChildAssemblesNoOverlay(t *testing.T) {
 	cfg := overlaySharedConfig(t, gateway.ServiceTransit)
 	gw, err := BuildGateway(context.Background(), cfg, testLogger())
 	if err != nil {
-		t.Fatalf("BuildGateway: %v (the routing child opened OVSDB or dialed platformd)", err)
+		t.Fatalf("BuildGateway: %v (the bgp child opened OVSDB or dialed platformd)", err)
 	}
 	if gw.GetConfig().Runtime != nil {
-		t.Fatal("the routing child must not assemble the overlay runtime")
+		t.Fatal("the bgp child must not assemble the overlay runtime")
 	}
 }
 
@@ -376,10 +376,10 @@ func TestBuildGateway_OverlayHostOpensOVSDB(t *testing.T) {
 func TestWireOverlayRuntime_DialsOnlyInTheOverlayHost(t *testing.T) {
 	runtime := &gateway.GatewayRuntime{}
 	if err := wireOverlayRuntime(context.Background(), overlaySharedConfig(t, gateway.ServiceTransit), nil, runtime); err != nil {
-		t.Fatalf("routing child: err = %v, want no dial", err)
+		t.Fatalf("bgp child: err = %v, want no dial", err)
 	}
 	if runtime.OverlayPlatform != nil {
-		t.Fatal("routing child: the overlay platform must not be wired")
+		t.Fatal("bgp child: the overlay platform must not be wired")
 	}
 
 	var cfgErr *proxysvc.ErrConfigInvalid

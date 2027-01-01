@@ -75,7 +75,7 @@ const routingCaps = "0000000000000400" // CAP_NET_BIND_SERVICE
 
 func routing(t *testing.T) Definition {
 	t.Helper()
-	def, err := DefinitionByName("routing")
+	def, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	return def
 }
@@ -96,7 +96,7 @@ func TestEnterHardened_DropsThenConfinesThenVerifiesEveryThread(t *testing.T) {
 	}, child.harden.calls, "the whole drop, then the filter; nothing is re-executed")
 	want, err := seccompFilter(testSeccompTable, routing(t))
 	require.NoError(t, err)
-	assert.Equal(t, want, child.harden.filter, "the routing process's filter is the one installed")
+	assert.Equal(t, want, child.harden.filter, "the bgp process's filter is the one installed")
 	assert.Equal(t, 1, child.statusReads, "every thread is read back after the filter is on")
 }
 

@@ -132,7 +132,7 @@ func NewServer(node Node, policy Policy) *Server {
 
 // NewConfigurationServer builds the server of SupervisorSocket. It answers
 // BGPStatus from bgp and RoutingProcess from routing, the identity of the
-// routing process that runs now or the zero value, and nothing else, whoever
+// bgp process that runs now or the zero value, and nothing else, whoever
 // calls: the kernel processes run under the supervisor's own user ID, so
 // admitting that ID to any other method would hand them the supervisor's
 // gateway.
@@ -156,7 +156,7 @@ func (c configurationService) BGPStatus(ctx context.Context, req *ipcv1.BGPStatu
 	return c.server.BGPStatus(ctx, req)
 }
 
-// RoutingProcess names the routing process that runs now.
+// RoutingProcess names the bgp process that runs now.
 func (c configurationService) RoutingProcess(context.Context, *ipcv1.RoutingProcessRequest) (*ipcv1.RoutingProcessResponse, error) {
 	id := c.routing()
 	return &ipcv1.RoutingProcessResponse{Dev: id.Dev, Ino: id.Ino}, nil

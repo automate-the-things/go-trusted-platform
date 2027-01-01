@@ -43,7 +43,7 @@ import (
 // process is no root supervisor, so it is dialed without ipc.DialSupervised.
 func platformBGP(t *testing.T, dir string) *ipc.RoutingClient {
 	t.Helper()
-	routing, err := ipc.Dial(filepath.Join(dir, "routing.sock"))
+	routing, err := ipc.Dial(filepath.Join(dir, "bgp.sock"))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, routing.Close()) })
 	supervisor, err := ipc.Dial(filepath.Join(dir, ipc.SupervisorSocket))
@@ -52,8 +52,8 @@ func platformBGP(t *testing.T, dir string) *ipc.RoutingClient {
 	return ipc.NewRoutingClient(routing, supervisor)
 }
 
-// A proxy-only gateway runs neither a routing nor a datapath child: the
-// supervisor is what tells it from one whose routing child is down.
+// A proxy-only gateway runs neither a bgp nor a datapath child: the
+// supervisor is what tells it from one whose bgp child is down.
 func TestServeConfiguration_SaysWhetherBGPIsConfiguredWithoutAChild(t *testing.T) {
 	serve := func(t *testing.T, cfg *gateway.GatewayConfig) *ipc.RoutingClient {
 		supervisor, launcher, _ := newSupervisor(t, nil)
@@ -104,7 +104,7 @@ func TestServeConfiguration_RefusesAControlUIDEverythingButTheConfiguration(t *t
 	assert.ErrorAs(t, err, &notConfigured)
 }
 
-// The supervisor's socket names the routing child that runs now: none before
+// The supervisor's socket names the bgp child that runs now: none before
 // the start, the successor after a crash, none after the stop.
 func TestServeConfiguration_NamesTheRoutingProcessThatRuns(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
@@ -124,7 +124,7 @@ func TestServeConfiguration_NamesTheRoutingProcessThatRuns(t *testing.T) {
 	}
 
 	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceProxy))
-	assert.Zero(t, named(), "the proxy process is not the routing process")
+	assert.Zero(t, named(), "the proxy process is not the bgp process")
 
 	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
 	first := launcher.lastChild()
@@ -252,7 +252,7 @@ func TestSettings_SettlesTheRuntimeDirectoryOnce(t *testing.T) {
 	cfg, err := config("state/../run/")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(wd, "run"), cfg.RuntimeDir)
-	assert.Equal(t, filepath.Join(wd, "run", "routing.sock"), New(cfg).socketPath("routing"))
+	assert.Equal(t, filepath.Join(wd, "run", "bgp.sock"), New(cfg).socketPath("bgp"))
 
 	long := "/" + strings.Repeat("d", 100)
 	_, err = config(long)
@@ -274,7 +274,7 @@ func TestServeConfiguration_StoppingClosesTheSocket(t *testing.T) {
 }
 
 func TestClaimSocket_RefusesASocketTheChildDoesNotListenOn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "routing.sock")
+	path := filepath.Join(t.TempDir(), "bgp.sock")
 	listener, err := net.Listen("unix", path)
 	require.NoError(t, err)
 	defer listener.Close()
@@ -289,7 +289,7 @@ func TestClaimSocket_RefusesASocketTheChildDoesNotListenOn(t *testing.T) {
 
 func TestStartService_TheRoutingSocketIsClaimed(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
-	socket := filepath.Join(supervisor.cfg.RuntimeDir, "routing.sock")
+	socket := filepath.Join(supervisor.cfg.RuntimeDir, "bgp.sock")
 	stale, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	stale.(*net.UnixListener).SetUnlinkOnClose(false)
@@ -315,17 +315,17 @@ func TestStartService_AnUnclaimedRoutingSocketIsAFailedStart(t *testing.T) {
 	err := supervisor.StartService(testContext(t), gateway.ServiceTransit)
 	var claim *ErrSocketClaim
 	require.ErrorAs(t, err, &claim)
-	assert.Equal(t, "routing", claim.Process)
+	assert.Equal(t, "bgp", claim.Process)
 	assert.False(t, supervisor.ServiceActive(gateway.ServiceTransit))
 }
 
 func TestClearClaimedSocket_RemovesOnlyASocketOfTheRoutingProcess(t *testing.T) {
-	routing, err := DefinitionByName("routing")
+	routing, err := DefinitionByName("bgp")
 	require.NoError(t, err)
 	proxy, err := DefinitionByName("proxy")
 	require.NoError(t, err)
 
-	file := filepath.Join(t.TempDir(), "routing.sock")
+	file := filepath.Join(t.TempDir(), "bgp.sock")
 	require.NoError(t, clearClaimedSocket(routing, file), "nothing to remove")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	require.NoError(t, clearClaimedSocket(routing, file))

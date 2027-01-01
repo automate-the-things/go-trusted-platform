@@ -308,7 +308,7 @@ func TestDatapathVPNPlanes_DisabledLeavesRefusal(t *testing.T) {
 func TestDatapathVPNPlanes_OnlyTheWireGuardRow(t *testing.T) {
 	// The datapath child is kernel-class too, but hosts no VPN plane: the
 	// hub belongs to the wireguard row alone.
-	for _, name := range []string{"datapath", "routing"} {
+	for _, name := range []string{"datapath", "bgp"} {
 		t.Run(name, func(t *testing.T) {
 			def, err := process.DefinitionByName(name)
 			require.NoError(t, err)
@@ -372,7 +372,7 @@ func TestServeProcess_WireGuardChildRemovesStaleHubFirst(t *testing.T) {
 		assert.Nil(t, run.built, "no gateway is assembled after a failed removal")
 	})
 
-	for _, name := range []string{"datapath", "routing"} {
+	for _, name := range []string{"datapath", "bgp"} {
 		t.Run("the "+name+" child leaves the hub", func(t *testing.T) {
 			run := newServiceRun()
 			// newServiceRun enables transit and dhcp only; the firewall
