@@ -143,6 +143,8 @@ type numberArgument struct {
 	name string
 	// others are the other arguments the tool needs.
 	others map[string]interface{}
+	// set puts the argument into the call; nil sets it by its name.
+	set func(args map[string]interface{}, value interface{})
 	// top is the largest value the argument's field holds.
 	top uint64
 	// missing is what the service gets without the argument, and missingErr
@@ -165,7 +167,11 @@ func checkNumberArgument(t *testing.T, arg numberArgument) {
 		for key, other := range arg.others {
 			args[key] = other
 		}
-		if value != nil {
+		switch {
+		case value == nil:
+		case arg.set != nil:
+			arg.set(args, value)
+		default:
 			args[arg.name] = value
 		}
 		_, err := registry.ExecuteTool(context.Background(), arg.tool, args)

@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
+	"strings"
 )
 
 // KMS and secrets tool execution.
@@ -120,7 +122,11 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 
 	algorithm := getString(args, "algorithm")
 	if algorithm == "" && spec != nil {
-		algorithm = kmsKeyAlgorithmName(spec)
+		name, err := kmsKeyAlgorithmName(spec)
+		if err != nil {
+			return nil, err
+		}
+		algorithm = name
 	}
 	if algorithm == "" {
 		return nil, ErrKMSAlgorithmRequired
@@ -128,18 +134,29 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 
 	usage := getStringSlice(args, "usage")
 	if len(usage) == 0 && spec != nil {
-		usage = kmsKeyUsageNames(spec)
+		names, err := kmsKeyUsageNames(spec)
+		if err != nil {
+			return nil, err
+		}
+		usage = names
 	}
 	if len(usage) == 0 {
 		return nil, ErrKMSKeyUsageRequired
 	}
 
-	keySize := getInt(args, "key_size")
+	keySize, err := int32Arg(args, "key_size")
+	if err != nil {
+		return nil, err
+	}
 	exportable := getBool(args, "exportable")
 	deletionProtection := getBool(args, "deletion_protection")
 	if spec != nil {
+		specKeySize, err := int32Arg(spec, "key_size")
+		if err != nil {
+			return nil, err
+		}
 		if keySize == 0 {
-			keySize = getInt(spec, "key_size")
+			keySize = specKeySize
 		}
 		exportable = exportable || getBool(spec, "exportable")
 		deletionProtection = deletionProtection || getBool(spec, "deletion_protection")
@@ -150,7 +167,7 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 		Description:        getString(args, "description"),
 		Algorithm:          algorithm,
 		KeyUsage:           usage,
-		KeySize:            keySize,
+		KeySize:            int(keySize),
 		Tags:               getStringMap(args, "tags"),
 		Exportable:         exportable,
 		DeletionProtection: deletionProtection,
@@ -202,47 +219,58 @@ var kmsKeyUsageValueNames = map[int]string{
 // kmsKeyAlgorithmName resolves the algorithm from a proto key_spec object,
 // accepting either a string name or a numeric platform.v1 KMSKeyAlgorithm
 // enum value.
-func kmsKeyAlgorithmName(spec map[string]interface{}) string {
-	if name := getString(spec, "algorithm"); name != "" {
-		return name
+func kmsKeyAlgorithmName(spec map[string]interface{}) (string, error) {
+	if name, ok := spec["algorithm"].(string); ok {
+		return name, nil
 	}
-	return kmsKeyAlgorithmNames[getInt(spec, "algorithm")]
+	number, err := int32Arg(spec, "algorithm")
+	if err != nil {
+		return "", err
+	}
+	return kmsKeyAlgorithmNames[int(number)], nil
 }
 
 // kmsKeyUsageNames resolves the usage list from a proto key_spec object,
 // accepting string names or numeric platform.v1 KeyUsage enum values.
-func kmsKeyUsageNames(spec map[string]interface{}) []string {
+func kmsKeyUsageNames(spec map[string]interface{}) ([]string, error) {
 	raw, ok := spec["usage"].([]interface{})
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	names := make([]string, 0, len(raw))
 	for _, item := range raw {
-		switch v := item.(type) {
-		case string:
-			names = append(names, v)
-		case float64:
-			if name, ok := kmsKeyUsageValueNames[int(v)]; ok {
-				names = append(names, name)
-			}
-		case int:
-			if name, ok := kmsKeyUsageValueNames[v]; ok {
-				names = append(names, name)
-			}
+		if name, ok := item.(string); ok {
+			names = append(names, name)
+			continue
+		}
+		number, err := kmsKeyUsageNumber(item)
+		if err != nil {
+			return nil, err
+		}
+		if name, ok := kmsKeyUsageValueNames[int(number)]; ok {
+			names = append(names, name)
 		}
 	}
-	return names
+	return names, nil
+}
+
+// kmsKeyUsageNumber reads one number of a usage list.
+func kmsKeyUsageNumber(item interface{}) (int32, error) {
+	return int32Arg(map[string]interface{}{"usage": item}, "usage")
 }
 
 // executeKMSGenerateRandom handles the kms_random tool, which the SDK MCP
 // transport adapter maps to /platform.v1.KeyManagementService/GenerateRandom.
 func (r *ToolRegistry) executeKMSGenerateRandom(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	numBytes := getInt(args, "num_bytes")
-	if numBytes <= 0 {
+	numBytes, err := int32Arg(args, "num_bytes")
+	if err != nil {
+		return nil, err
+	}
+	if numBytes == 0 {
 		return nil, ErrKMSNumBytesRequired
 	}
 
-	data, err := r.service.KMSGenerateRandom(ctx, numBytes)
+	data, err := r.service.KMSGenerateRandom(ctx, int(numBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -259,8 +287,12 @@ func (r *ToolRegistry) executeKMSGetKey(ctx context.Context, args map[string]int
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
+	version, err := versionArg(args, "version")
+	if err != nil {
+		return nil, err
+	}
 
-	result, err := r.service.KMSGetKey(ctx, keyID, uint64(getInt64(args, "version")))
+	result, err := r.service.KMSGetKey(ctx, keyID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -268,9 +300,9 @@ func (r *ToolRegistry) executeKMSGetKey(ctx context.Context, args map[string]int
 }
 
 func (r *ToolRegistry) executeKMSListKeys(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	limit := getInt(args, "limit")
-	if limit <= 0 {
-		limit = 50
+	limit, err := listLimitArg(args)
+	if err != nil {
+		return nil, err
 	}
 
 	result, err := r.service.KMSListKeys(ctx, limit, getString(args, "cursor"))
@@ -310,11 +342,15 @@ func (r *ToolRegistry) executeKMSExportPublicKey(ctx context.Context, args map[s
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
+	version, err := versionArg(args, "version")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSExportPublicKey(ctx, &KMSExportPublicKeyRequest{
 		KeyID:   keyID,
 		Format:  getString(args, "format"),
-		Version: uint64(getInt64(args, "version")),
+		Version: version,
 	})
 	if err != nil {
 		return nil, err
@@ -391,15 +427,23 @@ func (r *ToolRegistry) executeKMSSetKeyPolicy(ctx context.Context, args map[stri
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
+	expiresAt, err := uintArgUpTo(args, "expires_at", math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
+	maxUsageCount, err := optionalUint64Arg(args, "max_usage_count")
+	if err != nil {
+		return nil, err
+	}
 
 	req := &KMSSetKeyPolicyRequest{
 		KeyID:             keyID,
 		AllowedOperations: getStringSlice(args, "allowed_operations"),
 		AllowedPrincipals: getStringSlice(args, "allowed_principals"),
 		DeniedPrincipals:  getStringSlice(args, "denied_principals"),
-		ExpiresAt:         getInt64(args, "expires_at"),
+		ExpiresAt:         int64(expiresAt),
 		RotationRequired:  getBool(args, "rotation_required"),
-		MaxUsageCount:     uint64(getInt64(args, "max_usage_count")),
+		MaxUsageCount:     maxUsageCount,
 		RequireMFA:        getBool(args, "require_mfa"),
 	}
 
@@ -483,13 +527,17 @@ func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]in
 	if err != nil {
 		return nil, err
 	}
+	keyVersion, err := intVersionArg(args, "key_version")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSDecrypt(ctx, &KMSDecryptRequest{
 		KeyID:      keyID,
 		Ciphertext: ciphertext,
 		Nonce:      nonce,
 		Context:    aad,
-		KeyVersion: getInt(args, "key_version"),
+		KeyVersion: keyVersion,
 	})
 	if err != nil {
 		return nil, err
@@ -521,13 +569,17 @@ func (r *ToolRegistry) executeKMSVerify(ctx context.Context, args map[string]int
 	if err != nil {
 		return nil, err
 	}
+	keyVersion, err := intVersionArg(args, "key_version")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSVerify(ctx, &KMSVerifyRequest{
 		KeyID:         keyID,
 		Message:       message,
 		Signature:     signature,
 		HashAlgorithm: hashAlgorithm,
-		KeyVersion:    getInt(args, "key_version"),
+		KeyVersion:    keyVersion,
 	})
 	if err != nil {
 		return nil, err
@@ -568,8 +620,12 @@ func (r *ToolRegistry) executeSecretGet(ctx context.Context, args map[string]int
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
+	version, err := versionArg(args, "version")
+	if err != nil {
+		return nil, err
+	}
 
-	result, err := r.service.SecretGet(ctx, secretID, uint64(getInt64(args, "version")))
+	result, err := r.service.SecretGet(ctx, secretID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -577,9 +633,9 @@ func (r *ToolRegistry) executeSecretGet(ctx context.Context, args map[string]int
 }
 
 func (r *ToolRegistry) executeSecretList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	limit := getInt(args, "limit")
-	if limit <= 0 {
-		limit = 50
+	limit, err := listLimitArg(args)
+	if err != nil {
+		return nil, err
 	}
 
 	result, err := r.service.SecretList(ctx, limit)
@@ -606,12 +662,20 @@ func (r *ToolRegistry) executeSecretSetRotationPolicy(ctx context.Context, args 
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
+	intervalSeconds, err := uintArgUpTo(args, "interval_seconds", maxDurationSeconds)
+	if err != nil {
+		return nil, err
+	}
+	retainVersions, err := int32Arg(args, "retain_versions")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.SecretSetRotationPolicy(ctx, &SecretSetRotationPolicyRequest{
 		SecretID:        secretID,
 		Enabled:         getBool(args, "enabled"),
-		IntervalSeconds: getInt64(args, "interval_seconds"),
-		RetainVersions:  getInt(args, "retain_versions"),
+		IntervalSeconds: int64(intervalSeconds),
+		RetainVersions:  int(retainVersions),
 	})
 	if err != nil {
 		return nil, err
@@ -637,12 +701,15 @@ func (r *ToolRegistry) executeSecretGetVersion(ctx context.Context, args map[str
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
-	version := getInt64(args, "version")
-	if version <= 0 {
+	version, err := versionArg(args, "version")
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
 		return nil, ErrSecretVersionRequired
 	}
 
-	result, err := r.service.SecretGetVersion(ctx, secretID, uint64(version))
+	result, err := r.service.SecretGetVersion(ctx, secretID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -654,8 +721,12 @@ func (r *ToolRegistry) executeSecretListVersions(ctx context.Context, args map[s
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return nil, err
+	}
 
-	result, err := r.service.SecretListVersions(ctx, secretID, int(getInt64(args, "limit")))
+	result, err := r.service.SecretListVersions(ctx, secretID, int(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -691,12 +762,15 @@ func (r *ToolRegistry) executeSecretRollback(ctx context.Context, args map[strin
 	if secretID == "" {
 		return nil, ErrSecretIDRequired
 	}
-	targetVersion := getInt64(args, "target_version")
-	if targetVersion <= 0 {
+	targetVersion, err := versionArg(args, "target_version")
+	if err != nil {
+		return nil, err
+	}
+	if targetVersion == 0 {
 		return nil, ErrSecretVersionRequired
 	}
 
-	result, err := r.service.SecretRollback(ctx, secretID, uint64(targetVersion))
+	result, err := r.service.SecretRollback(ctx, secretID, targetVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -725,8 +799,12 @@ func (r *ToolRegistry) executeSecretGetByPrefix(ctx context.Context, args map[st
 	if prefix == "" {
 		return nil, ErrSecretPrefixRequired
 	}
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return nil, err
+	}
 
-	result, err := r.service.SecretGetByPrefix(ctx, prefix, getBool(args, "include_data"), getInt(args, "limit"), getString(args, "cursor"))
+	result, err := r.service.SecretGetByPrefix(ctx, prefix, getBool(args, "include_data"), int(limit), getString(args, "cursor"))
 	if err != nil {
 		return nil, err
 	}
@@ -751,12 +829,38 @@ func decodeBase64Arg(args map[string]interface{}, key string) ([]byte, error) {
 }
 
 // versionArg reads an optional key version argument; zero means absent.
+// A negative version is refused with ErrKMSVersionNegative.
 func versionArg(args map[string]interface{}, key string) (uint64, error) {
-	v := getInt64(args, key)
-	if v < 0 {
-		return 0, ErrKMSVersionNegative
+	version, err := optionalUint64Arg(args, key)
+	if err != nil {
+		if strings.HasPrefix(strings.TrimSpace(fmt.Sprint(args[key])), "-") {
+			return 0, ErrInvalidArgument{Msg: key + " must be a non-negative integer", Cause: ErrKMSVersionNegative}
+		}
+		return 0, err
 	}
-	return uint64(v), nil
+	return version, nil
+}
+
+// intVersionArg is versionArg for a request with an int version field.
+func intVersionArg(args map[string]interface{}, key string) (int, error) {
+	if _, err := versionArg(args, key); err != nil {
+		return 0, err
+	}
+	version, err := uintArgUpTo(args, key, math.MaxInt)
+	return int(version), err
+}
+
+// listLimitArg reads the optional page size of a list tool; a missing or zero
+// one is 50.
+func listLimitArg(args map[string]interface{}) (int, error) {
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return 0, err
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	return int(limit), nil
 }
 
 func (r *ToolRegistry) executeKMSHash(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -767,10 +871,14 @@ func (r *ToolRegistry) executeKMSHash(ctx context.Context, args map[string]inter
 	if len(data) == 0 {
 		return nil, ErrKMSDataRequired
 	}
+	algorithm, err := int32Arg(args, "algorithm")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSHash(ctx, &KMSHashRequest{
 		Data:          data,
-		HashAlgorithm: int32(getInt(args, "algorithm")),
+		HashAlgorithm: algorithm,
 	})
 	if err != nil {
 		return nil, err
@@ -790,11 +898,15 @@ func (r *ToolRegistry) executeKMSHMAC(ctx context.Context, args map[string]inter
 	if len(message) == 0 {
 		return nil, ErrKMSMessageRequired
 	}
+	hashAlgorithm, err := int32Arg(args, "hash_algorithm")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSHMAC(ctx, &KMSHMACRequest{
 		KeyID:         keyID,
 		Message:       message,
-		HashAlgorithm: int32(getInt(args, "hash_algorithm")),
+		HashAlgorithm: hashAlgorithm,
 	})
 	if err != nil {
 		return nil, err
@@ -825,12 +937,16 @@ func (r *ToolRegistry) executeKMSVerifyHMAC(ctx context.Context, args map[string
 	if err != nil {
 		return nil, err
 	}
+	hashAlgorithm, err := int32Arg(args, "hash_algorithm")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSVerifyHMAC(ctx, &KMSVerifyHMACRequest{
 		KeyID:         keyID,
 		Message:       message,
 		HMAC:          mac,
-		HashAlgorithm: int32(getInt(args, "hash_algorithm")),
+		HashAlgorithm: hashAlgorithm,
 		KeyVersion:    keyVersion,
 	})
 	if err != nil {
@@ -892,10 +1008,20 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 		return nil, ErrKMSKeySpecRequired
 	}
 
-	usageNumbers := getIntSlice(spec, "usage")
-	usage := make([]int32, len(usageNumbers))
-	for i, u := range usageNumbers {
-		usage[i] = int32(u)
+	algorithm, err := int32Arg(spec, "algorithm")
+	if err != nil {
+		return nil, err
+	}
+	keySize, err := int32Arg(spec, "key_size")
+	if err != nil {
+		return nil, err
+	}
+	rawUsage, _ := spec["usage"].([]interface{})
+	usage := make([]int32, len(rawUsage))
+	for i, item := range rawUsage {
+		if usage[i], err = kmsKeyUsageNumber(item); err != nil {
+			return nil, err
+		}
 	}
 
 	result, err := r.service.KMSImportKey(ctx, &KMSImportKeyRequest{
@@ -903,8 +1029,8 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 		Description:        getString(args, "description"),
 		KeyMaterial:        material,
 		WrappingKeyID:      getString(args, "wrapping_key_id"),
-		Algorithm:          int32(getInt(spec, "algorithm")),
-		KeySize:            int32(getInt(spec, "key_size")),
+		Algorithm:          algorithm,
+		KeySize:            keySize,
 		Usage:              usage,
 		Exportable:         getBool(spec, "exportable"),
 		DeletionProtection: getBool(spec, "deletion_protection"),
@@ -925,13 +1051,17 @@ func (r *ToolRegistry) executeKMSUpdateKeyStatus(ctx context.Context, args map[s
 	if err != nil {
 		return nil, err
 	}
+	keyStatus, err := int32Arg(args, "status")
+	if err != nil {
+		return nil, err
+	}
 
 	// An unknown status number is passed on so the shared backend refuses
 	// it with the same typed error gRPC returns.
 	result, err := r.service.KMSUpdateKeyStatus(ctx, &KMSUpdateKeyStatusRequest{
 		KeyID:   keyID,
 		Version: version,
-		Status:  int32(getInt(args, "status")),
+		Status:  keyStatus,
 	})
 	if err != nil {
 		return nil, err
@@ -944,10 +1074,14 @@ func (r *ToolRegistry) executeKMSListKeyVersions(ctx context.Context, args map[s
 	if keyID == "" {
 		return nil, ErrKMSKeyIDRequired
 	}
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.KMSListKeyVersions(ctx, &KMSListKeyVersionsRequest{
 		KeyID:  keyID,
-		Limit:  int32(getInt(args, "limit")),
+		Limit:  limit,
 		Cursor: getString(args, "cursor"),
 	})
 	if err != nil {
