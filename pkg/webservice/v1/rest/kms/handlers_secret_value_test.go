@@ -23,7 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
+
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // getSecretsClient answers Get with a fixed secret, the shape the quicbaas
@@ -75,6 +78,65 @@ func TestGetSecret_MalformedStoredValue(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+// versionSecretsClient answers GetVersion with fixed raw data, the stored data
+// map still encoded, as the quicbaas Secrets client returns it.
+type versionSecretsClient struct {
+	secretsclient.Client
+
+	data []byte
+}
+
+func (f *versionSecretsClient) GetVersion(_ context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: f.data}, nil
+}
+
+func getSecretVersion(t *testing.T, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	h := newParityTestHandlers(nil, &versionSecretsClient{data: data})
+	r := parityRequest(t, http.MethodGet, "/api/v1/kms/secrets/db/password/versions/2", "db/password", nil)
+	r = mux.SetURLVars(r, map[string]string{"name": "db/password", "version": "2"})
+	w := httptest.NewRecorder()
+	h.GetSecretVersion(w, r)
+	return w
+}
+
+// TestGetSecretVersion_ReturnsStoredBytes checks one version answers the bytes
+// that were stored, as GetSecret does.
+func TestGetSecretVersion_ReturnsStoredBytes(t *testing.T) {
+	stored := []byte{0, 1, 2, 255}
+	data, err := common.EncodeSecretData(map[string]interface{}{"value": stored, "description": "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := getSecretVersion(t, data)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	var got SecretVersionResponse
+	decodeEnvelope(t, w, &got)
+	if string(got.Value) != string(stored) {
+		t.Fatalf("value = %q, want the stored bytes %q", got.Value, stored)
+	}
+	if got.Path != "db/password" || got.Version != 2 {
+		t.Fatalf("answer = %s version %d, want db/password version 2", got.Path, got.Version)
+	}
+}
+
+func TestGetSecretVersion_MalformedStoredData(t *testing.T) {
+	for name, data := range map[string]string{
+		"not a data map":   "raw",
+		"value not base64": `{"value":"not base64!"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if w := getSecretVersion(t, []byte(data)); w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500 (body: %s)", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

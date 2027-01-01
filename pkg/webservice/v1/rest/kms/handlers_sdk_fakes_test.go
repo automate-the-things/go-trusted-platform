@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 
@@ -260,7 +261,11 @@ func (f *covSecrets) GetVersion(_ context.Context, req *secretsclient.GetSecretV
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: []byte("v"), CreatedAt: covTime}, nil
+	data, err := common.EncodeSecretData(map[string]interface{}{"value": []byte("v")})
+	if err != nil {
+		return nil, err
+	}
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: data, CreatedAt: covTime}, nil
 }
 
 // covFakes bundles one of each fake so a test can wire every service.

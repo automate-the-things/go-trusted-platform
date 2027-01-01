@@ -1560,10 +1560,20 @@ func (h *Handlers) GetSecretVersion(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	data, err := common.DecodeSecretData(v.Data)
+	if err != nil {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
+	value, err := common.DecodeSecretValue(data["value"])
+	if err != nil {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 	h.success200(w, r, &SecretVersionResponse{
 		Path:      h.name(r),
 		Version:   v.Version,
-		Value:     v.Data,
+		Value:     value,
 		CreatedAt: v.CreatedAt,
 	})
 }
