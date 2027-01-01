@@ -20,11 +20,13 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport/transporttest"
 )
 
 // writeTestSSHKey generates an unencrypted ed25519 private key in PKCS#8 PEM
@@ -49,8 +51,8 @@ func writeTestSSHKey(t *testing.T) string {
 	return path
 }
 
-func TestNewSSHExecutor_NilConfig(t *testing.T) {
-	executor, err := NewSSHExecutor(context.Background(), nil)
+func TestOpenExecutor_NilConfig(t *testing.T) {
+	executor, err := openExecutor(context.Background(), nil)
 	if executor != nil {
 		t.Fatal("expected nil executor for nil config")
 	}
@@ -60,7 +62,7 @@ func TestNewSSHExecutor_NilConfig(t *testing.T) {
 	}
 }
 
-func TestNewSSHExecutor_MissingKeyFile(t *testing.T) {
+func TestOpenExecutor_MissingKeyFile(t *testing.T) {
 	config := &Config{
 		Host:           "192.0.2.1",
 		Port:           22,
@@ -68,7 +70,7 @@ func TestNewSSHExecutor_MissingKeyFile(t *testing.T) {
 		SSHKey:         "/nonexistent/path/to/key",
 		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
 	}
-	executor, err := NewSSHExecutor(context.Background(), config)
+	executor, err := openExecutor(context.Background(), config)
 	if executor != nil {
 		t.Fatal("expected nil executor for missing key file")
 	}
@@ -81,7 +83,7 @@ func TestNewSSHExecutor_MissingKeyFile(t *testing.T) {
 	}
 }
 
-func TestNewSSHExecutor_InvalidKeyContent(t *testing.T) {
+func TestOpenExecutor_InvalidKeyContent(t *testing.T) {
 	tmpFile := filepath.Join(t.TempDir(), "bad_key")
 	if err := os.WriteFile(tmpFile, []byte("not-a-valid-key"), 0o600); err != nil {
 		t.Fatalf("failed to write test file: %v", err)
@@ -94,7 +96,7 @@ func TestNewSSHExecutor_InvalidKeyContent(t *testing.T) {
 		SSHKey:         tmpFile,
 		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
 	}
-	executor, err := NewSSHExecutor(context.Background(), config)
+	executor, err := openExecutor(context.Background(), config)
 	if executor != nil {
 		t.Fatal("expected nil executor for invalid key content")
 	}
@@ -104,11 +106,11 @@ func TestNewSSHExecutor_InvalidKeyContent(t *testing.T) {
 	}
 }
 
-// TestNewSSHExecutor_MissingKnownHostsPath locks in the fail-closed posture
+// TestOpenExecutor_MissingKnownHostsPath locks in the fail-closed posture
 // that replaced trust-on-first-use: even with a fully valid private key,
 // an executor cannot be built without a pinned host-key store, and the
 // rejection happens before any network I/O.
-func TestNewSSHExecutor_MissingKnownHostsPath(t *testing.T) {
+func TestOpenExecutor_MissingKnownHostsPath(t *testing.T) {
 	config := &Config{
 		Host:   "192.0.2.1",
 		Port:   22,
@@ -116,7 +118,7 @@ func TestNewSSHExecutor_MissingKnownHostsPath(t *testing.T) {
 		SSHKey: writeTestSSHKey(t),
 		// KnownHostsPath intentionally empty.
 	}
-	executor, err := NewSSHExecutor(context.Background(), config)
+	executor, err := openExecutor(context.Background(), config)
 	if executor != nil {
 		t.Fatal("expected nil executor when no known-hosts pin is provisioned")
 	}
@@ -133,25 +135,26 @@ func TestNewSSHExecutor_MissingKnownHostsPath(t *testing.T) {
 	}
 }
 
-// fakeSession is an in-memory session.Session that records the command it
+// fakeSession is an in-memory transport.Session that records the command it
 // ran and returns canned output.
 type fakeSession struct {
 	ranCommand string
 	stdout     []byte
 	stderr     []byte
 	runErr     error
+	execErr    error
+	noResult   bool
 	closeErr   error
 	closed     bool
 }
 
-func (f *fakeSession) Run(_ context.Context, cmd string) ([]byte, []byte, error) {
-	f.ranCommand = cmd
-	return f.stdout, f.stderr, f.runErr
+func (f *fakeSession) Execute(_ context.Context, commands []string) ([]transport.Result, error) {
+	f.ranCommand = strings.Join(commands, "\n")
+	if f.execErr != nil || f.noResult {
+		return nil, f.execErr
+	}
+	return []transport.Result{{Command: f.ranCommand, Stdout: f.stdout, Stderr: f.stderr, Err: f.runErr}}, nil
 }
-
-func (f *fakeSession) Shell(context.Context) error { return nil }
-
-func (f *fakeSession) Upload(context.Context, io.Reader, string, fs.FileMode) error { return nil }
 
 func (f *fakeSession) Close() error {
 	f.closed = true
@@ -180,7 +183,7 @@ func TestSSHExecutor_Execute(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			exec := &sshExecutor{sess: tt.session}
+			exec := &sessionExecutor{sess: tt.session}
 			out, err := exec.Execute(context.Background(), "show vlan brief")
 			if tt.session.ranCommand != "show vlan brief" {
 				t.Fatalf("session ran %q, want %q", tt.session.ranCommand, "show vlan brief")
@@ -211,7 +214,7 @@ func TestSSHExecutor_Execute(t *testing.T) {
 func TestSSHExecutor_Close(t *testing.T) {
 	t.Run("closes the session and returns its error", func(t *testing.T) {
 		sess := &fakeSession{closeErr: errFakeRemote}
-		exec := &sshExecutor{sess: sess}
+		exec := &sessionExecutor{sess: sess}
 		if err := exec.Close(); !errors.Is(err, errFakeRemote) {
 			t.Fatalf("Close() = %v, want %v", err, errFakeRemote)
 		}
@@ -220,7 +223,7 @@ func TestSSHExecutor_Close(t *testing.T) {
 		}
 	})
 	t.Run("nil session is a no-op", func(t *testing.T) {
-		exec := &sshExecutor{}
+		exec := &sessionExecutor{}
 		if err := exec.Close(); err != nil {
 			t.Fatalf("Close() on nil session = %v, want nil", err)
 		}
@@ -245,32 +248,34 @@ func TestHostKeyOwner(t *testing.T) {
 	}
 }
 
-func TestNewKnownHostsStore(t *testing.T) {
-	t.Run("opens a store in the known_hosts directory", func(t *testing.T) {
-		store, err := newKnownHostsStore(filepath.Join(t.TempDir(), "known_hosts"))
-		if err != nil {
-			t.Fatalf("newKnownHostsStore() error = %v", err)
-		}
-		if store == nil {
-			t.Fatal("expected a non-nil store")
-		}
-	})
-	t.Run("fails when the parent is a regular file", func(t *testing.T) {
-		parent := filepath.Join(t.TempDir(), "not-a-dir")
-		if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
-			t.Fatalf("write parent file: %v", err)
-		}
-		store, err := newKnownHostsStore(filepath.Join(parent, "known_hosts"))
-		if err == nil {
-			t.Fatal("expected an error for a parent that is not a directory")
-		}
-		if store != nil {
-			t.Fatal("expected a nil store on error")
-		}
-	})
+// TestSessionExecutor_NoResult fails a command whose result is missing.
+func TestSessionExecutor_NoResult(t *testing.T) {
+	tests := []struct {
+		name    string
+		session *fakeSession
+		cause   error
+	}{
+		{name: "the session gives an error", session: &fakeSession{execErr: errFakeRemote}, cause: errFakeRemote},
+		{name: "the session gives nothing", session: &fakeSession{noResult: true}, cause: errNoResult},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := (&sessionExecutor{sess: tt.session}).Execute(context.Background(), "show vlan brief")
+			if out != "" {
+				t.Fatalf("output = %q, want none", out)
+			}
+			var cmdErr ErrCommandFailed
+			if !errors.As(err, &cmdErr) || cmdErr.Command != "show vlan brief" {
+				t.Fatalf("error = %T %v, want ErrCommandFailed of the command", err, err)
+			}
+			if !errors.Is(cmdErr.Cause, tt.cause) {
+				t.Fatalf("cause = %v, want %v", cmdErr.Cause, tt.cause)
+			}
+		})
+	}
 }
 
-func TestNewSSHExecutor_KnownHostsStoreFailure(t *testing.T) {
+func TestOpenExecutor_KnownHostsStoreFailure(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write parent file: %v", err)
@@ -282,7 +287,7 @@ func TestNewSSHExecutor_KnownHostsStoreFailure(t *testing.T) {
 		SSHKey:         writeTestSSHKey(t),
 		KnownHostsPath: filepath.Join(parent, "known_hosts"),
 	}
-	executor, err := NewSSHExecutor(context.Background(), config)
+	executor, err := openExecutor(context.Background(), config)
 	if executor != nil {
 		t.Fatal("expected nil executor when the known-hosts store cannot open")
 	}
@@ -295,19 +300,12 @@ func TestNewSSHExecutor_KnownHostsStoreFailure(t *testing.T) {
 	}
 }
 
-func TestNewSSHExecutor_DialFailure(t *testing.T) {
+func TestOpenExecutor_DialFailure(t *testing.T) {
 	// A cancelled context makes the dial fail before any packet is sent.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	config := &Config{
-		Name:           "tor-1",
-		Host:           "127.0.0.1",
-		Port:           1,
-		User:           "admin",
-		SSHKey:         writeTestSSHKey(t),
-		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
-	}
-	executor, err := NewSSHExecutor(ctx, config)
+	config := wireConfig(transporttest.NewSSHSwitch(t, nil))
+	executor, err := openExecutor(ctx, config)
 	if executor != nil {
 		t.Fatal("expected nil executor when the dial fails")
 	}

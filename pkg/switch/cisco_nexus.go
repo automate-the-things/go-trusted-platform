@@ -188,7 +188,7 @@ func (c *ciscoNexusConfigurator) ensureConnected(ctx context.Context) error {
 	if c.executor != nil {
 		return nil
 	}
-	executor, err := NewSSHExecutor(ctx, c.config)
+	executor, err := openExecutor(ctx, c.config)
 	if err != nil {
 		return err
 	}

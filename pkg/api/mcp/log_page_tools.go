@@ -45,6 +45,13 @@ type ContainerLogTail struct {
 	Page *platformv1.ReadLogsResponse
 }
 
+// ContainerLogTailer is a ServiceProvider that gives the end of a container's
+// log together with its entries and the cursor after them. container_logs
+// answers the text alone for a provider without it.
+type ContainerLogTailer interface {
+	ContainerLogTail(ctx context.Context, id string, stdout, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error)
+}
+
 // logPageProperties adds the page arguments to a log tool's own arguments.
 func logPageProperties(own map[string]interface{}) map[string]interface{} {
 	properties := map[string]interface{}{
