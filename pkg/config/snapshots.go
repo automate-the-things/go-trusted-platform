@@ -264,9 +264,9 @@ func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 	return captureWith(store, reason, actor, content)
 }
 
-// captureLoaded is captureCurrent for the moment before a reload, when the
-// file on disk is already the new one: it records the content that Viper's
-// live state was read from. When that is not known it takes no snapshot, as
+// captureLoaded is captureCurrent for the moment before a reload or a
+// rollback, when the file on disk can hold an edit that is not running: it
+// records the content that Viper's live state was read from. When that is not known it takes no snapshot, as
 // a rollback to it would be refused. The caller holds configFileMu.
 func captureLoaded(store SnapshotStore, reason, actor string) (*Snapshot, error) {
 	var content []byte
@@ -306,7 +306,12 @@ func captureWith(store SnapshotStore, reason, actor string, content []byte) (*Sn
 // <path>.rolled-back-<ts>), and triggers Viper to re-read it. The
 // pre-rollback state is itself captured as a Snapshot so the
 // operator can undo a rollback. Returns the new snapshot ID
-// representing the pre-rollback state.
+// representing the pre-rollback state. That snapshot holds the content the
+// running configuration was read from; the file saved aside holds what was on
+// disk, which can be an edit that was never loaded.
+//
+// When it is not known what the running configuration was read from, the
+// rollback is refused with ErrInvalidSnapshotConfig before it writes anything.
 //
 // A snapshot that records no file content is refused with
 // ErrSnapshotWithoutFileContent, and one whose content does not load into
@@ -341,14 +346,15 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err := probeConfig(snap.FileContent, target); err != nil {
 		return "", ErrSnapshotContentInvalid{ID: id, cause: err}
 	}
-	// Capture the current state first so the rollback is undoable.
-	preRollback, err := captureCurrent(store, "pre-rollback to "+id, actor)
-	if err != nil {
-		return "", err
-	}
 	current, err := os.ReadFile(snap.SourcePath)
 	if err != nil {
-		return preRollback.ID, &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
+		return "", &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
+	}
+	// Capture the running state first so the rollback is undoable. The file
+	// can hold an edit that does not load, so its content is no undo.
+	preRollback, err := captureLoaded(store, "pre-rollback to "+id, actor)
+	if err != nil {
+		return "", err
 	}
 	backupPath := snap.SourcePath + ".rolled-back-" + time.Now().UTC().Format("20060102T150405Z")
 	if err := writeFile(backupPath, current, nil); err != nil {

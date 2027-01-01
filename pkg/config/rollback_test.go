@@ -437,6 +437,67 @@ func TestRollbackTo_StopsWhenTheDirectoryCannotBeSynced(t *testing.T) {
 	}
 }
 
+// The snapshot that undoes a rollback holds the content the running
+// configuration was read from, also when the file holds an edit that does not
+// load; the copy set aside holds that edit.
+func TestRollbackTo_UndoHoldsTheRunningContent(t *testing.T) {
+	for name, edit := range map[string]string{
+		"an edit that does not load": "a: [broken\n",
+		"an edit that was not read":  "a: 3\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, store, snap := rollbackAfterReload(t)
+			require.NoError(t, os.WriteFile(path, []byte(edit), 0o600))
+
+			undo, err := RollbackTo(store, snap.ID, "tester", nil)
+			require.NoError(t, err)
+			requireFile(t, path, "a: 1\n")
+			saved, err := store.Get(undo)
+			require.NoError(t, err)
+			assert.Equal(t, "a: 2\n", string(saved.FileContent))
+			copies, err := filepath.Glob(path + ".rolled-back-*")
+			require.NoError(t, err)
+			require.Len(t, copies, 1)
+			requireFile(t, copies[0], edit)
+
+			_, err = RollbackTo(store, undo, "tester", nil)
+			require.NoError(t, err)
+			requireFile(t, path, "a: 2\n")
+			assert.Equal(t, 2, viper.GetInt("a"))
+		})
+	}
+}
+
+// requireUntouched checks that a refused rollback wrote nothing: the file at
+// path holds want, alone in its directory, and the store one snapshot.
+func requireUntouched(t *testing.T, store *FileSnapshotStore, path, want string) {
+	t.Helper()
+	requireFile(t, path, want)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+	all, err := store.List(0)
+	require.NoError(t, err)
+	assert.Len(t, all, 1, "a refused rollback takes no snapshot")
+}
+
+// When it is not known what the running configuration was read from, the
+// rollback could not be undone, so it is refused.
+func TestRollbackTo_RefusesWhenTheRunningContentIsUnknown(t *testing.T) {
+	path, store, snap := rollbackAfterReload(t)
+	known := loadedFile
+	t.Cleanup(func() { loadedFile = known })
+	loadedFile.content = nil
+
+	undo, err := RollbackTo(store, snap.ID, "tester", nil)
+	var invalid ErrInvalidSnapshotConfig
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "snapshot.file_content", invalid.Field)
+	assert.Empty(t, undo)
+	requireUntouched(t, store, path, "a: 2\n")
+	assert.Equal(t, 2, viper.GetInt("a"))
+}
+
 // rollbackTarget stands in for the daemon's App.
 type rollbackTarget struct {
 	Name    string            `mapstructure:"name"`
