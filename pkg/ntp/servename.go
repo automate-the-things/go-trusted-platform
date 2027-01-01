@@ -251,7 +251,8 @@ func anyAllowed(addrs []netip.Addr, prefixes []netip.Prefix) bool {
 // recovered resolver clears the health component at the next provisioning or
 // renewal.
 func (s *Service) CheckServeNames(ctx context.Context, resolver NameResolver) []ServeNameFinding {
-	names := s.config.NTSServerNames()
+	config := s.current()
+	names := config.NTSServerNames()
 	if len(names) == 0 {
 		s.serveNames.Store(&serveNameState{})
 		return nil
@@ -266,7 +267,7 @@ func (s *Service) CheckServeNames(ctx context.Context, resolver NameResolver) []
 		resolved[name] = ServeNameResolution{Addrs: addrs, Err: err}
 	}
 
-	findings := s.config.EvaluateServeNames(resolved)
+	findings := config.EvaluateServeNames(resolved)
 	for _, finding := range findings {
 		s.logger.Warn("ntp: "+string(finding.Kind)+": "+finding.String(),
 			"kind", string(finding.Kind), "name", finding.Name,

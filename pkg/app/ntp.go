@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ntp"
 )
@@ -68,6 +69,16 @@ var newNTPService = func(config *ntp.Config, logger *slog.Logger) (ntpService, *
 	return service, service, nil
 }
 
+// ntpSettings returns a copy of the live ntp section, nil when there is none. A
+// reload, a section update or a rollback writes the section while certificate
+// renewal and the API run, so nothing reads app.NTPConfig itself; an operation
+// takes one copy and works with it.
+func (app *App) ntpSettings() *ntp.Config {
+	var settings *ntp.Config
+	config.ReadLive(func() { settings = app.NTPConfig.Clone() })
+	return settings
+}
+
 // StartNTP brings the node's clock under platform control.
 //
 // It runs AFTER network bring-up (initSDN) and BEFORE TPM/CA initialization,
@@ -85,15 +96,19 @@ var newNTPService = func(config *ntp.Config, logger *slog.Logger) (ntpService, *
 // exception is an expired startup gate with on-timeout: fail-startup, which
 // aborts bring-up by contract.
 func (app *App) StartNTP(ctx context.Context) error {
-	if !app.NTPConfig.Active() {
+	settings := app.ntpSettings()
+	if !settings.Active() {
 		return nil
 	}
 
-	service, concrete, err := newNTPService(app.NTPConfig, app.Logger.Slog())
+	service, concrete, err := newNTPService(settings, app.Logger.Slog())
 	if err != nil {
 		// A malformed section is an operator configuration bug, not a
 		// transient runtime condition: refuse to start.
 		return err
+	}
+	if concrete != nil {
+		concrete.FollowSettings(app.ntpSettings)
 	}
 	// NTPService is the API-layer backend; it stays nil when the test seam
 	// supplies a substitute so no fake ever reaches a transport. ntpApplier
@@ -133,7 +148,7 @@ func (app *App) handleNTPGateTimeout(cause error) error {
 		return nil
 	}
 
-	if app.NTPConfig.TimeoutAction() == ntp.ActionFailStartup {
+	if app.ntpSettings().TimeoutAction() == ntp.ActionFailStartup {
 		return ErrNTPStartupGate{Cause: cause}
 	}
 
@@ -154,7 +169,7 @@ func (app *App) handleNTPGateTimeout(cause error) error {
 // the allow list, or publish the name on a segment already allowed) and the
 // platform reports it rather than choosing.
 func (app *App) CheckNTSServeNames(ctx context.Context) {
-	if app.ntpApplier == nil || !app.NTPConfig.NTSServing() {
+	if app.ntpApplier == nil || !app.ntpSettings().NTSServing() {
 		return
 	}
 	findings := app.ntpApplier.CheckServeNames(ctx, app.ntsNameResolver)

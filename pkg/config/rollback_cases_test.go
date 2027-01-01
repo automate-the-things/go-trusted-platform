@@ -188,6 +188,10 @@ var raceCases = []raceCase{
 	{"rollback/reload/before the read", "the reload is undone by the rollback"},
 	{"rollback/reload/between read and rename", "the reload waits and reads the restored file"},
 	{"rollback/reload/after the rename", "the reload waits and reads the restored file"},
+	{"rollback/reader of live settings/before the read", "the reader has the settings in force"},
+	{"rollback/reader of live settings/between read and rename", "the reader does not wait and has the settings in force"},
+	{"rollback/reader of live settings/after the rename", "the reader does not wait and has the settings in force"},
+	{"rollback/reader of live settings/while the settings are decoded", "the reader waits and has all the restored settings"},
 	{"rollback/put of the snapshot/before the read", "the content put last is restored"},
 	{"rollback/put of the snapshot/between read and rename", "the content read is restored whole"},
 	{"rollback/put of the snapshot/after the rename", "the content read is restored whole"},
@@ -219,6 +223,10 @@ var raceCases = []raceCase{
 	{"section update/reload/before the read", "the update is made on the reloaded file"},
 	{"section update/reload/between read and rename", "the reload waits and reads the updated file"},
 	{"section update/reload/after the rename", "the reload waits and reads the updated file"},
+	{"section update/reader of live settings/before the read", "the reader has the settings in force"},
+	{"section update/reader of live settings/between read and rename", "the reader does not wait and has the settings in force"},
+	{"section update/reader of live settings/after the rename", "the reader does not wait and has the settings in force"},
+	{"section update/reader of live settings/while the settings are decoded", "the reader waits and has all the updated settings"},
 }
 
 var raceTests = map[string]func(*testing.T){
@@ -368,8 +376,12 @@ var raceTests = map[string]func(*testing.T){
 		r.rollback()
 		r.requireDone("a: 1\n", 1, "a: 3\n")
 	},
-	"rollback/reload/between read and rename": func(t *testing.T) { raceReload(t, beforeRename) },
-	"rollback/reload/after the rename":        func(t *testing.T) { raceReload(t, afterRename) },
+	"rollback/reload/between read and rename":                         func(t *testing.T) { raceReload(t, beforeRename) },
+	"rollback/reload/after the rename":                                func(t *testing.T) { raceReload(t, afterRename) },
+	"rollback/reader of live settings/before the read":                func(t *testing.T) { rollbackWithReader(t, "") },
+	"rollback/reader of live settings/between read and rename":        func(t *testing.T) { rollbackWithReader(t, beforeRename) },
+	"rollback/reader of live settings/after the rename":               func(t *testing.T) { rollbackWithReader(t, afterRename) },
+	"rollback/reader of live settings/while the settings are decoded": func(t *testing.T) { rollbackWithReader(t, duringDecode) },
 	"rollback/put of the snapshot/before the read": func(t *testing.T) {
 		r := newRace(t)
 		r.putAgain("a: 7\n")
@@ -574,6 +586,10 @@ var raceTests = map[string]func(*testing.T){
 		r.requireDone(updatedContent, 2)
 		assert.Equal(t, "value", viper.GetString("section.key"))
 	},
+	"section update/reader of live settings/before the read":                func(t *testing.T) { updateWithReader(t, "") },
+	"section update/reader of live settings/between read and rename":        func(t *testing.T) { updateWithReader(t, beforeRename) },
+	"section update/reader of live settings/after the rename":               func(t *testing.T) { updateWithReader(t, afterRename) },
+	"section update/reader of live settings/while the settings are decoded": func(t *testing.T) { updateWithReader(t, duringDecode) },
 }
 
 func TestRollbackCases_Crash(t *testing.T) {
@@ -1111,6 +1127,7 @@ const (
 	beforeRename = "between read and rename"
 	afterRename  = "after the rename"
 	afterCompare = "after the comparison"
+	duringDecode = "while the settings are decoded"
 )
 
 func newRace(t *testing.T) *race {
@@ -1340,4 +1357,105 @@ func raceWithSnapshot(t *testing.T, moment string, act func(*race)) {
 	r.rollback()
 	require.Nil(t, r.act, "the moment did not come")
 	r.requireDone("a: 1\n", 1, "a: 2\n")
+}
+
+// liveSettings is a running configuration.
+type liveSettings struct {
+	A       int `mapstructure:"a"`
+	Section struct {
+		Key watchedText `mapstructure:"key"`
+	} `mapstructure:"section"`
+}
+
+// watchedText is a setting that tells when it is decoded into settings that no
+// reader may see.
+type watchedText string
+
+var onLiveDecode func()
+
+func (w *watchedText) UnmarshalText(text []byte) error {
+	*w = watchedText(text)
+	if onLiveDecode == nil {
+		return nil
+	}
+	if liveMu.TryRLock() {
+		liveMu.RUnlock()
+		return nil
+	}
+	onLiveDecode()
+	return nil
+}
+
+// withReader loads live from the file, lets a reader read it at the moment of
+// operate, where "" is the moment before it, and returns what the reader had.
+func (r *race) withReader(moment string, live *liveSettings, operate func()) liveSettings {
+	r.t.Helper()
+	_, err := ReloadFromDisk(live)
+	require.NoError(r.t, err)
+	r.t.Cleanup(func() { onLiveDecode = nil })
+
+	var had liveSettings
+	read := func() { ReadLive(func() { had = *live }) }
+	done := make(chan struct{})
+	switch moment {
+	case "":
+		read()
+		close(done)
+	case duringDecode:
+		r.when(moment, func() {
+			go func() {
+				defer close(done)
+				read()
+			}()
+		})
+		onLiveDecode = func() { r.moment(duringDecode) }
+	default:
+		r.when(moment, func() {
+			read()
+			close(done)
+		})
+	}
+	operate()
+	require.Nil(r.t, r.act, "the moment did not come")
+	<-done
+	return had
+}
+
+func rollbackWithReader(t *testing.T, moment string) {
+	r := newRace(t)
+	restored := "a: 1\nsection:\n    key: value\n"
+	r.putAgain(restored)
+	var live liveSettings
+	had := r.withReader(moment, &live, func() {
+		_, err := RollbackTo(r.store, r.snap, "tester", &live)
+		require.NoError(t, err)
+	})
+	requireReader(t, moment, had, live, 1)
+	r.requireDone(restored, 1, "a: 2\n")
+}
+
+func updateWithReader(t *testing.T, moment string) {
+	r := newRace(t)
+	var live liveSettings
+	had := r.withReader(moment, &live, func() {
+		_, err := ApplySection(&live, "section", map[string]string{"key": "value"}, true)
+		require.NoError(t, err)
+	})
+	requireReader(t, moment, had, live, 2)
+	r.requireDone(updatedContent, 2)
+}
+
+// requireReader checks that the operation set a and section.key in live, and
+// that the reader had all the settings of before it or, when it read while they
+// were decoded, all those of after it.
+func requireReader(t *testing.T, moment string, had, live liveSettings, a int) {
+	t.Helper()
+	after := liveSettings{A: a}
+	after.Section.Key = "value"
+	assert.Equal(t, after, live)
+	if moment == duringDecode {
+		assert.Equal(t, after, had)
+		return
+	}
+	assert.Equal(t, liveSettings{A: 2}, had)
 }
