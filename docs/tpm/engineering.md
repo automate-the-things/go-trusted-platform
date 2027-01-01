@@ -277,11 +277,13 @@ downgrade is invisible in every downstream artefact.
    certificates between it and its root, and the root when it was supplied, go
    to `identity/idevid-chain.pem` under `platform-dir`: the device certificate
    first, then each issuer in order. A reader compares the first certificate
-   with the installed one, because an install that does not go through
-   `IDevIDService` leaves the record as it was. `EnrollIdentity` keeps the chain
-   the enrollment server sent; `InstallIDevIDCertificate` keeps the certificates
-   that follow the device certificate in `certificate_pem`, in any order, and
-   refuses a request in which one of them is damaged.
+   with the installed one, and does not use a record of another certificate.
+   `EnrollIdentity` keeps the chain the enrollment server sent. A node that
+   issues its own identity keeps the certificates of its CA
+   (`storeLocalIdentity`), and a diskless boot keeps the ones the control plane
+   returns with the identity. An install, over every transport, keeps the
+   certificates that follow the device certificate in the request, in any order,
+   and refuses a request in which one of them is damaged.
    `StageIDevIDChain` (`pkg/app/enroll_identity.go`) follows names and
    signatures from the device certificate upwards and refuses any certificate
    that is not on that path with `ErrForeignChainCertificate`, before anything is
