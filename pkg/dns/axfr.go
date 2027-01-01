@@ -51,35 +51,39 @@ func transferBatches(records []dns.RR) [][]dns.RR {
 	return append(batches, records[start:])
 }
 
-// transferKeys maps the canonical TSIG key name to its base64 secret for
-// every secondary authorized to pull zone transfers. It is populated during
-// CoreDNS plugin setup from Config.Transfer and mirrors the dnsserver TSIG
-// secrets so the AXFR responder can reject requests signed with an unknown
-// key. A nil or empty map means outbound AXFR is disabled (fail closed).
+// transferKeys maps the canonical TSIG key name of every secondary authorized
+// to pull zone transfers to the canonical name of the key's algorithm, the only
+// one it works with. It is populated during CoreDNS plugin setup from
+// Config.Transfer; the secrets are in the dnsserver TSIG table. A nil or empty
+// map means outbound AXFR is disabled (fail closed).
 var transferKeys map[string]string
 
-// configureTransfer copies the configured TSIG keys into the package-level
-// transferKeys map and returns the same map for installation into the
+// configureTransfer records the algorithm of each configured TSIG key in
+// transferKeys and returns the key secrets for installation into the
 // dnsserver TSIG secret table. The returned map is nil when transfers are
-// disabled so callers can leave the server TSIG table untouched.
+// disabled so callers can leave the server TSIG table untouched. A key whose
+// algorithm is not accepted authorizes nothing; Config.Validate refuses it
+// before the server starts.
 func configureTransfer(cfg *TransferConfig) map[string]string {
-	if cfg == nil || !cfg.Enabled || len(cfg.TSIGKeys) == 0 {
-		transferKeys = nil
+	transferKeys = nil
+	if cfg == nil || !cfg.Enabled {
 		return nil
 	}
-	keys := make(map[string]string, len(cfg.TSIGKeys))
+	algorithms := make(map[string]string, len(cfg.TSIGKeys))
+	secrets := make(map[string]string, len(cfg.TSIGKeys))
 	for _, k := range cfg.TSIGKeys {
-		if k.Name == "" || k.Secret == "" {
+		if k.Name == "" || k.Secret == "" || k.validateAlgorithm() != nil {
 			continue
 		}
-		keys[dns.CanonicalName(k.Name)] = k.Secret
+		name := dns.CanonicalName(k.Name)
+		algorithms[name] = canonicalTSIGAlgorithm(k.Algorithm)
+		secrets[name] = k.Secret
 	}
-	if len(keys) == 0 {
-		transferKeys = nil
+	if len(secrets) == 0 {
 		return nil
 	}
-	transferKeys = keys
-	return keys
+	transferKeys = algorithms
+	return secrets
 }
 
 // canonicalTSIGAlgorithm normalises a configured TSIG algorithm to the
@@ -125,8 +129,15 @@ func (cp TrustedPlatformPlugin) handleZoneTransfer(
 
 	// The presented key must be one of the configured secondaries.
 	keyName := dns.CanonicalName(tsig.Hdr.Name)
-	if _, ok := transferKeys[keyName]; !ok {
+	algorithm, ok := transferKeys[keyName]
+	if !ok {
 		return cp.refuseTransfer(ctx, w, r, qname, "TSIG key not authorized for zone transfer: "+keyName)
+	}
+
+	// A key works with its own algorithm only (RFC 8945 §5.2.1).
+	if requested := dns.CanonicalName(tsig.Algorithm); requested != algorithm {
+		return cp.refuseTransfer(ctx, w, r, qname,
+			"TSIG key "+keyName+" works with "+algorithm+" only, the request is signed with "+requested)
 	}
 
 	// The server-side TSIG verification result must be clean. This is set
@@ -151,7 +162,7 @@ func (cp TrustedPlatformPlugin) handleZoneTransfer(
 		msg.SetReply(r)
 		msg.Authoritative = true
 		msg.Answer = batch
-		msg.SetTsig(tsig.Hdr.Name, canonicalTSIGAlgorithm(tsig.Algorithm), tsigFudge, time.Now().Unix())
+		msg.SetTsig(tsig.Hdr.Name, algorithm, tsigFudge, time.Now().Unix())
 
 		if err := w.WriteMsg(msg); err != nil {
 			Configuration.Logger.Error(&WrappedError{Msg: "failed to write AXFR response", Err: err})
