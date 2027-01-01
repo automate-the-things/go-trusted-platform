@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -477,7 +478,12 @@ func (m *MCPAdapter) callTool(ctx context.Context, name string, args map[string]
 
 	var rawResult json.RawMessage
 	if err := m.sendRequest(ctx, "tools/call", params, &rawResult); err != nil {
-		return nil, ErrMCPVTPMToolCallFailed{Tool: name, Code: -1, Message: err.Error()}
+		code := -1
+		var answered ErrMCPVTPMToolCallFailed
+		if errors.As(err, &answered) {
+			code = answered.Code
+		}
+		return nil, ErrMCPVTPMToolCallFailed{Tool: name, Code: code, Message: err.Error()}
 	}
 
 	// The tool output is JSON in the CallToolResult's text block.

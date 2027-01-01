@@ -311,17 +311,23 @@ func (p *MCPServiceProvider) VTPMCreate(ctx context.Context, name string, algori
 
 	bundle, err := p.vtpmService.CreateBundle(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
 	return bundle, nil
 }
 
-// VTPMDelete deletes a vTPM bundle.
+// VTPMDelete deletes a vTPM bundle. An absent bundle is answered with
+// vtpm.ErrBundleNotFound itself, which the MCP server classes as NotFound.
 func (p *MCPServiceProvider) VTPMDelete(ctx context.Context, name string) error {
 	if p.vtpmService == nil {
 		return ErrServiceNotAvailable{Service: "vtpm"}
 	}
-	return p.vtpmService.DeleteBundle(ctx, name)
+	err := p.vtpmService.DeleteBundle(ctx, name)
+	var absent vtpm.ErrBundleNotFound
+	if errors.As(err, &absent) {
+		return err
+	}
+	return mapVTPMError(err)
 }
 
 // VTPMList lists all vTPM bundles.
@@ -332,7 +338,7 @@ func (p *MCPServiceProvider) VTPMList(ctx context.Context, opts *vtpm.ListOption
 
 	bundles, err := p.vtpmService.ListBundles(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
 
 	result := make([]interface{}, len(bundles))
@@ -348,10 +354,10 @@ func (p *MCPServiceProvider) VTPMStart(ctx context.Context, name string) (interf
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
 	if err := p.vtpmService.Start(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
 	return map[string]interface{}{
 		"success":     true,
@@ -367,9 +373,9 @@ func (p *MCPServiceProvider) VTPMStop(ctx context.Context, name string) error {
 		return ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return err
+		return mapVTPMError(err)
 	}
-	return p.vtpmService.Stop(ctx, name)
+	return mapVTPMError(p.vtpmService.Stop(ctx, name))
 }
 
 // VTPMQuote generates a TPM quote.
@@ -378,9 +384,13 @@ func (p *MCPServiceProvider) VTPMQuote(ctx context.Context, name string, nonce [
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
-	return p.vtpmService.Quote(ctx, name, nonce, pcrs)
+	quote, err := p.vtpmService.Quote(ctx, name, nonce, pcrs)
+	if err != nil {
+		return nil, mapVTPMError(err)
+	}
+	return quote, nil
 }
 
 // VTPMSeal seals data to a vTPM.
@@ -389,10 +399,11 @@ func (p *MCPServiceProvider) VTPMSeal(ctx context.Context, name string, data []b
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
 	opts := &vtpm.SealOptions{PCRs: pcrs, AuthValue: authValue}
-	return p.vtpmService.Seal(ctx, name, data, opts)
+	sealed, err := p.vtpmService.Seal(ctx, name, data, opts)
+	return sealed, mapVTPMError(err)
 }
 
 // VTPMUnseal unseals data from a vTPM.
@@ -401,9 +412,10 @@ func (p *MCPServiceProvider) VTPMUnseal(ctx context.Context, name string, sealed
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
-	return p.vtpmService.Unseal(ctx, name, sealed, authValue)
+	data, err := p.vtpmService.Unseal(ctx, name, sealed, authValue)
+	return data, mapVTPMError(err)
 }
 
 // VTPMExtendPCR extends a PCR value.
@@ -412,9 +424,9 @@ func (p *MCPServiceProvider) VTPMExtendPCR(ctx context.Context, name string, pcr
 		return ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return err
+		return mapVTPMError(err)
 	}
-	return p.vtpmService.ExtendPCR(ctx, name, pcr, data)
+	return mapVTPMError(p.vtpmService.ExtendPCR(ctx, name, pcr, data))
 }
 
 // VTPMReadPCR reads a PCR value.
@@ -423,9 +435,10 @@ func (p *MCPServiceProvider) VTPMReadPCR(ctx context.Context, name string, pcr i
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
 	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, err
+		return nil, mapVTPMError(err)
 	}
-	return p.vtpmService.ReadPCR(ctx, name, pcr)
+	value, err := p.vtpmService.ReadPCR(ctx, name, pcr)
+	return value, mapVTPMError(err)
 }
 
 // VTPMGet retrieves a vTPM bundle by name.
