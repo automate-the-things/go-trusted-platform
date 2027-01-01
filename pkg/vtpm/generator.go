@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -52,7 +53,19 @@ type GeneratorService struct {
 	logger          *logging.Logger
 	profileAssigner ProfileAssigner
 	profileIndex    map[uint64]string // profileID -> bundleID
-	profileIndexMu  sync.RWMutex
+	// profileCreations holds the creation that runs for a profile, if any.
+	profileCreations map[uint64]*profileCreation
+	// profileIndexMu guards profileIndex and profileCreations.
+	profileIndexMu sync.RWMutex
+}
+
+// profileCreation is one running creation of a profile's vTPM.
+type profileCreation struct {
+	// done is closed when the creation has ended.
+	done chan struct{}
+	// instance is the created vTPM, nil when the creation failed. It is set
+	// before done is closed.
+	instance *VTPMInstance
 }
 
 // Ensure GeneratorService implements Generator.
@@ -79,10 +92,11 @@ func NewGenerator(config *VTPMConfig, vtpmService VTPMService, logger *logging.L
 	}
 
 	gen := &GeneratorService{
-		config:       config,
-		vtpmService:  vtpmService,
-		logger:       logger,
-		profileIndex: make(map[uint64]string),
+		config:           config,
+		vtpmService:      vtpmService,
+		logger:           logger,
+		profileIndex:     make(map[uint64]string),
+		profileCreations: make(map[uint64]*profileCreation),
 	}
 
 	// Load profile index from existing bundles
@@ -126,20 +140,86 @@ func (g *GeneratorService) Generate(ctx context.Context, opts *GenerateOptions) 
 }
 
 // GenerateForProfile creates a vTPM instance associated with a device profile.
+//
+// One creation runs for a profile at a time. A call that comes while it runs
+// waits for it and returns its vTPM; the wait ends with ctx. When the creation
+// failed, a waiting call creates the vTPM itself. A profile that has a vTPM
+// already is refused with ErrVTPMAlreadyExists.
 func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
 	if profile == nil {
 		return nil, ErrInvalidConfig{Field: "profile", Reason: "cannot be nil"}
 	}
 
-	// Check if profile already has an associated vTPM
-	g.profileIndexMu.RLock()
-	existingID, exists := g.profileIndex[profile.ID]
-	g.profileIndexMu.RUnlock()
+	for {
+		creation, first, err := g.joinProfileCreation(profile.ID)
+		if err != nil {
+			return nil, err
+		}
+		if first {
+			return g.runProfileCreation(ctx, creation, profile, opts)
+		}
 
-	if exists {
-		return nil, ErrVTPMAlreadyExists{ID: existingID}
+		select {
+		case <-creation.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if creation.instance != nil {
+			shared := *creation.instance
+			shared.DeviceProfile = profile
+			return &shared, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// joinProfileCreation returns the creation that runs for the profile. When none
+// runs it registers one, and first tells the caller to carry it out.
+func (g *GeneratorService) joinProfileCreation(profileID uint64) (creation *profileCreation, first bool, err error) {
+	g.profileIndexMu.Lock()
+	defer g.profileIndexMu.Unlock()
+
+	if existingID, exists := g.profileIndex[profileID]; exists {
+		return nil, false, ErrVTPMAlreadyExists{ID: existingID}
+	}
+	if running, exists := g.profileCreations[profileID]; exists {
+		return running, false, nil
+	}
+	creation = &profileCreation{done: make(chan struct{})}
+	g.profileCreations[profileID] = creation
+	return creation, true, nil
+}
+
+// runProfileCreation carries out a registered creation. Its end, also by a
+// panic, updates the profile index and releases the waiting calls.
+func (g *GeneratorService) runProfileCreation(ctx context.Context, creation *profileCreation, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
+	defer func() {
+		g.profileIndexMu.Lock()
+		if creation.instance != nil {
+			g.profileIndex[profile.ID] = creation.instance.ID
+		}
+		delete(g.profileCreations, profile.ID)
+		g.profileIndexMu.Unlock()
+		close(creation.done)
+	}()
+
+	instance, err := g.createForProfile(ctx, profile, opts)
+	if err != nil {
+		return nil, err
 	}
 
+	// The waiting calls copy their own value, because the caller may change
+	// the instance it gets.
+	shared := *instance
+	creation.instance = &shared
+	return instance, nil
+}
+
+// createForProfile creates the bundle and assigns its EK identity to the
+// profile. The bundle is removed when the assignment fails.
+func (g *GeneratorService) createForProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
 	instance, err := g.generateInternal(ctx, opts, profile.ID)
 	if err != nil {
 		return nil, err
@@ -148,36 +228,56 @@ func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *enti
 	instance.DeviceProfileID = profile.ID
 	instance.DeviceProfile = profile
 
-	// Assign EK serial (and, when available, the PEM-encoded EK certificate) to
-	// the profile if a ProfileAssigner is configured. The EK certificate lets
-	// pre-enrollment config delivery bind the delivered config to this device's
-	// hardware EK; it is best-effort and left empty when it cannot be exported.
-	if g.profileAssigner != nil {
-		ekSerial := g.extractEKSerial(instance)
-		if ekSerial != "" {
-			ekCertPEM := g.extractEKCertPEM(ctx, instance)
-			if err := g.profileAssigner.AssignToDeviceWithEK(ctx, profile.ID, ekSerial, "", ekCertPEM); err != nil {
-				return nil, ErrProfileAssignmentFailed{
-					ProfileID: profile.ID,
-					EKSerial:  ekSerial,
-					Cause:     err,
-				}
-			}
+	if err := g.assignProfile(ctx, instance, profile.ID); err != nil {
+		if removeErr := g.removeUnassigned(ctx, instance.ID); removeErr != nil {
+			return nil, errors.Join(err, removeErr)
+		}
+		return nil, err
+	}
+	return instance, nil
+}
 
-			g.logger.Info("Assigned EK identity to device profile",
-				"profileID", profile.ID,
-				"ekSerial", ekSerial,
-				"ekCertPrestaged", ekCertPEM != "",
-				"bundleID", instance.ID)
+// assignProfile assigns the EK serial (and, when available, the PEM-encoded EK
+// certificate) to the profile if a ProfileAssigner is configured. The EK
+// certificate lets pre-enrollment config delivery bind the delivered config to
+// this device's hardware EK; it is best-effort and left empty when it cannot be
+// exported.
+func (g *GeneratorService) assignProfile(ctx context.Context, instance *VTPMInstance, profileID uint64) error {
+	if g.profileAssigner == nil {
+		return nil
+	}
+	ekSerial := g.extractEKSerial(instance)
+	if ekSerial == "" {
+		return nil
+	}
+
+	ekCertPEM := g.extractEKCertPEM(ctx, instance)
+	if err := g.profileAssigner.AssignToDeviceWithEK(ctx, profileID, ekSerial, "", ekCertPEM); err != nil {
+		return ErrProfileAssignmentFailed{
+			ProfileID: profileID,
+			EKSerial:  ekSerial,
+			Cause:     err,
 		}
 	}
 
-	// Update profile index
-	g.profileIndexMu.Lock()
-	g.profileIndex[profile.ID] = instance.ID
-	g.profileIndexMu.Unlock()
+	g.logger.Info("Assigned EK identity to device profile",
+		"profileID", profileID,
+		"ekSerial", ekSerial,
+		"ekCertPrestaged", ekCertPEM != "",
+		"bundleID", instance.ID)
+	return nil
+}
 
-	return instance, nil
+// removeUnassigned removes the bundle of a creation that failed. The removal
+// goes on when the caller's context has ended, because that may be why the
+// creation failed. A bundle that is already gone is removed.
+func (g *GeneratorService) removeUnassigned(ctx context.Context, id string) error {
+	err := g.vtpmService.DeleteBundle(context.WithoutCancel(ctx), id)
+	var notFound ErrBundleNotFound
+	if err == nil || errors.As(err, &notFound) {
+		return nil
+	}
+	return &WrappedError{Msg: "vtpm: bundle " + id + " could not be removed after its profile assignment failed", Err: err}
 }
 
 // extractEKSerial extracts the EK certificate serial number from a vTPM instance.
