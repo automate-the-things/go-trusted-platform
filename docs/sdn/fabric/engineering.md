@@ -160,6 +160,12 @@ the key at `ssh-key-path` and accepts only a host key that is already pinned
 under the switch's `id`; a switch without a pin is not dialed. Commands go through its `Executor` interface
 (`Execute`, `ExecuteBatch`), which tests replace with `NewDriverWithExecutor`.
 
+`NewDriver` looks the switch's `transport` up and refuses an unknown name with
+`transport.ErrUnknownTransport`, as the fabric refuses an unknown vendor.
+`FabricConfig.Validate` does not look the name up: `gatewayd` reads the
+fabric's configuration too, and a lookup there would link an SSH client into
+it. Keep `pkg/sdn/fabric` free of an import of `pkg/switch/transport`.
+
 ### Step 1: Implement the interface
 
 ```go
