@@ -297,6 +297,7 @@ func TestPreserved_NewRibPreservesNothing(t *testing.T) {
 func TestPreserved_OnlyFromALossInSync(t *testing.T) {
 	for name, before := range map[string]func(*preservedLife){
 		"no loss":            func(*preservedLife) {},
+		"registered already": func(l *preservedLife) { l.lose(); require.Len(l.t, l.register().Preserved, 2) },
 		"a planned stop":     func(l *preservedLife) { require.NoError(l.t, l.Stopped(BGP)) },
 		"lost before a sync": func(l *preservedLife) { l.register(); l.lose() },
 		"originated prefixes not named": func(l *preservedLife) {
