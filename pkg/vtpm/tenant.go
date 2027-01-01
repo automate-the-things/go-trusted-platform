@@ -200,7 +200,12 @@ func isBundleID(id string) bool {
 // decode, such as one of another version. The second result is false when the
 // file does not say.
 func (s *Service) recordedTenant(id string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(s.config.BundlePath(id), "manifest.json"))
+	return manifestTenant(s.config.BundlePath(id))
+}
+
+// manifestTenant is recordedTenant for the folder of a bundle or template.
+func manifestTenant(dir string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return "", false
 	}
@@ -213,15 +218,33 @@ func (s *Service) recordedTenant(id string) (string, bool) {
 	return head.TenantID, true
 }
 
+// errOldTemplateFolder is the error of a tenant whose templates folder is a
+// template of the layout without tenants. The operator moves that folder away.
+var errOldTemplateFolder = errors.New("vtpm: the templates folder of the tenant is a template of the older layout")
+
 // templatesRoot returns the directory of the call's templates. A template's ID
 // is chosen by its creator, so each tenant has a directory of its own and an ID
-// one tenant uses is free for another.
+// one tenant uses is free for another. A folder of the tenant's name that holds
+// a manifest is itself a template of the older layout: it is no tenant's
+// directory, and the error is errOldTemplateFolder.
 func (s *Service) templatesRoot(ctx context.Context) (string, error) {
 	tenantID, err := creationTenant(ctx)
 	if err != nil {
 		return "", err
 	}
-	return confinedPath(s.config.TemplatesDir(), tenantID)
+	root, err := confinedPath(s.config.TemplatesDir(), tenantID)
+	if err != nil {
+		return "", err
+	}
+	// A template may have the ID manifest.json, and its folder is no manifest.
+	info, err := os.Lstat(filepath.Join(root, "manifest.json"))
+	if err != nil && !isAbsent(err) {
+		return "", &WrappedError{Msg: "failed to read the templates folder", Err: err}
+	}
+	if err == nil && !info.IsDir() {
+		return "", errOldTemplateFolder
+	}
+	return root, nil
 }
 
 // templatePath returns the directory of one of the call's templates.
