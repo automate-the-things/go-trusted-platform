@@ -144,7 +144,7 @@ func certificatesPresent(t *testing.T, tpm *identityRecordingTPM) {
 
 func certificatesAbsent(t *testing.T, tpm *identityRecordingTPM) {
 	t.Helper()
-	tpm.readIDevIDCertErr = errors.New("certificate not found")
+	tpm.readIDevIDCertErr = errNoIDevIDCertificate
 	tpm.readIAKCertErr = errors.New("certificate not found")
 }
 

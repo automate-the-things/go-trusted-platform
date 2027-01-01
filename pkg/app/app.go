@@ -3523,31 +3523,8 @@ func (app *App) CompletePlatformIdentity(
 				return nil, err
 			}
 
-			// Import the IAK certificate
-			iakCert, err := x509.ParseCertificate(iakDER)
-			if err != nil {
+			if err := app.storeLocalIdentity(ctx, platformCA, iakDER, idevidDER); err != nil {
 				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
-				return nil, err
-			}
-			// Persist to the TPM certificate store: the daemon's IDevID
-			// API surface reads it from there, and its presence is what
-			// marks the platform identity complete on later boots.
-			if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
-			}
-
-			// Import the IDevID certificate
-			idevidCert, err := x509.ParseCertificate(idevidDER)
-			if err != nil {
-				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
-				return nil, err
-			}
-			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 			}
 
 			// Perform local TPM Quote and store attestation
