@@ -364,12 +364,27 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	return preRollback.ID, nil
 }
 
-// chownFile sets the owner and group of an open file; a test replaces it.
-var chownFile = (*os.File).Chown
+// The steps of giving a file its access; a test replaces one to record it or
+// make it fail.
+var (
+	chownFile = (*os.File).Chown
+	readACL   = readAccessACL
+	setACL    = writeAccessACL
+)
 
-// keepAccess gives f the owner, group and permissions of the file at path.
+// keepAccess gives f, which has no access ACL, the owner, group, permissions
+// and access ACL of the file at path.
 func keepAccess(f *os.File, path string) error {
-	info, err := os.Stat(path)
+	old, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
+	info, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	acl, err := readACL(old)
 	if err != nil {
 		return err
 	}
@@ -377,6 +392,11 @@ func keepAccess(f *os.File, path string) error {
 		if err := chownFile(f, int(st.Uid), int(st.Gid)); err != nil {
 			return err
 		}
+	}
+	if acl != nil {
+		// The ACL holds the permission bits too. A chmod after it would
+		// change its mask.
+		return setACL(f, acl)
 	}
 	return f.Chmod(info.Mode().Perm())
 }
@@ -401,8 +421,14 @@ func syncDirectory(dir string) error {
 
 // fillFile writes content to the new file f, lets setAccess (when not nil)
 // set its access, syncs it and closes it. When a step fails it removes f.
+//
+// It first removes the ACL that f has from a default ACL of its directory, so
+// f is open to nobody that setAccess does not name.
 func fillFile(f *os.File, content []byte, setAccess func(*os.File) error) error {
-	_, err := f.Write(content)
+	err := setACL(f, nil)
+	if err == nil {
+		_, err = f.Write(content)
+	}
 	if err == nil && setAccess != nil {
 		err = setAccess(f)
 	}
