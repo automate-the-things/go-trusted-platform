@@ -152,3 +152,58 @@ func TestPbToOvsFlowMod_GotoTableComparesTableNumbers(t *testing.T) {
 		assert.Equal(t, "actions.table_id", unencodable.Field)
 	}
 }
+
+func TestSDNService_FlushFlows_FlushesOnlyTheNamedTable(t *testing.T) {
+	tests := []struct {
+		table   platformv1.FlowTable
+		deleted uint32
+		left    []int
+	}{
+		{platformv1.FlowTable_FLOW_TABLE_0, 2, []int{1, 1, 1, 7}},
+		{platformv1.FlowTable_FLOW_TABLE_1, 3, []int{0, 0, 7}},
+		{platformv1.FlowTable_FLOW_TABLE_2, 0, []int{0, 0, 1, 1, 1, 7}},
+		{platformv1.FlowTable_FLOW_TABLE_DROP, 0, []int{0, 0, 1, 1, 1, 7}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.table.String(), func(t *testing.T) {
+			svc, m, installed := newFlowTableBridge(t, 0, 0, 1, 1, 1, 7)
+			resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: tt.table})
+			require.NoError(t, err)
+			assert.True(t, resp.GetStatus().GetSuccess())
+			assert.Equal(t, tt.deleted, resp.GetDeletedCount())
+			assert.Equal(t, tt.left, installed())
+			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+		})
+	}
+}
+
+func TestSDNService_FlushFlows_NoTableEmptiesTheBridge(t *testing.T) {
+	svc, m, installed := newFlowTableBridge(t, 0, 1, 7)
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(3), resp.GetDeletedCount())
+	assert.Empty(t, installed())
+	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+}
+
+func TestSDNService_FlushFlows_RefusesAnUnknownTable(t *testing.T) {
+	svc, m, installed := newFlowTableBridge(t, 0, 5)
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: 5})
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.ErrorContains(t, err, "table")
+	assert.Equal(t, []int{0, 5}, installed())
+	assert.Zero(t, m.GetCallCount("DeleteFlow"))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+}
+
+func TestSDNService_FlushFlows_ReportsAFailedTableDelete(t *testing.T) {
+	svc, m, _ := newFlowTableBridge(t, 0, 1)
+	m.OnDeleteFlow(func(context.Context, string, string) error { return errors.New("delete failed") })
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{
+		BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_1,
+	})
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.ErrorContains(t, err, "failed to flush flows")
+}

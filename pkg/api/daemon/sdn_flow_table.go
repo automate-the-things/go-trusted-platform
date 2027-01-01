@@ -14,8 +14,11 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -55,4 +58,24 @@ func flowTableNumber(table platformv1.FlowTable) (int, error) {
 // flow there is never listed under a table it is not in.
 func flowTableFromNumber(number int) platformv1.FlowTable {
 	return ovsToFlowTable[number]
+}
+
+// flushFlowTable deletes the flows of one table and returns how many of
+// flows, the flows listed on the bridge, are in it. Table 255 is OFPTT_ALL
+// (OpenFlow 1.3 §7.2.2): no flow can be in it, and a delete that names it
+// empties every table, so flushing it sends nothing.
+func flushFlowTable(ctx context.Context, client ovs.ClientInterface, bridgeName string, table int, flows []*ovs.Flow) (uint32, error) {
+	if table == int(openflow.OFPTTAll) {
+		return 0, nil
+	}
+	if err := client.DeleteFlow(ctx, bridgeName, fmt.Sprintf("table=%d", table)); err != nil {
+		return 0, err
+	}
+	var count uint32
+	for _, flow := range flows {
+		if flow.Table == table {
+			count++
+		}
+	}
+	return count, nil
 }

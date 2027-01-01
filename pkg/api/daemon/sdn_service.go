@@ -886,10 +886,15 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 	}, nil
 }
 
-// FlushFlows removes all flows from a table
+// FlushFlows removes the flows of the request's table, or every flow on the
+// bridge when no table is set, and reports how many it removed.
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
+	}
+	table, err := flowTableNumber(req.GetTable())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	bridgeName, found := s.findBridgeName(req.GetBridgeId())
@@ -904,10 +909,15 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
-	deletedCount := uint32(len(flows))
 
-	// Delete all flows via OVS
-	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
+	var deletedCount uint32
+	if req.GetTable() == platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED {
+		deletedCount = uint32(len(flows))
+		err = client.DeleteAllFlows(ctx, bridgeName)
+	} else {
+		deletedCount, err = flushFlowTable(ctx, client, bridgeName, table, flows)
+	}
+	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
 	}
 
