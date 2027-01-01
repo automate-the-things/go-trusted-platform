@@ -144,15 +144,44 @@ A rollback changes nothing when it refuses a snapshot:
 - without the content: `ErrSnapshotWithoutFileContent`;
 - with content that does not parse, in the format the daemon reads its file in, or
   does not decode into the daemon's configuration: `ErrSnapshotContentInvalid`;
-- of another file than the active configuration file:
+- of another file than the active configuration file, compared as files and not
+  by the spelling of their paths:
   `ErrInvalidSnapshotConfig`, which names both files.
 
 It first saves what is on disk as `<file>.rolled-back-<time>` (mode 0600). When
 that name is taken it adds `-2`, `-3` and so on, so it never replaces a copy. The
-new file is written beside the old one, gets its owner, group, mode and POSIX
-access ACL, and is renamed over it. A file without an access ACL gets none, also
-when its directory has a default ACL. When one of these cannot be kept, the
-rollback stops and the file stays as it is.
+new file is written beside the old one, gets its owner, group, mode and access
+ACL, and is exchanged with it in one step. A file without an access ACL gets
+none, also when its directory has a default ACL. When one of these cannot be
+kept, the rollback stops and the file stays as it is.
+
+The exchange takes the old file to the other name instead of overwriting it, so
+an edit that comes after the read is not lost. Both a rollback and a persisted
+section update then compare the old file with what they read:
+
+- An editor changed or replaced the file before the exchange, or still has it
+  open for writing: the operation completes, the old file stays beside the new
+  one, and the error is `ErrConfigFileChanged` with its name in `SavedAs`.
+- The edit came after the exchange: it is in the configuration file, `SavedAs` is
+  empty. A rollback has then loaded it; a section update has not.
+- Nothing changed: the old file takes the place of the copy (rollback) or is
+  removed (section update).
+
+Both are refused, and change nothing in the configuration file:
+
+- with `ErrConfigFileNotReplaceable` when the system or the file system cannot
+  exchange two files, or the file is itself a mount point, as a single file
+  mounted into a container is. Mount its directory instead;
+- with `ErrConfigFileACL` when the access ACL (the POSIX one on Linux, its own on
+  macOS) cannot be read or set.
+
+Linux and macOS can exchange two files. On any other system a rollback and a
+persisted section update are refused.
+
+After a crash the path names the old file or the new one, whole. The other one
+can stay beside it, as `<file>.rolled-back-<time>` or `<file>.replaced-<time>`,
+each with a `-<n>` when the name was taken. `pkg/config/rollback_cases_test.go` lists each crash
+and each race with what holds then, and has a test for each line.
 
 A snapshot, the copy and the new file are synced, with their directory, before
 the call reports success. When only the sync of the directory after the rename
@@ -165,7 +194,14 @@ zero value when the file had the setting at start. A section that the file added
 is gone when its last setting is.
 
 The heartbeat reporter reads its own copy of its settings, made when it starts. A
-reload or a rollback does not reach a running reporter.
+reload or a rollback does not reach a running reporter. It takes its IDevID
+certificate and the key that signs from that one copy, so they are of one
+identity.
+
+A reload, a rollback and a section update write the daemon's settings under one
+lock. Code that runs beside them reads a setting inside `config.ReadLive` and
+copies what it needs there. The NTP service and the renewal of its certificate
+take one copy for each operation.
 
 `ValidateConfig` before `UpdateConfig` is the intended order.
 

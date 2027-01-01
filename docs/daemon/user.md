@@ -160,7 +160,15 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   `platformd` starts.
 - **`rollback` keeps the owner, group, permissions and access ACL** of the
   configuration file. When it cannot, it stops with an error and leaves the file
-  as it is.
+  as it is. `platformctl config set --persist` does the same.
+- **An edit made while `rollback` or `config set --persist` writes the file is not
+  lost.** The command is done, and returns an error that names the file the edit is in:
+  `<file>.rolled-back-<time>…`, `<file>.replaced-<time>…`, or the configuration
+  file itself when the edit came last. Read it, then decide which one to keep.
+- **Both need a file that can be exchanged.** They are refused on a system other
+  than Linux and macOS, on a file system that cannot exchange two files, and when
+  the configuration file alone is mounted into a container. Mount its
+  directory instead.
 - **`rollback` keeps the current file** beside the configuration file as
   `<file>.rolled-back-<time>`, readable only by the owner. When that name is
   taken it adds `-2`, `-3` and so on, and never replaces an earlier copy. When it

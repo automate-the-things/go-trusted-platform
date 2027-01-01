@@ -427,6 +427,13 @@ func captureWith(store SnapshotStore, reason, actor string, content []byte) (*Sn
 // target with ErrSnapshotContentInvalid. When the current file cannot be read
 // or saved aside, the rollback stops. The file stays as it is in each case.
 //
+// The new file is exchanged with the old one in one step. Where that is not
+// possible the rollback is refused with ErrConfigFileNotReplaceable, and where
+// the access control list of the file cannot be carried over, with
+// ErrConfigFileACL. When another program changed the file meanwhile, the
+// rollback is done and the error is an ErrConfigFileChanged, which says where
+// the change is.
+//
 // The running daemon's *app.App is passed as target and picks up the
 // rolled-back values; a field whose setting the restored file does not have
 // gets the value it had before that setting was loaded.
