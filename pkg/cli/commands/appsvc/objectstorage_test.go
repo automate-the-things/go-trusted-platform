@@ -92,6 +92,69 @@ func TestObjectStorageList_PrintsOneRowPerObject(t *testing.T) {
 	assert.Equal(t, "never", table.Rows[1][5])
 }
 
+// TestObjectStorageList_SaysHowToGetTheNextPage: a table that leaves objects
+// out says so on standard error, with the flag that gives the next page.
+// Standard output holds the listing alone.
+func TestObjectStorageList_SaysHowToGetTheNextPage(t *testing.T) {
+	object := []*platformv1.ObjectSummary{{Key: "docs:a.txt"}}
+	more := &platformv1.ListObjectsResponse{Objects: object, NextCursor: "docs:it's b", HasMore: true}
+	const hint = "more objects follow: repeat the command with --cursor 'docs:it'\\''s b'\n"
+
+	lists := map[string]struct {
+		method string
+		args   []string
+	}{
+		"list":        {platformv1.ObjectStorageService_ListObjects_FullMethodName, []string{"objectstorage", "list"}},
+		"list-by-tag": {platformv1.ObjectStorageService_ListObjectsByTag_FullMethodName, []string{"objectstorage", "list-by-tag", "env", "prod"}},
+		"list-tenant": {platformv1.ObjectStorageService_ListTenantObjects_FullMethodName, []string{"objectstorage", "list-tenant", "acme"}},
+	}
+	for name, list := range lists {
+		for outcome, tc := range map[string]struct {
+			format cli.OutputFormat
+			reply  *platformv1.ListObjectsResponse
+			want   string
+		}{
+			"more":              {cli.OutputFormatTable, more, hint},
+			"more in JSON":      {cli.OutputFormatJSON, more, ""},
+			"more in YAML":      {cli.OutputFormatYAML, more, ""},
+			"last page":         {cli.OutputFormatTable, &platformv1.ListObjectsResponse{Objects: object, NextCursor: "c2"}, ""},
+			"more, no cursor":   {cli.OutputFormatTable, &platformv1.ListObjectsResponse{Objects: object, HasMore: true}, "more objects follow: raise --limit to see them\n"},
+			"nothing was found": {cli.OutputFormatTable, &platformv1.ListObjectsResponse{}, ""},
+		} {
+			t.Run(name+"/"+outcome, func(t *testing.T) {
+				printed := withFakeConn(t, &fakeConn{replies: map[string]proto.Message{list.method: tc.reply}})
+				stderr := captureStderr(t, func() {
+					require.NoError(t, execute(&cli.CommonFlags{OutputFormat: tc.format}, list.args...))
+				})
+				assert.Equal(t, tc.want, stderr)
+				if tc.format == cli.OutputFormatTable {
+					assert.IsType(t, &cli.TableData{}, *printed)
+					return
+				}
+				view, ok := (*printed).(map[string]any)
+				require.True(t, ok, "printed %T", *printed)
+				assert.Equal(t, "docs:it's b", view["next_cursor"])
+				assert.Equal(t, true, view["has_more"])
+			})
+		}
+	}
+}
+
+// captureStderr gives what run writes to standard error.
+func captureStderr(t *testing.T, run func()) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	orig := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = orig }()
+	run()
+	require.NoError(t, file.Close())
+	data, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	return string(data)
+}
+
 func TestErrObjectData(t *testing.T) {
 	assert.Contains(t, ErrObjectData{}.Error(), "--file")
 }
