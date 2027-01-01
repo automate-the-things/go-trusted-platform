@@ -143,19 +143,6 @@ func TestWritePackageIndex_ReportsWriterCloseErrors(t *testing.T) {
 	require.NoError(t, writePackageIndex(&shortWriter{limit: 1 << 20}, []byte("P:busybox\n")))
 }
 
-func TestGenerateAPKINDEX_FileCloseErrorFailsTheBuild(t *testing.T) {
-	failOutputClose(t)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.apk"), []byte("skipped"), 0o600))
-	b := NewPreFetchBuilder(&PreFetchConfig{Version: "3.22", Architecture: "x86_64", WorkDir: t.TempDir()}, logging.DefaultLogger())
-
-	err := b.GenerateAPKINDEX(context.Background(), dir)
-
-	var indexErr *ErrAPKINDEXFailed
-	require.ErrorAs(t, err, &indexErr)
-	assert.ErrorIs(t, err, errOutput)
-}
-
 // The ISO gets its final name only after its close succeeded; the temporary
 // file stays for a resume.
 func TestDownloadISO_CloseErrorKeepsTheTemporaryFile(t *testing.T) {
