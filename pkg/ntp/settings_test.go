@@ -14,7 +14,10 @@
 package ntp
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/netip"
 	"testing"
 	"time"
@@ -83,6 +86,42 @@ func TestService_FollowSettings(t *testing.T) {
 
 	_, err := svc.Status(context.Background())
 	assert.ErrorIs(t, err, ErrDisabled{})
+}
+
+// A restart that failed is tried again at the next update, although the files
+// are unchanged by then, and it uses the mode of the settings of that update.
+func TestService_RetriesAFailedRestartWithTheSettingsOfTheUpdate(t *testing.T) {
+	var log bytes.Buffer
+	runner := newFakeRunner(map[string]fakeResponse{
+		"status":  {Output: "started"},
+		"restart": {Err: errors.New("refused")},
+	})
+	svc := newTestService(t, fullConfig(), &fakeController{}, runner, newMemFS())
+	WithLogger(slog.New(slog.NewTextHandler(&log, nil)))(svc)
+	consume := func(mode Mode) *Config {
+		return &Config{Enabled: true, Mode: mode, Consume: &ConsumeConfig{Upstream: []UpstreamSource{{Address: "203.0.113.1"}}}}
+	}
+	now := consume(ModeConsume)
+	svc.FollowSettings(func() *Config { return now })
+
+	var failed ErrServiceCommandFailed
+	require.ErrorAs(t, svc.Apply(context.Background()), &failed)
+	assert.Equal(t, "restart", failed.Action)
+
+	delete(runner.responses, "restart")
+	runner.calls = nil
+	now = consume(ModeBoth)
+	now.Serve = &ServeConfig{ListenNetworks: []string{"203.0.113.0/24"}}
+	require.NoError(t, svc.Apply(context.Background()))
+	_, restarted := runner.callFor("restart")
+	assert.True(t, restarted, "the restart that was due did not happen")
+	assert.Contains(t, log.String(), "mode="+string(ModeBoth))
+	assert.NotContains(t, log.String(), "mode="+string(ModeConsume))
+
+	runner.calls = nil
+	require.NoError(t, svc.Apply(context.Background()))
+	_, restarted = runner.callFor("restart")
+	assert.False(t, restarted, "chronyd was restarted again with nothing due")
 }
 
 type resolverFunc func() []netip.Addr
