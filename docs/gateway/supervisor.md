@@ -221,8 +221,10 @@ The `tunnels` service in `datapath` sends the routes and rules of the uplinks an
 tunnels to `rib` (`UplinkManager` in `pkg/sdn/tunnel`).
 
 Not implemented: the BGP speaker in `pkg/sdn/bgp` sends `rib` no route.
-`WatchInstalled`, the stream of installed routes, is in the contract and answers
-`Unimplemented`.
+
+`WatchInstalled` streams to a producer which of its routes the kernel holds, and
+each change, a route removed by hand or lost with its link included. `rib` does
+not put such a route back; its producer sends it again.
 
 ### Retention across `rib` failure
 

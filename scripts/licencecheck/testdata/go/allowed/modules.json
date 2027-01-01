@@ -4,4 +4,4 @@
 {"Path": "example.com/apache", "Version": "v1.0.0", "Replace": {"Path": "example.com/apache-fork", "Version": "v1.0.1", "Dir": "testdata/licences/apache"}}
 {"Path": "example.com/dual", "Version": "v2.0.0", "Dir": "testdata/licences/dual"}
 {"Path": "github.com/jeremyhahn/go-first", "Version": "v0.1.0-alpha", "Dir": "testdata/licences/first"}
-{"Path": "example.com/testonly", "Version": "v9.9.9"}
+{"Path": "example.com/testonly", "Version": "v9.9.9", "Dir": "testdata/licences/mit"}

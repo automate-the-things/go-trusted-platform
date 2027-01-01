@@ -221,6 +221,9 @@ type HostRuntime struct {
 	// section with ErrRuntimeMissing, since edge admits no device without
 	// the platform's verdict.
 	EdgeVerifier edge.Verifier
+	// ProvisioningPlatform is the platformd connection behind DHCPAllocator
+	// and EdgeVerifier; Close releases it.
+	ProvisioningPlatform interface{ Close() error }
 	// Inspection builds the backend the inspection section runs. No
 	// production default: nil fails the section with ErrRuntimeMissing.
 	Inspection InspectionBackendFactory
@@ -241,6 +244,10 @@ func (h *HostRuntime) Close() error {
 	if h.AnycastPlatform != nil {
 		errs = append(errs, h.AnycastPlatform.Close())
 		h.AnycastPlatform = nil
+	}
+	if h.ProvisioningPlatform != nil {
+		errs = append(errs, h.ProvisioningPlatform.Close())
+		h.ProvisioningPlatform = nil
 	}
 	if closer, ok := h.RouteOwner.(io.Closer); ok {
 		errs = append(errs, closer.Close())

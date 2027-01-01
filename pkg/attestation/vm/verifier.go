@@ -23,6 +23,7 @@ import (
 	"encoding/pem"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -187,7 +188,7 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 	result.PCRMismatches = pcrMismatches
 	if !pcrsValid {
 		for _, mismatch := range pcrMismatches {
-			result.AddError("PCR " + string(rune('0'+mismatch.Index)) + " mismatch")
+			result.AddError("PCR " + strconv.Itoa(mismatch.Index) + " mismatch")
 		}
 	}
 

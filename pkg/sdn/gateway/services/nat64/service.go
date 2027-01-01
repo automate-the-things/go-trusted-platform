@@ -213,6 +213,10 @@ type Service struct {
 	// generation are stale.
 	flowCookie uint64
 
+	// stopMu lets one Stop run at a time, so a failed one never starts the
+	// reconcile loop again behind one that succeeded.
+	stopMu sync.Mutex
+
 	mu        sync.Mutex
 	active    bool
 	installed []zoneflows.FlowRule
@@ -521,8 +525,12 @@ func (s *Service) stopLoop() {
 // shutdown every gateway datapath service performs on a gateway Stop (the
 // firewall and NAT delete their flows, the runtime its pipeline). What a
 // control process hands to its successor is what it leaves by exiting
-// WITHOUT Stop, which Start adopts.
+// WITHOUT Stop, which Start adopts. While the flows will not go, the service
+// stays active and its reconcile loop runs again.
 func (s *Service) Stop(ctx context.Context) error {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+
 	s.mu.Lock()
 	active := s.active
 	s.mu.Unlock()
@@ -539,6 +547,11 @@ func (s *Service) Stop(ctx context.Context) error {
 
 	if err := s.deps.OVS.DeleteFlowsByCookie(ctx, s.res.bridge, CookieNAT64, CookieMask); err != nil {
 		s.lastErr = &OpError{Op: "delete", Err: err}
+		// An earlier Stop may have removed the flows already; there is then
+		// nothing to reconcile.
+		if s.installed != nil {
+			s.startLoop()
+		}
 		return s.lastErr
 	}
 	s.installed = nil

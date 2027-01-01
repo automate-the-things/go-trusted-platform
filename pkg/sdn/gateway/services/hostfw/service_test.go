@@ -195,6 +195,21 @@ func TestService_ReconcileRollsBack(t *testing.T) {
 		assert.Error(t, svc.Health().LastError)
 		assert.True(t, svc.Health().Installed)
 	})
+	t.Run("rollback puts a missing table back", func(t *testing.T) {
+		applier := &fakeApplier{failApply: map[int]error{1: errors.New("EINVAL")}}
+		inv := &mutableInventory{listeners: []Listener{{Interface: "eth0", Protocol: ProtocolTCP, Port: 8443}}}
+		svc := newService(t, applier, inv, Config{})
+		require.NoError(t, svc.Start(context.Background()))
+
+		applier.present = false
+		inv.listeners = append(inv.listeners, Listener{Interface: "eth0", Protocol: ProtocolUDP, Port: 53})
+		var op *OpError
+		err := svc.Reconcile(context.Background())
+		require.True(t, errors.As(err, &op), "got %v", err)
+		assert.True(t, applier.present, "the rollback installed the previous ruleset")
+		assert.True(t, svc.Health().Installed)
+		assert.ErrorIs(t, svc.Health().LastError, err)
+	})
 	t.Run("rollback fails too", func(t *testing.T) {
 		applier := &fakeApplier{failApply: map[int]error{1: errors.New("EINVAL"), 2: errors.New("EPERM")}}
 		inv := &mutableInventory{listeners: []Listener{{Interface: "eth0", Protocol: ProtocolTCP, Port: 8443}}}

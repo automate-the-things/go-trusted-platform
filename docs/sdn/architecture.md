@@ -260,8 +260,10 @@ assigns a zone address to its OVS port (`zone<VLAN>`). It opens a raw
 `AF_PACKET` socket bound to that port and filtered to the ARP EtherType, sends
 three probes (`DefaultProbeCount`, `DefaultProbeInterval` apart) whose
 sender protocol address is `0.0.0.0`, and listens a second after each. A reply
-or request carrying the probed address from a foreign MAC is a
-`ConflictError` naming both hardware addresses.
+or request carrying the probed address from a foreign MAC, or another host's
+probe for the same address, is a `ConflictError` naming both hardware
+addresses. A probe for an address declared with `WithSharedAddress` is another
+member of the group and no conflict.
 
 ```go
 // ProbeTransport opens probe sessions; the production transport is the raw

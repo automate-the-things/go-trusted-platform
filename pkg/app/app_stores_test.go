@@ -83,6 +83,26 @@ func TestCoverage964c_InitStores(t *testing.T) {
 // foreignFactory is a datastore factory that is not the QuicBaaS one.
 type foreignFactory struct{ datastore.Factory }
 
+// TestPlatformStorage checks that an app without a QuicBaaS client gives an
+// untyped nil, which a caller can compare with nil.
+func TestPlatformStorage(t *testing.T) {
+	var none *quicbaas.Factory
+	for name, factory := range map[string]datastore.Factory{
+		"no factory":           nil,
+		"a foreign factory":    foreignFactory{},
+		"a nil factory":        none,
+		"a factory not opened": &quicbaas.Factory{},
+	} {
+		a := &App{Logger: logging.DefaultLogger(), daoFactory: factory}
+		assert.True(t, a.PlatformStorage() == nil, name)
+	}
+
+	factory, err := quicbaas.NewFactory(quicbaas.TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	a := &App{Logger: logging.DefaultLogger(), daoFactory: factory}
+	assert.Same(t, factory.Client(), a.PlatformStorage())
+}
+
 func TestCoverage964d_FactoryAccessors(t *testing.T) {
 	t.Run("no factory", func(t *testing.T) {
 		a := &App{Logger: logging.DefaultLogger()}

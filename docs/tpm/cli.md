@@ -324,18 +324,20 @@ yesterday fails after a firmware or bootloader change.
 | `delete` | `--index` (**required**), `--password` |
 
 ```bash
-platformctl tpm nvram define --index 0x01000001 --size 256 --attributes AUTHWRITE,AUTHREAD
-platformctl tpm nvram write  --index 0x01000001 --data "hello"
-platformctl tpm nvram read   --index 0x01000001 --hex
-platformctl tpm nvram delete --index 0x01000001
+platformctl tpm nvram define --index 0x01800001 --size 256 --attributes AUTHWRITE,AUTHREAD
+platformctl tpm nvram write  --index 0x01800001 --data "hello"
+platformctl tpm nvram read   --index 0x01800001 --hex
+platformctl tpm nvram delete --index 0x01800001
 ```
 
-`--index` is a `uint32` flag, so hex literals (`0x01000001`) work. The daemon accepts
+`--index` is a `uint32` flag, so hex literals (`0x01800001`) work. The daemon accepts
 `0x01000000`–`0x01FFFFFF`, the whole NV handle range, and refuses any other
-index before the TPM is touched. Inside it, the command's help reserves
-`0x01400000`–`0x017FFFFF` for the platform, `0x01800000`–`0x01BFFFFF` for
-endorsement and `0x01C00000`–`0x01FFFFFF` for TCG-defined indexes such as EK
-certificates; the daemon does not enforce those three.
+index before the TPM is touched. Inside it, TCG's registry gives
+`0x01000000`–`0x013FFFFF` to the TPM's maker, `0x01400000`–`0x017FFFFF` to the
+platform's maker, `0x01800000`–`0x01BFFFFF` to the owner and
+`0x01C00000`–`0x01FFFFFF` to indexes TCG assigns, such as those of EK
+certificates (Registry of Reserved TPM 2.0 Handles and Localities, version 1.2,
+§2.2.2, table 2). Neither the daemon nor the TPM enforces the ranges.
 
 **`eventlog`**
 

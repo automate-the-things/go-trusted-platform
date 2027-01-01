@@ -88,8 +88,14 @@ func NewCertificateInfo(cert *x509.Certificate, now time.Time) *CertificateInfo 
 }
 
 // daysRemaining returns the number of whole days between now and
-// notAfter. Result is negative when notAfter is in the past.
+// notAfter. Result is negative as soon as notAfter is in the past: a
+// certificate that expired less than a day ago gives -1, not the 0 of a
+// certificate on its last valid day.
 func daysRemaining(notAfter, now time.Time) int32 {
 	delta := notAfter.Sub(now)
-	return int32(delta / (24 * time.Hour))
+	days := int32(delta / (24 * time.Hour))
+	if delta < 0 && days == 0 {
+		return -1
+	}
+	return days
 }

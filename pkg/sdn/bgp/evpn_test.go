@@ -1005,6 +1005,151 @@ func TestEVPNManager_MACMobility(t *testing.T) {
 	})
 }
 
+// TestEVPNManager_FailedAdvertisementKeepsTheMACWhereItWas refuses the
+// takeover of a MAC at the speaker: the manager must know afterwards what it
+// knew before, plus what it was told while it waited.
+func TestEVPNManager_FailedAdvertisementKeepsTheMACWhereItWas(t *testing.T) {
+	ctx := context.Background()
+	hostIP := netip.MustParseAddr("198.51.100.10")
+	takeover := &MACIPEntry{MAC: codecHostMAC, IP: hostIP, VNI: codecL2VNI}
+
+	at := func(t *testing.T, f *evpnFixture, want netip.Addr) {
+		t.Helper()
+		vtep, ok := f.manager.RemoteMAC(codecL2VNI, codecHostMAC)
+		require.True(t, ok, "the MAC is still at a remote VTEP")
+		assert.Equal(t, want, vtep)
+	}
+	refuse := func(t *testing.T, f *evpnFixture) {
+		t.Helper()
+		f.speaker.fail(errSpeakerFailed, nil)
+		require.ErrorIs(t, f.manager.AdvertiseMACIP(ctx, takeover), errSpeakerFailed)
+		f.speaker.fail(nil, nil)
+	}
+
+	t.Run("the remote VTEP and its binding stay", func(t *testing.T) {
+		f := newEVPNFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "198.51.100.10", 0))
+		f.notified.take()
+
+		refuse(t, f)
+		at(t, f, vtepB)
+		mac, ok := f.manager.LookupMACForIP(codecL2VNI, hostIP)
+		assert.True(t, ok)
+		assert.Equal(t, codecHostMAC, mac)
+		assert.Empty(t, f.notified.take(), "nothing changed")
+
+		f.receive(withdrawn(remoteMACRoute(vtepB, "198.51.100.10", 0)))
+		gone := f.notified.take()
+		require.Len(t, gone, 1, "the later withdrawal is still reported")
+		assert.True(t, gone[0].IsWithdraw)
+	})
+
+	t.Run("a refused takeover is no move", func(t *testing.T) {
+		f := newEVPNFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "", 0))
+		refuse(t, f)
+		f.receive(remoteMACRoute(vtepC, "", 1))
+		f.receive(remoteMACRoute(vtepC, "198.51.100.10", 1))
+		at(t, f, vtepC)
+		_, ok := f.manager.LookupMACForIP(codecL2VNI, hostIP)
+		assert.True(t, ok, "one move does not freeze the MAC, so its routes are still followed")
+	})
+
+	t.Run("an address bound to another MAC stays bound to it", func(t *testing.T) {
+		f := newEVPNFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		other := net.HardwareAddr{0x02, 0x00, 0x5e, 0x00, 0x02, 0x99}
+		require.NoError(t, f.manager.AdvertiseMACIP(ctx, &MACIPEntry{MAC: other, IP: hostIP, VNI: codecL2VNI}))
+
+		refuse(t, f)
+		mac, ok := f.manager.LookupMACForIP(codecL2VNI, hostIP)
+		assert.True(t, ok)
+		assert.Equal(t, other, mac)
+	})
+
+	t.Run("a takeover refused as a duplicate leaves the MAC at the remote VTEP", func(t *testing.T) {
+		f := newEVPNFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "", 0))
+		f.receive(remoteMACRoute(vtepC, "", 1))
+		require.ErrorIs(t, f.manager.AdvertiseMACIP(ctx, takeover), ErrDampeningActive)
+		at(t, f, vtepC)
+	})
+
+	// during refuses the takeover, and runs change while BGP is asked.
+	during := func(t *testing.T, f *evpnFixture, speaker *gatedSpeaker, change func()) {
+		t.Helper()
+		f.speaker.fail(errSpeakerFailed, nil)
+		speaker.holdNext(true, false)
+		result := make(chan error, 1)
+		go func() { result <- f.manager.AdvertiseMACIP(ctx, takeover) }()
+		<-speaker.entered
+		change()
+		speaker.release <- struct{}{}
+		require.ErrorIs(t, <-result, errSpeakerFailed)
+	}
+
+	t.Run("a withdrawal during the attempt is reported", func(t *testing.T) {
+		f, speaker, view := newGatedFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "198.51.100.10", 0))
+		during(t, f, speaker, func() { f.receive(withdrawn(remoteMACRoute(vtepB, "198.51.100.10", 0))) })
+
+		_, ok := f.manager.RemoteMAC(codecL2VNI, codecHostMAC)
+		assert.False(t, ok)
+		_, ok = f.manager.LookupMACForIP(codecL2VNI, hostIP)
+		assert.False(t, ok)
+		_, ok = view.remoteMAC(codecHostMAC)
+		assert.False(t, ok, "the handlers know the MAC is gone")
+	})
+
+	t.Run("a new remote VTEP during the attempt is reported", func(t *testing.T) {
+		f, speaker, view := newGatedFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "", 0))
+		// The takeover has sequence 1; a tie goes to the lower address, ours.
+		during(t, f, speaker, func() { f.receive(remoteMACRoute(vtepC, "", 1)) })
+
+		at(t, f, vtepC)
+		vtep, ok := view.remoteMAC(codecHostMAC)
+		assert.True(t, ok)
+		assert.Equal(t, vtepC, vtep)
+	})
+
+	t.Run("a remote VTEP that won during the attempt keeps the MAC", func(t *testing.T) {
+		f, speaker, _ := newGatedFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		f.receive(remoteMACRoute(vtepB, "", 0))
+		during(t, f, speaker, func() { f.receive(remoteMACRoute(vtepC, "198.51.100.10", 2)) })
+
+		at(t, f, vtepC)
+		_, ok := f.manager.LookupMACForIP(codecL2VNI, hostIP)
+		assert.True(t, ok, "the winner's binding stays")
+	})
+
+	t.Run("a VNI left during the attempt leaves nothing", func(t *testing.T) {
+		f, speaker, _ := newGatedFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		during(t, f, speaker, func() { require.NoError(t, f.manager.LeaveVNI(ctx, codecL2VNI)) })
+
+		assert.Empty(t, f.manager.macs)
+		assert.Empty(t, f.manager.ipToMAC)
+	})
+
+	t.Run("two refused bindings of one MAC leave nothing", func(t *testing.T) {
+		f, speaker, _ := newGatedFixture(t)
+		require.NoError(t, f.manager.JoinVNI(ctx, codecL2VNI, 0))
+		during(t, f, speaker, func() {
+			require.ErrorIs(t, f.manager.AdvertiseMACIP(ctx, &MACIPEntry{MAC: codecHostMAC, VNI: codecL2VNI}), errSpeakerFailed)
+		})
+
+		assert.Empty(t, f.manager.macs)
+		assert.Empty(t, f.manager.ipToMAC)
+	})
+}
+
 // gatedSpeaker holds the next gated speaker call until the test releases
 // it, so the test can act while the manager waits on BGP.
 type gatedSpeaker struct {

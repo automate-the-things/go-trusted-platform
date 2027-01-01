@@ -13,6 +13,7 @@ go-trusted-platform builds seven binaries, one per directory under `cmd/`:
 | `gatewayd` | Edge gateway daemon | serve, service, version |
 | `platformctl` | CLI operations | firstboot + all operational commands |
 | `platform-initrd` | Initramfs boot | boot, recovery, version |
+| `platform-login` | Login with a hardware key at a node's screen, started by getty; built with `platform-initrd` | none |
 | `pxeboot` | PXE boot server (DHCP, TFTP, HTTP), the entrypoint of its container image | flags only |
 | `deployer-pin` | Captures SSH host keys and pins them against fingerprints the operator verified | flags only |
 | `deploy-agent` | QUIC deploy agent on a deploy target ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)) | flags, and `csr` |
@@ -62,11 +63,13 @@ Every target writes to `bin/`.
 options.
 
 The [trusted-platform-builder](../../build/docker/trusted-platform-builder)
-container images build the platform on [Debian](https://www.debian.org/)
+container images are build environments on [Debian](https://www.debian.org/)
 (`Dockerfile-debian`, glibc) and [Alpine Linux](https://www.alpinelinux.org/)
-(`Dockerfile-alpine`, [musl libc](https://musl.libc.org/)).
-`make docker-builder-load` builds both for amd64 and arm64, and
-`make release-binaries` then copies platformd out of each.
+(`Dockerfile-alpine`, [musl libc](https://musl.libc.org/)): the toolchain and a
+copy of the checkout. `make docker-builder-load` builds both for amd64 and
+arm64 and compiles nothing in them. `make release-binaries` copies platformd
+out of each image's copy of the checkout, so it finds only a platformd that the
+checkout held when the image was built.
 
 ### CI Stage Targets
 

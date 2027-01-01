@@ -302,17 +302,17 @@ func (c *Client) ListPorts(ctx context.Context, bridgeName string) ([]*Port, err
 	for _, portUUID := range bridge.Ports {
 		// Select port by UUID
 		rows, err := c.Select(ctx, portTable, []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", portUUID})}, nil)
-		if isConnectionLoss(err) {
-			// Every later read fails too: a partial list would pass for
-			// the whole one.
+		if err != nil {
+			// A partial list would pass for the whole one.
 			return nil, err
 		}
-		if err != nil || len(rows) == 0 {
+		if len(rows) == 0 {
+			// The port was removed after the bridge was read.
 			continue
 		}
 		port, err := parsePort(rows[0])
 		if err != nil {
-			continue
+			return nil, err
 		}
 		ports = append(ports, port)
 	}
@@ -570,17 +570,7 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.Interfaces = parseUUIDSet(row["interfaces"])
 
 	// Parse trunks
-	if trunksVal, ok := row["trunks"]; ok {
-		if arr, ok := trunksVal.([]interface{}); ok && len(arr) == 2 && arr[0] == "set" {
-			if items, ok := arr[1].([]interface{}); ok {
-				for _, item := range items {
-					if num, ok := item.(float64); ok {
-						port.Trunks = append(port.Trunks, int64(num))
-					}
-				}
-			}
-		}
-	}
+	port.Trunks = parseIntSet(row["trunks"])
 
 	// Parse external_ids
 	port.ExternalIDs = parseMap(row["external_ids"])
@@ -589,6 +579,29 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.OtherConfig = parseMap(row["other_config"])
 
 	return port, nil
+}
+
+// parseIntSet reads an OVSDB column that holds a set of integers. OVSDB sends a
+// set of exactly one element as the bare element (RFC 7047, section 5.1).
+func parseIntSet(value interface{}) []int64 {
+	items := []interface{}{value}
+	if arr, ok := value.([]interface{}); ok {
+		if len(arr) != 2 || arr[0] != "set" {
+			return nil
+		}
+		items, _ = arr[1].([]interface{})
+	}
+
+	var out []int64
+	for _, item := range items {
+		switch num := item.(type) {
+		case float64:
+			out = append(out, int64(num))
+		case int64:
+			out = append(out, num)
+		}
+	}
+	return out
 }
 
 // parseInterface parses an interface row from OVSDB
