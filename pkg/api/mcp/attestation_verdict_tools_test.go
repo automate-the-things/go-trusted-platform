@@ -76,11 +76,23 @@ func TestAttestationVerdictTool_ClampsTheWait(t *testing.T) {
 	p := &verdictPollProvider{mockServiceProvider: newMockServiceProvider(), page: json.RawMessage(`{"cursor":"18f.0"}`)}
 	r := newReportRegistry(t, p)
 
-	for _, wait := range []interface{}{float64(-1), float64(math.MaxUint32) + 1, "not a number"} {
+	for _, wait := range []interface{}{float64(-1), float64(math.MaxUint32) + 1, 1e30, "-5", "99999999999", "2500", nil} {
 		_, err := r.ExecuteTool(context.Background(), "attestation_device_verdicts_poll", map[string]interface{}{"wait_ms": wait})
 		require.NoError(t, err)
 	}
-	assert.Equal(t, []uint32{0, math.MaxUint32, 0}, p.waits)
+	_, err := r.ExecuteTool(context.Background(), "attestation_device_verdicts_poll", map[string]interface{}{})
+	require.NoError(t, err)
+	assert.Equal(t, []uint32{0, math.MaxUint32, math.MaxUint32, 0, math.MaxUint32, 2500, 0, 0}, p.waits)
+}
+
+func TestAttestationVerdictTool_RefusesAWaitThatIsNoWholeNumber(t *testing.T) {
+	for _, wait := range []interface{}{1.5, -1.5, "1.5", "not a number", "", true} {
+		p := &verdictPollProvider{mockServiceProvider: newMockServiceProvider(), page: json.RawMessage(`{"cursor":"18f.0"}`)}
+		r := newReportRegistry(t, p)
+		_, err := r.ExecuteTool(context.Background(), "attestation_device_verdicts_poll", map[string]interface{}{"wait_ms": wait})
+		assert.ErrorContainsf(t, err, "wait_ms", "wait_ms %v", wait)
+		assert.Emptyf(t, p.waits, "wait_ms %v must not reach the service", wait)
+	}
 }
 
 func TestAttestationVerdictTool_ReturnsTheProviderError(t *testing.T) {
