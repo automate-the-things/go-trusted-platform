@@ -236,6 +236,10 @@ func (m *mcpMockDNSService) SaveAndSign(ctx context.Context, zone *dnsentities.Z
 	return nil
 }
 
+func (m *mcpMockDNSService) ChangeZone(context.Context, string, func(*dnsentities.Zone) error) error {
+	return nil
+}
+
 func (m *mcpMockDNSService) SignZone(zone *dnsentities.Zone) error {
 	return nil
 }
