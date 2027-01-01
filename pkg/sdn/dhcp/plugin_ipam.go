@@ -37,6 +37,7 @@ type IPAMPlugin struct {
 	allocator    ipam.Allocator
 	poolID       string
 	leaseStore   *LeaseStore
+	sharedStore  bool // the lease store was given, so its maker closes it
 	defaultLease time.Duration
 	options      DHCPOptions
 	handlers     map[dhcpv4.MessageType]MessageHandler
@@ -59,6 +60,7 @@ func WithLogger(logger *slog.Logger) IPAMPluginOption {
 func WithLeaseStore(ls *LeaseStore) IPAMPluginOption {
 	return func(p *IPAMPlugin) {
 		p.leaseStore = ls
+		p.sharedStore = ls != nil
 	}
 }
 
@@ -86,7 +88,6 @@ func NewIPAMPlugin(allocator ipam.Allocator, poolID string, opts DHCPOptions, pl
 	p := &IPAMPlugin{
 		allocator:    allocator,
 		poolID:       poolID,
-		leaseStore:   NewLeaseStore(),
 		defaultLease: opts.LeaseTime,
 		options:      opts,
 		logger:       slog.Default(),
@@ -95,6 +96,9 @@ func NewIPAMPlugin(allocator ipam.Allocator, poolID string, opts DHCPOptions, pl
 	// Apply options
 	for _, opt := range pluginOpts {
 		opt(p)
+	}
+	if p.leaseStore == nil {
+		p.leaseStore = NewLeaseStore()
 	}
 
 	// Initialize message handlers using map-based dispatch
@@ -609,8 +613,11 @@ func (p *IPAMPlugin) SetOptions(opts DHCPOptions) error {
 
 // Close closes the plugin and releases resources.
 func (p *IPAMPlugin) Close() error {
-	if p.closed.CompareAndSwap(false, true) {
-		return p.leaseStore.Close()
+	if !p.closed.CompareAndSwap(false, true) {
+		return ErrPluginClosed
 	}
-	return ErrPluginClosed
+	if p.sharedStore {
+		return nil
+	}
+	return p.leaseStore.Close()
 }
