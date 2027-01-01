@@ -19,7 +19,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 )
 
 // startReloadableHeartbeat starts the reporter of an App whose file identity
@@ -127,12 +130,40 @@ func TestStartDeviceHeartbeat_ReadsNoSettingAReloadWrites(t *testing.T) {
 	assert.GreaterOrEqual(t, reports.Load(), int32(2))
 }
 
-// describedTPM is an enrolled TPM as far as building a client goes: it has the
-// certificate and a policy digest, and no key signs.
-type describedTPM struct{ anchorTPM }
+// describedTPM is an enrolled TPM as far as building a client goes: it reads
+// certificates and has a policy digest, and no key signs. Like the TPM of
+// go-xkms it reads the running settings of its App, which a reload writes.
+type describedTPM struct {
+	xkmssdk.TrustedPlatformModule
+	app *App
+	nv  map[tpm2.TPMHandle][]byte
+}
 
-func (*describedTPM) PlatformPolicyDigest() (tpm2.TPM2BDigest, error) {
-	return tpm2.TPM2BDigest{}, nil
+func (d *describedTPM) IDevIDCertificate() (*x509.Certificate, error) {
+	idevid := d.app.TPMConfig.IDevID
+	if idevid == nil {
+		return nil, errors.New("no IDevID is configured")
+	}
+	if idevid.CertHandle != 0 {
+		return x509.ParseCertificate(d.nv[tpm2.TPMHandle(idevid.CertHandle)])
+	}
+	attrs, err := xkmssdk.IDevIDAttributesFromConfig(*idevid)
+	if err != nil {
+		return nil, err
+	}
+	return d.app.TPMCertStore.Get(attrs)
+}
+
+func (d *describedTPM) NVRead(attrs *xkmssdk.KeyAttributes, _ uint16) ([]byte, error) {
+	der, ok := d.nv[attrs.TPMAttributes.Handle]
+	if !ok {
+		return nil, errors.New("the NV index is not defined")
+	}
+	return der, nil
+}
+
+func (d *describedTPM) PlatformPolicyDigest() (tpm2.TPM2BDigest, error) {
+	return tpm2.TPM2BDigest{Buffer: []byte{byte(d.app.TPMConfig.PlatformPCR)}}, nil
 }
 
 // describedKeyStore is the platform key store of a describedTPM.
@@ -140,19 +171,31 @@ type describedKeyStore struct{ xkmssdk.PlatformKeyStorer }
 
 func (describedKeyStore) Backend() xkmssdk.TPMKeyBackend { return nil }
 
-// The IDevID identity is described by the settings the reporter was started
-// with too, those in the key's own section included.
-func TestNewHeartbeatClient_KeepsTheIDevIDSettings(t *testing.T) {
+// describedApp is an App with a describedTPM whose certificate store holds the
+// certificate of device-01, the identity of its settings. It returns the store
+// and the certificate of another device, which the store does not hold.
+func describedApp(t *testing.T) (*App, *fakeTPMCertStore, *x509.Certificate) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
+	issuer, store := newTestIssuer(t), newFakeTPMCertStore()
+	store.certs["device-01"] = issuer.issueClient(t, activationSerial, &key.PublicKey)
 	a := &App{
 		Logger:          logging.DefaultLogger(),
-		TPM:             &describedTPM{anchorTPM{idevid: newTestIssuer(t).issueClient(t, activationSerial, &key.PublicKey)}},
 		TPMConfig:       *simulatedIDevIDConfig(),
+		TPMCertStore:    store,
 		CA:              &anchorCA{},
 		PlatformKS:      describedKeyStore{},
 		HeartbeatConfig: &HeartbeatConfig{Enabled: true},
 	}
+	a.TPM = &describedTPM{app: a, nv: map[tpm2.TPMHandle][]byte{}}
+	return a, store, issuer.issueClient(t, "device-02", &key.PublicKey)
+}
+
+// The IDevID identity is described by the settings the reporter was started
+// with too, those in the key's own section included.
+func TestNewHeartbeatClient_KeepsTheIDevIDSettings(t *testing.T) {
+	a, _, _ := describedApp(t)
 	a.TPMConfig.IDevID.ECCConfig = &xkmssdk.ECCConfig{Curve: elliptic.P256().Params().Name}
 
 	settings := a.heartbeatSettings()
@@ -165,4 +208,102 @@ func TestNewHeartbeatClient_KeepsTheIDevIDSettings(t *testing.T) {
 	client, err := a.newHeartbeatClient(settings, "https://127.0.0.1:1")
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
+}
+
+// The certificate and the key of the reporter are of one identity: the one of
+// the settings it was started with, whatever a reload makes the running ones.
+func TestNewHeartbeatClient_CertificateAndKeyAreOfOneIdentity(t *testing.T) {
+	const url = "https://127.0.0.1:1"
+	other := func(a *App) { a.TPMConfig.IDevID.CN = "device-02" }
+
+	t.Run("the running settings name another identity", func(t *testing.T) {
+		a, _, _ := describedApp(t)
+		settings := a.heartbeatSettings()
+		other(a)
+		client, err := a.newHeartbeatClient(settings, url)
+		require.NoError(t, err)
+		require.NoError(t, client.Close())
+	})
+	t.Run("only the other identity has a certificate", func(t *testing.T) {
+		a, store, otherCert := describedApp(t)
+		settings := a.heartbeatSettings()
+		store.certs = map[string]*x509.Certificate{"device-02": otherCert}
+		other(a)
+		_, err := a.newHeartbeatClient(settings, url)
+		assert.ErrorIs(t, err, xkmssdk.ErrTPMStoreCertNotFound)
+	})
+	t.Run("the certificate is in an NV index", func(t *testing.T) {
+		const index = 0x01C90011
+		a, store, otherCert := describedApp(t)
+		a.TPM.(*describedTPM).nv[index] = store.certs["device-01"].Raw
+		a.TPMConfig.IDevID.CertHandle = index
+		settings := a.heartbeatSettings()
+		store.certs = map[string]*x509.Certificate{"device-02": otherCert}
+		a.TPMConfig.IDevID.CertHandle = 0
+		other(a)
+		cert, err := a.idevidCertificateOf(settings.idevid)
+		require.NoError(t, err)
+		assert.Equal(t, activationSerial, cert.Subject.CommonName)
+		client, err := a.newHeartbeatClient(settings, url)
+		require.NoError(t, err)
+		require.NoError(t, client.Close())
+
+		delete(a.TPM.(*describedTPM).nv, index)
+		_, err = a.newHeartbeatClient(settings, url)
+		assert.ErrorContains(t, err, "the NV index is not defined")
+	})
+	t.Run("there is no certificate store", func(t *testing.T) {
+		a, _, _ := describedApp(t)
+		a.TPMCertStore = nil
+		_, err := a.newHeartbeatClient(a.heartbeatSettings(), url)
+		assert.ErrorIs(t, err, ErrTPMCertStoreNotConfigured)
+	})
+	t.Run("no identity is configured", func(t *testing.T) {
+		a, _, _ := describedApp(t)
+		a.TPMConfig.IDevID = nil
+		_, err := a.newHeartbeatClient(a.heartbeatSettings(), url)
+		assert.ErrorIs(t, err, provisioning.ErrMissingCertificate)
+	})
+}
+
+// A reload writes the IDevID and PCR settings while the reporter copies its own
+// and builds its client. The race detector reports a read beside
+// config.ReadLive.
+func TestNewHeartbeatClient_RacesTheReload(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	viper.SetConfigFile(path)
+	a, _, _ := describedApp(t)
+	started := a.heartbeatSettings()
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			client, err := a.newHeartbeatClient(started, "https://127.0.0.1:1")
+			if assert.NoError(t, err) {
+				assert.NoError(t, client.Close())
+			}
+			_ = a.heartbeatSettings()
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	}()
+	for range 20 {
+		for _, content := range []string{
+			"tpm:\n  platform-pcr: 15\n  idevid:\n    cn: device-02\n    cert-handle: 1\n",
+			"tpm:\n  platform-pcr: 16\n",
+		} {
+			assert.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			_, err := config.ReloadFromDisk(a)
+			assert.NoError(t, err)
+		}
+	}
+	close(stop)
+	<-done
+	assert.Equal(t, "device-01", a.TPMConfig.IDevID.CN)
 }

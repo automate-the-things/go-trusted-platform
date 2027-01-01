@@ -22,8 +22,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
@@ -92,14 +94,15 @@ func (app *App) StartDeviceHeartbeat(ctx context.Context) error {
 	// removed or disabled, so turning heartbeat off actually turns it
 	// off — and at most one loop ever exists.
 	app.StopDeviceHeartbeat()
-	if !app.HeartbeatConfig.Active() {
+	settings := app.heartbeatSettings()
+	if !settings.Active() {
 		return nil
 	}
-	if app.ACMEConfig == nil || app.ACMEConfig.Client == nil || app.ACMEConfig.Client.DirectoryURL == "" {
+	if settings.directoryURL == "" {
 		app.Logger.Info("heartbeat: no ACME client configuration; reporter not started")
 		return nil
 	}
-	interval := app.HeartbeatConfig.Interval
+	interval := settings.Interval
 	if interval == 0 {
 		interval = DefaultHeartbeatInterval
 	}
@@ -109,17 +112,13 @@ func (app *App) StartDeviceHeartbeat(ctx context.Context) error {
 	// A half-configured file identity is an operator configuration bug:
 	// refuse startup now, exactly as the section contract promises,
 	// instead of leaving the loop to log the same failure every tick.
-	if (app.HeartbeatConfig.CertFile == "") != (app.HeartbeatConfig.KeyFile == "") {
-		return ErrHeartbeatIdentityIncomplete{
-			CertFile: app.HeartbeatConfig.CertFile,
-			KeyFile:  app.HeartbeatConfig.KeyFile,
-		}
+	if (settings.CertFile == "") != (settings.KeyFile == "") {
+		return ErrHeartbeatIdentityIncomplete{CertFile: settings.CertFile, KeyFile: settings.KeyFile}
 	}
-	serverURL, err := util.ExtractBaseURL(app.ACMEConfig.Client.DirectoryURL)
+	serverURL, err := util.ExtractBaseURL(settings.directoryURL)
 	if err != nil {
 		return &WrappedError{Msg: "heartbeat: failed to extract server URL from ACME directory", Err: err}
 	}
-	settings := app.heartbeatSettings()
 	runCtx, cancel := context.WithCancel(ctx)
 	app.heartbeatCancel = cancel
 	app.Logger.Info("device heartbeat reporter started",
@@ -140,18 +139,30 @@ var newHeartbeatTicker = func(interval time.Duration) (<-chan time.Time, func())
 	return ticker.C, ticker.Stop
 }
 
-// heartbeatSettings is what the reporter reads of the configuration.
+// heartbeatSettings is what the reporter reads of the configuration. idevid
+// describes its TPM identity: the certificate and the key that signs are both
+// taken from it.
 type heartbeatSettings struct {
 	HeartbeatConfig
-	idevid *xkmssdk.IDevIDConfig
+	directoryURL string
+	idevid       *xkmssdk.IDevIDConfig
 }
 
-// heartbeatSettings copies the settings of the reporter. A configuration
-// reload writes into the App's own, so the reporter goroutine must not read
-// those.
+// heartbeatSettings copies the settings of the reporter at one moment. A
+// configuration reload writes into the App's own, so the reporter goroutine must
+// not read those.
 func (app *App) heartbeatSettings() heartbeatSettings {
-	settings := heartbeatSettings{HeartbeatConfig: *app.HeartbeatConfig}
-	if app.TPMConfig.IDevID != nil {
+	var settings heartbeatSettings
+	config.ReadLive(func() {
+		if app.HeartbeatConfig != nil {
+			settings.HeartbeatConfig = *app.HeartbeatConfig
+		}
+		if app.ACMEConfig != nil && app.ACMEConfig.Client != nil {
+			settings.directoryURL = app.ACMEConfig.Client.DirectoryURL
+		}
+		if app.TPMConfig.IDevID == nil {
+			return
+		}
 		idevid := *app.TPMConfig.IDevID
 		if idevid.ECCConfig != nil {
 			ecc := *idevid.ECCConfig
@@ -162,7 +173,7 @@ func (app *App) heartbeatSettings() heartbeatSettings {
 			idevid.RSAConfig = &rsa
 		}
 		settings.idevid = &idevid
-	}
+	})
 	return settings
 }
 
@@ -250,7 +261,10 @@ func (app *App) idevidSignerFor(idevid *xkmssdk.IDevIDConfig, idevidPub crypto.P
 	// Retained as a precondition though the digest is no longer passed to
 	// the attribute builder (go-xkms #355): a TPM that cannot produce it
 	// cannot satisfy the IDevID key's policy either.
-	if _, policyErr := app.TPM.PlatformPolicyDigest(); policyErr != nil {
+	// The TPM reads its PCR settings from the live configuration for it.
+	var policyErr error
+	config.ReadLive(func() { _, policyErr = app.TPM.PlatformPolicyDigest() })
+	if policyErr != nil {
 		return nil, &WrappedError{Msg: "IDevID: platform policy digest unavailable", Err: policyErr}
 	}
 	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*idevid)
@@ -328,6 +342,36 @@ func (app *App) heartbeatServerPool(clientCert *x509.Certificate) (*x509.CertPoo
 	return caPool, nil
 }
 
+// idevidCertificateOf reads the certificate of the IDevID that idevid
+// describes: from the NV index it names, or from the certificate store when it
+// names none. TPM.IDevIDCertificate does the same for the live settings, which a
+// reload can change to those of another identity.
+func (app *App) idevidCertificateOf(idevid *xkmssdk.IDevIDConfig) (*x509.Certificate, error) {
+	if idevid == nil {
+		return nil, provisioning.ErrMissingCertificate
+	}
+	if idevid.CertHandle != 0 {
+		der, err := app.TPM.NVRead(&xkmssdk.KeyAttributes{
+			TPMAttributes: &xkmssdk.TPMAttributes{Handle: tpm2.TPMHandle(idevid.CertHandle)},
+		}, 0)
+		if err != nil {
+			return nil, err
+		}
+		return x509.ParseCertificate(der)
+	}
+	if app.TPMCertStore == nil {
+		return nil, ErrTPMCertStoreNotConfigured
+	}
+	attrs, err := xkmssdk.IDevIDAttributesFromConfig(*idevid)
+	if err != nil {
+		return nil, err
+	}
+	if attrs.Password != nil {
+		defer attrs.Password.Clear()
+	}
+	return app.TPMCertStore.Get(attrs)
+}
+
 // newHeartbeatClient assembles the mTLS provisioning client: a
 // file-based identity when the section configures one, otherwise the
 // node's TPM-backed IDevID, mirroring FetchProfileAndActivate.
@@ -338,7 +382,7 @@ func (app *App) newHeartbeatClient(settings heartbeatSettings, serverURL string)
 	if app.TPM == nil || app.CurrentCA() == nil || app.PlatformKS == nil {
 		return nil, provisioning.ErrMissingCertificate
 	}
-	idevidCert, err := app.TPM.IDevIDCertificate()
+	idevidCert, err := app.idevidCertificateOf(settings.idevid)
 	if err != nil {
 		return nil, &WrappedError{Msg: "heartbeat: IDevID certificate unavailable", Err: err}
 	}
