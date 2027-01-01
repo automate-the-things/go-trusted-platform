@@ -5477,12 +5477,12 @@ jobs:
   # merge_group, main push, schedule and dispatch run, never a pull request.
   # release.yml repeats the double build before it publishes a tag.
   reproducible-build:
-    name: Reproducible build (leg ${{ matrix.leg }})
+    name: Reproducible build (leg ${{ matrix.repro_leg }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     strategy:
       fail-fast: false
       matrix:
-        leg: [a, b]
+        repro_leg: [a, b]   # not `leg`, the integration job's numbers
     needs: [preflight, toolchain]
     if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.docs_push != 'true' }}
     timeout-minutes: 120
@@ -5646,13 +5646,13 @@ jobs:
       - name: Bundle npm for the SDK package
         run: scripts/repro-leg.sh npm-bundle "$RUNNER_TEMP/repro-npm.tar"
 
-      - name: Build the release assets as leg ${{ matrix.leg }}
+      - name: Build the release assets as leg ${{ matrix.repro_leg }}
         env:
-          LEG: ${{ matrix.leg }}
+          LEG: ${{ matrix.repro_leg }}
           VERSION: 0.0.0-repro
           IN_IMAGE_COPY: ${{ runner.temp }}/repro-npm.tar:/repro-npm.tar
           IN_IMAGE_MEMORY: 12g
-          IN_IMAGE_UID: ${{ matrix.leg == 'b' && '10002' || '10001' }}
+          IN_IMAGE_UID: ${{ matrix.repro_leg == 'b' && '10002' || '10001' }}
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" \
             scripts/repro-leg.sh run "$LEG" /repro-npm.tar scripts/release-assets.sh build "$VERSION" > "$RUNNER_TEMP/reproducible-$LEG.tar"
@@ -5660,8 +5660,8 @@ jobs:
       - name: Hand the leg's output to the comparison
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: reproducible-${{ matrix.leg }}
-          path: ${{ runner.temp }}/reproducible-${{ matrix.leg }}.tar
+          name: reproducible-${{ matrix.repro_leg }}
+          path: ${{ runner.temp }}/reproducible-${{ matrix.repro_leg }}.tar
           if-no-files-found: error
           retention-days: 1
 

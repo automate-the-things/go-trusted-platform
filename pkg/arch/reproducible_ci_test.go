@@ -154,15 +154,15 @@ func TestCIBuildsTheReleaseTwiceAndCompares(t *testing.T) {
 	require.True(t, ok, "ci.yml has the %s job", reproBuildJob)
 	var matrix map[string][]string
 	require.NoError(t, build.Strategy.Matrix.Decode(&matrix))
-	require.Equal(t, map[string][]string{"leg": {"a", "b"}}, matrix)
+	require.Equal(t, map[string][]string{"repro_leg": {"a", "b"}}, matrix)
 	require.Empty(t, build.ContinueOnError)
-	leg := requireReproLeg(t, build, `"$LEG"`, "${{ matrix.leg == 'b' && '10002' || '10001' }}")
-	require.Equal(t, "${{ matrix.leg }}", build.Steps[leg].Env["LEG"])
+	leg := requireReproLeg(t, build, `"$LEG"`, "${{ matrix.repro_leg == 'b' && '10002' || '10001' }}")
+	require.Equal(t, "${{ matrix.repro_leg }}", build.Steps[leg].Env["LEG"])
 	upload := -1
 	for i, st := range build.Steps {
 		if strings.HasPrefix(st.Uses, "actions/upload-artifact@") {
 			upload = i
-			require.Equal(t, "reproducible-${{ matrix.leg }}", st.With["name"])
+			require.Equal(t, "reproducible-${{ matrix.repro_leg }}", st.With["name"])
 			require.Equal(t, "error", st.With["if-no-files-found"])
 		}
 	}
