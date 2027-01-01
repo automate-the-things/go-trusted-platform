@@ -3573,9 +3573,8 @@ func (s *SDNService) ovsFlowToPb(ovsFlow *ovs.Flow, bridgeID string) *platformv1
 	return &platformv1.Flow{
 		Id: ovs.FlowIDPrefix + ovsFlow.Cookie,
 		Config: &platformv1.FlowConfig{
-			BridgeId: bridgeID,
-			// The inverse of pbToOvsFlowMod's table mapping.
-			Table:       platformv1.FlowTable(ovsFlow.Table),
+			BridgeId:    bridgeID,
+			Table:       flowTableFromNumber(ovsFlow.Table),
 			Priority:    uint32(ovsFlow.Priority),
 			Match:       ovsMatchToPb(ovsFlow.Match),
 			Actions:     ovsActionsToPb(ovsFlow.Actions),
@@ -3592,7 +3591,10 @@ func (s *SDNService) ovsFlowToPb(ovsFlow *ovs.Flow, bridgeID string) *platformv1
 }
 
 func (s *SDNService) pbToOvsFlowMod(config *platformv1.FlowConfig) (*ovs.FlowMod, error) {
-	table := int(config.GetTable())
+	table, err := flowTableNumber(config.GetTable())
+	if err != nil {
+		return nil, err
+	}
 	match, actions, err := flowConfigToOVSTerms(config, table)
 	if err != nil {
 		return nil, err
