@@ -242,7 +242,7 @@ func TestQEMUOrchestratorStart(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-start")
@@ -304,7 +304,7 @@ func TestQEMUOrchestratorStop(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-stop")
@@ -358,7 +358,7 @@ func TestQEMUOrchestratorSuspendResumeReboot(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-suspend")
@@ -434,7 +434,7 @@ func TestQEMUOrchestratorAttachNetwork(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-attach-network")
@@ -477,7 +477,7 @@ func TestQEMUOrchestratorDetachNetwork(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-detach-network")
@@ -522,7 +522,7 @@ func TestQEMUOrchestratorE2ELifecycle(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-e2e-lifecycle")
@@ -613,7 +613,7 @@ func TestQEMUOrchestratorMultipleInstances(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	instanceCount := 3
@@ -681,7 +681,7 @@ func TestQEMUOrchestratorWithTPM(t *testing.T) {
 	orchestrator := createTestOrchestrator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	profile := createTestDeviceProfile("test-vm-with-tpm")
@@ -732,7 +732,7 @@ func TestQEMUOrchestratorWithTPMNoGeneratorRefused(t *testing.T) {
 	orchestrator := createTestOrchestratorWithoutGenerator(t, workDir)
 	defer orchestrator.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(vtpm.ContextWithTenant(context.Background(), "tenant-a"), testTimeout)
 	defer cancel()
 
 	instance, err := orchestrator.Create(ctx, createTestDeviceProfile("test-vm-no-generator"))
