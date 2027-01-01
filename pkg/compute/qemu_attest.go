@@ -52,10 +52,30 @@ func (o *QEMUOrchestrator) defaultVTPMDevice(socketPath string) (vm.VTPMDevice, 
 	return device, nil
 }
 
+// callerOwnsBundle reports whether the vTPM bundle recorded with the instance
+// belongs to the tenant ctx is bound to. Without a recorded bundle there is no
+// owner to ask for. An owner that cannot be read is not the caller.
+func (o *QEMUOrchestrator) callerOwnsBundle(ctx context.Context, instance *Instance) bool {
+	bundleID := instance.Metadata["vtpm_bundle_id"]
+	if bundleID == "" {
+		return true
+	}
+	if o.vtpmGenerator == nil {
+		o.logger.Warnf("Attestation of VM instance %s refused: no vTPM generator to read the owner of its bundle from", instance.ID)
+		return false
+	}
+	if _, err := o.vtpmGenerator.Get(ctx, bundleID); err != nil {
+		o.logger.Warnf("Attestation of VM instance %s refused: %v", instance.ID, err)
+		return false
+	}
+	return true
+}
+
 // attestSession validates the instance and returns it together with a vTPM
 // attestor device bound to its swtpm socket. The caller owns closing the
-// returned device.
-func (o *QEMUOrchestrator) attestSession(instanceID string) (*qemuInstance, vm.VTPMDevice, error) {
+// returned device. An instance whose bundle is not the caller's is answered
+// like one that does not exist, before its state or its socket is looked at.
+func (o *QEMUOrchestrator) attestSession(ctx context.Context, instanceID string) (*qemuInstance, vm.VTPMDevice, error) {
 	if instanceID == "" {
 		return nil, nil, ErrInvalidInstanceID
 	}
@@ -64,7 +84,7 @@ func (o *QEMUOrchestrator) attestSession(instanceID string) (*qemuInstance, vm.V
 	qemuInst, exists := o.instances[instanceID]
 	o.mu.RUnlock()
 
-	if !exists {
+	if !exists || !o.callerOwnsBundle(ctx, qemuInst.instance) {
 		return nil, nil, ErrInstanceNotFound
 	}
 
@@ -100,7 +120,7 @@ func (o *QEMUOrchestrator) attestSession(instanceID string) (*qemuInstance, vm.V
 // replaced with a platform-generated random nonce and an empty PCR selection
 // defaults to PCRs 0-7 (SHA-256 bank).
 func (o *QEMUOrchestrator) AttestVM(ctx context.Context, instanceID string, nonce []byte, pcrIndices []int) (*VMAttestationReport, error) {
-	qemuInst, device, err := o.attestSession(instanceID)
+	qemuInst, device, err := o.attestSession(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +221,7 @@ func (o *QEMUOrchestrator) VerifyVMAttestation(ctx context.Context, instanceID s
 		}
 	}
 
-	_, device, err := o.attestSession(instanceID)
+	_, device, err := o.attestSession(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
