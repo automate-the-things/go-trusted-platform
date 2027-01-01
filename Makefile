@@ -999,6 +999,23 @@ platform-initrd-debug:
 platform-initrd-static: platform-initrd
 	@echo "platform-initrd-static target is deprecated. Use 'make platform-initrd' instead (already produces static binaries)."
 
+# platform-login is the login program of the terminals at a node's screen. The
+# installation medium takes it from the directory of platform-initrd, so it is
+# built whenever platform-initrd is, for the same architecture.
+.PHONY: platform-login platform-login-arm64
+platform-initrd platform-initrd-debug: platform-login
+platform-initrd-arm64: platform-login-arm64
+## platform-login: Build platform-login, the hardware-key login at a node's screen
+platform-login:
+	CGO_ENABLED=0 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD))platform-login ./cmd/platform-login
+## platform-login-arm64: Cross-compile platform-login for linux/arm64 into bin/aarch64
+platform-login-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD_ARM64))platform-login ./cmd/platform-login
+
 # Cross-compile ARM 64-bit for initrd: same pure-Go build as `platform-initrd`,
 # written to $(ARM64_BIN_DIR) so it never overwrites the native binary.
 .PHONY: platform-initrd-arm64
@@ -5049,9 +5066,11 @@ deps-check:
 # when a dependency's licence is unknown or not on docs/licence-allowlist.json.
 # go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
 # under build/tools-src and the JavaScript SDK's dev packages are build only and
-# fail all the same. Go modules are those that give a package to the build
-# under BUILD_TAGS; their licence files are read from the module cache, so a
-# module not downloaded fails with a `go mod download` hint. Not in any gate.
+# fail all the same. Go modules are the whole build list, a module nothing
+# builds from under BUILD_TAGS included; their licence files are read from the
+# module cache, so a module not downloaded fails with a hint to run
+# `go mod download`, or `go mod download all` for one not in the build (that
+# adds go.sum lines, which `go mod tidy` removes). Not in any gate.
 .PHONY: licence-check
 ## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
 licence-check:

@@ -67,7 +67,7 @@ a `secure.Buffer` directly and also has `Open`, `Size`, `IsAlive` and
 commands pass one in.
 
 A few packages use the SDK `secure` package directly, without
-`MemoryEnclave`: the SSH key readers in `pkg/switch`,
+`MemoryEnclave`: the SSH key readers in `pkg/switch/transport`,
 `pkg/sdn/fabric/nexus` and `pkg/bootstrap/deployer`, `pkg/sdn/ipsec`, and the
 wipes in `pkg/barrier` and the barrier CLI.
 

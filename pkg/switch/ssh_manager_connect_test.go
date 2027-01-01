@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// unconnectableConfig has no SSH key, so NewSSHExecutor rejects it before
+// unconnectableConfig has no SSH key, so openExecutor rejects it before
 // any connection is attempted.
 func unconnectableConfig() *Config {
 	return &Config{Host: "192.0.2.1", Port: 22, User: "admin"}
