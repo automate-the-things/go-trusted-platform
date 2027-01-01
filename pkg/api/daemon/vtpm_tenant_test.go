@@ -76,6 +76,7 @@ type vtpmTenantFixture struct {
 	real    *vtpm.Service
 	service vtpm.VTPMService
 	inner   *probingVTPMService
+	baseDir string
 	archive []byte
 }
 
@@ -121,7 +122,7 @@ func newVTPMTenantFixture(t *testing.T) *vtpmTenantFixture {
 		writeOwnedManifest(t, cfg.BundlePath(id), id, tenant, vtpm.BundleModePreAssigned)
 	}
 	inner := &probingVTPMService{VTPMService: real}
-	fixture := &vtpmTenantFixture{real: real, inner: inner, service: newTenantVTPMService(inner, callSystemTenant)}
+	fixture := &vtpmTenantFixture{real: real, inner: inner, baseDir: cfg.BaseDir, service: newTenantVTPMService(inner, callSystemTenant)}
 
 	var archive bytes.Buffer
 	require.NoError(t, fixture.service.ExportBundle(callerOf(vtpmTenantA)["gRPC"], "vm-a", &archive))

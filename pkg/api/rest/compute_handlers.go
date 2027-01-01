@@ -86,10 +86,12 @@ func NewComputeHandlers(compute platformv1.ComputeServiceServer, guard *ScopeGua
 	}
 }
 
-// RegisterRoutes mounts every compute route behind the scope it requires.
+// RegisterRoutes mounts every compute route behind the scope it requires, with
+// the verified caller bound to the request: the vTPM of a machine belongs to
+// the caller's tenant.
 func (h *ComputeHandlers) RegisterRoutes(router *mux.Router) {
 	for _, route := range h.routes() {
-		router.HandleFunc(computeBasePath+route.path, h.guard.Require(route.scope, route.handler)).Methods(route.method)
+		router.HandleFunc(computeBasePath+route.path, h.guard.requireBound(route.scope, route.handler)).Methods(route.method)
 	}
 	h.logger.Info("Compute REST routes registered")
 }

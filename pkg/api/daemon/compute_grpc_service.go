@@ -364,6 +364,11 @@ func (s *ComputeGRPCService) vmDiskManager() (compute.VMDiskManager, error) {
 }
 
 func vmOpsErrToStatus(err error) error {
+	// A machine with a TPM takes its bundle in the caller's tenant, and a
+	// refusal there is a refusal of the call.
+	if code, refused := vtpmRefusalCode(err); refused {
+		return status.Error(code, err.Error())
+	}
 	switch {
 	case errors.Is(err, compute.ErrInstanceNotFound), errors.Is(err, compute.ErrDiskNotFound):
 		return status.Error(codes.NotFound, err.Error())
