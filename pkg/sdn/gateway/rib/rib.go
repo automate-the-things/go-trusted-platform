@@ -98,12 +98,18 @@ type netlinkOps interface {
 	RuleDel(rule *netlink.Rule) error
 	LinkByName(name string) (netlink.Link, error)
 	LinkByIndex(index int) (netlink.Link, error)
+	// watch subscribes to the kernel's notifications.
+	watch() (kernelWatch, error)
 }
 
 type entry struct {
 	route  Route
 	stale  bool
 	reason string
+	// lost: the kernel dropped the route after rib installed it. rib does not
+	// put it back against whoever removed it; the producer does, by sending
+	// it again.
+	lost bool
 }
 
 type ruleKey struct {
@@ -136,6 +142,19 @@ type RIB struct {
 	installed map[RouteKey]map[int]Producer
 	// rules maps a producer's rule to whether it is stale.
 	rules map[ruleKey]bool
+
+	// notifications is the running watch of the kernel, read by watchers.
+	notifications kernelWatch
+	watchers      sync.WaitGroup
+	// uncompared: a comparison with the kernel's routes is due at compareAt,
+	// and a second one after it if compareAgain is set.
+	uncompared, compareAgain bool
+	compareAt                time.Duration
+
+	feeds     map[*feed]struct{}
+	feedBound int
+	// touched are the routes that may have changed since the last publish.
+	touched map[RouteKey]struct{}
 }
 
 // Config is what a route owner starts from.
@@ -173,7 +192,7 @@ func New(cfg Config) (*RIB, error) {
 	if err != nil {
 		return nil, &ErrKernel{Operation: "open", Subject: "route netlink", Cause: err}
 	}
-	r, err := newRIB(cfg, handle, clk)
+	r, err := newRIB(cfg, kernelHandle{handle}, clk)
 	if err != nil {
 		handle.Close()
 		return nil, err
@@ -205,22 +224,37 @@ func newRIB(cfg Config, nl netlinkOps, clk clock) (*RIB, error) {
 		routes:     map[RouteKey]map[Producer]*entry{},
 		installed:  map[RouteKey]map[int]Producer{},
 		rules:      map[ruleKey]bool{},
+		feeds:      map[*feed]struct{}{},
+		feedBound:  feedQueueBound,
+		touched:    map[RouteKey]struct{}{},
 	}, nil
 }
 
-// Close ends every session and releases the netlink socket. The routes stay
-// in the kernel and the deadlines in the record, for the next rib to enforce.
-// Every later call returns ErrNotStarted.
+// Close ends every session and feed and releases the netlink sockets. The
+// routes stay in the kernel and the deadlines in the record, for the next rib
+// to enforce. Every later call returns ErrNotStarted.
 func (r *RIB) Close() {
+	r.release()
+	r.watchers.Wait()
+}
+
+func (r *RIB) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.started = false
 	clear(r.registered)
+	for f := range r.feeds {
+		r.endFeedLocked(f, ErrNotStarted)
+	}
+	if r.notifications != nil {
+		r.notifications.close()
+		r.notifications = nil
+	}
 	if r.stopTimer != nil {
 		r.stopTimer()
 		r.stopTimer = nil
 	}
-	if h, ok := r.nl.(*netlink.Handle); ok {
+	if h, ok := r.nl.(kernelHandle); ok {
 		h.Close()
 	}
 }
@@ -228,7 +262,8 @@ func (r *RIB) Close() {
 // Start counts every producer that was in sync as lost now, before anything
 // else. It then adopts the kernel's routes and rules by protocol number, each
 // stale until its producer sends it again, and removes those of a producer
-// that is not configured or whose deadline has passed.
+// that is not configured or whose deadline has passed. From here on it watches
+// the kernel for routes that go without its doing.
 func (r *RIB) Start() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -245,14 +280,21 @@ func (r *RIB) Start() error {
 	if err := r.record.save(); err != nil {
 		return err
 	}
+	// Before the first read, so no change falls between the two.
+	watch, err := r.nl.watch()
+	if err != nil {
+		return &ErrKernel{Operation: "watch", Subject: "routes", Cause: err}
+	}
 	if err := r.adoptLocked(); err != nil {
+		watch.close()
 		r.routes = map[RouteKey]map[Producer]*entry{}
 		r.installed = map[RouteKey]map[int]Producer{}
 		r.rules = map[ruleKey]bool{}
 		return err
 	}
-	r.started = true
+	r.started, r.notifications = true, watch
 	r.settleLocked()
+	r.watchers.Go(func() { r.watchKernel(watch) })
 	return nil
 }
 
@@ -285,6 +327,7 @@ func (r *RIB) adoptLocked() error {
 func (r *RIB) Register(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.knownLocked(p); err != nil {
 		return err
 	}
@@ -302,6 +345,7 @@ func (r *RIB) Register(p Producer) error {
 func (r *RIB) Lost(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.knownLocked(p); err != nil {
 		return err
 	}
@@ -309,6 +353,7 @@ func (r *RIB) Lost(p Producer) error {
 		return nil
 	}
 	delete(r.registered, p)
+	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
 	r.markStaleLocked(p)
 	r.record.lose(p, r.clock.now())
 	r.settleLocked()
@@ -320,10 +365,12 @@ func (r *RIB) Lost(p Producer) error {
 func (r *RIB) Stopped(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.knownLocked(p); err != nil {
 		return err
 	}
 	delete(r.registered, p)
+	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
 	r.markStaleLocked(p)
 	err := r.removeStaleLocked(p)
 	if err == nil {
@@ -337,9 +384,10 @@ func (r *RIB) Stopped(p Producer) error {
 }
 
 func (r *RIB) markStaleLocked(p Producer) {
-	for _, held := range r.routes {
+	for key, held := range r.routes {
 		if e, ok := held[p]; ok {
 			e.stale = true
+			r.touchLocked(key)
 		}
 	}
 	for key := range r.rules {
@@ -373,10 +421,12 @@ func (r *RIB) enforceLocked(now time.Duration) bool {
 }
 
 // settleLocked ends every change of the record: it enforces the deadlines
-// that have passed, writes the record and waits for the next deadline.
+// that have passed, runs a comparison with the kernel that is due, writes the
+// record and waits for whichever comes next.
 func (r *RIB) settleLocked() {
 	now := r.clock.now()
 	done := r.enforceLocked(now)
+	done = r.compareDueLocked(now) && done
 	if err := r.record.save(); err != nil {
 		done = false
 		r.logger.Error("rib: retention record not written, trying again", slog.Any("error", err))
@@ -391,6 +441,9 @@ func (r *RIB) settleLocked() {
 			wait, due = min(wait, e.deadline-now), true
 		}
 	}
+	if r.uncompared && r.compareAt > now {
+		wait, due = min(wait, r.compareAt-now), true
+	}
 	if due {
 		r.stopTimer = r.clock.after(wait, r.wake)
 	}
@@ -400,6 +453,7 @@ func (r *RIB) settleLocked() {
 func (r *RIB) wake() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if r.started {
 		r.settleLocked()
 	}
@@ -423,6 +477,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.registeredLocked(p); err != nil {
 		return nil, err
 	}
@@ -466,6 +521,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.registeredLocked(p); err != nil {
 		return err
 	}
@@ -483,6 +539,7 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 func (r *RIB) EndOfSync(p Producer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
 	if err := r.registeredLocked(p); err != nil {
 		return err
 	}
@@ -501,20 +558,7 @@ func (r *RIB) ListRoutes() ([]RouteStatus, error) {
 	if !r.started {
 		return nil, ErrNotStarted
 	}
-	var out []RouteStatus
-	for key, held := range r.routes {
-		for p := range held {
-			out = append(out, r.statusLocked(key, p))
-		}
-	}
-	slices.SortFunc(out, func(a, b RouteStatus) int {
-		return cmp.Or(
-			cmp.Compare(a.Route.Table, b.Route.Table),
-			a.Route.Prefix.Addr().Compare(b.Route.Prefix.Addr()),
-			cmp.Compare(a.Route.Prefix.Bits(), b.Route.Prefix.Bits()),
-			cmp.Compare(a.metric(), b.metric()))
-	})
-	return out, nil
+	return r.statusesLocked(""), nil
 }
 
 func (s RouteStatus) metric() int { return s.Producer.distance(s.Route.Internal) }
@@ -563,9 +607,13 @@ func (r *RIB) candidatesLocked(key RouteKey) []Producer {
 // reconcileLocked installs the best route of key the kernel takes, then
 // removes rib's others: the new route is there before the old one goes.
 func (r *RIB) reconcileLocked(key RouteKey, kernel *kernelView) error {
+	r.touchLocked(key)
 	winner := -1
 	for _, p := range r.candidatesLocked(key) {
 		e := r.routes[key][p]
+		if e.lost {
+			continue
+		}
 		metric := p.distance(e.route.Internal)
 		if winner >= 0 {
 			e.reason = "a route with a lower distance is installed"
@@ -758,19 +806,33 @@ type kernelView struct {
 
 // holdsOnly reports whether every route at key is the producer's own.
 func (v *kernelView) holdsOnly(key kernelKey, p Producer) (bool, error) {
-	if v.routes == nil {
-		routes, err := v.rib.dumpRoutes()
-		if err != nil {
-			return false, err
-		}
-		v.routes = make(map[kernelKey][]int, len(routes))
-		for i := range routes {
-			k := kernelKey{RouteKey: RouteKey{Table: routes[i].Table, Prefix: prefixOf(&routes[i])}, metric: routes[i].Priority}
-			v.routes[k] = append(v.routes[k], int(routes[i].Protocol))
-		}
+	if err := v.read(); err != nil {
+		return false, err
 	}
 	held := v.routes[key]
 	return len(held) > 0 && !slices.ContainsFunc(held, func(protocol int) bool { return protocol != p.protocol() }), nil
+}
+
+// holds reports whether one of the routes at key is the producer's. The view
+// must have been read.
+func (v *kernelView) holds(key kernelKey, p Producer) bool {
+	return slices.Contains(v.routes[key], p.protocol())
+}
+
+func (v *kernelView) read() error {
+	if v.routes != nil {
+		return nil
+	}
+	routes, err := v.rib.dumpRoutes()
+	if err != nil {
+		return err
+	}
+	v.routes = make(map[kernelKey][]int, len(routes))
+	for i := range routes {
+		k := kernelKey{RouteKey: RouteKey{Table: routes[i].Table, Prefix: prefixOf(&routes[i])}, metric: routes[i].Priority}
+		v.routes[k] = append(v.routes[k], int(routes[i].Protocol))
+	}
+	return nil
 }
 
 func (r *RIB) dumpRoutes() ([]netlink.Route, error) {

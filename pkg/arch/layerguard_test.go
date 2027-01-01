@@ -238,8 +238,9 @@ var skipDirs = map[string]bool{
 	"vendor":       true,
 }
 
-// moduleRoot resolves the module root from this file's location
-// (pkg/arch/layerguard_test.go) and verifies go.mod is present.
+// moduleRoot resolves the module root as ../.. of the working directory,
+// which go test sets to the package directory (pkg/arch), and verifies
+// go.mod is present.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 

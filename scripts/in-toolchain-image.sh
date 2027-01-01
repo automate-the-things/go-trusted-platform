@@ -63,6 +63,10 @@
 # exist once the checkout is in (e.g. /src), and must not be under /tmp, whose
 # tmpfs hides what is copied before start. Unset, nothing more is copied.
 #
+# IN_IMAGE_UID (default 10001, the image's user) is the uid and gid the
+# container runs as and the checkout belongs to: one leg of the double build
+# (scripts/repro-leg.sh) takes another. It is never root's, nor a system user's.
+#
 # The container is named go-trusted-platform-ci-tc-<pid>-<random>, under the
 # prefix scripts/reap-stale-ci-stacks.sh reaps, and is removed on every exit.
 # v4 (ci-template v1.29.4 and v1.29.5, Company Agent rulings 261(c) and
@@ -208,7 +212,11 @@ if [ -n "$copy" ]; then
   fi
 fi
 
-uid=10001
+uid=${IN_IMAGE_UID:-10001}
+if ! [[ $uid =~ ^[1-9][0-9]{3,8}$ ]]; then
+  echo "IN_IMAGE_UID must be a uid of 1000 or more: $uid" >&2
+  exit 2
+fi
 name="go-trusted-platform-ci-tc-$$-${RANDOM}"
 args=(
   --name "$name"

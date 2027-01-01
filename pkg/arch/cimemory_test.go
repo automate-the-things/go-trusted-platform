@@ -292,6 +292,23 @@ func dockerCreateCall(t *testing.T, calls []string) string {
 	return ""
 }
 
+// TestToolchainScriptRunsAsTheCallersUID: IN_IMAGE_UID gives one leg of the
+// double build (#3451) another user; the default is the image's own, and root
+// and the system users are refused.
+func TestToolchainScriptRunsAsTheCallersUID(t *testing.T) {
+	for uid, want := range map[string]string{"": "10001:10001", "10002": "10002:10002"} {
+		_, calls, err := runToolchainScript(t, "IN_IMAGE_UID="+uid)
+		require.NoError(t, err)
+		require.Contains(t, dockerCreateCall(t, calls), "--user "+want+" ")
+	}
+	for _, uid := range []string{"0", "00", "999", "-1", "10001:0", "root"} {
+		out, calls, err := runToolchainScript(t, "IN_IMAGE_UID="+uid)
+		require.Error(t, err, uid)
+		require.Contains(t, out, "IN_IMAGE_UID must be a uid of 1000 or more")
+		require.Empty(t, calls, "no container starts as %s", uid)
+	}
+}
+
 func TestCIContainersHaveAMemoryLimit(t *testing.T) {
 	for _, finding := range ciMemoryFindings(readCIMemoryWorkflow(t)) {
 		t.Error(finding)

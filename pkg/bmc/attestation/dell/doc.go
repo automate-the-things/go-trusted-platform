@@ -11,5 +11,5 @@
 // iDRAC9 firmware 4.40.40.00 or newer. This stub currently returns
 // [attestation.ErrNotImplemented] for every method and exists only so
 // the dispatcher can route Dell hardware to a backend of the correct
-// type. See docs/architecture/bmc-attestation.md Phase 2.
+// type. See docs/architecture/bmc-attestation.md.
 package dell

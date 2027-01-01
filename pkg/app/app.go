@@ -1438,6 +1438,21 @@ func (app *App) DAOFactory() datastore.Factory {
 	return app.daoFactory
 }
 
+// PlatformStorage returns the QuicBaaS storage client behind the datastore
+// factory, or nil when the app has no QuicBaaS factory or the factory has no
+// client.
+func (app *App) PlatformStorage() quicbaas.Storage {
+	factory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	client := factory.Client()
+	if client == nil {
+		return nil
+	}
+	return client
+}
+
 // QuicBaaSSDKClient returns the go-quicbaas SDK client for direct SDK access.
 // This provides access to all 28 QuicBaaS services via the unified SDK interface.
 // Returns nil if the DAO factory is not initialized or is not a QuicBaaS factory.

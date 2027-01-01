@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"google.golang.org/grpc/status"
 )
@@ -152,6 +153,13 @@ var ErrIPAMAllocationFailed = &GatewayError{
 var ErrNetworkZoneNameRequired = &GatewayError{
 	Code:    "NETWORK_ZONE_NAME_REQUIRED",
 	Message: "zone name is required",
+}
+
+// errNetworkZoneOffsetInvalid indicates a zone offset outside an environment
+// block.
+var errNetworkZoneOffsetInvalid = &GatewayError{
+	Code:    "NETWORK_ZONE_OFFSET_INVALID",
+	Message: "zone offset must be between 0 and 99",
 }
 
 // =============================================================================
@@ -944,9 +952,13 @@ func (r *ToolRegistry) executeGatewayZoneCreate(ctx context.Context, args map[st
 	if name == "" {
 		return nil, ErrNetworkZoneNameRequired
 	}
+	offset, err := getZoneOffset(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &NetworkZoneCreateRequest{
 		Name:             name,
-		Offset:           uint8(getInt(args, "offset")),
+		Offset:           offset,
 		PortClasses:      getStringSlice(args, "port_classes"),
 		InternetIngress:  getBool(args, "internet_ingress"),
 		IsolateFrom:      getStringSlice(args, "isolate_from"),
@@ -969,8 +981,12 @@ func (r *ToolRegistry) executeGatewayZoneUpdate(ctx context.Context, args map[st
 	if name == "" {
 		return nil, ErrNetworkZoneNameRequired
 	}
+	offset, err := getZoneOffset(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &NetworkZoneUpdateRequest{
-		Offset:           uint8(getInt(args, "offset")),
+		Offset:           offset,
 		PortClasses:      getStringSlice(args, "port_classes"),
 		InternetIngress:  getBool(args, "internet_ingress"),
 		IsolateFrom:      getStringSlice(args, "isolate_from"),
@@ -986,6 +1002,16 @@ func (r *ToolRegistry) executeGatewayZoneUpdate(ctx context.Context, args map[st
 		return nil, err
 	}
 	return marshalResult(result)
+}
+
+// getZoneOffset reads the offset argument. A number outside an environment
+// block is refused as given, not cut to the width of an offset.
+func getZoneOffset(args map[string]interface{}) (uint8, error) {
+	n := getInt64(args, "offset")
+	if n < 0 || n > int64(zone.MaxOffset) {
+		return 0, errNetworkZoneOffsetInvalid
+	}
+	return uint8(n), nil
 }
 
 // getZonePaths reads an allow_to argument: a list of {zone, services}

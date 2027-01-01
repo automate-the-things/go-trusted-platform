@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
+
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 )
 
@@ -36,6 +38,25 @@ type getSecretsClient struct {
 
 func (f *getSecretsClient) Get(_ context.Context, _ string, _ ...secretsclient.GetOption) (*secretsclient.Secret, error) {
 	return f.secret, nil
+}
+
+// TestGetSecret_StoredThroughGRPC checks a secret gRPC stored is not read back
+// empty.
+func TestGetSecret_StoredThroughGRPC(t *testing.T) {
+	stored := []byte{0, 1, 2, 255}
+	h := newParityTestHandlers(nil, &getSecretsClient{secret: &secretsclient.Secret{
+		Path: "db/password",
+		Data: map[string]interface{}{"_raw": base64.StdEncoding.EncodeToString(stored)},
+	}})
+
+	w := httptest.NewRecorder()
+	h.GetSecret(w, parityRequest(t, http.MethodGet, "/api/v1/kms/secrets/db/password", "db/password", nil))
+
+	var got SecretResponse
+	decodeEnvelope(t, w, &got)
+	if w.Code != http.StatusOK || string(got.Value) != string(stored) {
+		t.Fatalf("answer = %d %q, want 200 and the stored bytes %q", w.Code, got.Value, stored)
+	}
 }
 
 func TestGetSecret_ReturnsStoredBytes(t *testing.T) {
@@ -75,6 +96,62 @@ func TestGetSecret_MalformedStoredValue(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+// versionSecretsClient answers GetVersion with fixed raw data, the stored data
+// map still encoded, as the quicbaas Secrets client returns it.
+type versionSecretsClient struct {
+	secretsclient.Client
+
+	data []byte
+}
+
+func (f *versionSecretsClient) GetVersion(_ context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: f.data}, nil
+}
+
+func getSecretVersion(t *testing.T, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	h := newParityTestHandlers(nil, &versionSecretsClient{data: data})
+	r := parityRequest(t, http.MethodGet, "/api/v1/kms/secrets/db/password/versions/2", "db/password", nil)
+	r = mux.SetURLVars(r, map[string]string{"name": "db/password", "version": "2"})
+	w := httptest.NewRecorder()
+	h.GetSecretVersion(w, r)
+	return w
+}
+
+// TestGetSecretVersion_RotatedToJSON checks a rotation to bytes that are JSON,
+// but no data map with a value, reads back as those bytes. The daemon's
+// TestRESTSecrets_VersionStoredByEachTransport covers what each transport
+// writes.
+func TestGetSecretVersion_RotatedToJSON(t *testing.T) {
+	for _, stored := range []string{`{"user":"db"}`, "null", "[1]"} {
+		t.Run(stored, func(t *testing.T) {
+			w := getSecretVersion(t, []byte(stored))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+			}
+			var got SecretVersionResponse
+			decodeEnvelope(t, w, &got)
+			if string(got.Value) != stored {
+				t.Fatalf("value = %q, want the stored bytes %q", got.Value, stored)
+			}
+		})
+	}
+}
+
+func TestGetSecretVersion_MalformedStoredData(t *testing.T) {
+	for name, data := range map[string]string{
+		"value not base64": `{"value":"not base64!"}`,
+		"raw not base64":   `{"_raw":"not base64!"}`,
+		"value not bytes":  `{"value":7}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if w := getSecretVersion(t, []byte(data)); w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500 (body: %s)", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

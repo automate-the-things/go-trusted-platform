@@ -63,18 +63,24 @@
 //
 // # Example Usage
 //
-//	config := &network.AuthConfig{
-//	    QuarantineVLAN:   1,
-//	    BridgeName:       "br0",
-//	    ReattestInterval: 24 * time.Hour,
-//	}
-//
-//	service, err := network.NewNetworkAuthService(config,
+//	service := network.NewNetworkAuthService(
 //	    network.WithLogger(logger),
-//	    network.WithPolicyEngine(policyEngine),
+//	    network.WithFlowManager(flowManager),
 //	    network.WithAttestationVerifier(verifier),
 //	)
-//	if err != nil {
+//	defer service.Close()
+//
+//	config := &network.AuthConfig{
+//	    QuarantineVLAN: 1,
+//	    ProductionVLAN: 100,
+//	    BridgeName:     "br0",
+//	    Reattest: &network.ReattestConfig{
+//	        Enabled:            true,
+//	        Interval:           24 * time.Hour,
+//	        AttestationTimeout: 30 * time.Second,
+//	    },
+//	}
+//	if err := service.Initialize(ctx, config); err != nil {
 //	    return err
 //	}
 //

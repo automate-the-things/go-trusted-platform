@@ -236,7 +236,7 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 		}
 	}
 
-	cmds := createLAGCommands(lag.PortChannelID, memberPorts, lag.LACPMode, lag.MCLAG)
+	cmds := createLAGCommands(lag.PortChannelID, memberPorts, lag.LACPMode, lag.LACPRate, lag.MCLAG)
 	return d.executeBatch(ctx, cmds, "EnsureLAG")
 }
 

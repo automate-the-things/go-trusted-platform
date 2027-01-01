@@ -293,9 +293,13 @@ func (lm *LifecycleManager) Close() error {
 		return nil
 	}
 
+	lm.mu.RLock()
+	totalEvents, activeWorkloads := len(lm.events), len(lm.activeWorkloads)
+	lm.mu.RUnlock()
+
 	lm.logger.Info("lifecycle manager closed",
-		"total_events", len(lm.events),
-		"active_workloads", len(lm.activeWorkloads),
+		"total_events", totalEvents,
+		"active_workloads", activeWorkloads,
 	)
 
 	return nil

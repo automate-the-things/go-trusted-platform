@@ -179,14 +179,18 @@ func TestEdgeP2PSettingRefused(t *testing.T) {
 	_, has := reflect.TypeOf(gateway.EdgeConfig{}).FieldByName("P2PEnabled")
 	assert.False(t, has, "gateway.EdgeConfig still has P2PEnabled")
 
-	v := viper.New()
-	v.SetConfigType("yaml")
-	require.NoError(t, v.ReadConfig(strings.NewReader("gateway:\n  enabled: true\n  edge:\n    p2p: true\n")))
-	_, err := commands.LoadServeConfig(v)
-	var unknown *config.ErrUnknownConfigKeys
-	require.ErrorAs(t, err, &unknown)
-	require.Len(t, unknown.Keys, 1)
-	assert.Equal(t, "gateway.edge.p2p", unknown.Keys[0].Path)
+	for _, value := range []string{" true", " null", ""} {
+		t.Run("value="+value, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(strings.NewReader("gateway:\n  enabled: true\n  edge:\n    p2p:"+value+"\n")))
+			_, err := commands.LoadServeConfig(v)
+			var unknown *config.ErrUnknownConfigKeys
+			require.ErrorAs(t, err, &unknown)
+			require.Len(t, unknown.Keys, 1)
+			assert.Equal(t, "gateway.edge.p2p", unknown.Keys[0].Path)
+		})
+	}
 }
 
 // TestDHTIPAMBackendRefused: the dht IPAM backend name is gone; a DHCP server

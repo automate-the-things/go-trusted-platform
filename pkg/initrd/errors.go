@@ -13,37 +13,17 @@
 
 package initrd
 
-import "fmt"
+import (
+	"fmt"
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
-type MessageError struct {
-	Msg string
-}
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+)
 
-// Error implements the error interface.
-func (e *MessageError) Error() string {
-	return e.Msg
-}
+// MessageError is the shared error that carries a message and no cause.
+type MessageError = common.MessageError
 
-// WrappedError wraps an underlying cause with a contextual message while
-// preserving errors.Is / errors.As matching through Unwrap. It replaces
-// inline formatted-error constructions that wrap another error.
-type WrappedError struct {
-	Msg string
-	Err error
-}
-
-// Error implements the error interface.
-func (e *WrappedError) Error() string {
-	return e.Msg + ": " + e.Err.Error()
-}
-
-// Unwrap returns the wrapped cause.
-func (e *WrappedError) Unwrap() error {
-	return e.Err
-}
+// WrappedError is the shared error that puts a message before its cause.
+type WrappedError = common.WrappedError
 
 // CommandError pairs a failed external command's underlying error with the
 // command's combined output.

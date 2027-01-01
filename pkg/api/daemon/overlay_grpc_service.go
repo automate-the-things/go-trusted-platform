@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -59,6 +60,40 @@ type OverlayService struct {
 
 	controller OverlayControllerInterface
 	mu         sync.RWMutex
+}
+
+// overlayErrorCodes gives the status code of each error by which the overlay
+// controller refuses a call.
+var overlayErrorCodes = []struct {
+	err  error
+	code codes.Code
+}{
+	{overlay.ErrControllerNotRunning, codes.Unavailable},
+	{overlay.ErrVTEPNotFound, codes.NotFound},
+	{overlay.ErrVNINotFound, codes.NotFound},
+	{overlay.ErrMACNotFound, codes.NotFound},
+	{overlay.ErrVNIAlreadyExists, codes.AlreadyExists},
+	{overlay.ErrVNIOutOfRange, codes.InvalidArgument},
+	{overlay.ErrVLANOutOfRange, codes.InvalidArgument},
+}
+
+// overlayCallError answers a failed controller call with the status code that
+// belongs to its error, and with Internal when the error is not the caller's.
+func overlayCallError(msg string, err error) error {
+	for _, known := range overlayErrorCodes {
+		if errors.Is(err, known.err) {
+			return status.Errorf(known.code, "%s: %v", msg, err)
+		}
+	}
+	var (
+		invalidVNI *overlay.ErrInvalidVNI
+		invalidMAC *overlay.ErrInvalidMAC
+		outsideEnv overlay.ErrVNIOutsideEnvironment
+	)
+	if errors.As(err, &invalidVNI) || errors.As(err, &invalidMAC) || errors.As(err, &outsideEnv) {
+		return status.Errorf(codes.InvalidArgument, "%s: %v", msg, err)
+	}
+	return status.Errorf(codes.Internal, "%s: %v", msg, err)
 }
 
 // OverlayServiceOption is a functional option for configuring the OverlayService.
@@ -114,7 +149,7 @@ func (s *OverlayService) ListVTEPs(ctx context.Context, req *platformv1.ListVTEP
 
 	vteps, err := s.controller.ListVTEPs(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list VTEPs: %v", err)
+		return nil, overlayCallError("failed to list VTEPs", err)
 	}
 
 	// Get VNIs to build a map of which VNIs each VTEP participates in
@@ -161,7 +196,7 @@ func (s *OverlayService) GetVTEP(ctx context.Context, req *platformv1.GetVTEPReq
 	// List all VTEPs and find by node ID
 	vteps, err := s.controller.ListVTEPs(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list VTEPs: %v", err)
+		return nil, overlayCallError("failed to list VTEPs", err)
 	}
 
 	// Build VNI list for the requested VTEP from state
@@ -223,7 +258,7 @@ func (s *OverlayService) CreateVNI(ctx context.Context, req *platformv1.CreateVN
 	}
 
 	if err := s.controller.AddVNI(ctx, vniConfig); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to create VNI: %v", err)
+		return nil, overlayCallError("failed to create VNI", err)
 	}
 
 	// Retrieve the created VNI info
@@ -270,7 +305,7 @@ func (s *OverlayService) DeleteVNI(ctx context.Context, req *platformv1.DeleteVN
 	}
 
 	if err := s.controller.RemoveVNI(ctx, req.GetVni()); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to delete VNI: %v", err)
+		return nil, overlayCallError("failed to delete VNI", err)
 	}
 
 	return &platformv1.DeleteVNIResponse{
@@ -296,7 +331,7 @@ func (s *OverlayService) ListVNIs(ctx context.Context, req *platformv1.ListVNIsR
 
 	vnis, err := s.controller.ListVNIs(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list VNIs: %v", err)
+		return nil, overlayCallError("failed to list VNIs", err)
 	}
 
 	result := make([]*platformv1.VNI, 0, len(vnis))
@@ -449,7 +484,7 @@ func (s *OverlayService) ForgetMAC(ctx context.Context, req *platformv1.ForgetMA
 	}
 
 	if err := s.controller.ForgetMAC(ctx, mac, req.GetVni()); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to forget MAC: %v", err)
+		return nil, overlayCallError("failed to forget MAC", err)
 	}
 
 	return &platformv1.ForgetMACResponse{

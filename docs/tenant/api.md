@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -71,6 +71,23 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 
 A stored word that is neither class is shown as no class.
+
+**VRF.** Every reply that carries a tenant (create, list, get, `by-name`, update)
+shows the tenant's VRF when it has one: the VRF's name, such as `vrf-t1`, and its
+L3VNI, the number that names it in the network plan:
+
+| Transport | Field | Value | Tenant with no VRF |
+|---|---|---|---|
+| gRPC / Unix, QUIC | `Tenant.vrf` (field 18) | `TenantVRF`: `name` (field 1), `l3vni` (field 2) | message not set |
+| REST, daemon server and web service | `vrf` | `{name, l3vni}` | field left out |
+| MCP | `vrf` | `{name, l3vni}` | field left out |
+
+The platform assigns the VRF when it creates the tenant; no request takes one. A
+delete releases it, and a later tenant can get the same name and number. A tenant
+shows no VRF when it was created without a network plan or before the daemon gave
+VRFs, and when the daemon has no network plan now
+([engineering.md](engineering.md) §9). The VRF is a record: no bridge, overlay or
+gateway is configured from it yet, so it does not separate the tenant's traffic.
 
 **Asking for a class at creation.** A create request may name one class; one that
 names none makes a tenant with no class. No update takes a class.
@@ -429,7 +446,7 @@ status differs for four causes.
 | `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
 | `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
-| `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
+| `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed`, `ErrVRFOperationFailed` | `Internal` | `0x04` | 500 | 500 |
 | `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
 | The scope or the tenant binding refuses | `PermissionDenied` | `0x07` | 403 | 403 |
 | Credentials missing or invalid | `Unauthenticated` | `0x03` | 401 | 401 |
@@ -514,16 +531,21 @@ invitation service (`ErrInvitationNotConfigured`).
 The tools are in `pkg/api/mcp/tenant_tools.go`. The result is one JSON object in
 the `CallToolResult` text. A failure is a tool error (`isError: true`) whose text
 is the error. The SDK MCP transport (`sdk/go/transport/mcp/tenant.go`) consumes
-exactly these shapes. An integer argument may be a decimal string.
+exactly these shapes. An integer argument may be a decimal string. The `limit`
+and `offset` of `tenant_list`, the quota limits, `amount`, `threshold` and
+`shares` are whole numbers from 0: a negative number, a fraction, text or a
+number too large for the field is refused by an error that names the argument,
+before the service is called.
 
 Shared shapes:
 
 - **tenant** — `{id, name, display_name, state, created_at, updated_at,
   compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels`,
-  `annotations` and `isolation_class` when set. `state` is one of `created`,
+  `annotations`, `isolation_class` and `vrf` when set. `state` is one of `created`,
   `active`, `suspended`, `deleting`, `deleted`. `isolation_class` is
   `shared-network` or `dedicated-cluster`, and is left out for a tenant that has
-  no class. Times are RFC 3339.
+  no class. `vrf` is `{name, l3vni}`, and is left out for a tenant that has no VRF
+  (§2). Times are RFC 3339.
 - **compute** — `{max_vms, max_containers, max_vcpus, max_memory_mb}`.
 - **network** — `{max_bridges, max_ports, max_bandwidth_mbps}`.
 - **storage** — `{max_volumes_gb, max_snapshots}`.
@@ -533,7 +555,7 @@ Shared shapes:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
+| `tenant_list` | `limit` (0 means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
 | `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |

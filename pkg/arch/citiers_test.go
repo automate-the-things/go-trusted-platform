@@ -361,6 +361,8 @@ var docsPushScopedJobs = map[string]bool{
 	"integration-distribute": true,
 	"integration":            true,
 	"fips":                   true,
+	"reproducible-build":     true,
+	"reproducible-compare":   true,
 }
 
 // mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge

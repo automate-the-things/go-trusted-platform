@@ -98,11 +98,11 @@ the two switches. It does not configure the vPC domain or its keepalive.
 | `port-channel-id` | int | yes | — | NX-OS port-channel number |
 | `mclag` | bool | no | `false` | Multi-chassis LAG: the Nexus driver adds `vpc <port-channel-id>` |
 | `lacp-mode` | string | no | empty | Channel-group mode, passed to the switch as written (`active`, `passive`); empty sends no mode |
-| `lacp-rate` | string | no | empty | Parsed, but the Nexus driver does not read it |
+| `lacp-rate` | string | no | empty | How often the other end is asked to send its link check: `fast` (every second) or `normal` (every 30 seconds). The Nexus driver sets it on each member port (`lacp rate`) before the port joins the group; empty leaves the switch's own rate. It has an effect only with `lacp-mode` `active` or `passive`: a group without LACP has no link check |
 | `esi` | string | no | empty | Ethernet Segment Identifier; parsed, but the Nexus driver does not read it |
 
 The Nexus driver creates a port-channel that is missing and leaves one that exists as it is, so a changed
-member list is not applied to an existing port-channel.
+member list, mode or rate is not applied to an existing port-channel.
 
 ## `ports[]`
 
@@ -122,7 +122,7 @@ member list is not applied to an existing port-channel.
 |-----------|-------|
 | No switches; duplicate switch ID; switch without `id`, `vendor` or `mgmt-ip` | `ErrInvalidFabricConfig` |
 | Peer naming an undeclared switch | `ErrUnknownSwitch` |
-| Peer without `switch-a`, `switch-b` or peer-link ports; LAG without ID, members or port-channel ID | `ErrInvalidFabricConfig` |
+| Peer without `switch-a`, `switch-b` or peer-link ports; LAG without ID, members or port-channel ID, or with an unknown `lacp-rate` | `ErrInvalidFabricConfig` |
 | Port without `switch-id` or `port` | `ErrInvalidPortRef` |
 | Port on an undeclared switch | `ErrUnknownSwitch` |
 | Unknown class | `ErrUnknownPortClass` |

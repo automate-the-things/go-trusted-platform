@@ -63,11 +63,13 @@ Every target writes to `bin/`.
 options.
 
 The [trusted-platform-builder](../../build/docker/trusted-platform-builder)
-container images build the platform on [Debian](https://www.debian.org/)
+container images are build environments on [Debian](https://www.debian.org/)
 (`Dockerfile-debian`, glibc) and [Alpine Linux](https://www.alpinelinux.org/)
-(`Dockerfile-alpine`, [musl libc](https://musl.libc.org/)).
-`make docker-builder-load` builds both for amd64 and arm64, and
-`make release-binaries` then copies platformd out of each.
+(`Dockerfile-alpine`, [musl libc](https://musl.libc.org/)): the toolchain and a
+copy of the checkout. `make docker-builder-load` builds both for amd64 and
+arm64 and compiles nothing in them. `make release-binaries` copies platformd
+out of each image's copy of the checkout, so it finds only a platformd that the
+checkout held when the image was built.
 
 ### CI Stage Targets
 

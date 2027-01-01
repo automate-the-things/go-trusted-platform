@@ -144,9 +144,15 @@ kept on disk, is in [Configuration](engineering.md#configuration).
 Sign CSR replaces step 2's key generation: it certifies a key the KMS already
 holds, for code signing only ([api.md](api.md) §2).
 
-Renewal is `issuance.Renew`, on every transport: revoke the old certificate and
-keep its key name, rotate the key to new material, remove the old certificate
-from the store, issue on the rotated key.
+Renewal is `issuance.Renew`, on every transport, one at a time for a common
+name: refuse a certificate that is revoked (the CA's memory and its stored
+records are both asked) or is no longer the one in the store,
+rotate the key to new material under its name, remove the old certificate from
+the store, issue on the rotated key, and revoke the old certificate last. If
+the issue fails, the old certificate goes back into the store unrevoked. If the
+revoke fails, the renewal fails. The old certificate then goes back only when it
+is known not to be revoked and the CA could revoke the new one; otherwise the
+store keeps the new one.
 
 ## Revocation
 

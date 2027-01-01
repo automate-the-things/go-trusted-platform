@@ -14,6 +14,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -31,7 +33,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vrf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
@@ -333,7 +337,7 @@ func TestPlatformTenantManager_WiresVRFAllocator(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sdk := newVRFTestSDK()
-			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "system-tenant", cfg)
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, nil, "system-tenant", cfg)
 			require.NotNil(t, mgr)
 
 			// The caller's tenant does not decide where the record is kept.
@@ -370,6 +374,82 @@ func TestPlatformTenantManager_WiresVRFAllocator(t *testing.T) {
 	}
 }
 
+// vrfTestClaims decides its writes over the records of a vrfTestKV, as the
+// embedded node does.
+type vrfTestClaims struct{ kv *vrfTestKV }
+
+func (c vrfTestClaims) Create(ctx context.Context, _ string, id uint64, data []byte) (bool, error) {
+	tenantID := sdktransport.TenantFromContext(ctx)
+	records := c.kv.byTenant[tenantID]
+	if records == nil {
+		records = map[uint64][]byte{}
+		c.kv.byTenant[tenantID] = records
+	}
+	if _, taken := records[id]; taken {
+		return false, nil
+	}
+	records[id] = data
+	return true, nil
+}
+
+func (c vrfTestClaims) CompareAndDelete(ctx context.Context, _ string, id uint64, expected []byte) (bool, error) {
+	tenantID := sdktransport.TenantFromContext(ctx)
+	stored, ok := c.kv.byTenant[tenantID][id]
+	if !ok || !bytes.Equal(stored, expected) {
+		return false, nil
+	}
+	delete(c.kv.byTenant[tenantID], id)
+	return true, nil
+}
+
+// With the embedded store's conditional writes, a VRF record another daemon
+// wrote is neither replaced nor removed.
+func TestVRFKVClient_ClaimsDecideTheWrites(t *testing.T) {
+	ctx := sdktransport.ContextWithTenant(context.Background(), "caller-tenant")
+	sdk := newVRFTestSDK()
+	c := vrfKVClient{sdk: sdk, claims: vrfTestClaims{kv: sdk.kv}, systemTenant: "system-tenant"}
+	assert.Empty(t, qbiam.TenantFromContext(c.scoped(qbiam.ContextWithTenant(ctx, "caller-tenant"))),
+		"the embedded service keeps the records in the platform's keyspace")
+
+	created, err := c.Create(ctx, "vrf", 1, []byte("theirs"))
+	require.NoError(t, err)
+	assert.True(t, created)
+	created, err = c.Create(ctx, "vrf", 1, []byte("ours"))
+	require.NoError(t, err)
+	assert.False(t, created)
+	deleted, err := c.CompareAndDelete(ctx, "vrf", 1, []byte("ours"))
+	require.NoError(t, err)
+	assert.False(t, deleted)
+	assert.Equal(t, map[string]map[uint64][]byte{"system-tenant": {1: []byte("theirs")}}, sdk.kv.byTenant)
+	deleted, err = c.CompareAndDelete(ctx, "vrf", 1, []byte("theirs"))
+	require.NoError(t, err)
+	assert.True(t, deleted)
+}
+
+// The allocator the daemon builds uses the claims it is given: with a store
+// that refuses every create, no tenant gets a VRF.
+func TestTenantNetworkIdentity_AttachesThroughTheClaims(t *testing.T) {
+	cfg := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}
+	sdk := newVRFTestSDK()
+	network, err := tenantNetworkIdentity(sdk, refusingVRFClaims{}, "system-tenant", cfg)
+	require.NoError(t, err)
+	_, err = network.Attach(context.Background(), "tenant-a")
+	var contended vrf.ErrContended
+	require.ErrorAs(t, err, &contended)
+	assert.Empty(t, sdk.kv.byTenant["system-tenant"])
+}
+
+type refusingVRFClaims struct{ vrfClaims }
+
+func (refusingVRFClaims) Create(context.Context, string, uint64, []byte) (bool, error) {
+	return false, nil
+}
+
+func TestEmbeddedVRFClaims_NilWithoutAnEmbeddedServer(t *testing.T) {
+	assert.True(t, embeddedVRFClaims(nil) == nil, "a nil interface, not a typed nil")
+	assert.True(t, embeddedVRFClaims(&platformquicbaas.Factory{}) == nil, "a nil interface, not a typed nil")
+}
+
 func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
 	for name, cfg := range map[string]*sdn.Config{
 		"no sdn section": nil,
@@ -378,11 +458,11 @@ func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sdk := newVRFTestSDK()
-			network, err := tenantNetworkIdentity(sdk, "system-tenant", cfg)
+			network, err := tenantNetworkIdentity(sdk, nil, "system-tenant", cfg)
 			require.NoError(t, err)
 			require.True(t, network == nil, "a nil interface, not a typed nil")
 
-			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "system-tenant", cfg)
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, nil, "system-tenant", cfg)
 			require.NotNil(t, mgr)
 			created, err := mgr.CreateTenant(context.Background(), &tenant.CreateTenantRequest{Name: "acme"})
 			require.NoError(t, err)
@@ -394,7 +474,7 @@ func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
 
 func TestPlatformTenantManager_BadNetworkPlanServesNoTenants(t *testing.T) {
 	cfg := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{{Zone: "no-such-zone", VLAN: 50}}}}
-	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), nil, "system-tenant", cfg))
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), nil, nil, "system-tenant", cfg))
 }
 
 func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
@@ -402,16 +482,16 @@ func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
 	// plan without a platform tenant serves no tenants.
 	planned := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}
 	sdk := newVRFTestSDK()
-	network, err := tenantNetworkIdentity(sdk, "", planned)
+	network, err := tenantNetworkIdentity(sdk, nil, "", planned)
 	require.ErrorIs(t, err, errPlatformTenantUnknown)
 	assert.Nil(t, network)
-	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "", planned))
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, nil, "", planned))
 
 	// Without a plan there are no records to keep.
-	network, err = tenantNetworkIdentity(sdk, "", nil)
+	network, err = tenantNetworkIdentity(sdk, nil, "", nil)
 	require.NoError(t, err)
 	assert.Nil(t, network)
-	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "", nil))
+	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, nil, "", nil))
 }
 
 func TestTenantNetworkPlan_RefusesZonesThatDoNotValidate(t *testing.T) {

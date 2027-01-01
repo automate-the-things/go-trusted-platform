@@ -280,11 +280,13 @@ func TestIPMIClient_GetSensors_GetSDRFailureStopsIteration(t *testing.T) {
 	c := oemTestClient(sdrSession(chain, map[byte][]byte{0x10: {30}}))
 
 	got, err := c.GetSensors(context.Background())
-	if err != nil {
-		t.Fatalf("GetSensors: %v", err)
+	var read ErrSensorRead
+	var completion ErrCompletionCode
+	if !errors.As(err, &read) || !errors.As(err, &completion) || completion.Code != 0xCB {
+		t.Fatalf("GetSensors error = %v, want ErrSensorRead with completion code 0xCB", err)
 	}
-	if len(got) != 1 || got[0].Name != "CPU Temp" || got[0].Value != 30 {
-		t.Fatalf("GetSensors = %+v, want only the record read before the failure", got)
+	if len(got) != 0 {
+		t.Fatalf("GetSensors = %+v, want no part of the repository beside the error", got)
 	}
 }
 

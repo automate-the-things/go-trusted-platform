@@ -15,7 +15,6 @@ package main
 
 import (
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -192,18 +191,6 @@ func (b *DaemonBinding) GetServiceStatus(serviceType string) (map[string]interfa
 // It accepts both short names (e.g., "tpm") and full enum names
 // (e.g., "SERVICE_TYPE_TPM").
 func parseServiceType(input string) (platformv1.ServiceType, error) {
-	upper := strings.ToUpper(input)
-
-	// Try full enum name first.
-	if val, ok := platformv1.ServiceType_value[upper]; ok {
-		return platformv1.ServiceType(val), nil
-	}
-
-	// Try with SERVICE_TYPE_ prefix.
-	prefixed := "SERVICE_TYPE_" + upper
-	if val, ok := platformv1.ServiceType_value[prefixed]; ok {
-		return platformv1.ServiceType(val), nil
-	}
-
-	return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED, &InvalidServiceTypeError{Input: input}
+	return parseEnum[platformv1.ServiceType](input, platformv1.ServiceType_value, "SERVICE_TYPE_",
+		&InvalidServiceTypeError{Input: input})
 }

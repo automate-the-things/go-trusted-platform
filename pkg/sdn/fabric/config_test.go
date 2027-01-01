@@ -15,6 +15,7 @@ package fabric
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -165,6 +166,34 @@ func TestLAGConfig_Validate(t *testing.T) {
 	} {
 		var target ErrInvalidFabricConfig
 		require.True(t, errors.As(c.Validate(), &target), "%+v", c)
+	}
+}
+
+// TestLAG_UnknownRateRefused proves that the check of the configuration
+// refuses an LACP rate the switches do not have, naming the group and the
+// rate, and accepts the two they have and none.
+func TestLAG_UnknownRateRefused(t *testing.T) {
+	withRate := func(rate string) *FabricConfig {
+		return &FabricConfig{
+			Switches: []SwitchConfig{{ID: "a", Vendor: "cisco-nexus", MgmtIP: "192.0.2.1"}},
+			LAGs: []LAGConfig{{
+				ID:            "lag-01",
+				PortChannelID: 1,
+				Members:       []PortRef{{SwitchID: "a", Port: "p"}},
+				LACPRate:      rate,
+			}},
+		}
+	}
+	for _, rate := range []string{"", "fast", "normal"} {
+		require.NoError(t, withRate(rate).Validate(), "rate %q", rate)
+	}
+	for _, rate := range []string{"slow", "Fast", " fast", "fast\nshutdown"} {
+		err := withRate(rate).Validate()
+		var target ErrInvalidFabricConfig
+		require.ErrorAs(t, err, &target, "rate %q", rate)
+		require.Contains(t, target.Reason, "lag-01")
+		require.Contains(t, target.Reason, "lacp-rate")
+		require.Contains(t, target.Reason, strconv.Quote(rate))
 	}
 }
 

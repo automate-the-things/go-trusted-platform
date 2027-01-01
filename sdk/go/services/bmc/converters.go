@@ -15,11 +15,9 @@ package bmc
 
 import (
 	"strings"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // Proto-to-domain enum maps
@@ -307,8 +305,8 @@ func provisioningStatusFromProto(p *platformv1.BMCProvisionStatusResponse) *Prov
 	return &ProvisioningStatus{
 		State:     ProvisioningStateFromProto(p.Status),
 		Message:   p.Message,
-		StartedAt: timestampToTime(p.StartedAt),
-		UpdatedAt: timestampToTime(p.UpdatedAt),
+		StartedAt: common.TimestampToTime(p.StartedAt),
+		UpdatedAt: common.TimestampToTime(p.UpdatedAt),
 	}
 }
 
@@ -321,8 +319,8 @@ func certificateInfoFromProto(p *platformv1.BMCGetWebCertificateResponse) *Certi
 		Subject:                 p.Subject,
 		Issuer:                  p.Issuer,
 		SerialNumber:            p.SerialNumber,
-		NotBefore:               timestampToTime(p.NotBefore),
-		NotAfter:                timestampToTime(p.NotAfter),
+		NotBefore:               common.TimestampToTime(p.NotBefore),
+		NotAfter:                common.TimestampToTime(p.NotAfter),
 		DaysRemaining:           p.DaysRemaining,
 		SubjectAlternativeNames: p.SubjectAlternativeNames,
 		Fingerprint:             p.Fingerprint,
@@ -369,14 +367,6 @@ func userToProto(u *User) *platformv1.BMCUser {
 	}
 }
 
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
-}
-
 // =============================================================================
 // Enrollment converters
 // =============================================================================
@@ -414,11 +404,11 @@ func factoryCertMetaFromProto(p *platformv1.BMCFactoryCertMeta) FactoryCertMeta 
 		Subject:      p.Subject,
 		Issuer:       p.Issuer,
 		SerialNumber: p.SerialNumber,
-		NotBefore:    timestampToTime(p.NotBefore),
-		NotAfter:     timestampToTime(p.NotAfter),
+		NotBefore:    common.TimestampToTime(p.NotBefore),
+		NotAfter:     common.TimestampToTime(p.NotAfter),
 		SPKISHA256:   p.SpkiSha256,
 		SHA256:       p.Sha256,
-		CapturedAt:   timestampToTime(p.CapturedAt),
+		CapturedAt:   common.TimestampToTime(p.CapturedAt),
 	}
 }
 

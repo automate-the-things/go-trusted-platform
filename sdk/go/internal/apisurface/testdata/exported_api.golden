@@ -1579,6 +1579,7 @@ sdk/go/services/common.Pagination.Page field uint32
 sdk/go/services/common.Pagination.PageSize field uint32
 sdk/go/services/common.Pagination.SortBy field string
 sdk/go/services/common.Pagination.WithSort method (*Pagination) func(string, bool) *Pagination
+sdk/go/services/common.TimestampToTime func(*timestamppb.Timestamp) time.Time
 sdk/go/services/compute.AttestContainerParams type struct
 sdk/go/services/compute.AttestContainerParams.ID field string
 sdk/go/services/compute.AttestContainerParams.Nonce field []byte

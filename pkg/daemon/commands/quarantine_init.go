@@ -256,7 +256,7 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 
 	// The port decision is the evidence engine's sdn_port policy (#2612),
 	// with the policy store as the engine's source.
-	decider, err := newSDNPortDecider(context.Background(), platformStorage(a))
+	decider, err := newSDNPortDecider(context.Background(), a.PlatformStorage())
 	if err != nil {
 		slogger.Error("sdn policy: port decider unavailable, flow policy not initialized",
 			slog.String("error", err.Error()))
@@ -304,16 +304,6 @@ func newSDNPortDecider(ctx context.Context, storage quicbaas.Storage) (*policy.O
 		return nil, err
 	}
 	return policy.NewPortDecider(ctx, store)
-}
-
-// platformStorage is the app's platform store, or nil when the app has no
-// QuicBaaS DAO factory (the policy store lives only there).
-func platformStorage(a *app.App) quicbaas.Storage {
-	factory, ok := a.DAOFactory().(*quicbaas.Factory)
-	if !ok || factory == nil || factory.Client() == nil {
-		return nil
-	}
-	return factory.Client()
 }
 
 // newSharedZoneFlowManager builds the zone flow manager initSDNPolicy

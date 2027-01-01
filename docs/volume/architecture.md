@@ -4,8 +4,8 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [user.md](user.md).
 
-The row is `volume` in [docs/SPEC.md](../SPEC.md), issue #92. Its plan, with
-the open owner questions, is [docs/plans/92.md](../plans/92.md). This folder
+The row is `volume` in [docs/SPEC.md](../SPEC.md), issue #92. Its plan is
+[docs/plans/92.md](../plans/92.md). This folder
 has no `cli.md` or `api.md`: the platform has no volume verb and no volume
 capability on any transport.
 

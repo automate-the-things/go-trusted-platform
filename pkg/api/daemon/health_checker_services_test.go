@@ -141,7 +141,7 @@ func TestSDNServiceHealthChecker_AdditionalCoverage(t *testing.T) {
 
 // TestCAServiceHealthChecker_AdditionalCoverage tests additional CA paths.
 func TestCAServiceHealthChecker_AdditionalCoverage(t *testing.T) {
-	t.Run("Check returns healthy with nil root cert (no error)", func(t *testing.T) {
+	t.Run("Check returns degraded with nil root cert (no error)", func(t *testing.T) {
 		ca := &healthCheckerMockCA{
 			initialized: true,
 			identity:    "test-ca",
@@ -152,9 +152,9 @@ func TestCAServiceHealthChecker_AdditionalCoverage(t *testing.T) {
 		checker := &CAServiceHealthChecker{service: service}
 		result := checker.Check(context.Background())
 
-		// With nil root cert and no error, should be healthy
-		if result.Status != health.StatusHealthy {
-			t.Errorf("Status = %v, want StatusHealthy", result.Status)
+		// An initialised CA without a root certificate is not healthy
+		if result.Status != health.StatusDegraded {
+			t.Errorf("Status = %v, want StatusDegraded", result.Status)
 		}
 	})
 }

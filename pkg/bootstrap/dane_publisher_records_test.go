@@ -15,6 +15,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"reflect"
 	"testing"
@@ -183,6 +184,44 @@ func TestPublishRecords_RenewalKeepsOneRecord(t *testing.T) {
 	}
 	if renewed := stored(); !reflect.DeepEqual(first, renewed) {
 		t.Fatalf("the renewal changed the TLSA records: had %d, now %d", len(first), len(renewed))
+	}
+}
+
+// A renewal under a new CA adds the record of that CA beside the one the zone
+// holds. Copies of a record stored earlier become one when it is published
+// again, and publishing a record the zone holds keeps the serial.
+func TestPublishForCertificate_NewCAAddsItsRecord(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestDNSService()
+	zone := &entities.Zone{Name: "example.com."}
+	zone.RecordSet.SOARecord.Serial = 7
+	svc.zones[zone.Name] = zone
+	publisher := NewDANEPublisher(svc, testDANEConfig(false), daneTestLogger())
+	leaf := testCert(t, "host.example.com", false)
+	publish := func(ca *x509.Certificate, want int) {
+		t.Helper()
+		if err := publisher.PublishForCertificate(ctx, leaf, ca, "host.example.com", 443, zone.Name); err != nil {
+			t.Fatalf("PublishForCertificate: %v", err)
+		}
+		if got := len(zone.RecordSet.TLSARecords); got != want {
+			t.Fatalf("TLSA records = %d, want %d", got, want)
+		}
+	}
+
+	oldCA, newCA := testCert(t, "Old CA", true), testCert(t, "New CA", true)
+	publish(oldCA, 1)
+	held := zone.RecordSet.TLSARecords[0]
+	first, second := *held, *held
+	zone.SetTLSARecords([]*entities.TLSARecord{held, &first, &second})
+
+	publish(oldCA, 1)
+	if serial := zone.RecordSet.SOARecord.Serial; serial != 7 {
+		t.Errorf("serial = %d after the same record was published again, want 7", serial)
+	}
+	publish(newCA, 2)
+	records := zone.RecordSet.TLSARecords
+	if !records[0].SameAssociation(held) || records[1].SameAssociation(held) {
+		t.Errorf("records = %+v, %+v; want the old CA's, then the new CA's", *records[0], *records[1])
 	}
 }
 

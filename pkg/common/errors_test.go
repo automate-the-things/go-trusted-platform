@@ -42,6 +42,12 @@ func TestCov964TypedErrorMessagesAndUnwrap(t *testing.T) {
 			wantCause: cov964Cause,
 		},
 		{
+			name:      "command output error appends the output",
+			err:       &CommandOutputError{Msg: "mkfs failed", Err: cov964Cause, Detail: " (no space)"},
+			wantMsg:   "mkfs failed: cov964 cause (no space)",
+			wantCause: cov964Cause,
+		},
+		{
 			name:      "malformed secret value with decode cause",
 			err:       ErrMalformedSecretValue{Type: "string", Err: cov964Cause},
 			wantMsg:   "stored secret value is not base64 text: cov964 cause",

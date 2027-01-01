@@ -261,3 +261,207 @@ func TestAllocator_ReadDuringDetach_KeepsOtherTenants(t *testing.T) {
 		})
 	}
 }
+
+// hookClient runs afterList once, after its first List call, so a test can
+// place the work of another daemon between one daemon's read and its write.
+type hookClient struct {
+	*fakeClient
+	afterList func()
+}
+
+func (h *hookClient) List(ctx context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
+	out, next, err := h.fakeClient.List(ctx, entityType, pageSize, pageToken)
+	if hook := h.afterList; hook != nil {
+		h.afterList = nil
+		hook()
+	}
+	return out, next, err
+}
+
+// daemonAllocator returns the allocator of one daemon over client.
+func daemonAllocator(t *testing.T, p *netplan.Plan, client vrf.Client) *vrf.Allocator {
+	t.Helper()
+	st, err := vrf.NewStore(client)
+	require.NoError(t, err)
+	a, err := vrf.NewAllocator(p, st)
+	require.NoError(t, err)
+	return a
+}
+
+// TestAllocator_TwoAllocatorsOneStore_DistinctNumbers attaches a tenant on
+// each of two daemons that both read the records before either writes one.
+func TestAllocator_TwoAllocatorsOneStore_DistinctNumbers(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	store.putRecord(t, p, "tenant-old", 1)
+
+	var bothRead, done sync.WaitGroup
+	bothRead.Add(2)
+	got := make([]vrf.VRF, 2)
+	errs := make([]error, 2)
+	for i := range got {
+		a := daemonAllocator(t, p, &hookClient{fakeClient: store, afterList: func() {
+			bothRead.Done()
+			bothRead.Wait()
+		}})
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			got[i], errs[i] = a.Attach(ctx, fmt.Sprintf("tenant-%d", i))
+		}()
+	}
+	done.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	assert.ElementsMatch(t, []uint32{2, 3}, []uint32{got[0].Number, got[1].Number})
+	reader := newAllocator(t, p, store)
+	for i, want := range got {
+		stored, err := reader.Get(ctx, fmt.Sprintf("tenant-%d", i))
+		require.NoError(t, err)
+		assert.Equal(t, want, stored)
+	}
+	old, err := reader.Get(ctx, "tenant-old")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), old.Number, "a record that was there keeps its number")
+}
+
+// TestAllocator_TwoAllocatorsOneTenant_OneVRF attaches one tenant on two
+// daemons that chose different numbers, because a number was freed between
+// their reads.
+func TestAllocator_TwoAllocatorsOneTenant_OneVRF(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	store.putRecord(t, p, "tenant-gone", 1)
+	first := newAllocator(t, p, store)
+
+	var lower vrf.VRF
+	second := daemonAllocator(t, p, &hookClient{fakeClient: store, afterList: func() {
+		require.NoError(t, first.Detach(ctx, "tenant-gone"))
+		var err error
+		lower, err = first.Attach(ctx, "tenant-a")
+		require.NoError(t, err)
+	}})
+	v, err := second.Attach(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), lower.Number)
+	assert.Equal(t, lower, v, "both daemons answer the lower number")
+	assert.Equal(t, 1, store.count(), "the tenant has one record")
+}
+
+// TestAllocator_TwoAllocatorsOneTenant_LowerNumberStays attaches one tenant
+// on two daemons, where the other daemon created the higher number.
+func TestAllocator_TwoAllocatorsOneTenant_LowerNumberStays(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	a := daemonAllocator(t, p, &hookClient{fakeClient: store, afterList: func() {
+		store.putRecord(t, p, "tenant-a", 2)
+	}})
+	v, err := a.Attach(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), v.Number)
+	assert.Equal(t, 1, store.count(), "the higher record is removed")
+}
+
+// TestAllocator_ManyAllocatorsOneStore attaches different tenants, and one
+// tenant they all share, on several daemons at one time.
+func TestAllocator_ManyAllocatorsOneStore(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	const daemons = 6
+	var wg sync.WaitGroup
+	errs := make([]error, 2*daemons)
+	for i := range daemons {
+		a := newAllocator(t, p, store)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[2*i] = a.Attach(ctx, "tenant-shared")
+			_, errs[2*i+1] = a.Attach(ctx, fmt.Sprintf("tenant-%d", i))
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	records, err := newAllocator(t, p, store).List(ctx)
+	require.NoError(t, err)
+	assert.Len(t, records, daemons+1, "one record for each tenant")
+}
+
+// refusingClient refuses every create, as a store would whose free number is
+// always taken by another daemon first.
+type refusingClient struct{ *fakeClient }
+
+func (refusingClient) Create(context.Context, string, uint64, []byte) (bool, error) {
+	return false, nil
+}
+
+func TestAllocator_Attach_AttemptsAreBounded(t *testing.T) {
+	store := newFakeClient()
+	a := daemonAllocator(t, testPlan(t, 4), refusingClient{store})
+	v, err := a.Attach(context.Background(), "tenant-a")
+	var contended vrf.ErrContended
+	require.ErrorAs(t, err, &contended)
+	assert.Equal(t, "tenant-a", contended.TenantID)
+	assert.Equal(t, contended.Attempts, store.listCalls, "each attempt reads the records again")
+	assert.Contains(t, err.Error(), "tenant-a")
+	assert.Equal(t, vrf.VRF{}, v)
+	assert.Equal(t, 0, store.count())
+}
+
+// TestAllocator_Detach_KeepsAnotherTenantsRecord detaches a tenant whose
+// number another daemon freed and gave to another tenant after the read.
+func TestAllocator_Detach_KeepsAnotherTenantsRecord(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	store.putRecord(t, p, "tenant-a", 1)
+	a := daemonAllocator(t, p, &hookClient{fakeClient: store, afterList: func() {
+		store.putRecord(t, p, "tenant-b", 1)
+	}})
+	var none vrf.ErrVRFNotFound
+	require.ErrorAs(t, a.Detach(ctx, "tenant-a"), &none)
+	b, err := a.Get(ctx, "tenant-b")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), b.Number)
+}
+
+// TestAllocator_Detach_ReleasesTheClaim gives a freed number to the next
+// tenant, on another daemon.
+func TestAllocator_Detach_ReleasesTheClaim(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	first, second := newAllocator(t, p, store), newAllocator(t, p, store)
+	v, err := first.Attach(ctx, "tenant-a")
+	require.NoError(t, err)
+	require.NoError(t, first.Detach(ctx, "tenant-a"))
+	next, err := second.Attach(ctx, "tenant-b")
+	require.NoError(t, err)
+	assert.Equal(t, v.Number, next.Number)
+}
+
+// TestAllocator_SecondRecordBeingRemoved_IsReadAgain reads while another
+// daemon still has to remove the second record of a tenant.
+func TestAllocator_SecondRecordBeingRemoved_IsReadAgain(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan(t, 4)
+	store := newFakeClient()
+	store.putRecord(t, p, "tenant-a", 1)
+	second := store.putRecord(t, p, "tenant-a", 2)
+	st, err := vrf.NewStore(store)
+	require.NoError(t, err)
+	a := daemonAllocator(t, p, &hookClient{fakeClient: store, afterList: func() {
+		deleted, err := st.Delete(ctx, second)
+		require.NoError(t, err)
+		require.True(t, deleted)
+	}})
+	v, err := a.Get(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), v.Number)
+}

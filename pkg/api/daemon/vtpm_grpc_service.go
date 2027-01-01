@@ -357,6 +357,10 @@ func (s *VTPMServiceServer) ValidateBundle(
 	}
 
 	err := s.service.ValidateBundle(ctx, req.GetId())
+	if fault := vtpm.ValidationFault(req.GetId(), err); fault != nil {
+		s.logger.Error("Bundle validation could not run", "error", err, "id", req.GetId())
+		return nil, mapVTPMError(fault)
+	}
 	if err != nil {
 		s.logger.Debug("ValidateBundle found issues", "error", err, "id", req.GetId())
 		return &platformv1.ValidateBundleResponse{
@@ -923,6 +927,13 @@ func mapVTPMError(err error) error {
 	var alreadyRunning vtpm.ErrVTPMAlreadyRunning
 	if errors.As(err, &notRunning) || errors.As(err, &alreadyRunning) {
 		return status.Error(codes.FailedPrecondition, errMsg)
+	}
+
+	// The text of this error holds the bundle's name, so it is classed before
+	// any text match.
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		return status.Error(codes.Internal, errMsg)
 	}
 
 	// Check for not found errors

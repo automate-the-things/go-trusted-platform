@@ -163,6 +163,7 @@ A deployment need not have confidential nodes (the project owner's decision, com
 - **The default falls back and says so.** A unit is placed on a confidential node when one can take it, and on a standard node when none can. The status of the service and the manifest name the platform class of its node, or show that it has none.
 - **A tenant's own requirement does not fall back.** Where its signed settings ask for a confidential node and none can take the unit, the deploy is refused with an error that names the class (go-quicbaas `unit-node-tenancy`). The tenant can choose the standard kind instead.
 - **A unit is not moved between the two on its own.** Its next placement asks again.
+- **On a node of another provider the consumer says so first.** On the letstrust.net network a unit is placed on a provider's standard node only where the consumer's own setting allows it, off by default, and never because no confidential node is free. The manifest then says that the provider could read the unit's memory (the project owner's decision, company ruling 2471).
 
 | | Per-node CVM (default) | Per-unit CVM (`confidential-vm` class) |
 |---|---|---|

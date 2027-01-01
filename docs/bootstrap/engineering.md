@@ -1089,7 +1089,7 @@ rather than silently ignored.
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |
-| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir` |
+| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir`. Must be an absolute host path (`deployer.ErrInvalidDeployConfig` at load): the container runtime takes a relative one for a volume name |
 | `deployer.redeploy_mode` | string | `if-stale` | `always`, `if-stale`, `never`; unrecognised values normalise to `if-stale` |
 | `deployer.smb_host` | string | `deployer.host` | The address the BMC uses for the SMB share; also preferred for the install-log base URL |
 | `deployer.bootstrap_interface` | string | container default `eth0` | Sets `BOOTSTRAP_INTERFACE` |
