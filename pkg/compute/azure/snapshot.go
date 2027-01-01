@@ -17,8 +17,11 @@ package azure
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	armcompute "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 
@@ -131,6 +134,10 @@ func (o *AzureOrchestrator) ListSnapshots(ctx context.Context, instanceID string
 // VM, create a fresh managed disk from the snapshot, swap the VM's OS disk to
 // the new disk via an update, and start the VM again. Guest memory is not
 // restored (disk snapshots are disk-only).
+//
+// When a step before the start fails, the new disk is deleted and a VM that ran
+// is started again, also when ctx has ended. The error holds the failure and
+// each clean-up step that failed.
 func (o *AzureOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, snapshotName string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
@@ -148,19 +155,23 @@ func (o *AzureOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, sna
 		return err
 	}
 	snapshotID := derefStr(snap.ID)
+	newDiskName := azSnapName + "-restore"
+	undo, err := o.planRestoreUndo(ctx, instanceID, newDiskName)
+	if err != nil {
+		return err
+	}
 
 	// 1. Deallocate the VM and wait for it to reach the deallocated state.
 	if err := o.client.DeallocateVM(ctx, instanceID); err != nil {
-		return &APIError{Op: "DeallocateVM", Err: err}
+		return undo.run(ctx, &APIError{Op: "DeallocateVM", Err: err})
 	}
 	if err := o.pollPowerUntil(ctx, instanceID, func(state string) bool {
 		return state == powerStateDeallocated || state == powerStateStopped
 	}); err != nil {
-		return err
+		return undo.run(ctx, err)
 	}
 
 	// 2. Create a fresh managed disk from the snapshot in the VM's location.
-	newDiskName := azSnapName + "-restore"
 	diskParams := armcompute.Disk{
 		Location: to.Ptr(o.azure.Location),
 		Tags:     o.resourceTags(newDiskName, instanceID),
@@ -171,9 +182,10 @@ func (o *AzureOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, sna
 			},
 		},
 	}
+	undo.deleteDisk = !undo.diskExisted
 	newDisk, err := o.client.CreateDisk(ctx, newDiskName, diskParams)
 	if err != nil {
-		return &APIError{Op: "CreateDisk", Err: err}
+		return undo.run(ctx, &APIError{Op: "CreateDisk", Err: err})
 	}
 
 	// 3. Swap the VM's OS disk to the restored disk and start it.
@@ -188,7 +200,7 @@ func (o *AzureOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, sna
 		},
 	}
 	if _, err := o.client.UpdateVM(ctx, instanceID, update); err != nil {
-		return &APIError{Op: "UpdateVM", Err: err}
+		return undo.run(ctx, &APIError{Op: "UpdateVM", Err: err})
 	}
 	if err := o.client.StartVM(ctx, instanceID); err != nil {
 		return &APIError{Op: "StartVM", Err: err}
@@ -196,6 +208,113 @@ func (o *AzureOrchestrator) RestoreSnapshot(ctx context.Context, instanceID, sna
 
 	o.logger.Infof("Restored VM %s OS disk from snapshot %s (new disk %s)", instanceID, azSnapName, derefStr(newDisk.Name))
 	return nil
+}
+
+// restoreDiskAPI is what a restore needs of a client to clean up after itself.
+type restoreDiskAPI interface {
+	// GetDisk returns the managed disk with the name.
+	GetDisk(ctx context.Context, name string) (*armcompute.Disk, error)
+
+	// DeleteDisk deletes the managed disk with the name and waits for it.
+	DeleteDisk(ctx context.Context, name string) error
+}
+
+var _ restoreDiskAPI = (*armClients)(nil)
+
+// GetDisk implements restoreDiskAPI.
+func (c *armClients) GetDisk(ctx context.Context, name string) (*armcompute.Disk, error) {
+	resp, err := c.disks.Get(ctx, c.resourceGroup, name, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &resp.Disk, nil
+}
+
+// DeleteDisk implements restoreDiskAPI.
+func (c *armClients) DeleteDisk(ctx context.Context, name string) error {
+	poller, err := c.disks.BeginDelete(ctx, c.resourceGroup, name, nil)
+	if err != nil {
+		return err
+	}
+	_, err = poller.PollUntilDone(ctx, nil)
+	return err
+}
+
+// restoreUndo puts a VM back after a restore that failed.
+type restoreUndo struct {
+	o          *AzureOrchestrator
+	disks      restoreDiskAPI
+	instanceID string
+	diskName   string
+
+	// diskExisted is set when a disk had the name before the restore. It can
+	// hold the data of the VM from an earlier restore, so it is never deleted.
+	diskExisted bool
+
+	// deleteDisk is set once the restore may have made the disk.
+	deleteDisk bool
+
+	// startVM is set when the VM ran before the restore.
+	startVM bool
+}
+
+// planRestoreUndo finds out what a failed restore has to put back. It changes
+// nothing.
+func (o *AzureOrchestrator) planRestoreUndo(ctx context.Context, instanceID, diskName string) (*restoreUndo, error) {
+	disks, ok := o.client.(restoreDiskAPI)
+	if !ok {
+		return nil, &SentinelCauseError{Sentinel: ErrCapabilityNotSupported, Cause: &compute.MessageError{Msg: "the client cannot delete the disk of a failed restore"}}
+	}
+	state, err := o.powerState(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	_, err = disks.GetDisk(ctx, diskName)
+	if err != nil && !diskIsMissing(err) {
+		return nil, &APIError{Op: "GetDisk", Err: err}
+	}
+	return &restoreUndo{
+		o:           o,
+		disks:       disks,
+		instanceID:  instanceID,
+		diskName:    diskName,
+		diskExisted: err == nil,
+		startVM:     state == powerStateRunning || state == powerStateStarting,
+	}, nil
+}
+
+// run deletes the new disk, starts a VM that ran, and returns cause joined with
+// the steps that failed. Each step has its own deadline and goes on when ctx has
+// ended.
+func (u *restoreUndo) run(ctx context.Context, cause error) error {
+	errs := []error{cause}
+	step := func(op string, do func(context.Context) error) {
+		stepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.o.pollTimeout)
+		defer cancel()
+		if err := do(stepCtx); err != nil {
+			errs = append(errs, &APIError{Op: op, Err: err})
+		}
+	}
+	if u.deleteDisk {
+		step("DeleteDisk", func(ctx context.Context) error {
+			if err := u.disks.DeleteDisk(ctx, u.diskName); !diskIsMissing(err) {
+				return err
+			}
+			return nil
+		})
+	}
+	if u.startVM {
+		step("StartVM", func(ctx context.Context) error { return u.o.client.StartVM(ctx, u.instanceID) })
+	}
+	return errors.Join(errs...)
+}
+
+// diskIsMissing reports whether Azure answered that there is no such disk. It
+// goes by the status code alone: a text that holds "404" proves nothing, and a
+// disk taken for a missing one could be deleted.
+func diskIsMissing(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound
 }
 
 // resolveSnapshotName resolves a platform snapshot name to its Azure snapshot
