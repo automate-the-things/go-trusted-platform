@@ -570,7 +570,9 @@ Wire contract:
   `payload = [0x1D] + codec(CreateLDevIDRequest)`.
 - **MCP** arguments mirror the pb field names (`template`, `algorithm`,
   `handle`, `profile`, `validity_days`, `overwrite`); the tool returns the pb
-  response as JSON.
+  response as JSON. A `handle` or `validity_days` that is negative, has a
+  fraction or is above 32 bits is refused with `InvalidArgument`, and the error
+  names the argument.
 
 The `gRPC → transport` routing tables live in the SDK adapters
 (`sdk/go/transport/{rest,quic,mcp}`), so `idevid.Client.CreateLDevID` works
