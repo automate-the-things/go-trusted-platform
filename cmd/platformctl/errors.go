@@ -14,12 +14,12 @@
 package main
 
 // GUIUnavailableError is returned when the binary is built without
-// the desktop build tag or when no display is available.
+// the desktop build tag.
 type GUIUnavailableError struct{}
 
 // Error returns a human-readable description.
 func (e *GUIUnavailableError) Error() string {
-	return "platformctl: GUI unavailable (build without desktop tag)"
+	return "platformctl: GUI unavailable (build with the desktop tag)"
 }
 
 // NotConnectedError is returned when a binding method is called
