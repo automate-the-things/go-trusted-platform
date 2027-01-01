@@ -170,15 +170,12 @@ endif
 # build fails with "build constraints exclude all Go files" in
 # go-mysql-server/internal/regex.
 #
-# opa: the OPA policy engines (pkg/policy/opa, pkg/compute/container).
-# Without it they compile to stubs returning ErrOPANotBuilt (#1691).
-#
 # nbd: the diskless-nbd export server and client (pkg/bootstrap/nbd, the
 # pkg/installer nbd_* files, pkg/bootstrap/container/nbd.go and the pxeboot
 # -nbd-* flags). Every binary built here keeps NBD; a binary built without
 # the tag holds no NBD code and refuses a diskless-nbd node with
 # disklessroot.ErrNBDNotBuilt (#2608). `make test-nonbd` tests that build.
-BUILD_TAGS := iam rest quic mcp gms_pure_go opa nbd
+BUILD_TAGS := iam rest quic mcp gms_pure_go nbd
 
 # go-quicbaas tags.
 #
@@ -1285,7 +1282,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1357,25 +1354,6 @@ test-fips-touched:
 	fi; \
 	exit $$status
 
-.PHONY: test-noopa
-## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
-#
-# BUILD_TAGS carries opa, so `make test` and `make test-race` never compile
-# the ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go) or their
-# !opa tests. This target runs every package that splits on the tag, and
-# every package that imports pkg/policy/opa, with the otherwise required
-# tags minus opa: the stubs' refusals and the consumers' behaviour without
-# an engine are tested, and a consumer test that needs the real engine
-# fails here until it carries the opa tag. `make test` runs it after the
-# tagged suite, once (shard 0 only, so test-fips's four shards run it once),
-# which puts it in ci.yml's test step and test-fips without a workflow edit.
-NOOPA_TAGS := $(filter-out opa,$(BUILD_TAGS))
-NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
-	./pkg/sdn/gateway/proxysvc/ ./pkg/sdn/gateway/services/vpn/ ./pkg/sdn/gateway/ \
-	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
-test-noopa:
-	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
-
 .PHONY: test-nokubernetes
 ## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` and node image stubs (SPEC rows kubernetes-commands, kubernetes-node-image)
 #
@@ -1383,8 +1361,7 @@ test-noopa:
 # compiles kube_stub.go or pkg/nodeimage/stub.go. This runs the group, the root
 # command and the node image recipes with the tag dropped: the stubs'
 # ErrNotBuilt and the linkage test (no k8s.io module in platformctl or
-# platformd in either tag state). `make test` runs it once (shard 0), like
-# test-noopa.
+# platformd in either tag state). `make test` runs it once (shard 0).
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
 NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/kubenet/ ./pkg/nodeimage/...
 test-nokubernetes:
@@ -1422,7 +1399,7 @@ build-kube-nodes:
 # (nbd_off.go) or their refusal tests. This target runs every package that
 # splits on the tag, and the import test that proves a binary built without
 # it holds no NBD code, then compiles every command that reaches NBD without
-# the tag. `make test` runs it once, on shard 0, as it runs test-noopa.
+# the tag. `make test` runs it once, on shard 0.
 NONBD_TAGS := $(filter-out nbd,$(BUILD_TAGS))
 NONBD_PKGS := ./pkg/disklessroot/ ./pkg/bootstrap/... ./pkg/installer/ \
 	./pkg/storage/volume/ ./pkg/iso/ ./pkg/ipxe/... ./cmd/pxeboot/

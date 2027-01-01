@@ -91,7 +91,6 @@ in-process:
 | Failure | Surface |
 |---|---|
 | Engine not initialised / already initialised | `ErrEngineNotInitialized`, `ErrEngineAlreadyInitialized` |
-| Build without the `opa` tag | `ErrOPANotBuilt` |
 | Module source failed | `ErrModuleSourceFailed` |
 | Missing or invalid policy directory | `ErrPolicyDirNotFound`, `ErrPolicyLoadFailed` |
 | Unparsable or uncompilable policy | `ErrInvalidPolicy`, `ErrPolicyCompilationFailed` |

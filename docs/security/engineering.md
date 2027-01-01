@@ -12,7 +12,7 @@
 
 | Path | Files | Importers in this repo |
 |---|---|---|
-| `pkg/policy/opa/` | `engine.go`, `engine_noopa.go`, `types.go`, `errors.go`, `names.go`, `embed.go`, `watcher.go`, `policies/*.rego` | `pkg/sdn/gateway/proxysvc`, `pkg/sdn/gateway/services/vpn`, `pkg/sdn/policy`, `pkg/compute/container`, `pkg/policy/store` |
+| `pkg/policy/opa/` | `engine.go`, `types.go`, `errors.go`, `names.go`, `embed.go`, `watcher.go`, `policies/*.rego` | `pkg/sdn/gateway/proxysvc`, `pkg/sdn/gateway/services/vpn`, `pkg/sdn/policy`, `pkg/compute/container`, `pkg/policy/store` |
 | `pkg/policy/store/` | `entities.go`, `service.go`, `errors.go` | `pkg/daemon/commands` (`quarantine_init.go`) |
 | `pkg/security/ratelimit/` | `types.go`, `token_bucket.go`, `sliding_window.go`, `clock.go`, `errors.go` | `pkg/webservice` (`webserver_v1.go`, `edge.go`), `pkg/api/daemon` (`initonly.go`), `pkg/api/rest` (`init_handlers.go`) — `TokenBucketLimiter` only |
 | `pkg/security/validation/` | `types.go`, `validators.go`, `sanitize.go`, `errors.go` | **none** |
@@ -136,16 +136,12 @@ returns `ErrEngineAlreadyInitialized`. `Refresh` reads the source, the
 directory and the embedded set again, compiles the new set aside and swaps it
 in only when it compiles; modules loaded with `LoadPolicy` are dropped.
 
-### Build tag `opa`
+### In every build
 
-The OPA runtime links only under the `opa` build tag, which the `Makefile`
-puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` carries
-`//go:build opa`, and it is the one engine: only this package imports the
-OPA runtime, and only in `opa`-tagged files (`pkg/arch`
-`TestOPARuntime_ImportedOnlyByPolicyOPA` holds the line). A build without
-the tag compiles `engine_noopa.go` instead: the same exported API, refusing
-every operation with a typed `ErrOPANotBuilt{}`. `Close` returns nil,
-`IsInitialized` false, `Stats` zero. Every consumer fails closed:
+The engine has no build tag: every build of the platform links it (`pkg/arch`
+`TestBuild_EngineIsInEveryBuild`), and a build command that still passes `opa`
+builds the same program. It is the one engine: only this package imports the
+OPA runtime (`TestOPARuntime_ImportedOnlyByPolicyOPA`). Every consumer fails closed:
 `proxysvc.NewOPAEvaluator` propagates the `Initialize` error, and
 `container.NewContainerPolicyEvaluator` refuses an engine that is not
 initialized with `ErrPolicyEngineNotInitialized`.
@@ -300,7 +296,6 @@ Nineteen typed structs in `errors.go`, all value receivers; match with
 | `ErrWatcherAlreadyStarted` | — | Second `Start` |
 | `ErrWatcherFailed` | `Reason` | fsnotify error |
 | `ErrModuleSourceFailed` | `Reason` | The module source returned an error in `Initialize` or `Refresh` |
-| `ErrOPANotBuilt` | — | Every operation of a build without the `opa` tag |
 
 ### Fail-closed paths
 
@@ -525,8 +520,8 @@ One thing in this section persists state: the Rego store.
   (`ID`, `Name`, `Rego`, `UpdatedAt`) on `quicbaas.GenericDAO[*Module]`, the
   platform store `platformd` already holds. `Service.Set` validates the name
   and compiles the module in an isolated engine (the embedded set plus the
-  other stored modules) before it saves; a build without `opa` saves nothing
-  (`ErrPolicyEngineUnavailable`). Deleting a stored module restores the
+  other stored modules) before it saves; when the engine fails to
+  start, it saves nothing (`ErrPolicyEngineUnavailable`). Deleting a stored module restores the
   directory or embedded module of that name at the next `Refresh`. The
   engine keeps no Rego data: each evaluation has an `inmem.New()` store of its
   own.
@@ -544,11 +539,12 @@ surface writes the store yet: it is written only in process.
 | Layer | Location | Covers |
 |---|---|---|
 | OPA engine | `pkg/policy/opa/engine_test.go`, `types_test.go`, `errors_test.go` | Initialize guards, directory/embedded precedence, load/unload/recompile, evaluation and default action, stats |
-| OPA module source | `pkg/policy/opa/engine_source_test.go`, `engine_noopa_test.go` | Source over directory over embedded, a bad source module keeps the floor, a source error fails `Initialize`, `Refresh` swaps only on compile, the `!opa` stubs |
-| Rego store | `pkg/policy/store/service_test.go`, `service_opa_test.go`, `service_noopa_test.go` | Set refuses a bad name or module, Modules returns what was saved, Delete restores the floor, a `!opa` build saves nothing |
+| OPA module source | `pkg/policy/opa/engine_source_test.go` | Source over directory over embedded, a bad source module keeps the floor, a source error fails `Initialize`, `Refresh` swaps only on compile |
+| Rego store | `pkg/policy/store/service_test.go`, `service_opa_test.go` | Set refuses a bad name or module, Modules returns what was saved, Delete restores the floor |
 | OPA container policies | `pkg/policy/opa/container_policies_test.go` | Image signature, privileged and resource limits: allow, each violation, empty input |
 | OPA SDN port policy | `pkg/policy/opa/sdn_port_test.go`, `pkg/sdn/policy/opa_decider_test.go` | `sdn_port` each admission outcome; the port decider over it |
-| One OPA importer | `pkg/arch/opa_import_test.go` | Only `pkg/policy/opa` imports the OPA runtime, only in `opa`-tagged files |
+| One OPA importer | `pkg/arch/opa_import_test.go` | Only `pkg/policy/opa` imports the OPA runtime |
+| The engine in every build | `pkg/arch/build_umbrella_test.go` | No file names an `opa` tag; `platformd` links the engine with each kind of tag list and with none |
 | OPA proxy policy | `pkg/policy/opa/proxy_authz_test.go` | The `proxy.authz` policy's allow/deny behaviour |
 | OPA VPN posture policy | `pkg/policy/opa/vpn_posture_test.go` | `vpn.posture` loads, a compliant client is allowed, each drift is a named violation, empty input is denied |
 | OPA watcher | `pkg/policy/opa/watcher_test.go` | Start/stop, debounce hold-off and coalescing, non-rego filtering, change callbacks, auto-reload and auto-unload |

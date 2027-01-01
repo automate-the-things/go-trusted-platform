@@ -40,7 +40,7 @@ func testPortDecider() PortDecider {
 		testDecider, testDeciderErr = NewEmbeddedPortDecider(context.Background())
 	})
 	if testDeciderErr != nil {
-		panic("sdn/policy tests need the opa build tag: " + testDeciderErr.Error())
+		panic("sdn/policy tests need the OPA engine: " + testDeciderErr.Error())
 	}
 	return testDecider
 }

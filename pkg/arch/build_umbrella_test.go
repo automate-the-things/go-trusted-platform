@@ -1,8 +1,12 @@
 package arch
 
 import (
+	"fmt"
+	"go/build/constraint"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -84,7 +88,7 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 	}
 
 	defaults := printBuildTags(t)
-	for _, base := range []string{"iam", "rest", "quic", "mcp", "gms_pure_go", "opa"} {
+	for _, base := range []string{"iam", "rest", "quic", "mcp", "gms_pure_go", "nbd"} {
 		require.Contains(t, defaults, base, "default build")
 	}
 	for _, p := range cloudUmbrellas {
@@ -201,4 +205,137 @@ func TestBuildTagsStorageBackends(t *testing.T) {
 	t.Run("WITH_OBJSTORE_MINIO selects nothing", func(t *testing.T) {
 		require.Equal(t, allOff, printBuildTags(t, append(only(""), "WITH_OBJSTORE_MINIO=1")...))
 	})
+}
+
+// TestBuild_EngineIsInEveryBuild: no build of the platform is without the
+// policy engine. No Go file names the opa build tag, the Makefile passes none,
+// and platformd links the OPA runtime with every kind of tag list the Makefile
+// builds and with no tag at all.
+func TestBuild_EngineIsInEveryBuild(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	t.Run("no file names the tag", func(t *testing.T) {
+		t.Parallel()
+		scanned := 0
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				switch name := d.Name(); {
+				case path == root:
+					return nil
+				case name == "vendor", name == "node_modules", name == "testdata", strings.HasPrefix(name, "."):
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") {
+				return nil
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scanned++
+			named, err := namesBuildTag(string(src), "opa")
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			if named {
+				t.Errorf("%s: the build constraint names the opa tag; the engine is in every build", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+		if scanned == 0 {
+			t.Fatal("no Go file was read")
+		}
+	})
+
+	t.Run("no tag", func(t *testing.T) {
+		t.Parallel()
+		requirePlatformdLinksOPA(t, root, nil)
+	})
+
+	for name, vars := range map[string][]string{
+		"default": nil,
+		"fips":    {"WITH_FIPS=1"},
+		"device":  {"WITH_KUBERNETES=0"},
+		"cloud":   {"WITH_AWS=1", "WITH_GCP=1", "WITH_AZURE=1"},
+		"lean":    {"WITH_RAFT=0", "WITH_TIMESERIES=0", "WITH_OBJSTORE_LOCAL=0", "WITH_KUBERNETES=0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tags := printBuildTags(t, vars...)
+			if slices.Contains(tags, "opa") {
+				t.Errorf("make print-build-tags %v names the opa tag: %v", vars, tags)
+			}
+			requirePlatformdLinksOPA(t, root, tags)
+		})
+	}
+}
+
+// TestNamesBuildTag: the scan sees the tag in every form of a constraint and
+// in no other text.
+func TestNamesBuildTag(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]bool{
+		"//go:build opa\n\npackage p\n":                              true,
+		"//go:build !opa\n\npackage p\n":                             true,
+		"// Text.\n\n//go:build linux && (a || !opa)\n\npackage p\n": true,
+		"//go:build linux\n\npackage p\n":                            false,
+		"//go:build opal\n\npackage p\n":                             false,
+		"// The opa engine.\npackage p\n":                            false,
+		"package p\n\n//go:build opa\n":                              false,
+	} {
+		got, err := namesBuildTag(src, "opa")
+		if err != nil || got != want {
+			t.Errorf("namesBuildTag(%q) = %v, %v; want %v", src, got, err, want)
+		}
+	}
+}
+
+// namesBuildTag reports whether the //go:build line above the package clause
+// of src names tag, negated or not.
+func namesBuildTag(src, tag string) (bool, error) {
+	for line := range strings.Lines(src) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			return false, nil
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return false, err
+		}
+		named := false
+		expr.Eval(func(name string) bool {
+			named = named || name == tag
+			return false
+		})
+		return named, nil
+	}
+	return false, nil
+}
+
+// requirePlatformdLinksOPA fails the test unless platformd, built with tags,
+// depends on the OPA runtime. GOFLAGS is cleared, so only tags apply.
+func requirePlatformdLinksOPA(t *testing.T, root string, tags []string) {
+	t.Helper()
+	cmd := exec.Command("go", "list", "-deps", "-tags", strings.Join(tags, ","), "./cmd/platformd")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "CGO_ENABLED=0")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list with tags %v: %v", tags, err)
+	}
+	if !slices.Contains(strings.Fields(string(out)), "github.com/open-policy-agent/opa/v1/rego") {
+		t.Errorf("platformd built with tags %v does not link the policy engine", tags)
+	}
 }
