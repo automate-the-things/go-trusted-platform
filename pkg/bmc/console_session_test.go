@@ -361,6 +361,73 @@ func TestOpenConsole_ReadsTheAccountAfterAdmit(t *testing.T) {
 	}
 }
 
+// reusingStore hands out one config for every call, which a test changes to
+// another machine.
+type reusingStore struct {
+	config *Config
+	checks int
+}
+
+func (s *reusingStore) Endpoint(context.Context, uint64) (*Config, error) { return s.config, nil }
+
+func (s *reusingStore) Get(context.Context, uint64) (*Config, error) { return s.config, nil }
+
+func (s *reusingStore) Account(_ context.Context, _ uint64, check func(*Config) error) (*Config, error) {
+	s.checks++
+	return s.config, check(s.config)
+}
+
+// uncheckedStore returns the account without the check.
+type uncheckedStore struct{ *reusingStore }
+
+func (s uncheckedStore) Account(context.Context, uint64, func(*Config) error) (*Config, error) {
+	s.checks++
+	return s.config, nil
+}
+
+// A store that changes the config it handed out to another machine during the
+// admission opens no console on that machine.
+func TestOpenConsole_StoreReusesItsConfig(t *testing.T) {
+	const claimed, other = "198.51.100.21", "198.51.100.22"
+	for _, tc := range []struct {
+		name  string
+		store func(*reusingStore) ProfileEndpointStore
+	}{
+		{"the store checks", func(s *reusingStore) ProfileEndpointStore { return s }},
+		{"the store does not check", func(s *reusingStore) ProfileEndpointStore { return uncheckedStore{s} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := &reusingStore{config: &Config{Address: claimed, Protocol: ProtocolIPMI}}
+			built := 0
+			svc, err := NewService(ServiceParams{
+				Factory: &MockClientFactory{ClientFn: func(*Config) (Client, error) {
+					built++
+					return newConsoleClient(), nil
+				}},
+				Profiles: tc.store(shared),
+				Logger:   slog.New(slog.DiscardHandler),
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+			_, err = svc.OpenConsole(t.Context(), 1, func(address string) error {
+				if address != claimed {
+					t.Errorf("admit got %q, want %q", address, claimed)
+				}
+				shared.config.Address = other
+				return nil
+			})
+			if !errors.As(err, new(ErrConsoleMachineChanged)) {
+				t.Fatalf("OpenConsole = %v, want ErrConsoleMachineChanged", err)
+			}
+			if shared.checks != 1 || built != 0 {
+				t.Errorf("%d account reads and %d clients, want 1 and 0", shared.checks, built)
+			}
+			waitConsoleFree(t, &Config{Address: claimed})
+		})
+	}
+}
+
 func TestOpenConsole_RedfishIsRefusedBeforeAdmit(t *testing.T) {
 	h := newConsoleHarness(t, "198.51.100.17")
 	h.config.Protocol = ProtocolRedfish

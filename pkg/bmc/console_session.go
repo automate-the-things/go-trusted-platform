@@ -111,14 +111,17 @@ func (s *Service) profileEndpoint(ctx context.Context, profileID uint64) (Profil
 // when a read or a write fails, and when the caller closes it; each of them
 // frees the session.
 func (s *Service) OpenConsole(ctx context.Context, profileID uint64, admit func(address string) error) (Console, error) {
-	store, endpoint, err := s.profileEndpoint(ctx, profileID)
+	store, current, err := s.profileEndpoint(ctx, profileID)
 	if err != nil {
 		return nil, err
 	}
+	// The store may use its config again for another machine. The machine that
+	// is claimed is the one that is admitted and that the account is for.
+	endpoint := *current
 	if endpoint.Protocol == ProtocolRedfish {
 		return nil, ErrNoConsole{Protocol: endpoint.Protocol}
 	}
-	release, err := ClaimConsole(endpoint)
+	release, err := ClaimConsole(&endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -133,22 +136,29 @@ func (s *Service) OpenConsole(ctx context.Context, profileID uint64, admit func(
 		if current == nil {
 			return ErrNilConfig{}
 		}
-		if consoleKey(current) != consoleKey(endpoint) || current.Protocol != endpoint.Protocol {
+		if consoleKey(current) != consoleKey(&endpoint) || current.Protocol != endpoint.Protocol {
 			return ErrConsoleMachineChanged{ProfileID: profileID}
 		}
 		return nil
 	}
-	config, err := store.Account(ctx, profileID, sameMachine)
-	if err == nil {
-		err = sameMachine(config)
-	}
+	account, err := store.Account(ctx, profileID, sameMachine)
 	if err != nil {
+		release()
+		return nil, err
+	}
+	if account == nil {
+		release()
+		return nil, ErrNilConfig{}
+	}
+	// The client signs in to the machine of the copy that is checked here.
+	config := *account
+	if err := sameMachine(&config); err != nil {
 		release()
 		return nil, err
 	}
 	// The console takes over its client's connection, so it never shares the
 	// client the other operations of the profile use.
-	client, err := s.factory.NewClient(config)
+	client, err := s.factory.NewClient(&config)
 	if err != nil {
 		release()
 		return nil, err
