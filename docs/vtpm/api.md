@@ -175,7 +175,8 @@ request, because they run the same code. Only the documented name selects the
 bundle: a twin-named argument sent to an alias (`name` to `vtpm_bundle_get`)
 is dropped, not used. Bad input is `InvalidArgument` before the backend runs.
 That covers an unknown EK algorithm, an unknown list `mode`, a `limit` or
-`offset` that is negative, a fraction, text or above the int32 range, and a
+`offset` that is negative, a fraction, text or above the int32 range, a PCR
+that is no whole number from 0 to 23, a `pcrs` that is no list of them, and a
 nonce, data or sealed blob that is not base64. An unknown
 bundle is the backend's `ErrBundleNotFound`. A daemon with no vTPM service
 answers `ErrServiceNotAvailable` (`Unavailable`), never success; gRPC leaves
