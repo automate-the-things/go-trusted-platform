@@ -283,7 +283,8 @@ func (o *QEMUOrchestrator) requireVTPMGenerator(profile *entities.DeviceProfile)
 // (prestaged via `platformctl vtpm create` / config-delivery EK prestaging)
 // or mints one for the profile (CA-issued EK when a CA is configured, plus
 // Secure Boot enrollment when requested). CreateWithSpec has already refused
-// a TPM VM without a generator (requireVTPMGenerator).
+// a TPM VM without a generator (requireVTPMGenerator). A profile without an ID
+// has no bundle to resolve, so each such VM gets a bundle of its own.
 func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.DeviceProfile, cfg *InstanceConfig) (tpmEmulator, string, string, error) {
 	inst, err := o.vtpmGenerator.GetByProfile(ctx, profile.ID)
 	if err != nil {
@@ -306,9 +307,23 @@ func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.
 
 	tpm, err := o.swtpmForBundle(ctx, inst)
 	if err != nil {
+		o.removeUnnamedBundle(ctx, profile, inst.ID)
 		return nil, "", "", err
 	}
 	return tpm, inst.SocketPath, inst.ID, nil
+}
+
+// removeUnnamedBundle removes the bundle of a create that failed when the
+// create named no device profile: nothing would ever find that bundle again.
+// The bundle of a profile stays for the next create. The removal goes on when
+// the caller's context has ended.
+func (o *QEMUOrchestrator) removeUnnamedBundle(ctx context.Context, profile *entities.DeviceProfile, bundleID string) {
+	if profile.ID != 0 || bundleID == "" {
+		return
+	}
+	if err := o.vtpmGenerator.Delete(context.WithoutCancel(ctx), bundleID); err != nil {
+		o.logger.Warnf("failed to remove the vTPM bundle %s of a refused instance: %v", bundleID, err)
+	}
 }
 
 // swtpmForBundle opens an swtpm bound to an existing bundle's TPM state dir and
@@ -461,6 +476,11 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 			}
 			return nil, err
 		}
+		defer func() {
+			if !created {
+				o.removeUnnamedBundle(ctx, profile, bundleID)
+			}
+		}()
 		o.logger.Infof("Provisioned vTPM for instance %s (socket: %s, bundle: %s)", instanceID, tpmSocket, bundleID)
 	}
 

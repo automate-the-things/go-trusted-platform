@@ -129,7 +129,8 @@ same profile for the same tenant waits for it and returns the same vTPM. The
 wait ends when the context of the waiting call does, and calls for other
 profiles or from other tenants do not wait. If the creation fails, a waiting
 call creates the vTPM itself. A call that comes after the creation has ended
-gets `ErrVTPMAlreadyExists`.
+gets `ErrVTPMAlreadyExists`. A profile with ID 0 names no device profile: every
+call creates a vTPM, nothing is joined, indexed or assigned.
 
 **A failed assignment leaves no bundle.** When the profile cannot take the EK
 identity, `GenerateForProfile` removes the new bundle and returns
