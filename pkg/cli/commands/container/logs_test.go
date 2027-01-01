@@ -481,6 +481,39 @@ func TestLogs_ChoosesTheOutputs(t *testing.T) {
 	}
 }
 
+// TestLogsCommand_StreamFlagsSelectStreams: a stream flag given alone selects
+// its stream and leaves the other one out.
+func TestLogsCommand_StreamFlagsSelectStreams(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args           []string
+		stdout, stderr bool
+	}{
+		"neither":             {nil, true, true},
+		"stderr alone":        {[]string{"--stderr"}, false, true},
+		"stdout alone":        {[]string{"--stdout"}, true, false},
+		"both":                {[]string{"--stdout", "--stderr"}, true, true},
+		"stdout switched off": {[]string{"--stdout=false"}, false, true},
+		"stderr switched off": {[]string{"--stderr=false"}, true, false},
+		"one on, one off":     {[]string{"--stdout=false", "--stderr=true"}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &logServer{log: logEntries("one")}
+			_, err := runLogsCommand(t, embeddedLogs(srv), append([]string{"w-1"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, srv.reads, 1)
+			assert.Equal(t, tc.stdout, srv.reads[0].GetStdout(), "standard output")
+			assert.Equal(t, tc.stderr, srv.reads[0].GetStderr(), "standard error")
+
+			srv = &logServer{stream: logEntries("one")}
+			_, err = runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatTable), append([]string{"w-1", "--follow"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, srv.follows, 1)
+			assert.Equal(t, tc.stdout, srv.follows[0].GetStdout(), "followed standard output")
+			assert.Equal(t, tc.stderr, srv.follows[0].GetStderr(), "followed standard error")
+		})
+	}
+}
+
 func TestNewLogsCommand(t *testing.T) {
 	getFlags := func() *cli.CommonFlags {
 		return &cli.CommonFlags{
