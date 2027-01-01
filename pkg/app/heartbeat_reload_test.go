@@ -1,0 +1,150 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+)
+
+// startReloadableHeartbeat starts the reporter of an App whose file identity
+// a configuration file states, against a server that refuses every report, so
+// that each tick builds the client again. It returns the App, the path of the
+// configuration file, the channel that makes the reporter report, and the
+// number of reports that came with the file identity.
+func startReloadableHeartbeat(t *testing.T) (*App, string, chan<- time.Time, *atomic.Int32) {
+	t.Helper()
+	dir := t.TempDir()
+	cert, certFile, keyFile := writeSelfSignedPair(t, dir, "client")
+	reports := &atomic.Int32{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) == 1 && r.TLS.PeerCertificates[0].Equal(cert) {
+			reports.Add(1)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	caFile := filepath.Join(dir, "server.crt")
+	require.NoError(t, os.WriteFile(caFile,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil,
+		"heartbeat:\n  enabled: true\n  ca-file: %s\n  cert-file: %s\n  key-file: %s\n", caFile, certFile, keyFile), 0o600))
+	viper.SetConfigFile(path)
+	a := &App{
+		Logger: logging.DefaultLogger(),
+		ACMEConfig: &trustedca.ACMEConfig{
+			Client: &trustedca.ACMEClientYAMLConfig{DirectoryURL: server.URL + "/api/v1/acme/directory"},
+		},
+	}
+	_, err := config.ReloadFromDisk(a)
+	require.NoError(t, err)
+	require.Equal(t, certFile, a.HeartbeatConfig.CertFile)
+
+	ticks, stopped := make(chan time.Time), make(chan struct{})
+	restore := newHeartbeatTicker
+	newHeartbeatTicker = func(time.Duration) (<-chan time.Time, func()) {
+		return ticks, func() { close(stopped) }
+	}
+	err = a.StartDeviceHeartbeat(context.Background())
+	newHeartbeatTicker = restore
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		a.StopDeviceHeartbeat()
+		<-stopped
+	})
+	return a, path, ticks, reports
+}
+
+// A reload that removes the file identity does not reach a running reporter:
+// it goes on with the identity it was started with.
+func TestStartDeviceHeartbeat_KeepsItsSettingsOverAReload(t *testing.T) {
+	a, path, ticks, reports := startReloadableHeartbeat(t)
+	ticks <- time.Time{}
+	require.NoError(t, os.WriteFile(path, []byte("heartbeat:\n  enabled: true\n"), 0o600))
+	_, err := config.ReloadFromDisk(a)
+	require.NoError(t, err)
+	require.Empty(t, a.HeartbeatConfig.CertFile)
+	require.Empty(t, a.HeartbeatConfig.KeyFile)
+
+	// The reporter takes a tick only when it is done with the one before, so
+	// two reports are over once it takes the third.
+	ticks <- time.Time{}
+	ticks <- time.Time{}
+	assert.GreaterOrEqual(t, reports.Load(), int32(2))
+}
+
+// A reload writes the App's settings while the reporter builds its client.
+// The race detector reports this test when the reporter reads the same ones.
+func TestStartDeviceHeartbeat_ReadsNoSettingAReloadWrites(t *testing.T) {
+	a, _, ticks, reports := startReloadableHeartbeat(t)
+	ticks <- time.Time{}
+	// What the decoder of a reload does for settings the file dropped, with
+	// nothing in between that would order it after the reporter's reads.
+	a.HeartbeatConfig.CertFile = ""
+	a.HeartbeatConfig.KeyFile = ""
+	a.HeartbeatConfig.CAFile = ""
+	ticks <- time.Time{}
+	ticks <- time.Time{}
+	assert.GreaterOrEqual(t, reports.Load(), int32(2))
+}
+
+// The IDevID identity is described by the settings the reporter was started
+// with too, those in the key's own section included.
+func TestNewHeartbeatClient_KeepsTheIDevIDSettings(t *testing.T) {
+	idevid := newSimulatedIDevID(t)
+	a := newIDevIDApp(t, idevid)
+	pub, err := idevid.TPM.IDevID()
+	require.NoError(t, err)
+	a.TPM = &anchorTPM{TrustedPlatformModule: idevid.TPM, idevid: newTestIssuer(t).issueClient(t, activationSerial, pub)}
+	a.CA = &anchorCA{}
+	a.HeartbeatConfig = &HeartbeatConfig{Enabled: true}
+
+	settings := a.heartbeatSettings()
+	require.Equal(t, a.TPMConfig.IDevID, settings.idevid)
+	assert.NotSame(t, a.TPMConfig.IDevID, settings.idevid)
+	if a.TPMConfig.IDevID.RSAConfig != nil {
+		assert.NotSame(t, a.TPMConfig.IDevID.RSAConfig, settings.idevid.RSAConfig)
+	}
+	if a.TPMConfig.IDevID.ECCConfig != nil {
+		assert.NotSame(t, a.TPMConfig.IDevID.ECCConfig, settings.idevid.ECCConfig)
+	}
+
+	a.TPMConfig.IDevID = nil
+	client, err := a.newHeartbeatClient(settings, "https://127.0.0.1:1")
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+}
