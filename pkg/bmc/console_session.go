@@ -83,21 +83,25 @@ func consoleKey(config *Config) string {
 	return net.JoinHostPort(strings.TrimSuffix(host, "."), strconv.Itoa(int(port)))
 }
 
-// profileEndpoint returns the config of profileID without contacting the
-// controller. Its account is not the one to sign in with.
-func (s *Service) profileEndpoint(ctx context.Context, profileID uint64) (*Config, error) {
+// profileEndpoint returns the store of the profiles and the config of profileID,
+// without reading the account or contacting the controller. Its account is not
+// the one to sign in with. A store that cannot do so is ErrConsoleProfileStore.
+func (s *Service) profileEndpoint(ctx context.Context, profileID uint64) (ProfileEndpointStore, *Config, error) {
+	if s.profiles == nil {
+		return nil, nil, ErrProfileNotFound{ProfileID: profileID}
+	}
 	store, ok := s.profiles.(ProfileEndpointStore)
 	if !ok {
-		return s.profileConfig(ctx, profileID)
+		return nil, nil, ErrConsoleProfileStore{}
 	}
 	config, err := store.Endpoint(ctx, profileID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if config == nil {
-		return nil, ErrNilConfig{}
+		return nil, nil, ErrNilConfig{}
 	}
-	return config, nil
+	return store, config, nil
 }
 
 // OpenConsole opens the serial console of the given profile ID's machine. It
@@ -107,7 +111,7 @@ func (s *Service) profileEndpoint(ctx context.Context, profileID uint64) (*Confi
 // when a read or a write fails, and when the caller closes it; each of them
 // frees the session.
 func (s *Service) OpenConsole(ctx context.Context, profileID uint64, admit func(address string) error) (Console, error) {
-	endpoint, err := s.profileEndpoint(ctx, profileID)
+	store, endpoint, err := s.profileEndpoint(ctx, profileID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,15 +127,24 @@ func (s *Service) OpenConsole(ctx context.Context, profileID uint64, admit func(
 		return nil, err
 	}
 	// The account is read only now: a credential that a rotation left
-	// uncertain is settled by signing in to the controller.
-	config, err := s.profileConfig(ctx, profileID)
+	// uncertain is settled by signing in to the controller, which must be the
+	// one that was claimed and admitted.
+	sameMachine := func(current *Config) error {
+		if current == nil {
+			return ErrNilConfig{}
+		}
+		if consoleKey(current) != consoleKey(endpoint) || current.Protocol != endpoint.Protocol {
+			return ErrConsoleMachineChanged{ProfileID: profileID}
+		}
+		return nil
+	}
+	config, err := store.Account(ctx, profileID, sameMachine)
+	if err == nil {
+		err = sameMachine(config)
+	}
 	if err != nil {
 		release()
 		return nil, err
-	}
-	if consoleKey(config) != consoleKey(endpoint) || config.Protocol != endpoint.Protocol {
-		release()
-		return nil, ErrConsoleMachineChanged{ProfileID: profileID}
 	}
 	// The console takes over its client's connection, so it never shares the
 	// client the other operations of the profile use.

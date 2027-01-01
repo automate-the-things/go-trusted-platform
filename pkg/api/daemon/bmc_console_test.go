@@ -446,6 +446,12 @@ type consoleBMC struct {
 
 func (b *consoleBMC) Get(context.Context, uint64) (*bmc.Config, error) { return b.config, nil }
 
+func (b *consoleBMC) Endpoint(context.Context, uint64) (*bmc.Config, error) { return b.config, nil }
+
+func (b *consoleBMC) Account(_ context.Context, _ uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	return b.config, check(b.config)
+}
+
 func (b *consoleBMC) NewClient(*bmc.Config) (bmc.Client, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

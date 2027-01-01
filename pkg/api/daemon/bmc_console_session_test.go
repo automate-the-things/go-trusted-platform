@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 )
 
 // attachOn names the machine on a new console stream and returns the first
@@ -156,28 +157,64 @@ func TestAttachConsole_MTLSListenerNeedsBMCConsole(t *testing.T) {
 	}
 }
 
-// The Unix listener opens a console for the daemon's own account, and the
-// service refuses the peer credentials of any other.
-func TestAttachConsole_UnixListenerCaller(t *testing.T) {
+// foreignPeer is the Unix listener's transport with one change: the handshake
+// reports uid for the peer, because a test cannot connect as another account.
+type foreignPeer struct {
+	credentials.TransportCredentials
+	uid uint32
+}
+
+// foreignPeerInfo is the handshake's result with the other account.
+type foreignPeerInfo struct {
+	peercred.CredentialsAuthInfo
+	creds peercred.UnixCredentials
+}
+
+func (i foreignPeerInfo) Credentials() peercred.UnixCredentials { return i.creds }
+
+func (f foreignPeer) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := f.TransportCredentials.ServerHandshake(raw)
+	read, ok := info.(peercred.CredentialsAuthInfo)
+	if err != nil || !ok {
+		return conn, info, err
+	}
+	creds := read.Credentials()
+	creds.UID = f.uid
+	return conn, foreignPeerInfo{read, creds}, nil
+}
+
+func (f foreignPeer) Clone() credentials.TransportCredentials { return f }
+
+// unixConsole serves svc as the daemon's Unix listener does, with extra
+// options, and returns a connection to it and a function that drains it.
+func unixConsole(t *testing.T, svc *BMCGRPCService, extra ...grpc.ServerOption) (conn *grpc.ClientConn, drain func()) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "s2729")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	audit := &consoleAuditLog{}
-	server := grpc.NewServer(unixGRPCServerOptions(nil)...)
-	platformv1.RegisterBMCServiceServer(server, consoleService(&fakeConsoleOpener{console: newFakeConsole()}, audit))
+	server := grpc.NewServer(append(unixGRPCServerOptions(nil), extra...)...)
+	platformv1.RegisterBMCServiceServer(server, svc)
 	listener, err := net.Listen("unix", filepath.Join(dir, "d.sock"))
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("unix://"+listener.Addr().String(), grpc.WithTransportCredentials(local.NewCredentials()))
+	conn, err = grpc.NewClient("unix://"+listener.Addr().String(), grpc.WithTransportCredentials(local.NewCredentials()))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	return conn, server.GracefulStop
+}
+
+// The Unix listener opens a console for the daemon's own account, and refuses
+// any other before a record is written or the controller is contacted.
+func TestAttachConsole_UnixListenerCaller(t *testing.T) {
+	audit := &consoleAuditLog{}
+	conn, drain := unixConsole(t, consoleService(&fakeConsoleOpener{console: newFakeConsole()}, audit))
 	stream, err := attachOn(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("AttachConsole: %v", err)
@@ -185,17 +222,19 @@ func TestAttachConsole_UnixListenerCaller(t *testing.T) {
 	if err := stream.CloseSend(); err != nil {
 		t.Fatalf("CloseSend: %v", err)
 	}
-	server.GracefulStop()
+	drain()
 	checkConsoleActor(t, audit, "uid:"+strconv.Itoa(os.Geteuid()))
 
-	opener := &fakeConsoleOpener{console: newFakeConsole()}
-	other := &consoleStreamStub{ctx: peercred.ContextWithUnixCredentials(t.Context(),
-		peercred.UnixCredentials{PID: 1, UID: uint32(os.Geteuid()) + 1000, GID: 1000})}
-	if err := consoleService(opener, audit).AttachConsole(other); statusCode(err) != codes.PermissionDenied {
+	controller, svc := newConsoleBMC(t, bmc.ProtocolIPMI)
+	refused := &consoleAuditLog{}
+	conn, drain = unixConsole(t, consoleService(svc, refused),
+		grpc.Creds(foreignPeer{peercred.NewUnixTransportCredentials(), uint32(os.Geteuid()) + 1000}))
+	if _, err := attachOn(t.Context(), conn); statusCode(err) != codes.PermissionDenied {
 		t.Errorf("AttachConsole of another account = %v, want PermissionDenied", err)
 	}
-	if calls, _ := opener.counts(); calls != 0 || other.received {
-		t.Errorf("another account reached the console: %d opens, read = %v", calls, other.received)
+	drain()
+	if records, contacts := refused.records(), controller.contacts(); len(records) != 0 || contacts != 0 {
+		t.Errorf("another account reached the console: %d records, %d contacts", len(records), contacts)
 	}
 }
 
@@ -262,14 +301,7 @@ func TestDaemonStop_EndsConsoles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			audit := &consoleAuditLog{}
 			svc := consoleService(&fakeConsoleOpener{console: newFakeConsole()}, audit)
-			config := DefaultConfig()
-			config.Logger = logging.DefaultLogger()
-			service, err := NewService(config)
-			if err != nil {
-				t.Fatalf("NewService: %v", err)
-			}
-			d := &Daemon{logger: config.Logger, config: config, service: service, bmcGRPCService: svc}
-			d.running.Store(true)
+			d := consoleDaemon(t, svc)
 
 			ctx, cancel := context.WithCancel(grpcapi.ContextWithAuthorizedContext(context.Background(), toggleGrant(toggleSystemTenant)))
 			t.Cleanup(cancel)
@@ -307,13 +339,199 @@ func TestLiveConsoles_StopIsBounded(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
-	if err := consoles.stop(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if err := consoles.stop(ctx, nil, time.Hour); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("stop = %v, want DeadlineExceeded", err)
 	}
 	forced := make(chan struct{})
 	close(forced)
-	if err := consoles.stop(t.Context(), forced); !errors.As(err, new(ErrConsoleStopping)) {
+	if err := consoles.stop(t.Context(), forced, time.Millisecond); !errors.As(err, new(ErrConsoleStopping)) {
 		t.Errorf("forced stop = %v, want ErrConsoleStopping", err)
+	}
+}
+
+// silentStream is a caller that has not named its machine yet.
+type silentStream struct {
+	consoleStreamStub
+	receiving chan struct{}
+}
+
+func (s *silentStream) Recv() (*platformv1.BMCConsoleInput, error) {
+	close(s.receiving)
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+// consoleDaemon returns a running daemon that serves svc alone.
+func consoleDaemon(t *testing.T, svc *BMCGRPCService) *Daemon {
+	t.Helper()
+	config := DefaultConfig()
+	config.Logger = logging.DefaultLogger()
+	service, err := NewService(config)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	d := &Daemon{logger: config.Logger, config: config, service: service, bmcGRPCService: svc}
+	d.running.Store(true)
+	return d
+}
+
+// A stop ends a call whose first message has not come.
+func TestDaemonStop_EndsAConsoleWithoutItsProfile(t *testing.T) {
+	audit, opener := &consoleAuditLog{}, &fakeConsoleOpener{console: newFakeConsole()}
+	svc := consoleService(opener, audit)
+	d := consoleDaemon(t, svc)
+	ctx, cancel := context.WithCancel(grpcapi.ContextWithAuthorizedContext(context.Background(), toggleGrant(toggleSystemTenant)))
+	t.Cleanup(cancel)
+	stream := &silentStream{consoleStreamStub{ctx: ctx}, make(chan struct{})}
+	result := make(chan error, 1)
+	go func() { result <- svc.AttachConsole(stream) }()
+	<-stream.receiving
+
+	_ = d.Stop(context.Background())
+
+	select {
+	case err := <-result:
+		if statusCode(err) != codes.Unavailable {
+			t.Errorf("AttachConsole = %v, want Unavailable", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call still waits for its first message after the stop")
+	}
+	if calls, _ := opener.counts(); calls != 0 || len(audit.records()) != 0 {
+		t.Errorf("%d opens and %d records without a profile, want none", calls, len(audit.records()))
+	}
+}
+
+// slowCloseAudit holds the write of the close record until stored is closed.
+type slowCloseAudit struct {
+	consoleAuditLog
+	closing, stored chan struct{}
+}
+
+func (a *slowCloseAudit) Record(ctx context.Context, event *iamsdk.AuditEvent) (string, error) {
+	if event.Action == consoleActionClose {
+		close(a.closing)
+		<-a.stored
+	}
+	return a.consoleAuditLog.Record(ctx, event)
+}
+
+// A ForceStop during a Stop leaves the audit service up until the close record
+// of an open console is stored.
+func TestDaemonForceStop_DuringStopKeepsTheCloseRecord(t *testing.T) {
+	audit := &slowCloseAudit{closing: make(chan struct{}), stored: make(chan struct{})}
+	svc := consoleService(&fakeConsoleOpener{console: newFakeConsole()}, audit)
+	d := consoleDaemon(t, svc)
+	ctx, cancel := context.WithCancel(grpcapi.ContextWithAuthorizedContext(context.Background(), toggleGrant(toggleSystemTenant)))
+	t.Cleanup(cancel)
+	stream := &blockedStream{consoleStreamStub{ctx: ctx}, make(chan struct{})}
+	go func() { _ = svc.AttachConsole(stream) }()
+	<-stream.sending
+
+	forced := d.forceStop.wait()
+	stopped, forceStopped := make(chan struct{}), make(chan struct{})
+	go func() { defer close(stopped); _ = d.Stop(context.Background()) }()
+	<-audit.closing
+	go func() { defer close(forceStopped); _ = d.ForceStop() }()
+	<-forced
+	select {
+	case <-stopped:
+		t.Error("Stop tore the services down before the close record was stored")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(audit.stored)
+	<-stopped
+	<-forceStopped
+	if events := audit.records(); len(events) != 2 || events[1].Action != consoleActionClose {
+		t.Errorf("records = %v, want the open and the close", events)
+	}
+}
+
+// claimingOpener opens a fake console that holds the real claim on one machine
+// and gives it back only when its slow close ends.
+type claimingOpener struct{ config *bmc.Config }
+
+type claimedConsole struct {
+	*fakeConsole
+	release func()
+}
+
+func (c *claimedConsole) Close() error {
+	time.Sleep(50 * time.Millisecond)
+	defer c.release()
+	return c.fakeConsole.Close()
+}
+
+func (o claimingOpener) OpenConsole(_ context.Context, _ uint64, admit func(string) error) (bmc.Console, error) {
+	release, err := bmc.ClaimConsole(o.config)
+	if err != nil {
+		return nil, err
+	}
+	if err := admit(o.config.Address); err != nil {
+		release()
+		return nil, err
+	}
+	return &claimedConsole{newFakeConsole(), release}, nil
+}
+
+// When the embedded adapter's Close returns, the machine's console is free.
+func TestEmbeddedClose_FreesTheMachine(t *testing.T) {
+	svc := consoleService(claimingOpener{&bmc.Config{Address: "198.51.100.77"}}, &consoleAuditLog{})
+	for range 3 {
+		adapter, err := embedded.New(&embedded.ServiceRegistry{BMC: svc, CallerContext: peercred.ContextWithProcessCredentials})
+		if err != nil {
+			t.Fatalf("embedded.New: %v", err)
+		}
+		stream, err := platformv1.NewBMCServiceClient(adapter.Connection()).AttachConsole(t.Context())
+		if err != nil {
+			t.Fatalf("AttachConsole: %v", err)
+		}
+		if err := stream.Send(&platformv1.BMCConsoleInput{
+			Input: &platformv1.BMCConsoleInput_ProfileId{ProfileId: consoleProfile},
+		}); err != nil && !errors.Is(err, io.EOF) {
+			t.Fatalf("Send: %v", err)
+		}
+		if _, err := stream.Recv(); err != nil {
+			t.Fatalf("the console did not open: %v", err)
+		}
+		if err := adapter.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+}
+
+// movingStore is a profile whose controller changes while the open is recorded.
+type movingStore struct {
+	*consoleAuditLog
+	profile *entities.DeviceProfile
+}
+
+func (m movingStore) Record(ctx context.Context, event *iamsdk.AuditEvent) (string, error) {
+	if event.Action == consoleActionOpen {
+		m.profile.BMC.Address = "198.51.100.88"
+	}
+	return m.consoleAuditLog.Record(ctx, event)
+}
+
+// A profile that names another controller after the open record is refused
+// before the account of that controller is read, which can sign in to it.
+func TestAttachConsole_ChangedProfileReadsNoAccount(t *testing.T) {
+	profiles := profileSvcWithBMCAccount(consoleProfile)
+	profile := profiles.profiles[consoleProfile]
+	profile.BMC.Protocol = entities.BMCProtocolIPMI
+	store := &settlingStore{}
+	b, _ := newConsoleBMC(t, bmc.ProtocolIPMI)
+	svc, err := bmc.NewService(bmc.ServiceParams{Factory: b, Profiles: newDeviceProfileStore(profiles, nil, store)})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	audit := &consoleAuditLog{}
+	client, _ := consoleServer(t, consoleService(svc, movingStore{audit, profile}))
+	if _, err := attach(t, client, "console").Recv(); statusCode(err) != codes.Aborted {
+		t.Fatalf("Recv = %v, want Aborted", err)
+	}
+	if store.reads != 0 || b.contacts() != 0 {
+		t.Errorf("%d account reads and %d contacts for the new controller, want none", store.reads, b.contacts())
 	}
 }
 

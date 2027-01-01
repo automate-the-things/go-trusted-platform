@@ -3210,15 +3210,15 @@ func (d *Daemon) Stop(ctx context.Context) error {
 }
 
 // endConsoles refuses new serial consoles, ends the open ones and waits for
-// their close records, for at most timeout and until forced closes. It runs
-// before the IAM service, which stores the records, stops.
+// their close records, for at most timeout, and for at most
+// forceStopTimeoutSeconds once forced closes. It runs before the IAM service, which stores the records, stops.
 func (d *Daemon) endConsoles(ctx context.Context, phase string, timeout time.Duration, forced <-chan struct{}) {
 	if d.bmcGRPCService == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := d.bmcGRPCService.consoles.stop(ctx, forced); err != nil {
+	if err := d.bmcGRPCService.consoles.stop(ctx, forced, forceStopTimeoutSeconds*time.Second); err != nil {
 		d.logger.Warn(phase+": a serial console did not end in time; its close record can be missing", "error", err)
 	}
 }

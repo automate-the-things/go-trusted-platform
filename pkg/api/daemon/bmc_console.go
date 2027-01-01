@@ -161,8 +161,10 @@ func (l *liveConsoles) begin(cancel context.CancelCauseFunc) (end func(), err er
 }
 
 // stop refuses new sessions, ends the open ones and waits until each is
-// recorded. It gives up when ctx ends or forced closes.
-func (l *liveConsoles) stop(ctx context.Context, forced <-chan struct{}) error {
+// recorded. It gives up when ctx ends, or grace after forced closes: a forced
+// stop waits behind this one, and the records need the services that are torn
+// down next.
+func (l *liveConsoles) stop(ctx context.Context, forced <-chan struct{}, grace time.Duration) error {
 	l.mu.Lock()
 	l.stopping = true
 	sessions := slices.Collect(maps.Keys(l.open))
@@ -170,16 +172,30 @@ func (l *liveConsoles) stop(ctx context.Context, forced <-chan struct{}) error {
 	for _, session := range sessions {
 		session.cancel(ErrConsoleStopping{})
 	}
-	for _, session := range sessions {
-		select {
-		case <-session.done:
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-forced:
-			return ErrConsoleStopping{}
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for _, session := range sessions {
+			<-session.done
 		}
+	}()
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-forced:
 	}
-	return nil
+	bound := time.NewTimer(grace)
+	defer bound.Stop()
+	select {
+	case <-drained:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-bound.C:
+		return ErrConsoleStopping{}
+	}
 }
 
 // readmit accepts sessions again after a stop.
@@ -224,20 +240,7 @@ func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv
 	if s.console == nil {
 		return bmcNotConfigured(ErrBMCServiceNotConfigured{})
 	}
-	first, err := stream.Recv()
-	if errors.Is(err, io.EOF) {
-		return status.Error(codes.InvalidArgument, ErrConsoleFirstMessage{}.Error())
-	}
-	if err != nil {
-		return err
-	}
-	if _, ok := first.GetInput().(*platformv1.BMCConsoleInput_ProfileId); !ok {
-		return status.Error(codes.InvalidArgument, ErrConsoleFirstMessage{}.Error())
-	}
-	if first.GetProfileId() == 0 {
-		return status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
-	}
-
+	// The daemon's stop must end a call that still waits for its first message.
 	ctx, cancel := context.WithCancelCause(stream.Context())
 	defer cancel(nil)
 	ended, err := s.consoles.begin(cancel)
@@ -245,21 +248,25 @@ func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv
 		return status.Error(codes.Unavailable, err.Error())
 	}
 	defer ended()
+	profileID, err := consoleProfileID(ctx, stream)
+	if err != nil {
+		return err
+	}
 	session := &consoleSession{
 		ctx:    ctx,
 		ended:  make(chan struct{}),
 		stream: stream,
 		audit:  s.consoleAudit,
 		logger: s.logger,
-		event:  consoleAuditEvent(ctx, first.GetProfileId()),
+		event:  consoleAuditEvent(ctx, profileID),
 	}
-	console, err := s.console.OpenConsole(ctx, first.GetProfileId(), session.recordOpen)
+	console, err := s.console.OpenConsole(ctx, profileID, session.recordOpen)
 	if err != nil {
 		if session.recorded {
 			err = errors.Join(err, session.recordClose(consoleNeverOpened, nil))
 		}
 		if ctx.Err() != nil {
-			_, err = session.contextEnd()
+			_, err = consoleContextEnd(ctx)
 			return err
 		}
 		return s.toGRPCError("attach_console", err)
@@ -289,6 +296,41 @@ func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv
 	}
 	// The first failure keeps its code, and the caller learns of both.
 	return status.Error(status.Code(err), status.Convert(err).Message()+"; "+teardown.Error())
+}
+
+// consoleProfileID reads the first message of a console stream, which names the
+// profile. It returns when ctx ends, also while the caller has sent nothing:
+// the receive that is left ends with the call.
+func consoleProfileID(ctx context.Context, stream grpc.BidiStreamingServer[platformv1.BMCConsoleInput, platformv1.BMCConsoleOutput]) (uint64, error) {
+	type message struct {
+		input *platformv1.BMCConsoleInput
+		err   error
+	}
+	received := make(chan message, 1)
+	go func() {
+		input, err := stream.Recv()
+		received <- message{input, err}
+	}()
+	var first message
+	select {
+	case first = <-received:
+	case <-ctx.Done():
+		_, err := consoleContextEnd(ctx)
+		return 0, err
+	}
+	if errors.Is(first.err, io.EOF) {
+		return 0, status.Error(codes.InvalidArgument, ErrConsoleFirstMessage{}.Error())
+	}
+	if first.err != nil {
+		return 0, first.err
+	}
+	if _, ok := first.input.GetInput().(*platformv1.BMCConsoleInput_ProfileId); !ok {
+		return 0, status.Error(codes.InvalidArgument, ErrConsoleFirstMessage{}.Error())
+	}
+	if first.input.GetProfileId() == 0 {
+		return 0, status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
+	}
+	return first.input.GetProfileId(), nil
 }
 
 // consoleSession is one open console and what its audit records say.
@@ -334,27 +376,27 @@ func (c *consoleSession) end(reason string, err error) {
 	_ = c.closeConsole()
 }
 
-// contextEnd says why the end of ctx ended the session.
-func (c *consoleSession) contextEnd() (reason string, err error) {
+// consoleContextEnd says why the end of ctx ended a console call.
+func consoleContextEnd(ctx context.Context) (reason string, err error) {
 	var stopping ErrConsoleStopping
-	if errors.As(context.Cause(c.ctx), &stopping) {
+	if errors.As(context.Cause(ctx), &stopping) {
 		return consoleEndedByDaemon, status.Error(codes.Unavailable, stopping.Error())
 	}
-	return consoleEndedByStream, status.FromContextError(c.ctx.Err()).Err()
+	return consoleEndedByStream, status.FromContextError(ctx.Err()).Err()
 }
 
 // fail ends the session for err, or for the end of ctx when that came first:
 // it closes the console too, which fails a read and a write.
 func (c *consoleSession) fail(reason string, err error) {
 	if c.ctx.Err() != nil {
-		reason, err = c.contextEnd()
+		reason, err = consoleContextEnd(c.ctx)
 	}
 	c.end(reason, err)
 }
 
 // run carries the session until one side ends it, and returns why it ended.
 func (c *consoleSession) run() (reason string, err error) {
-	stopWatch := context.AfterFunc(c.ctx, func() { c.end(c.contextEnd()) })
+	stopWatch := context.AfterFunc(c.ctx, func() { c.end(consoleContextEnd(c.ctx)) })
 	defer stopWatch()
 	sent := make(chan struct{})
 	go func() {

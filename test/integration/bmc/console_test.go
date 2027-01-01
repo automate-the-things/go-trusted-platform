@@ -58,6 +58,28 @@ func (vbmcProfile) Get(context.Context, uint64) (*bmc.Config, error) {
 	}, nil
 }
 
+// Endpoint names the controller without its account.
+func (p vbmcProfile) Endpoint(ctx context.Context, id uint64) (*bmc.Config, error) {
+	config, err := p.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	config.Username, config.Password = "", ""
+	return config, nil
+}
+
+// Account checks the controller before it returns the account.
+func (p vbmcProfile) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	endpoint, err := p.Endpoint(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := check(endpoint); err != nil {
+		return nil, err
+	}
+	return p.Get(ctx, id)
+}
+
 // consoleTrail is the audit trail of one hosted service.
 type consoleTrail struct {
 	mu     sync.Mutex

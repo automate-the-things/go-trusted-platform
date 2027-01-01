@@ -46,6 +46,21 @@ type consoleHarness struct {
 	built   int
 }
 
+// endpointProfiles is the mock store with the lookups a console needs.
+type endpointProfiles struct{ *mockProfileStore }
+
+func (p endpointProfiles) Endpoint(ctx context.Context, id uint64) (*Config, error) {
+	return p.Get(ctx, id)
+}
+
+func (p endpointProfiles) Account(ctx context.Context, id uint64, check func(*Config) error) (*Config, error) {
+	config, err := p.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return config, check(config)
+}
+
 func newConsoleHarness(t *testing.T, address string, clients ...*consoleClient) *consoleHarness {
 	t.Helper()
 	h := &consoleHarness{clients: clients, config: &Config{Address: address, Protocol: ProtocolIPMI, Username: "u", Password: "p"}}
@@ -55,7 +70,7 @@ func newConsoleHarness(t *testing.T, address string, clients ...*consoleClient) 
 			h.built++
 			return client, nil
 		}},
-		Profiles: &mockProfileStore{configs: map[uint64]*Config{1: h.config}},
+		Profiles: endpointProfiles{&mockProfileStore{configs: map[uint64]*Config{1: h.config}}},
 		Logger:   slog.Default(),
 	})
 	if err != nil {
@@ -251,8 +266,44 @@ func (s *endpointStore) Endpoint(context.Context, uint64) (*Config, error) {
 }
 
 func (s *endpointStore) Get(context.Context, uint64) (*Config, error) {
+	s.calls = append(s.calls, "get")
+	return s.config, s.getErr
+}
+
+func (s *endpointStore) Account(_ context.Context, _ uint64, check func(*Config) error) (*Config, error) {
+	if s.config != nil {
+		if err := check(s.config); err != nil {
+			return nil, err
+		}
+	}
 	s.calls = append(s.calls, "account")
 	return s.config, s.getErr
+}
+
+// A store that can only read the whole profile opens no console: nothing is
+// read, claimed or recorded.
+func TestOpenConsole_StoreWithoutEndpointIsRefused(t *testing.T) {
+	store := &getOnlyStore{}
+	svc, err := NewService(ServiceParams{Factory: &MockClientFactory{}, Profiles: store, Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	admitted := false
+	_, err = svc.OpenConsole(t.Context(), 1, func(string) error { admitted = true; return nil })
+	if !errors.As(err, new(ErrConsoleProfileStore)) {
+		t.Fatalf("OpenConsole = %v, want ErrConsoleProfileStore", err)
+	}
+	if store.reads != 0 || admitted {
+		t.Errorf("%d account reads, admitted = %v; want neither", store.reads, admitted)
+	}
+}
+
+// getOnlyStore counts the reads of the account.
+type getOnlyStore struct{ reads int }
+
+func (s *getOnlyStore) Get(context.Context, uint64) (*Config, error) {
+	s.reads++
+	return &Config{Address: "198.51.100.20", Protocol: ProtocolIPMI}, nil
 }
 
 // Reading the account can sign in to the controller, so it follows admit.
@@ -272,9 +323,9 @@ func TestOpenConsole_ReadsTheAccountAfterAdmit(t *testing.T) {
 		{"admit refuses", fault, nil, machine, func(err error) bool { return errors.Is(err, fault) }, []string{"endpoint", "admit"}, 0},
 		{"the account fails", nil, fault, nil, func(err error) bool { return errors.Is(err, fault) }, []string{"endpoint", "admit", "account"}, 0},
 		{"the address changed", nil, nil, &Config{Address: "198.51.100.19", Protocol: ProtocolIPMI},
-			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit", "account"}, 0},
+			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit"}, 0},
 		{"the protocol changed", nil, nil, &Config{Address: machine.Address, Protocol: ProtocolRedfish},
-			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit", "account"}, 0},
+			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &endpointStore{endpoint: machine, config: tc.config, getErr: tc.getErr}

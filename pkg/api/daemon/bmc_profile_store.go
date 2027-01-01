@@ -133,6 +133,21 @@ func (s *deviceProfileStore) Endpoint(ctx context.Context, id uint64) (*bmc.Conf
 	return cfg, nil
 }
 
+// Account implements bmc.ProfileEndpointStore: one read of the profile gives
+// both the controller check sees and the one whose account is settled.
+func (s *deviceProfileStore) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := profileBMCToConfig(profile, s.tlsProvider)
+	endpoint.Username, endpoint.Password = "", ""
+	if err := check(endpoint); err != nil {
+		return nil, err
+	}
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
 // profile reads the device profile id, which must have a BMC.
 func (s *deviceProfileStore) profile(ctx context.Context, id uint64) (*entities.DeviceProfile, error) {
 	profile, err := s.profileSvc.Get(ctx, id)

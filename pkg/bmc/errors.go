@@ -412,6 +412,15 @@ func (e ErrConsoleMachineChanged) Error() string {
 	return fmt.Sprintf("bmc: profile %d was changed to another controller while its console was being opened", e.ProfileID)
 }
 
+// ErrConsoleProfileStore indicates that the profile store cannot name a
+// profile's controller without reading its account, so no console opens.
+type ErrConsoleProfileStore struct{}
+
+// Error returns the error message.
+func (ErrConsoleProfileStore) Error() string {
+	return "bmc: the profile store cannot name the controller without its account"
+}
+
 // ErrNoConsole indicates that the controller has no serial console over the
 // protocol its profile names.
 type ErrNoConsole struct {

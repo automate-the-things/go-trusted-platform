@@ -84,12 +84,16 @@ client serve it. REST, QUIC and MCP have no route, sub-opcode or tool for it.
   and does not say who holds the console. The console that the boot transcript
   reads counts as the session. The session ends when the caller closes the
   stream, when the stream breaks, when the controller closes the console, or
-  when the daemon stops.
+  when the daemon stops. `Close` of the embedded client ends its consoles, and
+  returns when the machines are free again.
+- **One machine for each session.** The daemon reads the controller's account
+  for the address in the open record. A profile that names another controller
+  by then gives `Aborted`, and no account is read or changed.
 - **Close.** When the controller does not confirm the end of the session, the
   call gives an error, because the controller can still hold the console.
 - **Audit records.** The daemon writes `bmc_console_open` before it contacts
   the controller and `bmc_console_close` when the session ends, and a daemon
-  that stops writes it before its audit service stops. Both name the caller,
+  that stops, or is forced to stop, writes it before its audit service stops. Both name the caller,
   the machine and the time. The caller is the subject of the token, or the
   account of the Unix socket or of the process (`uid:<number>`). The close record adds the reason, the
   number of bytes each way and the error of a close that failed. No record holds the text of the session. A console

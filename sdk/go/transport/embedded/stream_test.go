@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,6 +172,83 @@ func TestClose_EndsTheOpenConsole(t *testing.T) {
 	}
 	if _, err := bmcClient.AttachConsole(t.Context()); status.Code(err) != codes.Canceled {
 		t.Errorf("AttachConsole after Close = %v, want Canceled", err)
+	}
+}
+
+// Close returns only after the service has finished with the console.
+func TestClose_WaitsForTheHandler(t *testing.T) {
+	var torndown atomic.Bool
+	adapter, err := New(&ServiceRegistry{BMC: &consoleBMCServer{attach: func(stream platformv1.BMCService_AttachConsoleServer) error {
+		<-stream.Context().Done()
+		time.Sleep(50 * time.Millisecond)
+		torndown.Store(true)
+		return stream.Context().Err()
+	}}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := platformv1.NewBMCServiceClient(adapter.Connection()).AttachConsole(t.Context()); err != nil {
+		t.Fatalf("AttachConsole: %v", err)
+	}
+	if err := adapter.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !torndown.Load() {
+		t.Error("Close returned before the handler had torn the console down")
+	}
+}
+
+// pollingServer answers the first poll, which opens the stream, and holds each
+// later one until its context ends.
+type pollingServer struct {
+	platformv1.UnimplementedAttestationServiceServer
+	polling chan struct{}
+}
+
+func (s *pollingServer) PollDeviceVerdicts(ctx context.Context, req *platformv1.PollDeviceVerdictsRequest) (*platformv1.PollDeviceVerdictsResponse, error) {
+	if req.GetWaitMs() == 0 {
+		return &platformv1.PollDeviceVerdictsResponse{Cursor: "head"}, nil
+	}
+	s.polling <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Closing the adapter ends a verdict poll that is outstanding, and no stream
+// opens after it.
+func TestClose_EndsTheVerdictPoll(t *testing.T) {
+	server := &pollingServer{polling: make(chan struct{}, 1)}
+	adapter, err := New(&ServiceRegistry{Attestation: server})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client := platformv1.NewAttestationServiceClient(adapter.Connection())
+	stream, err := client.StreamDeviceVerdicts(t.Context(), &platformv1.StreamDeviceVerdictsRequest{})
+	if err != nil {
+		t.Fatalf("StreamDeviceVerdicts: %v", err)
+	}
+	received := make(chan error, 1)
+	go func() {
+		_, err := stream.Recv()
+		received <- err
+	}()
+	<-server.polling
+	if err := adapter.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-received:
+		if status.Code(err) != codes.Canceled {
+			t.Errorf("Recv = %v, want Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the poll still waits after the adapter closed")
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+		t.Errorf("Recv after Close = %v, want Canceled", err)
+	}
+	if _, err := client.StreamDeviceVerdicts(t.Context(), &platformv1.StreamDeviceVerdictsRequest{}); status.Code(err) != codes.Canceled {
+		t.Errorf("StreamDeviceVerdicts after Close = %v, want Canceled", err)
 	}
 }
 
