@@ -315,6 +315,28 @@ func (g *profileGenerator) GetByProfile(ctx context.Context, profileID uint64) (
 	return &vtpm.VTPMInstance{ID: id, StoragePath: bundleDir, SocketPath: filepath.Join(stateDir, "swtpm.sock")}, nil
 }
 
+// A machine keeps the bundle recorded when it was created: start, reboot, stop
+// and delete carry no caller and ask the vTPM generator for nothing.
+func TestMachine_KeepsTheBundleOfItsCreate(t *testing.T) {
+	ctx := context.Background()
+	orch, _, id, _ := newStartableMachine(t, VMSpec{})
+	inst := orch.instances[id]
+	created := inst.swtpm
+	bundleID := inst.instance.Metadata["vtpm_bundle_id"]
+	require.NotEmpty(t, bundleID)
+	// A generator with no implementation: any call to it panics.
+	orch.SetVTPMGenerator(struct{ vtpm.Generator }{})
+
+	startMachine(t, orch, id)
+	require.NoError(t, Reboot(ctx, orch, id))
+	assert.Same(t, created, orch.instances[id].swtpm)
+	assert.Equal(t, bundleID, orch.instances[id].instance.Metadata["vtpm_bundle_id"])
+	require.NoError(t, orch.Stop(ctx, id))
+
+	require.NoError(t, orch.Delete(ctx, id))
+	assert.DirExists(t, created.StateDir(), "the bundle outlives the machine")
+}
+
 // bundleGenerator is a vtpm.Generator holding one profile's bundle. Only
 // GetByProfile is implemented; Create calls nothing else when the bundle
 // exists.
