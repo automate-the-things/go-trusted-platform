@@ -207,6 +207,7 @@ type cliTenantDetail struct {
 		Network *NetworkQuotaData `json:"network"`
 		Storage *StorageQuotaData `json:"storage"`
 	} `json:"quotas"`
+	VRF         *VRFData          `json:"vrf"`
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations"`
 	CreatedAt   string            `json:"created_at"`
@@ -230,6 +231,7 @@ func (d *cliTenantDetail) toTenantData() (*TenantData, error) {
 		ComputeQuota: d.Quotas.Compute,
 		NetworkQuota: d.Quotas.Network,
 		StorageQuota: d.Quotas.Storage,
+		VRF:          d.VRF,
 		Labels:       d.Labels,
 		Annotations:  d.Annotations,
 		CreatedAt:    created,

@@ -1139,7 +1139,16 @@ func (s *TenantGRPCServer) entityToTenantPb(entity *tenant.TenantEntity) *platfo
 		UpdatedAt:   timestamppb.New(entity.UpdatedAt),
 
 		IsolationClass: isolationClassToPb(entity.IsolationClass),
+		Vrf:            vrfToPb(entity.VRF),
 	}
+}
+
+// vrfToPb converts a tenant's VRF to protobuf; a tenant without one has none.
+func vrfToPb(vrf *tenant.VRFInfo) *platformv1.TenantVRF {
+	if vrf == nil {
+		return nil
+	}
+	return &platformv1.TenantVRF{Name: vrf.Name, L3Vni: vrf.L3VNI}
 }
 
 // isolationClassToPb converts tenant.IsolationClass to protobuf

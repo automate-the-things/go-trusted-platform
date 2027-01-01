@@ -34,7 +34,7 @@ plus a handful of files at the root.
 | `pkg/sdn/gateway` | **Not this feature** — see [`docs/gateway/`](../gateway/) |
 | root: `config.go`, `errors.go`, `identity.go`, `networks.go` | Configuration (builds the plan), typed errors, port identity, per-zone flow summaries |
 
-`pkg/switch/` is separate and small: physical switch management — `ssh.go`,
+`pkg/switch/` is separate and small: physical switch management — `transport/ssh.go`,
 `ssh_manager.go`, `cisco_nexus.go`, `factory.go`, `manager_factory.go`,
 `noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
 `service.go`, `types.go`, `errors.go`.

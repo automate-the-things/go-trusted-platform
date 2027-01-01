@@ -98,6 +98,10 @@ type idevIDTestTPM struct {
 	transport transport.TPM
 }
 
+// errNoIDevIDCertificate is the TPM library's error for a device without an
+// IDevID certificate, by its text: the SDK does not export the value.
+var errNoIDevIDCertificate = errors.New("tpm: IDevID certificate not found")
+
 func newIDevIDTestTPM() *idevIDTestTPM {
 	return &idevIDTestTPM{
 		ekAttributesResult: &xkmssdk.KeyAttributes{
@@ -196,7 +200,7 @@ func (m *idevIDTestTPM) IDevIDCertificate() (*x509.Certificate, error) {
 	if m.readIDevIDCertResult != nil {
 		return m.readIDevIDCertResult, nil
 	}
-	return nil, errors.New("certificate not found")
+	return nil, errNoIDevIDCertificate
 }
 
 func (m *idevIDTestTPM) ProvisionIDevIDCert(cert *x509.Certificate) error {

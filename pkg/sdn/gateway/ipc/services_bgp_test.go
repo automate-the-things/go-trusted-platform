@@ -413,8 +413,10 @@ func TestBGP_AnOversizedListEndsWithALimitError(t *testing.T) {
 	supervisor := &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}
 	backend := NewRoutingClient(serveOn(t, srv), serveBGP(t, supervisor, selfPolicy()))
 	// The limit ends the call, not a deadline: a slow machine needs longer
-	// than the default, and than testContext, to stream the whole limit.
-	backend.callTimeout = time.Hour
+	// than the default, and than testContext, to stream the whole limit. The
+	// deadline of each call is still well below the time limit of the
+	// package, so a stalled stream fails here, at its list.
+	backend.callTimeout = 5 * time.Minute
 
 	for name, list := range map[string]func(context.Context) error{
 		"peers":    func(ctx context.Context) error { _, err := backend.BGPPeers(ctx); return err },

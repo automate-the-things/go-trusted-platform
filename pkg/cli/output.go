@@ -75,6 +75,17 @@ func (p *Printer) Print(data interface{}) error {
 	}
 }
 
+// StartEntry goes before each Print of a command that prints one result after
+// another, such as a followed log. It starts a new document in YAML; the other
+// formats need nothing between two results.
+func (p *Printer) StartEntry() error {
+	if p.format != OutputFormatYAML {
+		return nil
+	}
+	_, err := fmt.Fprintln(p.writer, "---")
+	return err
+}
+
 // printJSON outputs data as JSON
 func (p *Printer) printJSON(data interface{}) error {
 	encoder := json.NewEncoder(p.writer)
