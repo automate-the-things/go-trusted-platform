@@ -325,8 +325,16 @@ func (s *Service) DNSSECService() *DNSSECService {
 }
 
 // Delete deletes a zone from the datastore. Authorization is checked to ensure
-// the caller owns the zone.
+// the caller owns the zone. A change of the zone through ChangeZone or a record
+// call is saved before the delete, or finds no zone after it.
 func (s *Service) Delete(ctx context.Context, zone *entities.Zone) error {
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+	return s.deleteLocked(ctx, zone)
+}
+
+// deleteLocked is Delete for a caller that holds recordMu.
+func (s *Service) deleteLocked(ctx context.Context, zone *entities.Zone) error {
 	// Authorize access to the zone - must be owner to delete
 	if err := s.authorizeZoneAccess(zone, "delete"); err != nil {
 		return err
@@ -1387,11 +1395,14 @@ func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (b
 
 // DeleteZone deletes a zone by name.
 func (s *Service) DeleteZone(ctx context.Context, zoneName string) error {
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
 	zone, err := s.Zone(ctx, zoneName)
 	if err != nil {
 		return err
 	}
-	return s.Delete(ctx, zone)
+	return s.deleteLocked(ctx, zone)
 }
 
 // AddRecord adds a DNS record to the longest stored zone that holds name. The
