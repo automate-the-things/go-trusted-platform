@@ -61,8 +61,8 @@ func TestLoadServeConfig_SDNStaleKeysRefused(t *testing.T) {
 // TestLoadServeConfig_EdgeP2PRefused refuses an edge section that still
 // names the removed p2p setting, whatever its value, and names the key.
 func TestLoadServeConfig_EdgeP2PRefused(t *testing.T) {
-	for _, value := range []string{"true", "false"} {
-		t.Run(value, func(t *testing.T) {
+	for _, value := range []string{"true", "false", "null", ""} {
+		t.Run("value="+value, func(t *testing.T) {
 			doc := "gateway:\n  enabled: true\n  edge: {enabled: true, listen: \"192.0.2.1:7443\", max-devices: 1, max-services: 1, p2p: " + value + "}\n"
 			_, err := LoadServeConfig(strictServeViper(t, doc))
 			var section *ErrConfigSection
