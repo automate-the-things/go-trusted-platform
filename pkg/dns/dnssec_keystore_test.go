@@ -23,6 +23,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"math/big"
 	"testing"
 
@@ -757,6 +758,21 @@ func TestParsePublicKeyFromXKMS(t *testing.T) {
 	// Test with invalid bytes
 	_, err = parsePublicKeyFromXKMS([]byte{0x01, 0x02, 0x03}, "RSA")
 	assert.Error(t, err)
+}
+
+// TestParsePublicKey_ErrorCarriesCause asserts that the error for bytes that
+// hold no key wraps the DER parse error, from the XKMS and the PEM parser.
+func TestParsePublicKey_ErrorCarriesCause(t *testing.T) {
+	notDER := []byte{0x01, 0x02, 0x03}
+	_, cause := x509.ParsePKIXPublicKey(notDER)
+	require.Error(t, cause)
+
+	_, err := parsePublicKeyFromXKMS(notDER, "RSA")
+	assert.ErrorIs(t, err, cause)
+
+	pemData := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: notDER}))
+	_, err = parsePublicKeyFromPEM(pemData, "RSA")
+	assert.ErrorIs(t, err, cause)
 }
 
 // TestParsePublicKeyFromPEM tests parsing public keys from PEM format.
