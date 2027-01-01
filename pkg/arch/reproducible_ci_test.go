@@ -148,6 +148,31 @@ func requireReproCompare(t *testing.T, job reproJob) int {
 	return i
 }
 
+// requireReproResults checks the comparison's first step: !cancelled() in the
+// job's if: lifts the implied success check, so the step itself fails the job
+// unless preflight and both legs succeeded. It runs the step's script.
+func requireReproResults(t *testing.T, job reproJob, comparison int) {
+	t.Helper()
+	st := job.Steps[0]
+	require.Less(t, 0, comparison)
+	require.Empty(t, st.If)
+	require.Empty(t, st.ContinueOnError)
+	require.Equal(t, map[string]string{
+		"RESULT_PREFLIGHT": "${{ needs.preflight.result }}",
+		"RESULT_LEGS":      "${{ needs.reproducible-build.result }}",
+	}, st.Env, "the first step reads the results of preflight and the legs")
+	run := func(preflight, legs string) error {
+		cmd := exec.Command("bash", "-e", "-c", st.Run)
+		cmd.Env = append(os.Environ(), "RESULT_PREFLIGHT="+preflight, "RESULT_LEGS="+legs)
+		return cmd.Run()
+	}
+	require.NoError(t, run("success", "success"))
+	for _, result := range []string{"failure", "cancelled", "skipped", ""} {
+		require.Error(t, run("success", result), "the legs' result %q fails the comparison", result)
+		require.Error(t, run(result, "success"), "preflight's result %q fails the comparison", result)
+	}
+}
+
 func TestCIBuildsTheReleaseTwiceAndCompares(t *testing.T) {
 	jobs := loadReproJobs(t, ciWorkflowFile)
 	build, ok := jobs[reproBuildJob]
@@ -171,7 +196,17 @@ func TestCIBuildsTheReleaseTwiceAndCompares(t *testing.T) {
 	compare, ok := jobs[reproCompareJob]
 	require.True(t, ok, "ci.yml has the %s job", reproCompareJob)
 	require.True(t, compare.needs(reproBuildJob), "the comparison waits for both legs")
-	requireReproCompare(t, compare)
+	comparison := requireReproCompare(t, compare)
+
+	// The toolchain job skips whenever ghcr.io holds the image. A job that
+	// needs another behind a skipped one skips too, unless its if: has a
+	// status function, and the gate fails a skip on a merge.
+	for _, id := range []string{reproBuildJob, reproCompareJob} {
+		require.True(t, jobs[id].needs("preflight"), "%s reads preflight's verdict", id)
+		require.True(t, jobs[id].needs(toolchainJobID), "%s reads the toolchain job's result", id)
+		require.True(t, strings.HasPrefix(jobs[id].If, "${{ "+toolchainGuard), "%s runs when the toolchain job skipped: %q", id, jobs[id].If)
+	}
+	requireReproResults(t, compare, comparison)
 
 	for _, id := range []string{reproBuildJob, reproCompareJob} {
 		require.True(t, jobs[ciGateJobID].needs(id), "CI Gate waits for %s", id)
