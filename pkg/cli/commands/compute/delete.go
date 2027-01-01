@@ -38,18 +38,24 @@ func newDeleteCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short:   "Delete a virtual machine",
 		Long: `Delete a virtual machine from the system.
 
-By default, only stopped VMs can be deleted. The VM's disk images
-are preserved unless --delete-disks is specified.
+A running VM is stopped first. What is removed with the VM depends on the
+host that runs it:
+
+  QEMU:       the directory of the VM with its boot disk and serial log is
+              removed. Disk images outside that directory are kept.
+  Containers: the container and its files are removed. Mounted volumes are
+              kept.
+  AWS:        the volumes marked to be deleted with the instance are removed.
+              The others are kept.
+  GCP:        the disks marked to be deleted with the instance are removed.
+              The others are kept.
+  Azure:      the disks are kept.
+
+The flags --force and --delete-disks are accepted and change nothing of this.
 
 Examples:
-  # Delete a stopped VM
+  # Delete a VM
   platformctl compute delete myvm
-
-  # Force delete a running VM
-  platformctl compute delete myvm --force
-
-  # Delete VM and its disk images
-  platformctl compute delete myvm --delete-disks
 
   # Delete VM with JSON output
   platformctl compute delete myvm --output json`,
@@ -60,8 +66,8 @@ Examples:
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "force delete a running VM")
-	cmd.Flags().BoolVar(&opts.deleteDisks, "delete-disks", false, "delete associated disk images")
+	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "accepted, has no effect: a running VM is always stopped and deleted")
+	cmd.Flags().BoolVar(&opts.deleteDisks, "delete-disks", false, "accepted, has no effect: see above for the disks that are removed")
 
 	return cmd
 }
