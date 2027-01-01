@@ -1005,8 +1005,9 @@ func (s *rmcpSession) unwrapResponse(resp []byte, cmd, netfn byte) ([]byte, erro
 // commandAnswer returns the data of payload, an IPMI response message, when it
 // answers the command that was sent, or the error the BMC answered with.
 func commandAnswer(payload []byte, cmd, netfn byte) ([]byte, error) {
-	// Minimum: rsAddr(1) + netFn/rsLUN(1) + checksum(1) + rqAddr(1) +
-	//          rqSeq/rqLUN(1) + cmd(1) + completionCode(1) + checksum(1) = 8
+	// The shortest response has eight fields of one byte each: rsAddr,
+	// netFn/rsLUN, checksum, rqAddr, rqSeq/rqLUN, cmd, completion code and
+	// checksum.
 	if len(payload) < 8 {
 		return nil, ErrPacketTooShort{Expected: 8, Actual: len(payload)}
 	}
