@@ -313,7 +313,8 @@ func captureWith(store SnapshotStore, reason, actor string, content []byte) (*Sn
 // When it is not known what the running configuration was read from, the
 // rollback is refused with ErrInvalidSnapshotConfig before it writes anything.
 //
-// A snapshot that records no file content is refused with
+// A snapshot of another file than the active configuration file is refused
+// with ErrInvalidSnapshotConfig, one that records no file content with
 // ErrSnapshotWithoutFileContent, and one whose content does not load into
 // target with ErrSnapshotContentInvalid. When the current file cannot be read
 // or saved aside, the rollback stops. The file stays as it is in each case.
@@ -339,6 +340,9 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	}
 	if snap.SourcePath == "" {
 		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: "snapshot does not record a source path; cannot rollback safely"}
+	}
+	if active := viper.ConfigFileUsed(); filepath.Clean(snap.SourcePath) != filepath.Clean(active) {
+		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: fmt.Sprintf("the snapshot is of %q and the active configuration file is %q", snap.SourcePath, active)}
 	}
 	if snap.FileContent == nil {
 		return "", ErrSnapshotWithoutFileContent{ID: id}

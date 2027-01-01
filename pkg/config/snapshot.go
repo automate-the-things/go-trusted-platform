@@ -261,13 +261,14 @@ func readConfigFile(target interface{}) error {
 	return nil
 }
 
-// probeConfig parses content in the active config file's format and, when
-// target is a pointer, decodes it into a fresh value of target's type, so
-// content that does not load is refused before the file or Viper's live state
-// holds it.
+// probeConfig reads content into a copy of the live Viper, so in the format
+// and with the overrides the live one has, and, when target is a pointer,
+// decodes it into a fresh value of target's type. Content that does not load
+// is refused before the file or Viper's live state holds it.
 func probeConfig(content []byte, target interface{}) error {
-	fv := viper.New()
-	fv.SetConfigType(viperFormat())
+	// ReadConfig gives the copy its own map of the file's settings; the other
+	// layers are shared with the live Viper and only read.
+	fv := *viper.GetViper()
 	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
 		return err
 	}
