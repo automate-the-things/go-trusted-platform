@@ -1059,8 +1059,8 @@ func signatureOf(fn *types.Func) string { return fn.Name() + types.TypeString(fn
 // method of its name and signature in the source; several is true when there
 // is more than one.
 func (s *commandSource) source(fn *types.Func) (declared *sourceFunc, several bool) {
-	if declared = s.funcs[fn.FullName()]; declared != nil {
-		return declared, false
+	if own := s.funcs[fn.FullName()]; own != nil {
+		return own, false
 	}
 	recv := fn.Type().(*types.Signature).Recv()
 	if recv == nil || !types.IsInterface(recv.Type()) {
@@ -1617,8 +1617,7 @@ func (tr *commandTrace) call(call *ast.CallExpr, i int, path string) {
 		return
 	}
 	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
-		switch tr.info.Uses[id].(type) {
-		case *types.Builtin:
+		if _, builtin := tr.info.Uses[id].(*types.Builtin); builtin {
 			if id.Name == "append" {
 				tr.value(call.Args[0], path)
 				for _, arg := range call.Args[1:] {
