@@ -23,8 +23,12 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	azfake "github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	armcompute "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6/fake"
 )
 
 const restoredDisk = "node-01-backup-1-restore"
@@ -276,4 +280,55 @@ func TestRestoreSnapshot_LooksBeforeItStopsTheMachine(t *testing.T) {
 			t.Errorf("error = %v after %v, want ErrCapabilityNotSupported and no call", err, client.calls)
 		}
 	})
+}
+
+// diskServer gives clients whose managed disks are the names in disks.
+func diskServer(t *testing.T, disks map[string]bool) *armClients {
+	t.Helper()
+	server := fake.DisksServer{
+		Get: func(_ context.Context, group, name string, _ *armcompute.DisksClientGetOptions) (resp azfake.Responder[armcompute.DisksClientGetResponse], errResp azfake.ErrorResponder) {
+			if group != "rg-1" || !disks[name] {
+				errResp.SetResponseError(http.StatusNotFound, "ResourceNotFound")
+				return resp, errResp
+			}
+			resp.SetResponse(http.StatusOK, armcompute.DisksClientGetResponse{Disk: armcompute.Disk{Name: to.Ptr(name)}}, nil)
+			return resp, errResp
+		},
+		BeginDelete: func(_ context.Context, group, name string, _ *armcompute.DisksClientBeginDeleteOptions) (resp azfake.PollerResponder[armcompute.DisksClientDeleteResponse], errResp azfake.ErrorResponder) {
+			if group != "rg-1" || !disks[name] {
+				errResp.SetResponseError(http.StatusConflict, "OperationNotAllowed")
+				return resp, errResp
+			}
+			delete(disks, name)
+			resp.SetTerminalResponse(http.StatusOK, armcompute.DisksClientDeleteResponse{}, nil)
+			return resp, errResp
+		},
+	}
+	client, err := armcompute.NewDisksClient("sub-1", &azfake.TokenCredential{}, &arm.ClientOptions{
+		ClientOptions: policy.ClientOptions{Transport: fake.NewDisksServerTransport(&server)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &armClients{resourceGroup: "rg-1", disks: client}
+}
+
+// TestARMClients_RestoreDisk looks a disk up, deletes it and looks it up again
+// against the SDK's disk service.
+func TestARMClients_RestoreDisk(t *testing.T) {
+	client := diskServer(t, map[string]bool{restoredDisk: true})
+	disk, err := client.GetDisk(t.Context(), restoredDisk)
+	if err != nil || derefStr(disk.Name) != restoredDisk {
+		t.Fatalf("GetDisk = %v, %v", disk, err)
+	}
+	if err := client.DeleteDisk(t.Context(), restoredDisk); err != nil {
+		t.Fatalf("DeleteDisk: %v", err)
+	}
+	if _, err := client.GetDisk(t.Context(), restoredDisk); !diskIsMissing(err) {
+		t.Errorf("GetDisk after the deletion = %v, want a missing disk", err)
+	}
+	var refused *azcore.ResponseError
+	if err := client.DeleteDisk(t.Context(), restoredDisk); !errors.As(err, &refused) || refused.StatusCode != http.StatusConflict {
+		t.Errorf("DeleteDisk = %v, want the refusal of the service", err)
+	}
 }
