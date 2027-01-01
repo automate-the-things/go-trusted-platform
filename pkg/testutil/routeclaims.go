@@ -49,10 +49,8 @@ var DaemonOnlyPrefixes = map[string]string{
 	"version":  "RESTServer.registerRoutes, handleVersion (pkg/api/daemon/rest_service.go)",
 
 	// The webservice router serves the rest of /kms by key name in the path;
-	// export and the batch operations are the daemon's alone. A
-	// placeholder segment matches any one segment, whatever its name.
-	"kms/batch-decrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
-	"kms/batch-encrypt":    "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
+	// export is the daemon's alone. A placeholder segment matches any one
+	// segment, whatever its name.
 	"kms/keys/{id}/export": "RESTServer.SetKMSHandlers (pkg/api/rest/kms_handlers.go)",
 }
 
