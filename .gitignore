@@ -113,8 +113,7 @@ __pycache__/
 # Test and run logs, and the runtime state tests write beside their package
 /build/coverage/
 /build/*.log
-/pkg/webservice/v1/test/trusted-data/log/
-/pkg/webservice/v1/test/trusted-data/quicbaas/
+/pkg/webservice/v1/test/trusted-data/
 
 # Forge credentials for the devcontainer module download (MODULE_ENV_FILE)
 /.devcontainer/.env

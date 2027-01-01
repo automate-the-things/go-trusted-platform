@@ -176,6 +176,15 @@ func TestQUICSDN_ServiceNotAvailable(t *testing.T) {
 		{"ListPolicies", quicwire.OpSDNListPolicies},
 		{"GetBridge", quicwire.OpSDNGetBridge},
 		{"ListBridges", quicwire.OpSDNListBridges},
+		{"CreateBridge", quicwire.OpSDNCreateBridge},
+		{"DeleteBridge", quicwire.OpSDNDeleteBridge},
+		{"GetPort", quicwire.OpSDNGetPort},
+		{"CreatePort", quicwire.OpSDNCreatePort},
+		{"DeletePort", quicwire.OpSDNDeletePort},
+		{"SetVLAN", quicwire.OpSDNSetVLAN},
+		{"GetVLAN", quicwire.OpSDNGetVLAN},
+		{"GetMetrics", quicwire.OpSDNGetMetrics},
+		{"DeletePolicy", quicwire.OpSDNDeletePolicy},
 	}
 
 	for _, tc := range testCases {
