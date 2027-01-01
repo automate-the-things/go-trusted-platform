@@ -44,6 +44,8 @@ type fakeGCE struct {
 	deleteSnapshot     func(context.Context, string) error
 	listSnapshots      func(context.Context, string) ([]*computepb.Snapshot, error)
 	insertDisk         func(context.Context, *computepb.Disk) error
+	getDisk            func(context.Context, string) (*computepb.Disk, error)
+	deleteDisk         func(context.Context, string) error
 	attachDisk         func(context.Context, string, *computepb.AttachedDisk) error
 	detachDisk         func(context.Context, string, string) error
 	closed             bool
@@ -122,6 +124,20 @@ func (f *fakeGCE) ListSnapshots(ctx context.Context, filter string) ([]*computep
 func (f *fakeGCE) InsertDisk(ctx context.Context, disk *computepb.Disk) error {
 	if f.insertDisk != nil {
 		return f.insertDisk(ctx, disk)
+	}
+	return nil
+}
+
+func (f *fakeGCE) GetDisk(ctx context.Context, diskName string) (*computepb.Disk, error) {
+	if f.getDisk != nil {
+		return f.getDisk(ctx, diskName)
+	}
+	return &computepb.Disk{}, nil
+}
+
+func (f *fakeGCE) DeleteDisk(ctx context.Context, diskName string) error {
+	if f.deleteDisk != nil {
+		return f.deleteDisk(ctx, diskName)
 	}
 	return nil
 }
