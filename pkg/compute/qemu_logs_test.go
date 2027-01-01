@@ -342,3 +342,37 @@ func TestCov964_FollowVMLogs(t *testing.T) {
 		assert.Equal(t, []string{"STOP"}, got)
 	})
 }
+
+// A follower whose transcript was cut off, as a restart of the machine does,
+// reads the shorter file from its beginning.
+func TestStreamVMLogs_FollowReadsACutTranscriptFromItsBeginning(t *testing.T) {
+	orch, wd := cov964LogVM(t, []byte("first boot one\nfirst boot two\nfirst boot three\n"))
+	path := filepath.Join(wd, "serial.log")
+	cov964SwapEvents(t, func(context.Context, *QEMUOrchestrator, *qemuInstance, func(LogEntry)) error { return nil })
+
+	var got []string
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		err = orch.StreamVMLogs(context.Background(), "vm1", VMLogOptions{Follow: true}, func(e LogEntry) error {
+			got = append(got, e.Message)
+			switch e.Message {
+			case "first boot three":
+				go func() {
+					// The follower is waiting for its next look by now.
+					synctest.Wait()
+					assert.NoError(t, os.WriteFile(path, []byte("second boot\n"), 0o600))
+				}()
+			case "second boot":
+				go func() {
+					synctest.Wait()
+					appendSerial(t, path, "goes on\n")
+				}()
+			case "goes on":
+				return errCov964Sink
+			}
+			return nil
+		})
+	})
+	assert.ErrorIs(t, err, errCov964Sink)
+	assert.Equal(t, []string{"first boot one", "first boot two", "first boot three", "second boot", "goes on"}, got)
+}
