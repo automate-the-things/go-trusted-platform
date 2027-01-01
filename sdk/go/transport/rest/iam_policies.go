@@ -52,8 +52,12 @@ func init() {
 	)
 	policyName := pathParam{placeholder: "{id}", field: "policy_name"}
 
-	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] =
-		tenantItemRoute(policies, http.MethodPost)
+	// The server creates a policy of any non-empty name, and one that no path
+	// can carry could not be read or deleted over REST.
+	createPolicy := tenantItemRoute(policies, http.MethodPost)
+	createPolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+		"name", (*platformv1.CreateIAMPolicyRequest).GetName)
+	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] = createPolicy
 	listPolicies := tenantItemRoute(policies, http.MethodGet)
 	listPolicies.queryParams = iamPageParams
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies

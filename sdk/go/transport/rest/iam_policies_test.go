@@ -466,6 +466,38 @@ func TestIAMPolicyPathSegments_RejectedBeforeTheWire(t *testing.T) {
 	}
 }
 
+// TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt: the server accepts any
+// non-empty name, and a policy whose name no path can carry could not be read
+// or deleted over REST, so Create refuses the names the other methods refuse.
+func TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt(t *testing.T) {
+	create := func(name string) iamPolicyRouteCase {
+		return iamPolicyRouteCase{
+			grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+			req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: name, SpecYaml: []byte("rules: []\n")},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		}
+	}
+	for _, name := range []string{".", "..", "a/..", "./a", "a//b", "a/", "/"} {
+		t.Run("refused "+name, func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, create(name), "name "+strconv.Quote(name)+" cannot be used as a path segment")
+		})
+	}
+	for _, name := range []string{"a.b", "...", "p1"} {
+		t.Run("sent "+name, func(t *testing.T) {
+			tc := create(name)
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+			if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got, want := string(rec.body["name"]), strconv.Quote(name); got != want {
+				t.Errorf("name = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // TestIAMListPolicies_SendsPaginationAsLimitAndOffset: the IAM handlers read
 // pagination only from the limit and offset query parameters.
 func TestIAMListPolicies_SendsPaginationAsLimitAndOffset(t *testing.T) {
