@@ -222,8 +222,9 @@ func ParseKeyUsages(purpose string) ([]KeyUsage, error) {
 }
 
 // ParseHashAlgorithm converts a user-facing hash algorithm string to the domain HashAlgorithm.
+// It reads a name in any case, with "-" or "_", and the enum names (HASH_ALGORITHM_SHA256).
 func ParseHashAlgorithm(alg string) (HashAlgorithm, error) {
-	normalized := strings.ToLower(strings.ReplaceAll(alg, "_", "-"))
+	normalized := strings.TrimPrefix(strings.ToLower(strings.ReplaceAll(alg, "_", "-")), "hash-algorithm-")
 	if protoVal, ok := stringToProtoHashAlgorithm[normalized]; ok {
 		if domainVal, ok := protoHashAlgToHashAlg[protoVal]; ok {
 			return domainVal, nil
@@ -259,8 +260,8 @@ func keyUsagesToProto(usages []KeyUsage) []platformv1.KeyUsage {
 	return result
 }
 
-// hashAlgorithmToProto converts a domain HashAlgorithm to proto HashAlgorithm.
-func hashAlgorithmToProto(alg HashAlgorithm) platformv1.HashAlgorithm {
+// HashAlgorithmToProto converts a domain HashAlgorithm to proto HashAlgorithm.
+func HashAlgorithmToProto(alg HashAlgorithm) platformv1.HashAlgorithm {
 	for protoVal, domainVal := range protoHashAlgToHashAlg {
 		if domainVal == alg {
 			return protoVal

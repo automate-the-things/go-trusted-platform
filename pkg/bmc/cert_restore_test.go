@@ -295,8 +295,8 @@ func TestCertDERSHA256Hex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWebCertificate: %v", err)
 	}
-	h1 := certDERSHA256Hex(cert)
-	h2 := certDERSHA256Hex(cert)
+	h1 := CertDERSHA256Hex(cert)
+	h2 := CertDERSHA256Hex(cert)
 	if h1 != h2 {
 		t.Error("certDERSHA256Hex not deterministic")
 	}

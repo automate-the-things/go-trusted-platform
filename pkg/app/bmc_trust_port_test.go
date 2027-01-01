@@ -159,7 +159,7 @@ func TestBMCTrust_EachPortKeepsItsPinAndTLSARecord(t *testing.T) {
 				zone.zone.RecordSet.TLSARecords = nil
 				for p, id := range devices {
 					old := trustTestLeaf(t)
-					if err := putPin(ctx, sharedBMCHost, p, certSPKISHA256(old), certDERSHA256(old)); err != nil {
+					if err := putPin(ctx, sharedBMCHost, p, certSPKISHA256(old), bmc.CertDERSHA256Hex(old)); err != nil {
 						t.Fatal(err)
 					}
 					if err := a.danePublisher.PrePublishRollover(ctx, old, sharedBMCDNSName, uint16(p), "internal."); err != nil {

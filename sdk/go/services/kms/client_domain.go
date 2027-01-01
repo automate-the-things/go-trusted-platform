@@ -104,7 +104,7 @@ func (c *Client) DecryptDomain(ctx context.Context, keyID string, ciphertext, aa
 
 // SignDomain creates a digital signature using domain types.
 func (c *Client) SignDomain(ctx context.Context, keyID string, message []byte, hashAlgorithm HashAlgorithm) (*SignResult, error) {
-	resp, err := c.Sign(ctx, keyID, message, hashAlgorithmToProto(hashAlgorithm))
+	resp, err := c.Sign(ctx, keyID, message, HashAlgorithmToProto(hashAlgorithm))
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (c *Client) SignDomain(ctx context.Context, keyID string, message []byte, h
 
 // VerifyDomain verifies a digital signature using domain types.
 func (c *Client) VerifyDomain(ctx context.Context, keyID string, message, signature []byte, hashAlgorithm HashAlgorithm, keyVersion uint64) (*VerifyResult, error) {
-	resp, err := c.Verify(ctx, keyID, message, signature, hashAlgorithmToProto(hashAlgorithm), keyVersion)
+	resp, err := c.Verify(ctx, keyID, message, signature, HashAlgorithmToProto(hashAlgorithm), keyVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func (c *Client) VerifyDomain(ctx context.Context, keyID string, message, signat
 
 // HashDomain computes a cryptographic hash using domain types.
 func (c *Client) HashDomain(ctx context.Context, data []byte, algorithm HashAlgorithm) (*HashResult, error) {
-	protoAlg := hashAlgorithmToProto(algorithm)
+	protoAlg := HashAlgorithmToProto(algorithm)
 	resp, err := c.grpc.Hash(ctx, &platformv1.HashRequest{
 		Data:      data,
 		Algorithm: protoAlg,
@@ -135,7 +135,7 @@ func (c *Client) HashDomain(ctx context.Context, data []byte, algorithm HashAlgo
 
 // HMACDomain computes an HMAC using domain types.
 func (c *Client) HMACDomain(ctx context.Context, keyID string, message []byte, hashAlgorithm HashAlgorithm) (*HMACResult, error) {
-	resp, err := c.HMAC(ctx, keyID, message, hashAlgorithmToProto(hashAlgorithm))
+	resp, err := c.HMAC(ctx, keyID, message, HashAlgorithmToProto(hashAlgorithm))
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (c *Client) HMACDomain(ctx context.Context, keyID string, message []byte, h
 
 // VerifyHMACDomain verifies an HMAC using domain types.
 func (c *Client) VerifyHMACDomain(ctx context.Context, keyID string, message, hmac []byte, hashAlgorithm HashAlgorithm, keyVersion uint64) (*VerifyHMACResult, error) {
-	resp, err := c.VerifyHMAC(ctx, keyID, message, hmac, hashAlgorithmToProto(hashAlgorithm), keyVersion)
+	resp, err := c.VerifyHMAC(ctx, keyID, message, hmac, HashAlgorithmToProto(hashAlgorithm), keyVersion)
 	if err != nil {
 		return nil, err
 	}

@@ -80,7 +80,7 @@ func (t *bmcCertTrust) AfterReplace(ctx context.Context, _ uint64, cfg *bmc.Conf
 	var errs []error
 	if t.pinUpdater != nil && cfg.Address != "" {
 		port := int(bmcTrustPort(bmc.HTTPSEndpoint(cfg)))
-		if err := t.pinUpdater(ctx, cfg.Address, port, spki, certDERSHA256(leaf)); err != nil {
+		if err := t.pinUpdater(ctx, cfg.Address, port, spki, bmc.CertDERSHA256Hex(leaf)); err != nil {
 			errs = append(errs, err)
 		}
 	}

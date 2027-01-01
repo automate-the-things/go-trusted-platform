@@ -14,6 +14,7 @@
 package network
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 
@@ -300,7 +301,7 @@ func (s *InMemoryQuoteStore) GetQuote(ctx context.Context, deviceID string, nonc
 
 	// Verify nonce matches if provided
 	if len(nonce) > 0 && len(stored.nonce) > 0 {
-		if !bytesEqual(nonce, stored.nonce) {
+		if !bytes.Equal(nonce, stored.nonce) {
 			return nil, nil, ErrAttestFailed{
 				DeviceID: deviceID,
 				Reason:   "nonce mismatch",
@@ -326,16 +327,3 @@ func (s *InMemoryQuoteStore) Clear() {
 
 // Ensure InMemoryQuoteStore implements QuoteProvider
 var _ QuoteProvider = (*InMemoryQuoteStore)(nil)
-
-// bytesEqual compares two byte slices for equality.
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
