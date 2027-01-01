@@ -428,17 +428,19 @@ func testVersion(t *testing.T, ctx context.Context, cmd SecretsCommands, prefix 
 	defer cancel()
 
 	// Store a secret and rotate it
+	// The payloads are not text: a transport answers the stored bytes.
+	version1, version2 := []byte{0, 1, 2, 255}, []byte{255, 254, 0, '\n'}
 	secretName := prefix + "-version-test"
 	storeOpts := StoreOptions{
 		Name: secretName,
-		Data: []byte("version-1-data"),
+		Data: version1,
 	}
 	_, err := cmd.Store(testCtx, storeOpts)
 	require.NoError(t, err, "Setup: Store should succeed")
 	defer CleanupSecret(cmd, testCtx, secretName)
 
 	// Rotate once
-	_, err = cmd.Rotate(testCtx, secretName, []byte("version-2-data"))
+	_, err = cmd.Rotate(testCtx, secretName, version2)
 	if !requireSecretsGapRefusal(t, cmd.Name(), err) {
 		require.NoError(t, err, "Setup: Rotate should succeed")
 	}
@@ -451,7 +453,7 @@ func testVersion(t *testing.T, ctx context.Context, cmd SecretsCommands, prefix 
 		require.NoError(t, err, "Version should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, uint64(1), result.Version, "Version should be 1")
-		assert.True(t, bytes.Equal([]byte("version-1-data"), result.Data), "Data should match version 1")
+		assert.True(t, bytes.Equal(version1, result.Data), "Data should match version 1")
 	})
 
 	t.Run("GetLatestVersion", func(t *testing.T) {
@@ -462,7 +464,7 @@ func testVersion(t *testing.T, ctx context.Context, cmd SecretsCommands, prefix 
 		require.NoError(t, err, "Version should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, uint64(2), result.Version, "Version should be 2")
-		assert.True(t, bytes.Equal([]byte("version-2-data"), result.Data), "Data should match version 2")
+		assert.True(t, bytes.Equal(version2, result.Data), "Data should match version 2")
 	})
 }
 
