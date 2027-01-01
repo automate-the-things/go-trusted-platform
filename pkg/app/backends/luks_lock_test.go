@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
@@ -190,49 +191,45 @@ func TestLUKSBackend_LockDeviceEntryKeptForWaiter(t *testing.T) {
 	device := newLUKSImage(t)
 	b := newTestLUKSBackend(t)
 
-	unlock, err := b.lockDevice(context.Background(), device)
-	if err != nil {
-		t.Fatalf("lockDevice: %v", err)
-	}
-	got := make(chan func(), 1)
-	go func() {
-		w, werr := b.lockDevice(context.Background(), device)
-		if werr != nil {
-			t.Errorf("waiter lockDevice: %v", werr)
-			got <- nil
-			return
+	synctest.Test(t, func(t *testing.T) {
+		unlock, err := b.lockDevice(context.Background(), device)
+		if err != nil {
+			t.Fatalf("lockDevice: %v", err)
 		}
-		got <- w
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+		got := make(chan func(), 1)
+		go func() {
+			w, werr := b.lockDevice(context.Background(), device)
+			if werr != nil {
+				t.Errorf("waiter lockDevice: %v", werr)
+				got <- nil
+				return
+			}
+			got <- w
+		}()
+		synctest.Wait() // the waiter is blocked on the volume's lock
 		b.locksMu.Lock()
 		refs := 0
 		for _, l := range b.locks {
 			refs = l.refs
 		}
 		b.locksMu.Unlock()
-		if refs == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
+		if refs != 2 {
 			t.Fatalf("waiter never queued (refs = %d)", refs)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
-	unlock()
-	w := <-got
-	if w == nil {
-		t.FailNow()
-	}
-	if n := lockEntries(b); n != 1 {
-		t.Fatalf("entries while the waiter holds = %d, want 1", n)
-	}
-	w()
-	if n := lockEntries(b); n != 0 {
-		t.Errorf("entries after the waiter's release = %d, want 0", n)
-	}
+		unlock()
+		w := <-got
+		if w == nil {
+			t.FailNow()
+		}
+		if n := lockEntries(b); n != 1 {
+			t.Fatalf("entries while the waiter holds = %d, want 1", n)
+		}
+		w()
+		if n := lockEntries(b); n != 0 {
+			t.Errorf("entries after the waiter's release = %d, want 0", n)
+		}
+	})
 }
 
 // TestLUKSBackend_LockDeviceAcrossBackends stands two backends sharing one
