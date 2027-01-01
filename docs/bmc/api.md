@@ -68,18 +68,31 @@ own process, so the §8 scopes do not apply to it.
 LAN. It is a bidirectional stream, so gRPC, the Unix socket and the embedded
 client serve it. REST, QUIC and MCP have no route, sub-opcode or tool for it.
 
+- **Caller.** On gRPC the caller holds a platform token with `bmc:console`. A
+  listener with mutual TLS asks for the token as well as the client
+  certificate, because a certificate carries no permission; with the
+  certificate alone the call gives `PermissionDenied`. On the Unix socket and
+  the embedded client the caller is root or the daemon's own account, and any
+  other account gives `PermissionDenied`.
 - **Input.** The first message names `profile_id`. Each later message carries
-  `data` or `serial_break`. Any other order gives `InvalidArgument`.
+  `data` or `serial_break`. Any other order gives `InvalidArgument`. Input
+  counts as delivered when the controller acknowledges it, and input that it
+  does not acknowledge ends the session with an error.
 - **Output.** The first message is empty and says that the console is open.
   Each later message carries what the machine wrote.
 - **One session for each machine.** A second one gives `FailedPrecondition`
   and does not say who holds the console. The console that the boot transcript
   reads counts as the session. The session ends when the caller closes the
-  stream, when the stream breaks, or when the controller closes the console.
+  stream, when the stream breaks, when the controller closes the console, or
+  when the daemon stops.
+- **Close.** When the controller does not confirm the end of the session, the
+  call gives an error, because the controller can still hold the console.
 - **Audit records.** The daemon writes `bmc_console_open` before it contacts
-  the controller and `bmc_console_close` when the session ends. Both name the
-  caller, the machine and the time. The close record adds the reason and the
-  number of bytes each way. No record holds the text of the session. A console
+  the controller and `bmc_console_close` when the session ends, and a daemon
+  that stops writes it before its audit service stops. Both name the caller,
+  the machine and the time. The caller is the subject of the token, or the
+  account of the Unix socket or of the process (`uid:<number>`). The close record adds the reason, the
+  number of bytes each way and the error of a close that failed. No record holds the text of the session. A console
   whose open record cannot be written, or a daemon with no audit service,
   gives `Unavailable`.
 - **Redfish.** A profile whose controller is reached over Redfish has no
