@@ -143,8 +143,13 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   snapshot of a `reload` that is the content before the new file was installed.
   Defaults, flags and environment values are not written to the file. A change
   made with `persist` off is not part of the file, so a rollback does not bring
-  it back. It returns the ID of a snapshot of the state before the rollback, so
-  a rollback can be undone.
+  it back. It returns the ID of a snapshot of the configuration that ran before
+  the rollback, so a rollback can be undone. An edit of the file that was not
+  loaded is not in that snapshot; it is in the saved copy described below.
+- **`rollback` restores only the file `platformd` reads.** A snapshot of another
+  configuration file is refused, and the error names both files.
+- **`rollback` is refused when the content of the running configuration is not
+  known**, because it could not be undone.
 - **A setting that the restored file does not have stops applying**, also when a
   later reload had introduced it. A setting that was in the file when
   `platformd` started, and that you remove, is empty until the next restart
@@ -153,11 +158,20 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
   not parse, or has a value of the wrong type, is refused and the configuration
   file stays as it is. Unknown and missing required keys are checked only when
   `platformd` starts.
-- **`rollback` keeps the owner, group and permissions** of the configuration
-  file. When it cannot, it stops with an error and leaves the file as it is.
+- **`rollback` keeps the owner, group, permissions and access ACL** of the
+  configuration file. When it cannot, it stops with an error and leaves the file
+  as it is.
 - **`rollback` keeps the current file** beside the configuration file as
-  `<file>.rolled-back-<time>`. When it cannot save that copy, it stops with an
-  error and leaves the configuration file as it is.
+  `<file>.rolled-back-<time>`, readable only by the owner. When that name is
+  taken it adds `-2`, `-3` and so on, and never replaces an earlier copy. When it
+  cannot save the copy, it stops with an error and leaves the configuration file
+  as it is.
+- **A snapshot and a rollback are on disk when they report success.** When a
+  rollback fails only at the last step, making the replaced file durable, the
+  file already has the restored content and the old configuration still runs.
+  Read the file, then `reload`.
+- **The heartbeat keeps the settings it started with.** Restart `platformd` after
+  a change to the `heartbeat` section.
 - **A snapshot taken before snapshots recorded the file's content cannot be
   rolled back to.** The rollback is refused with an error that says so. Read
   the snapshot and change the file by hand.
