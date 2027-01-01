@@ -17,13 +17,18 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	vnl "github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 )
@@ -207,7 +212,9 @@ type routeProducer struct {
 	follow                 bool
 	patience, retry, check time.Duration
 
-	mu   sync.Mutex
+	// mu guards the set and its state. A call of an uplink takes it with
+	// lock, which ends a resend of the background that holds it.
+	mu   chanMutex
 	held map[routeHolder]routeSet
 	// sent is everything the owner may have from this producer.
 	sent    routeSet
@@ -219,16 +226,88 @@ type routeProducer struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 
+	// callMu guards the two fields below it.
+	callMu sync.Mutex
+	// calls counts the uplink calls that wait for mu.
+	calls int
+	// interrupt ends the resend that holds mu, or is nil.
+	interrupt context.CancelFunc
+
+	// openKernel opens a reader of the network namespace of the calling thread.
+	openKernel func() (kernelReader, error)
+
 	faultMu sync.Mutex
-	fault   error
+	// fault is what the route owner did not take or install.
+	fault error
+	// lost is what the owner installed and the kernel no longer has.
+	lost error
 }
+
+// kernelReader reads the routes and rules of one network namespace. The
+// methods are those of netlinkOps; *vnl.Handle implements it.
+type kernelReader interface {
+	RuleList(family int) ([]vnl.Rule, error)
+	RouteListFiltered(family int, filter *vnl.Route, mask uint64) ([]vnl.Route, error)
+	Close()
+}
+
+func openKernelReader() (kernelReader, error) {
+	handle, err := vnl.NewHandle(unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("open a netlink socket: %w", err)
+	}
+	return handle, nil
+}
+
+// chanMutex is a mutex whose waiters block on a channel, which a clock of
+// testing/synctest does not wait for.
+type chanMutex chan struct{}
+
+func (m chanMutex) Lock()   { m <- struct{}{} }
+func (m chanMutex) Unlock() { <-m }
 
 // newRouteProducer creates a producer that hands its set to owner.
 func newRouteProducer(logger *slog.Logger, owner RouteOwner) *routeProducer {
 	return &routeProducer{
 		owner: owner, logger: logger, follow: true,
 		patience: routeOwnerPatience, retry: routeOwnerRetry, check: routeOwnerCheck,
-		held: make(map[routeHolder]routeSet), sent: newRouteSet(nil, nil),
+		mu: make(chanMutex, 1), held: make(map[routeHolder]routeSet), sent: newRouteSet(nil, nil),
+		openKernel: openKernelReader,
+	}
+}
+
+// lock takes mu for the call of an uplink. A resend in the background may wait
+// for the route owner longer than the caller has, so it is ended: the call
+// sends what the resend still owed.
+func (p *routeProducer) lock() {
+	p.callMu.Lock()
+	p.calls++
+	if p.interrupt != nil {
+		p.interrupt()
+	}
+	p.callMu.Unlock()
+	p.mu.Lock()
+	p.callMu.Lock()
+	p.calls--
+	p.callMu.Unlock()
+}
+
+// interruptible returns a context for a resend, which a call of an uplink ends,
+// and a function that releases it. The context has ended already when a call
+// waits. The caller holds mu.
+func (p *routeProducer) interruptible(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	p.callMu.Lock()
+	defer p.callMu.Unlock()
+	if p.calls > 0 {
+		cancel()
+	}
+	p.interrupt = cancel
+	return ctx, func() {
+		p.callMu.Lock()
+		p.interrupt = nil
+		p.callMu.Unlock()
+		cancel()
 	}
 }
 
@@ -236,9 +315,11 @@ func newRouteProducer(logger *slog.Logger, owner RouteOwner) *routeProducer {
 // owner refuses the part or does not install a route of it, the holder keeps
 // what it had before and the reason is returned.
 func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []rib.Route, rules []rib.Rule) error {
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
-	p.followLocked()
+	if p.complete {
+		p.followLocked()
+	}
 
 	before, had := p.held[holder]
 	part := newRouteSet(routes, rules)
@@ -258,6 +339,7 @@ func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []ri
 	if ownerAway(err) {
 		// The owner gets the restored set when it is back.
 		p.owed = true
+		p.followLocked()
 		return err
 	}
 	return errors.Join(err, p.applyLocked(ctx))
@@ -267,7 +349,7 @@ func (p *routeProducer) Set(ctx context.Context, holder routeHolder, routes []ri
 // is no longer held: the producer still owes the owner its removal, and a
 // second Drop tries it again.
 func (p *routeProducer) Drop(ctx context.Context, holders ...routeHolder) error {
-	p.mu.Lock()
+	p.lock()
 	defer p.mu.Unlock()
 	for _, holder := range holders {
 		delete(p.held, holder)
@@ -276,11 +358,26 @@ func (p *routeProducer) Drop(ctx context.Context, holders ...routeHolder) error 
 }
 
 // EndOfSync tells the route owner that the set is whole. The owner then
-// removes what an earlier process left and this one does not hold.
+// removes what an earlier process left and this one does not hold. From then
+// on the producer follows the owner's sessions. When it fails before the set
+// was ever whole, no goroutine of the producer is left: the caller may give
+// the producer up without a Close, which would withdraw the routes.
 func (p *routeProducer) EndOfSync(ctx context.Context) error {
-	p.mu.Lock()
+	err := p.endOfSync(ctx)
+	if err != nil {
+		p.lock()
+		complete := p.complete
+		p.mu.Unlock()
+		if !complete {
+			p.unfollow()
+		}
+	}
+	return err
+}
+
+func (p *routeProducer) endOfSync(ctx context.Context) error {
+	p.lock()
 	defer p.mu.Unlock()
-	p.followLocked()
 	before := p.complete
 	p.complete, p.owed = true, true
 	err := p.applyLocked(ctx)
@@ -289,21 +386,15 @@ func (p *routeProducer) EndOfSync(ctx context.Context) error {
 	}
 	if err != nil {
 		p.complete = before
+		return err
 	}
-	return err
+	p.followLocked()
+	return nil
 }
 
-// Err returns why the route owner does not have the whole set, or nil.
-func (p *routeProducer) Err() error {
-	p.faultMu.Lock()
-	defer p.faultMu.Unlock()
-	return p.fault
-}
-
-// Close withdraws everything the producer holds. The producer can be used
-// again afterwards.
-func (p *routeProducer) Close(ctx context.Context) error {
-	p.mu.Lock()
+// unfollow ends the goroutine that followLocked started and waits for its end.
+func (p *routeProducer) unfollow() {
+	p.lock()
 	stop, stopped := p.stop, p.stopped
 	p.stop, p.stopped = nil, nil
 	p.mu.Unlock()
@@ -311,8 +402,22 @@ func (p *routeProducer) Close(ctx context.Context) error {
 		stop()
 		<-stopped
 	}
+}
 
-	p.mu.Lock()
+// Err returns why the route owner or the kernel does not have the whole set,
+// or nil.
+func (p *routeProducer) Err() error {
+	p.faultMu.Lock()
+	defer p.faultMu.Unlock()
+	return errors.Join(p.fault, p.lost)
+}
+
+// Close withdraws everything the producer holds. What the route owner did not
+// confirm stays outstanding, and a second Close tries it again. The producer
+// can be used again afterwards.
+func (p *routeProducer) Close(ctx context.Context) error {
+	p.unfollow()
+	p.lock()
 	defer p.mu.Unlock()
 	p.held = make(map[routeHolder]routeSet)
 	var err error
@@ -321,11 +426,17 @@ func (p *routeProducer) Close(ctx context.Context) error {
 	} else if !p.sent.empty() {
 		err = p.applyLocked(ctx)
 	}
+	if err != nil {
+		p.owed = true
+		p.setFault(err)
+		return err
+	}
 	p.sent, p.missing = newRouteSet(nil, nil), nil
 	p.session, p.owed = 0, false
 	p.complete = p.complete && !p.follow
 	p.setFault(nil)
-	return err
+	p.setLost(nil)
+	return nil
 }
 
 func (p *routeProducer) wantedLocked() routeSet {
@@ -450,7 +561,9 @@ func (p *routeProducer) withdrawLocked(ctx context.Context, gone, want routeSet)
 }
 
 // followLocked starts the goroutine that sends the set again when the route
-// owner has a new session, or when it still lacks a part of the set.
+// owner has a new session, or when the owner or the kernel lacks a part of the
+// set. The kernel is read in the network namespace of the caller, which is the
+// one it configures; the goroutine itself can run on a thread of another one.
 func (p *routeProducer) followLocked() {
 	if !p.follow || p.stop != nil {
 		return
@@ -458,15 +571,22 @@ func (p *routeProducer) followLocked() {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	p.stop, p.stopped = cancel, stopped
+	kernel, err := p.openKernel()
+	if err != nil {
+		p.logger.Warn("the tunnel routes are not compared with the kernel", slog.Any("error", err))
+	}
 	go func() {
 		defer close(stopped)
+		if kernel != nil {
+			defer kernel.Close()
+		}
 		for ctx.Err() == nil {
-			p.followOnce(ctx)
+			p.followOnce(ctx, kernel)
 		}
 	}()
 }
 
-func (p *routeProducer) followOnce(ctx context.Context) {
+func (p *routeProducer) followOnce(ctx context.Context, kernel kernelReader) {
 	p.mu.Lock()
 	session, due := p.session, p.owed || len(p.missing) > 0
 	p.mu.Unlock()
@@ -475,14 +595,21 @@ func (p *routeProducer) followOnce(ctx context.Context) {
 		defer cancel()
 		if _, err := p.owner.WaitSession(wait, session); err != nil {
 			// No new session within the interval, or an owner that cannot be
-			// waited for: either way the next look comes at its end.
+			// waited for: either way the next look comes at its end. The
+			// installed state of the owner is what it wrote, so only the
+			// kernel shows a route that something else removed.
 			<-wait.Done()
+			if ctx.Err() == nil && kernel != nil {
+				p.restoreLost(ctx, kernel)
+			}
 			return
 		}
 	}
 
 	healthy := p.Err() == nil
-	p.resend(ctx, session, due)
+	if !p.resend(ctx, session, due) {
+		return
+	}
 	fault := p.Err()
 	if fault == nil || ctx.Err() != nil {
 		return
@@ -498,17 +625,143 @@ func (p *routeProducer) followOnce(ctx context.Context) {
 
 // resend sends the whole set again, unless a call of an uplink has already
 // done it on a session newer than the one the caller looked at. The outcome is
-// left in Err.
-func (p *routeProducer) resend(ctx context.Context, session uint64, due bool) {
+// left in Err. It reports false when a call of an uplink ended it: that call
+// sends the set.
+func (p *routeProducer) resend(ctx context.Context, session uint64, due bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if ctx.Err() != nil || (!due && p.session > session) {
-		return
+	ctx, release := p.interruptible(ctx)
+	defer release()
+	if ctx.Err() != nil {
+		return false
+	}
+	if !due && p.session > session {
+		return true
 	}
 	p.owed = true
-	if err := p.applyLocked(ctx); err != nil && ctx.Err() == nil {
-		p.logger.Debug("sending the tunnel routes again failed", slog.Any("error", err))
+	err := p.applyLocked(ctx)
+	if err == nil {
+		return true
 	}
+	if ctx.Err() != nil {
+		return false
+	}
+	p.logger.Debug("sending the tunnel routes again failed", slog.Any("error", err))
+	return true
+}
+
+// restoreLost compares the kernel with what the route owner installed. What the
+// kernel has lost is reported by Err and sent again, until a comparison finds
+// it. A kernel that cannot be read changes nothing.
+func (p *routeProducer) restoreLost(ctx context.Context, kernel kernelReader) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.owed || p.session == 0 {
+		return
+	}
+	lost, err := p.lostLocked(kernel)
+	if err != nil {
+		p.logger.Warn("comparing the tunnel routes with the kernel failed", slog.Any("error", err))
+		return
+	}
+	if lost.empty() {
+		p.setLost(nil)
+		return
+	}
+	if p.setLost(lost.lostError()) {
+		p.logger.Warn("the kernel lost tunnel routes; sending them again", slog.Any("error", lost.lostError()))
+	}
+
+	ctx, release := p.interruptible(ctx)
+	defer release()
+	// The owner does not write a rule it believes to be in the kernel, so it
+	// has to forget the rule first.
+	p.owed = true
+	if len(lost.rules) > 0 {
+		if err := p.owner.WithdrawRoutes(ctx, nil, lost.sortedRules()); err != nil {
+			p.logger.Debug("withdrawing the lost tunnel rules failed", slog.Any("error", err))
+		}
+	}
+	if err := p.applyLocked(ctx); err != nil {
+		return
+	}
+	if lost, err = p.lostLocked(kernel); err == nil {
+		p.setLost(lost.lostError())
+	}
+}
+
+// lostLocked returns what the owner has installed and the kernel does not have.
+// A route the owner names as not installed is reported already.
+func (p *routeProducer) lostLocked(kernel kernelReader) (routeSet, error) {
+	lost := newRouteSet(nil, nil)
+	lost.merge(p.sent)
+	for _, status := range p.missing {
+		delete(lost.routes, routeKey(status.Route))
+	}
+	var rules []vnl.Rule
+	for _, fam := range []int{vnl.FAMILY_V4, vnl.FAMILY_V6} {
+		if len(lost.rules) > 0 {
+			found, err := kernel.RuleList(fam)
+			if err != nil {
+				return routeSet{}, fmt.Errorf("list rules: %w", err)
+			}
+			rules = append(rules, found...)
+		}
+		for _, table := range lost.tables() {
+			found, err := kernel.RouteListFiltered(fam, &vnl.Route{Table: table}, vnl.RT_FILTER_TABLE)
+			if err != nil {
+				return routeSet{}, fmt.Errorf("list the routes of table %d: %w", table, err)
+			}
+			maps.DeleteFunc(lost.routes, func(key rib.RouteKey, route rib.Route) bool {
+				return key.Table == table && family(key.Prefix.Addr().AsSlice()) == fam && routeInstalled(found, route)
+			})
+		}
+	}
+	maps.DeleteFunc(lost.rules, func(rule rib.Rule, _ struct{}) bool {
+		return ruleInstalled(rules, kernelRule(rule))
+	})
+	return lost, nil
+}
+
+// routeInstalled says whether existing, the routes of one table and family,
+// has want with each of its gateways.
+func routeInstalled(existing []vnl.Route, want rib.Route) bool {
+	return slices.ContainsFunc(existing, func(route vnl.Route) bool {
+		// The kernel names no destination for a default route.
+		if route.Dst == nil && want.Prefix.Bits() != 0 || route.Dst != nil && !ipnetEqual(route.Dst, ipNet(want.Prefix)) {
+			return false
+		}
+		for _, hop := range want.NextHops {
+			gateway := net.IP(hop.Gateway.AsSlice())
+			if !route.Gw.Equal(gateway) && !slices.ContainsFunc(route.MultiPath, func(path *vnl.NexthopInfo) bool { return path.Gw.Equal(gateway) }) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// lostError names every route and rule of a set the kernel has lost. It is nil
+// for an empty set.
+func (s routeSet) lostError() error {
+	var errs []error
+	for _, route := range s.sortedRoutes() {
+		errs = append(errs, &ErrRouteNotInstalled{Route: route, Reason: "it was removed from the kernel"})
+	}
+	for _, rule := range s.sortedRules() {
+		errs = append(errs, fmt.Errorf("the rule of priority %d from %s for table %d was removed from the kernel", rule.Priority, rule.Src, rule.Table))
+	}
+	return errors.Join(errs...)
+}
+
+// setLost records what the kernel has lost and reports whether nothing was
+// lost before.
+func (p *routeProducer) setLost(err error) bool {
+	p.faultMu.Lock()
+	defer p.faultMu.Unlock()
+	first := p.lost == nil
+	p.lost = err
+	return first
 }
 
 func (p *routeProducer) setFault(err error) {

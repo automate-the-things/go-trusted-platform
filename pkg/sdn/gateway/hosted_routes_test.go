@@ -39,8 +39,8 @@ func (r *routedUplinks) EndOfSync(context.Context) error {
 
 func (r *routedUplinks) RoutesErr() error { return r.routesErr }
 
-func (r *routedUplinks) Close() error {
-	return errors.Join(r.fakeUplinkManager.Close(), r.closeErr)
+func (r *routedUplinks) Close(ctx context.Context) error {
+	return errors.Join(r.fakeUplinkManager.Close(ctx), r.closeErr)
 }
 
 func routedBackend(uplinks *routedUplinks, manager *fakeTunnelManager) *tunnelsBackend {
@@ -158,7 +158,7 @@ func TestBuildTunnels_UplinksUseTheRibServiceOfTheGateway(t *testing.T) {
 	require.NoError(t, uplinks.EndOfSync(context.Background()))
 	require.NoError(t, owner.EndOfSync(rib.Tunnels), "the uplinks registered the producer")
 
-	require.NoError(t, service.(*tunnelsBackend).closeUplinks())
+	require.NoError(t, service.(*tunnelsBackend).closeUplinks(t.Context()))
 	require.Error(t, owner.EndOfSync(rib.Tunnels), "the planned stop ended the registration")
 }
 

@@ -75,7 +75,7 @@ func (r *ribTunnels) ListTunnels(context.Context) ([]*tunnel.TunnelStatus, error
 func (r *ribTunnels) SweepIPsec() error              { return nil }
 func (r *ribTunnels) Uplinks() []tunnel.UplinkStatus { return nil }
 
-func (r *ribTunnels) Close() error {
+func (r *ribTunnels) Close(context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.ribRuns() {
