@@ -1031,3 +1031,38 @@ func TestApplySection_RefusesWithoutAnExchange(t *testing.T) {
 		})
 	}
 }
+
+// When it cannot be shown that the file has no access control list, a rollback
+// and a persisted update are refused with an error of their own before they
+// write anything.
+func TestConfigFile_StaysWhenItsACLCannotBeShown(t *testing.T) {
+	for name, operation := range map[string]func(store SnapshotStore, id string) error{
+		"rollback": func(store SnapshotStore, id string) error {
+			_, err := RollbackTo(store, id, "tester", nil)
+			return err
+		},
+		"section update": func(SnapshotStore, string) error {
+			_, err := ApplySection(nil, "section", map[string]string{"key": "value"}, true)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, store, snap := rollbackAfterReload(t)
+			origRead := readACL
+			t.Cleanup(func() { readACL = origRead })
+			readACL = func(f *os.File) ([]byte, error) {
+				return nil, &os.PathError{Op: "read ACL", Path: f.Name(), Err: errors.ErrUnsupported}
+			}
+
+			err := operation(store, snap.ID)
+			var acl ErrConfigFileACL
+			require.ErrorAs(t, err, &acl)
+			assert.Equal(t, path, acl.Path)
+			assert.Contains(t, err.Error(), path)
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			requireUntouched(t, store, path, "a: 2\n")
+			assert.Equal(t, 2, viper.GetInt("a"))
+			assert.False(t, viper.IsSet("section.key"))
+		})
+	}
+}
