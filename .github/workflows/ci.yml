@@ -4,9 +4,12 @@
 # only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
 # here; the notes on it below describe earlier versions. Cases:
 # pkg/arch/ci_runner_select_test.go.
+# ci-template v1.97.0, taken ahead of the full catch-up: the CI Gate job of a
+# merge_group run, and no other job of it, may run on that unit too, under
+# every CI_RUNNER_POOL; see the job's comment.
 # LOCAL: v1.90.0's runner choice is not taken: it moves jobs to other runners.
-# Every runner label here is the one v1.89.2 had, but for the two rules below
-# (v1.94.0 for merge groups, v1.95.0 for preflight).
+# Every runner label here is the one v1.89.2 had, but for the three rules
+# here (v1.94.0 for merge groups, v1.95.0 for preflight, v1.97.0 for CI Gate).
 # v1.91.2: on a self-hosted runner a run uses image names of its own
 # (CI_IMAGE_RUN_TAG; scripts/ci-image-once.sh tag). The name `make -s
 # toolchain-image` or `make -s it-image` prints is the same for every run on a
@@ -5794,8 +5797,15 @@ jobs:
     name: CI Gate
     # Never add a checkout or a `uses:` step here: the gate reads only its
     # needs' results. Runner (ruling 999, which ends CA m2475 (2h)'s bigdisk
-    # route): ubuntu-latest on every event; it needs no Docker.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.48
+    # route): preflight's pick, but for v1.97.0 below; it needs no Docker.
+    # v1.97.0: in a merge_group run this job alone takes the self-hosted unit
+    # that CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group
+    # must not wait for one short job behind the hosted jobs of the groups after
+    # it. Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. This job must stay as it
+    # is: it reads the needs results and has no checkout, no action, no cache
+    # and no secret.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}   # v1.48, v1.97.0
     # v1.29.3: on a schedule run the schedule guard decides. `busy` skips the
     # gate, so `CI / CI Gate (schedule)` posts `skipped` (Gitea 1.27.1 posts a
     # skipped job as `skipped`, not `success`), never a green nightly. Every

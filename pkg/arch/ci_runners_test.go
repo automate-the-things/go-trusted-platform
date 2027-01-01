@@ -140,6 +140,9 @@ func runnerProblems(body []byte) []string {
 		case isLightPreflight(j):
 			// ci-template v1.95.0: the first attempt of a same-repository pull
 			// request's run only, so no fork reaches the self-hosted unit.
+		case isQueueGate(j):
+			// ci-template v1.97.0: the first attempt of a merge_group run only,
+			// which no fork starts; every other run reads the selection.
 		case isPoolPreflight(j):
 			// ci-template v1.65: hosted unless CI_RUNNER_POOL is balanced, and
 			// then only a push to main or a same-repository pull request
@@ -153,7 +156,7 @@ func runnerProblems(body []byte) []string {
 		}
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
-		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isLightPreflight(j) && !isHostedGitleaks(j))) &&
+		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isLightPreflight(j) && !isQueueGate(j) && !isHostedGitleaks(j))) &&
 			!strings.Contains(j.cond, sameRepoExpr) &&
 			// ci-template v1.85: the Forgejo publish job runs on a main push
 			// only, which no fork pull request reaches.
@@ -171,6 +174,13 @@ const (
 	// pull request's run; ubuntu-latest for everything else. No other job may
 	// carry it.
 	lightPreflightRunsOn = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}`
+
+	// gateQueueRunsOn is CI Gate's runner since ci-template v1.97.0: for the
+	// first attempt of a merge_group run, a self-hosted unit with the pool label
+	// in CI_LIGHT_RUNNER and pr-tier, under every CI_RUNNER_POOL; else
+	// selectionGate. No fork reaches a merge_group run. No other job may carry
+	// it.
+	gateQueueRunsOn = `${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ubuntu-latest' }}`
 
 	// withdrawnQueuePreflightRunsOn is preflight's runner of ci-template
 	// v1.89.0: a merge queue unit in a merge_group run when
@@ -240,6 +250,12 @@ func gosecNightlyProblems(ci, nightly, scans []byte) []string {
 // job, on exactly lightPreflightRunsOn.
 func isLightPreflight(j runnerJob) bool {
 	return j.name == "preflight" && j.runsOn != nil && j.runsOn.Kind == yaml.ScalarNode && j.runsOn.Value == lightPreflightRunsOn
+}
+
+// isQueueGate is the named allow for the v1.97.0 CI Gate: exactly that job, on
+// exactly gateQueueRunsOn.
+func isQueueGate(j runnerJob) bool {
+	return j.name == "ci-gate" && j.runsOn != nil && j.runsOn.Kind == yaml.ScalarNode && j.runsOn.Value == gateQueueRunsOn
 }
 
 // isPoolPreflight reports whether j is the preflight job on exactly the
@@ -398,9 +414,9 @@ var selectionRunsOn = map[string]string{
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
-	"template-harness":  hostedRunner,   // v1.78: hosted on every event
-	"gitleaks":          gitleaksRunsOn, // v1.80, v1.89.1: hosted on github.com
-	"ci-gate":           selectionGate,
+	"template-harness":  hostedRunner,    // v1.78: hosted on every event
+	"gitleaks":          gitleaksRunsOn,  // v1.80, v1.89.1: hosted on github.com
+	"ci-gate":           gateQueueRunsOn, // v1.97.0: selectionGate but for a merge group's first attempt
 	// ci-template v1.85 (#3026): the toolchain image is built once, and the
 	// integration image published, on a hosted runner on github.com.
 	"toolchain":                 hostedRunner,
@@ -468,7 +484,7 @@ func selectionProblems(body []byte) []string {
 			}
 			problems = append(problems, "job "+name+" runs on "+strconv.Quote(got)+", want "+strconv.Quote(want))
 		}
-		if !isSelectionRunsOn(want) {
+		if !isSelectionRunsOn(want) && want != gateQueueRunsOn {
 			continue
 		}
 		needsPreflight := false
@@ -719,6 +735,15 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"preflight on a self-hosted unit in a merge_group run", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", strings.Replace(lightPreflightRunsOn, "github.event_name == 'pull_request'", "github.event_name == 'merge_group'", 1))
 		}, "job preflight runs on"},
+		// ci-template v1.97.0: each condition of CI Gate's expression holds.
+		{"CI Gate back on the selection alone", func(b string) string { return replaceJobRunner(t, b, "ci-gate", selectionGate) }, "job ci-gate runs on"},
+		{"CI Gate without the first-attempt condition", func(b string) string {
+			return replaceJobRunner(t, b, "ci-gate", strings.Replace(gateQueueRunsOn, "github.run_attempt == 1 && ", "", 1))
+		}, "job ci-gate runs on"},
+		{"CI Gate on a self-hosted unit in a pull request run", func(b string) string {
+			return replaceJobRunner(t, b, "ci-gate", strings.Replace(gateQueueRunsOn, "github.event_name == 'merge_group'", "github.event_name == 'pull_request'", 1))
+		}, "job ci-gate runs on"},
+		{"CI Gate's v1.97.0 expression on another job", func(b string) string { return replaceJobRunner(t, b, "race", gateQueueRunsOn) }, "job race runs on"},
 		{"preflight without pull-requests: read", func(b string) string {
 			return strings.Replace(b, "      pull-requests: read     # v1.67: the hold step reads the live PR\n", "", 1)
 		}, "lacks pull-requests: read"},
@@ -844,6 +869,7 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 			return replaceJobRunner(t, b, "gitleaks", withdrawnQueueGitleaksRunsOn)
 		}, "job gitleaks runs on an expression"},
 		{"preflight's v1.95.0 expression on another job", lint(lightPreflightRunsOn), "job lint runs on an expression"},
+		{"CI Gate's v1.97.0 expression on another job", lint(gateQueueRunsOn), "job lint runs on an expression"},
 		{"preflight's v1.95.0 expression without the same-repository condition", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", strings.Replace(lightPreflightRunsOn, "github.event.pull_request.head.repo.full_name == github.repository && ", "", 1))
 		}, "job preflight runs on an expression"},
