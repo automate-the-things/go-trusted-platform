@@ -23,7 +23,7 @@ import (
 type Config struct {
 	// BaseDir is the base directory for vTPM bundles and templates.
 	// Bundles are stored in BaseDir/bundles/{id}/
-	// Templates are stored in BaseDir/templates/{id}/
+	// Templates are stored in BaseDir/templates/{tenant}/{id}/
 	BaseDir string `yaml:"base-dir" json:"base_dir" mapstructure:"base-dir"`
 
 	// OVMFCode is the path to OVMF firmware code.
