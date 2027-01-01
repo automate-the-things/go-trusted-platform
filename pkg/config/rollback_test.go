@@ -603,6 +603,94 @@ func TestRollbackTo_RefusesAnotherConfigurationFile(t *testing.T) {
 	assert.Equal(t, 9, viper.GetInt("a"))
 }
 
+// linkedConfigs returns two configuration files whose paths are equal once they
+// are cleaned: <dir>/config.yaml, and the one in the directory above the one
+// that <dir>/link names.
+func linkedConfigs(t *testing.T) (plain, throughLink string) {
+	t.Helper()
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(elsewhere, "release"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(elsewhere, "release"), filepath.Join(dir, "link")))
+	plain, throughLink = filepath.Join(dir, "config.yaml"), dir+"/link/../config.yaml"
+	require.NoError(t, os.WriteFile(plain, []byte("a: 8\n"), 0o600))
+	require.NoError(t, os.WriteFile(throughLink, []byte("a: 9\n"), 0o600))
+	require.Equal(t, plain, filepath.Clean(throughLink))
+	return plain, throughLink
+}
+
+// Two paths of different files can be equal once they are cleaned. A snapshot of
+// the one is no snapshot of the other.
+func TestRollbackTo_RefusesAFileOfTheSameCleanedPath(t *testing.T) {
+	plain, throughLink := linkedConfigs(t)
+	for _, tc := range []struct{ name, of, active string }{
+		{"snapshot of the path through the link", throughLink, plain},
+		{"active path through the link", plain, throughLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			store, err := NewFileSnapshotStore(filepath.Join(t.TempDir(), "snapshots"))
+			require.NoError(t, err)
+			viper.SetConfigFile(tc.of)
+			require.NoError(t, ReadConfigFile())
+			snap, err := CaptureCurrent(store, "manual", "tester")
+			require.NoError(t, err)
+			viper.SetConfigFile(tc.active)
+			require.NoError(t, ReadConfigFile())
+
+			_, err = RollbackTo(store, snap.ID, "tester", nil)
+			var invalid ErrInvalidSnapshotConfig
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, "snapshot.source_path", invalid.Field)
+			requireFile(t, plain, "a: 8\n")
+			requireFile(t, throughLink, "a: 9\n")
+		})
+	}
+}
+
+// One file can have paths that no cleaning makes equal. The rollback works on
+// the path that is active now.
+func TestRollbackTo_AcceptsAnotherPathOfTheSameFile(t *testing.T) {
+	plain, throughLink := linkedConfigs(t)
+	target, err := filepath.EvalSymlinks(throughLink)
+	require.NoError(t, err)
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	store, err := NewFileSnapshotStore(filepath.Join(t.TempDir(), "snapshots"))
+	require.NoError(t, err)
+	viper.SetConfigFile(throughLink)
+	require.NoError(t, ReadConfigFile())
+	snap, err := CaptureCurrent(store, "manual", "tester")
+	require.NoError(t, err)
+	viper.SetConfigFile(target)
+	require.NoError(t, os.WriteFile(target, []byte("a: 2\n"), 0o600))
+	require.NoError(t, ReadConfigFile())
+
+	_, err = RollbackTo(store, snap.ID, "tester", nil)
+	require.NoError(t, err)
+	requireFile(t, target, "a: 9\n")
+	requireFile(t, plain, "a: 8\n")
+	assert.Equal(t, 9, viper.GetInt("a"))
+}
+
+// A store whose path has ".." after a symbolic link keeps its snapshots in the
+// directory that the system finds at that path.
+func TestFileSnapshotStore_KeepsToItsDirectoryBehindALink(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(elsewhere, "release"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(elsewhere, "release"), filepath.Join(dir, "link")))
+	store, err := NewFileSnapshotStore(dir + "/link/../snapshots")
+	require.NoError(t, err)
+	require.NoError(t, store.Put(&Snapshot{ID: "one", FileContent: []byte("a: 1\n")}))
+	list, err := store.List(0)
+	require.NoError(t, err)
+	assert.Len(t, list, 1)
+	_, err = os.Stat(filepath.Join(elsewhere, "snapshots", "one.json"))
+	require.NoError(t, err)
+	_, err = os.Lstat(filepath.Join(dir, "snapshots"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 // Every rollback keeps its own copy: one made in the same second gets another
 // name, and a file that already has the name stays.
 func TestRollbackTo_NeverReplacesACopy(t *testing.T) {
