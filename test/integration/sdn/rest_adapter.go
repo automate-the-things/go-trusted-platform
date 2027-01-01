@@ -460,7 +460,7 @@ func (r *RESTAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       platformv1.FlowTable(opts.Table),
+			Table:       flowTableToProto(opts.Table),
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     actions,
@@ -508,7 +508,7 @@ func (r *RESTAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (
 func (r *RESTAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
 	req := &platformv1.ListFlowsRequest{
 		BridgeId:   bridgeID,
-		Table:      platformv1.FlowTable(opts.Table),
+		Table:      flowTableToProto(opts.Table),
 		Pagination: pageRequest(opts.Limit),
 	}
 

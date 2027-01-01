@@ -25,6 +25,9 @@ import (
 	"os"
 	"sync/atomic"
 	"time"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
 // =============================================================================
@@ -287,6 +290,17 @@ func parsePortStatusToAdminState(v interface{}) string {
 
 // parseFlowTableFromJSON converts a protobuf FlowTable enum value
 // (integer or string) from CLI JSON output to a table number.
+// flowTableToProto converts an OpenFlow table number to the FlowTable that
+// names it; the enum's own numbers are one higher.
+func flowTableToProto(table int32) platformv1.FlowTable {
+	return sdnsvc.FlowTableToProto(sdnsvc.ParseFlowTable(int(table)))
+}
+
+// flowTableFromProto converts a FlowTable to its OpenFlow table number.
+func flowTableFromProto(table platformv1.FlowTable) int32 {
+	return parseFlowTableFromJSON(table.String())
+}
+
 func parseFlowTableFromJSON(v interface{}) int32 {
 	switch t := v.(type) {
 	case string:

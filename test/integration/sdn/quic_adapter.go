@@ -942,7 +942,7 @@ func (q *QUICAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       platformv1.FlowTable(opts.Table),
+			Table:       flowTableToProto(opts.Table),
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     protoActions,
@@ -1017,7 +1017,7 @@ func (q *QUICAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowLi
 	for _, f := range wireResp.GetFlows() {
 		cfg := f.GetConfig()
 		flows = append(flows, FlowSummary{
-			Table:       int32(cfg.GetTable()),
+			Table:       flowTableFromProto(cfg.GetTable()),
 			Priority:    int32(cfg.GetPriority()),
 			PacketCount: f.GetStats().GetPacketCount(),
 			ByteCount:   f.GetStats().GetByteCount(),

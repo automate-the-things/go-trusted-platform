@@ -925,7 +925,7 @@ func (m *MCPAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAdd
 		actions = append(actions, flowActionToProto(a))
 	}
 	config := &platformv1.FlowConfig{
-		Table:       platformv1.FlowTable(opts.Table),
+		Table:       flowTableToProto(opts.Table),
 		Priority:    uint32(opts.Priority),
 		Match:       flowMatchToProto(opts.Match),
 		Actions:     actions,
