@@ -167,6 +167,11 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 		if err := c.CopyPlatformInitrdBinary(ctx, platformInitrdBinary); err != nil {
 			return &WrappedError{Msg: "failed to copy platform-initrd binary", Err: err}
 		}
+		// The login program of a node with a registered hardware key sits
+		// next to platform-initrd.
+		if err := c.copyPlatformLoginBinary(filepath.Join(filepath.Dir(platformInitrdBinary), "platform-login")); err != nil {
+			return err
+		}
 	}
 
 	// Copy gatewayd for gateway-role nodes (#66). Boot-critical when the
@@ -640,6 +645,30 @@ func (c *Customizer) removeStagedBinary(name string) error {
 	path := filepath.Join(c.config.Directories.ISO, "platformd-bin", name)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return &WrappedError{Msg: "failed to remove stale " + name + " binary", Err: err}
+	}
+	return nil
+}
+
+// copyPlatformLoginBinary puts platform-login in platformd-bin, where the
+// installer takes it from. A build without it leaves it off the medium: a node
+// installed from that medium asks for the password on every terminal.
+func (c *Customizer) copyPlatformLoginBinary(binaryPath string) error {
+	if _, err := os.Stat(binaryPath); os.IsNotExist(err) {
+		c.logger.Warn("platform-login binary not found, a hardware key will not log in at the screen", "path", binaryPath)
+		return c.removeStagedBinary("platform-login")
+	}
+	if err := c.validateTargetBinary(binaryPath); err != nil {
+		return &WrappedError{Msg: "platform-login binary validation failed", Err: err}
+	}
+	destPath := filepath.Join(c.config.Directories.ISO, "platformd-bin", "platform-login")
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return &WrappedError{Msg: "failed to create destination directory", Err: err}
+	}
+	if err := copyFile(binaryPath, destPath); err != nil {
+		return &WrappedError{Msg: "failed to copy platform-login binary", Err: err}
+	}
+	if err := os.Chmod(destPath, 0o755); err != nil {
+		return &WrappedError{Msg: "failed to set executable permissions", Err: err}
 	}
 	return nil
 }

@@ -2253,7 +2253,7 @@ func TestHandleValidateBundle(t *testing.T) {
 	t.Run("returns validation errors", func(t *testing.T) {
 		svc := newMockVTPMService()
 		svc.addTestBundle("bad-bundle", "test-host", false)
-		svc.validateBundleErr = errors.New("missing TPM state file")
+		svc.validateBundleErr = vtpm.ErrChecksumMismatch{File: "tpm/state", Actual: "file not found"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/vtpm/bundles/bad-bundle/validate", nil)

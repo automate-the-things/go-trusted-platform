@@ -17,7 +17,6 @@ package daemon
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -174,7 +173,7 @@ func TestGetIDevIDChain_Refused(t *testing.T) {
 	})
 	t.Run("no device certificate", func(t *testing.T) {
 		f := newChainFixture(t)
-		f.tpm.readIDevIDCertErr = errors.New("not found")
+		f.tpm.readIDevIDCertErr = errNoIDevIDCertificate
 		assert.Equal(t, codes.NotFound, status.Code(get(f)))
 	})
 	t.Run("the kept chain is damaged", func(t *testing.T) {

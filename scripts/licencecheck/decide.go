@@ -192,15 +192,31 @@ type dependency struct {
 	Licence string
 	// Source is the file the licence was read from.
 	Source     string
-	BuildOnly  bool
+	Use        use
 	FirstParty bool
 }
 
-func (d dependency) use() string {
-	if d.BuildOnly {
+// use is how the project uses a dependency, the strongest first: of two uses
+// the lower one holds.
+type use int
+
+const (
+	useShipped use = iota
+	useBuildOnly
+	// useUnbuilt is a module of the build list that gives no package to the
+	// build: a test-only or pruned requirement.
+	useUnbuilt
+)
+
+func (u use) String() string {
+	switch u {
+	case useShipped:
+		return "shipped"
+	case useBuildOnly:
 		return "build only"
+	default:
+		return "not in the build"
 	}
-	return "shipped"
 }
 
 // verdict is the decision on one dependency.

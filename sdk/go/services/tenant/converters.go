@@ -15,11 +15,9 @@ package tenant
 
 import (
 	"fmt"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // protoStateToTenantState converts a platformv1.TenantState to the domain TenantState.
@@ -58,8 +56,12 @@ func tenantFromProto(p *platformv1.Tenant) *Tenant {
 		IsolationClass: protoIsolationClassToIsolationClass[p.IsolationClass],
 		Labels:         p.Labels,
 		Annotations:    p.Annotations,
-		CreatedAt:      timestampToTime(p.CreatedAt),
-		UpdatedAt:      timestampToTime(p.UpdatedAt),
+		CreatedAt:      common.TimestampToTime(p.CreatedAt),
+		UpdatedAt:      common.TimestampToTime(p.UpdatedAt),
+	}
+
+	if p.Vrf != nil {
+		t.VRF = &VRF{Name: p.Vrf.GetName(), L3VNI: p.Vrf.GetL3Vni()}
 	}
 
 	if p.ComputeQuota != nil {
@@ -220,12 +222,4 @@ func storageQuotaToProto(q *StorageQuota) *platformv1.StorageQuota {
 		MaxVolumesGb: q.MaxVolumesGB,
 		MaxSnapshots: q.MaxSnapshots,
 	}
-}
-
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
 }

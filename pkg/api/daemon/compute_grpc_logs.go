@@ -22,8 +22,10 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -282,8 +284,28 @@ func containerLogsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrLogPositionGone):
-		return status.Error(codes.OutOfRange, err.Error())
+		return logPositionGoneStatus(err)
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// logPositionGoneStatus is the status of a log read whose position is gone.
+// The oldest position left, when err gives it, is in an ErrorInfo detail, so a
+// client need not read it out of the message.
+func logPositionGoneStatus(err error) error {
+	st := status.New(codes.OutOfRange, err.Error())
+	var gone *compute.LogPositionGoneError
+	if !errors.As(err, &gone) {
+		return st.Err()
+	}
+	detailed, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+		Reason:   response.ReasonLogPositionGone,
+		Domain:   response.ErrorInfoDomain,
+		Metadata: map[string]string{response.MetadataOldestPosition: gone.Oldest},
+	})
+	if detailErr != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }

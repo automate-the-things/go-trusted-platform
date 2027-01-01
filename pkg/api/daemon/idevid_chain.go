@@ -22,8 +22,12 @@ import (
 	"io/fs"
 	"os"
 
+	tpmgo "github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/certpath"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -85,6 +89,53 @@ func (s *IDevIDGRPCService) stageIDevIDChain(device *x509.Certificate, issuers [
 	}
 }
 
+// idevidProvisionError is an install the TPM refused. It keeps the TPM's error
+// for each transport to map as it does for its other TPM operations.
+type idevidProvisionError struct {
+	cause error
+}
+
+// Error implements the error interface.
+func (e *idevidProvisionError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the TPM's error.
+func (e *idevidProvisionError) Unwrap() error { return e.cause }
+
+// idevidInstaller returns svc, or, for a listener that was given no IDevID
+// service, one without a platform directory: it installs a certificate that
+// comes alone and refuses one that brings issuers.
+func idevidInstaller(svc *IDevIDGRPCService) *IDevIDGRPCService {
+	if svc != nil {
+		return svc
+	}
+	return NewIDevIDGRPCService(logging.DefaultLogger())
+}
+
+// installIDevIDChain stores cert in tpm and keeps the issuers in rest, the
+// part of the request behind it. It is the one install path of all transports.
+// The caller holds the TPM command lock. The error is an *idevidProvisionError
+// when the TPM refused, else a gRPC status.
+func (s *IDevIDGRPCService) installIDevIDChain(tpm xkmssdk.TrustedPlatformModule, cert *x509.Certificate, rest []byte) error {
+	issuers, err := parseIDevIDIssuers(rest)
+	if err != nil {
+		return err
+	}
+	keptChain, err := s.stageIDevIDChain(cert, issuers)
+	if err != nil {
+		return err
+	}
+	defer keptChain.Discard()
+
+	if err := tpm.ProvisionIDevIDCert(cert); err != nil {
+		return &idevidProvisionError{cause: err}
+	}
+	if err := keptChain.Commit(); err != nil {
+		s.logger.Error(err, "IDevID certificate installed without its issuers")
+		return status.Error(codes.Internal, "IDevID certificate installed, but its issuers are not kept: "+err.Error())
+	}
+	return nil
+}
+
 // SetPlatformAnchor sets the anchors a device's IDevID chain is checked
 // against. Without them no chain is valid.
 func (s *IDevIDGRPCService) SetPlatformAnchor(anchor *trust.Anchor) {
@@ -106,7 +157,10 @@ func (s *IDevIDGRPCService) GetIDevIDChain(ctx context.Context, _ *platformv1.Ge
 	device, err := s.tpm2Service.IDevIDCertificate()
 	if err != nil {
 		s.logger.Error(err, "Failed to get IDevID certificate")
-		return nil, status.Error(codes.NotFound, "IDevID certificate not found")
+		if idevidCertificateAbsent(err) {
+			return nil, status.Error(codes.NotFound, "IDevID certificate not found")
+		}
+		return nil, status.Error(codes.Internal, "the IDevID certificate cannot be read: "+err.Error())
 	}
 	chain, err := s.knownIDevIDChain(device)
 	if err != nil {
@@ -114,6 +168,11 @@ func (s *IDevIDGRPCService) GetIDevIDChain(ctx context.Context, _ *platformv1.Ge
 		return nil, status.Error(codes.Internal, "the kept IDevID certificate chain cannot be read: "+err.Error())
 	}
 	verdict, err := s.checkIDevIDChain(ctx, chain)
+	var noAnchors *platformAnchorsUnreadableError
+	if errors.As(err, &noAnchors) {
+		s.logger.Error(err, "Failed to read the platform anchors")
+		return nil, status.Error(codes.Unavailable, "the IDevID certificate chain is not checked: "+err.Error())
+	}
 	if err != nil {
 		s.logger.Error(err, "Failed to check the IDevID certificate chain")
 		return nil, status.Error(codes.Internal, "the IDevID certificate chain cannot be checked: "+err.Error())
@@ -164,7 +223,7 @@ func (s *IDevIDGRPCService) knownIDevIDChain(device *x509.Certificate) ([]*x509.
 // certificate it fails at is the one that was added.
 func (s *IDevIDGRPCService) checkIDevIDChain(ctx context.Context, chain []*x509.Certificate) (*platformv1.IDevIDChainVerdict, error) {
 	top := chain[len(chain)-1]
-	if !bytes.Equal(top.RawIssuer, top.RawSubject) {
+	if !certpath.SelfSigned(top) {
 		return &platformv1.IDevIDChainVerdict{
 			Status:      platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INCOMPLETE,
 			Position:    uint32(len(chain)) + 1, // #nosec G115 -- the length of a certificate chain
@@ -174,6 +233,9 @@ func (s *IDevIDGRPCService) checkIDevIDChain(ctx context.Context, chain []*x509.
 	}
 
 	anchors, anchorErr := s.platformAnchors(ctx)
+	if anchorErr != nil && !noAnchorYet(anchorErr) {
+		return nil, &platformAnchorsUnreadableError{cause: anchorErr}
+	}
 	verifier := service.NewAttestationService(anchors, nil)
 	pems := make([][]byte, len(chain))
 	for i, cert := range chain {
@@ -189,7 +251,7 @@ func (s *IDevIDGRPCService) checkIDevIDChain(ctx context.Context, chain []*x509.
 		}
 		reason := result.Reason
 		if anchorErr != nil {
-			reason += ": " + anchorErr.Error()
+			reason += ": no platform anchor yet: " + anchorErr.Error()
 		}
 		return &platformv1.IDevIDChainVerdict{
 			Status:      platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INVALID,
@@ -199,6 +261,62 @@ func (s *IDevIDGRPCService) checkIDevIDChain(ctx context.Context, chain []*x509.
 		}, nil
 	}
 	return &platformv1.IDevIDChainVerdict{Status: platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_VALID}, nil
+}
+
+// platformAnchorsUnreadableError says that the source of the platform's
+// anchors failed, so that nothing is known about the chain.
+type platformAnchorsUnreadableError struct {
+	cause error
+}
+
+// Error implements the error interface.
+func (e *platformAnchorsUnreadableError) Error() string {
+	return "the platform anchors cannot be read: " + e.cause.Error()
+}
+
+// Unwrap returns the failure of the source.
+func (e *platformAnchorsUnreadableError) Unwrap() error { return e.cause }
+
+// noAnchorYet reports whether err of platformAnchors says that the node has no
+// anchor so far: none is set, or the node has no identity to take one from.
+// Any other error is a source that failed.
+func noAnchorYet(err error) bool {
+	var noIdentity app.ErrPlatformAnchorNoIdentity
+	var empty trust.ErrAnchorEmpty
+	if errors.As(err, &noIdentity) || errors.As(err, &empty) {
+		return true
+	}
+	var unavailable *trust.ErrAnchorUnavailable
+	return errors.As(err, &unavailable) && unavailable.Cause == nil
+}
+
+// The TPM library's two answers for a device without an IDevID certificate, by
+// their texts: the SDK does not export the error values.
+const (
+	// idevidCertificateNotFoundText is the answer when the certificate store
+	// holds no IDevID certificate.
+	idevidCertificateNotFoundText = "tpm: IDevID certificate not found"
+	// idevidNotConfiguredText is the answer when the TPM was set up without an
+	// IDevID.
+	idevidNotConfiguredText = "tpm: IDevID not configured"
+)
+
+// idevidCertificateAbsent reports whether err of the TPM's IDevIDCertificate
+// says that the device holds none: the TPM was set up without an IDevID, the
+// certificate store has no such entry, or the TPM has nothing at the
+// certificate's handle. Any other error is a failed read, also when its text
+// says that something else was not found or not configured.
+func idevidCertificateAbsent(err error) bool {
+	if errors.Is(err, xkmssdk.ErrTPMStoreCertNotFound) || errors.Is(err, tpmgo.TPMRCHandle) {
+		return true
+	}
+	for ; err != nil; err = errors.Unwrap(err) {
+		switch err.Error() {
+		case idevidCertificateNotFoundText, idevidNotConfiguredText:
+			return true
+		}
+	}
+	return false
 }
 
 // platformAnchors returns the platform's anchors for device identities.

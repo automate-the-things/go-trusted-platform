@@ -16,7 +16,6 @@ package main
 import (
 	"encoding/base64"
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -283,19 +282,8 @@ func (b *KMSBinding) BackendStatus() (map[string]interface{}, error) {
 // It accepts both short names (e.g., "rsa_2048") and full enum names
 // (e.g., "KMS_KEY_ALGORITHM_RSA_2048").
 func parseKMSKeyAlgorithm(input string) (platformv1.KMSKeyAlgorithm, error) {
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.KMSKeyAlgorithm_value[upper]; ok {
-		return platformv1.KMSKeyAlgorithm(val), nil
-	}
-
-	prefixed := "KMS_KEY_ALGORITHM_" + upper
-	if val, ok := platformv1.KMSKeyAlgorithm_value[prefixed]; ok {
-		return platformv1.KMSKeyAlgorithm(val), nil
-	}
-
-	return platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_UNSPECIFIED,
-		&InvalidInputError{Field: "algorithm", Reason: "unknown KMS key algorithm: " + input}
+	return parseEnum[platformv1.KMSKeyAlgorithm](input, platformv1.KMSKeyAlgorithm_value, "KMS_KEY_ALGORITHM_",
+		&InvalidInputError{Field: "algorithm", Reason: "unknown KMS key algorithm: " + input})
 }
 
 // parseHashAlgorithm converts a hash algorithm string to the protobuf enum.

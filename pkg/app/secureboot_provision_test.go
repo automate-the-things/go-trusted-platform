@@ -24,6 +24,8 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,7 +217,7 @@ func TestProvisionSecureBootKeys_GeneratesAll(t *testing.T) {
 			assert.True(t, cert.IsCA)
 			assert.NotZero(t, cert.KeyUsage&x509.KeyUsageCertSign)
 			assert.NotZero(t, cert.KeyUsage&x509.KeyUsageDigitalSignature)
-			assert.Equal(t, secureBootDefaultValidYears, cert.NotAfter.Year()-cert.NotBefore.Year())
+			assertSecureBootValidity(t, cert)
 
 			// The stored certificate must actually verify against the stored key.
 			require.NoError(t, cert.CheckSignatureFrom(cert))
@@ -228,6 +230,41 @@ func TestProvisionSecureBootKeys_GeneratesAll(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertSecureBootValidity checks that cert expires secureBootDefaultValidYears
+// after it was issued. NotBefore is backdated by one hour, so the issue time is
+// one hour after it. The dates are compared, not their year numbers: those
+// differ by one more year for a certificate issued in the first hour of a year.
+func assertSecureBootValidity(t *testing.T, cert *x509.Certificate) {
+	t.Helper()
+	issuedAt := cert.NotBefore.Add(time.Hour)
+	assert.Equal(t, issuedAt.AddDate(secureBootDefaultValidYears, 0, 0), cert.NotAfter)
+}
+
+// TestProvisionSecureBootKeys_FirstHourOfYear verifies the validity of
+// certificates issued in the first hour of a year, when NotBefore still lies in
+// the old year. The synctest clock starts at 2000-01-01 00:00:00 UTC.
+func TestProvisionSecureBootKeys_FirstHourOfYear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newFakeSecretStore()
+		require.NoError(t, secureBootTestApp().provisionSecureBootKeys(t.Context(), store))
+
+		for _, path := range []string{
+			"platform/secureboot/pk-cert", "platform/secureboot/kek-cert", "platform/secureboot/db-cert",
+		} {
+			certPEM, ok := store.get(path)
+			require.True(t, ok, "missing secret at %s", path)
+			block, _ := pem.Decode(certPEM)
+			require.NotNil(t, block, "%s is not PEM", path)
+			cert, err := x509.ParseCertificate(block.Bytes)
+			require.NoError(t, err)
+
+			assert.Equal(t, time.Date(1999, time.December, 31, 23, 0, 0, 0, time.UTC), cert.NotBefore, path)
+			assert.Equal(t, time.Date(2010, time.January, 1, 0, 0, 0, 0, time.UTC), cert.NotAfter, path)
+			assertSecureBootValidity(t, cert)
+		}
+	})
 }
 
 // TestProvisionSecureBootKeys_Idempotent verifies a second boot leaves existing

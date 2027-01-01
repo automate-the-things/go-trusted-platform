@@ -26,6 +26,7 @@ import (
 func TestPublicNames_MatchTheFile(t *testing.T) {
 	constants := map[string]string{
 		"response.ReasonServiceNotConfigured": ReasonServiceNotConfigured,
+		"response.ReasonLogPositionGone":      ReasonLogPositionGone,
 		"response.ErrorInfoDomain":            ErrorInfoDomain,
 	}
 	literals, err := publicnames.Literals("google.golang.org/genproto/googleapis/rpc/errdetails", "ErrorInfo")

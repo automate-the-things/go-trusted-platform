@@ -15,11 +15,9 @@ package ca
 
 import (
 	"strings"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // Proto-to-domain enum maps
@@ -258,8 +256,8 @@ func CertificateSummaryFromProto(p *platformv1.CertificateSummary) *CertificateS
 		Serial:       p.Serial,
 		CommonName:   p.CommonName,
 		Issuer:       p.Issuer,
-		NotBefore:    timestampToTime(p.NotBefore),
-		NotAfter:     timestampToTime(p.NotAfter),
+		NotBefore:    common.TimestampToTime(p.NotBefore),
+		NotAfter:     common.TimestampToTime(p.NotAfter),
 		Status:       CertificateStatusFromProto(p.Status),
 		KeyAlgorithm: KeyAlgorithmFromProto(p.KeyAlgorithm),
 	}
@@ -273,8 +271,8 @@ func CertificateFromProto(p *platformv1.Certificate) *Certificate {
 	cert := &Certificate{
 		Serial:             p.Serial,
 		Issuer:             p.Issuer,
-		NotBefore:          timestampToTime(p.NotBefore),
-		NotAfter:           timestampToTime(p.NotAfter),
+		NotBefore:          common.TimestampToTime(p.NotBefore),
+		NotAfter:           common.TimestampToTime(p.NotAfter),
 		Status:             CertificateStatusFromProto(p.Status),
 		KeyAlgorithm:       KeyAlgorithmFromProto(p.KeyAlgorithm),
 		SignatureAlgorithm: p.SignatureAlgorithm,
@@ -317,8 +315,8 @@ func CRLFromProto(p *platformv1.CRL) *CRL {
 		return nil
 	}
 	crl := &CRL{
-		LastUpdate:   timestampToTime(p.LastUpdate),
-		NextUpdate:   timestampToTime(p.NextUpdate),
+		LastUpdate:   common.TimestampToTime(p.LastUpdate),
+		NextUpdate:   common.TimestampToTime(p.NextUpdate),
 		RevokedCount: p.RevokedCount,
 		Data:         p.Data,
 	}
@@ -338,7 +336,7 @@ func RevokedCertEntryFromProto(p *platformv1.RevokedCertEntry) *RevokedCertEntry
 	}
 	return &RevokedCertEntry{
 		Serial:         p.Serial,
-		RevocationTime: timestampToTime(p.RevocationTime),
+		RevocationTime: common.TimestampToTime(p.RevocationTime),
 		Reason:         RevocationReasonFromProto(p.Reason),
 	}
 }
@@ -447,12 +445,4 @@ func listParamsToProto(params *ListCertificatesParams) *platformv1.ListCertifica
 		StatusFilter: CertificateStatusToProto(params.StatusFilter),
 		IssuerFilter: params.IssuerFilter,
 	}
-}
-
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
 }

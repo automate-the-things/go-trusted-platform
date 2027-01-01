@@ -609,8 +609,8 @@ func (a *fullGatewayQUICAdapter) UpdateIPAMPool(ctx context.Context, poolID stri
 }
 
 // DeleteIPAMPool removes a pool. Returns ErrGatewayPoolNotFound if the pool
-// does not exist, and wraps ErrPoolHasAllocations as an internal error with
-// the original message so callers receive a meaningful response.
+// does not exist, and ErrGatewayPreconditionFailed with the allocator's message
+// if the pool still has allocations.
 func (a *fullGatewayQUICAdapter) DeleteIPAMPool(ctx context.Context, poolID string) error {
 	if poolID == "" {
 		return quic.ErrGatewayMissingPoolID
@@ -701,9 +701,9 @@ func mapIPAMToQUICError(err error) error {
 		errors.Is(err, ipam.ErrPoolCIDROverlaps):
 		return quic.ErrGatewayPoolAlreadyExists
 	case errors.Is(err, ipam.ErrPoolHasAllocations):
-		// The QUIC handler maps this string through gatewayErrorResponse;
-		// wrap it so callers get an informative InternalError.
-		return quic.ErrGatewayPoolExhausted
+		// The pool must be emptied first: the same answer gRPC gives as
+		// FailedPrecondition.
+		return quic.ErrGatewayPreconditionDetail{Reason: err.Error()}
 	case errors.Is(err, ipam.ErrInvalidCIDR),
 		errors.Is(err, ipam.ErrInvalidGateway):
 		return quic.ErrGatewayInvalidPoolCIDR

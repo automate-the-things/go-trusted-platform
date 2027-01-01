@@ -34,6 +34,22 @@ func (e ErrVRFExhausted) Error() string {
 }
 
 // ErrVRFNotFound is returned when a tenant has no VRF record.
+// ErrContended is returned when other daemons changed the records in every
+// one of the attempts an operation makes. Nothing was changed for the tenant,
+// and a later call may succeed.
+type ErrContended struct {
+	// TenantID is the tenant the operation was for.
+	TenantID string
+	// Attempts is the number of attempts made.
+	Attempts int
+}
+
+// Error implements error.
+func (e ErrContended) Error() string {
+	return fmt.Sprintf("vrf: tenant %q: other daemons changed the records in each of %d attempts",
+		e.TenantID, e.Attempts)
+}
+
 type ErrVRFNotFound struct {
 	// TenantID is the tenant without a record.
 	TenantID string

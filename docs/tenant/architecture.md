@@ -77,8 +77,9 @@ DEK client and names a DEK by its path.
    not held here. Rotation makes a new key version and can start re-encryption of
    the data sealed under the old one.
 3. **Barrier.** When sealed, a tenant's data is inaccessible until an unseal key
-   is supplied. The unseal key is the highest-value secret in the feature and
-   passes through the CLI as `--key-hex` / `--key-base64` — see
+   is supplied. The unseal key is the highest-value secret in the feature. The
+   CLI reads it from a file or from standard input (`--key-file`), never from an
+   argument; a key held as hex or base64 is decoded into a key file first — see
    [cli.md](cli.md) §5.
 4. **Tenant administration.** Scoped on gRPC, QUIC, MCP and the daemon's REST
    server: reads need `tenant:read`; lifecycle, quota, DEK and barrier

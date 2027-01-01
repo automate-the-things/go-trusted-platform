@@ -67,7 +67,7 @@ func (c *ipmiClient) getEventLogOnce(ctx context.Context) (*EventLog, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, ErrEventLogRead{Operation: "info", Cause: err}
 	}
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}

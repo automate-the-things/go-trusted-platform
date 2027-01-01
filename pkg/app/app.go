@@ -1438,6 +1438,21 @@ func (app *App) DAOFactory() datastore.Factory {
 	return app.daoFactory
 }
 
+// PlatformStorage returns the QuicBaaS storage client behind the datastore
+// factory, or nil when the app has no QuicBaaS factory or the factory has no
+// client.
+func (app *App) PlatformStorage() quicbaas.Storage {
+	factory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	client := factory.Client()
+	if client == nil {
+		return nil
+	}
+	return client
+}
+
 // QuicBaaSSDKClient returns the go-quicbaas SDK client for direct SDK access.
 // This provides access to all 28 QuicBaaS services via the unified SDK interface.
 // Returns nil if the DAO factory is not initialized or is not a QuicBaaS factory.
@@ -3520,31 +3535,8 @@ func (app *App) CompletePlatformIdentity(
 				return nil, err
 			}
 
-			// Import the IAK certificate
-			iakCert, err := x509.ParseCertificate(iakDER)
-			if err != nil {
+			if err := app.storeLocalIdentity(ctx, platformCA, iakDER, idevidDER); err != nil {
 				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
-				return nil, err
-			}
-			// Persist to the TPM certificate store: the daemon's IDevID
-			// API surface reads it from there, and its presence is what
-			// marks the platform identity complete on later boots.
-			if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
-			}
-
-			// Import the IDevID certificate
-			idevidCert, err := x509.ParseCertificate(idevidDER)
-			if err != nil {
-				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
-				return nil, err
-			}
-			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 			}
 
 			// Perform local TPM Quote and store attestation
