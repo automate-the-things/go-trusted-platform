@@ -3250,6 +3250,17 @@ test-race:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
+
+.PHONY: test-compute-providers
+## test-compute-providers: Unit tests of the AWS and GCP compute providers under the race detector, against fakes (SPEC row release-readiness)
+#
+# The default BUILD_TAGS carry neither awscompute nor gcpcompute, so test-race's
+# package list compiles neither provider. test-race runs this once, on shard 0.
+# No test here reaches a cloud or reads credentials; test-cloud-compute-aws and
+# test-cloud-compute-gcp are the live suites.
+test-compute-providers:
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #
