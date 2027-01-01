@@ -40,9 +40,9 @@ func (m *memoryZone) AddTLSARecord(_ context.Context, _ string, record *dnsentit
 	return nil
 }
 
-func (m *memoryZone) SaveAndSign(context.Context, *dnsentities.Zone) error { return nil }
-
-func (m *memoryZone) Zone(context.Context, string) (*dnsentities.Zone, error) { return &m.zone, nil }
+func (m *memoryZone) ChangeZone(_ context.Context, _ string, change func(*dnsentities.Zone) error) error {
+	return change(&m.zone)
+}
 
 // at returns the TLSA records published for the controller on port.
 func (m *memoryZone) at(port int) string {

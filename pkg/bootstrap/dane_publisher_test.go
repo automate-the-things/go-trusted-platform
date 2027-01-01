@@ -93,6 +93,23 @@ func (s *testDNSService) Zone(
 	return zone, nil
 }
 
+// ChangeZone goes through Zone and SaveAndSign, so zoneErr and saveSignErr
+// script it and saveSignCalls counts its saves.
+func (s *testDNSService) ChangeZone(
+	ctx context.Context,
+	zoneName string,
+	change func(*entities.Zone) error,
+) error {
+	zone, err := s.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return s.SaveAndSign(ctx, zone)
+}
+
 // testCert generates a self-signed test certificate with the given common name.
 func testCert(t *testing.T, cn string, isCA bool) *x509.Certificate {
 	t.Helper()
