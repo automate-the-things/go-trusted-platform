@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -384,7 +385,14 @@ func TestIsUnsupportedBackendError(t *testing.T) {
 		{nil, false},
 		{errors.New("not implemented"), true},
 		{errors.New("unimplemented"), true},
-		{errors.New("server returned HTTP 501"), true},
+		{errors.New("server returned HTTP 501"), false},
+		{errors.New("dial tcp 192.0.2.7:5015: connection refused"), false},
+		{ErrConnectionFailed{Address: "bmc-501.example.test", Cause: errors.New("timeout")}, false},
+		{ErrRedfishRequest{Path: "/redfish/v1/501", StatusCode: 500}, false},
+		{statusError(501), true},
+		{fmt.Errorf("upload: %w", statusError(501)), true},
+		{statusError(500), false},
+		{statusError(404), false},
 		{errors.New("method not allowed"), true},
 		{errors.New("MethodNotAllowed"), true},
 		{errors.New("permission denied"), false},
@@ -399,6 +407,14 @@ func TestIsUnsupportedBackendError(t *testing.T) {
 		}
 	}
 }
+
+// statusError is a backend error that carries its HTTP status as a value and
+// not in its text.
+type statusError int
+
+func (statusError) Error() string { return "backend refused the request" }
+
+func (e statusError) HTTPStatus() int { return int(e) }
 
 // TestReplace_AutoResolvedSupermicroWithFallbackPath covers the case
 // where the primary (smc-cgi) returns unsupported and the fallback

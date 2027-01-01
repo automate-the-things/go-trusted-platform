@@ -9,5 +9,5 @@
 // backend. The full implementation will use Redfish
 // Oem.Hpe.SecurityService endpoints to retrieve Silicon Root of Trust
 // evidence. This stub currently returns [attestation.ErrNotImplemented]
-// for every method. See docs/architecture/bmc-attestation.md Phase 3.
+// for every method. See docs/architecture/bmc-attestation.md.
 package hpe

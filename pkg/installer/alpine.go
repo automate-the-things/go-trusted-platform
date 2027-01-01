@@ -734,6 +734,14 @@ FIPS=%d
 		ai.logger.Warn("[ALPINE] platform-initrd binary not found on ISO, boot will fail")
 	}
 
+	// Install platform-login, the login of the screen's terminals on a node
+	// with a registered hardware key.
+	if installed, err := installConsoleLoginProgram(rootPath, []string{"/media/cdrom", "/media/usb", "/mnt/cdrom"}); err != nil {
+		return ErrOSInstall("failed to install platform-login", err)
+	} else if !installed {
+		ai.logger.Info("[ALPINE] platform-login not found on ISO, the screen's terminals ask for the password")
+	}
+
 	// Install WebUI if available on ISO
 	if err := ai.installWebUI(ctx, rootPath); err != nil {
 		ai.logger.Warn("[ALPINE] Failed to install WebUI, continuing without it", "error", err)

@@ -1331,6 +1331,103 @@ func TestClientIsRetryable(t *testing.T) {
 	})
 }
 
+// TestClientPushHTTP_RetryableStatusList pushes to a target that always gives
+// the same answer: the list of the settings decides whether it is asked again,
+// with the pause and the limit of attempts the settings name. The pauses run
+// on synctest time.
+func TestClientPushHTTP_RetryableStatusList(t *testing.T) {
+	settings := func(codes ...int) *RetryConfig {
+		return &RetryConfig{
+			MaxAttempts:          4,
+			InitialBackoff:       1 * time.Second,
+			MaxBackoff:           3 * time.Second,
+			BackoffMultiplier:    2.0,
+			RetryableStatusCodes: codes,
+		}
+	}
+
+	tests := []struct {
+		name         string
+		status       int
+		retry        *RetryConfig
+		wantAttempts int
+		wantPause    time.Duration
+	}{
+		{"408 with the default settings", http.StatusRequestTimeout, DefaultRetryConfig(), 3, 300 * time.Millisecond},
+		{"429 with the default settings", http.StatusTooManyRequests, DefaultRetryConfig(), 3, 300 * time.Millisecond},
+		{"400 with the default settings", http.StatusBadRequest, DefaultRetryConfig(), 1, 0},
+		{"404 with the default settings", http.StatusNotFound, DefaultRetryConfig(), 1, 0},
+		{"listed 425", http.StatusTooEarly, settings(http.StatusTooEarly), 4, 6 * time.Second},
+		{"429 not listed", http.StatusTooManyRequests, settings(http.StatusServiceUnavailable), 1, 0},
+		{"listed 401", http.StatusUnauthorized, settings(http.StatusUnauthorized), 1, 0},
+		{"listed 403", http.StatusForbidden, settings(http.StatusForbidden), 1, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := DefaultClientConfig()
+				cfg.Retry = tt.retry
+				client, err := NewClient(cfg, WithHTTPClient(&http.Client{Transport: statusTransport(tt.status)}))
+				if err != nil {
+					t.Fatalf("NewClient: %v", err)
+				}
+				defer client.Close()
+
+				start := time.Now()
+				result, err := client.Push(t.Context(), &PushTarget{
+					ID:        "status-target",
+					Endpoint:  inMemoryEndpoint,
+					Transport: TransportHTTP,
+					Enabled:   true,
+				}, &PushRequest{
+					ManifestID:  "manifest-1",
+					Payload:     []byte("test"),
+					ContentType: "text/plain",
+				})
+				pause := time.Since(start)
+
+				if err == nil {
+					t.Fatal("Push succeeded, want an error")
+				}
+				if result.StatusCode != tt.status {
+					t.Errorf("status code = %d, want %d", result.StatusCode, tt.status)
+				}
+				if result.Attempts != tt.wantAttempts {
+					t.Errorf("attempts = %d, want %d", result.Attempts, tt.wantAttempts)
+				}
+				if pause != tt.wantPause {
+					t.Errorf("pauses add up to %v, want %v", pause, tt.wantPause)
+				}
+				var exhausted ErrRetryExhausted
+				if got, want := errors.As(err, &exhausted), tt.wantAttempts > 1; got != want {
+					t.Errorf("error is ErrRetryExhausted = %t, want %t: %v", got, want, err)
+				}
+			})
+		})
+	}
+}
+
+func TestClientIsRetryable_NeverRepeatsRefusals(t *testing.T) {
+	client, err := NewClient(DefaultClientConfig())
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Every status is listed, so only the kind of the error can refuse.
+	retry := DefaultRetryConfig()
+	retry.RetryableStatusCodes = append(retry.RetryableStatusCodes, http.StatusUnauthorized, http.StatusForbidden)
+
+	for _, refusal := range []error{ErrAuthFailed{}, ErrInvalidTarget{}} {
+		for _, status := range append([]int{0}, retry.RetryableStatusCodes...) {
+			if client.isRetryable(refusal, status, retry) {
+				t.Errorf("isRetryable(%T, %d) = true, want false", refusal, status)
+			}
+		}
+	}
+}
+
 func TestClientResponseParsing(t *testing.T) {
 	t.Run("json response", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

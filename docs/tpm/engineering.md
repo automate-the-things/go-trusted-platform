@@ -297,7 +297,7 @@ downgrade is invisible in every downstream artefact.
    (`pkg/app/tpm_ek_cert_placement.go`) reads `TPM_PT_NV_INDEX_MAX` and
    `TPM_PT_NV_BUFFER_MAX` through `TPM2_GetCapability` (TPM 2.0 Part 3 §30.2).
    With `ek.cert-handle` set, a certificate no larger than both goes to NV at
-   `0x01C00002` (TCG EK Credential Profile v2.1 §2.2.1.4) through
+   `0x01C00002` (TCG EK Credential Profile 2.7 §2.2.2.4) through
    `ProvisionEKCert`, which authorizes with the configured hierarchy auth; a
    larger one goes to the TPM certificate store. The write limit counts because
    `ProvisionEKCert` sends the whole certificate in one `TPM2_NV_Write`. An NV
@@ -739,7 +739,7 @@ tpm:
 **`ek.cert-handle`** is the NV index the EK certificate is read from. Set it to
 the index the TPM manufacturer wrote the certificate to: `0x01C00002` for an
 RSA 2048 EK, `0x01C0000A` for an ECC P256 EK (the Low Range of the TCG EK
-Credential Profile v2.1 §2.2.1.4). go-xkms reads the configured index first,
+Credential Profile 2.7 §2.2.2.4). go-xkms reads the configured index first,
 then those two, then the platform certificate store; for an RSA EK it then tries
 to download the certificate from the manufacturer's service. Left unset (`0`), the EK certificate is looked up only in the
 platform certificate store and NV is never read, so a manufacturer certificate
@@ -1062,8 +1062,8 @@ tpm:
 ### Standards and references
 
 - [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
-- [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
-- [TCG OID Registry](https://trustedcomputinggroup.org/wp-content/uploads/TCG-OID-Registry-Version-1.00-Revision-0.74_10July24.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
+- [TCG OID Registry, version 1.00](https://www.trustedcomputinggroup.org/resources/documents/tcg-oid-registry)
 - [OPC UA Device Onboarding](https://reference.opcfoundation.org/Onboarding/v105/docs/5.1)
 - [ACME Device Attestation Draft](https://datatracker.ietf.org/doc/html/draft-acme-device-attest-03)
 
@@ -1319,7 +1319,7 @@ rm /run/my-secret
 
 ### Standards and references
 
-- [TCG TPM 2.0 Library - Part 3: Commands](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-3-Commands-01.38.pdf)
+- [Trusted Platform Module 2.0 Library, version 185, Part 3: Commands](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
 - [Disk Encryption with TPM](https://tpm2-software.github.io/2020/04/13/Disk-Encryption.html)
 - [LUKS TPM2 Integration](https://github.com/salrashid123/tpm2/blob/master/luks/README.md)
 

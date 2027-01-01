@@ -14,6 +14,7 @@
 package fabric
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -206,7 +207,8 @@ type LAGConfig struct {
 	// LACPMode is the LACP negotiation mode ("active" or "passive").
 	LACPMode string `yaml:"lacp-mode,omitempty" json:"lacp_mode,omitempty" mapstructure:"lacp-mode"`
 
-	// LACPRate is the LACP PDU rate ("fast" or "normal").
+	// LACPRate is the LACP PDU rate ("fast" or "normal") set on the member
+	// ports. Empty leaves the switch's own rate.
 	LACPRate string `yaml:"lacp-rate,omitempty" json:"lacp_rate,omitempty" mapstructure:"lacp-rate"`
 
 	// PortChannelID is the NX-OS port-channel number.
@@ -223,6 +225,11 @@ func (c *LAGConfig) Validate() error {
 	}
 	if c.PortChannelID == 0 {
 		return ErrInvalidFabricConfig{Reason: "lag port-channel-id is required for lag " + c.ID}
+	}
+	switch c.LACPRate {
+	case "", "fast", "normal":
+	default:
+		return ErrInvalidFabricConfig{Reason: fmt.Sprintf("unknown lacp-rate %q for lag %s: use fast or normal", c.LACPRate, c.ID)}
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -323,11 +324,19 @@ func (m *AutoCertManager) wireFallbackBackend(vendor Vendor, resolved CertBacken
 	return nil
 }
 
+// httpStatusError is an error of a certificate backend outside this package
+// that gives the HTTP status the controller answered with.
+type httpStatusError interface {
+	error
+	HTTPStatus() int
+}
+
 // isUnsupportedBackendError returns true if err represents an
 // "unsupported / not implemented" response that should trigger
-// fallback to a secondary backend. Matches HTTP 501 and common
-// "not implemented" / "not supported" / "MethodNotAllowed" strings
-// across Redfish vendor implementations.
+// fallback to a secondary backend. An HTTP status is read only from the
+// typed error, never from the text, where the same digits can belong to an
+// address. The text matches "not implemented" / "not supported" /
+// "MethodNotAllowed" strings across Redfish vendor implementations.
 func isUnsupportedBackendError(err error) bool {
 	if err == nil {
 		return false
@@ -335,9 +344,14 @@ func isUnsupportedBackendError(err error) bool {
 	// Typed Redfish request errors carry the status code.
 	var rErr ErrRedfishRequest
 	if errors.As(err, &rErr) {
-		if rErr.StatusCode == 501 || rErr.StatusCode == 405 || rErr.StatusCode == 404 {
+		switch rErr.StatusCode {
+		case http.StatusNotImplemented, http.StatusMethodNotAllowed, http.StatusNotFound:
 			return true
 		}
+	}
+	var sErr httpStatusError
+	if errors.As(err, &sErr) && sErr.HTTPStatus() == http.StatusNotImplemented {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	for _, needle := range []string{
@@ -346,7 +360,6 @@ func isUnsupportedBackendError(err error) bool {
 		"not supported",
 		"methodnotallowed",
 		"method not allowed",
-		"501",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

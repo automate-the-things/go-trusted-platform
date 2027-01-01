@@ -801,7 +801,7 @@ func TestVTPMServiceServer_ValidateBundle_Valid(t *testing.T) {
 func TestVTPMServiceServer_ValidateBundle_Invalid(t *testing.T) {
 	mock := &mockVTPMService{
 		validateBundleFunc: func(ctx context.Context, id string) error {
-			return errors.New("checksum mismatch")
+			return vtpm.ErrChecksumMismatch{File: "tpm/state"}
 		},
 	}
 

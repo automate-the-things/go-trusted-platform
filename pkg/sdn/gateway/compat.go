@@ -319,7 +319,9 @@ func (g *Gateway) ActiveModeBitmask() uint32 {
 // The translation lives here, beside the mode/service maps it depends on,
 // so an API layer implementing the platform.v1 SetGatewayMode RPC never
 // has to name GatewayMode. It returns the first activation or deactivation
-// error, wrapped so the caller can report which mode failed.
+// error, always wrapped in an ErrModeActivationFailed or
+// ErrModeDeactivationFailed that names the mode. A handler that fails to
+// start or stop already returns that type, so its error is wrapped twice.
 func (g *Gateway) SetModeBitmask(ctx context.Context, modes uint32) error {
 	requested := GatewayMode(modes)
 	current := g.GetActiveModes()

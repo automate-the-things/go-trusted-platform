@@ -63,6 +63,17 @@ func (e ErrInvalidInputFile) Error() string {
 	return fmt.Sprintf("failed to read input file %s: %v", e.Path, e.Err)
 }
 
+// errInvalidEncoding is returned when --format names no encoding, or one that
+// the output cannot carry.
+type errInvalidEncoding struct {
+	Format string
+	Reason string
+}
+
+func (e errInvalidEncoding) Error() string {
+	return fmt.Sprintf("invalid --format %q: %s", e.Format, e.Reason)
+}
+
 // ErrInvalidOutputFile is returned when an output file cannot be written
 type ErrInvalidOutputFile struct {
 	Path string

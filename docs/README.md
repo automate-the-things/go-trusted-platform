@@ -295,11 +295,11 @@ This project follows best practices and guidance issued by the TCG and NIST. Wha
 
 ### TCG (Trusted Computing Group)
 
-1. [Trusted Platform Module Library - Part 1: Architecture](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-1-Architecture-01.07-2014-03-13.pdf)
-2. [Trusted Platform Module Library - Part 2: Structures](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-2-Structures-00.99.pdf)
-3. [Trusted Platform Module Library - Part 3: Commands](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-3-Commands-01.38.pdf)
-4. [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
-5. [Registry of Reserved TPM 2.0 Handles and Localities](https://trustedcomputinggroup.org/wp-content/uploads/RegistryOfReservedTPM2HandlesAndLocalities_v1p1_pub.pdf)
+1. [Trusted Platform Module 2.0 Library, version 185, Part 1: Architecture](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
+2. [Trusted Platform Module 2.0 Library, version 185, Part 2: Structures](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
+3. [Trusted Platform Module 2.0 Library, version 185, Part 3: Commands](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
+4. [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
+5. [Registry of Reserved TPM 2.0 Handles and Localities, version 1.2](https://cdn.trustedcomputinggroup.org/production/Registry_of_Reserved_TPM_2_0_Handles_and_Localities_Version_1_2_Revision_1_00_pub_bb6e41125e.pdf)
 6. [TCG TPM v2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
 7. [TCG Guidance for Securing Network Equipment Using TCG Technology](https://trustedcomputinggroup.org/wp-content/uploads/TCG_Guidance_for_Securing_NetEq_1_0r29.pdf)
 8. [TCG Guidance for Secure Update of Software and Firmware on Embedded Systems](https://trustedcomputinggroup.org/wp-content/uploads/TCG-Secure-Update-of-SW-and-FW-on-Devices-v1r72_pub.pdf)
