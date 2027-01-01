@@ -16,6 +16,7 @@ package fabric
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -213,7 +214,8 @@ type LAGConfig struct {
 	LACPMode string `yaml:"lacp-mode,omitempty" json:"lacp_mode,omitempty" mapstructure:"lacp-mode"`
 
 	// LACPRate is the LACP PDU rate ("fast" or "normal") set on the member
-	// ports. Empty leaves the switch's own rate.
+	// ports. Empty leaves the switch's own rate. It needs an LACPMode that
+	// runs LACP: a group without LACP has no link check.
 	LACPRate string `yaml:"lacp-rate,omitempty" json:"lacp_rate,omitempty" mapstructure:"lacp-rate"`
 
 	// PortChannelID is the NX-OS port-channel number.
@@ -235,6 +237,13 @@ func (c *LAGConfig) Validate() error {
 	case "", "fast", "normal":
 	default:
 		return ErrInvalidFabricConfig{Reason: fmt.Sprintf("unknown lacp-rate %q for lag %s: use fast or normal", c.LACPRate, c.ID)}
+	}
+	// A group without LACP has no link check, so a rate would do nothing.
+	// "on" is the NX-OS mode of such a group.
+	if c.LACPRate != "" && (c.LACPMode == "" || strings.EqualFold(strings.TrimSpace(c.LACPMode), "on")) {
+		return ErrInvalidFabricConfig{Reason: fmt.Sprintf(
+			"lacp-rate %q for lag %s has no effect with lacp-mode %q: set lacp-mode to active or passive, or leave out lacp-rate",
+			c.LACPRate, c.ID, c.LACPMode)}
 	}
 	return nil
 }
