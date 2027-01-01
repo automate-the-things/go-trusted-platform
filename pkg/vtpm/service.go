@@ -1116,6 +1116,9 @@ func (s *Service) GetTemplate(ctx context.Context, id string) (*Template, error)
 // Caller must hold at least a read lock.
 func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, error) {
 	templatePath, err := s.templatePath(ctx, id)
+	if errors.Is(err, errOldTemplateFolder) {
+		return nil, ErrTemplateNotFound{ID: id}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1154,20 +1157,45 @@ func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, 
 	return template, nil
 }
 
-// DeleteTemplate deletes a template.
+// DeleteTemplate deletes a template of the call's tenant. The manifest says
+// whose it is, and is read under the lock that covers the removal. A template
+// whose manifest does not name its tenant stays.
 func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	_, readErr := s.getTemplateLocked(ctx, id)
+	var notFound ErrTemplateNotFound
+	if errors.As(readErr, &notFound) {
+		return readErr
+	}
 	templatePath, err := s.templatePath(ctx, id)
 	if err != nil {
 		return err
 	}
-
-	if _, err := os.Stat(templatePath); err != nil {
-		return ErrTemplateNotFound{ID: id}
+	if readErr != nil {
+		owner, known := manifestTenant(templatePath)
+		if !known {
+			return readErr
+		}
+		if !ownedByCaller(ctx, owner) {
+			return ErrTemplateNotFound{ID: id}
+		}
 	}
 
+	// The manifest goes last, so that a delete that failed can be repeated.
+	entries, err := os.ReadDir(templatePath)
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete template", Err: err}
+	}
+	for _, entry := range entries {
+		if entry.Name() == "manifest.json" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(templatePath, entry.Name())); err != nil {
+			return &WrappedError{Msg: "failed to delete template", Err: err}
+		}
+	}
 	if err := os.RemoveAll(templatePath); err != nil {
 		return &WrappedError{Msg: "failed to delete template", Err: err}
 	}
@@ -1182,6 +1210,9 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 	defer s.mu.RUnlock()
 
 	root, err := s.templatesRoot(ctx)
+	if errors.Is(err, errOldTemplateFolder) {
+		return []*Template{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

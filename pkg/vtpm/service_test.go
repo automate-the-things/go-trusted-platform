@@ -431,6 +431,7 @@ func TestService_DeleteTemplate(t *testing.T) {
 	}
 	templateData, _ := json.Marshal(template)
 	os.WriteFile(filepath.Join(templatePath, "template.json"), templateData, 0600)
+	writeTenantManifest(t, templatePath, templateID, testTenant, BundleModeTemplate)
 
 	ctx := tenantCtx()
 	err = service.DeleteTemplate(ctx, templateID)

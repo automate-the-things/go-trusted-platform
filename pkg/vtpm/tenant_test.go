@@ -243,6 +243,82 @@ func TestService_TemplateIDsAreEachTenantsOwn(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// A template of the layout without tenants is one folder below the templates
+// dir, where a tenant of the same name has its root.
+func TestService_OldTemplateFolderIsNoTenantsRoot(t *testing.T) {
+	svc := newTenantTestService(t)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	old := filepath.Join(svc.config.TemplatesDir(), "tenant-a")
+	writeTenantManifest(t, old, "tenant-a", "", BundleModeTemplate)
+	// Even a folder of the old template that passes for a template of the
+	// tenant is not one.
+	for _, part := range []string{"tpm", "ovmf", "secure-boot-keys"} {
+		writeTenantManifest(t, filepath.Join(old, part), part, "tenant-a", BundleModeTemplate)
+	}
+
+	for _, part := range []string{"tpm", "ovmf", "secure-boot-keys"} {
+		_, err := svc.GetTemplate(ctx, part)
+		assert.ErrorIs(t, err, ErrTemplateNotFound{ID: part})
+		_, err = svc.CloneTemplate(ctx, &CloneOptions{TemplateID: part, Hostname: "vm"})
+		assert.ErrorIs(t, err, ErrTemplateNotFound{ID: part})
+		assert.ErrorIs(t, svc.DeleteTemplate(ctx, part), ErrTemplateNotFound{ID: part})
+		assert.FileExists(t, filepath.Join(old, part, "manifest.json"))
+	}
+	list, err := svc.ListTemplates(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, list)
+
+	_, err = svc.CreateTemplate(ctx, &CreateTemplateOptions{ID: "base"})
+	assert.ErrorIs(t, err, errOldTemplateFolder)
+	assert.NoDirExists(t, filepath.Join(old, "base"))
+	bundles, err := os.ReadDir(svc.config.BundlesDir())
+	require.NoError(t, err)
+	assert.Empty(t, bundles, "a refused create leaves no bundle behind")
+
+	// A template may be named like the manifest: a folder is no manifest.
+	b := ContextWithTenant(context.Background(), "tenant-b")
+	writeTenantManifest(t, svc.config.TemplatePath("tenant-b", "manifest.json"), "manifest.json", "tenant-b", BundleModeTemplate)
+	_, err = svc.GetTemplate(b, "manifest.json")
+	assert.NoError(t, err)
+}
+
+func TestService_DeleteTemplateChecksTheManifestFirst(t *testing.T) {
+	svc := newTenantTestService(t)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	dirOf := func(id string) string { return svc.config.TemplatePath("tenant-a", id) }
+	write := func(id, manifest string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Join(dirOf(id), "tpm"), 0700))
+		if manifest != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dirOf(id), "manifest.json"), []byte(manifest), 0600))
+		}
+	}
+
+	write("no-manifest", "")
+	assert.ErrorIs(t, svc.DeleteTemplate(ctx, "no-manifest"), ErrTemplateNotFound{ID: "no-manifest"})
+	assert.DirExists(t, filepath.Join(dirOf("no-manifest"), "tpm"))
+
+	for id, tenant := range map[string]string{"of-b": "tenant-b", "of-nobody": ""} {
+		writeTenantManifest(t, dirOf(id), id, tenant, BundleModeTemplate)
+		assert.ErrorIs(t, svc.DeleteTemplate(ctx, id), ErrTemplateNotFound{ID: id})
+		assert.FileExists(t, filepath.Join(dirOf(id), "manifest.json"))
+	}
+
+	// A manifest that does not say whose template it is, is an error.
+	write("damaged", "{")
+	var invalid ErrInvalidManifest
+	assert.ErrorAs(t, svc.DeleteTemplate(ctx, "damaged"), &invalid)
+	assert.DirExists(t, filepath.Join(dirOf("damaged"), "tpm"))
+
+	// One this build does not decode still names its tenant.
+	write("other-version-b", `{"version":"99.0","tenant_id":"tenant-b"}`)
+	assert.ErrorIs(t, svc.DeleteTemplate(ctx, "other-version-b"), ErrTemplateNotFound{ID: "other-version-b"})
+	assert.DirExists(t, filepath.Join(dirOf("other-version-b"), "tpm"))
+	write("other-version-a", `{"version":"99.0","tenant_id":"tenant-a"}`)
+	assert.NoError(t, svc.DeleteTemplate(ctx, "other-version-a"))
+	assert.NoDirExists(t, dirOf("other-version-a"))
+}
+
 func TestService_ImportOfAnotherTenantsPackageRefused(t *testing.T) {
 	source := newTenantTestService(t)
 	writeTenantManifest(t, source.config.BundlePath("vm-a"), "vm-a", "tenant-a", BundleModePreAssigned)
