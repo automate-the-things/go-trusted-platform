@@ -45,8 +45,12 @@ init_platform() {
     # Held open here, so the reader ends also when platformd is stopped before
     # it has opened the pipe.
     exec 3<> /tmp/init.pipe
-    relay_output < /tmp/init.pipe 3>&- &
+    # The reader gets the pipe already open, so it does not wait for a writer
+    # however late it starts.
+    exec 4< /tmp/init.pipe
+    relay_output <&4 3>&- 4<&- &
     relay_pid=$!
+    exec 4<&-
     /usr/local/bin/platformd --init --raw-so-pin "${PASSWORD:-test}" --raw-pin "${PASSWORD:-test}" serve > /tmp/init.pipe 2>&1 3>&- &
     platformd_pid=$!
     # The signal is sent until platformd has ended: one that comes before the
