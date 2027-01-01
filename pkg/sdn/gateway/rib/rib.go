@@ -60,6 +60,9 @@ type Route struct {
 	NextHops []NextHop
 	// Internal marks a BGP route of an internal peer.
 	Internal bool
+	// Advertised says that the producer advertises the prefix to a peer while
+	// the route is installed.
+	Advertised bool
 }
 
 // Rule sends traffic from Src, and to Dst when it is set, to Table.
@@ -155,6 +158,14 @@ type RIB struct {
 	feedBound int
 	// touched are the routes that may have changed since the last publish.
 	touched map[RouteKey]struct{}
+
+	// originated are the prefixes each producer in sync originates itself;
+	// one that did not name them is absent.
+	originated map[Producer][]netip.Prefix
+	// changedAt is when a route behind an advertised prefix of a producer in
+	// sync last changed without its doing.
+	changedAt map[Producer]map[Family]time.Duration
+	evidence  map[Producer]*evidence
 }
 
 // Config is what a route owner starts from.
@@ -227,6 +238,9 @@ func newRIB(cfg Config, nl netlinkOps, clk clock) (*RIB, error) {
 		feeds:      map[*feed]struct{}{},
 		feedBound:  feedQueueBound,
 		touched:    map[RouteKey]struct{}{},
+		originated: map[Producer][]netip.Prefix{},
+		changedAt:  map[Producer]map[Family]time.Duration{},
+		evidence:   map[Producer]*evidence{},
 	}, nil
 }
 
@@ -243,6 +257,9 @@ func (r *RIB) release() {
 	defer r.mu.Unlock()
 	r.started = false
 	clear(r.registered)
+	for p := range r.configured {
+		r.forgetLocked(p)
+	}
 	for f := range r.feeds {
 		r.endFeedLocked(f, ErrNotStarted)
 	}
@@ -325,11 +342,22 @@ func (r *RIB) adoptLocked() error {
 // is stale until the producer sends it again, and goes at the convergence
 // deadline if the producer has not ended its sync by then.
 func (r *RIB) Register(p Producer) error {
+	_, err := r.StartSession(p)
+	return err
+}
+
+// StartSession is Register, and returns the families whose kernel routes
+// stayed untouched since the producer's loss and the deadline now in force.
+func (r *RIB) StartSession(p Producer) (Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.publishLocked()
 	if err := r.knownLocked(p); err != nil {
-		return err
+		return Session{}, err
+	}
+	if r.registered[p] {
+		// Not lost: nothing shows when the earlier session ended.
+		r.forgetLocked(p)
 	}
 	// A recovery deadline that has passed holds although its timer is late.
 	r.enforceLocked(r.clock.now())
@@ -337,7 +365,7 @@ func (r *RIB) Register(p Producer) error {
 	r.registered[p] = true
 	r.record.register(p, r.clock.now())
 	r.settleLocked()
-	return nil
+	return Session{Preserved: r.answerLocked(p), Deadline: r.record.entries[p].deadline}, nil
 }
 
 // Lost records that the producer's session ended without a planned stop. Its
@@ -355,7 +383,9 @@ func (r *RIB) Lost(p Producer) error {
 	delete(r.registered, p)
 	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
 	r.markStaleLocked(p)
-	r.record.lose(p, r.clock.now())
+	now := r.clock.now()
+	r.openEvidenceLocked(p, now)
+	r.record.lose(p, now)
 	r.settleLocked()
 	return nil
 }
@@ -371,6 +401,7 @@ func (r *RIB) Stopped(p Producer) error {
 	}
 	delete(r.registered, p)
 	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
+	r.forgetLocked(p)
 	r.markStaleLocked(p)
 	err := r.removeStaleLocked(p)
 	if err == nil {
@@ -493,6 +524,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 		r.routes[key][p] = &entry{route: route}
 		touched, named[key] = append(touched, key), true
 	}
+	r.sentLocked(p, named, table)
 	kernel := &kernelView{rib: r}
 	for _, key := range touched {
 		errs = append(errs, r.reconcileLocked(key, kernel))
@@ -529,6 +561,7 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 	for _, key := range keys {
 		named[key] = true
 	}
+	r.withdrawnLocked(p, named)
 	return r.removeLocked(p, &kernelView{rib: r},
 		func(key RouteKey, _ *entry) bool { return named[key] },
 		func(rule Rule, _ bool) bool { return slices.Contains(rules, rule) })
@@ -536,16 +569,37 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 
 // EndOfSync removes the producer's routes and rules that are still stale. The
 // producer is then in sync, and no deadline is in force for it.
-func (r *RIB) EndOfSync(p Producer) error {
+func (r *RIB) EndOfSync(p Producer) error { return r.endOfSync(p, nil, false) }
+
+// EndOfSyncOriginating is EndOfSync, and names every prefix the producer
+// originates itself, beside the routes it marks as advertised. Only then can
+// rib tell after a loss which families are preserved. The producer sends it
+// again when the set changes: before it advertises a new prefix, and after it
+// has withdrawn an old one.
+func (r *RIB) EndOfSyncOriginating(p Producer, originated []netip.Prefix) error {
+	for _, prefix := range originated {
+		if !validPrefix(prefix) {
+			return &ErrInvalidRoute{Subject: "originated prefix " + prefix.String(), Reason: "it is not a network address"}
+		}
+	}
+	return r.endOfSync(p, slices.Clone(originated), true)
+}
+
+func (r *RIB) endOfSync(p Producer, originated []netip.Prefix, named bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.publishLocked()
 	if err := r.registeredLocked(p); err != nil {
 		return err
 	}
+	delete(r.evidence, p)
+	delete(r.originated, p)
 	err := r.removeStaleLocked(p)
 	if err == nil {
 		r.record.set(p, retention{phase: phaseInSync})
+		if named {
+			r.originated[p] = originated
+		}
 	}
 	r.settleLocked()
 	return err
@@ -668,6 +722,7 @@ func (r *RIB) deleteOthersLocked(key RouteKey, winner int) error {
 // program's route, and no scope: the kernel answers "no such route" when a
 // scope differs, and a route without a gateway has another one.
 func (r *RIB) deleteRoute(key RouteKey, metric int, p Producer) error {
+	r.wroteLocked(key)
 	err := r.nl.RouteDel(&netlink.Route{
 		Table: key.Table, Dst: ipNet(key.Prefix), Priority: metric,
 		Protocol: netlink.RouteProtocol(p.protocol()), Family: familyOf(key.Prefix.Addr()),
@@ -698,6 +753,7 @@ func (r *RIB) putLocked(key RouteKey, p Producer, route Route, metric int, kerne
 		}
 		err = r.nl.RouteReplace(nlRoute)
 	}
+	r.wroteLocked(key)
 	if err != nil {
 		return &ErrKernel{Operation: "install", Subject: "route " + key.Prefix.String(), Cause: err}
 	}
