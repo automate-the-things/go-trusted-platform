@@ -42,9 +42,10 @@ const maxNVChunk = 512
 // authorization. The auth hierarchy is chosen from the index's public
 // attributes: AUTHREAD authorizes against the index's own AuthValue,
 // OWNERREAD routes through the owner hierarchy, PPREAD through the
-// platform hierarchy. Reads larger than maxNVChunk are chunked. The read
-// is clamped to the index's DataSize, so it needs no CheckSpan: a size
-// past the end reads to the end.
+// platform hierarchy. Reads larger than maxNVChunk are chunked. A size of 0,
+// or one that goes past the end of the index, reads from offset to the end
+// of the index, so the read needs no CheckSpan. An offset at or past the
+// end is ErrOffsetPastEnd; offset 0 of an index without data reads nothing.
 func Read(tr transport.TPM, index uint32, size, offset uint16, password []byte) ([]byte, error) {
 	if err := checkTarget(tr, index); err != nil {
 		return nil, err
@@ -59,16 +60,19 @@ func Read(tr transport.TPM, index uint32, size, offset uint16, password []byte) 
 		return nil, err
 	}
 
-	dataSize := uint16(pub.DataSize)
-	if size > 0 && size < dataSize {
-		dataSize = size
+	if offset > 0 && offset >= pub.DataSize {
+		return nil, ErrOffsetPastEnd{Offset: offset, DataSize: pub.DataSize}
+	}
+	length := pub.DataSize - offset
+	if size > 0 && size < length {
+		length = size
 	}
 
 	authHandle := readAuthHandle(pub, nvHandle, pubRsp.NVName, password)
 
-	out := make([]byte, 0, dataSize)
-	for read := uint16(0); read < dataSize; {
-		chunk := dataSize - read
+	out := make([]byte, 0, length)
+	for read := uint16(0); read < length; {
+		chunk := length - read
 		if chunk > maxNVChunk {
 			chunk = maxNVChunk
 		}
