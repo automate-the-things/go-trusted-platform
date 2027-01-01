@@ -15,7 +15,21 @@
 
 package config
 
-import "os"
+import (
+	"errors"
+	"os"
+)
+
+// canExchange says that the system has no call that exchanges two files in one
+// step, or none that is used here.
+const canExchange = false
+
+func exchangePaths(a, b string) error {
+	return &os.LinkError{Op: "exchange", Old: a, New: b, Err: errors.ErrUnsupported}
+}
+
+// findWriter: the system does not tell who has a file open.
+func findWriter(*os.File) writerState { return writerUnknown }
 
 // readAccessACL finds no ACL: only Linux keeps a file's access ACL in the
 // extended attribute that a rollback carries over.

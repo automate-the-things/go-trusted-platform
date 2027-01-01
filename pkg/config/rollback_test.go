@@ -359,6 +359,57 @@ func TestRollbackTo_KeepsOwnerGroupAndPermissions(t *testing.T) {
 	}
 }
 
+// Where two files cannot be exchanged in one step, the rollback is refused: an
+// edit made meanwhile would be lost without a word.
+func TestRollbackTo_RefusesWithoutAnExchange(t *testing.T) {
+	t.Run("the system has none", func(t *testing.T) {
+		path, store, snap := rollbackAfterReload(t)
+		restore := exchangeSupported
+		t.Cleanup(func() { exchangeSupported = restore })
+		exchangeSupported = false
+
+		undo, err := RollbackTo(store, snap.ID, "tester", nil)
+		var refused ErrConfigFileNotReplaceable
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, path, refused.Path)
+		assert.Empty(t, undo)
+		requireUntouched(t, store, path, "a: 2\n")
+	})
+	for name, cause := range map[string]error{
+		"the file system has none":  syscall.EINVAL,
+		"the kernel has none":       syscall.ENOSYS,
+		"the file is a mount point": syscall.EBUSY,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, store, snap := rollbackAfterReload(t)
+			restore := exchangeFiles
+			t.Cleanup(func() { exchangeFiles = restore })
+			exchangeFiles = func(string, string) error { return cause }
+
+			_, err := RollbackTo(store, snap.ID, "tester", nil)
+			require.ErrorAs(t, err, new(ErrConfigFileNotReplaceable))
+			require.ErrorIs(t, err, cause)
+			requireFile(t, path, "a: 2\n")
+			assert.Equal(t, 2, viper.GetInt("a"))
+			entries, err := os.ReadDir(filepath.Dir(path))
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "a refused rollback leaves no other file")
+		})
+	}
+}
+
+// A file that goes away before it is replaced is not written anew; the copy of
+// it stays.
+func TestRollbackTo_StopsWhenTheFileGoesAway(t *testing.T) {
+	r := newRace(t)
+	r.when(beforeRename, func() { require.NoError(t, os.Remove(r.path)) })
+	_, err := RollbackTo(r.store, r.snap, "tester", nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Lstat(r.path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Equal(t, []string{"a: 2\n"}, r.copies())
+}
+
 // When the owner cannot be kept, the file is not replaced.
 func TestRollbackTo_StopsWhenTheOwnerCannotBeKept(t *testing.T) {
 	path := loadRollbackConfig(t, "config.yaml", "a: 1\n")

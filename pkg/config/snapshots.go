@@ -14,6 +14,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -451,7 +452,15 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err := probeConfig(snap.FileContent, target); err != nil {
 		return "", ErrSnapshotContentInvalid{ID: id, cause: err}
 	}
-	current, err := os.ReadFile(snap.SourcePath)
+	if !exchangeSupported {
+		return "", ErrConfigFileNotReplaceable{Path: snap.SourcePath, Cause: errors.ErrUnsupported}
+	}
+	// The path is resolved once, so each step below works on the same name.
+	path, err := filepath.EvalSymlinks(snap.SourcePath)
+	if err != nil {
+		return "", &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
+	}
+	file, err := readStandingFile(path)
 	if err != nil {
 		return "", &WrappedError{Msg: "config: read the configuration file to save it aside", Err: err}
 	}
@@ -461,17 +470,42 @@ func rollbackTo(store SnapshotStore, id string, actor string, target interface{}
 	if err != nil {
 		return "", err
 	}
-	if err := saveAside(snap.SourcePath, current); err != nil {
+	aside := path + ".rolled-back-" + fileStamp()
+	saved, err := saveAside(aside, file.content)
+	if err != nil {
 		return preRollback.ID, &WrappedError{Msg: "config: save the configuration file aside", Err: err}
 	}
-	if err := replaceFile(snap.SourcePath, snap.FileContent); err != nil {
+	displaced, err := file.replace(snap.FileContent, aside)
+	if err != nil {
+		if errors.As(err, new(ErrConfigFileNotReplaceable)) {
+			// The file system cannot do it, so nothing stays of the attempt.
+			err = errors.Join(err, removeFile(saved))
+		}
 		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: err}
+	}
+	// An edit made meanwhile is not put back: that needs a second exchange,
+	// which another edit can come before again, and the rollback would be
+	// neither done nor undone. The rollback completes, with the edited file
+	// kept beside it, and the caller is told.
+	var changed error
+	if displaced.edited {
+		displaced.restrict()
+		changed = ErrConfigFileChanged{Path: path, SavedAs: displaced.name}
+	} else {
+		displaced.keepAs(saved)
+	}
+	if err := errors.Join(displaced.accessErr, syncDir(filepath.Dir(path))); err != nil {
+		return preRollback.ID, &WrappedError{Msg: "config: write the rolled-back configuration file", Err: errors.Join(err, changed)}
 	}
 	// Re-read into Viper + the app struct.
 	if _, err := reloadFromDisk(target); err != nil {
-		return preRollback.ID, err
+		return preRollback.ID, errors.Join(err, changed)
 	}
-	return preRollback.ID, nil
+	if changed == nil && !bytes.Equal(loadedFile.content, snap.FileContent) {
+		// The edit came after the exchange. It is in the file and is what runs.
+		changed = ErrConfigFileChanged{Path: path}
+	}
+	return preRollback.ID, changed
 }
 
 // The steps of giving a file its access; a test replaces one to record it or
@@ -482,33 +516,207 @@ var (
 	setACL    = writeAccessACL
 )
 
-// keepAccess gives f, which has no access ACL, the owner, group, permissions
-// and access ACL of the file at path.
-func keepAccess(f *os.File, path string) error {
-	old, err := os.Open(path)
+// The steps that depend on the system; a test replaces one to make it fail.
+// Where exchangeSupported is false, no file can be replaced without losing an
+// edit that comes between the read and the replacement, so none is replaced.
+var (
+	exchangeSupported = canExchange
+	exchangeFiles     = exchangePaths
+	writerOf          = findWriter
+)
+
+// standingFile is the configuration file as it was at one moment: its content
+// and its access.
+type standingFile struct {
+	path    string
+	info    os.FileInfo
+	content []byte
+	acl     []byte
+	writer  writerState
+}
+
+// writerState says whether some process has a file open for writing.
+type writerState int
+
+const (
+	// writerUnknown: the system or the file system does not tell.
+	writerUnknown writerState = iota
+	noWriter
+	hasWriter
+)
+
+var errNotRegular = errors.New("not a regular file")
+
+// readStandingFile reads the regular file at path, which is no symbolic link.
+func readStandingFile(path string) (*standingFile, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &os.PathError{Op: "read", Path: path, Err: errNotRegular}
+	}
+	acl, err := readACL(f)
+	if err != nil {
+		return nil, err
+	}
+	// Asked before the read: a writer that ended before this has written all
+	// that the read sees.
+	writer := writerOf(f)
+	content, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return &standingFile{path: path, info: info, content: content, acl: acl, writer: writer}, nil
+}
+
+// owner returns the user, the group and whether the file has a second name.
+func (s *standingFile) owner() (uid, gid int, linked bool) {
+	st, ok := s.info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return -1, -1, false
+	}
+	return int(st.Uid), int(st.Gid), st.Nlink > 1
+}
+
+// giveAccess gives f, which has no access ACL, the owner, group, permissions
+// and access ACL of s.
+func (s *standingFile) giveAccess(f *os.File) error {
+	uid, gid, _ := s.owner()
+	if err := chownFile(f, uid, gid); err != nil {
 		return err
 	}
-	defer old.Close()
-	info, err := old.Stat()
-	if err != nil {
-		return err
-	}
-	acl, err := readACL(old)
-	if err != nil {
-		return err
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		if err := chownFile(f, int(st.Uid), int(st.Gid)); err != nil {
-			return err
-		}
-	}
-	if acl != nil {
+	if s.acl != nil {
 		// The ACL holds the permission bits too. A chmod after it would
 		// change its mask.
-		return setACL(f, acl)
+		return setACL(f, s.acl)
 	}
-	return f.Chmod(info.Mode().Perm())
+	return f.Chmod(s.info.Mode().Perm())
+}
+
+// sameAccess reports whether s and o are open to the same users.
+func (s *standingFile) sameAccess(o *standingFile) bool {
+	uid, gid, _ := s.owner()
+	ouid, ogid, _ := o.owner()
+	return uid == ouid && gid == ogid && s.info.Mode() == o.info.Mode() && bytes.Equal(s.acl, o.acl)
+}
+
+// displacedFile is the file that an exchange took from its path.
+type displacedFile struct {
+	// name is where it is now.
+	name string
+	// edited is set when it is not the file that was read before, or when a
+	// process has it open for writing and so can still change it.
+	edited bool
+	// linked is set when it has another name too.
+	linked bool
+	writer writerState
+	// accessErr is why the new file did not get an access that was changed
+	// between the read and the exchange.
+	accessErr error
+}
+
+// replace puts content at the path of s in one step and returns the file that
+// was there. The new file has the access of the old one.
+//
+// It writes the new file under a name of its own beside the path, which begins
+// with aside, and exchanges the two. So the path always names a whole file, and
+// what it named before is not overwritten: it is under the other name, from the
+// moment of the exchange on and after a crash too, whatever was written to it
+// since s was read. The caller removes it or keeps it, and then syncs the
+// directory. When replace fails, the path names what it named before.
+func (s *standingFile) replace(content []byte, aside string) (displacedFile, error) {
+	f, err := createBeside(aside)
+	if err != nil {
+		return displacedFile{}, err
+	}
+	err = fillFile(f, content, s.giveAccess)
+	if err != nil {
+		return displacedFile{}, err
+	}
+	if err := exchangeFiles(f.Name(), s.path); err != nil {
+		if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EBUSY) {
+			err = ErrConfigFileNotReplaceable{Path: s.path, Cause: err}
+		}
+		return displacedFile{}, errors.Join(err, removeFile(f.Name()))
+	}
+	return s.compareWith(f.Name()), nil
+}
+
+// compareWith compares s with the file now at name.
+func (s *standingFile) compareWith(name string) displacedFile {
+	old, err := readStandingFile(name)
+	if err != nil {
+		// It cannot be shown to be the file that was read.
+		return displacedFile{name: name, edited: true}
+	}
+	_, _, linked := old.owner()
+	d := displacedFile{name: name, linked: linked, writer: old.writer}
+	d.edited = old.writer == hasWriter || !os.SameFile(old.info, s.info) || !bytes.Equal(old.content, s.content)
+	if !old.sameAccess(s) {
+		// The new file must not stay open to a user that was shut out
+		// meanwhile.
+		d.edited = true
+		d.accessErr = giveAccessAt(s.path, old)
+	}
+	return d
+}
+
+// giveAccessAt gives the file at path the access of s.
+func giveAccessAt(path string, s *standingFile) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	err = setACL(f, nil)
+	if err == nil {
+		err = s.giveAccess(f)
+	}
+	if err == nil {
+		err = syncFile(f)
+	}
+	return errors.Join(err, closeFile(f))
+}
+
+// restrict makes the file readable and writable by its owner only, as the
+// copies are, and syncs it. It reports whether that was done; when not, the file
+// keeps the access it had at its path. A file with another name keeps it too, as
+// the access belongs to both names.
+func (d displacedFile) restrict() bool {
+	if d.linked {
+		return false
+	}
+	f, err := os.OpenFile(d.name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	err = setACL(f, nil)
+	if err == nil {
+		err = f.Chmod(0o600)
+	}
+	if err == nil {
+		err = syncFile(f)
+	}
+	return errors.Join(err, closeFile(f)) == nil
+}
+
+// keepAs puts the unedited file in the place of its copy at saved. A process
+// that opened it before the exchange and writes to it later then writes to the
+// copy, not to a file without a name. When that cannot be done, saved still
+// holds the content, and the file stays beside it or under its other name.
+func (d displacedFile) keepAs(saved string) {
+	if d.linked {
+		_ = removeFile(d.name)
+		return
+	}
+	if d.restrict() {
+		_ = renameFile(d.name, saved)
+	}
 }
 
 // The steps of writing a file; a test replaces one to record it or make it
@@ -575,45 +783,79 @@ func writeFile(path string, content []byte, setAccess func(*os.File) error) erro
 	return syncDir(filepath.Dir(path))
 }
 
-// replaceFile is writeFile for a path that exists: the new file has the access
-// of the old one. A path that is a symbolic link stays one; the file it names
-// is replaced.
-func replaceFile(path string, content []byte) error {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	return writeFile(path, content, func(f *os.File) error { return keepAccess(f, path) })
-}
-
-// rollbackTime is the time in the name of a copy saved aside; a test replaces
-// it.
+// rollbackTime is the time in the name of a file kept beside the configuration
+// file; a test replaces it.
 var rollbackTime = time.Now
 
-// saveAside writes content to a new file <path>.rolled-back-<ts> of mode 0600.
-// When that name is taken it adds -2, -3 and so on, so it never replaces an
-// earlier copy. When saveAside returns nil, the copy is on stable storage; when
-// it fails, it leaves no copy.
-func saveAside(path string, content []byte) error {
-	base := path + ".rolled-back-" + rollbackTime().UTC().Format("20060102T150405Z")
-	name := base
+// fileStamp is the time of now as it stands in a file name.
+func fileStamp() string {
+	return rollbackTime().UTC().Format("20060102T150405Z")
+}
+
+// createBeside creates a new file of mode 0600 at name, or, when that name is
+// taken, at the name with -2, -3 and so on, so it never opens an existing file.
+func createBeside(name string) (*os.File, error) {
+	free := name
 	for n := 2; ; n++ {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			name = fmt.Sprintf("%s-%d", base, n)
-			continue
+		f, err := os.OpenFile(free, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if !errors.Is(err, os.ErrExist) {
+			return f, err
 		}
-		if err != nil {
-			return err
-		}
-		if err := fillFile(f, content, nil); err != nil {
-			return err
-		}
-		if err := syncDir(filepath.Dir(path)); err != nil {
-			return errors.Join(err, os.Remove(name))
-		}
-		return nil
+		free = fmt.Sprintf("%s-%d", name, n)
 	}
+}
+
+// saveAside writes content to a new file at the first free name of
+// createBeside and returns that name. When saveAside returns nil, the copy is on
+// stable storage; when it fails, it leaves no copy.
+func saveAside(name string, content []byte) (string, error) {
+	f, err := createBeside(name)
+	if err != nil {
+		return "", err
+	}
+	if err := fillFile(f, content, nil); err != nil {
+		return "", err
+	}
+	if err := syncDir(filepath.Dir(name)); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
+}
+
+// ErrConfigFileChanged is returned by a rollback, and wrapped in
+// ErrApplySectionFailed by a persisted section update, when another program
+// changed the configuration file while it was being replaced, or had it open for
+// writing and so could still change it. The operation was
+// completed all the same. No edit is lost: SavedAs is the file that holds it.
+// When SavedAs is empty, the edit came after the replacement, so it is in the
+// configuration file and is what was loaded.
+type ErrConfigFileChanged struct {
+	Path    string
+	SavedAs string
+}
+
+func (e ErrConfigFileChanged) Error() string {
+	if e.SavedAs == "" {
+		return fmt.Sprintf("config: %s was edited just after it was replaced; the edit is in the file and was loaded", e.Path)
+	}
+	return fmt.Sprintf("config: %s was edited, or was open for writing, while it was being replaced; the replacement is done and the file as it was then is kept as %s", e.Path, e.SavedAs)
+}
+
+// ErrConfigFileNotReplaceable is returned when the system or the file system
+// cannot exchange two files in one step, or when the configuration file is a
+// mount point. An edit made meanwhile would be lost without a word, so the file
+// is not replaced.
+type ErrConfigFileNotReplaceable struct {
+	Path  string
+	Cause error
+}
+
+func (e ErrConfigFileNotReplaceable) Error() string {
+	return fmt.Sprintf("config: %s cannot be replaced without the risk of losing an edit: this system or file system cannot exchange two files in one step; the file is unchanged: %v", e.Path, e.Cause)
+}
+
+func (e ErrConfigFileNotReplaceable) Unwrap() error {
+	return e.Cause
 }
 
 // newSnapshotID returns a short, time-ordered identifier. We use a

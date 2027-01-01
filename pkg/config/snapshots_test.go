@@ -273,8 +273,10 @@ func recordFileSteps(t *testing.T) *fileSteps {
 	t.Helper()
 	r := &fileSteps{failAt: 1}
 	origSync, origClose, origRename, origSyncDir := syncFile, closeFile, renameFile, syncDir
+	origExchange := exchangeFiles
 	t.Cleanup(func() {
 		syncFile, closeFile, renameFile, syncDir = origSync, origClose, origRename, origSyncDir
+		exchangeFiles = origExchange
 	})
 	step := func(name, arg string, run func() error) error {
 		r.done = append(r.done, name+" "+arg)
@@ -301,6 +303,9 @@ func recordFileSteps(t *testing.T) *fileSteps {
 	}
 	renameFile = func(from, to string) error {
 		return step("rename", to, func() error { return origRename(from, to) })
+	}
+	exchangeFiles = func(from, to string) error {
+		return step("rename", to, func() error { return origExchange(from, to) })
 	}
 	syncDir = func(dir string) error {
 		return step("sync directory", dir, func() error { return origSyncDir(dir) })

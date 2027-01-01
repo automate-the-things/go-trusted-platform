@@ -60,23 +60,73 @@ var crashCases = []crashCase{
 	{"delete/nothing done", "delete", "remove snapshot", "the snapshot is whole", false},
 	{"delete/file removed", "delete", "sync store", "the snapshot is not there, or whole after a loss of power", false},
 	{"delete/returned", "delete", "", "the snapshot is not there", true},
+	{"rollback/undo snapshot made", "rollback", "access of new file", "the file is the old one", false},
+	{"rollback/undo snapshot written", "rollback", "sync new file", "the file is the old one", false},
+	{"rollback/undo snapshot synced", "rollback", "close new file", "the file is the old one", false},
+	{"rollback/undo snapshot closed", "rollback", "rename to snapshot", "the file is the old one", false},
+	{"rollback/undo snapshot renamed", "rollback", "sync store", "the file is the old one", false},
+	{"rollback/copy made", "rollback", "access of copy", "the file is the old one", false},
+	{"rollback/copy written", "rollback", "sync copy", "the file is the old one", false},
+	{"rollback/copy synced", "rollback", "close copy", "the file is the old one", false},
+	{"rollback/copy closed", "rollback", "sync directory", "the file is the old one", false},
+	{"rollback/new file made", "rollback", "access of replacement", "the file is the old one", false},
+	{"rollback/new file written", "rollback", "owner of replacement", "the file is the old one", false},
+	{"rollback/new file has its access", "rollback", "sync replacement", "the file is the old one", false},
+	{"rollback/new file synced", "rollback", "close replacement", "the file is the old one", false},
+	{"rollback/new file closed", "rollback", "exchange with file", "the file is the old one", false},
+	{"rollback/files exchanged", "rollback", "access of displaced file", "the file is the new one, or the old one after a loss of power; the old content has a name", false},
+	{"rollback/displaced file has its access", "rollback", "sync displaced file", "the file is the new one, or the old one after a loss of power; the old content has a name", false},
+	{"rollback/displaced file synced", "rollback", "close displaced file", "the file is the new one, or the old one after a loss of power; the old content has a name", false},
+	{"rollback/displaced file closed", "rollback", "rename to copy", "the file is the new one, or the old one after a loss of power; the old content has a name", false},
+	{"rollback/displaced file renamed to the copy", "rollback", "sync directory again", "the file is the new one, or the old one after a loss of power; the old content has a name", false},
+	{"rollback/returned", "rollback", "", "the file is the new one; the old content is in the copy", true},
+	{"edited rollback/files exchanged, not compared", "edited rollback", "access of displaced file", "the edit has a name, and so has the content before it", false},
+	{"edited rollback/edited file has its access", "edited rollback", "sync displaced file", "the edit has a name, and so has the content before it", false},
+	{"edited rollback/edited file synced", "edited rollback", "close displaced file", "the edit has a name, and so has the content before it", false},
+	{"edited rollback/edited file closed", "edited rollback", "sync directory", "the edit has a name, and so has the content before it", false},
+	{"edited rollback/returned", "edited rollback", "", "the edit has a name, and so has the content before it; the caller was told of the edit", true},
 }
 
 var crashTests = map[string]func(*testing.T, crashCase){
-	"store/nothing made":                           storeCrash,
-	"store/first level made":                       storeCrash,
-	"store/directories made":                       storeCrash,
-	"store/store directory synced into its parent": storeCrash,
-	"store/returned":                               storeCrash,
-	"put/file made":                                putCrash(false, false),
-	"put/file written":                             putCrash(false, false),
-	"put/file synced":                              putCrash(false, false),
-	"put/file closed":                              putCrash(false, false),
-	"put/file renamed":                             putCrash(true, false),
-	"put/returned":                                 putCrash(true, true),
-	"delete/nothing done":                          putCrash(true, true),
-	"delete/file removed":                          putCrash(false, true),
-	"delete/returned":                              putCrash(false, false),
+	"store/nothing made":                            storeCrash,
+	"store/first level made":                        storeCrash,
+	"store/directories made":                        storeCrash,
+	"store/store directory synced into its parent":  storeCrash,
+	"store/returned":                                storeCrash,
+	"put/file made":                                 putCrash(false, false),
+	"put/file written":                              putCrash(false, false),
+	"put/file synced":                               putCrash(false, false),
+	"put/file closed":                               putCrash(false, false),
+	"put/file renamed":                              putCrash(true, false),
+	"put/returned":                                  putCrash(true, true),
+	"delete/nothing done":                           putCrash(true, true),
+	"delete/file removed":                           putCrash(false, true),
+	"delete/returned":                               putCrash(false, false),
+	"rollback/undo snapshot made":                   rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot written":                rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot synced":                 rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot closed":                 rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/undo snapshot renamed":                rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy made":                            rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy written":                         rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy synced":                          rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/copy closed":                          rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file made":                        rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file written":                     rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file has its access":              rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file synced":                      rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/new file closed":                      rollbackCrash("a: 2\n", "a: 2\n"),
+	"rollback/files exchanged":                      rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file has its access":        rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file synced":                rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file closed":                rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/displaced file renamed to the copy":   rollbackCrash("a: 1\n", "a: 2\n"),
+	"rollback/returned":                             rollbackCrash("a: 1\n", "a: 1\n"),
+	"edited rollback/files exchanged, not compared": editedRollbackCrash,
+	"edited rollback/edited file has its access":    editedRollbackCrash,
+	"edited rollback/edited file synced":            editedRollbackCrash,
+	"edited rollback/edited file closed":            editedRollbackCrash,
+	"edited rollback/returned":                      editedRollbackCrash,
 }
 
 // raceCase is another writer or reader at a moment of an operation.
@@ -86,6 +136,21 @@ type raceCase struct {
 }
 
 var raceCases = []raceCase{
+	{"rollback/in-place edit/between read and rename", "the edit is in a file beside it and the caller is told"},
+	{"rollback/in-place edit/after the rename", "the edit is in the file and runs, and the caller is told"},
+	{"rollback/in-place edit/after the comparison", "the edit is in the file and runs, and the caller is told"},
+	{"rollback/replaced file/between read and rename", "the edit is in a file beside it and the caller is told"},
+	{"rollback/replaced file/after the rename", "the edit is in the file and runs, and the caller is told"},
+	{"rollback/replaced file/after the comparison", "the edit is in the file and runs, and the caller is told"},
+	{"rollback/edit through a file opened before/after the rename", "the edit is in a file beside it and the caller is told"},
+	{"rollback/edit through a file opened before/after the comparison", "the edit is in a file beside it and the caller is told"},
+	{"rollback/edit through a file opened before/between read and rename", "the edit is in a file beside it and the caller is told"},
+	{"rollback/edit through a file opened before/before the read", "the edit is in the copy, and as the editor can still write, its file is kept and the caller is told"},
+	{"rollback/link to another file/before the read", "the file the link names now is rolled back"},
+	{"rollback/link to another file/between read and rename", "the file the link names now stays and runs, and the caller is told"},
+	{"rollback/link to another file/after the rename", "the file the link names now stays and runs, and the caller is told"},
+	{"rollback/link to another file/after the comparison", "the file the link names now stays and runs, and the caller is told"},
+	{"rollback/access taken away/between read and rename", "the new file is closed to the same users, and the caller is told"},
 	{"rollback/in-place edit/before the read", "the edit is in the copy"},
 	{"rollback/replaced file/before the read", "the edit is in the copy"},
 	{"rollback/second rollback/before the read", "the rollbacks follow each other, each with its copy"},
@@ -106,6 +171,112 @@ var raceCases = []raceCase{
 }
 
 var raceTests = map[string]func(*testing.T){
+	"rollback/in-place edit/between read and rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(beforeRename, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback/in-place edit/after the rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterRename, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback/in-place edit/after the comparison": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterCompare, func() { r.editInPlace("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback/replaced file/between read and rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(beforeRename, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback/replaced file/after the rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterRename, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback/replaced file/after the comparison": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterCompare, func() { r.replaceByRename("a: 3\n") })
+		r.rollbackTold("")
+		r.requireDone("a: 3\n", 3, "a: 2\n")
+	},
+	"rollback/edit through a file opened before/after the rename": func(t *testing.T) {
+		r := newRace(t)
+		write := r.openedEditor("a: 3\n")
+		r.when(afterRename, write)
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback/edit through a file opened before/after the comparison": func(t *testing.T) {
+		r := newRace(t)
+		write := r.openedEditor("a: 3\n")
+		r.when(afterCompare, write)
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback/edit through a file opened before/between read and rename": func(t *testing.T) {
+		r := newRace(t)
+		write := r.openedEditor("a: 3\n")
+		r.when(beforeRename, write)
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 3\n")
+	},
+	"rollback/edit through a file opened before/before the read": func(t *testing.T) {
+		r := newRace(t)
+		r.openedEditor("a: 3\n")()
+		r.rollbackTold("a: 3\n")
+		r.requireDone("a: 1\n", 1, "a: 3\n", "a: 3\n")
+	},
+	"rollback/link to another file/before the read": func(t *testing.T) {
+		r := newRace(t)
+		other := r.linkToOther()
+		other()
+		r.rollback()
+		requireFile(t, r.link, "a: 1\n")
+		requireFile(t, r.path, "a: 2\n")
+		assert.Equal(t, 1, viper.GetInt("a"))
+	},
+	"rollback/link to another file/between read and rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(beforeRename, r.linkToOther())
+		r.rollbackTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, 3, viper.GetInt("a"))
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"rollback/link to another file/after the rename": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterRename, r.linkToOther())
+		r.rollbackTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, 3, viper.GetInt("a"))
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"rollback/link to another file/after the comparison": func(t *testing.T) {
+		r := newRace(t)
+		r.when(afterCompare, r.linkToOther())
+		r.rollbackTold("")
+		requireFile(t, r.link, "a: 3\n")
+		assert.Equal(t, 3, viper.GetInt("a"))
+		assert.Equal(t, []string{"a: 2\n"}, r.copies())
+	},
+	"rollback/access taken away/between read and rename": func(t *testing.T) {
+		r := newRace(t)
+		require.NoError(t, os.Chmod(r.path, 0o644))
+		r.when(beforeRename, func() { require.NoError(t, os.Chmod(r.path, 0o600)) })
+		r.rollbackTold("a: 2\n")
+		r.requireDone("a: 1\n", 1, "a: 2\n", "a: 2\n")
+		info, err := os.Stat(r.path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	},
 	"rollback/in-place edit/before the read": func(t *testing.T) {
 		r := newRace(t)
 		r.editInPlace("a: 3\n")
@@ -243,6 +414,23 @@ var crashOperations = map[string]func(*crashDisk) func() error{
 			return err
 		}
 	},
+	"rollback": rollbackOperation,
+	"edited rollback": func(d *crashDisk) func() error {
+		run := rollbackOperation(d)
+		// The steps up to the exchange are those of the rollback.
+		d.from = "access of displaced file"
+		d.beforeExchange = func() {
+			path := filepath.Join(d.root, "etc", "config.yaml")
+			require.NoError(d.t, os.WriteFile(path, []byte("a: 3\n"), 0o600))
+			// The editor syncs what it wrote.
+			d.syncedFile(path)
+		}
+		return func() error {
+			var changed ErrConfigFileChanged
+			require.ErrorAs(d.t, run(), &changed)
+			return nil
+		}
+	},
 	"delete": func(d *crashDisk) func() error {
 		root := filepath.Join(d.root, "snapshots")
 		store, err := NewFileSnapshotStore(root)
@@ -259,6 +447,94 @@ var crashOperations = map[string]func(*crashDisk) func() error{
 		d.names[store.pathFor("one")] = "snapshot"
 		return func() error { return store.Put(&Snapshot{ID: "one", FileContent: []byte("a: 1\n")}) }
 	},
+}
+
+// rollbackOperation loads "a: 2" from a file and rolls it back to "a: 1".
+func rollbackOperation(d *crashDisk) func() error {
+	dir, root := filepath.Join(d.root, "etc"), filepath.Join(d.root, "snapshots")
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(d.t, os.Mkdir(dir, 0o700))
+	require.NoError(d.t, os.WriteFile(path, []byte("a: 1\n"), 0o600))
+	viper.Reset()
+	d.t.Cleanup(viper.Reset)
+	viper.SetConfigFile(path)
+	require.NoError(d.t, ReadConfigFile())
+	store, err := NewFileSnapshotStore(root)
+	require.NoError(d.t, err)
+	snap, err := CaptureCurrent(store, "manual", "tester")
+	require.NoError(d.t, err)
+	require.NoError(d.t, os.WriteFile(path, []byte("a: 2\n"), 0o600))
+	require.NoError(d.t, ReadConfigFile())
+	origTime := rollbackTime
+	d.t.Cleanup(func() { rollbackTime = origTime })
+	rollbackTime = func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }
+	aside := path + ".rolled-back-20260102T030405Z"
+	d.names[dir], d.names[root], d.names[path] = "directory", "store", "file"
+	d.names[aside], d.names[aside+"-2"] = "copy", "replacement"
+	return func() error {
+		_, err := RollbackTo(store, snap.ID, "tester", nil)
+		return err
+	}
+}
+
+// rollbackCrash checks the file after the process ended and after the power was
+// lost. Once the file is the new one, the old content has a name beside it and
+// is in the undo snapshot.
+func rollbackCrash(afterExit, afterPowerLoss string) func(*testing.T, crashCase) {
+	return func(t *testing.T, line crashCase) {
+		d := crash(t, line)
+		for state, want := range map[string]string{d.exited(): afterExit, d.powerLost(): afterPowerLoss} {
+			requireFile(t, filepath.Join(state, "etc", "config.yaml"), want)
+			if want == "a: 2\n" {
+				continue
+			}
+			assert.Contains(t, besideFile(t, state), "a: 2\n")
+			requireUndo(t, state)
+		}
+	}
+}
+
+func editedRollbackCrash(t *testing.T, line crashCase) {
+	d := crash(t, line)
+	for _, state := range []string{d.exited(), d.powerLost()} {
+		content, err := os.ReadFile(filepath.Join(state, "etc", "config.yaml"))
+		require.NoError(t, err)
+		named := append(besideFile(t, state), string(content))
+		assert.Contains(t, named, "a: 2\n")
+		assert.Contains(t, named, "a: 3\n")
+		requireUndo(t, state)
+	}
+}
+
+// besideFile returns the contents of the files beside the configuration file.
+func besideFile(t *testing.T, state string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(state, "etc", "config.yaml.rolled-back-*"))
+	require.NoError(t, err)
+	var out []string
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		out = append(out, string(content))
+	}
+	return out
+}
+
+// requireUndo fails when no snapshot holds the content that was running.
+func requireUndo(t *testing.T, state string) {
+	t.Helper()
+	store, err := NewFileSnapshotStore(filepath.Join(state, "snapshots"))
+	require.NoError(t, err)
+	list, err := store.List(0)
+	require.NoError(t, err)
+	for _, s := range list {
+		snap, err := store.Get(s.ID)
+		require.NoError(t, err)
+		if string(snap.FileContent) == "a: 2\n" {
+			return
+		}
+	}
+	t.Error("no undo snapshot")
 }
 
 // storeCrash checks that a snapshot put after the crash survives a loss of
@@ -314,9 +590,13 @@ type crashDisk struct {
 	names map[string]string
 	// newFile is the name of a file that has none in names.
 	newFile string
-	// stop is the step to stop before, done the steps before it.
+	// stop is the step to stop before, done the steps before it. The steps
+	// before from, when it is set, are those of another operation.
 	stop string
 	done []string
+	from string
+	// beforeExchange runs just before two files are exchanged.
+	beforeExchange func()
 	// synced is the content of each file at its last sync, entries the names
 	// in each directory at its last sync.
 	synced  []syncedFile
@@ -347,6 +627,13 @@ func (d *crashDisk) step(name string, run func() error) error {
 	if !d.on {
 		return run()
 	}
+	if d.from != "" && name != d.from {
+		return run()
+	}
+	d.from = ""
+	if slices.Contains(d.done, name) {
+		name += " again"
+	}
 	if name == d.stop {
 		panic(crashed{})
 	}
@@ -358,16 +645,28 @@ func (d *crashDisk) name(path string) string {
 	if name, ok := d.names[path]; ok {
 		return name
 	}
+	if filepath.Ext(path) == ".json" {
+		return "snapshot"
+	}
 	return d.newFile
 }
 
 func (d *crashDisk) replaceSteps() {
 	origSync, origClose, origRename, origSyncDir, origACL, origChown := syncFile, closeFile, renameFile, syncDir, setACL, chownFile
-	origMake, origRemove := makeDir, removeFile
+	origMake, origRemove, origExchange := makeDir, removeFile, exchangeFiles
 	d.t.Cleanup(func() {
 		syncFile, closeFile, renameFile, syncDir, setACL, chownFile = origSync, origClose, origRename, origSyncDir, origACL, origChown
-		makeDir, removeFile = origMake, origRemove
+		makeDir, removeFile, exchangeFiles = origMake, origRemove, origExchange
 	})
+	exchangeFiles = func(from, to string) error {
+		return d.step("exchange with "+d.name(to), func() error {
+			if d.beforeExchange != nil {
+				d.beforeExchange()
+			}
+			d.names[from] = "displaced file"
+			return origExchange(from, to)
+		})
+	}
 	makeDir = func(dir string, perm os.FileMode) error {
 		return d.step("make "+d.name(dir), func() error { return origMake(dir, perm) })
 	}
@@ -515,56 +814,115 @@ type race struct {
 	store *FileSnapshotStore
 	snap  string
 	undo  string
-	// at is called at a moment of the rollback with its name.
-	at func(moment string)
+	link  string
+	// act runs at the moment at of the operation.
+	at  string
+	act func()
 }
 
 // The moments of an operation at which another writer or reader acts.
 const (
 	beforeRename = "between read and rename"
 	afterRename  = "after the rename"
+	afterCompare = "after the comparison"
 )
 
 func newRace(t *testing.T) *race {
 	t.Helper()
 	path, store, snap := rollbackAfterReload(t)
 	r := &race{t: t, path: path, store: store, snap: snap.ID}
-	origRename := renameFile
-	t.Cleanup(func() { renameFile = origRename })
-	renameFile = func(from, to string) error {
-		return r.moments(to, func() error { return origRename(from, to) })
+	origExchange, origSyncDir := exchangeFiles, syncDir
+	t.Cleanup(func() { exchangeFiles, syncDir = origExchange, origSyncDir })
+	exchanged := false
+	exchangeFiles = func(from, to string) error {
+		r.moment(beforeRename)
+		err := origExchange(from, to)
+		r.moment(afterRename)
+		exchanged = true
+		return err
+	}
+	syncDir = func(dir string) error {
+		if exchanged {
+			r.moment(afterCompare)
+		}
+		return origSyncDir(dir)
 	}
 	return r
 }
 
-// moments calls r.at before and after a step that puts a new file at the path
-// of the configuration file.
-func (r *race) moments(to string, run func() error) error {
-	if r.at == nil || to != r.path {
-		return run()
+// moment lets the other writer or reader act when its moment has come.
+func (r *race) moment(now string) {
+	if act := r.act; act != nil && now == r.at {
+		r.act = nil
+		act()
 	}
-	at := r.at
-	r.at = nil
-	at(beforeRename)
-	err := run()
-	at(afterRename)
-	return err
 }
 
 // when lets act run once at a moment of the next operation.
-func (r *race) when(moment string, act func()) {
-	r.at = func(now string) {
-		if now == moment {
-			act()
-		}
-	}
-}
+func (r *race) when(moment string, act func()) { r.at, r.act = moment, act }
 
 func (r *race) rollback() {
 	r.t.Helper()
 	undo, err := RollbackTo(r.store, r.snap, "tester", nil)
 	require.NoError(r.t, err)
 	r.undo = undo
+}
+
+// rollbackTold runs a rollback that is to report an edit, kept in a file of its
+// own with the content saved, or, when saved is empty, in the configuration
+// file.
+func (r *race) rollbackTold(saved string) {
+	r.t.Helper()
+	undo, err := RollbackTo(r.store, r.snap, "tester", nil)
+	assert.NotEmpty(r.t, undo)
+	require.Nil(r.t, r.act, "the moment did not come")
+	r.requireTold(err, saved)
+}
+
+func (r *race) requireTold(err error, saved string) {
+	r.t.Helper()
+	var changed ErrConfigFileChanged
+	require.ErrorAs(r.t, err, &changed)
+	assert.Equal(r.t, r.path, changed.Path)
+	assert.Contains(r.t, err.Error(), r.path)
+	if saved == "" {
+		assert.Empty(r.t, changed.SavedAs)
+		return
+	}
+	requireFile(r.t, changed.SavedAs, saved)
+	assert.Contains(r.t, err.Error(), changed.SavedAs)
+}
+
+// openedEditor opens the file for writing now and returns what writes content
+// to it later.
+func (r *race) openedEditor(content string) func() {
+	f, err := os.OpenFile(r.path, os.O_WRONLY, 0)
+	require.NoError(r.t, err)
+	r.t.Cleanup(func() { f.Close() })
+	return func() {
+		_, err := f.WriteAt([]byte(content), 0)
+		require.NoError(r.t, err)
+	}
+}
+
+// linkToOther makes the active configuration file a symbolic link to the file,
+// and returns what makes the link name another one, with "a: 3".
+func (r *race) linkToOther() func() {
+	dir := r.t.TempDir()
+	r.link = filepath.Join(dir, "config.yaml")
+	other := filepath.Join(dir, "release-2.yaml")
+	require.NoError(r.t, os.WriteFile(other, []byte("a: 3\n"), 0o600))
+	require.NoError(r.t, os.Symlink(r.path, r.link))
+	viper.SetConfigFile(r.link)
+	require.NoError(r.t, ReadConfigFile())
+	snap, err := captureWith(r.store, "manual", "tester", []byte("a: 1\n"))
+	require.NoError(r.t, err)
+	r.snap = snap.ID
+	return func() {
+		next := filepath.Join(dir, "next")
+		require.NoError(r.t, os.Symlink(other, next))
+		require.NoError(r.t, os.Rename(next, r.link))
+	}
 }
 
 func (r *race) editInPlace(content string) {
@@ -638,7 +996,7 @@ func (r *race) waiting(moment string, act func() error) func() {
 	})
 	return func() {
 		r.t.Helper()
-		require.Nil(r.t, r.at, "the moment did not come")
+		require.Nil(r.t, r.act, "the moment did not come")
 		require.NoError(r.t, <-done)
 	}
 }
@@ -683,6 +1041,6 @@ func raceWithSnapshot(t *testing.T, moment string, act func(*race)) {
 	r := newRace(t)
 	r.when(moment, func() { act(r) })
 	r.rollback()
-	require.Nil(t, r.at, "the moment did not come")
+	require.Nil(t, r.act, "the moment did not come")
 	r.requireDone("a: 1\n", 1, "a: 2\n")
 }
