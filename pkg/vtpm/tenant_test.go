@@ -56,6 +56,36 @@ func TestManifest_TenantRoundTrip(t *testing.T) {
 	assert.Equal(t, "tenant-a", bundle.Manifest.TenantID)
 }
 
+// Bundles of two tenants lie between each other on disk. Small pages at
+// successive offsets give a caller each of its own bundles once, in full pages,
+// so neither a gap nor a short page shows the other tenant's.
+func TestService_ListBundlesPagesAcrossForeignBundles(t *testing.T) {
+	svc := newTenantTestService(t)
+	tenants := []string{"tenant-a", "tenant-b", "tenant-b", "tenant-a", "tenant-b", "tenant-a", "tenant-a", "tenant-b", "tenant-a", "tenant-b"}
+	own := map[string][]string{}
+	for i, tenantID := range tenants {
+		id := "vm-" + strconv.Itoa(i)
+		writeTenantManifest(t, svc.config.BundlePath(id), id, tenantID, BundleModePreAssigned)
+		own[tenantID] = append(own[tenantID], id)
+	}
+
+	for tenantID, want := range own {
+		ctx := ContextWithTenant(context.Background(), tenantID)
+		for _, limit := range []int{1, 2, 3} {
+			var got []string
+			for offset := 0; offset < len(want)+limit; offset += limit {
+				page, err := svc.ListBundles(ctx, &ListOptions{Limit: limit, Offset: offset})
+				require.NoError(t, err)
+				assert.Len(t, page, max(0, min(limit, len(want)-offset)), "%s: limit %d, offset %d", tenantID, limit, offset)
+				for _, bundle := range page {
+					got = append(got, bundle.ID)
+				}
+			}
+			assert.Equal(t, want, got, "%s: limit %d", tenantID, limit)
+		}
+	}
+}
+
 func TestService_BundleWithoutATenantRefused(t *testing.T) {
 	svc := newTenantTestService(t)
 	noTenant := ContextWithTenant(context.Background(), "")

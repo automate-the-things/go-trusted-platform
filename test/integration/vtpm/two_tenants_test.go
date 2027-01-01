@@ -17,9 +17,11 @@ package vtpm
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +109,7 @@ func TestVTPMTwoTenants_MultiProtocol(t *testing.T) {
 			foreign := createHoldings(t, ctx, pair.foreign)
 			testOtherTenantsNotFound(t, ctx, system, foreign)
 			testOtherTenantsNotFound(t, ctx, foreign, system)
+			testPagesAcrossForeignBundles(t, ctx, pair.system, pair.foreign)
 			testPackageStaysWithItsTenant(t, ctx, system, foreign)
 			testPackageStaysWithItsTenant(t, ctx, foreign, system)
 		})
@@ -120,22 +123,9 @@ func createHoldings(t *testing.T, ctx context.Context, cmd VTPMCommands) tenantH
 	require.NoError(t, cmd.Setup(ctx), "%s setup", cmd.Name())
 	t.Cleanup(func() { assert.NoError(t, cmd.Teardown(context.Background()), "%s teardown", cmd.Name()) })
 
-	created, err := cmd.CreateBundle(ctx, CreateBundleOptions{
-		Mode:        vtpm.BundleModePreAssigned,
-		Hostname:    GenerateUniqueVTPMID("two-tenants"),
-		EKAlgorithm: vtpm.EKAlgorithmRSA,
-	})
-	require.NoError(t, err, "%s create bundle", cmd.Name())
-	require.NotEmpty(t, created.Bundle.ID)
-	held := tenantHoldings{cmd: cmd, bundle: created.Bundle.ID, template: GenerateUniqueTemplateID("two-tenants")}
-	t.Cleanup(func() {
-		cleanupCtx, cancel := DefaultTestContext()
-		defer cancel()
-		_, err := cmd.DeleteBundle(cleanupCtx, DeleteBundleOptions{ID: held.bundle})
-		assert.NoError(t, err, "%s delete its own bundle", cmd.Name())
-	})
+	held := tenantHoldings{cmd: cmd, bundle: createOwnBundle(t, ctx, cmd), template: GenerateUniqueTemplateID("two-tenants")}
 
-	_, err = cmd.CreateTemplate(ctx, CreateTemplateOptions{ID: held.template, EKAlgorithm: vtpm.EKAlgorithmRSA})
+	_, err := cmd.CreateTemplate(ctx, CreateTemplateOptions{ID: held.template, EKAlgorithm: vtpm.EKAlgorithmRSA})
 	require.NoError(t, err, "%s create template", cmd.Name())
 	t.Cleanup(func() {
 		cleanupCtx, cancel := DefaultTestContext()
@@ -144,6 +134,69 @@ func createHoldings(t *testing.T, ctx context.Context, cmd VTPMCommands) tenantH
 		assert.NoError(t, err, "%s delete its own template", cmd.Name())
 	})
 	return held
+}
+
+// createOwnBundle creates a bundle as the caller of cmd, removes it when the
+// test ends, and returns its ID.
+func createOwnBundle(t *testing.T, ctx context.Context, cmd VTPMCommands) string {
+	t.Helper()
+	created, err := cmd.CreateBundle(ctx, CreateBundleOptions{
+		Mode:        vtpm.BundleModePreAssigned,
+		Hostname:    GenerateUniqueVTPMID("two-tenants"),
+		EKAlgorithm: vtpm.EKAlgorithmRSA,
+	})
+	require.NoError(t, err, "%s create bundle", cmd.Name())
+	require.NotEmpty(t, created.Bundle.ID)
+	id := created.Bundle.ID
+	t.Cleanup(func() {
+		cleanupCtx, cancel := DefaultTestContext()
+		defer cancel()
+		_, err := cmd.DeleteBundle(cleanupCtx, DeleteBundleOptions{ID: id})
+		assert.NoError(t, err, "%s delete its own bundle", cmd.Name())
+	})
+	return id
+}
+
+// testPagesAcrossForeignBundles creates bundles of both tenants until their IDs
+// lie between each other in the order of the list, and requires small pages at
+// successive offsets to give each tenant each of its own bundles once.
+func testPagesAcrossForeignBundles(t *testing.T, ctx context.Context, system, foreign VTPMCommands) {
+	t.Helper()
+	const pageSize, ownAtLeast, changesAtLeast = 2, 3, 3
+	owner := map[string]VTPMCommands{}
+	for created, changes := 0, 0; created < ownAtLeast || changes < changesAtLeast; created++ {
+		owner[createOwnBundle(t, ctx, system)] = system
+		owner[createOwnBundle(t, ctx, foreign)] = foreign
+		changes = 0
+		ids := slices.Sorted(maps.Keys(owner))
+		for i := 1; i < len(ids); i++ {
+			if owner[ids[i]] != owner[ids[i-1]] {
+				changes++
+			}
+		}
+	}
+
+	for _, cmd := range []VTPMCommands{system, foreign} {
+		seen := map[string]int{}
+		for offset := 0; ; offset += pageSize {
+			page, err := cmd.ListBundles(ctx, ListBundlesOptions{Limit: pageSize, Offset: offset})
+			require.NoError(t, err, "%s list at offset %d", cmd.Name(), offset)
+			require.LessOrEqual(t, len(page.Bundles), pageSize, cmd.Name())
+			for _, bundle := range page.Bundles {
+				seen[bundle.ID]++
+			}
+			if len(page.Bundles) < pageSize {
+				break
+			}
+		}
+		for id, holder := range owner {
+			want := 0
+			if holder == cmd {
+				want = 1
+			}
+			assert.Equal(t, want, seen[id], "%s lists %s", cmd.Name(), id)
+		}
+	}
 }
 
 // testOtherTenantsNotFound calls every verb as caller on what other holds.
