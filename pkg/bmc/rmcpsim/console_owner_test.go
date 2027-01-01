@@ -14,6 +14,7 @@ package rmcpsim
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"testing"
 
@@ -33,7 +34,7 @@ var (
 // params are the parameters of one end of the session id.
 func params(id uint32) bmc.SessionEnvelopeParams {
 	return bmc.SessionEnvelopeParams{
-		CryptoAlgo: bmc.CryptoAlgoAESCBC128, IntegrityAlgo: bmc.IntegrityAlgoHMACSHA1_96,
+		CryptoAlgo: bmc.CryptoAlgoAESCBC128, IntegrityAlgo: bmc.IntegrityAlgoHMACSHA256_128,
 		LocalID: id, PeerID: id, K1: consoleK1, K2: consoleK2,
 	}
 }
@@ -41,7 +42,8 @@ func params(id uint32) bmc.SessionEnvelopeParams {
 // consoleSim returns a simulator with two sessions signed in and no socket.
 func consoleSim(t *testing.T) *Simulator {
 	t.Helper()
-	sim, err := New(Options{Addr: "127.0.0.1:0", Username: "admin", Password: "test-password"})
+	// The FIPS build refuses HMAC-SHA1, and a password under 14 bytes as an HMAC key.
+	sim, err := New(Options{Addr: "127.0.0.1:0", Username: "admin", Password: "rmcpsim-password"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -151,7 +153,7 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 	const clientID = 0x0C
 	open := make([]byte, 32)
 	binary.LittleEndian.PutUint32(open[4:8], clientID)
-	open[12], open[20], open[28] = bmc.AuthAlgoHMACSHA1, bmc.IntegrityAlgoHMACSHA1_96, bmc.CryptoAlgoAESCBC128
+	open[12], open[20], open[28] = bmc.AuthAlgoHMACSHA256, bmc.IntegrityAlgoHMACSHA256_128, bmc.CryptoAlgoAESCBC128
 	if sim.handlePacket(bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionReq, 0, 0, open)) == nil {
 		t.Fatal("Open Session was not answered")
 	}
@@ -186,7 +188,7 @@ func TestConsole_NeedsAnEstablishedSession(t *testing.T) {
 		t.Fatal("RAKP Message 1 was not answered")
 	}
 	refuse("no code", nil)
-	refuse("wrong code", bytes.Repeat([]byte{0x33}, 20))
+	refuse("wrong code", bytes.Repeat([]byte{0x33}, sha256.Size))
 }
 
 func TestConsole_BelongsToTheSessionThatActivatedIt(t *testing.T) {
