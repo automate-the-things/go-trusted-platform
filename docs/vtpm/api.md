@@ -1,6 +1,6 @@
 # Virtual TPM — API
 
-> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -37,6 +37,11 @@ QUIC: **two top-level ranges** — `0x03`–`0x0F` for templates and bundles,
 Complete on all five reachable transports.
 The SDK REST transport claims all five template routes and translates the domain JSON (`sdk/go/transport/rest/vtpm_templates.go`).
 
+A template belongs to the tenant of the caller that creates it. Get, delete,
+list and clone reach the caller's own templates only. The same template ID can
+exist once in each tenant, and a clone belongs to the caller's tenant like its
+template.
+
 ---
 
 ## 3. Bundles
@@ -53,6 +58,11 @@ The SDK REST transport claims all five template routes and translates the domain
 | Bundle path | `GET /api/v1/vtpm/bundles/{id}/path` | `GetBundlePath` | `OpVTPMGetBundlePath` (`0x0B`) | `vtpm_get_bundle_path` | ✅ |
 | TPM socket path | `GET /api/v1/vtpm/bundles/{id}/tpm-socket` | `GetTPMSocketPath` | `OpVTPMGetSocketPath` (`0x0C`) | `vtpm_get_tpm_socket_path` | ✅ |
 | NVRAM path | `GET /api/v1/vtpm/bundles/{id}/nvram` | `GetNVRAMPath` | `OpVTPMGetNVRAMPath` (`0x0D`) | `vtpm_get_nvram_path` | ✅ |
+
+A bundle belongs to the tenant of the caller that creates, clones or imports it
+(§6). List returns the caller's own bundles, and every other verb answers not
+found for a bundle of another tenant. Import takes a package only when its
+manifest names the caller's tenant.
 
 Note the REST import route is `POST /api/v1/vtpm/bundles/import` and is
 registered **before** the `{id}` routes, so `import` is not swallowed as a
@@ -217,6 +227,23 @@ Both catalogs are **default-deny**
 On MCP, all 32 vTPM tool names carry a permission. Each of the nine
 `vtpm_bundle_*` names carries the scope of its `vtpm_*` twin. See §5.
 
+### Every call is held to the caller's tenant
+
+A scope or a role says which verbs a caller may use. The tenant says on which
+templates and bundles. Each transport, the web service included, takes the
+tenant from the verified identity of the caller and binds the call to it with
+`vtpm.ContextWithTenant`. `vtpm.Service` holds every verb to that tenant, the
+runtime operations of §4 included.
+
+- No request field names a tenant.
+- A template or bundle of another tenant is answered as one that does not
+  exist. This holds for a system administrator too.
+- The local operator on the Unix socket (root, or the user `platformd` runs as)
+  acts for the system tenant. Any other caller without a tenant is refused.
+- The tenant replaces no permission. For its own bundles a caller also needs
+  `vtpm:read`, `vtpm:write` or `vtpm:delete`, or the `admin` role on the web
+  service.
+
 ### The web service's REST is gated on the `admin` role
 
 On the web service `/api/v1/vtpm/**` requires an authenticated caller holding `admin`. A vTPM
@@ -245,6 +272,7 @@ itself.
 | Error | gRPC / MCP | QUIC | Web service REST | Daemon REST |
 |---|---|---|---|---|
 | `ErrBundleNotFound`, `ErrTemplateNotFound` | `NotFound` | `StatusNotFound` (`0x02`) | 404 | 404 |
+| `ErrTenantRequired`, `ErrOtherTenantsPackage` | `PermissionDenied` | `StatusPermissionDenied` (`0x07`) | 403 | 403 |
 | `ErrBundleAlreadyExists`, `ErrTemplateAlreadyExists` | `AlreadyExists` | `StatusAlreadyExists` (`0x06`) | 500 | 409 |
 | `ErrInvalidEKAlgorithm`, `ErrInvalidConfig` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidNonce`, `ErrInvalidPCRIndex` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
@@ -255,6 +283,13 @@ itself.
 | `ErrChecksumMismatch` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 422 |
 | `ErrCAUnavailable` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 503 |
 | `ErrEKCertInjectionFailed`, `ErrSWTPMOperationFailed`, `ErrVTPMStartFailed` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 500 |
+
+The not-found row covers a bundle or template of another tenant. A bundle whose
+manifest is too damaged to name its tenant has no known owner. A list leaves it
+out, and every other verb, delete included, is refused with the error of the
+read: `ErrBundleUnreadable` for a file that cannot be read, `ErrInvalidManifest`
+for one that does not parse (validate answers `ErrBundleUnreadable` for both).
+An operator with access to the host repairs or removes its directory.
 
 Every transport except the daemon's REST also classes an error by its text. A
 message with "not found", "does not exist" or "no such" is in the not-found
