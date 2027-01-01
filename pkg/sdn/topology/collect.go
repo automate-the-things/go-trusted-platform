@@ -125,8 +125,8 @@ func collectBridge(ctx context.Context, sw Switch, b *ovs.Bridge) (Bridge, []Tun
 }
 
 // everyPortRead reports ErrPortUnread when the bridge carries a port that is
-// not among ports: the OVS client skips a row it fails to read and answers
-// without an error. A port deleted since the bridge was listed is no failure,
+// not among ports: the OVS client leaves out a port that has no row and
+// answers without an error. A port deleted since the bridge was listed is no failure,
 // so the bridge is read again before one is reported.
 func everyPortRead(ctx context.Context, sw Switch, b *ovs.Bridge, ports []*ovs.Port) error {
 	unread := func(uuid string) bool {

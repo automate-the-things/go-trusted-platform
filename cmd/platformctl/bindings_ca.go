@@ -16,7 +16,6 @@ package main
 import (
 	"encoding/base64"
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -246,36 +245,14 @@ func (b *CABinding) GetCABundle() (map[string]interface{}, error) {
 // It accepts both short names (e.g., "ecdsa_p256") and full enum names
 // (e.g., "KEY_ALGORITHM_ECDSA_P256").
 func parseKeyAlgorithm(input string) (platformv1.KeyAlgorithm, error) {
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.KeyAlgorithm_value[upper]; ok {
-		return platformv1.KeyAlgorithm(val), nil
-	}
-
-	prefixed := "KEY_ALGORITHM_" + upper
-	if val, ok := platformv1.KeyAlgorithm_value[prefixed]; ok {
-		return platformv1.KeyAlgorithm(val), nil
-	}
-
-	return platformv1.KeyAlgorithm_KEY_ALGORITHM_UNSPECIFIED,
-		&InvalidInputError{Field: "algorithm", Reason: "unknown key algorithm: " + input}
+	return parseEnum[platformv1.KeyAlgorithm](input, platformv1.KeyAlgorithm_value, "KEY_ALGORITHM_",
+		&InvalidInputError{Field: "algorithm", Reason: "unknown key algorithm: " + input})
 }
 
 // parseRevocationReason converts a revocation reason string to the protobuf enum.
 // It accepts both short names (e.g., "key_compromise") and full enum names
 // (e.g., "REVOCATION_REASON_KEY_COMPROMISE").
 func parseRevocationReason(input string) (platformv1.RevocationReason, error) {
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.RevocationReason_value[upper]; ok {
-		return platformv1.RevocationReason(val), nil
-	}
-
-	prefixed := "REVOCATION_REASON_" + upper
-	if val, ok := platformv1.RevocationReason_value[prefixed]; ok {
-		return platformv1.RevocationReason(val), nil
-	}
-
-	return platformv1.RevocationReason_REVOCATION_REASON_UNSPECIFIED,
-		&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input}
+	return parseEnum[platformv1.RevocationReason](input, platformv1.RevocationReason_value, "REVOCATION_REASON_",
+		&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input})
 }
