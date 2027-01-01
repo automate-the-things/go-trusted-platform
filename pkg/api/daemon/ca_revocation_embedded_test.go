@@ -157,6 +157,10 @@ func TestVerifyCertificate_RevokedInTheEmbeddedStore(t *testing.T) {
 	reopened := open()
 	assert.True(t, check(reopened, bad), "the revocation outlives the CA that made it")
 	assert.False(t, check(reopened, good))
+
+	service := &CAGRPCService{ca: reopened, objStorage: store, logger: logging.DefaultLogger()}
+	_, err := service.RenewCertificate(ctx, &platformv1.RenewCertificateRequest{Serial: "bad.test", ValidDays: 1})
+	require.ErrorContains(t, err, "already revoked", "nor is it renewed after a restart")
 }
 
 // TestIsRevoked_EmbeddedStore reads the answers of the store the daemon

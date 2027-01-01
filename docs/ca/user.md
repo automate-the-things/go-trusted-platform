@@ -134,13 +134,16 @@ issues the new certificate on that key, and then revokes the old certificate.
 Renewing the same certificate again works the same way. If the new certificate
 cannot be issued, the old one stays valid and stays in the certificate store,
 but its key may already have been rotated. A revoked certificate cannot be
-renewed.
+renewed. Two renewals of the same certificate run one after the other, and the
+second is refused.
 
 You can renew at any time; the certificate does not have to be near expiry.
 Renewal is therefore also the answer to a suspected key exposure: the old key
 is replaced and the old certificate is revoked in the same command. If the
-command fails, the old certificate may still be valid: run it again, or revoke
-the certificate.
+command fails, the old certificate may still be valid: run it again with the
+certificate's common name, or revoke the certificate. If the old certificate
+could not be revoked and the new one could not be withdrawn, the new one is the
+one in the store.
 
 **Do not pass `--force` for a TLS certificate.** It does not control when a
 certificate can be renewed; it leaves the old certificate's DNS names, IP
