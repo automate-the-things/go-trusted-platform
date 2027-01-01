@@ -39,3 +39,27 @@ func TestGenerateAPKINDEX_FileCloseErrorFailsTheBuild(t *testing.T) {
 	require.ErrorAs(t, err, &indexErr)
 	assert.ErrorIs(t, err, errOutput)
 }
+
+// An index that could not be written whole leaves the one of the earlier build
+// as it was.
+func TestGenerateAPKINDEX_CloseErrorKeepsTheEarlierIndex(t *testing.T) {
+	dir := t.TempDir()
+	index := filepath.Join(dir, "APKINDEX.tar.gz")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.apk"), []byte("skipped"), 0o600))
+	require.NoError(t, os.WriteFile(index, []byte("earlier index"), 0o600))
+	b := NewPreFetchBuilder(&PreFetchConfig{Version: "3.22", Architecture: "x86_64", WorkDir: t.TempDir()}, logging.DefaultLogger())
+
+	t.Run("close error", func(t *testing.T) {
+		failOutputClose(t)
+		require.ErrorIs(t, b.GenerateAPKINDEX(context.Background(), dir), errOutput)
+		requireFile(t, index, "earlier index")
+		assert.Equal(t, []string{"APKINDEX.tar.gz", "broken.apk"}, dirEntries(t, dir))
+	})
+	t.Run("complete", func(t *testing.T) {
+		require.NoError(t, b.GenerateAPKINDEX(context.Background(), dir))
+		info, err := os.Stat(index)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+		assert.Equal(t, []string{"APKINDEX.tar.gz", "broken.apk"}, dirEntries(t, dir))
+	})
+}
