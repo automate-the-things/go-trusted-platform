@@ -3641,6 +3641,9 @@ func (s *SDNService) CreateNetworkZone(
 	if req.GetConfig() == nil {
 		return nil, status.Error(codes.InvalidArgument, "zone config is required")
 	}
+	if err := sdnCheckZoneOffset(req.GetConfig()); err != nil {
+		return nil, err
+	}
 	cfg := sdnProtoToZoneConfig(req.GetConfig())
 	rec, restartRequired, err := s.zoneSvc.Create(ctx, cfg)
 	if err != nil {
@@ -3663,6 +3666,9 @@ func (s *SDNService) UpdateNetworkZone(
 	}
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "zone name is required")
+	}
+	if err := sdnCheckZoneOffset(req.GetConfig()); err != nil {
+		return nil, err
 	}
 	var cfg zone.ZoneConfig
 	if req.GetConfig() != nil {
@@ -3725,7 +3731,19 @@ func (s *SDNService) ListNetworkZones(
 // Zone proto helpers (daemon-local copies; mirrors grpc.SDNGRPCService helpers)
 // =============================================================================
 
+// sdnCheckZoneOffset refuses an offset above an environment block as given: an
+// offset is narrower than the field that carries it. Which offsets inside the
+// block a zone may take is the zone service's answer.
+func sdnCheckZoneOffset(p *platformv1.NetworkZoneConfig) error {
+	if offset := p.GetOffset(); offset > uint32(zone.MaxOffset) {
+		return status.Errorf(codes.InvalidArgument,
+			"zone offset must be between 0 and %d, got %d", zone.MaxOffset, offset)
+	}
+	return nil
+}
+
 // sdnProtoToZoneConfig converts a protobuf NetworkZoneConfig to a zone.ZoneConfig.
+// The caller has checked the offset with sdnCheckZoneOffset.
 func sdnProtoToZoneConfig(p *platformv1.NetworkZoneConfig) zone.ZoneConfig {
 	cfg := zone.ZoneConfig{
 		Name:            zone.Zone(p.GetName()),
