@@ -55,10 +55,11 @@ type Service interface {
 	UpdateDeviceStateForIDevID(ctx context.Context, deviceID, fingerprint string, state ProvisioningState, reason string) error
 	SetDeviceEnrolled(ctx context.Context, deviceID, certSerial string) error
 	// RecordIDevIDFingerprint stores the device's IDevID fingerprint at
-	// enrolment, before install completion (ruling 673). A re-enrolment
-	// before install completion replaces the recorded fingerprint; once the
-	// install-complete webhook has presented it, the fingerprint is binding
-	// and a later enrolment does not change it (owner ruling 1234).
+	// enrolment, before install completion, because the install-complete
+	// webhook is checked against it. A re-enrolment before install
+	// completion replaces the recorded fingerprint, so the device can report
+	// with the certificate it actually received; once the install is
+	// complete the fingerprint is binding and a later enrolment is refused.
 	RecordIDevIDFingerprint(ctx context.Context, deviceID, fingerprint string) error
 	AuthorizeDevice(ctx context.Context, deviceID string, targetVLAN uint16) error
 	QuarantineDevice(ctx context.Context, deviceID string, reason string) error
@@ -347,7 +348,7 @@ func (s *service) Start(ctx context.Context) error {
 	defer s.lifecycle.Unlock()
 
 	// A Close that ran while this Start waited for lifecycle has cleared
-	// the config: check again under the lock (#1896 Codex).
+	// the config: check again under the lock (#1896).
 	if !s.initialized.Load() {
 		return ErrServiceNotInitialized{}
 	}
@@ -497,7 +498,7 @@ func (s *service) Close() error {
 	// The running check, the stop and the teardown are one step under
 	// lifecycle, which Start holds until its server is running: a Start
 	// in flight finishes first and its run is stopped here, never cleared
-	// while it listens on (#1896 Codex).
+	// while it listens on (#1896).
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 	if s.running.Load() {
@@ -799,8 +800,8 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 // UpdateDeviceStateForIDevID applies a device-reported state change only
 // when fingerprint is the IDevID fingerprint recorded for the device. The
 // comparison and the transition run under one device lock, so an
-// enrolment recording a new IDevID cannot land between them (#1896 Codex
-// r2). A missing or different fingerprint is ErrIDevIDMismatch.
+// enrolment recording a new IDevID cannot land between them (#1896).
+// A missing or different fingerprint is ErrIDevIDMismatch.
 func (s *service) UpdateDeviceStateForIDevID(ctx context.Context, deviceID, fingerprint string, state ProvisioningState, reason string) error {
 	if !s.beginOp() {
 		return ErrServiceNotInitialized{}
@@ -1002,10 +1003,11 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 
 // RecordIDevIDFingerprint stores the IDevID fingerprint (lower-case hex
 // SHA-256 of the IDevID certificate's DER) the device presented at
-// enrolment. Per ruling 70 and ruling 673, enrolment comes before install
-// completion: the fingerprint is accepted while the device is discovered,
-// booting or installing, and refused once the install is complete. It
-// makes no state transition. Re-recording the same fingerprint is a no-op.
+// enrolment. Enrolment comes before install completion, because the
+// install-complete webhook is checked against this fingerprint: it is
+// accepted while the device is discovered, booting or installing, and
+// refused once the install is complete. It makes no state transition.
+// Re-recording the same fingerprint is a no-op.
 // A different fingerprint is a re-enrolment (for example a certificate
 // delivery that failed after the finalize hook): it replaces the recorded
 // one in every pre-completion state (discovered, booting, installing), and

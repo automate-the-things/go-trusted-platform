@@ -36,6 +36,7 @@ const opaEnginePackage = "pkg/policy/opa"
 // the opa tag leaves out; every other package reaches OPA through
 // opa.PolicyEngine.
 func TestOPARuntime_ImportedOnlyByPolicyOPA(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
 	var offenders []string

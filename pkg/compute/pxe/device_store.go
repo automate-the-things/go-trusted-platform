@@ -26,9 +26,10 @@ import (
 	"time"
 )
 
-// PXEDevice is the durable record of one PXE device (ruling 1372 data-store
-// row 13, #2424). It replaces the in-memory deviceEntry of StateManager once
-// the state manager is wired to a store.
+// PXEDevice is the durable record of one PXE device (#2424): it lets a
+// device's state survive a restart and be shared by every service on the same
+// store. It replaces the in-memory deviceEntry of StateManager once the state
+// manager is wired to a store.
 //
 // The index tags name the qrdb indexes a DAO-backed store registers. The
 // pinned go-quicbaas SDK re-exports neither qrdb's VersionedEntity nor its

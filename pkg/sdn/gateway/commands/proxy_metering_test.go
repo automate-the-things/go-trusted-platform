@@ -119,6 +119,8 @@ func TestBuildProxyHandler_MetersTenantListenerTraffic(t *testing.T) {
 
 	var a sdkmetering.TrafficCounters
 	deadline := time.Now().Add(5 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		sets, err := handler.TrafficCounters("tenant-a")
 		if err != nil {
@@ -131,7 +133,7 @@ func TestBuildProxyHandler_MetersTenantListenerTraffic(t *testing.T) {
 		if (a.ConnectionsActive == 0 && sdkmetering.Within(a.BytesIn, sent.Load(), 1) && sdkmetering.Within(a.BytesOut, received.Load(), 1)) || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 	if a.Point != (sdkmetering.Point{Kind: sdkmetering.PointGateway, ID: "edge-a"}) {
 		t.Fatalf("tenant-a point = %+v", a.Point)

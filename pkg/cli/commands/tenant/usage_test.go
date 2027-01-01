@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -54,4 +55,49 @@ func TestRunTenantUsage_Errors(t *testing.T) {
 	var usageErr ErrUsageRetrievalFailed
 	require.True(t, errors.As(runTenantUsage(f, "acme"), &usageErr), "a failed usage call is reported, not printed as zero usage")
 	assert.NotEmpty(t, usageErr.TenantID)
+}
+
+func TestFormatQuotaLimit(t *testing.T) {
+	tests := []struct {
+		name     string
+		limit    int64
+		expected string
+	}{
+		{"zero is unlimited", 0, "unlimited"},
+		{"negative is unlimited", -1, "unlimited"},
+		{"positive value", 100, "100"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, formatQuotaLimit(tt.limit))
+		})
+	}
+}
+
+// TestPrintUsageTable: every resource gets a row with what is used and its
+// limit, and a 0 limit reads as unlimited.
+func TestPrintUsageTable(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	summary := &UsageSummary{
+		Compute: ComputeUsageSummary{VMs: UsageItem{Used: 3, Max: 50}},
+		Storage: StorageUsageSummary{VolumesGB: UsageItem{Used: 80, Max: 0}},
+	}
+
+	require.NoError(t, printUsageTable(printer, summary))
+	text := output.String()
+	for _, label := range []string{"VMs", "Containers", "vCPUs", "Memory (MB)", "Bridges", "Ports", "Bandwidth (Mbps)", "Volumes (GB)", "Snapshots"} {
+		assert.Contains(t, text, label)
+	}
+	assert.Regexp(t, `VMs\s+3\s+50`, text)
+	assert.Regexp(t, `Volumes \(GB\)\s+80\s+unlimited`, text)
+}
+
+func TestNewUsageCommand_Structure(t *testing.T) {
+	cmd := NewUsageCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Contains(t, cmd.Use, "usage")
+	assert.NotNil(t, cmd.RunE)
+	assert.NotEmpty(t, cmd.Long)
 }

@@ -19,8 +19,10 @@ when `platformctl iso create` is invoked with no flags.
 `default.yaml` does not run `gatewayd`. The installer sets up the `gatewayd`
 service only when the platform configuration has a top-level `gateway:` section
 with `enabled: true`, and this template has none. To run it, add that section in
-an override file, with the sections `gatewayd` reads (`proxy`, `trust`,
-`secret-store`, `sdn`, `control-plane`). The x10
+an override file, and give `gatewayd` its own configuration file,
+`/etc/gatewayd/config.yaml`. It reads the sections `gateway`, `proxy`, `trust`,
+`secret-store`, `sdn`, `control-plane`, `metrics` and `process`, and the key
+`platform-ca-file`. The x10
 [`gateway.yaml`](../dedicated/supermicro/x10/gateway.yaml) and
 [`gatewayd.yaml`](../dedicated/supermicro/x10/gatewayd.yaml) show their shape.
 
@@ -72,7 +74,7 @@ platformctl iso create
 ```
 
 Produces `trusted-alpine-<version>-<arch>.iso` with this template
-baked in.
+baked in. With `--fips` the name ends in `-fips.iso`.
 
 ### With site-specific overrides
 
@@ -83,7 +85,9 @@ platformctl iso create \
 ```
 
 Common overrides: `os.hostname`, `domain`, `network.interfaces[].name`,
-`sdn.environment` (environment number and your own ULA /48),
+`sdn.environment` (environment number, your own ULA /48, and the example
+`overrides` that put the management and provisioning zones on documentation
+ranges),
 `webservices[].certificate.sans`, `tpm.idevid.serial`.
 
 ## Process Model
@@ -148,8 +152,7 @@ trust:
 ```
 
 See [`docs/device-templates.md`](../../../../docs/device-templates.md#bmc-trust-chain-trustbmc)
-for full chain semantics and the deprecated `bmc.skip-tls-verify` /
-`bmc.ca-cert-path` field replacements.
+for full chain semantics.
 
 ## Promoting to Multi-Node
 

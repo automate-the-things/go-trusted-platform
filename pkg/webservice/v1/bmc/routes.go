@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/mux"
 )
@@ -40,7 +41,26 @@ const (
 	ScopeAdmin = "bmc:admin"
 )
 
-// RegisterRoutes mounts the twenty-two BMC routes on api (a router whose paths
+// longReplyWindow is how long the reply of a route that waits on the BMC may
+// take. A certificate change restarts the BMC and waits up to five minutes
+// for each certificate backend it tries, and a user change waits up to two
+// minutes for the task the BMC answers with; both outlast the listener's
+// write timeout, and so can an address discovery, which reads each network
+// interface from the BMC in turn.
+const longReplyWindow = 15 * time.Minute
+
+// longReply lets next answer after the server's write timeout has passed.
+// Without it the server drops the connection while the BMC still works, and
+// the client never learns the result. A writer that cannot move its deadline
+// still gets the reply.
+func longReply(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(longReplyWindow))
+		next(w, r)
+	}
+}
+
+// RegisterRoutes mounts the twenty-three BMC routes on api (a router whose paths
 // are relative to /api/v1), each behind guard with its scope: reads under
 // bmc:read, power on under bmc:write and the other power actions under
 // bmc:power, the boot device under bmc:write,
@@ -64,22 +84,23 @@ func RegisterRoutes(api *mux.Router, h RestHandler, guard RouteGuard) (provision
 	route(profile+"/virtual-media", http.MethodGet, ScopeRead, h.VirtualMediaStatus)
 	route(profile+"/sensors", http.MethodGet, ScopeRead, h.GetSensors)
 	route(profile+"/system-info", http.MethodGet, ScopeRead, h.GetSystemInfo)
+	route(profile+"/macs", http.MethodGet, ScopeRead, longReply(h.DiscoverMACs))
 	provisionRoutes = append(provisionRoutes,
 		route(profile+"/provision", http.MethodPost, ScopeAdmin, h.Provision),
 		route(profile+"/provision", http.MethodGet, ScopeRead, h.ProvisionStatus))
-	route(profile+"/enroll", http.MethodPost, ScopeAdmin, h.EnrollBMC)
-	route(profile+"/cert/restore", http.MethodPost, ScopeAdmin, h.RestoreBMC)
+	route(profile+"/enroll", http.MethodPost, ScopeAdmin, longReply(h.EnrollBMC))
+	route(profile+"/cert/restore", http.MethodPost, ScopeAdmin, longReply(h.RestoreBMC))
 	route(profile+"/cert", http.MethodGet, ScopeRead, h.GetWebCertificate)
-	route(profile+"/cert", http.MethodPut, ScopeAdmin, h.ReplaceWebCertificate)
+	route(profile+"/cert", http.MethodPut, ScopeAdmin, longReply(h.ReplaceWebCertificate))
 	route(profile+"/users", http.MethodGet, ScopeRead, h.ListUsers)
-	route(profile+"/users", http.MethodPost, ScopeAdmin, h.CreateUser)
-	route(profile+"/users/{slot:[0-9]+}", http.MethodDelete, ScopeAdmin, h.DeleteUser)
-	route(profile+"/users/{slot:[0-9]+}/password", http.MethodPut, ScopeAdmin, h.SetUserPassword)
+	route(profile+"/users", http.MethodPost, ScopeAdmin, longReply(h.CreateUser))
+	route(profile+"/users/{slot:[0-9]+}", http.MethodDelete, ScopeAdmin, longReply(h.DeleteUser))
+	route(profile+"/users/{slot:[0-9]+}/password", http.MethodPut, ScopeAdmin, longReply(h.SetUserPassword))
 	// The toggles match any slot text, so a malformed slot reaches the
 	// handler behind the scope guard and is answered 400, not 404.
-	route(profile+"/users/{slot}/enable", http.MethodPost, ScopeAdmin, h.EnableUser)
-	route(profile+"/users/{slot}/disable", http.MethodPost, ScopeAdmin, h.DisableUser)
-	route(profile+"/users/{slot:[0-9]+}/privilege", http.MethodPut, ScopeAdmin, h.SetUserPrivilege)
+	route(profile+"/users/{slot}/enable", http.MethodPost, ScopeAdmin, longReply(h.EnableUser))
+	route(profile+"/users/{slot}/disable", http.MethodPost, ScopeAdmin, longReply(h.DisableUser))
+	route(profile+"/users/{slot:[0-9]+}/privilege", http.MethodPut, ScopeAdmin, longReply(h.SetUserPrivilege))
 	return provisionRoutes
 }
 

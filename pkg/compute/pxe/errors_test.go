@@ -718,3 +718,11 @@ func TestErrTimeout_Unwrap(t *testing.T) {
 	assert.Equal(t, cause, err.Unwrap())
 	assert.True(t, errors.Is(err, cause))
 }
+
+func TestErrIPXEServerExited_Error(t *testing.T) {
+	var err error = ErrIPXEServerExited{}
+	assert.Equal(t, "pxe: iPXE server exited before it was ready", err.Error())
+
+	var exited ErrIPXEServerExited
+	assert.True(t, errors.As(&WrappedError{Msg: "start", Err: err}, &exited))
+}

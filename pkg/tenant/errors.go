@@ -62,6 +62,27 @@ func (e ErrInvalidState) Error() string {
 	return fmt.Sprintf("invalid tenant state: %s", e.Current)
 }
 
+// ErrInvalidIsolationClass is returned when a value names neither of the two
+// tenant isolation classes.
+type ErrInvalidIsolationClass struct {
+	Value string
+}
+
+func (e ErrInvalidIsolationClass) Error() string {
+	return fmt.Sprintf("invalid tenant isolation class: %q (want %s or %s)",
+		e.Value, IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
+}
+
+// ErrIsolationClassUnavailable is returned when a creation names an isolation
+// class that this deployment does not give.
+type ErrIsolationClassUnavailable struct {
+	Class IsolationClass
+}
+
+func (e ErrIsolationClassUnavailable) Error() string {
+	return fmt.Sprintf("tenant isolation class not available in this deployment: %s", e.Class)
+}
+
 // ErrInvalidTransition is returned when a state transition is not allowed.
 type ErrInvalidTransition struct {
 	From State
@@ -175,6 +196,17 @@ func (e ErrBarrierOperationFailed) Error() string {
 
 func (e ErrBarrierOperationFailed) Unwrap() error {
 	return e.Err
+}
+
+// ErrBarrierPassphraseRequired is returned when a tenant barrier is initialized
+// without a passphrase. The platform derives none: the operator chooses the
+// passphrase and presents the same one to unseal.
+type ErrBarrierPassphraseRequired struct {
+	TenantID string
+}
+
+func (e ErrBarrierPassphraseRequired) Error() string {
+	return fmt.Sprintf("tenant %s: a passphrase is required to initialize the barrier", e.TenantID)
 }
 
 // ErrBarrierNotSupported is returned when a barrier operation is not supported

@@ -24,6 +24,9 @@ import (
 // path: gRPC would otherwise accept the target and fail on the first RPC.
 var ErrEmptySocketPath = errors.New("socket path is empty")
 
+// ErrClientClosed is returned by a wait on a Client that was closed.
+var ErrClientClosed = errors.New("gatewayd ipc: client is closed")
+
 // ErrPeerDenied reports a Unix socket caller whose kernel-verified uid is
 // not admitted to the method it called.
 type ErrPeerDenied struct {
@@ -67,6 +70,63 @@ func (e *ErrSocketPath) Error() string {
 func (e *ErrSocketPath) Unwrap() error {
 	return e.Cause
 }
+
+// maxSocketPath is the longest name a Unix socket address holds: sun_path is
+// 108 bytes and ends with a zero byte.
+const maxSocketPath = 107
+
+// ErrSocketPathTooLong refuses a socket path that a Unix socket address cannot
+// hold.
+type ErrSocketPathTooLong struct {
+	Path string
+}
+
+func (e *ErrSocketPathTooLong) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket path %q is %d bytes long, a unix socket address holds at most %d", e.Path, len(e.Path), maxSocketPath)
+}
+
+// CheckSocketPath returns *ErrSocketPathTooLong for a path no socket can be
+// bound to.
+func CheckSocketPath(path string) error {
+	if len(path) > maxSocketPath {
+		return &ErrSocketPathTooLong{Path: path}
+	}
+	return nil
+}
+
+// ErrSocketUntrusted reports a socket the client did not use because the
+// supervisor does not own it, or because the process listening on it is not
+// the one the supervisor verified.
+type ErrSocketUntrusted struct {
+	Path   string
+	Reason string
+}
+
+func (e *ErrSocketUntrusted) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket %q is not the supervisor's: %s", e.Path, e.Reason)
+}
+
+// ErrListTooLarge reports a list stream that carried more than the client
+// takes.
+type ErrListTooLarge struct {
+	Limit int
+	// Entries says that Limit counts the list's entries, not its bytes.
+	Entries bool
+}
+
+func (e *ErrListTooLarge) Error() string {
+	unit := "bytes"
+	if e.Entries {
+		unit = "entries"
+	}
+	return fmt.Sprintf("gatewayd ipc: the list is longer than %d %s", e.Limit, unit)
+}
+
+// The causes of an ErrDocument for a list that is not one JSON array.
+var (
+	errNotAList     = errors.New("it is not a JSON array")
+	errTrailingData = errors.New("data follows the JSON array")
+)
 
 // ErrSocketGroup reports a control socket that did not get the group its
 // peers reach it through. The supervisor's setgid control-socket directory
@@ -145,7 +205,8 @@ func (e *ErrRemoteService) Unwrap() error {
 // child did not answer: nothing listens on the socket, the peer policy
 // refused the caller, or the call failed in transit. It matches
 // *gateway.ErrServiceNotActive for Service, so every API transport reports
-// it as the service being unavailable.
+// it as the service being unavailable. NotConfigured stays false: whether the
+// child has the service is unknown until it answers.
 type ErrServiceUnreachable struct {
 	Socket  string
 	Service string

@@ -238,16 +238,31 @@ swtpm. `make test` runs them. The tests that need the real binaries
 ### Initialization Flow
 
 1. Create state directory if it doesn't exist
-2. Run `swtpm_setup` with TPM2 and PCR bank configuration
+2. Run `swtpm_setup` with TPM2 and PCR bank configuration. A failure's error
+   carries what `swtpm_setup` and `swtpm` logged, from a log file in the system
+   temporary directory that is removed afterwards
 3. Generate TPM state files in the state directory
 
 ### Daemon Management
 
 1. Start `swtpm socket` in daemon mode
 2. Monitor process health via PID and signal checks
-3. Wait for socket file creation
+3. Wait until swtpm listens on its socket
 4. Handle graceful shutdown with SIGTERM
 5. Force kill with SIGKILL if graceful shutdown fails
+
+swtpm can end by itself: QEMU tells its TPM emulator to shut down when it
+quits. `IsRunning` is false from then on, but the clean-up is still to be done.
+`Stop` does it and returns no error, and so does the next `Start`. Call `Stop`
+whatever `IsRunning` says; it returns `ErrNotRunning` when nothing is left to do.
+
+A socket path past the Unix limit makes swtpm run from a short run directory
+that holds a copy of the state. The clean-up copies the state back and removes
+that directory. When the copy fails, `Stop` and `Start` return the error, the run
+directory stays because it holds the only copy of the newest state, and no
+daemon starts until the copy succeeds. A virtual machine of `pkg/compute` stays
+stopped meanwhile: its start and its delete return the error, remove nothing, and
+work once the copy succeeds.
 
 ### Process Cleanup
 

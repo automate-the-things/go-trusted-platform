@@ -24,6 +24,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/exported_api.golden from the sdk/go source (make update-public-surface)")
@@ -69,12 +72,6 @@ type entry struct {
 }
 
 func (e entry) String() string { return e.Key + " " + e.Sig }
-
-// surfaceState is what the list of public surfaces says about this module.
-type surfaceState struct {
-	Frozen bool
-	Level  string
-}
 
 // shippedBuild is the build a file without a //go:build line is selected
 // for: linux/amd64, the platform the SDK ships for, whatever the host. A
@@ -579,11 +576,10 @@ func goldenProblems(golden, cur []entry) []string {
 	return problems
 }
 
-// releaseProblems fails, after the freeze, a stable surface's removed or
-// changed name against the last release. An added name passes. A preview
-// surface never fails: its changes go in the release notes.
-func releaseProblems(released, cur []entry, state surfaceState) []string {
-	if !state.Frozen || state.Level != "stable" {
+// releaseProblems fails, after the freeze, a removed or changed name against
+// the last release. An added name passes.
+func releaseProblems(released, cur []entry, frozen bool) []string {
+	if !frozen {
 		return nil
 	}
 	d := compareAPI(released, cur)
@@ -600,42 +596,30 @@ func releaseProblems(released, cur []entry, state surfaceState) []string {
 var (
 	frozenLine = regexp.MustCompile(`^frozen:\s*(true|false)\s*(#.*)?$`)
 	entryStart = regexp.MustCompile(`^\s*-\s+name:\s*(\S+)\s*$`)
-	levelLine  = regexp.MustCompile(`^\s+level:\s*(\S+)\s*$`)
 )
 
-// readSurfaceState reads the freeze switch and this module's level from the
-// list of public surfaces. The list is YAML, but these two keys are one
-// line each, so a line scan reads them without a YAML module in the SDK.
-func readSurfaceState(src []byte, name string) (surfaceState, error) {
-	var state surfaceState
-	frozenSeen, inEntry, levelSeen := 0, false, false
+// readFrozen reads the freeze switch from the list of public surfaces, which
+// must list the surface name. The list is YAML, but both are one line each, so
+// a line scan reads them without a YAML module in the SDK.
+func readFrozen(src []byte, name string) (bool, error) {
+	frozen, frozenSeen, listed := false, 0, false
 	for _, line := range strings.Split(string(src), "\n") {
 		if m := frozenLine.FindStringSubmatch(line); m != nil {
 			frozenSeen++
-			state.Frozen = m[1] == "true"
+			frozen = m[1] == "true"
 			continue
 		}
-		if m := entryStart.FindStringSubmatch(line); m != nil {
-			inEntry = m[1] == name
-			continue
-		}
-		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#") {
-			inEntry = false
-		}
-		if m := levelLine.FindStringSubmatch(line); m != nil && inEntry {
-			if levelSeen {
-				return state, fmt.Errorf("surface %s gives its level twice", name)
-			}
-			state.Level, levelSeen = m[1], true
+		if m := entryStart.FindStringSubmatch(line); m != nil && m[1] == name {
+			listed = true
 		}
 	}
 	switch {
 	case frozenSeen != 1:
-		return state, fmt.Errorf("want one top-level frozen: true|false line, found %d", frozenSeen)
-	case !levelSeen:
-		return state, fmt.Errorf("no surface named %s with a level", name)
+		return false, fmt.Errorf("want one top-level frozen: true|false line, found %d", frozenSeen)
+	case !listed:
+		return false, fmt.Errorf("no surface named %s", name)
 	}
-	return state, nil
+	return frozen, nil
 }
 
 func readGolden(t *testing.T, path string) []entry {
@@ -668,7 +652,7 @@ func TestExportedAPI_MatchesGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", surfaceListPath, err)
 	}
-	state, err := readSurfaceState(list, surfaceName)
+	frozen, err := readFrozen(list, surfaceName)
 	if err != nil {
 		t.Fatalf("%s: %v", surfaceListPath, err)
 	}
@@ -686,30 +670,23 @@ func TestExportedAPI_MatchesGolden(t *testing.T) {
 			goldenPath, strings.Join(problems, "\n  "))
 	}
 
-	if !state.Frozen {
+	if !frozen {
 		return
 	}
 	if _, err := os.Stat(releasedPath); errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%s says frozen: true, but %s, the API of the last release, is missing: copy the release candidate's %s there", surfaceListPath, releasedPath, goldenPath)
 	}
-	released := readGolden(t, releasedPath)
-	if problems := releaseProblems(released, cur, state); len(problems) > 0 {
-		t.Errorf("the %s surface %s is frozen, and its API breaks the last release (%s); rewriting the golden file does not accept this:\n  %s",
-			state.Level, surfaceName, releasedPath, strings.Join(problems, "\n  "))
-	}
-	if d := compareAPI(released, cur); state.Level == "preview" && len(d.Removed)+len(d.Changed) > 0 {
-		t.Logf("preview surface %s: add to the release notes:\n  %s", surfaceName, strings.Join(append(d.Removed, d.Changed...), "\n  "))
+	if problems := releaseProblems(readGolden(t, releasedPath), cur, frozen); len(problems) > 0 {
+		t.Errorf("the surface %s is frozen, and its API breaks the last release (%s); rewriting the golden file does not accept this:\n  %s",
+			surfaceName, releasedPath, strings.Join(problems, "\n  "))
 	}
 }
 
-var (
-	releasedAPI = []entry{
-		{Key: "m.Client", Sig: "type struct"},
-		{Key: "m.Client.Close", Sig: "method (*Client) func() error"},
-		{Key: "m.New", Sig: "func(string) (*Client, error)"},
-	}
-	frozenStable = surfaceState{Frozen: true, Level: "stable"}
-)
+var releasedAPI = []entry{
+	{Key: "m.Client", Sig: "type struct"},
+	{Key: "m.Client.Close", Sig: "method (*Client) func() error"},
+	{Key: "m.New", Sig: "func(string) (*Client, error)"},
+}
 
 func withEntry(base []entry, e entry) []entry {
 	out := append([]entry(nil), base...)
@@ -743,8 +720,8 @@ func requireNamed(t *testing.T, problems []string, want string) {
 }
 
 // TestCompare_RemovedFailsWhenFrozen: after the freeze a removed or changed
-// name of a stable surface fails against the last release even when the
-// golden file was rewritten; before it, or on a preview surface, it does not.
+// name fails against the last release even when the golden file was rewritten;
+// before it, it does not.
 func TestCompare_RemovedFailsWhenFrozen(t *testing.T) {
 	removed := withoutKey(releasedAPI, "m.Client.Close")
 	changed := withEntry(releasedAPI, entry{Key: "m.New", Sig: "func(string, int) (*Client, error)"})
@@ -754,14 +731,11 @@ func TestCompare_RemovedFailsWhenFrozen(t *testing.T) {
 		t.Fatalf("a rewritten golden file: want no problem, got %q", p)
 	}
 	// ... but the release comparison does not.
-	requireNamed(t, releaseProblems(releasedAPI, removed, frozenStable), "removed after the freeze: m.Client.Close")
-	requireNamed(t, releaseProblems(releasedAPI, changed, frozenStable), "changed after the freeze: m.New: func(string) (*Client, error) -> func(string, int) (*Client, error)")
+	requireNamed(t, releaseProblems(releasedAPI, removed, true), "removed after the freeze: m.Client.Close")
+	requireNamed(t, releaseProblems(releasedAPI, changed, true), "changed after the freeze: m.New: func(string) (*Client, error) -> func(string, int) (*Client, error)")
 
-	if p := releaseProblems(releasedAPI, removed, surfaceState{Frozen: false, Level: "stable"}); len(p) != 0 {
+	if p := releaseProblems(releasedAPI, removed, false); len(p) != 0 {
 		t.Errorf("before the freeze: want no release problem, got %q", p)
-	}
-	if p := releaseProblems(releasedAPI, removed, surfaceState{Frozen: true, Level: "preview"}); len(p) != 0 {
-		t.Errorf("a preview surface: want no release problem, got %q", p)
 	}
 	// Before the freeze the golden file still names the removal.
 	requireNamed(t, goldenProblems(releasedAPI, removed), "removed: m.Client.Close method (*Client) func() error")
@@ -772,7 +746,7 @@ func TestCompare_RemovedFailsWhenFrozen(t *testing.T) {
 // the release comparison, and is still a reviewed diff of the golden file.
 func TestCompare_AddedPassesWhenFrozen(t *testing.T) {
 	added := withEntry(releasedAPI, entry{Key: "m.Client.Ping", Sig: "method (*Client) func() error"})
-	if p := releaseProblems(releasedAPI, added, frozenStable); len(p) != 0 {
+	if p := releaseProblems(releasedAPI, added, true); len(p) != 0 {
 		t.Fatalf("an added name after the freeze: want no release problem, got %q", p)
 	}
 	requireNamed(t, goldenProblems(releasedAPI, added), "added: m.Client.Ping method (*Client) func() error")
@@ -914,34 +888,160 @@ var Hook = func(ctx context.Context) error { return nil }
 	}
 }
 
-// TestReadSurfaceState reads the freeze switch and the module's level, and
-// refuses a list it cannot read them from.
-func TestReadSurfaceState(t *testing.T) {
-	list := `# comment
-frozen: true # the switch
-surfaces:
-  - name: other
-    level: preview
-  - name: sdk-go
-    version: v0
-    level: stable
-guards: []
-`
-	state, err := readSurfaceState([]byte(list), "sdk-go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !state.Frozen || state.Level != "stable" {
-		t.Fatalf("got %+v, want frozen stable", state)
+// TestReadFrozen reads the freeze switch, and refuses a list that does not
+// give it once or does not list the module.
+func TestReadFrozen(t *testing.T) {
+	for value, want := range map[string]bool{"true": true, "false": false} {
+		list := "# comment\nfrozen: " + value + " # the switch\nsurfaces:\n  - name: other\n  - name: sdk-go\n    version: v0\nguards: []\n"
+		frozen, err := readFrozen([]byte(list), "sdk-go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frozen != want {
+			t.Errorf("frozen: %s read as %t", value, frozen)
+		}
 	}
 	for name, bad := range map[string]string{
-		"no frozen line": "surfaces:\n  - name: sdk-go\n    level: stable\n",
-		"two frozen":     "frozen: false\nfrozen: true\nsurfaces:\n  - name: sdk-go\n    level: stable\n",
-		"no entry":       "frozen: false\nsurfaces:\n  - name: other\n    level: stable\n",
-		"no level":       "frozen: false\nsurfaces:\n  - name: sdk-go\n    version: v0\n",
+		"no frozen line": "surfaces:\n  - name: sdk-go\n",
+		"two frozen":     "frozen: false\nfrozen: true\nsurfaces:\n  - name: sdk-go\n",
+		"no entry":       "frozen: false\nsurfaces:\n  - name: other\n",
 	} {
-		if _, err := readSurfaceState([]byte(bad), "sdk-go"); err == nil {
+		if _, err := readFrozen([]byte(bad), "sdk-go"); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+const repository = "github.com/jeremyhahn/go-trusted-platform"
+
+func TestServiceExportsStayInSDK(t *testing.T) {
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadTypes, Dir: moduleRoot}, "./services/...")
+	if err != nil || len(pkgs) == 0 {
+		t.Fatalf("load SDK services (%d packages): %v", len(pkgs), err)
+	}
+	for _, pkg := range pkgs {
+		for _, problem := range pkg.Errors {
+			t.Errorf("load %s: %v", pkg.PkgPath, problem)
+		}
+		if pkg.Types == nil {
+			t.Fatalf("missing types for %s", pkg.PkgPath)
+		}
+		scope := pkg.Types.Scope()
+		for _, name := range scope.Names() {
+			obj := scope.Lookup(name)
+			if obj.Exported() {
+				if leak := outsideSDK(obj.Type()); leak != "" {
+					t.Errorf("%s.%s exposes %s", pkg.PkgPath, name, leak)
+				}
+			}
+		}
+	}
+}
+
+// Follow public types across package boundaries, including promoted methods.
+// Private implementation fields and unexported methods are outside the API.
+func outsideSDK(root types.Type) string {
+	seen := make(map[types.Type]bool)
+	var leak string
+	var visit func(types.Type)
+	visit = func(typ types.Type) {
+		if typ == nil || seen[typ] || leak != "" {
+			return
+		}
+		seen[typ] = true
+		switch t := typ.(type) {
+		case *types.Named, *types.Alias:
+			named := t.(interface {
+				Obj() *types.TypeName
+				TypeArgs() *types.TypeList
+				TypeParams() *types.TypeParamList
+			})
+			obj := named.Obj()
+			if pkg := obj.Pkg(); pkg != nil {
+				path := pkg.Path()
+				sdk := repository + "/" + moduleKeyRoot
+				if (path == repository || strings.HasPrefix(path, repository+"/")) &&
+					path != sdk && !strings.HasPrefix(path, sdk+"/") {
+					leak = path + "." + obj.Name()
+					return
+				}
+			}
+			for arg := range named.TypeArgs().Types() {
+				visit(arg)
+			}
+			for param := range named.TypeParams().TypeParams() {
+				visit(param)
+			}
+			if alias, ok := t.(*types.Alias); ok {
+				visit(alias.Rhs())
+				return
+			}
+			visit(t.Underlying())
+			if _, ok := t.(*types.Named); ok {
+				for method := range types.NewMethodSet(types.NewPointer(t)).Methods() {
+					if method.Obj().Exported() {
+						visit(method.Type())
+					}
+				}
+			}
+		case *types.Signature:
+			for param := range t.TypeParams().TypeParams() {
+				visit(param)
+			}
+			visit(t.Params())
+			visit(t.Results())
+		case *types.Tuple:
+			for item := range t.Variables() {
+				visit(item.Type())
+			}
+		case *types.Struct:
+			for field := range t.Fields() {
+				if field.Exported() || field.Embedded() {
+					visit(field.Type())
+				}
+			}
+		case *types.Interface:
+			for method := range t.ExplicitMethods() {
+				if method.Exported() {
+					visit(method.Type())
+				}
+			}
+			for embedded := range t.EmbeddedTypes() {
+				visit(embedded)
+			}
+		case *types.TypeParam:
+			visit(t.Constraint())
+		case *types.Union:
+			for term := range t.Terms() {
+				visit(term.Type())
+			}
+		case *types.Map:
+			visit(t.Key())
+			visit(t.Elem())
+		case *types.Pointer, *types.Slice, *types.Array, *types.Chan:
+			visit(t.(interface{ Elem() types.Type }).Elem())
+		}
+	}
+	visit(root)
+	return leak
+}
+
+func TestOutsideSDK(t *testing.T) {
+	sdk := types.NewPackage(repository+"/sdk/go/services/example", "example")
+	server := types.NewPackage(repository+"/pkg/server", "server")
+	record := types.NewNamed(types.NewTypeName(token.NoPos, server, "Record", nil), types.NewStruct(nil, nil), nil)
+	client := types.NewNamed(types.NewTypeName(token.NoPos, sdk, "Client", nil), types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, sdk, "private", record, false),
+	}, nil), nil)
+	if got := outsideSDK(client); got != "" {
+		t.Fatalf("private field reported as public: %s", got)
+	}
+	alias := types.NewAlias(types.NewTypeName(token.NoPos, sdk, "Result", nil), record)
+	result := types.NewVar(token.NoPos, sdk, "", types.NewSlice(alias))
+	recv := types.NewVar(token.NoPos, sdk, "", types.NewPointer(client))
+	sig := types.NewSignatureType(recv, nil, nil, nil, types.NewTuple(result), false)
+	client.AddMethod(types.NewFunc(token.NoPos, sdk, "List", sig))
+	if got := outsideSDK(client); got != server.Path()+".Record" {
+		t.Fatalf("pointer method returning aliased records: got %q", got)
 	}
 }

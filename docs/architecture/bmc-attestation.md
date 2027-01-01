@@ -1,12 +1,17 @@
 # BMC Remote Attestation Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> The `pkg/bmc/attestation` API. No backend produces evidence and nothing in the platform calls the package. [../bmc/](../bmc/) is normative.
+> **Status: REFERENCE** · Last verified: 2026-12-27
+> The `pkg/bmc/attestation` API. No BMC backend produces evidence, and no command or service of the platform uses the package. [../bmc/](../bmc/) is normative.
 
 `pkg/bmc/attestation` defines a vendor-neutral Go API for evidence that a
 baseboard management controller (BMC) produces about itself. It holds the
 types, the errors and the vendor dispatch. Every vendor backend returns an
 error from every method. There is no `platformctl` command for it.
+
+`pkg/firmware/avr/attestation` implements the same `AttestationProvider` and
+`Verifier` interfaces for AVR devices that run trusted-firmware. It is not a
+BMC backend: it does not register itself with the vendor dispatch, and
+`DetectVendor` never returns its vendor. No command or service uses it yet.
 
 BMC attestation is separate from host attestation. Host attestation covers
 the firmware, the kernel and the userspace that the host TPM measures. BMC
@@ -94,7 +99,7 @@ A `Policy` holds the allowed vendors, whether a nonce echo is required, the
 trusted issuers, an optional reference `Evidence` and a maximum age in
 seconds. `Verifier` is separate from `AttestationProvider`, so evidence can be
 checked without access to the BMC. The package has no implementation of
-`Verifier`.
+`Verifier` for BMC evidence.
 
 ## Vendor detection and dispatch
 

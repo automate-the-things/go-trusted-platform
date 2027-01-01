@@ -151,10 +151,11 @@ func (a *UnixAdapter) Name() string {
 // CreateTenant creates a new tenant via gRPC over Unix socket.
 func (a *UnixAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*CreateTenantResult, error) {
 	req := &platformv1.CreateTenantRequest{
-		Name:        opts.Name,
-		DisplayName: opts.DisplayName,
-		Labels:      opts.Labels,
-		Annotations: opts.Annotations,
+		Name:           opts.Name,
+		DisplayName:    opts.DisplayName,
+		IsolationClass: isolationClassToPb(opts.IsolationClass),
+		Labels:         opts.Labels,
+		Annotations:    opts.Annotations,
 	}
 
 	resp, err := a.client.CreateTenant(ctx, req)
@@ -454,6 +455,7 @@ func (a *UnixAdapter) pbToTenantData(pb *platformv1.Tenant) *TenantData {
 		Name:        pb.GetName(),
 		DisplayName: pb.GetDisplayName(),
 		State:       a.pbToTenantState(pb.GetState()),
+		VRF:         pbVRFToData(pb.GetVrf()),
 		Labels:      pb.GetLabels(),
 		Annotations: pb.GetAnnotations(),
 	}

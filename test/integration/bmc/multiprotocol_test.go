@@ -21,6 +21,10 @@ package bmc_integration
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
@@ -90,13 +94,116 @@ func TestBMCMultiProtocol(t *testing.T) {
 	}
 }
 
+// TestBMCMachineHealth verifies that every transport carries the health the
+// controller reports over Redfish, and "unknown" when it reports none.
+func TestBMCMachineHealth(t *testing.T) {
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+	t.Cleanup(func() {
+		resetCtx, resetCancel := DefaultTestContext()
+		defer resetCancel()
+		if err := SetMachineHealth(resetCtx, VBMCFlavorDell, ""); err != nil {
+			t.Errorf("reset the vBMC health: %v", err)
+		}
+	})
+
+	adapters := createAdapters()
+	for _, adapter := range adapters {
+		setUpAdapter(t, ctx, adapter)
+	}
+	for _, tc := range []struct{ name, reported, want string }{
+		{"Critical", "Critical", "critical"},
+		{"NoHealth", "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := SetMachineHealth(ctx, VBMCFlavorDell, tc.reported); err != nil {
+				t.Fatalf("set the vBMC health: %v", err)
+			}
+			for _, adapter := range adapters {
+				t.Run(adapter.Name(), func(t *testing.T) {
+					info, err := adapter.GetSystemInfo(ctx, profileID)
+					if err != nil {
+						t.Fatalf("GetSystemInfo failed: %v", err)
+					}
+					if info.Health != tc.want {
+						t.Errorf("Health = %q, want %q", info.Health, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestBMCDiscoverMACsMultiProtocol verifies that every transport, and the
+// command that connects to the controller itself, answers the addresses the
+// controller serves, the primary first.
+func TestBMCDiscoverMACsMultiProtocol(t *testing.T) {
+	want := []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+
+	for _, adapter := range createAdapters() {
+		t.Run(adapter.Name(), func(t *testing.T) {
+			setUpAdapter(t, ctx, adapter)
+			macs, err := adapter.DiscoverMACs(ctx, profileID)
+			if err != nil {
+				t.Fatalf("DiscoverMACs failed: %v", err)
+			}
+			if !slices.Equal(macs, want) {
+				t.Errorf("addresses = %v, want %v", macs, want)
+			}
+		})
+	}
+
+	t.Run("Standalone", func(t *testing.T) {
+		cli := NewCLIAdapter()
+		setUpAdapter(t, ctx, cli)
+		_, pin, err := CaptureVBMCCertPool(ctx, VBMCFlavorDell)
+		if err != nil {
+			t.Fatalf("read the vBMC certificate: %v", err)
+		}
+		host, port := Endpoint(VBMCFlavorDell)
+		macs, err := cli.readMACs(ctx,
+			"--bmc-host", host,
+			"--bmc-port", strconv.Itoa(port),
+			"--bmc-user", "admin",
+			"--bmc-pass", "admin",
+			"--bmc-protocol", "redfish",
+			"--bmc-pin", pin)
+		if err != nil {
+			t.Fatalf("standalone bmc mac failed: %v", err)
+		}
+		if !slices.Equal(macs, want) {
+			t.Errorf("addresses = %v, want %v", macs, want)
+		}
+	})
+}
+
 // =============================================================================
 // Individual Protocol Tests - For Targeted Testing
 // =============================================================================
 
 // TestBMCCLI tests BMC operations via CLI protocol only.
 func TestBMCCLI(t *testing.T) {
-	testSingleProtocol(t, NewCLIAdapter())
+	adapter := NewCLIAdapter()
+	testSingleProtocol(t, adapter)
+
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+	t.Run("ProvisionStatus", func(t *testing.T) {
+		testProvisionStatus(t, ctx, adapter)
+	})
 }
 
 // TestBMCREST tests BMC operations via REST protocol only.
@@ -244,6 +351,28 @@ func testVirtualMediaStatus(t *testing.T, ctx context.Context, adapter BMCComman
 }
 
 // =============================================================================
+// Provisioning Status Tests
+// =============================================================================
+
+// testProvisionStatus verifies that the state of a provisioning run is read
+// from the daemon. No daemon carries a provisioning backend yet, so the answer
+// the command reports is the route's 503.
+func testProvisionStatus(t *testing.T, ctx context.Context, adapter ProvisionStatusReader) {
+	status, err := adapter.ProvisionStatus(ctx, DefaultTestProfileID)
+	if err == nil {
+		t.Fatalf("ProvisionStatus returned %+v from a daemon with no provisioning backend", status)
+	}
+
+	var failed ErrCLICommandFailed
+	if !errors.As(err, &failed) {
+		t.Fatalf("ProvisionStatus failed before the command ran: %v", err)
+	}
+	if !strings.Contains(failed.Output, "unexpected HTTP status 503") {
+		t.Errorf("ProvisionStatus did not report the daemon's 503: %v", err)
+	}
+}
+
+// =============================================================================
 // Sensor Tests
 // =============================================================================
 
@@ -311,6 +440,12 @@ func testGetSystemInfo(t *testing.T, ctx context.Context, adapter BMCCommands) {
 
 	if !validStates[info.PowerState] {
 		t.Errorf("SystemInfo has unexpected power state: %s", info.PowerState)
+	}
+
+	// The IPMI side of the vBMC has no sensors, so it says nothing about the
+	// health of the machine.
+	if info.Health != "unknown" {
+		t.Errorf("SystemInfo health = %q, want unknown", info.Health)
 	}
 }
 

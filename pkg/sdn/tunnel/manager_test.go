@@ -512,7 +512,7 @@ func TestManager_Close(t *testing.T) {
 	require.NoError(t, err)
 
 	// Close should remove all tunnels
-	err = mgr.Close()
+	err = mgr.Close(t.Context())
 	require.NoError(t, err)
 
 	// All links should be gone
@@ -557,7 +557,7 @@ func TestManager_Close_ReportsEveryFailure(t *testing.T) {
 	wgErr := errors.New("wireguard client close")
 	mgr.wg = &closeFailingWG{closeErr: wgErr}
 
-	err := mgr.Close()
+	err := mgr.Close(t.Context())
 
 	assert.ErrorIs(t, err, stuck[first.Name])
 	assert.ErrorIs(t, err, stuck[second.Name])
@@ -726,4 +726,44 @@ func TestManager_NewManager(t *testing.T) {
 	require.NotNil(t, mgr)
 	assert.NotNil(t, mgr.tunnels)
 	assert.NotNil(t, mgr.nl)
+}
+
+func TestManagerUplinks_964(t *testing.T) {
+	t.Run("no uplink manager returns nil", func(t *testing.T) {
+		m := newManagerWithOps(testLogger(), newMockNetlinkOps())
+		assert.Nil(t, m.Uplinks())
+	})
+
+	t.Run("lists the configured uplinks", func(t *testing.T) {
+		mock := uplinkMock()
+		u := newUplinkManagerWithOps(testLogger(), mock)
+		require.NoError(t, u.EnsureUplink(context.Background(), attUplink()))
+		m := newManagerWithOps(testLogger(), mock, WithUplinks(u))
+
+		got := m.Uplinks()
+		require.Len(t, got, 1)
+		assert.Equal(t, "isp-a", got[0].Name)
+		assert.Equal(t, "eth6", got[0].Interface)
+		assert.Equal(t, 101, got[0].Table)
+		assert.Equal(t, 2, got[0].RuleCount)
+	})
+}
+
+func TestLinkOperState_964(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs vnl.LinkAttrs
+		want  TunnelState
+	}{
+		{"oper up", vnl.LinkAttrs{OperState: vnl.OperUp}, TunnelStateUp},
+		{"oper down even if admin up", vnl.LinkAttrs{OperState: vnl.OperDown, Flags: net.FlagUp}, TunnelStateDown},
+		{"unknown oper, admin up", vnl.LinkAttrs{OperState: vnl.OperUnknown, Flags: net.FlagUp}, TunnelStateUp},
+		{"unknown oper, admin down", vnl.LinkAttrs{OperState: vnl.OperUnknown}, TunnelStateUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := tt.attrs
+			assert.Equal(t, tt.want, linkOperState(&attrs))
+		})
+	}
 }

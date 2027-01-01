@@ -37,10 +37,17 @@
 # shared runner host. Unbounded, `make test test-sdk-go` reached 24.2 GB and
 # `make security` 17.0 GB on a runner host, which then swapped (#1178). The
 # /tmp tmpfs is charged to the same limit. Each ci.yml step sets its own
-# size. IN_IMAGE_GOMAXPROCS (default 16) caps Go's parallelism in the
-# container: GOMAXPROCS is the default of `go build -p` and `go test -p`, so
-# it bounds how many packages compile, link and test at once, which on an
-# 80-thread host is otherwise 80. It changes no package set and no test.
+# size.
+#
+# IN_IMAGE_CPUS_MAX (default 8) is the most CPUs a stage takes: it caps the
+# container's --cpus, so one job cannot take every core of a runner host. The
+# number itself is the job's own CPU quota, rounded up, or nproc when the job
+# has none; IN_IMAGE_CPUS overrides it, and the cap holds for that too.
+# IN_IMAGE_GOMAXPROCS (default: that number) lowers Go's parallelism in the
+# container further and never raises it above --cpus: GOMAXPROCS is the
+# default of `go build -p` and `go test -p`, so it bounds how many packages
+# compile, link and test at once. None of these changes a package set or a
+# test.
 # IN_IMAGE_GOMEMLIMIT (default unset) sets GOMEMLIMIT in the container, so the
 # Go GC works hard before the cgroup limit kills a large process; govulncheck's
 # symbol scan reached 16.7 GB under 16g (#1425).
@@ -97,6 +104,10 @@
 # (GOFLAGS=-mod=readonly). A pool runner that cannot
 # get the image fails naming the key; a GitHub-hosted runner or a developer
 # host builds it (`make docker-build-modcache`). `--modcache-key` prints <key>.
+# v8 (#4517): with run tags (CI_IMAGE_RUN_TAG=1) on a pool runner the module
+# cache image is used under the job's own name (scripts/ci-image-once.sh
+# `tag`), never under the shared one, which another run's job can set. The
+# volume stays shared: its files are checked before .complete is written.
 #
 set -euo pipefail
 
@@ -150,11 +161,30 @@ case $scratch in
   /*) ;;
   *) echo "IN_IMAGE_SCRATCH must be an absolute path: $scratch" >&2; exit 2 ;;
 esac
-gomaxprocs=${IN_IMAGE_GOMAXPROCS:-16}
-if ! [[ $gomaxprocs =~ ^[1-9][0-9]*$ ]]; then
-  echo "IN_IMAGE_GOMAXPROCS must be a positive integer: $gomaxprocs" >&2
-  exit 2
+# require_cpu_count exits 2 unless $2, the value of $1, is a decimal integer
+# from 1 to 999999: a leading zero would read as octal in the arithmetic below.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer: $2" >&2
+    exit 2
+  fi
+}
+cpus=${IN_IMAGE_CPUS:-}
+if [ -z "$cpus" ]; then
+  quota=max period=100000
+  if [ -r /sys/fs/cgroup/cpu.max ]; then read -r quota period < /sys/fs/cgroup/cpu.max; fi
+  case $quota in
+    max | "" | *[!0-9]*) cpus=$(nproc) ;;
+    *) cpus=$(((quota + period - 1) / period)) ;;
+  esac
 fi
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
+gomaxprocs=${IN_IMAGE_GOMAXPROCS:-$cpus}
+require_cpu_count IN_IMAGE_GOMAXPROCS "$gomaxprocs"
+if [ "$gomaxprocs" -gt "$cpus" ]; then gomaxprocs=$cpus; fi
 gomemlimit=${IN_IMAGE_GOMEMLIMIT:-}
 if [ -n "$gomemlimit" ] && ! [[ $gomemlimit =~ ^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$ ]]; then
   echo "IN_IMAGE_GOMEMLIMIT must be a Go memory limit such as 18GiB, or empty: $gomemlimit" >&2
@@ -186,6 +216,7 @@ args=(
   --cap-drop ALL
   --security-opt no-new-privileges:true
   --pids-limit 16384
+  --cpus "$cpus"
   --memory "$memory"
   --memory-swap "$memory"
   --ulimit memlock=67108864:67108864
@@ -238,15 +269,26 @@ modcache_volume() {
   printf 'go-trusted-platform-ci-mod-%s\n' "$(modcache_key)"
 }
 
+# modcache_image <key>: the module cache image's name in this job: the shared
+# go-trusted-platform-modcache:<key>, or with run tags on a pool runner this
+# job's own name for it (v8, #4517).
+modcache_image() {
+  if [ "${CI_IMAGE_RUN_TAG:-}" = 1 ]; then
+    scripts/ci-image-once.sh tag "go-trusted-platform-modcache:$1"
+  else
+    printf 'go-trusted-platform-modcache:%s\n' "$1"
+  fi
+}
+
 # modcache_image_get <key>: make sure the daemon holds the module cache image
-# go-trusted-platform-modcache:<key> (v7, #3134). The daemon's copy, else the
+# modcache_image names (v7, #3134; v8). The daemon's copy, else the
 # one scripts/ci-image-cache.sh pulls (MODCACHE_REF when preflight resolved
 # it). A pool runner never builds it: a miss fails naming the key. A
 # GitHub-hosted runner or a developer host builds it with the Dockerfile's
 # modules stage.
 modcache_image_get() {
   local key=$1 src envf
-  src="go-trusted-platform-modcache:$key"
+  src=$(modcache_image "$key") || exit 1
   docker image inspect "$src" >/dev/null 2>&1 && return 0
   if [ -n "${GITHUB_SERVER_URL:-}" ]; then
     IMAGE_REF=${MODCACHE_REF:-} IMAGE_TAR='' IMAGE_ID='' scripts/ci-image-cache.sh pull modcache >&2 || true
@@ -261,7 +303,7 @@ modcache_image_get() {
   for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
     if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$envf"; fi
   done
-  if ! make --no-print-directory docker-build-modcache MODULE_ENV_FILE="$envf" >&2; then
+  if ! make --no-print-directory docker-build-modcache MODULE_ENV_FILE="$envf" MODCACHE_IMAGE="$src" >&2; then
     rm -f "$envf"
     echo "in-toolchain-image: module cache image for key $key: build failed" >&2
     exit 1
@@ -335,7 +377,7 @@ modcache_populate() {
     return 0
   fi
   key=${vol#go-trusted-platform-ci-mod-}
-  src="go-trusted-platform-modcache:$key"
+  src=$(modcache_image "$key") || exit 1
   modcache_image_get "$key"
   echo "in-toolchain-image: populating module cache volume $vol from $src (no module proxy)" >&2
   srcname="${name}-modsrc"
@@ -345,6 +387,7 @@ modcache_populate() {
     --cap-drop ALL
     --security-opt no-new-privileges:true
     --pids-limit 16384
+    --cpus "$cpus"
     --memory "$memory"
     --memory-swap "$memory"
     --ulimit nofile=65536:65536

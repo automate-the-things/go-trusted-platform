@@ -14,11 +14,15 @@
 package tenant
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // testGetFlags returns test flags for testing
@@ -96,6 +100,36 @@ func TestNewListCommand(t *testing.T) {
 	offset := cmd.Flag("offset")
 	if offset == nil {
 		t.Error("expected offset flag")
+	}
+}
+
+// TestListCommand_PrintsIsolationClass asserts tenant list has a column with
+// the class of each tenant.
+func TestListCommand_PrintsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, flags := startTenantServer(t)
+			srv.tenants["t-acme"] = &platformv1.Tenant{Id: "t-acme", Name: "acme", IsolationClass: tt.class}
+
+			cmd := NewListCommand(func() *cli.CommonFlags { return flags(cli.OutputFormatTable) })
+			cmd.SetArgs(nil)
+			out := stdoutOf(t, cmd.Execute)
+			if !strings.Contains(out, "ISOLATION CLASS") {
+				t.Errorf("no ISOLATION CLASS column in:\n%s", out)
+			}
+			found := false
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "t-acme") {
+					found = true
+					if !strings.Contains(line, tt.want) {
+						t.Errorf("row %q does not show %q", line, tt.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no row for the tenant in:\n%s", out)
+			}
+		})
 	}
 }
 
@@ -300,3 +334,60 @@ func TestAllCommandsHaveHelp(t *testing.T) {
 }
 
 // TestTruncateID tests the truncateID helper function
+
+// TestCommands_RunEWiring executes each cobra command against the in-process
+// server and asserts the RunE wrapper hands the argument and flags through.
+func TestCommands_RunEWiring(t *testing.T) {
+	_, flags := startTenantServer(t)
+	getFlags := func() *cli.CommonFlags { return flags(cli.OutputFormatJSON) }
+	require.NoError(t, runTenantCreate(getFlags(), &createTenantOptions{Name: "wired"}))
+
+	notFound := []struct {
+		name string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{name: "show", cmd: NewShowCommand(getFlags), args: []string{"ghost"}},
+		{name: "suspend", cmd: NewSuspendCommand(getFlags), args: []string{"ghost"}},
+		{name: "resume", cmd: NewResumeCommand(getFlags), args: []string{"ghost"}},
+		{name: "usage", cmd: NewUsageCommand(getFlags), args: []string{"ghost"}},
+		{name: "delete", cmd: NewDeleteCommand(getFlags), args: []string{"ghost", "--force"}},
+		{name: "quotas get", cmd: newQuotasGetCommand(getFlags), args: []string{"ghost"}},
+		{name: "barrier seal", cmd: newBarrierSealCommand(getFlags), args: []string{"ghost"}},
+		{name: "barrier status", cmd: newBarrierStatusCommand(getFlags), args: []string{"ghost"}},
+	}
+	for _, tc := range notFound {
+		t.Run(tc.name+" unknown tenant", func(t *testing.T) {
+			tc.cmd.SetArgs(tc.args)
+			tc.cmd.SilenceUsage = true
+			tc.cmd.SilenceErrors = true
+			var want ErrTenantNotFound
+			require.ErrorAs(t, tc.cmd.Execute(), &want)
+			assert.Equal(t, "ghost", want.Name)
+		})
+	}
+
+	found := []struct {
+		name string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{name: "show", cmd: NewShowCommand(getFlags), args: []string{"wired"}},
+		{name: "usage", cmd: NewUsageCommand(getFlags), args: []string{"wired"}},
+		{name: "quotas get", cmd: newQuotasGetCommand(getFlags), args: []string{"wired"}},
+		{name: "list", cmd: NewListCommand(getFlags), args: []string{}},
+		{name: "sync", cmd: NewSyncCommand(getFlags), args: []string{}},
+		{name: "suspend", cmd: NewSuspendCommand(getFlags), args: []string{"wired"}},
+		{name: "resume", cmd: NewResumeCommand(getFlags), args: []string{"wired"}},
+		{name: "barrier status", cmd: newBarrierStatusCommand(getFlags), args: []string{"wired"}},
+		{name: "delete", cmd: NewDeleteCommand(getFlags), args: []string{"wired", "--force"}},
+	}
+	for _, tc := range found {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cmd.SetArgs(tc.args)
+			tc.cmd.SilenceUsage = true
+			tc.cmd.SilenceErrors = true
+			require.NoError(t, tc.cmd.Execute())
+		})
+	}
+}

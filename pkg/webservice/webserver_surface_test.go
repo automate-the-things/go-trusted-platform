@@ -113,7 +113,7 @@ func TestResolveSurface(t *testing.T) {
 func TestEdgeSurface_RouteSetIsAWhitelist(t *testing.T) {
 	proxied := v1.VirtualHost{Hosts: []string{"app.example.com", "*.apps.example.com"}, Proxy: &v1.ProxyConfig{Backends: []string{"http://127.0.0.1:1"}}}
 	server := newSurfaceServer(t, edgeConfig(proxied), &edgeRegistry{acme: &stubACME{}})
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	routes := walk(t, server.router)
 	require.NotEmpty(t, routes)
@@ -124,7 +124,7 @@ func TestEdgeSurface_RouteSetIsAWhitelist(t *testing.T) {
 	assert.Contains(t, routes, "/api/v1/acme/directory")
 
 	// What must NOT be there.
-	for _, forbidden := range []string{"/v2", "/api/v1/devices", "/api/v1/platform", "/v1/ca/bootstrap"} {
+	for _, forbidden := range []string{"/v2", "/api/v1/platform/devices", "/api/v1/platform", "/v1/ca/bootstrap"} {
 		for _, tmpl := range routes {
 			assert.False(t, strings.HasPrefix(tmpl, forbidden), "edge surface mounted %q", tmpl)
 		}
@@ -133,7 +133,7 @@ func TestEdgeSurface_RouteSetIsAWhitelist(t *testing.T) {
 
 func TestEdgeSurface_UnknownHostIs421_ServedHostIs404(t *testing.T) {
 	server := newSurfaceServer(t, edgeConfig(), &edgeRegistry{acme: &stubACME{}})
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	rec := get(server.router, "evil.example.org", "/")
 	assert.Equal(t, http.StatusMisdirectedRequest, rec.Code)
@@ -144,6 +144,8 @@ func TestEdgeSurface_UnknownHostIs421_ServedHostIs404(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "<html")
 
 	// The API and registry are not there at all on the edge.
+	rec = get(server.router, "gw.example.com", "/api/v1/platform/devices")
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 	rec = get(server.router, "gw.example.com", "/api/v1/devices")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	rec = get(server.router, "gw.example.com", "/v2/")
@@ -156,7 +158,7 @@ func TestEdgeSurface_WithoutACMEIsAPureProxyEdge(t *testing.T) {
 	defer backend.Close()
 	vhost := v1.VirtualHost{Hosts: []string{"app.example.com"}, Proxy: &v1.ProxyConfig{Backends: []string{backend.URL}}}
 	server := newSurfaceServer(t, edgeConfig(vhost), &edgeRegistry{acme: nil})
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	for _, tmpl := range walk(t, server.router) {
 		assert.False(t, strings.HasPrefix(tmpl, "/api"), "no ACME service, so no API route at all: %q", tmpl)
@@ -172,9 +174,9 @@ func TestEdgeSurface_WithoutACMEIsAPureProxyEdge(t *testing.T) {
 func TestEdgeSurface_EmptyIsRefused(t *testing.T) {
 	server := newSurfaceServer(t, edgeConfig(), &edgeRegistry{acme: nil})
 	assert.False(t, server.hasVirtualHosts())
-	err := &ErrEdgeSurfaceEmpty{Name: "public"}
-	assert.Contains(t, err.Error(), "public")
-	// buildRoutes would FatalError here; the guard it uses is the pair above.
+	var refused *ErrEdgeSurfaceEmpty
+	require.ErrorAs(t, server.Run(), &refused, "Run returns the refusal before it binds")
+	assert.Contains(t, refused.Error(), "public")
 	empty := []v1.VirtualHost{{Hosts: nil}}
 	server.config.VirtualHosts = &empty
 	assert.False(t, server.hasVirtualHosts())
@@ -194,7 +196,7 @@ func TestVirtualHosts_RegisterBeforePathRoutes(t *testing.T) {
 	vhost := v1.VirtualHost{Hosts: []string{"app.example.com", "*.apps.example.com"}, Proxy: &v1.ProxyConfig{Backends: []string{backend.URL}}}
 
 	server := newSurfaceServer(t, edgeConfig(vhost), &edgeRegistry{acme: &stubACME{}})
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 
 	for _, host := range []string{"app.example.com", "APP.example.com:443", "one.apps.example.com"} {
 		rec := get(server.router, host, "/api/v1/acme/directory")

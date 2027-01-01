@@ -54,6 +54,29 @@ func TestEscapeFilePath(t *testing.T) {
 	}
 }
 
+func TestFileExists(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		path string
+		want bool
+	}{
+		"file":                 {file, true},
+		"directory":            {dir, true},
+		"missing":              {filepath.Join(dir, "missing"), false},
+		"below a regular file": {filepath.Join(file, "child"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := FileExists(tc.path); got != tc.want {
+				t.Errorf("FileExists(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsEmpty_EmptyDirectory(t *testing.T) {
 	// Create a temporary directory
 	tmpDir, err := os.MkdirTemp("", "test-empty-*")

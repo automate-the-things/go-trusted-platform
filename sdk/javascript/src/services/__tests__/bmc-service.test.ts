@@ -147,6 +147,16 @@ describe('BMCService', () => {
     ]);
   });
 
+  it('discoverMACs gets /v1/bmc/{id}/macs and answers every address in order', async () => {
+    const macs = ['00:25:90:aa:bb:01', '00:25:90:aa:bb:02'];
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { macs } });
+
+    const response = await service.discoverMACs(7);
+
+    expect(mockClient.get).toHaveBeenCalledWith('/v1/bmc/7/macs');
+    expect(response.data?.macs).toEqual(macs);
+  });
+
   it('provision posts the request, or an empty body, to /v1/bmc/{id}/provision with retries off', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'pending' } });
 

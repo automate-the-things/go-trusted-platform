@@ -14,7 +14,11 @@
 package netlink
 
 import (
+	"errors"
+	"os"
+
 	vnl "github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 // CreateTAP creates a TAP device with the specified configuration
@@ -26,9 +30,145 @@ func (m *Manager) CreateTAP(config *TAPConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	tapAttrs, err := addTAP(config)
+	if err != nil {
+		return err
+	}
+
+	// The library leaves the queue it opened with the caller. Only one process
+	// at a time can hold it, so QEMU cannot open the TAP before it is closed.
+	// A TAP that does not persist ends with that descriptor and keeps it.
+	created := false
+	defer func() {
+		if created {
+			m.releaseTAPFiles(config, tapAttrs.Fds)
+			return
+		}
+		closeTAPFiles(tapAttrs.Fds)
+	}()
+
+	// Set MTU if specified
+	if config.MTU > 0 {
+		link, err := getOps().LinkByName(config.Name)
+		if err != nil {
+			// Clean up the created interface
+			_ = m.deleteLinkUnsafe(config.Name)
+			return ErrSetupFailed(config.Name, "get link after create", err)
+		}
+
+		if err := getOps().LinkSetMTU(link, config.MTU); err != nil {
+			// Clean up the created interface
+			_ = m.deleteLinkUnsafe(config.Name)
+			return ErrSetupFailed(config.Name, "set MTU", err)
+		}
+	}
+
+	created = true
+	return nil
+}
+
+// CreateTAPWithIndex creates a TAP device as CreateTAP does and returns its
+// interface index. The index is that of the created device, also when another
+// one has taken the name since: it is checked, and the device is set up and on
+// a failure removed, while the queue that created it is open. A multi-queue
+// device leaves no such queue and is refused.
+func (m *Manager) CreateTAPWithIndex(config *TAPConfig) (int, error) {
+	if err := config.Validate(); err != nil {
+		return 0, err
+	}
+	if config.MultiQueue {
+		return 0, ErrCreateFailed(config.Name, errNoTAPQueue)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	tap, err := addTAP(config)
+	if err != nil {
+		return 0, err
+	}
+	if len(tap.Fds) == 0 {
+		return 0, ErrCreateFailed(config.Name, errNoTAPQueue)
+	}
+	if err := setUpNewTAP(tap, config.MTU); err != nil {
+		// The device ends with its queue once it does not persist.
+		err = errors.Join(err, dropTAPPersist(tap.Fds[0]))
+		closeTAPFiles(tap.Fds)
+		return 0, err
+	}
+	m.releaseTAPFiles(config, tap.Fds)
+	return tap.Index, nil
+}
+
+// setUpNewTAP checks that the index the library looked up by name is that of
+// the device of the open queue, and sets the MTU of the device by that index.
+func setUpNewTAP(tap *vnl.Tuntap, mtu int) error {
+	// The queue answers only while its device exists. The device was there
+	// under this name before the look-up, and it still is.
+	name, err := tapQueueName(tap.Fds[0])
+	if err != nil {
+		return ErrSetupFailed(tap.Name, "identify the device", err)
+	}
+	if name != tap.Name || tap.Index <= 0 {
+		return ErrSetupFailed(tap.Name, "identify the device", errNoLinkIndex)
+	}
+	if mtu > 0 {
+		link := &vnl.Device{LinkAttrs: vnl.LinkAttrs{Index: tap.Index, Name: tap.Name}}
+		if err := getOps().LinkSetMTU(link, mtu); err != nil {
+			return ErrSetupFailed(tap.Name, "set MTU", err)
+		}
+	}
+	return nil
+}
+
+// tapQueueName returns the name of the device an open queue belongs to. The
+// kernel refuses once that device is deleted. Tests replace it.
+var tapQueueName = func(queue *os.File) (name string, err error) {
+	err = controlTAPQueue(queue, func(fd int) error {
+		req, err := unix.NewIfreq("")
+		if err != nil {
+			return err
+		}
+		if err := unix.IoctlIfreq(fd, unix.TUNGETIFF, req); err != nil {
+			return err
+		}
+		name = req.Name()
+		return nil
+	})
+	return name, err
+}
+
+// dropTAPPersist makes the device of an open queue end with its last queue.
+// Tests replace it.
+var dropTAPPersist = func(queue *os.File) error {
+	return controlTAPQueue(queue, func(fd int) error {
+		err := unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 0)
+		if errors.Is(err, unix.EBADFD) {
+			return nil // the device is gone already
+		}
+		return err
+	})
+}
+
+// controlTAPQueue calls do with the descriptor of an open queue.
+func controlTAPQueue(queue *os.File, do func(fd int) error) error {
+	conn, err := queue.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var doErr error
+	if err := conn.Control(func(fd uintptr) { doErr = do(int(fd)) }); err != nil {
+		return err
+	}
+	return doErr
+}
+
+// addTAP creates the TAP device and returns it with its open queues. The
+// caller holds m.mu.
+func addTAP(config *TAPConfig) (*vnl.Tuntap, error) {
 	// Check if interface already exists
 	if _, err := getOps().LinkByName(config.Name); err == nil {
-		return ErrAlreadyExists(config.Name)
+		return nil, ErrAlreadyExists(config.Name)
 	}
 
 	// Create TAP interface attributes
@@ -54,35 +194,51 @@ func (m *Manager) CreateTAP(config *TAPConfig) error {
 	// Create the TAP device
 	if err := getOps().LinkAdd(&tapAttrs); err != nil {
 		if isPermissionError(err) {
-			return ErrPermission("create TAP device", err)
+			return nil, ErrPermission("create TAP device", err)
 		}
 		if isExistsError(err) {
-			return ErrAlreadyExists(config.Name)
+			return nil, ErrAlreadyExists(config.Name)
 		}
-		return ErrCreateFailed(config.Name, err)
+		return nil, ErrCreateFailed(config.Name, err)
 	}
+	return &tapAttrs, nil
+}
 
-	// Set MTU if specified
-	if config.MTU > 0 {
-		link, err := getOps().LinkByName(config.Name)
-		if err != nil {
-			// Clean up the created interface
-			_ = m.deleteLinkUnsafe(config.Name)
-			return ErrSetupFailed(config.Name, "get link after create", err)
-		}
-
-		if err := getOps().LinkSetMTU(link, config.MTU); err != nil {
-			// Clean up the created interface
-			_ = m.deleteLinkUnsafe(config.Name)
-			return ErrSetupFailed(config.Name, "set MTU", err)
-		}
+// releaseTAPFiles closes the queues of a device that is set up, or keeps them
+// when it does not persist: such a device ends with them. The caller holds
+// m.mu.
+func (m *Manager) releaseTAPFiles(config *TAPConfig, files []*os.File) {
+	if config.Persist {
+		closeTAPFiles(files)
+		return
 	}
+	if m.held == nil {
+		m.held = make(map[string][]*os.File)
+	}
+	m.held[config.Name] = files
+}
 
-	return nil
+// closeTAPFile closes one queue of a TAP device. Tests replace it.
+var closeTAPFile = (*os.File).Close
+
+// closeTAPFiles closes the queues of a TAP device. The descriptors are gone
+// even when Close reports an error, so there is nothing to do about one.
+func closeTAPFiles(files []*os.File) {
+	for _, f := range files {
+		_ = closeTAPFile(f)
+	}
+}
+
+// closeHeld closes the queues kept open for a TAP device that does not
+// persist. The caller holds m.mu.
+func (m *Manager) closeHeld(name string) {
+	closeTAPFiles(m.held[name])
+	delete(m.held, name)
 }
 
 // CreateTAPSimple creates a TAP device with simple parameters
-// This is a convenience wrapper around CreateTAP
+// This is a convenience wrapper around CreateTAP. The device does not persist:
+// it exists until it is deleted or this Manager is no longer in use.
 func (m *Manager) CreateTAPSimple(name string, owner, group uint32) error {
 	config := &TAPConfig{
 		Name:       name,
@@ -99,6 +255,40 @@ func (m *Manager) CreateTAPSimple(name string, owner, group uint32) error {
 func (m *Manager) DeleteTAP(name string) error {
 	return m.DeleteLink(name)
 }
+
+// DeleteTAPByIndex deletes the TAP device that GetTAP reported with this
+// interface index. The kernel is asked by index, so a later device of the same
+// name stays: the answer is then a not-found error.
+func (m *Manager) DeleteTAPByIndex(name string, index int) error {
+	if len(name) == 0 {
+		return ErrInvalidName(name)
+	}
+	if index <= 0 {
+		return ErrDeleteFailed(name, errNoLinkIndex)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := getOps().LinkDel(&vnl.Device{LinkAttrs: vnl.LinkAttrs{Index: index, Name: name}}); err != nil {
+		if isNotFoundError(err) {
+			return ErrNotFound(name)
+		}
+		if isPermissionError(err) {
+			return ErrPermission("delete TAP", err)
+		}
+		return ErrDeleteFailed(name, err)
+	}
+	m.closeHeld(name)
+
+	return nil
+}
+
+// errNoLinkIndex refuses a delete by index that names no device.
+var errNoLinkIndex = errors.New("interface index is required")
+
+// errNoTAPQueue refuses to identify a device that left no open queue.
+var errNoTAPQueue = errors.New("the device has no open queue to identify it")
 
 // GetTAP retrieves information about a TAP device
 func (m *Manager) GetTAP(name string) (*TAPInfo, error) {

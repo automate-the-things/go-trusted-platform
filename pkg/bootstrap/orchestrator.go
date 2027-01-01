@@ -97,6 +97,11 @@ const (
 	// The profile ID is interpolated as the single format argument.
 	bmcEnrollPath = "/api/v1/bmc/%d/enroll"
 
+	// bmcEnrollTimeout bounds one enrollment request. The ceremony replaces
+	// the BMC's certificate and waits for the BMC to restart, which takes
+	// minutes; the control plane allows its reply the same window.
+	bmcEnrollTimeout = 15 * time.Minute
+
 	// bmcBackupDirMode is the permissions used when creating per-node backup
 	// directories under BackupsDir.
 	bmcBackupDirMode = 0700
@@ -915,7 +920,8 @@ func (o *Orchestrator) bmcBootNode(ctx context.Context, node *DiscoveredNode) er
 //  1. Fire the one-shot PXE install boot (bmcBootNode).
 //  2. Wait for the installer to report success via the pxeboot install-log
 //     (the node PXE-boots, installs to disk, then `poweroff`s at S5).
-//  3. Switch the node to persistent disk boot.
+//  3. Set the boot device the node keeps (lastingBootDevice): the disk, or
+//     the network for a node without one.
 //  4. Power the node on from its post-install poweroff (postInstallPowerOn).
 //  5. Wait for the installed platformd health endpoint.
 //
@@ -973,15 +979,16 @@ func (o *Orchestrator) managedPXEProvision(ctx context.Context, node *Discovered
 		slog.String("hostname", node.Hostname),
 		slog.Int("exit_code", logResult.ExitCode))
 
-	// Post-install: persistent disk boot, power on from S5, wait for health.
+	// Post-install: lasting boot device, power on from S5, wait for health.
 	postClient, postErr := o.bmcFactory.NewClient(bmcConfig)
 	if postErr != nil {
 		return ErrBMCReconnect{Hostname: node.Hostname, Operation: "pxe post-install", Cause: postErr}
 	}
 	defer postClient.Close()
 
-	if err := postClient.SetBootDevice(ctx, bmc.BootDeviceDisk, true); err != nil {
-		return ErrBootDeviceSetFailed{Hostname: node.Hostname, Device: string(bmc.BootDeviceDisk), Cause: err}
+	device := lastingBootDevice(&node.NodeConfig)
+	if err := postClient.SetBootDevice(ctx, device, true); err != nil {
+		return ErrBootDeviceSetFailed{Hostname: node.Hostname, Device: string(device), Cause: err}
 	}
 	if err := o.postInstallPowerOn(ctx, postClient, bmcConfig, node.Hostname); err != nil {
 		return err
@@ -994,6 +1001,16 @@ func (o *Orchestrator) managedPXEProvision(ctx context.Context, node *Discovered
 		return nil
 	}
 	return o.awaitPostInstallHealth(ctx, node, healthAddrs, installURL)
+}
+
+// lastingBootDevice is the boot device a node keeps once it is provisioned:
+// the network for a node with no local disk, which needs the boot server at
+// every start, and the disk for any other node.
+func lastingBootDevice(node *NodeConfig) bmc.BootDevice {
+	if node.IsDiskless() {
+		return bmc.BootDevicePXE
+	}
+	return bmc.BootDeviceDisk
 }
 
 // seedTemplatesWithSeeder creates a seeder and runs it against the first
@@ -1175,7 +1192,8 @@ type enrollResponse struct {
 // doEnrollRequest posts to POST /api/v1/bmc/{profileID}/enroll on the
 // control plane using the seeder's HTTP client (same TLS trust as seed phase).
 // An empty JSON object is sent as the request body so profile defaults drive
-// the ceremony.
+// the ceremony. The request gets its own timeout: the seeder client's is meant
+// for short calls, and ending the request early cancels the ceremony.
 func (o *Orchestrator) doEnrollRequest(ctx context.Context, client *http.Client, controlAddr string, profileID uint64) (*enrollResponse, error) {
 	url := fmt.Sprintf("https://"+controlAddr+bmcEnrollPath, profileID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
@@ -1184,7 +1202,9 @@ func (o *Orchestrator) doEnrollRequest(ctx context.Context, client *http.Client,
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := client.Do(req)
+	enrollClient := *client
+	enrollClient.Timeout = bmcEnrollTimeout
+	resp, err := enrollClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1631,6 +1651,7 @@ func toDiscoveredNodeInfos(nodes []DiscoveredNode) []container.DiscoveredNodeInf
 			Architecture: nodes[i].IPXEArchitecture(),
 			MediaSet:     nodes[i].MediaSet(),
 			BootModel:    nodes[i].EffectiveBootModel(),
+			StateVolume:  nodes[i].manifestStateVolume(),
 		}
 	}
 	return infos

@@ -98,9 +98,12 @@ The first payload byte selects the operation. Full constant list in
 | `0x10` | `SubOpTPM2VerifyQuote` | `0x21` | `SubOpTPM2ActivateCred` |
 | `0x11` | `SubOpTPM2ReadPCRs` | `0x22` | `SubOpTPM2Certify` |
 
-`0x1D` never reaches the TPM2 handler: `QUICServiceHandler.handleTPM2Category`
-intercepts it and routes to the IDevID service, because LDevID issuance is
-CA-backed.
+`0x23` is `SubOpTPM2IDevIDChain`.
+
+`0x1D` and `0x23` never reach the TPM2 handler:
+`QUICServiceHandler.handleTPM2Category` intercepts them and routes to the IDevID
+service, because LDevID issuance is CA-backed and the chain is checked against
+the platform's trust anchors.
 
 ---
 
@@ -451,8 +454,8 @@ otherwise the local EK is used with `ak_name`.
 
 ## 8. Device identity — IDevID, IAK, LDevID
 
-REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
-`0x99` category.
+REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, except
+where the table names a `0x99` sub-opcode.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
@@ -463,6 +466,7 @@ REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
 | IDevID CSR | `POST /api/v1/idevid/csr` | `CreateIDevIDCSR` | `0x59`, also `0x99` · `0x1C` | `idevid_csr` | ✅ |
 | Install IDevID certificate | `POST /api/v1/idevid/certificate` | `InstallIDevIDCertificate` | `0x5A` | `idevid_install_cert` | ✅ |
 | Get IDevID certificate | `GET /api/v1/idevid/certificate` | `GetIDevIDCertificate` | `0x5B` | `idevid_get_cert` | ✅ |
+| Get IDevID certificate chain | `GET /api/v1/idevid/chain` | `GetIDevIDChain` | `0x99` · `0x23` | `idevid_get_chain` | ✅ |
 | Delete IDevID certificate | `DELETE /api/v1/idevid/certificate` | `DeleteIDevIDCertificate` | `0x7A` | `idevid_delete_cert` | ✅ |
 | Get IDevID public key | `GET /api/v1/idevid/info` (`keyInfo.publicKeyPem`) | `GetIDevIDInfo` | `0x99` · `0x1F`, also `0x57` | `idevid_info` | ✅ |
 | **List expiring IDevIDs** | `GET /api/v1/idevid/expiring` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
@@ -477,6 +481,29 @@ REST base path `/api/v1/idevid`. QUIC uses **top-level** opcodes here, not the
 | Create LDevID | `POST /api/v1/idevid/ldevid` | `CreateLDevID` | `0x99` · `0x1D` | `idevid_create_ldevid` | ✅ |
 | Device attributes | `GET /api/v1/idevid/attributes` | `GetDeviceAttributes` | `0x6D` | `device_attributes` | ✅ |
 | Flush transient contexts | `POST /api/v1/idevid/flush` | `FlushTransientContexts` | `MISSING` | `MISSING` | ✅ |
+
+**`GetIDevIDChain` returns the certificates and the server's verdict.** It needs
+`idevid:read` on every transport. `certificates` starts with the certificate the
+device holds now; each certificate after it is the issuer of the one before. The
+server checks the chain against the platform's trust anchors, so no client does.
+`verdict.status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `IDEVID_CHAIN_STATUS_VALID` | Every certificate is in force and signed by the next, and the root is an anchor of the platform |
+| `IDEVID_CHAIN_STATUS_INVALID` | The chain is complete and a certificate in it fails |
+| `IDEVID_CHAIN_STATUS_INCOMPLETE` | A certificate is missing. The answer carries the ones that are known, and the chain was not checked |
+
+Unless the chain is valid, `verdict.position` (1 is the device's certificate),
+`verdict.certificate` (its subject) and `verdict.reason` name the certificate
+that fails or is missing. An invalid or incomplete chain is an answer, not an
+error. The call fails with `NOT_FOUND` when the device holds no IDevID
+certificate, and with `FAILED_PRECONDITION` when the daemon has no TPM.
+
+The platform uses the certificates it kept at enrollment or install only while
+they belong to the certificate the device holds. Otherwise the answer is the
+device's certificate alone, `INCOMPLETE`. `idevid_get_chain` takes `include_pem`
+(default `true`).
 
 **The IDevID public key is part of `GetIDevIDInfo`.** Its `key_info` carries
 the persistent handle, the algorithm and `public_key_pem` on REST, gRPC/Unix,
@@ -1994,6 +2021,7 @@ unknown sub-opcode is `0x0B` NotImplemented; a daemon without a TPM answers
 | `0x20` | MakeCred | Create a TPM2_MakeCredential challenge |
 | `0x21` | ActivateCred | Activate a challenge and recover the wrapped secret |
 | `0x22` | Certify | IAK certifies a persistent key (`TPM2CertifyRequest` → `TPM2CertifyResponse`) |
+| `0x23` | IDevIDChain | Get the IDevID certificate chain and its verdict (`GetIDevIDChainRequest` → `GetIDevIDChainResponse`) |
 
 #### PCR Operations
 
@@ -2816,6 +2844,7 @@ gRPC twin's scope; the IAK tools use the `idevid` resource too.
 | `idevid_info` | `GetIDevIDInfo` | `idevid:read` |
 | `idevid_exists` | `HasIDevID` | `idevid:read` |
 | `idevid_get_cert` | `GetIDevIDCertificate` | `idevid:read` |
+| `idevid_get_chain` | `GetIDevIDChain` | `idevid:read` |
 | `idevid_generate` | `GenerateIDevID` | `idevid:write` |
 | `idevid_csr` | `CreateIDevIDCSR` | `idevid:write` |
 | `idevid_install_cert` | `InstallIDevIDCertificate` | `idevid:write` |

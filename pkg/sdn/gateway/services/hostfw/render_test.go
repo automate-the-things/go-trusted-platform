@@ -227,8 +227,7 @@ func TestRender_VIPDenyDeduplicatesAddresses(t *testing.T) {
 	assert.Len(t, rendered.Rules, 7, "6 base rules plus 1 VIP deny")
 }
 
-// TestRender_VIPDenyLinkLocalKeepsItsInterface pins ruling 673 (Codex #1716
-// round 5): an IPv6 link-local VIP is scoped to its link, so fe80::1 held
+// TestRender_VIPDenyLinkLocalKeepsItsInterface (Codex #1716 round 5): an IPv6 link-local VIP is scoped to its link, so fe80::1 held
 // accept-mode off on br-int must not drop fe80::1 traffic on eth1. Each
 // link-local deny matches its own interface and dedups per interface.
 func TestRender_VIPDenyLinkLocalKeepsItsInterface(t *testing.T) {

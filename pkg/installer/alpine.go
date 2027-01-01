@@ -404,8 +404,8 @@ func (ai *alpineInstaller) InstallBase(ctx context.Context, rootPath string) err
 		ai.logger.Info("[ALPINE] Adding FIDO2 packages for security key support")
 		packages = append(packages,
 			"libfido2",  // FIDO2 library
-			"fido2",     // FIDO2 command-line tools (fido2-token, fido2-cred, fido2-assert)
-			"coreutils", // Required for FIDO2 enrollment scripts (base64, etc.)
+			"fido2",     // FIDO2 command-line tools (fido2-token, fido2-cred)
+			"coreutils", // GNU userland; pkg/iso prefetches the same list
 		)
 	}
 
@@ -539,7 +539,9 @@ func (ai *alpineInstaller) ConfigureSystem(ctx context.Context, rootPath string,
 	if diskInfo.MappedDevice != "" {
 		ai.logger.Debug("[ALPINE] Creating /etc/crypttab")
 
-		crypttabLine := fmt.Sprintf("cryptroot %s none luks\n", diskInfo.RootPartition)
+		// The name the disk setup opened the volume with, which fstab and the
+		// kernel command line use too (disk.encryption.mapped_name).
+		crypttabLine := fmt.Sprintf("%s %s none luks\n", filepath.Base(diskInfo.MappedDevice), diskInfo.RootPartition)
 		crypttabPath := filepath.Join(rootPath, "etc", "crypttab")
 		if err := os.WriteFile(crypttabPath, []byte(crypttabLine), 0644); err != nil {
 			return ErrOSInstall("failed to write crypttab", err)
@@ -981,6 +983,10 @@ type openRCService struct {
 // services whose packages are installed only on some nodes (ssh, OVS, the
 // overlay's IPsec services).
 //
+// modules loads what /etc/modules names (configureKernelModules). OpenRC's
+// package puts it in no runlevel and no service of this list needs it, so
+// without its entry the file is never read.
+//
 // The OVS trio goes into the boot runlevel: ovs-modules loads the openvswitch
 // kernel module, ovsdb-server serves the OVSDB socket platformd talks to in
 // initSDN, and ovs-vswitchd is the dataplane, so the bridge is up before the
@@ -991,6 +997,7 @@ type openRCService struct {
 // VICI socket exists after every boot. charon needs xkms-p11-kit, its key
 // store, and platformd starts after charon.
 var openRCServices = []openRCService{
+	{name: "modules", runlevel: "boot"},
 	{name: "ovs-modules", runlevel: "boot"},
 	{name: "ovsdb-server", runlevel: "boot"},
 	{name: "ovs-vswitchd", runlevel: "boot"},
@@ -1091,22 +1098,29 @@ tty6::respawn:/sbin/getty 38400 tty6
 	return nil
 }
 
-// configureKernelModules writes /etc/modules with kernel modules to load at boot.
-// This is required for bare metal servers where NIC drivers (igb, ixgbe,
-// mlx5_core) are kernel modules that must be explicitly loaded.
+// defaultKernelModules are the modules every installed node loads at boot,
+// whatever its configuration names.
+//
+// The network drivers are modules in Alpine's kernels and carry the network of
+// Intel, Mellanox ConnectX (mlx5_core) and Broadcom NetXtreme-E (bnxt_en) based
+// servers.
+//
+// fuse gives the node /dev/fuse, through which the mount client serves a share.
+// It is a module in Alpine's kernels and built into the platform's own, where
+// modprobe finds the name in modules.builtin and has nothing to load.
+var defaultKernelModules = []string{"igb", "ixgbe", "e1000e", "i40e", "mlx5_core", "bnxt_en", "fuse"}
+
+// configureKernelModules writes /etc/modules, the kernel modules the installed
+// node's OpenRC modules service loads at boot: the configured ones and
+// defaultKernelModules, each named once.
 func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 	modules := ai.config.KernelModules
 
-	// Always include common bare metal NIC drivers for x86_64.
-	// These are kernel modules in Alpine (not built-in) and are
-	// required for networking on Intel, Mellanox ConnectX (mlx5_core)
-	// and Broadcom NetXtreme-E (bnxt_en) based servers.
-	defaultModules := []string{"igb", "ixgbe", "e1000e", "i40e", "mlx5_core", "bnxt_en"}
 	seen := make(map[string]bool)
 	for _, m := range modules {
 		seen[m] = true
 	}
-	for _, m := range defaultModules {
+	for _, m := range defaultKernelModules {
 		if !seen[m] {
 			modules = append(modules, m)
 		}
@@ -1135,8 +1149,18 @@ func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 		content.WriteString("\n")
 	}
 
+	// A module is present only when a line names it: "igbvf" is not "igb", and
+	// a comment loads nothing.
+	present := make(map[string]bool)
+	for _, line := range strings.Split(existing, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && !strings.HasPrefix(fields[0], "#") {
+			present[fields[0]] = true
+		}
+	}
+
 	for _, mod := range modules {
-		if !strings.Contains(existing, mod) {
+		if !present[mod] {
+			present[mod] = true
 			content.WriteString(mod)
 			content.WriteString("\n")
 			ai.logger.Info("[ALPINE] Added kernel module", "module", mod)
@@ -2115,7 +2139,8 @@ func (ai *alpineInstaller) configureDNSWithDnsmasq(ctx context.Context, rootPath
 	if ai.hasPreFetchedPackages() {
 		dnsmasqArgs = append(dnsmasqArgs, "--allow-untrusted")
 	}
-	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq")
+	// dnsmasq-openrc carries the init script rc-update enables below.
+	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq", "dnsmasq-openrc")
 	cmd := exec.CommandContext(ctx, "chroot", dnsmasqArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		ai.logger.Errorf("[ALPINE] Failed to install dnsmasq: output=%s, error=%v", string(output), err)
@@ -2208,6 +2233,12 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 		config.WriteString("    hostname $(hostname)\n")
 
 	case InterfaceTypeStatic:
+		// Validation accepts an IPv6-only static interface: it has no IPv4
+		// address to write, and its address is in the inet6 stanza below.
+		if iface.IPv4Address == "" {
+			fmt.Fprintf(&config, "iface %s inet manual\n", iface.Name)
+			break
+		}
 		fmt.Fprintf(&config, "iface %s inet static\n", iface.Name)
 
 		// Handle CIDR notation or separate netmask
@@ -2280,7 +2311,7 @@ func (ai *alpineInstaller) generateInterfaceConfig(iface *InterfaceConfig) strin
 // race ovs-vswitchd for the bridge name. Member interfaces still get
 // their "manual" stanzas so they come up cleanly for OVS to claim.
 //
-// For Type=linux (or unset, for legacy configs), we emit the
+// An unset Type means ovs. For Type=linux, we emit the
 // traditional bridge-utils /etc/network/interfaces stanza.
 func (ai *alpineInstaller) generateBridgeConfig(br *BridgeConfig) string {
 	var config strings.Builder
@@ -2495,8 +2526,9 @@ func (ai *alpineInstaller) generateVLANConfig(vlan *VLANConfig, plan *netplan.Pl
 	return config.String(), nil
 }
 
-// installNetworkPackages installs required packages for advanced networking
-func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+// networkPackages lists, without duplicates, the packages the network
+// configuration needs on the installed system.
+func networkPackages(netConfig *NetworkConfig) []string {
 	var packages []string
 
 	// Always install ifupdown-ng. busybox's built-in /sbin/ifup cannot
@@ -2509,7 +2541,8 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 	// Check if we need bridge utilities
 	if len(netConfig.Bridges) > 0 {
 		for _, br := range netConfig.Bridges {
-			if br.Type == BridgeTypeOVS {
+			// The interfaces file defaults a bridge without a type to OVS.
+			if br.Type == "" || br.Type == BridgeTypeOVS {
 				packages = append(packages, "openvswitch")
 			} else {
 				packages = append(packages, "bridge")
@@ -2535,10 +2568,6 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 		packages = append(packages, "nftables")
 	}
 
-	if len(packages) == 0 {
-		return nil
-	}
-
 	// Deduplicate packages
 	seen := make(map[string]bool)
 	unique := []string{}
@@ -2548,14 +2577,19 @@ func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath 
 			unique = append(unique, pkg)
 		}
 	}
+	return unique
+}
 
-	ai.logger.Info("[ALPINE] Installing network packages", "packages", unique)
+// installNetworkPackages installs required packages for advanced networking
+func (ai *alpineInstaller) installNetworkPackages(ctx context.Context, rootPath string, netConfig *NetworkConfig) error {
+	packages := networkPackages(netConfig)
+	ai.logger.Info("[ALPINE] Installing network packages", "packages", packages)
 
 	args := []string{rootPath, "apk", "add", "--no-cache"}
 	if ai.hasPreFetchedPackages() {
 		args = append(args, "--allow-untrusted")
 	}
-	args = append(args, unique...)
+	args = append(args, packages...)
 
 	cmd := exec.CommandContext(ctx, "chroot", args...)
 	output, err := cmd.CombinedOutput()

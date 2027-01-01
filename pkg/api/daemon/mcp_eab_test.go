@@ -272,8 +272,9 @@ var (
 
 func newEABProvider(svc EABServicer, del EABDeliveryServicer) *MCPServiceProvider {
 	return NewMCPServiceProvider(&MCPServiceProviderConfig{
-		EABService:  svc,
-		EABDelivery: del,
+		EABService:       svc,
+		EABDelivery:      del,
+		PlatformTenantID: "system",
 	})
 }
 
@@ -290,7 +291,7 @@ func TestEAB_NotConfigured(t *testing.T) {
 		}},
 		{"get", func() (interface{}, error) { return p.EABGetCredential(ctx, 1) }},
 		{"get_by_key_id", func() (interface{}, error) { return p.EABGetCredentialByKeyID(ctx, "k") }},
-		{"list", func() (interface{}, error) { return p.EABListCredentials(ctx, mcp.EABListParams{TenantID: "t"}) }},
+		{"list", func() (interface{}, error) { return p.EABListCredentials(ctx, mcp.EABListParams{TenantID: "system"}) }},
 		{"revoke", func() (interface{}, error) { return p.EABRevokeCredential(ctx, 1, 0) }},
 		{"validate", func() (interface{}, error) { return p.EABValidateCredential(ctx, "k", "AAECAwQF") }},
 		{"delete", func() (interface{}, error) { return p.EABDeleteCredential(ctx, 1) }},
@@ -429,7 +430,7 @@ func TestEAB_CreateCredential_UnboundCallerPermissionDenied(t *testing.T) {
 
 func TestEAB_GetCredential(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	result, err := p.EABGetCredential(operatorContext(), cred.ID)
@@ -457,7 +458,7 @@ func TestEAB_GetCredential_NotFound(t *testing.T) {
 
 func TestEAB_GetCredentialByKeyID(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	result, err := p.EABGetCredentialByKeyID(operatorContext(), cred.KeyID)
@@ -494,21 +495,36 @@ func TestEAB_ListCredentials_ByTenant(t *testing.T) {
 	}
 }
 
-func TestEAB_ListCredentials_AllTenantsViaPage(t *testing.T) {
-	svc := newFakeEABService()
-	ctx := operatorContext()
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "t2"})
-	p := newEABProvider(svc, nil)
+// TestEAB_ListCredentials_NoTenantIsTheCallersTenant: the system tenant and
+// the local operator naming no tenant list the system tenant's credentials
+// and no other tenant's.
+func TestEAB_ListCredentials_NoTenantIsTheCallersTenant(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"system tenant": mcpCallerContext("system"),
+		"operator":      operatorContext(),
+	} {
+		svc := newFakeEABService()
+		own, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+		_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "t2"})
+		p := newEABProvider(svc, nil)
 
-	// Empty tenant + zero profile walks the paginated store.
-	result, err := p.EABListCredentials(ctx, mcp.EABListParams{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	m := result.(map[string]interface{})
-	if m["total"].(int) != 2 {
-		t.Errorf("expected total=2 across tenants, got %v", m["total"])
+		result, err := p.EABListCredentials(ctx, mcp.EABListParams{})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		m := result.(map[string]interface{})
+		if m["total"].(int) != 1 {
+			t.Errorf("%s: total = %v, want 1", name, m["total"])
+		}
+		if m["tenant_id"] != "system" {
+			t.Errorf("%s: tenant_id = %v, want system", name, m["tenant_id"])
+		}
+		if ids := mcpEABListedIDs(t, result); !ids[strconv.FormatUint(own.ID, 10)] {
+			t.Errorf("%s: listed %v, want the system tenant's credential %d", name, ids, own.ID)
+		}
+
+		_, err = p.EABListCredentials(ctx, mcp.EABListParams{TenantID: "t2"})
+		requireMCPEABPermissionDenied(t, name+" list t2", err)
 	}
 }
 
@@ -554,12 +570,13 @@ func TestEAB_ListCredentials_StatusAndPagination(t *testing.T) {
 	}
 }
 
-func TestEAB_ListCredentials_PagePropagatesError(t *testing.T) {
+func TestEAB_ListCredentials_NoTenantPropagatesError(t *testing.T) {
 	svc := newFakeEABService()
-	svc.errPage = errors.New("storage down")
+	svc.errListByTenant = errors.New("storage down")
 	p := newEABProvider(svc, nil)
-	if _, err := p.EABListCredentials(operatorContext(), mcp.EABListParams{}); err == nil {
-		t.Fatal("expected error from page walk")
+	_, err := p.EABListCredentials(operatorContext(), mcp.EABListParams{})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("list with a failing store: err = %v, want Internal", err)
 	}
 }
 
@@ -615,7 +632,7 @@ func TestEAB_ListCredentials_PropagatesError(t *testing.T) {
 
 func TestEAB_RevokeCredential(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	result, err := p.EABRevokeCredential(operatorContext(), cred.ID, 99)
@@ -646,7 +663,7 @@ func TestEAB_RevokeCredential_PropagatesError(t *testing.T) {
 
 func TestEAB_ValidateCredential_HappyPath(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	encoded := base64.RawURLEncoding.EncodeToString(cred.HMACKey)
@@ -666,7 +683,7 @@ func TestEAB_ValidateCredential_HappyPath(t *testing.T) {
 
 func TestEAB_ValidateCredential_StdBase64(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	// Use std base64 (with padding) to confirm fallback decoders work.
@@ -679,7 +696,7 @@ func TestEAB_ValidateCredential_StdBase64(t *testing.T) {
 func TestEAB_ValidateCredential_BadBase64(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
-	_, err := p.EABValidateCredential(context.Background(), "k", "!!!not-base64!!!")
+	_, err := p.EABValidateCredential(operatorContext(), "k", "!!!not-base64!!!")
 	var bad ErrEABInvalidHMACKey
 	if !errors.As(err, &bad) {
 		t.Errorf("expected ErrEABInvalidHMACKey, got %v", err)
@@ -690,7 +707,7 @@ func TestEAB_ValidateCredential_NotFoundReturnsErrorMessage(t *testing.T) {
 	svc := newFakeEABService()
 	p := newEABProvider(svc, nil)
 	encoded := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3})
-	result, err := p.EABValidateCredential(context.Background(), "missing", encoded)
+	result, err := p.EABValidateCredential(operatorContext(), "missing", encoded)
 	// Validation failures should return valid=false, not a Go error.
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -706,7 +723,7 @@ func TestEAB_ValidateCredential_NotFoundReturnsErrorMessage(t *testing.T) {
 
 func TestEAB_DeleteCredential(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	result, err := p.EABDeleteCredential(operatorContext(), cred.ID)
@@ -727,7 +744,7 @@ func TestEAB_DeleteCredential(t *testing.T) {
 
 func TestEAB_MarkCredentialUsed(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 
 	result, err := p.EABMarkCredentialUsed(operatorContext(), cred.ID)
@@ -753,23 +770,39 @@ func TestEAB_CleanupExpiredCredentials(t *testing.T) {
 	svc := newFakeEABService()
 	svc.cleanupCount = 5
 	p := newEABProvider(svc, nil)
+	own, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+	other, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t2"})
+	expireEABCredential(t, own)
+	expireEABCredential(t, other)
 
 	result, err := p.EABCleanupExpiredCredentials(operatorContext(), "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	m := result.(map[string]interface{})
-	if m["deleted_count"].(int) != 5 {
-		t.Errorf("expected deleted_count=5 from the all-tenant cleanup, got %v", m["deleted_count"])
+	if m["deleted_count"].(int) != 1 {
+		t.Errorf("deleted_count = %v, want 1 (the system tenant's expired credential)", m["deleted_count"])
 	}
+	if m["tenant_id"] != "system" {
+		t.Errorf("tenant_id = %v, want system", m["tenant_id"])
+	}
+	if _, kept := svc.byID[own.ID]; kept {
+		t.Error("the system tenant's expired credential is still stored")
+	}
+	requireMCPEABStored(t, svc, other)
+
+	_, err = p.EABCleanupExpiredCredentials(operatorContext(), "t2")
+	requireMCPEABPermissionDenied(t, "cleanup t2", err)
+	requireMCPEABStored(t, svc, other)
 }
 
 func TestEAB_CleanupExpiredCredentials_PropagatesError(t *testing.T) {
 	svc := newFakeEABService()
-	svc.errCleanupExpired = errors.New("storage down")
+	svc.errListByTenant = errors.New("storage down")
 	p := newEABProvider(svc, nil)
-	if _, err := p.EABCleanupExpiredCredentials(operatorContext(), ""); err == nil {
-		t.Fatal("expected error")
+	_, err := p.EABCleanupExpiredCredentials(operatorContext(), "")
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("cleanup with a failing store: err = %v, want Internal", err)
 	}
 }
 
@@ -895,7 +928,7 @@ func TestEAB_ListCleanup_UnboundCallerPermissionDenied(t *testing.T) {
 
 func TestEAB_GetCredentialQRCode_HappyPath(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	del := &fakeEABDelivery{qrPayload: []byte{0x89, 0x50, 0x4e, 0x47}}
 	p := newEABProvider(svc, del)
 
@@ -922,7 +955,7 @@ func TestEAB_GetCredentialQRCode_HappyPath(t *testing.T) {
 
 func TestEAB_GetCredentialQRCode_DeliveryNotConfigured(t *testing.T) {
 	svc := newFakeEABService()
-	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 	_, err := p.EABGetCredentialQRCode(operatorContext(), 1, 256)
 	var notConfigured ErrEABDeliveryNotConfigured
@@ -944,7 +977,7 @@ func TestEAB_GetCredentialQRCode_GetError(t *testing.T) {
 
 func TestEAB_GetCredentialQRCode_DeliveryError(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	del := &fakeEABDelivery{errQR: errors.New("png encode failed")}
 	p := newEABProvider(svc, del)
 	_, err := p.EABGetCredentialQRCode(operatorContext(), cred.ID, 256)
@@ -955,7 +988,7 @@ func TestEAB_GetCredentialQRCode_DeliveryError(t *testing.T) {
 
 func TestEAB_GetEnrollmentURL_NoPath(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	del := &fakeEABDelivery{url: "https://acme.example/enroll?kid=x"}
 	p := newEABProvider(svc, del)
 
@@ -971,7 +1004,7 @@ func TestEAB_GetEnrollmentURL_NoPath(t *testing.T) {
 
 func TestEAB_GetEnrollmentURL_WithPath(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	del := &fakeEABDelivery{urlWithPath: "https://acme.example/custom/path?kid=x"}
 	p := newEABProvider(svc, del)
 
@@ -987,7 +1020,7 @@ func TestEAB_GetEnrollmentURL_WithPath(t *testing.T) {
 
 func TestEAB_GetEnrollmentURL_DeliveryNotConfigured(t *testing.T) {
 	svc := newFakeEABService()
-	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	_, _ = svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p := newEABProvider(svc, nil)
 	_, err := p.EABGetEnrollmentURL(operatorContext(), 1, "")
 	var notConfigured ErrEABDeliveryNotConfigured
@@ -1009,7 +1042,7 @@ func TestEAB_GetEnrollmentURL_GetError(t *testing.T) {
 
 func TestEAB_GetEnrollmentURL_DeliveryError(t *testing.T) {
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	del := &fakeEABDelivery{errURL: errors.New("base url not configured")}
 	p := newEABProvider(svc, del)
 	_, err := p.EABGetEnrollmentURL(operatorContext(), cred.ID, "")
@@ -1026,13 +1059,13 @@ func TestEAB_GetEnrollmentURL_DeliveryError(t *testing.T) {
 }
 
 func TestEAB_SettersInjectAfterConstruction(t *testing.T) {
-	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+	p := NewMCPServiceProvider(&MCPServiceProviderConfig{PlatformTenantID: "system"})
 	if _, err := p.EABGetCredential(operatorContext(), 1); err == nil {
 		t.Fatal("expected ErrEABNotConfigured before SetEABService")
 	}
 
 	svc := newFakeEABService()
-	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(context.Background(), eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	p.SetEABService(svc)
 	if _, err := p.EABGetCredential(operatorContext(), cred.ID); err != nil {
 		t.Errorf("expected success after SetEABService, got %v", err)

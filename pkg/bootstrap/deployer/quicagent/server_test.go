@@ -156,17 +156,26 @@ func TestServeCancelStopsRunningCommand(t *testing.T) {
 	runDone := make(chan runResult, 1)
 	runCtx, cancelRun := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelRun()
+	started := filepath.Join(t.TempDir(), "started")
 	go func() {
-		out, err := c.Run(runCtx, "sleep 300; echo done")
+		out, err := c.Run(runCtx, "touch '"+started+"'; sleep 300; echo done")
 		runDone <- runResult{out: out, err: err}
 	}()
 
-	// Give the agent time to start the shell before cancelling.
-	time.Sleep(500 * time.Millisecond)
-	select {
-	case r := <-runDone:
-		t.Fatalf("Run returned before cancel: out=%q err=%v", r.out, r.err)
-	default:
+	// Cancel once the agent's shell runs the command.
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	startLimit := time.After(30 * time.Second)
+	for running := false; !running; {
+		select {
+		case r := <-runDone:
+			t.Fatalf("Run returned before cancel: out=%q err=%v", r.out, r.err)
+		case <-startLimit:
+			t.Fatal("the agent did not start the command")
+		case <-poll.C:
+			_, err := os.Stat(started)
+			running = err == nil
+		}
 	}
 	cancelServe()
 

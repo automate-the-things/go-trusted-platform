@@ -221,13 +221,13 @@ func TestUplinkManager_Close(t *testing.T) {
 	ispB := UplinkConfig{Name: "isp-b", Interface: "eth7", Table: 102, GatewayV4: "192.0.2.6", Addresses: []string{"192.0.2.4/29"}}
 	require.NoError(t, u.EnsureUplink(context.Background(), ispB))
 	require.NoError(t, u.BindTunnel(context.Background(), "isp-b", "gre-alt", "192.0.2.4", "192.0.2.100"))
-	require.NoError(t, u.Close())
+	require.NoError(t, u.Close(t.Context()))
 	assert.Empty(t, mock.routes)
 	assert.Empty(t, mock.rules)
 
 	mock.routeDelFn = func(*vnl.Route) error { return errors.New("ESRCH") }
 	require.NoError(t, u.EnsureUplink(context.Background(), ispB))
-	assert.Error(t, u.Close(), "a route that would not delete is reported")
+	assert.Error(t, u.Close(t.Context()), "a route that would not delete is reported")
 }
 
 func TestRuleAndConfigEquality(t *testing.T) {
@@ -245,3 +245,15 @@ func TestRuleAndConfigEquality(t *testing.T) {
 }
 
 func mustIP(s string) net.IP { return net.ParseIP(s) }
+
+// A rule that the kernel does not remove is reported, and the uplink's routes
+// are removed all the same.
+func TestUplinkRemoveReportsARuleThatStays(t *testing.T) {
+	mock := uplinkMock()
+	m := newUplinkManagerWithOps(testLogger(), mock)
+	require.NoError(t, m.EnsureUplink(context.Background(), attUplink()))
+	refused := errors.New("operation not permitted")
+	mock.ruleDelFn = func(*vnl.Rule) error { return refused }
+	require.ErrorIs(t, m.RemoveUplink(context.Background(), "isp-a"), refused)
+	assert.Empty(t, mock.routes)
+}

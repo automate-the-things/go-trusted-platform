@@ -41,6 +41,41 @@ const ReasonServiceNotConfigured = "SERVICE_NOT_CONFIGURED"
 // confuses it with an identically named reason from another API.
 const ErrorInfoDomain = "go-trusted-platform"
 
+// ReasonLogPositionGone is the reason of the 400 answered to a log read whose
+// cursor names a part of the log that is no longer kept. The daemon's gRPC
+// services carry it in an ErrorInfo detail of an OutOfRange status, with the
+// oldest position left under MetadataOldestPosition.
+const ReasonLogPositionGone = "LOG_POSITION_GONE"
+
+// MetadataOldestPosition is the key of the oldest position left, in the
+// ErrorInfo metadata and in the details context of the REST body.
+const MetadataOldestPosition = "oldest_position"
+
+// ErrorDetails is the details object of a REST error body.
+type ErrorDetails struct {
+	Context map[string]string `yaml:"context" json:"context"`
+}
+
+// LogPositionGoneResponse is the body of the 400 for a lost log position: the
+// fields of the error envelope, the reason and the oldest position left.
+type LogPositionGoneResponse struct {
+	Code    int          `yaml:"code" json:"code"`
+	Error   string       `yaml:"error" json:"error"`
+	Success bool         `yaml:"success" json:"success"`
+	Reason  string       `yaml:"reason" json:"reason"`
+	Details ErrorDetails `yaml:"details" json:"details"`
+}
+
+// NewLogPositionGoneResponse builds the body for a lost log position.
+func NewLogPositionGoneResponse(oldest, message string) LogPositionGoneResponse {
+	return LogPositionGoneResponse{
+		Code:    http.StatusBadRequest,
+		Error:   message,
+		Reason:  ReasonLogPositionGone,
+		Details: ErrorDetails{Context: map[string]string{MetadataOldestPosition: oldest}},
+	}
+}
+
 // ServiceUnavailableResponse is the body written for a request that
 // lands on a dark surface. It mirrors the platform error envelope's
 // leading fields (code/error/success) and adds the two machine-readable

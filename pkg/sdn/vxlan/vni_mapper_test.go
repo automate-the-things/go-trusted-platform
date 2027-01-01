@@ -483,3 +483,39 @@ func TestVNIMapper_Concurrency(t *testing.T) {
 
 	assert.Equal(t, 0, mapper.Count())
 }
+
+func TestVNIMapper_VLANToVNIDefaultMappingBounds(t *testing.T) {
+	// A base this close to the 24-bit ceiling leaves room for VLANs 0..10 only.
+	mapper := NewVNIMapper(VNIMappingConfig{BaseVNI: MaxVNI - 10, MaxVLAN: 4094})
+
+	tests := map[string]struct {
+		vlan    uint16
+		want    VNI
+		wantErr error
+	}{
+		"lowest VLAN":            {vlan: 0, want: MaxVNI - 10},
+		"lands on the ceiling":   {vlan: 10, want: MaxVNI},
+		"one past the ceiling":   {vlan: 11, wantErr: ErrVNIOutOfRange},
+		"far past the ceiling":   {vlan: 4094, wantErr: ErrVNIOutOfRange},
+		"VLAN above the maximum": {vlan: 4095, wantErr: ErrVLANOutOfRange},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := mapper.VLANToVNI(tc.vlan)
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr)
+				assert.Zero(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("an explicit mapping overrides an overflowing default", func(t *testing.T) {
+		require.NoError(t, mapper.RegisterMapping(11, VNI(5000)))
+		got, err := mapper.VLANToVNI(11)
+		require.NoError(t, err)
+		assert.Equal(t, VNI(5000), got)
+	})
+}

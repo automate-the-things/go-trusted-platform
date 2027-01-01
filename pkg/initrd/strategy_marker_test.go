@@ -117,3 +117,54 @@ func TestStrategyChain_UnwritableMarkerDoesNotFailTheUnlock(t *testing.T) {
 	assert.NoError(t, chain.Execute(context.Background(), &luks.VolumeConfig{}),
 		"an unwritable marker must not fail an unlock that already succeeded")
 }
+
+func TestCov964aRecordWinner(t *testing.T) {
+	logger := logging.DefaultLogger()
+
+	t.Run("writes marker", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "run", "unlock-strategy")
+		chain := NewStrategyChain(logger)
+		chain.SetMarkerPath(marker)
+		chain.recordWinner("TPM-PCR")
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("marker not written: %v", err)
+		}
+		if string(data) != "TPM-PCR\n" {
+			t.Errorf("marker = %q, want %q", data, "TPM-PCR\n")
+		}
+	})
+
+	t.Run("parent is a regular file", func(t *testing.T) {
+		file := cov964aRegularFile(t)
+		marker := filepath.Join(file, "sub", "unlock-strategy")
+		chain := NewStrategyChain(logger)
+		chain.SetMarkerPath(marker)
+		chain.recordWinner("TPM-PCR")
+		if _, err := os.Stat(marker); err == nil {
+			t.Error("marker written beneath a regular file")
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != "not a directory" {
+			t.Errorf("regular file changed: %q, %v", data, err)
+		}
+	})
+
+	t.Run("marker path is a directory", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "unlock-strategy")
+		if err := os.Mkdir(marker, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		chain := NewStrategyChain(logger)
+		chain.SetMarkerPath(marker)
+		chain.recordWinner("TPM-PCR")
+		info, err := os.Stat(marker)
+		if err != nil || !info.IsDir() {
+			t.Errorf("marker directory replaced: %v, %v", info, err)
+		}
+		entries, err := os.ReadDir(marker)
+		if err != nil || len(entries) != 0 {
+			t.Errorf("marker directory gained entries: %v, %v", entries, err)
+		}
+	})
+}

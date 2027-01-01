@@ -306,6 +306,15 @@ func (a *UnixAdapter) ListSnapshots(ctx context.Context, vmID string) ([]Snapsho
 	return snapshotSummaries(snapshots), nil
 }
 
+// ReadVMLog reads a VM's log in pages via the Unix socket SDK client.
+func (a *UnixAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	entries, err := readVMLogPages(ctx, a.client, opts)
+	if err != nil {
+		return nil, ErrUnixRPCFailed{Method: "ReadVMLogs", Err: err}
+	}
+	return entries, nil
+}
+
 // AttestVM generates a VM's vTPM quote via the Unix socket SDK client.
 func (a *UnixAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {
 	resp, err := a.client.AttestVM(ctx, opts.VMID, opts.Nonce, opts.PCRIndices, pb.PCRBank_PCR_BANK_SHA256)

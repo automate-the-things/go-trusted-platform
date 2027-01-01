@@ -18,12 +18,21 @@ package compute_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
@@ -51,6 +60,27 @@ type ErrCLIExecution struct {
 func (e ErrCLIExecution) Error() string {
 	return fmt.Sprintf("compute: CLI execution error [%s]: %s (output: %s)",
 		e.Operation, e.Message, e.Output)
+}
+
+// cliStatusCode finds the gRPC code in the error a command prints.
+var cliStatusCode = regexp.MustCompile(`code = ([A-Za-z]+)`)
+
+// GRPCStatus lets status.Code read the code of a refusal from the text the
+// command prints. An empty VM id never reaches the daemon: the command refuses
+// it as the caller's argument error, the class the daemon answers it with. Any
+// other output without a code is Unknown.
+func (e ErrCLIExecution) GRPCStatus() *status.Status {
+	if match := cliStatusCode.FindStringSubmatch(e.Output); match != nil {
+		for code := codes.Canceled; code <= codes.Unauthenticated; code++ {
+			if code.String() == match[1] {
+				return status.New(code, e.Error())
+			}
+		}
+	}
+	if strings.Contains(e.Output, "VM ID is required") {
+		return status.New(codes.InvalidArgument, e.Error())
+	}
+	return status.New(codes.Unknown, e.Error())
 }
 
 // ErrCLIParse indicates a failure to parse CLI JSON output.
@@ -296,4 +326,85 @@ func (a *CLIAdapter) ListVMs(ctx context.Context, opts ListVMsOptions) (*ListVMs
 		return nil, err
 	}
 	return listVMsResultFromDomain(result), nil
+}
+
+// ReadVMLog reads a VM's whole log via the CLI, which reads it in pages.
+func (a *CLIAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	var result struct {
+		Entries []computesvc.LogEntry `json:"entries"`
+		Count   int                   `json:"count"`
+	}
+	if err := a.runJSON(ctx, "ReadVMLog", &result, "compute", "logs", opts.VMID); err != nil {
+		return nil, err
+	}
+	if result.Count != len(result.Entries) {
+		return nil, ErrCLIParse{
+			Operation: "ReadVMLog",
+			Message:   fmt.Sprintf("count is %d for %d entries", result.Count, len(result.Entries)),
+		}
+	}
+	return result.Entries, nil
+}
+
+// AttestVM generates a VM's vTPM quote via the CLI.
+func (a *CLIAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {
+	args := []string{"compute", "attest", opts.VMID, "--nonce", hex.EncodeToString(opts.Nonce)}
+	if len(opts.PCRIndices) > 0 {
+		indices := make([]string, len(opts.PCRIndices))
+		for i, index := range opts.PCRIndices {
+			indices[i] = fmt.Sprint(index)
+		}
+		args = append(args, "--pcrs", strings.Join(indices, ","))
+	}
+
+	output, err := a.runCommand(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	evidence := &pb.AttestVMResponse{}
+	if err := protojson.Unmarshal(output, evidence); err != nil {
+		return nil, ErrCLIParse{Operation: "AttestVM", Message: err.Error()}
+	}
+	return vmQuote(evidence), nil
+}
+
+// VerifyVMAttestation verifies VM quote evidence via the CLI, which reads it
+// from a file. The command fails when the evidence is not verified; that is a
+// verdict, not an error, when it printed the server's reply.
+func (a *CLIAdapter) VerifyVMAttestation(ctx context.Context, opts VerifyVMAttestationOptions) (bool, error) {
+	evidence, err := protojson.Marshal(&pb.AttestVMResponse{
+		Quote:              opts.Quote,
+		Signature:          opts.Signature,
+		SignatureAlgorithm: opts.SignatureAlgorithm,
+	})
+	if err != nil {
+		return false, err
+	}
+	dir, err := os.MkdirTemp("", "vm-evidence-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "evidence.json")
+	if err := os.WriteFile(path, evidence, 0o600); err != nil {
+		return false, err
+	}
+
+	var verdict struct {
+		Verified *bool `json:"verified"`
+	}
+	output, err := a.runCommand(ctx, "compute", "verify-attestation", opts.VMID,
+		"--evidence", path, "--nonce", hex.EncodeToString(opts.Nonce))
+	if err != nil {
+		var cliErr ErrCLIExecution
+		if errors.As(err, &cliErr) &&
+			json.NewDecoder(strings.NewReader(cliErr.Output)).Decode(&verdict) == nil && verdict.Verified != nil {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := json.Unmarshal(output, &verdict); err != nil {
+		return false, ErrCLIParse{Operation: "VerifyVMAttestation", Message: err.Error()}
+	}
+	return verdict.Verified != nil && *verdict.Verified, nil
 }

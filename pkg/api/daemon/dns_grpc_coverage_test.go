@@ -74,7 +74,7 @@ func TestDNSServiceServer_DeleteRecord_NonExistentRecord(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "existing", Value: "192.168.1.1", TTL: 3600},
+				{Name: "existing", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -99,7 +99,7 @@ func TestDNSServiceServer_DeleteRecord_UnspecifiedType(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -127,11 +127,11 @@ func TestDNSServiceServer_UpdateRecord_ZoneNotFound(t *testing.T) {
 		ZoneName: "nonexistent.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1"}},
 		},
 		NewRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.2"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.2"}},
 		},
 	}
 
@@ -152,11 +152,11 @@ func TestDNSServiceServer_UpdateRecord_ZoneError(t *testing.T) {
 		ZoneName: "example.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1"}},
 		},
 		NewRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.2"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.2"}},
 		},
 	}
 
@@ -176,7 +176,7 @@ func TestDNSServiceServer_UpdateRecord_MissingNewRecord(t *testing.T) {
 		ZoneName: "example.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1"}},
 		},
 	}
 
@@ -196,7 +196,7 @@ func TestDNSServiceServer_UpdateRecord_InvalidNewRecordType(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -206,7 +206,7 @@ func TestDNSServiceServer_UpdateRecord_InvalidNewRecordType(t *testing.T) {
 		ZoneName: "example.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1"}},
 		},
 		NewRecord: &platformv1.Record{
 			Type: platformv1.RecordType_RECORD_TYPE_UNSPECIFIED,
@@ -228,7 +228,7 @@ func TestDNSServiceServer_UpdateRecord_SaveError(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -239,11 +239,11 @@ func TestDNSServiceServer_UpdateRecord_SaveError(t *testing.T) {
 		ZoneName: "example.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1"}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1"}},
 		},
 		NewRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.2", Ttl: 7200}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.2", Ttl: 7200}},
 		},
 	}
 
@@ -399,7 +399,7 @@ func TestDNSServiceServer_UpdateRecord_NilRecordData(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -485,7 +485,7 @@ func TestDNSServiceServer_ListRecords_FilterBySpecificType(t *testing.T) {
 		ID:   1,
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
-			ARecords:    []*entities.ARecord{{Name: "www", Value: "192.168.1.1"}},
+			ARecords:    []*entities.ARecord{{Name: "www", Value: "192.0.2.1"}},
 			AAAARecords: []*entities.AAAARecord{{Name: "www", Value: "::1"}},
 			TXTRecords:  []*entities.TXTRecord{{Name: "@", Value: "v=spf1"}},
 		},
@@ -525,9 +525,9 @@ func TestDNSServiceServer_ListRecords_MultipleRecordsSameType(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
-				{Name: "mail", Value: "192.168.1.2", TTL: 3600},
-				{Name: "ftp", Value: "192.168.1.3", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
+				{Name: "mail", Value: "192.0.2.2", TTL: 3600},
+				{Name: "ftp", Value: "192.0.2.3", TTL: 3600},
 			},
 		},
 	}

@@ -16,6 +16,7 @@ package ipc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/netip"
 	"os"
@@ -215,8 +216,8 @@ func TestServices_AProcessHostingNoneRefusesNotActive(t *testing.T) {
 	_, checks[PerfService] = client.Conntrack(ctx, 0)
 	for service, err := range checks {
 		var notActive *gateway.ErrServiceNotActive
-		if !errors.As(err, &notActive) || notActive.Service != service {
-			t.Errorf("%s err = %v, want *gateway.ErrServiceNotActive{%s}", service, err, service)
+		if !errors.As(err, &notActive) || notActive.Service != service || !notActive.NotConfigured {
+			t.Errorf("%s err = %#v, want *gateway.ErrServiceNotActive{%s}, not configured", service, err, service)
 		}
 	}
 }
@@ -264,6 +265,9 @@ func TestServices_AnUnreachableChildIsServiceNotActive(t *testing.T) {
 	var notActive *gateway.ErrServiceNotActive
 	if !errors.As(err, &notActive) || notActive.Service != gateway.ServiceLoadBalancer {
 		t.Fatalf("LBStatus err = %v, want it to read as the load balancer not active", err)
+	}
+	if notActive.NotConfigured {
+		t.Fatal("an unreachable child reads as one without a load balancer")
 	}
 }
 
@@ -328,6 +332,14 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 		}
 	}
 
+	for _, notConfigured := range []bool{false, true} {
+		sent := &gateway.ErrServiceNotActive{Service: gateway.ServiceNAT64, NotConfigured: notConfigured}
+		var got *gateway.ErrServiceNotActive
+		if !errors.As(errorForRefusal(refusalFor(sent)), &got) || *got != *sent {
+			t.Errorf("not active refusal rebuilt as %+v, want %+v", got, sent)
+		}
+	}
+
 	var module *nat64.ErrNAT64ModuleUnavailable
 	if !errors.As(errorForRefusal(refusalFor(cases["module"])), &module) || module.Instance != "gw0" || module.Err.Error() != "modprobe failed" {
 		t.Errorf("module refusal rebuilt as %+v", module)
@@ -339,6 +351,20 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 	for _, s := range sentinelRefusals {
 		if !errors.Is(errorForRefusal(refusalFor(s.err)), s.err) {
 			t.Errorf("sentinel %v did not survive the wire", s.err)
+		}
+	}
+
+	// The table above cannot show a class that has no row in it.
+	for class, sent := range map[ipcv1.ServiceRefusalClass]error{
+		ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY: loadbalancer.ErrBackendFamily,
+		ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE: loadbalancer.ErrBackendInUse,
+	} {
+		refusal := refusalFor(fmt.Errorf("vip tcp/[2001:db8::10]:443: %w", sent))
+		if refusal.GetClass() != class {
+			t.Errorf("%v was sent as class %v, want %v", sent, refusal.GetClass(), class)
+		}
+		if got := errorForRefusal(refusal); !errors.Is(got, sent) {
+			t.Errorf("%v was rebuilt as %v", sent, got)
 		}
 	}
 }

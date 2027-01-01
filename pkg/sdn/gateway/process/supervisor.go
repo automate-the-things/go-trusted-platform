@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -170,6 +171,10 @@ type Supervisor struct {
 	// a file's owner on the host.
 	fchown func(fd, uid, gid int) error
 
+	// claimSocket is claimSocket; replaced in tests whose children run in
+	// the test process.
+	claimSocket func(path string, pid int) error
+
 	// rootCredentials reports the credentials a child that is not
 	// Unprivileged keeps (ensureStateDir); os.Geteuid and os.Getegid,
 	// replaced in tests so none needs root.
@@ -199,12 +204,13 @@ type identifiedChild interface {
 }
 
 // peersOfLocked returns the services proc admits by registered identity:
-// the live processes that follow it, by their children's pidfs identity.
+// the live processes its definition admits, by their children's pidfs
+// identity.
 // s.mu must be held.
 func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
 	peers := make(map[string]peercred.PidfdIdentity)
 	for _, other := range s.processes {
-		if other.def.Follows != proc.def.Name || other.child == nil {
+		if other.child == nil || !slices.Contains(proc.def.Admits, other.def.Name) {
 			continue
 		}
 		ic, ok := other.child.(identifiedChild)
@@ -381,10 +387,11 @@ type withdrawal struct {
 // New builds a supervisor. Nothing is launched until StartService.
 func New(cfg Config) *Supervisor {
 	return &Supervisor{
-		cfg:       cfg.withDefaults(),
-		processes: make(map[string]*supervised),
-		applying:  make(chan struct{}, 1),
-		fchown:    unix.Fchown,
+		cfg:         cfg.withDefaults(),
+		processes:   make(map[string]*supervised),
+		applying:    make(chan struct{}, 1),
+		fchown:      unix.Fchown,
+		claimSocket: claimSocket,
 		rootCredentials: func() (uint32, uint32) {
 			return uint32(os.Geteuid()), uint32(os.Getegid())
 		},
@@ -441,9 +448,8 @@ func (s *Supervisor) StartService(ctx context.Context, service string) error {
 		proc.desired = s.desired
 	}
 	// Claim the launch, or leave it to whoever holds the claim. A caller
-	// that does not launch still waits for the service below: the readiness
-	// poll already tolerates a process mid-launch, so it is the natural
-	// second caller.
+	// that does not launch waits for that launch to have a child, and then
+	// for its service like the claimant.
 	claimed := proc.child == nil && !proc.launching
 	var pending *withdrawal
 	// replacing records a claim over a child that went down unrequested
@@ -506,12 +512,42 @@ func (s *Supervisor) StartService(ctx context.Context, service string) error {
 			s.relaunchFollowers(ctx, proc)
 		}
 		s.relaunchPendingFollower(ctx, proc)
+	} else if err := s.awaitLaunch(ctx, proc); err != nil {
+		s.releaseFailedStart(ctx, proc, service)
+		return err
 	}
 	if err := s.awaitService(ctx, proc, service); err != nil {
 		s.releaseFailedStart(ctx, proc, service)
 		return err
 	}
 	return nil
+}
+
+// awaitLaunch waits, for a caller that joined a launch another caller has
+// claimed, until that launch has published its child or ended. ReadyTimeout
+// bounds how long a launched child has to answer, so it must not run while
+// there is no child yet: the claimant's own wait starts after its launch, and
+// a joining caller whose wait started before it would fail on a slow launch
+// that then succeeds. Nor is proc.failure this launch's outcome before then:
+// it is the reason the previous child went down.
+//
+// The wait has no deadline of its own: the claimant always releases its
+// claim, and ctx ends the wait of a caller that will not wait that long. It
+// must not be called by the claimant, whose claim it waits on.
+func (s *Supervisor) awaitLaunch(ctx context.Context, proc *supervised) error {
+	for {
+		s.mu.Lock()
+		inFlight := proc.launching && proc.child == nil
+		s.mu.Unlock()
+		if !inFlight {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.cfg.Clock.After(readyPollInterval):
+		}
+	}
 }
 
 // releaseFailedStart undoes a StartService that could not bring its service
@@ -623,7 +659,9 @@ func (s *Supervisor) ensureRuntimeDir() error {
 		return &ErrSocketDir{Path: dir, Op: "create", Cause: err}
 	}
 	if s.cfg.SocketGID >= 0 {
-		if err := os.Chown(dir, -1, s.cfg.SocketGID); err != nil {
+		// The directory is the supervisor's own: its owner may replace any
+		// socket in it whatever the sticky bit says.
+		if err := os.Chown(dir, os.Geteuid(), s.cfg.SocketGID); err != nil {
 			// A supervisor without the privilege to chown is a developer
 			// run, not a fleet one; the sockets it creates are its own.
 			s.cfg.Logger.Warn("gatewayd supervisor: setting the control-socket directory group",
@@ -780,6 +818,9 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	s.mu.Unlock()
 	notifyPath := filepath.Join(s.cfg.RuntimeDir, proc.def.Name+".notify")
 	if err := os.Remove(notifyPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := clearClaimedSocket(proc.def, proc.socket); err != nil {
 		return err
 	}
 	notify, err := ListenNotify(notifyPath, 0, s.cfg.SocketGID)
@@ -1785,6 +1826,9 @@ func (s *Supervisor) awaitProcess(ctx context.Context, proc *supervised) error {
 // stopped, and the reason returned.
 func (s *Supervisor) serveLaunched(ctx context.Context, proc *supervised) error {
 	ready := s.awaitProcess(ctx, proc)
+	if ready == nil {
+		ready = s.claimLaunched(proc)
+	}
 	if ready == nil {
 		ready = s.restoreDesired(ctx, proc)
 	}

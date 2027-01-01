@@ -713,7 +713,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
-      max-path-length: 1
+      max-path-length: 1  # one CA, the intermediate, may follow the root
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -797,7 +797,7 @@ certificate-authority:
           - hostmaster@cp.example.com
 
     - # Intermediate Certificate Authority
-      max-path-length-zero: true
+      max-path-length-zero: true  # pathlen 0: this CA issues leaves only
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -897,14 +897,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     rewrite:
     - pattern: "^/test.html$"
       target: /swagger/
@@ -983,14 +978,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     jwt:
       expiration: 60
       issuer: trusted-platform

@@ -16,9 +16,9 @@ package tpmlock
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -55,32 +55,37 @@ func TestAcquire(t *testing.T) {
 		name string
 		run  func(t *testing.T, l *Lock)
 	}{
-		{"serializes holders", func(t *testing.T, l *Lock) {
-			var inflight, maxInflight atomic.Int32
-			var wg sync.WaitGroup
-			for i := 0; i < 8; i++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					release, err := l.Acquire(context.Background())
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					n := inflight.Add(1)
-					for {
-						m := maxInflight.Load()
-						if n <= m || maxInflight.CompareAndSwap(m, n) {
-							break
+		{"serializes holders", func(t *testing.T, _ *Lock) {
+			synctest.Test(t, func(t *testing.T) {
+				// The slot is a channel, which belongs to the bubble that
+				// makes it.
+				l := For(&device{"serialized"})
+				const holders = 8
+				var inflight atomic.Int32
+				leave := make(chan struct{})
+				for range holders {
+					go func() {
+						release, err := l.Acquire(context.Background())
+						if err != nil {
+							t.Error(err)
+							return
 						}
-					}
-					time.Sleep(2 * time.Millisecond)
-					inflight.Add(-1)
-					release()
-				}()
-			}
-			wg.Wait()
-			require.Equal(t, int32(1), maxInflight.Load())
+						inflight.Add(1)
+						<-leave
+						inflight.Add(-1)
+						release()
+					}()
+				}
+				// Wait returns once every caller holds the slot or waits for
+				// it, so a second holder would be seen here.
+				for range holders {
+					synctest.Wait()
+					require.Equal(t, int32(1), inflight.Load())
+					leave <- struct{}{}
+				}
+				synctest.Wait()
+				require.Zero(t, inflight.Load())
+			})
 		}},
 		{"already-canceled ctx", func(t *testing.T, l *Lock) {
 			ctx, cancel := context.WithCancel(context.Background())

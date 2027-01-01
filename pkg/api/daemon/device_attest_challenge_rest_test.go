@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -48,7 +49,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	issue := func(t *testing.T, ctx context.Context) restapi.DeviceAttestChallengeResponse {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+deviceID+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+deviceID+"/attest/challenge", nil)
 		req = req.WithContext(ctx)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -64,7 +65,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+deviceID+"/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+deviceID+"/attest",
 			strings.NewReader(string(raw)))
 		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(ctx)
@@ -105,7 +106,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	t.Run("an unknown device is 404 and gets no challenge", func(t *testing.T) {
 		unknown := itoa(f.device.ID + 1000)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+unknown+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+unknown+"/attest/challenge", nil)
 		req = req.WithContext(tenantA)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -119,5 +120,43 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 			Evidence: f.evidence(t, []byte("caller-chosen-nonce"), goldenPCRs()),
 		})
 		assert.Equal(t, http.StatusBadRequest, code, body)
+	})
+
+	t.Run("an unknown challenge id is 409", func(t *testing.T) {
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, []byte("caller-chosen-nonce"), goldenPCRs()),
+			ChallengeID: "deadbeef",
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+	})
+
+	t.Run("an expired challenge is 409", func(t *testing.T) {
+		ch := issue(t, tenantA)
+		clock = f.now.Add(5*time.Minute + time.Second)
+		t.Cleanup(func() { clock = f.now })
+
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, ch.Nonce, goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+	})
+
+	t.Run("evidence on another nonce is 409 and uses up the challenge", func(t *testing.T) {
+		ch := issue(t, tenantA)
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, []byte("a-replayed-older-nonce"), goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+
+		code, body = attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, ch.Nonce, goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
 	})
 }

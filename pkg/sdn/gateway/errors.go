@@ -174,6 +174,11 @@ func (e *ErrServiceAlreadyActive) Error() string {
 // ErrServiceNotActive is returned when an operation requires a service that is not active.
 type ErrServiceNotActive struct {
 	Service string
+	// NotConfigured reports that the process answering does not have the
+	// service at all, so no retry or restart of it brings the service up.
+	// False is a service that is stopped, failed to start, or could not be
+	// reached.
+	NotConfigured bool
 }
 
 func (e *ErrServiceNotActive) Error() string {
@@ -331,6 +336,42 @@ func (e *ErrShutdownFailed) Unwrap() error {
 type ErrBGPOperationFailed struct {
 	Operation string
 	Cause     error
+}
+
+// ErrBGPNotConfigured is returned by the BGP verbs of a gateway whose
+// configuration has no bgp: section. No retry helps until one is added.
+type ErrBGPNotConfigured struct{}
+
+func (e *ErrBGPNotConfigured) Error() string {
+	return "BGP is not configured on this gateway"
+}
+
+// ErrBGPSpeakerStopped is returned by the BGP verbs of a gateway that has a
+// bgp: section and whose speaker is not running.
+type ErrBGPSpeakerStopped struct {
+	// Reason is why the speaker is down, when the transit service knows.
+	Reason string
+}
+
+func (e *ErrBGPSpeakerStopped) Error() string {
+	if e.Reason != "" {
+		return "the configured BGP speaker is not running: " + e.Reason
+	}
+	return "the configured BGP speaker is not running"
+}
+
+// ErrBGPPrefixReserved refuses a BGP verb on a prefix the anycast service
+// owns: only its originator, gated on attestation and permit, may announce or
+// withdraw it.
+type ErrBGPPrefixReserved struct {
+	// Prefix is the prefix the caller named.
+	Prefix string
+	// Anycast is the configured anycast prefix it conflicts with.
+	Anycast string
+}
+
+func (e *ErrBGPPrefixReserved) Error() string {
+	return "prefix " + e.Prefix + " is reserved: the anycast service owns " + e.Anycast
 }
 
 func (e *ErrBGPOperationFailed) Error() string {

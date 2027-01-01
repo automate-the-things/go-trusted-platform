@@ -111,9 +111,9 @@ func (f *fakeMCPDNS) ListRecords(_ context.Context, in *platformv1.ListRecordsRe
 		return nil, f.listErr
 	}
 	return &platformv1.ListRecordsResponse{Records: []*platformv1.Record{
-		{Type: platformv1.RecordType_RECORD_TYPE_AAAA, Record: &platformv1.Record_Aaaa{Aaaa: &platformv1.AAAARecord{Name: "www", Value: "fd00::1"}}},
-		{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "api", Value: "10.0.0.2"}}},
-		{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "10.0.0.1", Ttl: 300}}},
+		{Type: platformv1.RecordType_RECORD_TYPE_AAAA, Record: &platformv1.Record_Aaaa{Aaaa: &platformv1.AAAARecord{Name: "www", Value: "2001:db8::1"}}},
+		{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "api", Value: "192.0.2.2"}}},
+		{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 300}}},
 	}}, nil
 }
 
@@ -147,20 +147,20 @@ var dnsToolArgs = map[string]map[string]interface{}{
 	"dns_zone_delete": {"name": "example.internal."},
 	"dns_record_create": {
 		"zone_name": "example.internal.",
-		"record":    map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.1", "ttl": 300}},
+		"record":    map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.1", "ttl": 300}},
 	},
 	"dns_record_get":  {"zone_name": "example.internal.", "type": "RECORD_TYPE_A", "name": "www"},
 	"dns_record_list": {"zone_name": "example.internal."},
 	"dns_record_update": {
 		"zone_name":  "example.internal.",
-		"old_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.1"}},
-		"new_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.9"}},
+		"old_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.1"}},
+		"new_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.9"}},
 	},
 	"dns_record_delete":      {"zone_name": "example.internal.", "type": "RECORD_TYPE_A", "name": "www"},
 	"dns_lookup":             {"fqdn": "www.example.internal.", "type": "RECORD_TYPE_A"},
 	"dns_zone_sign":          {"zone_name": "example.internal."},
 	"dns_zone_dnssec_status": {"zone_name": "example.internal."},
-	"dns_register":           {"fqdn": "host1.example.internal.", "ip": "10.0.0.7"},
+	"dns_register":           {"fqdn": "host1.example.internal.", "ip": "192.0.2.7"},
 }
 
 // callDNSTool sends a tools/call through the server, as a client does.
@@ -349,7 +349,7 @@ func TestDNSRecordGet_ReturnsTheRecordOfThatTypeAndName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]interface{}{
 		"type": "RECORD_TYPE_A",
-		"a":    map[string]interface{}{"name": "www", "value": "10.0.0.1", "ttl": float64(300)},
+		"a":    map[string]interface{}{"name": "www", "value": "192.0.2.1", "ttl": float64(300)},
 	}, result)
 	assert.Equal(t, "example.internal.", fake.listed.GetZoneName())
 	assert.Equal(t, platformv1.RecordType_RECORD_TYPE_A, fake.listed.GetType())

@@ -207,3 +207,233 @@ func TestRestoreSnapshot_SnapshotNotFound(t *testing.T) {
 		t.Fatalf("err = %v, want ErrSnapshotNotFound", err)
 	}
 }
+
+func TestCreateSnapshot_Failures(t *testing.T) {
+	ctx := context.Background()
+	if _, err := newTestOrchestrator(t, &fakeEC2{}).CreateSnapshot(ctx, "", "s"); !errors.Is(err, compute.ErrInvalidInstanceID) {
+		t.Fatalf("err = %v, want ErrInvalidInstanceID", err)
+	}
+	_, err := newTestOrchestrator(t, describeFails(errFakeAPI{})).CreateSnapshot(ctx, "i-1", "s")
+	assertAPIError(t, err, "DescribeInstances")
+
+	fake := &fakeEC2{
+		describeInstances: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+			return describeOutput(runningInstance("i-1")), nil
+		},
+		createSnapshot: func(context.Context, *ec2.CreateSnapshotInput) (*ec2.CreateSnapshotOutput, error) {
+			return nil, errFakeAPI{}
+		},
+	}
+	_, err = newTestOrchestrator(t, fake).CreateSnapshot(ctx, "i-1", "s")
+	assertAPIError(t, err, "CreateSnapshot")
+}
+
+func TestCreateSnapshot_ZeroStartTimeDefaultsToNow(t *testing.T) {
+	before := time.Now().UTC()
+	fake := &fakeEC2{
+		describeInstances: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+			return describeOutput(runningInstance("i-1")), nil
+		},
+		createSnapshot: func(context.Context, *ec2.CreateSnapshotInput) (*ec2.CreateSnapshotOutput, error) {
+			return &ec2.CreateSnapshotOutput{SnapshotId: awssdk.String("snap-1"), VolumeSize: awssdk.Int32(2)}, nil
+		},
+	}
+	snap, err := newTestOrchestrator(t, fake).CreateSnapshot(context.Background(), "i-1", "s")
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	if snap.CreatedAt.Before(before) {
+		t.Fatalf("CreatedAt = %v, want now or later than %v", snap.CreatedAt, before)
+	}
+	if snap.SizeBytes != 2*gibiBytes {
+		t.Fatalf("SizeBytes = %d, want 2 GiB", snap.SizeBytes)
+	}
+}
+
+func TestDeleteListSnapshot_Failures(t *testing.T) {
+	ctx := context.Background()
+	o := newTestOrchestrator(t, &fakeEC2{})
+	if err := o.DeleteSnapshot(ctx, "", "s"); !errors.Is(err, compute.ErrInvalidInstanceID) {
+		t.Fatalf("err = %v, want ErrInvalidInstanceID", err)
+	}
+	if err := o.DeleteSnapshot(ctx, "i-1", ""); !errors.Is(err, compute.ErrInvalidSnapshotName) {
+		t.Fatalf("err = %v, want ErrInvalidSnapshotName", err)
+	}
+
+	describeErr := newTestOrchestrator(t, &fakeEC2{describeSnapshots: func(context.Context, *ec2.DescribeSnapshotsInput) (*ec2.DescribeSnapshotsOutput, error) {
+		return nil, errFakeAPI{}
+	}})
+	assertAPIError(t, describeErr.DeleteSnapshot(ctx, "i-1", "s"), "DescribeSnapshots")
+	_, err := describeErr.ListSnapshots(ctx, "i-1")
+	assertAPIError(t, err, "DescribeSnapshots")
+
+	deleteErr := newTestOrchestrator(t, &fakeEC2{
+		describeSnapshots: func(context.Context, *ec2.DescribeSnapshotsInput) (*ec2.DescribeSnapshotsOutput, error) {
+			return &ec2.DescribeSnapshotsOutput{Snapshots: []ec2types.Snapshot{{SnapshotId: awssdk.String("snap-1")}}}, nil
+		},
+		deleteSnapshot: func(context.Context, *ec2.DeleteSnapshotInput) (*ec2.DeleteSnapshotOutput, error) {
+			return nil, errFakeAPI{}
+		},
+	})
+	assertAPIError(t, deleteErr.DeleteSnapshot(ctx, "i-1", "s"), "DeleteSnapshot")
+}
+
+// restoreFake returns a fake on which every RestoreSnapshot step succeeds:
+// the snapshot resolves, the instance reports stopped and every volume
+// reports available.
+func restoreFake() *fakeEC2 {
+	stopped := runningInstance("i-1")
+	stopped.State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped}
+	return &fakeEC2{
+		describeSnapshots: func(context.Context, *ec2.DescribeSnapshotsInput) (*ec2.DescribeSnapshotsOutput, error) {
+			return &ec2.DescribeSnapshotsOutput{Snapshots: []ec2types.Snapshot{{SnapshotId: awssdk.String("snap-1")}}}, nil
+		},
+		describeInstances: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+			return describeOutput(stopped), nil
+		},
+		describeVolumes: func(context.Context, *ec2.DescribeVolumesInput) (*ec2.DescribeVolumesOutput, error) {
+			return &ec2.DescribeVolumesOutput{Volumes: []ec2types.Volume{{State: ec2types.VolumeStateAvailable}}}, nil
+		},
+		createVolume: func(context.Context, *ec2.CreateVolumeInput) (*ec2.CreateVolumeOutput, error) {
+			return &ec2.CreateVolumeOutput{VolumeId: awssdk.String("vol-new")}, nil
+		},
+	}
+}
+
+func TestRestoreSnapshot_StepFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(f *fakeEC2)
+		op     string
+	}{
+		{"DescribeSnapshots", func(f *fakeEC2) {
+			f.describeSnapshots = func(context.Context, *ec2.DescribeSnapshotsInput) (*ec2.DescribeSnapshotsOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "DescribeSnapshots"},
+		{"DescribeInstances", func(f *fakeEC2) {
+			f.describeInstances = func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "DescribeInstances"},
+		{"StopInstances", func(f *fakeEC2) {
+			f.stopInstances = func(context.Context, *ec2.StopInstancesInput) (*ec2.StopInstancesOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "StopInstances"},
+		{"DetachVolume", func(f *fakeEC2) {
+			f.detachVolume = func(context.Context, *ec2.DetachVolumeInput) (*ec2.DetachVolumeOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "DetachVolume"},
+		{"DescribeVolumes", func(f *fakeEC2) {
+			f.describeVolumes = func(context.Context, *ec2.DescribeVolumesInput) (*ec2.DescribeVolumesOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "DescribeVolumes"},
+		{"CreateVolume", func(f *fakeEC2) {
+			f.createVolume = func(context.Context, *ec2.CreateVolumeInput) (*ec2.CreateVolumeOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "CreateVolume"},
+		{"AttachVolume", func(f *fakeEC2) {
+			f.attachVolume = func(context.Context, *ec2.AttachVolumeInput) (*ec2.AttachVolumeOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "AttachVolume"},
+		{"StartInstances", func(f *fakeEC2) {
+			f.startInstances = func(context.Context, *ec2.StartInstancesInput) (*ec2.StartInstancesOutput, error) {
+				return nil, errFakeAPI{}
+			}
+		}, "StartInstances"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := restoreFake()
+			tc.mutate(fake)
+			err := newTestOrchestrator(t, fake).RestoreSnapshot(context.Background(), "i-1", "s")
+			assertAPIError(t, err, tc.op)
+		})
+	}
+}
+
+func TestRestoreSnapshot_PreconditionFailures(t *testing.T) {
+	ctx := context.Background()
+	o := newTestOrchestrator(t, restoreFake())
+	if err := o.RestoreSnapshot(ctx, "", "s"); !errors.Is(err, compute.ErrInvalidInstanceID) {
+		t.Fatalf("err = %v, want ErrInvalidInstanceID", err)
+	}
+	if err := o.RestoreSnapshot(ctx, "i-1", ""); !errors.Is(err, compute.ErrInvalidSnapshotName) {
+		t.Fatalf("err = %v, want ErrInvalidSnapshotName", err)
+	}
+
+	instanceWith := func(inst ec2types.Instance) *fakeEC2 {
+		f := restoreFake()
+		f.describeInstances = func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error) {
+			return describeOutput(inst), nil
+		}
+		return f
+	}
+	noRoot := runningInstance("i-1")
+	noRoot.BlockDeviceMappings = nil
+	noAZ := runningInstance("i-1")
+	noAZ.Placement = nil
+	for name, inst := range map[string]ec2types.Instance{"no root volume": noRoot, "no availability zone": noAZ} {
+		t.Run(name, func(t *testing.T) {
+			err := newTestOrchestrator(t, instanceWith(inst)).RestoreSnapshot(ctx, "i-1", "s")
+			if !errors.Is(err, ErrCapabilityNotSupported) {
+				t.Fatalf("err = %v, want ErrCapabilityNotSupported", err)
+			}
+		})
+	}
+
+	t.Run("instance never stops", func(t *testing.T) {
+		o := newTestOrchestrator(t, instanceWith(runningInstance("i-1")))
+		o.pollTimeout = 5 * time.Millisecond
+		if err := o.RestoreSnapshot(ctx, "i-1", "s"); !errors.Is(err, ErrWaitTimeout) {
+			t.Fatalf("err = %v, want ErrWaitTimeout", err)
+		}
+	})
+}
+
+func TestPollVolumeUntil(t *testing.T) {
+	inUse := &fakeEC2{describeVolumes: func(context.Context, *ec2.DescribeVolumesInput) (*ec2.DescribeVolumesOutput, error) {
+		return &ec2.DescribeVolumesOutput{Volumes: []ec2types.Volume{{State: ec2types.VolumeStateInUse}}}, nil
+	}}
+
+	t.Run("timeout", func(t *testing.T) {
+		o := newTestOrchestrator(t, inUse)
+		o.pollTimeout = 5 * time.Millisecond
+		if err := o.pollVolumeUntil(context.Background(), "vol-1", ec2types.VolumeStateAvailable); !errors.Is(err, ErrWaitTimeout) {
+			t.Fatalf("err = %v, want ErrWaitTimeout", err)
+		}
+	})
+
+	t.Run("context cancelled", func(t *testing.T) {
+		o := newTestOrchestrator(t, inUse)
+		o.pollInterval = time.Hour
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := o.pollVolumeUntil(ctx, "vol-1", ec2types.VolumeStateAvailable); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("reaches state on a later tick", func(t *testing.T) {
+		calls := 0
+		o := newTestOrchestrator(t, &fakeEC2{describeVolumes: func(context.Context, *ec2.DescribeVolumesInput) (*ec2.DescribeVolumesOutput, error) {
+			calls++
+			state := ec2types.VolumeStateInUse
+			if calls > 1 {
+				state = ec2types.VolumeStateAvailable
+			}
+			return &ec2.DescribeVolumesOutput{Volumes: []ec2types.Volume{{State: state}}}, nil
+		}})
+		if err := o.pollVolumeUntil(context.Background(), "vol-1", ec2types.VolumeStateAvailable); err != nil {
+			t.Fatalf("pollVolumeUntil: %v", err)
+		}
+		if calls < 2 {
+			t.Fatalf("DescribeVolumes calls = %d, want at least 2", calls)
+		}
+	})
+}

@@ -1,0 +1,3 @@
+{"Path": "example.com/tools", "Main": true}
+{"Path": "example.com/mit", "Version": "v1.2.0", "Dir": "testdata/licences/mit"}
+{"Path": "example.com/gpl", "Version": "v3.1.4", "Dir": "testdata/licences/gpl3"}

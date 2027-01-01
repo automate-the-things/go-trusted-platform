@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -196,6 +197,10 @@ type DeviceResponse struct {
 	EKCert     string `json:"ek_cert,omitempty"`
 	EventLog   []byte `json:"event_log,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+	Hostname   string `json:"hostname,omitempty"`
+
+	// NetworkPortID is the network port the device is attached to.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // DeviceListResponse represents a list of devices.
@@ -227,7 +232,7 @@ type DeviceActivateResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// DeviceAttestRequest is the body of POST /api/v1/devices/{id}/attest.
+// DeviceAttestRequest is the body of POST /api/v1/platform/devices/{id}/attest.
 //
 // Evidence is the JSON-encoded device quote evidence every other transport
 // carries (base64 in JSON), so the wire contract does not fork per transport
@@ -237,13 +242,13 @@ type DeviceActivateResponse struct {
 type DeviceAttestRequest struct {
 	Evidence []byte `json:"evidence"`
 	// ChallengeID names a challenge from POST
-	// /api/v1/devices/{id}/attest/challenge (IssueAttestationChallenge);
+	// /api/v1/platform/devices/{id}/attest/challenge (IssueAttestationChallenge);
 	// the evidence must quote that challenge's nonce. It is single use.
 	ChallengeID string `json:"challenge_id,omitempty"`
 }
 
 // DeviceAttestChallengeResponse is the body of POST
-// /api/v1/devices/{id}/attest/challenge: a server-issued, single-use nonce
+// /api/v1/platform/devices/{id}/attest/challenge: a server-issued, single-use nonce
 // the device quotes and sends back with ChallengeID on the attest route.
 // The field names match the pkg/webservice device surface.
 type DeviceAttestChallengeResponse struct {
@@ -285,8 +290,8 @@ type DeviceStateResponse struct {
 	DeviceID      uint64    `json:"device_id"`
 	Serial        string    `json:"serial"`
 	State         string    `json:"state"`
-	LastAttested  time.Time `json:"last_attested,omitempty"`
-	LastHeartbeat time.Time `json:"last_heartbeat,omitempty"`
+	LastAttested  time.Time `json:"last_attested,omitzero"`
+	LastHeartbeat time.Time `json:"last_heartbeat,omitzero"`
 	Timestamp     time.Time `json:"timestamp"`
 }
 
@@ -567,40 +572,40 @@ func NewDeviceHandlers(
 // IMPORTANT: Route order matters in gorilla/mux. More specific static routes
 // must be registered BEFORE parameterized routes to avoid incorrect matching.
 func (h *DeviceHandlers) RegisterRoutes(router *mux.Router) {
-	// Profile CRUD operations - MUST come before /api/v1/devices/{id} routes
+	// Profile CRUD operations - MUST come before /api/v1/platform/devices/{id} routes
 	// because "profiles" would otherwise be captured as an {id}
-	router.HandleFunc("/api/v1/devices/profiles", h.handleCreateProfile).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/devices/profiles", h.handleListProfiles).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/devices/profiles/{id}", h.handleGetProfile).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/devices/profiles/{id}", h.handleUpdateProfile).Methods(http.MethodPut)
-	router.HandleFunc("/api/v1/devices/profiles/{id}", h.handleDeleteProfile).Methods(http.MethodDelete)
+	router.HandleFunc("/api/v1/platform/devices/profiles", h.handleCreateProfile).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/platform/devices/profiles", h.handleListProfiles).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices/profiles/{id}", h.handleGetProfile).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices/profiles/{id}", h.handleUpdateProfile).Methods(http.MethodPut)
+	router.HandleFunc("/api/v1/platform/devices/profiles/{id}", h.handleDeleteProfile).Methods(http.MethodDelete)
 
-	// Device lookup by serial - MUST come before /api/v1/devices/{id} routes
+	// Device lookup by serial - MUST come before /api/v1/platform/devices/{id} routes
 	// because "serial" would otherwise be captured as an {id}
-	router.HandleFunc("/api/v1/devices/serial/{serial}", h.handleGetDeviceBySerial).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices/serial/{serial}", h.handleGetDeviceBySerial).Methods(http.MethodGet)
 
 	// Device CRUD operations (base routes)
-	router.HandleFunc("/api/v1/devices", h.handleRegisterDevice).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/devices", h.handleListDevices).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices", h.handleRegisterDevice).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/platform/devices", h.handleListDevices).Methods(http.MethodGet)
 
 	// Device CRUD operations (parameterized routes) - MUST come after static routes
-	router.HandleFunc("/api/v1/devices/{id}", h.handleGetDevice).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/devices/{id}", h.handleUpdateDevice).Methods(http.MethodPut)
-	router.HandleFunc("/api/v1/devices/{id}", h.handleDeleteDevice).Methods(http.MethodDelete)
+	router.HandleFunc("/api/v1/platform/devices/{id}", h.handleGetDevice).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices/{id}", h.handleUpdateDevice).Methods(http.MethodPut)
+	router.HandleFunc("/api/v1/platform/devices/{id}", h.handleDeleteDevice).Methods(http.MethodDelete)
 
 	// Device operations (sub-resource routes)
-	router.HandleFunc("/api/v1/devices/{id}/activate", h.handleActivateDevice).Methods(http.MethodPost)
-	router.HandleFunc("/api/v1/devices/{id}/state", h.handleGetDeviceState).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/platform/devices/{id}/activate", h.handleActivateDevice).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/platform/devices/{id}/state", h.handleGetDeviceState).Methods(http.MethodGet)
 
 	// Attestation is registered only when the verifier is wired. A route
 	// that answers without a verifier is exactly the defect #403 filed:
 	// the endpoint existed and reported success without verifying anything.
 	if h.attestService != nil {
-		router.HandleFunc("/api/v1/devices/{id}/attest", h.handleAttestDevice).Methods(http.MethodPost)
+		router.HandleFunc("/api/v1/platform/devices/{id}/attest", h.handleAttestDevice).Methods(http.MethodPost)
 		// The challenge route creates single-use server state (a nonce the
 		// next attest call consumes), so it is a POST and needs device:write
 		// like the attest route.
-		router.HandleFunc("/api/v1/devices/{id}/attest/challenge", h.handleIssueAttestationChallenge).Methods(http.MethodPost)
+		router.HandleFunc("/api/v1/platform/devices/{id}/attest/challenge", h.handleIssueAttestationChallenge).Methods(http.MethodPost)
 	}
 
 	h.logger.Info("Device REST routes registered")
@@ -610,7 +615,7 @@ func (h *DeviceHandlers) RegisterRoutes(router *mux.Router) {
 // Device Handlers
 // =============================================================================
 
-// handleRegisterDevice handles POST /api/v1/devices
+// handleRegisterDevice handles POST /api/v1/platform/devices
 func (h *DeviceHandlers) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -638,7 +643,7 @@ func (h *DeviceHandlers) handleRegisterDevice(w http.ResponseWriter, r *http.Req
 	h.writeJSON(w, http.StatusCreated, resp)
 }
 
-// handleListDevices handles GET /api/v1/devices
+// handleListDevices handles GET /api/v1/platform/devices
 func (h *DeviceHandlers) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -676,7 +681,7 @@ func (h *DeviceHandlers) handleListDevices(w http.ResponseWriter, r *http.Reques
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleGetDevice handles GET /api/v1/devices/{id}
+// handleGetDevice handles GET /api/v1/platform/devices/{id}
 func (h *DeviceHandlers) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -709,7 +714,7 @@ func (h *DeviceHandlers) handleGetDevice(w http.ResponseWriter, r *http.Request)
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleUpdateDevice handles PUT /api/v1/devices/{id}
+// handleUpdateDevice handles PUT /api/v1/platform/devices/{id}
 func (h *DeviceHandlers) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -739,29 +744,30 @@ func (h *DeviceHandlers) handleUpdateDevice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Get existing device
-	existing, err := h.deviceService.Get(ctx, id)
-	if err != nil {
+	// The read answers for an unknown device. Its values are not written back:
+	// the service gets the request's fields only and merges them, under its
+	// lock, into the record as it is then.
+	if _, err := h.deviceService.Get(ctx, id); err != nil {
 		h.logger.Error("Failed to get device for update", "id", id, "error", err)
 		h.writeDeviceError(w, "get", err)
 		return
 	}
 
-	applyDevicePatch(existing, req)
-	existing.UpdatedAt = time.Now()
+	updated := &entities.Device{ID: id}
+	applyDevicePatch(updated, req)
 
-	if err := h.deviceService.Update(ctx, existing); err != nil {
+	if err := h.deviceService.Update(ctx, updated); err != nil {
 		h.logger.Error("Failed to update device", "id", id, "error", err)
 		h.writeDeviceError(w, "update", err)
 		return
 	}
 
-	resp := h.deviceToResponse(existing)
-	h.logger.Info("Device updated", "id", existing.ID, "serial", existing.Serial)
+	resp := h.deviceToResponse(updated)
+	h.logger.Info("Device updated", "id", updated.ID, "serial", updated.Serial)
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleDeleteDevice handles DELETE /api/v1/devices/{id}
+// handleDeleteDevice handles DELETE /api/v1/platform/devices/{id}
 func (h *DeviceHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -808,7 +814,7 @@ func (h *DeviceHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reque
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleActivateDevice handles POST /api/v1/devices/{id}/activate
+// handleActivateDevice handles POST /api/v1/platform/devices/{id}/activate
 func (h *DeviceHandlers) handleActivateDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -901,7 +907,7 @@ func (h *DeviceHandlers) handleActivateDevice(w http.ResponseWriter, r *http.Req
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleAttestDevice handles POST /api/v1/devices/{id}/attest.
+// handleAttestDevice handles POST /api/v1/platform/devices/{id}/attest.
 //
 // The handler binds HTTP and nothing else: the verdict comes from the
 // in-process DeviceService implementation, which is the platform's single
@@ -968,7 +974,7 @@ func (h *DeviceHandlers) handleAttestDevice(w http.ResponseWriter, r *http.Reque
 }
 
 // handleIssueAttestationChallenge handles POST
-// /api/v1/devices/{id}/attest/challenge. It reads no body: the server picks
+// /api/v1/platform/devices/{id}/attest/challenge. It reads no body: the server picks
 // the nonce, binds it to the device and the caller's tenant, and the next
 // attest call that names the challenge consumes it.
 func (h *DeviceHandlers) handleIssueAttestationChallenge(w http.ResponseWriter, r *http.Request) {
@@ -1062,7 +1068,7 @@ func statusMessage(err error) string {
 	return err.Error()
 }
 
-// handleGetDeviceState handles GET /api/v1/devices/{id}/state
+// handleGetDeviceState handles GET /api/v1/platform/devices/{id}/state
 func (h *DeviceHandlers) handleGetDeviceState(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1117,7 +1123,7 @@ func (h *DeviceHandlers) handleGetDeviceState(w http.ResponseWriter, r *http.Req
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleGetDeviceBySerial handles GET /api/v1/devices/serial/{serial}
+// handleGetDeviceBySerial handles GET /api/v1/platform/devices/serial/{serial}
 func (h *DeviceHandlers) handleGetDeviceBySerial(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1148,7 +1154,7 @@ func (h *DeviceHandlers) handleGetDeviceBySerial(w http.ResponseWriter, r *http.
 // Profile Handlers
 // =============================================================================
 
-// handleCreateProfile handles POST /api/v1/devices/profiles
+// handleCreateProfile handles POST /api/v1/platform/devices/profiles
 func (h *DeviceHandlers) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1225,7 +1231,7 @@ func (h *DeviceHandlers) handleCreateProfile(w http.ResponseWriter, r *http.Requ
 	h.writeJSON(w, http.StatusCreated, resp)
 }
 
-// handleListProfiles handles GET /api/v1/devices/profiles
+// handleListProfiles handles GET /api/v1/platform/devices/profiles
 func (h *DeviceHandlers) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1263,7 +1269,7 @@ func (h *DeviceHandlers) handleListProfiles(w http.ResponseWriter, r *http.Reque
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleGetProfile handles GET /api/v1/devices/profiles/{id}
+// handleGetProfile handles GET /api/v1/platform/devices/profiles/{id}
 func (h *DeviceHandlers) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1296,7 +1302,7 @@ func (h *DeviceHandlers) handleGetProfile(w http.ResponseWriter, r *http.Request
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleUpdateProfile handles PUT /api/v1/devices/profiles/{id}
+// handleUpdateProfile handles PUT /api/v1/platform/devices/profiles/{id}
 func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1395,9 +1401,9 @@ func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if req.AssignedAt != nil {
 		existing.AssignedAt = *req.AssignedAt
 	}
-	if req.DeviceClass != "" {
-		existing.DeviceClass = entities.DeviceClass(req.DeviceClass)
-	}
+	// An omitted class goes to the service empty, which keeps the class stored
+	// when it saves. The class read above would undo a change made since.
+	existing.DeviceClass = entities.DeviceClass(req.DeviceClass)
 	// tls_server_name is tri-state too; "" clears it explicitly (#462).
 	opts := device.ApplyTLSServerName(existing, req.TLSServerName)
 
@@ -1412,7 +1418,7 @@ func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// handleDeleteProfile handles DELETE /api/v1/devices/profiles/{id}
+// handleDeleteProfile handles DELETE /api/v1/platform/devices/profiles/{id}
 func (h *DeviceHandlers) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -1491,6 +1497,9 @@ func (h *DeviceHandlers) deviceToResponse(d *entities.Device) DeviceResponse {
 		EKCert:     d.EKCert,
 		EventLog:   d.EventLog,
 		HashAlgoID: d.HashAlgoId,
+		Hostname:   d.Hostname,
+
+		NetworkPortID: d.NetworkPortID,
 	}
 }
 
@@ -1601,62 +1610,46 @@ func (h *DeviceHandlers) writeError(w http.ResponseWriter, status int, err error
 	})
 }
 
-// writeDeviceError maps device errors to appropriate HTTP status codes.
+// writeDeviceError maps device errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	switch {
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrDeviceOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrDeviceOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
 }
 
-// writeProfileError maps profile errors to appropriate HTTP status codes.
+// writeProfileError maps profile errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	var (
-		vlans       device.ErrProfileVLANsNotDistinct
-		deviceClass entities.ErrInvalidDeviceClass
-	)
-
-	switch {
-	// Typed validation failures from the service layer are client errors.
-	case errors.As(err, &vlans), errors.As(err, &deviceClass):
-		status = http.StatusBadRequest
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrProfileOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrProfileOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
+}
+
+// deviceErrorStatus returns the HTTP status of a device or profile service
+// error, by the classification the webservice device router shares.
+func deviceErrorStatus(err error) int {
+	switch deviceclass.Code(err) {
+	case codes.InvalidArgument:
+		return http.StatusBadRequest
+	case codes.NotFound:
+		return http.StatusNotFound
+	case codes.AlreadyExists:
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // =============================================================================
 // Utility Functions
 // =============================================================================
 
-// applyDevicePatch copies onto existing every field the update request set,
-// leaving the rest as stored.
+// applyDevicePatch copies onto existing every field an update request may set
+// and patch does set, leaving the rest as it is. The network port is the
+// request's, set or not.
 func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.Serial != "" {
 		existing.Serial = patch.Serial
@@ -1688,6 +1681,9 @@ func applyDevicePatch(existing, patch *entities.Device) {
 	if patch.SwitchPort != "" {
 		existing.SwitchPort = patch.SwitchPort
 	}
+	// The request's value, also when empty: the device service then keeps the
+	// port the record holds when it writes, and it refuses any other.
+	existing.NetworkPortID = patch.NetworkPortID
 }
 
 // generateProfileID generates a deterministic profile ID from name.
@@ -1718,66 +1714,4 @@ func calculateTotalPages(total, pageSize int) int {
 		pages++
 	}
 	return pages
-}
-
-// isNotFoundError checks if an error indicates a resource was not found.
-func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "not found") || contains(errStr, "record not found")
-}
-
-// isAlreadyExistsError checks if an error indicates a resource already exists.
-func isAlreadyExistsError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
-		return true
-	}
-	errStr := err.Error()
-	return contains(errStr, "already exists") || contains(errStr, "duplicate")
-}
-
-// isInvalidIDError checks if an error indicates an invalid ID.
-func isInvalidIDError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "invalid") && contains(errStr, "ID")
-}
-
-// contains checks if a string contains a substring (case-insensitive).
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || containsSubstring(s, substr))
-}
-
-// containsSubstring performs a case-insensitive substring search.
-func containsSubstring(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		match := true
-		for j := 0; j < len(substr); j++ {
-			c1 := s[i+j]
-			c2 := substr[j]
-			// Convert to lowercase if uppercase
-			if c1 >= 'A' && c1 <= 'Z' {
-				c1 += 32
-			}
-			if c2 >= 'A' && c2 <= 'Z' {
-				c2 += 32
-			}
-			if c1 != c2 {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
 }

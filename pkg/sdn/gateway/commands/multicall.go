@@ -29,8 +29,9 @@ const MulticallPrefix = "gatewayd-"
 
 // resolveMulticall returns the arguments cobra parses for argv, the
 // process's os.Args. A binary named gatewayd-<name> runs
-// `service run <name>` followed by argv[1:]; any other name parses argv[1:]
-// unchanged. A gatewayd-<name> whose name is not a process of the class
+// `service run <name>` followed by argv[1:], or `service cleanup <name>`
+// followed by the rest when argv[1] is `cleanup`; any other name parses
+// argv[1:] unchanged. A gatewayd-<name> whose name is not a process of the class
 // table is refused with ErrUnknownMulticallName.
 func resolveMulticall(argv []string) ([]string, error) {
 	if len(argv) == 0 {
@@ -44,9 +45,13 @@ func resolveMulticall(argv []string) ([]string, error) {
 	if _, err := process.DefinitionByName(name); err != nil {
 		return nil, &ErrUnknownMulticallName{Argv0: argv[0], Name: name, Cause: err}
 	}
-	args := make([]string, 0, len(argv)+2)
-	args = append(args, serviceCmd.Name(), serviceRunCmd.Name(), name)
-	return append(args, argv[1:]...), nil
+	verb, rest := serviceRunCmd.Name(), argv[1:]
+	if len(rest) > 0 && rest[0] == serviceCleanupCmd.Name() {
+		verb, rest = rest[0], rest[1:]
+	}
+	args := make([]string, 0, len(rest)+3)
+	args = append(args, serviceCmd.Name(), verb, name)
+	return append(args, rest...), nil
 }
 
 // executeArgs runs gatewayd for argv. A refused multi-call name returns

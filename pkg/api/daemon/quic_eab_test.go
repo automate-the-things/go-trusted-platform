@@ -17,9 +17,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -160,7 +165,7 @@ func TestEABQUIC_CreateGetRoundTrip(t *testing.T) {
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCreateCredential,
 		&platformv1.CreateEABCredentialRequest{
 			ProfileId:        7,
-			TenantId:         "tenant-1",
+			TenantId:         "system",
 			ExpiresInSeconds: 3600,
 		})), &createResp)
 	if createResp.GetCredential().GetHmacKey() == "" {
@@ -194,14 +199,14 @@ func TestEABQUIC_CreateGetRoundTrip(t *testing.T) {
 func TestEABQUIC_ListRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
 	ctx := operatorContext()
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
-	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t1"})
+	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
+	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 	_, _ = svc.Generate(ctx, eab.GenerateParams{ProfileID: 2, TenantID: "t2"})
 
 	var listResp platformv1.ListEABCredentialsResponse
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubListCredentials,
 		&platformv1.ListEABCredentialsRequest{
-			TenantId:   "t1",
+			TenantId:   "system",
 			Pagination: &platformv1.PaginationRequest{Page: 1, PageSize: 1},
 		})), &listResp)
 	if listResp.GetTotal() != 2 {
@@ -218,7 +223,7 @@ func TestEABQUIC_ListRoundTrip(t *testing.T) {
 func TestEABQUIC_ValidateRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	var validResp platformv1.ValidateEABCredentialResponse
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubValidateCredential,
@@ -253,7 +258,7 @@ func TestEABQUIC_ValidateRoundTrip(t *testing.T) {
 func TestEABQUIC_LifecycleRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	var usedResp platformv1.MarkEABCredentialUsedResponse
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubMarkCredentialUsed,
@@ -287,7 +292,7 @@ func TestEABQUIC_LifecycleRoundTrip(t *testing.T) {
 func TestEABQUIC_DeliveryRoundTrip(t *testing.T) {
 	handler, svc, del := newEABQUICHandler(t, true)
 	ctx := operatorContext()
-	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "t"})
+	cred, _ := svc.Generate(ctx, eab.GenerateParams{ProfileID: 1, TenantID: "system"})
 
 	var qrResp platformv1.GetEABCredentialQRCodeResponse
 	decodeEABOK(t, handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubGetCredentialQRCode,
@@ -312,7 +317,12 @@ func TestEABQUIC_DeliveryRoundTrip(t *testing.T) {
 
 func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 	handler, svc, _ := newEABQUICHandler(t, true)
-	svc.cleanupCount = 3
+	svc.cleanupCount = 9
+	for range 3 {
+		expireEABCredential(t, seedEABCredential(t, svc, "system", eab.StatusActive))
+	}
+	other := seedEABCredential(t, svc, "t2", eab.StatusActive)
+	expireEABCredential(t, other)
 
 	var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
 	decodeEABOK(t, handler.HandleRequest(operatorContext(),
@@ -321,6 +331,74 @@ func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 	if cleanupResp.GetDeletedCount() != 3 {
 		t.Errorf("deleted_count = %d, want 3", cleanupResp.GetDeletedCount())
 	}
+	if _, kept := svc.byID[other.ID]; !kept || len(svc.byID) != 1 {
+		t.Errorf("store holds %d credentials, want only tenant t2's", len(svc.byID))
+	}
+}
+
+// eabQUICVerbs is every EAB sub-opcode, in the order of eabGRPCVerbs. A
+// refusal comes back as codes.PermissionDenied.
+func eabQUICVerbs(t *testing.T, f eabSystemSide, cred *eab.Credential, tenant string) []eabVerbCall {
+	t.Helper()
+	handler := newTestQUICServiceHandler(nil)
+	handler.SetEABService(f.grpc)
+	send := func(ctx context.Context, sub byte, body interface{}) (*quicwire.Response, error) {
+		resp := handler.HandleRequest(ctx, eabQUICRequest(t, sub, body))
+		switch resp.Status {
+		case quicwire.StatusOK:
+			return resp, nil
+		case quicwire.StatusPermissionDenied:
+			return nil, status.Error(codes.PermissionDenied, string(resp.Payload))
+		default:
+			return nil, fmt.Errorf("status 0x%02x: %s", resp.Status, resp.Payload)
+		}
+	}
+	verb := func(sub byte, body interface{}) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := send(ctx, sub, body)
+			return err
+		}
+	}
+	list := func(profile uint64) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			resp, err := send(ctx, quicwire.EABSubListCredentials,
+				&platformv1.ListEABCredentialsRequest{TenantId: tenant, ProfileId: profile})
+			if err != nil {
+				return err
+			}
+			var out platformv1.ListEABCredentialsResponse
+			decodeEABOK(t, resp, &out)
+			for _, c := range out.GetCredentials() {
+				err = errors.Join(err, errEABListedTenant(c.GetTenantId(), cred.TenantID))
+			}
+			return err
+		}
+	}
+	return []eabVerbCall{
+		{"create", verb(quicwire.EABSubCreateCredential, &platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: tenant})},
+		{"list", list(0)},
+		{"list by profile", list(1)},
+		{"cleanup", verb(quicwire.EABSubCleanupExpiredCredentials, &platformv1.CleanupExpiredEABCredentialsRequest{TenantId: tenant})},
+		{"get", verb(quicwire.EABSubGetCredential, &platformv1.GetEABCredentialRequest{CredentialId: cred.ID})},
+		{"get by key id", verb(quicwire.EABSubGetCredentialByKeyID, &platformv1.GetEABCredentialByKeyIDRequest{KeyId: cred.KeyID})},
+		{"qr code", verb(quicwire.EABSubGetCredentialQRCode, &platformv1.GetEABCredentialQRCodeRequest{CredentialId: cred.ID})},
+		{"enrollment url", verb(quicwire.EABSubGetEnrollmentURL, &platformv1.GetEABEnrollmentURLRequest{CredentialId: cred.ID})},
+		{"validate", verb(quicwire.EABSubValidateCredential, &platformv1.ValidateEABCredentialRequest{
+			KeyId: cred.KeyID, HmacKey: base64.RawURLEncoding.EncodeToString(cred.HMACKey),
+		})},
+		{"revoke", verb(quicwire.EABSubRevokeCredential, &platformv1.RevokeEABCredentialRequest{CredentialId: cred.ID})},
+		{"mark used", verb(quicwire.EABSubMarkCredentialUsed, &platformv1.MarkEABCredentialUsedRequest{CredentialId: cred.ID})},
+		{"delete", verb(quicwire.EABSubDeleteCredential, &platformv1.DeleteEABCredentialRequest{CredentialId: cred.ID})},
+	}
+}
+
+// TestEABQUIC_SystemTenantForAnother_PermissionDenied: a QUIC caller of the
+// system tenant that holds every EAB scope is refused another tenant by every
+// verb and served in its own.
+func TestEABQUIC_SystemTenantForAnother_PermissionDenied(t *testing.T) {
+	ctx := eabQUICCaller("system")
+	requireEABAnotherTenantRefused(t, ctx, eabQUICVerbs)
+	requireEABSystemTenantServed(t, ctx, eabQUICVerbs)
 }
 
 // seedEABQUICTenantB returns a QUIC handler over a cleanup spy whose EAB
@@ -535,7 +613,7 @@ func TestEABQUIC_TimestampRoundTrip(t *testing.T) {
 	ctx := operatorContext()
 	cred, _ := svc.Generate(ctx, eab.GenerateParams{
 		ProfileID: 1,
-		TenantID:  "t",
+		TenantID:  "system",
 		ExpiresIn: time.Hour,
 	})
 

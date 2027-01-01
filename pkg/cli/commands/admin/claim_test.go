@@ -255,6 +255,26 @@ func TestRunClaimStatus(t *testing.T) {
 	assert.Contains(t, out.String(), "system")
 }
 
+func TestRunClaimStatus_JSONAndYAML(t *testing.T) {
+	daemon := newFakeDaemon(t)
+	daemon.claimed = true
+	print := func(format cli.OutputFormat) string {
+		var out bytes.Buffer
+		require.NoError(t, runClaimStatus(context.Background(), &out, &claimOptions{
+			api:      daemon.server.URL,
+			getFlags: func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} },
+		}))
+		return out.String()
+	}
+
+	var status statusResponse
+	require.NoError(t, json.Unmarshal([]byte(print(cli.OutputFormatJSON)), &status))
+	assert.True(t, status.Claimed)
+	assert.Equal(t, "system", status.TenantID)
+	assert.NotEmpty(t, status.Username)
+	assert.YAMLEq(t, print(cli.OutputFormatJSON), print(cli.OutputFormatYAML))
+}
+
 func TestLoadBundle_Failures(t *testing.T) {
 	dir := t.TempDir()
 

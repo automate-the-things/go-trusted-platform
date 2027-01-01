@@ -1,6 +1,6 @@
 # Protected Memory
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The protected-memory mandate, the `MemoryEnclave` primitive in `pkg/memguard`, and the register of paths that do not yet meet it.
 
 **The mandate.** Every key, password, passphrase, token, share, private key
@@ -118,7 +118,7 @@ PIV operation with a stale or empty PIN.
 fails closed with `ErrPIVKeyImportUnsupported` until the go-quicbaas SDK
 re-exports go-xkms `ImportPIVKey` (see [piv CLI](../auth/cli.md#platformctl-piv)).
 All five transports populate the enclave — REST (`piv_rest.go`), gRPC
-(`piv_grpc_service.go`), QUIC (`phase35_quic.go`), MCP (`mcp_phase35.go`),
+(`piv_grpc_service.go`), QUIC (`ceremony_piv_luks_fido2_quic.go`), MCP (`mcp_ceremony_piv_luks_fido2.go`),
 and Unix, which serves the same gRPC PIV service over a UDS listener
 (`Config.EnableGRPCUDS` in `pkg/api/daemon/config.go`). The wire contract is unchanged.
 
@@ -161,7 +161,7 @@ enclave is a copy and the original cannot be scrubbed:
 | Site | Plaintext holder |
 |---|---|
 | `pkg/bmc/service_user.go` | `(*Service).CreateUser` and `(*Service).SetUserPassword` take `password string` and wrap it with `NewSecretFromString` for the call |
-| `pkg/cli/commands/bmc/user.go` | `runStandaloneUserCreate` and `runStandaloneUserUpdatePassword` hold the string `promptPassword` returns, and wrap it with `NewMemoryEnclaveFromString` before the BMC call |
+| `pkg/cli/commands/bmc/user.go` | `runStandaloneUserCreate` and `runStandaloneUserUpdatePassword` hold the string `promptPassword` returns, and wrap it with `NewMemoryEnclaveFromString` before the BMC call. `runUserCreate` and `runUserUpdatePassword` send that string to the daemon and never wrap it |
 | `pkg/bmc/config.go` | `Config.Password`, decoded from YAML/JSON |
 | `pkg/bmc/credentials.go` | `credentialRecord.Password`, a string in both `MarshalCredentials` and `UnmarshalCredentials` |
 
@@ -324,12 +324,16 @@ sweep:
 |---|---|
 | `FormatOptions.Passphrase` in `pkg/storage/luks/types.go` | LUKS format passphrase |
 | `CeremonyClaimShareResult.Share` in `pkg/api/daemon/ceremony_service.go` | Shamir share (claim-share result) |
-| `CeremonyClaimShareCompleteResp.Share` in `sdk/go/wire/quicwire/phase35_types.go` | Shamir share (QUIC wire) |
+| `CeremonyClaimShareCompleteResp.Share` in `sdk/go/wire/quicwire/ceremony_piv_luks_fido2_types.go` | Shamir share (QUIC wire) |
 | `BarrierUnsealRequest.Secret` and `.Share` in `pkg/api/rest/init_handlers.go` | barrier root secret and Shamir share |
 | `Secret` of `TPM2MakeCredentialRequest`, `TPM2MakeCredentialResponse` and `TPM2ActivateCredentialResponse` in `sdk/go/wire/quicwire/tpm_credential.go` | TPM credential-activation secrets |
 | `UnsealTenantBarrierRequest.Key` in `pkg/api/rest/tenant_handlers.go` | tenant key material |
 | `AuthConfig.Token` and `.Password` in `pkg/attestation/push/types.go` | push token and password |
 | `NeighborConfig.AuthKey` in `pkg/sdn/bgp/types.go` | BGP MD5 session secret, resolved at runtime |
+| `ExistingPassphrase`, `NewPassphrase` and `OldPassphrase` of the `LUKSEnroll*Request` and `LUKSChangePassphraseRequest` types, and `LUKSEnrollRecoveryResult.RecoveryKey`, in `pkg/api/daemon/luks_service.go` | LUKS passphrases and recovery key |
+| `TPM2SealRequest.Password` and `TPM2UnsealRequest.Password` in `pkg/api/quic/tpm_handlers.go` | TPM object password |
+| `MediaSpec.Password` in `pkg/bmc/virtualmedia.go` | password of the virtual media share |
+| `Target.Password` in `pkg/bmc/attestation/dispatch.go` | BMC password |
 
 All are wire, configuration or service-layer types whose signatures ship to
 consumers, so changing one is a breaking change.

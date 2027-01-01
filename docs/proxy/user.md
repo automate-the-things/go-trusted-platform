@@ -1,6 +1,6 @@
 # Trusted Reverse Proxy — Using It
 
-> **Status: REFERENCE** · Scope: `pkg/proxy/` · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: `pkg/proxy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -45,12 +45,17 @@ gateway converges on its next sync tick (default 15 seconds).
    only the routes in its own configuration file. Zones need it too:
    `allowed-zones` is compared with the zone in the caller's certificate, and
    `backend-zone` is checked against the SDN zone matrix the gateway syncs.
-   `platformctl proxy zone-matrix` shows you what exists.
-4. **`token-auth:` configured on the gateway** before any `token` or
-   `mtls-or-token` route — issuer and JWKS URL are required and have no
-   discoverable default.
-5. **`attestation:` configured** before any `require-attestation` route, and
-   **`opa:` configured** before any `opa-policy` route.
+   `platformctl proxy zone-matrix` shows you what exists. The gateway reaches
+   platformd over its Unix socket (`/run/platformd.sock`). For a platformd on
+   another machine set `proxy.platformd.protocol: grpc`, `grpc-addr`, and
+   `cert-file` with `key-file` or a `token-file`; `platform-ca-file:` is then
+   required.
+4. **`proxy.token-auth.enabled: true`** before any `token` or `mtls-or-token`
+   route — `issuer` and `jwks-url` are required and have no discoverable
+   default. `introspection-url` is required too, unless `authz-mode` is
+   `offline`; the default mode is `hybrid`.
+5. **`proxy.attestation.enabled: true`** before any `require-attestation`
+   route, and **`proxy.opa.enabled: true`** before any `opa-policy` route.
 
 Points 3 to 5 are requirements. A gateway whose own file has a route that needs
 something not configured **refuses to start**. When such a route arrives from
@@ -139,6 +144,11 @@ verifies. Anything else denies. Before you turn it on:
 - **The age is measured on the manifest's signed collection timestamp**, not on
   when the proxy asked. A machine that stopped pushing manifests goes stale on
   schedule.
+- **The manifest is found by the certificate's Common Name.** It must be the
+  host ID under which the machine pushes its manifests.
+- **The gateway caches each machine's result for 60 seconds**
+  (`proxy.attestation.cache-ttl`), so a new manifest can take that long to
+  count.
 - **Token callers can never pass.** They have no device identity, so an
   attestation-gated route denies them `attestation_unavailable`. Do not put
   `--require-attestation` on a `token` route expecting it to be ignored.
@@ -189,7 +199,8 @@ platformctl proxy route add --id partner \
 
 The policy runs **after** authentication, so it decides what an already-known
 caller may do. It sees the caller's id, zone, device id, whether the machine is
-attested and the auth method; plus the route and the request method and path.
+attested and the auth method; plus the route and the request method, path and
+host.
 It is given no roles: the policy answers evidence questions (zone, attestation,
 method), while whether a caller may use the route at all is its
 `--required-scope`.
@@ -202,6 +213,19 @@ directory to overlay policies; a file with the same name wins.
 
 If a policy denies, the caller sees `opa_denied` and nothing else. The reasons
 are in the gateway's logs; the audit trail records `opa_denied`.
+
+---
+
+## Recording decisions and traffic
+
+**The audit trail is off by default.** Set `proxy.audit.enabled: true` and
+`proxy.audit.quicbaas-addr` in the gateway's file. The gateway then sends each
+allow, deny, no-route and error decision to the platform audit chain. Allowed
+requests on a `public` route are not recorded.
+
+**Traffic can be counted per tenant.** Set `tenant:` on a listener in the
+gateway's file, and the bytes and connections of that listener are counted for
+that tenant. A listener without it is not metered.
 
 ---
 
@@ -259,7 +283,7 @@ itself; the proxy will not mint, exchange or pass one through.
 ## Troubleshooting
 
 Every denial is a **403** whose body carries a stable `reason`. Find it in the
-response body or the audit trail and match it here.
+response body, or in the audit trail when audit is enabled, and match it here.
 
 **`client_cert_required`** — an `mtls` route and the client sent no
 certificate. Check that the client is actually configured to present one and

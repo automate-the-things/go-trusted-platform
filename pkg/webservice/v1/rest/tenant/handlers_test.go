@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -275,5 +276,134 @@ func TestHandlers_ListTenantsRejectsBadPaging(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			assert.Nil(t, srv.last, "bad paging must not reach the server")
 		})
+	}
+}
+
+// classedTenantServer answers every read with one tenant of the given class.
+type classedTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	class platformv1.TenantIsolationClass
+}
+
+func (c *classedTenantServer) tenant() *platformv1.Tenant {
+	return &platformv1.Tenant{Id: "t1", Name: "acme", IsolationClass: c.class}
+}
+
+func (c *classedTenantServer) GetTenant(context.Context, *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: c.tenant()}, nil
+}
+
+func (c *classedTenantServer) GetTenantByName(context.Context, *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	return &platformv1.GetTenantByNameResponse{Tenant: c.tenant()}, nil
+}
+
+func (c *classedTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{c.tenant()}, Total: 1}, nil
+}
+
+// TestHandlers_TenantReadsShowIsolationClass checks the raw JSON of each tenant
+// read: isolationClass holds the enum name, and is written for a tenant with no
+// class too.
+func TestHandlers_TenantReadsShowIsolationClass(t *testing.T) {
+	classes := []struct {
+		name  string
+		class platformv1.TenantIsolationClass
+		want  string
+	}{
+		{"shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, `"TENANT_ISOLATION_CLASS_SHARED_NETWORK"`},
+		{"dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, `"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"`},
+		{"no class", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, `"TENANT_ISOLATION_CLASS_UNSPECIFIED"`},
+	}
+	for _, path := range []string{"/api/v1/tenants/t1", "/api/v1/tenants/by-name/acme", "/api/v1/tenants"} {
+		for _, tc := range classes {
+			t.Run(path+" "+tc.name, func(t *testing.T) {
+				rec := serve(newRouterWithServer(t, &classedTenantServer{class: tc.class}), http.MethodGet, path, "")
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				var body struct {
+					Payload struct {
+						Tenant  map[string]json.RawMessage   `json:"tenant"`
+						Tenants []map[string]json.RawMessage `json:"tenants"`
+					} `json:"payload"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				got := body.Payload.Tenant
+				if got == nil {
+					require.Len(t, body.Payload.Tenants, 1, rec.Body.String())
+					got = body.Payload.Tenants[0]
+				}
+				assert.Equal(t, tc.want, string(got["isolationClass"]), rec.Body.String())
+				assert.NotContains(t, got, "isolation_class")
+			})
+		}
+	}
+}
+
+// vrfTenantServer answers every read and write of a tenant with one of the
+// given VRF.
+type vrfTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	vrf *platformv1.TenantVRF
+}
+
+func (s *vrfTenantServer) tenant() *platformv1.Tenant {
+	return &platformv1.Tenant{Id: "t1", Name: "acme", Vrf: s.vrf}
+}
+
+func (s *vrfTenantServer) GetTenant(context.Context, *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: s.tenant()}, nil
+}
+
+func (s *vrfTenantServer) GetTenantByName(context.Context, *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	return &platformv1.GetTenantByNameResponse{Tenant: s.tenant()}, nil
+}
+
+func (s *vrfTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{s.tenant()}, Total: 1}, nil
+}
+
+func (s *vrfTenantServer) CreateTenant(context.Context, *platformv1.CreateTenantRequest) (*platformv1.CreateTenantResponse, error) {
+	return &platformv1.CreateTenantResponse{Tenant: s.tenant()}, nil
+}
+
+// TestHandlers_TenantCarriesVRF checks the raw JSON of each reply that holds a
+// tenant: vrf holds the name and L3VNI, and the key is left out, not null, for
+// a tenant without a VRF.
+func TestHandlers_TenantCarriesVRF(t *testing.T) {
+	calls := []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/tenants/t1", ""},
+		{http.MethodGet, "/api/v1/tenants/by-name/acme", ""},
+		{http.MethodGet, "/api/v1/tenants", ""},
+		{http.MethodPost, "/api/v1/tenants", `{"name":"acme"}`},
+	}
+	for _, call := range calls {
+		for name, vrf := range map[string]*platformv1.TenantVRF{
+			"with VRF": {Name: "vrf-acme", L3Vni: 50001},
+			"no VRF":   nil,
+		} {
+			t.Run(call.method+" "+call.path+" "+name, func(t *testing.T) {
+				rec := serve(newRouterWithServer(t, &vrfTenantServer{vrf: vrf}), call.method, call.path, call.body)
+				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, rec.Code, rec.Body.String())
+
+				var body struct {
+					Payload struct {
+						Tenant  map[string]json.RawMessage   `json:"tenant"`
+						Tenants []map[string]json.RawMessage `json:"tenants"`
+					} `json:"payload"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				got := body.Payload.Tenant
+				if got == nil {
+					require.Len(t, body.Payload.Tenants, 1, rec.Body.String())
+					got = body.Payload.Tenants[0]
+				}
+				require.Equal(t, `"t1"`, string(got["id"]))
+				if vrf == nil {
+					assert.NotContains(t, got, "vrf", rec.Body.String())
+					return
+				}
+				assert.JSONEq(t, `{"name":"vrf-acme","l3vni":50001}`, string(got["vrf"]))
+			})
+		}
 	}
 }

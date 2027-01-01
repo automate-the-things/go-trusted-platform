@@ -186,6 +186,7 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 	}
 	server.SetCALifecycle(c.CALifecycle, guard)
 	server.SetTPMHandlers(c.TPM, guard)
+	server.SetIDevIDChainHandler(guard)
 	if c.KMS != nil {
 		server.SetKMSHandlers(c.KMS)
 	}

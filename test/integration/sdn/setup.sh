@@ -213,11 +213,7 @@ topology_start() {
     # Create working directory
     mkdir -p "$work_dir"
 
-    # Generate Docker Compose file if it doesn't exist
-    if [ ! -f "$compose_file" ]; then
-        info "Generating docker-compose file for $preset..."
-        generate_compose_file "$preset" "$compose_file"
-    fi
+    refresh_compose_file "$preset" "$compose_file"
 
     # Start with Docker Compose
     info "Starting containers..."
@@ -335,6 +331,32 @@ topology_logs() {
     fi
 }
 
+# Bring the Docker Compose file of a preset up to date. A file that an earlier
+# start left with another configuration is replaced, and what that start
+# created is removed first: Docker Compose does not move an existing network
+# to another subnet (#3591).
+refresh_compose_file() {
+    local preset="$1"
+    local compose_file="$2"
+    local new_file="${compose_file}.new"
+
+    generate_compose_file "$preset" "$new_file"
+
+    if [ -f "$compose_file" ]; then
+        if [ "$(<"$compose_file")" = "$(<"$new_file")" ]; then
+            rm -f "${new_file:?}"
+            return 0
+        fi
+        warn "The docker-compose file for $preset is out of date, replacing it..."
+        docker-compose -f "$compose_file" -p "${COMPOSE_PROJECT}-${preset}" down --remove-orphans ||
+            warn "Failed to remove the containers and networks of the old file"
+    else
+        info "Generating docker-compose file for $preset..."
+    fi
+
+    mv -f "${new_file:?}" "${compose_file:?}"
+}
+
 # Generate a Docker Compose file for a preset
 generate_compose_file() {
     local preset="$1"
@@ -379,8 +401,8 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
 
 services:
   gateway-1:
@@ -411,8 +433,8 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
   management:
     driver: bridge
     ipam:
@@ -456,8 +478,8 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
   management:
     driver: bridge
     ipam:
@@ -483,7 +505,7 @@ services:
       - GATEWAY_MODES=overlay
       - BGP_ASN=64512
       - EVPN_ENABLED=true
-      - NODE_IP=198.18.100.10
+      - NODE_IP=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -506,8 +528,8 @@ services:
       - gateway-1
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.11
-      - GATEWAY_IP=198.18.100.10
+      - VTEP_IP=198.18.210.11
+      - GATEWAY_IP=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -530,8 +552,8 @@ services:
       - gateway-1
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.12
-      - GATEWAY_IP=198.18.100.10
+      - VTEP_IP=198.18.210.12
+      - GATEWAY_IP=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -548,8 +570,8 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
   management:
     driver: bridge
     ipam:
@@ -575,9 +597,9 @@ services:
       - GATEWAY_MODES=overlay
       - BGP_ASN=64512
       - EVPN_ENABLED=true
-      - NODE_IP=198.18.100.10
+      - NODE_IP=198.18.210.10
       - HA_ROLE=primary
-      - PEER_GATEWAY=198.18.100.11
+      - PEER_GATEWAY=198.18.210.11
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -602,9 +624,9 @@ services:
       - GATEWAY_MODES=overlay
       - BGP_ASN=64512
       - EVPN_ENABLED=true
-      - NODE_IP=198.18.100.11
+      - NODE_IP=198.18.210.11
       - HA_ROLE=secondary
-      - PEER_GATEWAY=198.18.100.10
+      - PEER_GATEWAY=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -628,8 +650,8 @@ services:
       - gateway-2
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.20
-      - GATEWAY_IPS=198.18.100.10,198.18.100.11
+      - VTEP_IP=198.18.210.20
+      - GATEWAY_IPS=198.18.210.10,198.18.210.11
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -653,8 +675,8 @@ services:
       - gateway-2
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.21
-      - GATEWAY_IPS=198.18.100.10,198.18.100.11
+      - VTEP_IP=198.18.210.21
+      - GATEWAY_IPS=198.18.210.10,198.18.210.11
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -678,8 +700,8 @@ services:
       - gateway-2
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.22
-      - GATEWAY_IPS=198.18.100.10,198.18.100.11
+      - VTEP_IP=198.18.210.22
+      - GATEWAY_IPS=198.18.210.10,198.18.210.11
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -696,14 +718,14 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 203.0.113.0/24
-          gateway: 203.0.113.1
+        - subnet: 198.18.213.0/24
+          gateway: 198.18.213.1
   underlay:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
   management:
     driver: bridge
     ipam:
@@ -731,8 +753,8 @@ services:
       - BGP_ASN=64512
       - EVPN_ENABLED=true
       - TRANSIT_ENABLED=true
-      - NODE_IP=198.18.100.10
-      - TRANSIT_IP=203.0.113.10
+      - NODE_IP=198.18.210.10
+      - TRANSIT_IP=198.18.213.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -753,8 +775,8 @@ services:
       - management
     environment:
       - BGP_ASN=64496
-      - ROUTER_ID=203.0.113.100
-      - NEIGHBOR_IP=203.0.113.10
+      - ROUTER_ID=198.18.213.100
+      - NEIGHBOR_IP=198.18.213.10
       - NEIGHBOR_ASN=64512
     healthcheck:
       test: ["CMD", "vtysh", "-c", "show bgp summary"]
@@ -778,8 +800,8 @@ services:
       - gateway-1
     environment:
       - NODE_TYPE=compute
-      - VTEP_IP=198.18.100.11
-      - GATEWAY_IP=198.18.100.10
+      - VTEP_IP=198.18.210.11
+      - GATEWAY_IP=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -802,8 +824,8 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 198.18.100.0/24
-          gateway: 198.18.100.1
+        - subnet: 198.18.210.0/24
+          gateway: 198.18.210.1
   management:
     driver: bridge
     ipam:
@@ -829,7 +851,7 @@ services:
       - GATEWAY_MODES=overlay
       - BGP_ASN=64512
       - EVPN_ENABLED=true
-      - NODE_IP=198.18.100.10
+      - NODE_IP=198.18.210.10
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]
       interval: 10s
@@ -856,7 +878,7 @@ services:
       - NODE_TYPE=edge
       - GATEWAY_MODES=edge
       - EDGE_LAN_IP=198.19.1.1
-      - CORE_GATEWAY=198.18.100.10
+      - CORE_GATEWAY=198.18.210.10
       - DHCP_ENABLED=true
     healthcheck:
       test: ["CMD", "ovs-vsctl", "show"]

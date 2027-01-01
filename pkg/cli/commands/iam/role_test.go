@@ -14,10 +14,16 @@
 package iam
 
 import (
+	"bytes"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
 // TestRunRoleCreate_MissingTenantID tests that runRoleCreate returns error when tenant is empty
@@ -462,4 +468,141 @@ func TestRoleUpdateCommand_AllFlags(t *testing.T) {
 			t.Errorf("flag --%s shorthand = %q, want %q", ef.name, flag.Shorthand, ef.shorthand)
 		}
 	}
+}
+
+func TestFormatPermissions(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		assert.Equal(t, "(none)", formatPermissions(nil))
+	})
+
+	t.Run("empty slice", func(t *testing.T) {
+		assert.Equal(t, "(none)", formatPermissions([]string{}))
+	})
+
+	t.Run("single permission", func(t *testing.T) {
+		assert.Equal(t, "read", formatPermissions([]string{"read"}))
+	})
+
+	t.Run("three permissions", func(t *testing.T) {
+		result := formatPermissions([]string{"read", "write", "delete"})
+		assert.Equal(t, "read, write, delete", result)
+	})
+
+	t.Run("more than three truncated", func(t *testing.T) {
+		result := formatPermissions([]string{"read", "write", "delete", "admin", "super"})
+		assert.Contains(t, result, "read")
+		assert.Contains(t, result, "+2 more")
+	})
+}
+
+func TestPrintRoleDetails_Full(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	now := time.Now()
+	role := &iamsvc.Role{
+		ID:          "role-1",
+		TenantID:    "tenant-1",
+		Name:        "admin",
+		Description: "Admin role",
+		Permissions: []string{"read", "write", "delete"},
+		CreatedAt:   now,
+		UpdatedAt:   &now,
+	}
+
+	printRoleDetails(printer, role)
+	out := output.String()
+	assert.Contains(t, out, "role-1")
+	assert.Contains(t, out, "admin")
+	assert.Contains(t, out, "Admin role")
+	assert.Contains(t, out, "read")
+}
+
+func TestPrintRoleDetails_NoPermissions(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	role := &iamsvc.Role{
+		ID:        "role-2",
+		TenantID:  "tenant-1",
+		CreatedAt: time.Now(),
+	}
+
+	printRoleDetails(printer, role)
+	out := output.String()
+	assert.Contains(t, out, "role-2")
+	assert.Contains(t, out, "(none)")
+}
+
+func TestRunRoleCreate_MissingTenant(t *testing.T) {
+	err := runRoleCreate(noCtxFlags(), "", "role-1", "name", "desc", nil)
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingTenantID{}, err)
+}
+
+func TestRunRoleCreate_NoContext(t *testing.T) {
+	err := runRoleCreate(noCtxFlags(), "t-1", "role-1", "name", "desc", []string{"read", "write"})
+	assertNoCtxErr(t, err)
+}
+
+func TestRunRoleGet_MissingTenant(t *testing.T) {
+	err := runRoleGet(noCtxFlags(), "", "role-1")
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingTenantID{}, err)
+}
+
+func TestRunRoleGet_MissingRoleID(t *testing.T) {
+	err := runRoleGet(noCtxFlags(), "t-1", "")
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingRoleID{}, err)
+}
+
+func TestRunRoleGet_NoContext(t *testing.T) {
+	err := runRoleGet(noCtxFlags(), "t-1", "role-1")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunRoleList_MissingTenant(t *testing.T) {
+	err := runRoleList(noCtxFlags(), "", 1, 50)
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingTenantID{}, err)
+}
+
+func TestRunRoleList_NoContext(t *testing.T) {
+	err := runRoleList(noCtxFlags(), "t-1", 1, 50)
+	assertNoCtxErr(t, err)
+}
+
+func TestRunRoleUpdate_MissingTenant(t *testing.T) {
+	err := runRoleUpdate(noCtxFlags(), "", "role-1", "name", "desc", nil)
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingTenantID{}, err)
+}
+
+func TestRunRoleUpdate_MissingRoleID(t *testing.T) {
+	err := runRoleUpdate(noCtxFlags(), "t-1", "", "name", "desc", nil)
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingRoleID{}, err)
+}
+
+func TestRunRoleUpdate_NoContext(t *testing.T) {
+	err := runRoleUpdate(noCtxFlags(), "t-1", "role-1", "name", "desc", []string{"admin"})
+	assertNoCtxErr(t, err)
+}
+
+func TestRunRoleDelete_MissingTenant(t *testing.T) {
+	err := runRoleDelete(noCtxFlags(), "", "role-1")
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingTenantID{}, err)
+}
+
+func TestRunRoleDelete_MissingRoleID(t *testing.T) {
+	err := runRoleDelete(noCtxFlags(), "t-1", "")
+	require.Error(t, err)
+	assert.IsType(t, ErrMissingRoleID{}, err)
+}
+
+func TestRunRoleDelete_NoContext(t *testing.T) {
+	err := runRoleDelete(noCtxFlags(), "t-1", "role-1")
+	assertNoCtxErr(t, err)
 }

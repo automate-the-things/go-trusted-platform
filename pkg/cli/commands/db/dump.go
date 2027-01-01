@@ -14,6 +14,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -143,29 +144,9 @@ func runDump(commonFlags *cli.CommonFlags, flags *dumpFlags) error {
 		}
 
 		// Format the data
-		var outputData []byte
-		switch format {
-		case "json":
-			if flags.pretty {
-				var parsed interface{}
-				if jsonErr := json.Unmarshal(entry.Data, &parsed); jsonErr != nil {
-					outputData = entry.Data
-				} else {
-					outputData, _ = json.MarshalIndent(parsed, "", "  ")
-				}
-			} else {
-				outputData = entry.Data
-			}
-		case "yaml":
-			var parsed interface{}
-			if jsonErr := json.Unmarshal(entry.Data, &parsed); jsonErr != nil {
-				return ErrDeserializationFailed{EntityType: entry.EntityType, ID: entry.EntityID, Err: jsonErr}
-			}
-			yamlData, yamlErr := yaml.Marshal(parsed)
-			if yamlErr != nil {
-				return ErrSerializationFailed{EntityType: entry.EntityType, ID: entry.EntityID, Err: yamlErr}
-			}
-			outputData = yamlData
+		outputData, formatErr := formatEntity(entry, format, flags.pretty)
+		if formatErr != nil {
+			return formatErr
 		}
 
 		// Write file
@@ -196,6 +177,63 @@ func runDump(commonFlags *cli.CommonFlags, flags *dumpFlags) error {
 	}
 
 	return nil
+}
+
+// formatEntity renders an entity's JSON document in the export format. Numbers
+// keep the digits they were stored with: entity IDs are 64-bit hashes, which a
+// float64 cannot hold.
+func formatEntity(entry *dbsvc.DumpEntry, format string, pretty bool) ([]byte, error) {
+	if format == "yaml" {
+		return entityYAML(entry)
+	}
+	if !pretty {
+		return entry.Data, nil
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, entry.Data, "", "  "); err != nil {
+		// Not JSON: export the data as it is stored.
+		return entry.Data, nil
+	}
+	return out.Bytes(), nil
+}
+
+// entityYAML converts an entity's JSON document to YAML.
+func entityYAML(entry *dbsvc.DumpEntry) ([]byte, error) {
+	// A Decoder accepts data after the first value; Unmarshal refuses it.
+	var document json.RawMessage
+	if err := json.Unmarshal(entry.Data, &document); err != nil {
+		return nil, ErrDeserializationFailed{EntityType: entry.EntityType, ID: entry.EntityID, Err: err}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(document))
+	decoder.UseNumber()
+	var parsed interface{}
+	if err := decoder.Decode(&parsed); err != nil {
+		return nil, ErrDeserializationFailed{EntityType: entry.EntityType, ID: entry.EntityID, Err: err}
+	}
+	out, err := yaml.Marshal(yamlNumbers(parsed))
+	if err != nil {
+		return nil, ErrSerializationFailed{EntityType: entry.EntityType, ID: entry.EntityID, Err: err}
+	}
+	return out, nil
+}
+
+// yamlNumbers replaces each json.Number in a decoded document with a plain YAML
+// scalar of the same digits, because the YAML encoder would write it as a quoted
+// string.
+func yamlNumbers(value interface{}) interface{} {
+	switch v := value.(type) {
+	case json.Number:
+		return &yaml.Node{Kind: yaml.ScalarNode, Value: v.String()}
+	case map[string]interface{}:
+		for key, item := range v {
+			v[key] = yamlNumbers(item)
+		}
+	case []interface{}:
+		for i, item := range v {
+			v[i] = yamlNumbers(item)
+		}
+	}
+	return value
 }
 
 // Error types for the dump command

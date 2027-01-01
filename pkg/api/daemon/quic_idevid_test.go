@@ -73,13 +73,18 @@ func (m *mockTPM2IDevIDService) EKAttributes() (*xkmssdk.KeyAttributes, error) {
 	}, nil
 }
 
+func (m *mockTPM2IDevIDService) EKCertificate() (*x509.Certificate, error) {
+	return &x509.Certificate{}, nil
+}
+
 func (m *mockTPM2IDevIDService) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData []byte) (*xkmssdk.KeyAttributes, error) {
 	if m.createIAKErr != nil {
 		return nil, m.createIAKErr
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81020001,
+			Handle:         0x81020001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil
@@ -89,9 +94,13 @@ func (m *mockTPM2IDevIDService) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekC
 	if m.createIDevIDErr != nil {
 		return nil, nil, m.createIDevIDErr
 	}
+	if ekCert == nil {
+		return nil, nil, errors.New("CreateIDevID was given no EK certificate")
+	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81030001,
+			Handle:         0x81030001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, &xkmssdk.TCG_CSR_IDEVID{}, nil
@@ -106,7 +115,8 @@ func (m *mockTPM2IDevIDService) IAKAttributes() (*xkmssdk.KeyAttributes, error) 
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81020001,
+			Handle:         0x81020001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil
@@ -121,7 +131,8 @@ func (m *mockTPM2IDevIDService) IDevIDAttributes() (*xkmssdk.KeyAttributes, erro
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81030001,
+			Handle:         0x81030001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil
@@ -1512,8 +1523,7 @@ func TestCertToQUIC(t *testing.T) {
 }
 
 func TestEncodePublicKeyPEM(t *testing.T) {
-	// The function returns empty string as placeholder
 	result, err := encodePublicKeyPEM(nil)
-	assert.NoError(t, err)
+	assert.ErrorAs(t, err, new(ErrDevicePublicKeyUnavailable))
 	assert.Empty(t, result)
 }

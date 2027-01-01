@@ -14,12 +14,15 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -237,6 +240,42 @@ func TestServiceRegistry_TypedNilTreatedAsUnconfigured(t *testing.T) {
 	snap := r.Snapshot()
 	if len(snap) != 1 || snap[0].Configured {
 		t.Fatalf("typed nil should be Unconfigured, got %+v", snap)
+	}
+}
+
+// TestServiceRegistry_BackendChecksAreBounded: a backend that never answers
+// ends at backendCheckTimeout, although the request allows longer, and is
+// not taken for an absent one; the checks run together, so it hides neither
+// the answer of another backend nor a route with no service behind it.
+func TestServiceRegistry_BackendChecksAreBounded(t *testing.T) {
+	r := newRegistry(t)
+	mr := mux.NewRouter()
+	silentRoute, absentRoute, stubRoute := mr.Path("/silent"), mr.Path("/absent"), mr.Path("/stub")
+	r.recordUnavailable("stub", stubRoute)
+	waited := func(ctx context.Context) bool {
+		<-ctx.Done()
+		return false
+	}
+	r.recordBackendCheck("silent-1", waited, silentRoute)
+	r.recordBackendCheck("silent-2", waited, silentRoute)
+	r.recordBackendCheck("absent", func(context.Context) bool { return true }, absentRoute)
+
+	if backendCheckTimeout >= capabilitiesCheckDeadline {
+		t.Fatalf("backendCheckTimeout %s leaves the route checks no time of the request's %s",
+			backendCheckTimeout, capabilitiesCheckDeadline)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), capabilitiesCheckDeadline)
+	defer cancel()
+	start := time.Now()
+	got := r.unavailableRoutes(ctx)
+	took := time.Since(start)
+
+	if ctx.Err() != nil || took >= 2*backendCheckTimeout {
+		t.Fatalf("the checks took %s (request context: %v), want about %s", took, ctx.Err(), backendCheckTimeout)
+	}
+	want := map[*mux.Route]string{stubRoute: "stub", absentRoute: "absent"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("unavailable routes = %v, want %v", got, want)
 	}
 }
 

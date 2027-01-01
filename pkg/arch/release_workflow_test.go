@@ -258,6 +258,7 @@ func TestCIRecordsTheIntegrationImageKeysOnMain(t *testing.T) {
 }
 
 func TestReleaseAssetsItKeys(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	run := func(t *testing.T, env []string, args ...string) (string, error) {
 		t.Helper()

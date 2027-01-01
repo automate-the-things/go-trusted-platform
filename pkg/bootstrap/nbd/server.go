@@ -104,6 +104,31 @@ func NewServer(cfg Config) (*Server, error) {
 // for their goroutines. It returns nil on shutdown and ErrServeFailed if
 // the listener fails first.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	return s.serve(ctx, ln, s.serveConn)
+}
+
+// ServePlain is Serve without TLS, for a listener only an authenticated
+// tunnel reaches. peers names the node behind each connection, and that
+// node is served its own export and no other. A connection peers has no
+// enrolled node for is closed before the server sends anything.
+//
+// The transport is the caller's: ServePlain encrypts nothing. A nil peers
+// closes ln and returns ErrInvalidConfig. A Server may run Serve and
+// ServePlain on two listeners; ending either one ends every connection of
+// the Server.
+func (s *Server) ServePlain(ctx context.Context, ln net.Listener, peers PeerIdentity) error {
+	if peers == nil {
+		s.closeListener(ln)
+		return ErrInvalidConfig{Field: "PeerIdentity", Reason: "a plain listener requires the identity of its peers"}
+	}
+	return s.serve(ctx, ln, func(ctx context.Context, conn net.Conn) error {
+		return s.servePlainConn(ctx, conn, peers)
+	})
+}
+
+// serve is the accept loop of Serve and ServePlain; session runs one
+// connection.
+func (s *Server) serve(ctx context.Context, ln net.Listener, session func(context.Context, net.Conn) error) error {
 	if !s.beginServe() {
 		s.shutdown(ln)
 		return nil
@@ -141,7 +166,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		}
 		sessions.Go(func() {
 			defer s.untrack(conn)
-			s.logOutcome(ctx, conn, s.serveConn(ctx, conn))
+			s.logOutcome(ctx, conn, session(ctx, conn))
 		})
 	}
 }
@@ -192,9 +217,7 @@ func (s *Server) untrack(conn net.Conn) {
 // shutdown closes the listener and every tracked connection, so each
 // session's blocked read returns and its goroutine ends.
 func (s *Server) shutdown(ln net.Listener) {
-	if err := ln.Close(); err != nil && !isClosedError(err) {
-		s.logger.Warn("nbd listener close failed", slog.Any("error", err))
-	}
+	s.closeListener(ln)
 	s.mu.Lock()
 	s.stopping = true
 	conns := make([]net.Conn, 0, len(s.conns))
@@ -204,6 +227,12 @@ func (s *Server) shutdown(ln net.Listener) {
 	s.mu.Unlock()
 	for _, conn := range conns {
 		s.closeConn(conn)
+	}
+}
+
+func (s *Server) closeListener(ln net.Listener) {
+	if err := ln.Close(); err != nil && !isClosedError(err) {
+		s.logger.Warn("nbd listener close failed", slog.Any("error", err))
 	}
 }
 
@@ -230,15 +259,55 @@ func isClosedError(err error) bool {
 	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
 }
 
-// serveConn runs one connection: negotiation, then transmission. Its
+// serveConn runs one TLS connection: negotiation, then transmission. Its
 // error is the reason the session ended; nil means the client aborted
 // negotiation or disconnected cleanly with NBD_CMD_DISC.
 func (s *Server) serveConn(ctx context.Context, conn net.Conn) error {
 	if err := conn.SetDeadline(time.Now().Add(s.handshakeTimeout)); err != nil {
 		return ErrProtocol{Reason: "set handshake deadline", Cause: err}
 	}
+	return s.runSession(ctx, conn, &negotiation{server: s, conn: conn})
+}
 
-	neg := &negotiation{server: s, conn: conn}
+// servePlainConn is serveConn for a connection of ServePlain: the identity
+// comes from peers, before the greeting.
+func (s *Server) servePlainConn(ctx context.Context, conn net.Conn, peers PeerIdentity) error {
+	deadline := time.Now().Add(s.handshakeTimeout)
+	if err := conn.SetDeadline(deadline); err != nil {
+		return ErrProtocol{Reason: "set handshake deadline", Cause: err}
+	}
+	identity, err := s.identifyPeer(ctx, conn, peers, deadline)
+	if err != nil {
+		return err
+	}
+	return s.runSession(ctx, conn, &negotiation{server: s, conn: conn, plain: true, identity: identity})
+}
+
+// identifyPeer returns the enrolled identity peers names for conn, asking
+// for no longer than deadline.
+func (s *Server) identifyPeer(ctx context.Context, conn net.Conn, peers PeerIdentity, deadline time.Time) (string, error) {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	name, err := peers(ctx, conn)
+	if err != nil {
+		return "", ErrPeerIdentity{Cause: err}
+	}
+	return s.enrolled(name)
+}
+
+// enrolled returns name as the server keys it, or ErrUnknownIdentity when
+// no volume is exported for it.
+func (s *Server) enrolled(name string) (string, error) {
+	identity := strings.ToLower(name)
+	if _, ok := s.identities[identity]; !ok {
+		return "", ErrUnknownIdentity{Identity: name}
+	}
+	return identity, nil
+}
+
+// runSession negotiates and then transmits. conn carries the handshake
+// deadline, which ends with the negotiation.
+func (s *Server) runSession(ctx context.Context, conn net.Conn, neg *negotiation) error {
 	vol, err := neg.run(ctx)
 	if err != nil || vol == nil {
 		return err
@@ -299,11 +368,7 @@ func (s *Server) verifyClient(ctx context.Context, chain []*x509.Certificate) (s
 	}
 
 	// The IDevID's subject CN is the node's enrollment hostname.
-	identity := strings.ToLower(leaf.Subject.CommonName)
-	if _, ok := s.identities[identity]; !ok {
-		return "", ErrUnknownIdentity{Identity: leaf.Subject.CommonName}
-	}
-	return identity, nil
+	return s.enrolled(leaf.Subject.CommonName)
 }
 
 // closeVolume closes vol and returns err, joined with the close failure if
