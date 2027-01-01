@@ -342,6 +342,48 @@ func TestFileSnapshotStore_PutSyncsBeforeItReturns(t *testing.T) {
 	}
 }
 
+// A store whose directories cannot be made durable is not opened, and the
+// directories it made are removed, so a later start makes them again.
+func TestNewFileSnapshotStore_StopsWhenADirectoryCannotBeSynced(t *testing.T) {
+	root := t.TempDir()
+	steps := recordFileSteps(t)
+	steps.fail, steps.failAt = "sync directory", 2
+	_, err := NewFileSnapshotStore(filepath.Join(root, "state", "snapshots"))
+	var wrapped *WrappedError
+	if !errors.As(err, &wrapped) || !errors.Is(err, errFileStep) {
+		t.Fatalf("NewFileSnapshotStore = %v, want *WrappedError of the failed sync", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Stat = %v, want the directory removed", err)
+	}
+}
+
+// A path that leads through a symbolic link and ".." names the directory the
+// system finds there, and the names synced are those on the way to it.
+func TestNewFileSnapshotStore_FollowsALinkBeforeDotDot(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "data", "volume"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "data", "volume"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	steps := recordFileSteps(t)
+	if _, err := NewFileSnapshotStore(filepath.Join(root, "link") + "/../snapshots"); err != nil {
+		t.Fatalf("NewFileSnapshotStore: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "data", "snapshots")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("Stat = %v, %v, want a directory of mode 0700", info, err)
+	}
+	want := []string{"sync directory " + filepath.Join(root, "data"), "sync directory " + root}
+	if len(steps.done) < 2 || !slices.Equal(steps.done[:2], want) {
+		t.Errorf("steps = %q, want %q first", steps.done, want)
+	}
+}
+
 func TestFileSnapshotStore_PutReturnsEachFailure(t *testing.T) {
 	for _, name := range []string{"sync", "close", "rename", "sync directory"} {
 		t.Run(name, func(t *testing.T) {
