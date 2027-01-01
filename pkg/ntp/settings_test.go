@@ -88,8 +88,8 @@ func TestService_FollowSettings(t *testing.T) {
 	assert.ErrorIs(t, err, ErrDisabled{})
 }
 
-// A restart that failed is tried again at the next update, although the files
-// are unchanged by then, and it uses the mode of the settings of that update.
+// A restart that failed is tried again, although the files are unchanged by then,
+// and it uses the mode of the settings of the last update.
 func TestService_RetriesAFailedRestartWithTheSettingsOfTheUpdate(t *testing.T) {
 	var log bytes.Buffer
 	runner := newFakeRunner(map[string]fakeResponse{
@@ -108,10 +108,13 @@ func TestService_RetriesAFailedRestartWithTheSettingsOfTheUpdate(t *testing.T) {
 	require.ErrorAs(t, svc.Apply(context.Background()), &failed)
 	assert.Equal(t, "restart", failed.Action)
 
-	delete(runner.responses, "restart")
-	runner.calls = nil
 	now = consume(ModeBoth)
 	now.Serve = &ServeConfig{ListenNetworks: []string{"203.0.113.0/24"}}
+	require.ErrorAs(t, svc.Apply(context.Background()), &failed)
+
+	// The files are those of the update now, so only the restart is left.
+	delete(runner.responses, "restart")
+	runner.calls = nil
 	require.NoError(t, svc.Apply(context.Background()))
 	_, restarted := runner.callFor("restart")
 	assert.True(t, restarted, "the restart that was due did not happen")
