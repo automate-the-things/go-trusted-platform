@@ -230,6 +230,32 @@ func (s *Service) SaveAndSign(ctx context.Context, zone *entities.Zone) error {
 	return s.saveLocked(ctx, zone, "save_and_sign")
 }
 
+// ChangeZone reads the named zone, hands it to change and saves it as Save
+// does, all under the lock the record calls and the saves take, so two changes
+// made at the same time are both kept. A zone that cannot be read is an error
+// and change is not called. An error of change is returned as it is and
+// nothing is saved.
+//
+// change is called at most once, with the lock held. It may call Zone and
+// SignZone, but must not call ChangeZone, Save, SaveAndSign, Delete or any
+// other method of the service that changes a zone: that call would wait for
+// the lock forever.
+func (s *Service) ChangeZone(
+	ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
+	zone, err := s.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return s.saveLocked(ctx, zone, "save")
+}
+
 // saveLocked checks that the caller owns zone and stores it. action names the
 // call in a refusal. The caller holds recordMu.
 func (s *Service) saveLocked(ctx context.Context, zone *entities.Zone, action string) error {
