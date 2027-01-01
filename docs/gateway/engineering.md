@@ -212,8 +212,8 @@ new code uses service sections.
 | `ErrPipelineBridgeMissing` | the runtime names no bridge |
 | `ErrPipelineOwned{Bridge, Owner}` | another gateway's pipeline holds the bridge; two owners would replace each other's table-0 flow silently |
 | `ErrPipelineTerminalUnknown{Terminal}` | not `normal` or `overlay` |
-| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back |
-| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal; the record is kept so a retry can finish |
+| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back. When the bridge refuses the old `fail_mode`, the error is `ErrRollbackIncomplete` with both causes, and the next `RemovePipeline` restores it |
+| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal, a refused `fail_mode` restore included; the record is kept so a retry can finish |
 | `ErrPipelineOwnerReadFailed{Bridge, Cause}` | `ReadPipelineOwner` could not read `external_ids` |
 
 `Gateway.Start` surfaces the first as `ErrStartupFailed{Phase: "pipeline"}`
@@ -2413,6 +2413,8 @@ every **TCP** backend concurrently each tick (`net.DialTimeout`, timeout
   result resets the counter, so flapping never accumulates.
 - Every transition rebuilds the VIP's select group from the healthy set and
   is logged.
+- A transition the switch refuses is not counted as made: the backend keeps its
+  last health and the next probe that agrees tries the transition again.
 - **All backends down fails closed:** the group is modified to zero buckets,
   so new connections drop in table 26 while established connections continue
   through conntrack until they expire.
@@ -2762,8 +2764,12 @@ Overlay status reports `NDSuppression`:
 | `Discarded` | Punted solicitations that were invalid, or that had no tunnel ID, `in_port` or segment |
 | `SendFailed` | Packet-outs the switch refused |
 | `QueueDropped` | Packet-ins dropped because the controller queue was full |
-| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics |
+| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics. The total keeps the drops from before a switch restart, which sets the meter's own count back to 0 |
 | `Fallbacks` | Times the controller removed the punts after a drop |
+
+The overlay section of the gateway snapshot (`nd_counters`) carries five of them:
+`punted` is `Received`, `answered` is `Answered`, `meter_dropped` is `MeterDropped`,
+`queue_dropped` is `QueueDropped` and `fell_through` is `Flooded`.
 
 #### Control plane
 
