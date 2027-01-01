@@ -154,7 +154,7 @@ func (c *embeddedClientConn) NewStream(ctx context.Context, _ *grpc.StreamDesc, 
 		return nil, errClosed()
 	}
 	ctx, release := c.bind(ctx)
-	stream, err := pollstream.NewStream(ctx, c, method, 0, opts...)
+	stream, err := pollstream.NewStream(ctx, pollConn{c}, method, 0, opts...)
 	if err != nil {
 		release()
 		return nil, err
@@ -170,6 +170,18 @@ func (c *embeddedClientConn) bind(ctx context.Context) (bound context.Context, r
 	bound, cancel := context.WithCancel(ctx)
 	detach := context.AfterFunc(c.life, cancel)
 	return bound, func() { detach(); cancel() }
+}
+
+// pollConn carries the polls of a stream. Each poll counts as a handler, so
+// close waits for it, and none starts after close.
+type pollConn struct{ *embeddedClientConn }
+
+func (c pollConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if !c.begin() {
+		return errClosed()
+	}
+	defer c.active.Done()
+	return c.embeddedClientConn.Invoke(ctx, method, args, reply, opts...)
 }
 
 // polledStream is a stream that long polls, and ends when the connection

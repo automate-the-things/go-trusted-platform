@@ -19,6 +19,7 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc"
@@ -250,6 +251,68 @@ func TestClose_EndsTheVerdictPoll(t *testing.T) {
 	if _, err := client.StreamDeviceVerdicts(t.Context(), &platformv1.StreamDeviceVerdictsRequest{}); status.Code(err) != codes.Canceled {
 		t.Errorf("StreamDeviceVerdicts after Close = %v, want Canceled", err)
 	}
+}
+
+// cleaningServer is a pollingServer whose long poll, once its context has
+// ended, cleans up until cleaned is closed.
+type cleaningServer struct {
+	pollingServer
+	cleaned chan struct{}
+	done    atomic.Bool
+}
+
+func (s *cleaningServer) PollDeviceVerdicts(ctx context.Context, req *platformv1.PollDeviceVerdictsRequest) (*platformv1.PollDeviceVerdictsResponse, error) {
+	resp, err := s.pollingServer.PollDeviceVerdicts(ctx, req)
+	if err != nil {
+		<-s.cleaned
+		s.done.Store(true)
+	}
+	return resp, err
+}
+
+// Close returns only after the service has finished with a verdict poll.
+func TestClose_WaitsForTheVerdictPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &cleaningServer{
+			pollingServer: pollingServer{polling: make(chan struct{}, 1)},
+			cleaned:       make(chan struct{}),
+		}
+		adapter, err := New(&ServiceRegistry{Attestation: server})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		stream, err := platformv1.NewAttestationServiceClient(adapter.Connection()).
+			StreamDeviceVerdicts(t.Context(), &platformv1.StreamDeviceVerdictsRequest{})
+		if err != nil {
+			t.Fatalf("StreamDeviceVerdicts: %v", err)
+		}
+		received := make(chan error, 1)
+		go func() {
+			_, err := stream.Recv()
+			received <- err
+		}()
+		<-server.polling
+		closed := make(chan error, 1)
+		go func() { closed <- adapter.Close() }()
+		// Every goroutine has gone as far as it can before the cleanup ends.
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Error("Close returned while the poll was still cleaning up")
+			closed <- nil
+		default:
+		}
+		close(server.cleaned)
+		if err := <-closed; err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if err := <-received; status.Code(err) != codes.Canceled {
+			t.Errorf("Recv = %v, want Canceled", err)
+		}
+		if !server.done.Load() {
+			t.Error("the poll did not clean up")
+		}
+	})
 }
 
 func TestNewStream_ConsoleRefusals(t *testing.T) {
