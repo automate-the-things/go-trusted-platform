@@ -108,11 +108,11 @@ Owner hierarchy
 
 ### Standards and references
 
-- [TCG TPM 2.0 Library Specification](https://trustedcomputinggroup.org/resource/tpm-library-specification/)
+- [Trusted Platform Module 2.0 Library, version 185](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
 - [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
-- [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
-- [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_EKCredentialProfile_v2p3_r2_pub.pdf)
-- [TCG OID Registry](https://trustedcomputinggroup.org/wp-content/uploads/TCG-OID-Registry-Version-1.00-Revision-0.74_10July24.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
+- [TCG EK Credential Profile for TPM Family 2.0, version 2.7](https://www.trustedcomputinggroup.org/resources/documents/http-trustedcomputinggroup-org-wp-content-uploads-tcg-ek-credential-profile)
+- [TCG OID Registry, version 1.00](https://www.trustedcomputinggroup.org/resources/documents/tcg-oid-registry)
 - [TCG FIPS 140-3 Guidance for TPM 2.0](https://trustedcomputinggroup.org/wp-content/uploads/TCG-FIPS-140-3-Guidance-for-TPM-2.0-Version-1.0-Revision-1_14Feb24.pdf)
 - [TCG CPU-TPM Bus Protection Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG_-CPU_-TPM_Bus_Protection_Guidance_Active_Attack_Mitigations-V1-R30_PUB-1.pdf)
 - [NIST SP 800-57 Key Management Recommendations](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-57pt1r5.pdf)
@@ -343,17 +343,19 @@ switch.
 ## NVRAM
 
 ```bash
-platformctl tpm nvram define --index 0x01000001 --size 256 \
+platformctl tpm nvram define --index 0x01800001 --size 256 \
     --attributes AUTHWRITE,AUTHREAD
-platformctl tpm nvram write  --index 0x01000001 --data "hello"
-platformctl tpm nvram read   --index 0x01000001 --hex
-platformctl tpm nvram delete --index 0x01000001
+platformctl tpm nvram write  --index 0x01800001 --data "hello"
+platformctl tpm nvram read   --index 0x01800001 --hex
+platformctl tpm nvram delete --index 0x01800001
 ```
 
-An index must be in `0x01000000`–`0x01FFFFFF`. Use `0x01000000`–`0x013FFFFF` for
-your own data: `0x01400000`–`0x017FFFFF` is for the platform,
-`0x01800000`–`0x01BFFFFF` for endorsement and `0x01C00000`–`0x01FFFFFF` for
-TCG-defined indexes such as EK certificates.
+An index must be in `0x01000000`–`0x01FFFFFF`. Use `0x01800000`–`0x01BFFFFF`,
+the owner's range, for your own data: `0x01000000`–`0x013FFFFF` is for the TPM's
+maker, `0x01400000`–`0x017FFFFF` for the platform's maker and
+`0x01C00000`–`0x01FFFFFF` for indexes TCG assigns, such as those of EK
+certificates (TCG Registry of Reserved TPM 2.0 Handles and Localities, version
+1.2, §2.2.2, table 2). The TPM does not enforce the ranges.
 
 Reads and writes larger than 512 bytes are split automatically — you do not
 need to know your TPM's NV buffer limit.

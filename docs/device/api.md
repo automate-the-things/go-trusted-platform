@@ -864,7 +864,7 @@ The checks, in order, and what each one means:
 
 | check | passes when | fails as |
 |---|---|---|
-| `ak_certificate_verified` | the device's **enrolled `attest_cert`** chains to the platform CA and carries `tcg-cap-verifiedTPMRestricted` (2.23.133.11.1.3), the MUST of TCG DevID v1 r12 §8.2 | no certificate / no CA → *absence*; wrong CA or attribute missing → *cryptographic* |
+| `ak_certificate_verified` | the device's **enrolled `attest_cert`** chains to the platform CA and carries `tcg-cap-verifiedTPMRestricted` (2.23.133.11.1.3), the MUST of TPM 2.0 Keys for Device Identity and Attestation 1.1 §8.2 | no certificate / no CA → *absence*; wrong CA or attribute missing → *cryptographic* |
 | `signature_valid` | the certified key signed the quote | cryptographic |
 | `nonce_valid` | the quote's `extraData` is the caller's nonce; on the attestation reporting path, where the collector binds the quote to its TLS connection, it is `QualifyingData(nonce, binding)` instead ([attestation engineering §3, invariant 10](../attestation/engineering.md#3-invariants)) | cryptographic |
 | `pcrs_valid` | the reported values hash to the signed digest **and** equal the PCR baseline on the device's profile | digest mismatch or baseline mismatch → cryptographic; no matching profile → absence |
