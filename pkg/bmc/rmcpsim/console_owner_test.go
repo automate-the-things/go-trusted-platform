@@ -130,7 +130,7 @@ func TestConsole_ChecksTheSequence(t *testing.T) {
 	for i := range 2 * solMaxSequence {
 		seq := byte(i%solMaxSequence + 1)
 		first := typed(t, sim, ownerSession, seq, "x")
-		if first == nil || first[1] != seq {
+		if len(first) < 2 || first[1] != seq {
 			t.Fatalf("packet %d was answered with %x", seq, first)
 		}
 		if again := typed(t, sim, ownerSession, seq, "x"); !bytes.Equal(again, first) {

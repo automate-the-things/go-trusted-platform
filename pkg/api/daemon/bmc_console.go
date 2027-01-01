@@ -392,21 +392,25 @@ func (c *consoleSession) carryOutput() {
 			}
 			c.bytesOut.Add(uint64(n))
 		}
-		if err == nil {
-			continue
+		if err != nil {
+			c.outputEnded(err)
+			return
 		}
-		// A failed write closes the console, which ends this read. The close
-		// here ends a write that is still in flight, and its reason goes first.
-		_ = c.closeConsole()
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		if errors.Is(err, io.EOF) {
-			c.fail(consoleEndedByController, nil)
-		} else {
-			c.fail(consoleEndedByFailure, err)
-		}
+	}
+}
+
+// outputEnded ends the session after the console's read returned err. A failed
+// write closes the console, which ends the read: the close here ends a write
+// that is still in flight, and its reason goes first.
+func (c *consoleSession) outputEnded(err error) {
+	_ = c.closeConsole()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if errors.Is(err, io.EOF) {
+		c.fail(consoleEndedByController, nil)
 		return
 	}
+	c.fail(consoleEndedByFailure, err)
 }
 
 // carryInput sends the caller's input to the machine until the stream or the
