@@ -704,6 +704,8 @@ manual dispatch and on a weekly schedule.
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
 | `fips` | off a PR | `make test-fips SHARD=n SHARDS=4`, in 4 shards |
+| `reproducible-build` | off a PR | `scripts/release-assets.sh build` through `scripts/repro-leg.sh`, in 2 legs with another checkout path, user, umask and time zone |
+| `reproducible-compare` | off a PR | `scripts/repro-compare.sh` on both legs' files: fails when one differs or names a builder's path, home, user or host |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
 
 The tiers:
