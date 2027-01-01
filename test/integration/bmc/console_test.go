@@ -7,6 +7,7 @@ package bmc_integration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -43,41 +44,72 @@ import (
 const consoleOperator = "console-operator"
 
 // vbmcProfile is the profile store of a hosted service: every profile is the
-// machine of the simulated controller.
-type vbmcProfile struct{}
+// machine of the simulated controller, and account reads its account.
+type vbmcProfile struct {
+	account func() (username, password string)
+}
 
-func (vbmcProfile) Get(context.Context, uint64) (*bmc.Config, error) {
+// vbmcAccount is the account of the simulated controller.
+func vbmcAccount() (username, password string) {
+	return getEnvOrDefault("VBMC_IPMI_USER", "ADMIN"), getEnvOrDefault("VBMC_IPMI_PASSWORD", "ADMIN")
+}
+
+func (p vbmcProfile) Get(ctx context.Context, id uint64) (*bmc.Config, error) {
+	return p.Account(ctx, id, func(*bmc.Config) error { return nil })
+}
+
+// Endpoint names the controller. It does not read the account.
+func (vbmcProfile) Endpoint(context.Context, uint64) (*bmc.Config, error) {
 	host, port := IPMIEndpoint(VBMCFlavorDell)
 	return &bmc.Config{
 		Address:            host,
 		Port:               port,
-		Username:           getEnvOrDefault("VBMC_IPMI_USER", "ADMIN"),
-		Password:           getEnvOrDefault("VBMC_IPMI_PASSWORD", "ADMIN"),
 		Protocol:           bmc.ProtocolIPMI,
 		SOLPayloadInstance: 1,
 	}, nil
 }
 
-// Endpoint names the controller without its account.
-func (p vbmcProfile) Endpoint(ctx context.Context, id uint64) (*bmc.Config, error) {
-	config, err := p.Get(ctx, id)
+// Account reads the account once check has accepted the controller.
+func (p vbmcProfile) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	config, err := p.Endpoint(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	config.Username, config.Password = "", ""
+	if err := check(config); err != nil {
+		return nil, err
+	}
+	config.Username, config.Password = p.account()
 	return config, nil
 }
 
-// Account checks the controller before it returns the account.
-func (p vbmcProfile) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
-	endpoint, err := p.Endpoint(ctx, id)
+// The account is read only for a controller that was accepted.
+func TestVBMCProfile_ReadsTheAccountAfterTheCheck(t *testing.T) {
+	reads := 0
+	profile := vbmcProfile{account: func() (string, string) {
+		reads++
+		return vbmcAccount()
+	}}
+	endpoint, err := profile.Endpoint(t.Context(), DefaultTestProfileID)
 	if err != nil {
-		return nil, err
+		t.Fatalf("Endpoint: %v", err)
 	}
-	if err := check(endpoint); err != nil {
-		return nil, err
+	if endpoint.Username != "" || endpoint.Password != "" {
+		t.Error("the endpoint carries an account")
 	}
-	return p.Get(ctx, id)
+	refused := errors.New("refused")
+	if _, err := profile.Account(t.Context(), DefaultTestProfileID, func(*bmc.Config) error { return refused }); !errors.Is(err, refused) {
+		t.Errorf("Account of a refused controller = %v, want %v", err, refused)
+	}
+	if reads != 0 {
+		t.Fatalf("the account was read %d times before the controller was accepted", reads)
+	}
+	config, err := profile.Get(t.Context(), DefaultTestProfileID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if config.Username == "" || config.Password == "" || reads != 1 {
+		t.Errorf("Get returned an account %t after %d reads, want it after one", config.Username != "", reads)
+	}
 }
 
 // consoleTrail is the audit trail of one hosted service.
@@ -153,7 +185,7 @@ func hostBMC(t *testing.T) (*daemon.BMCGRPCService, *consoleTrail) {
 	t.Helper()
 	service, err := bmc.NewService(bmc.ServiceParams{
 		Factory:  bmc.NewIPMIClientFactory(slog.Default()),
-		Profiles: vbmcProfile{},
+		Profiles: vbmcProfile{account: vbmcAccount},
 	})
 	if err != nil {
 		t.Fatalf("bmc.NewService: %v", err)
