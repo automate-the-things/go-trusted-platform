@@ -34,7 +34,7 @@ func TestPublicNames_MatchTheFile(t *testing.T) {
 	if err := session.recordOpen(consoleAddress); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.recordClose(consoleEndedByCaller); err != nil {
+	if err := session.recordClose(consoleEndedByCaller, nil); err != nil {
 		t.Fatal(err)
 	}
 	var entries []publicnames.Entry

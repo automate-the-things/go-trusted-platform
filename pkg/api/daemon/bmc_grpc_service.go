@@ -293,6 +293,8 @@ type BMCGRPCService struct {
 	// AttachConsole stream.
 	console      BMCConsoleOpener
 	consoleAudit ConsoleAuditRecorder
+	// consoles are the open AttachConsole sessions, which a stop ends.
+	consoles liveConsoles
 }
 
 // SetSystemTenant sets the platform's operating (system) tenant, the only
@@ -1098,6 +1100,10 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var noConsole bmc.ErrNoConsole
 	if errors.As(err, &noConsole) {
 		return status.Error(codes.Unimplemented, noConsole.Error())
+	}
+	var machineChanged bmc.ErrConsoleMachineChanged
+	if errors.As(err, &machineChanged) {
+		return status.Error(codes.Aborted, machineChanged.Error())
 	}
 	var consoleRecord ErrConsoleAuditRecord
 	if errors.As(err, &consoleRecord) {

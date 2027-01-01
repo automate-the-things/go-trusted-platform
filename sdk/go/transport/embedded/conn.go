@@ -36,15 +36,21 @@ type embeddedClientConn struct {
 	handlers map[string]handlerFunc
 	streams  map[string]streamHandlerFunc
 	caller   func(context.Context) context.Context
+	// life ends when the adapter closes, and ends every open stream with it.
+	life context.Context
+	end  context.CancelFunc
 }
 
 // newEmbeddedClientConn creates a new embedded client connection from a
 // ServiceRegistry, building the O(1) dispatch map for all registered services.
 func newEmbeddedClientConn(registry *ServiceRegistry) *embeddedClientConn {
+	life, end := context.WithCancel(context.Background())
 	return &embeddedClientConn{
 		handlers: buildHandlerMap(registry),
 		streams:  buildStreamHandlers(registry),
 		caller:   registry.CallerContext,
+		life:     life,
+		end:      end,
 	}
 }
 
@@ -102,11 +108,16 @@ func (c *embeddedClientConn) NewStream(ctx context.Context, _ *grpc.StreamDesc, 
 		if err := refuseChannelBinding(opts); err != nil {
 			return nil, err
 		}
+		if c.life.Err() != nil {
+			return nil, status.Error(codes.Canceled, "embedded: the client connection is closed")
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		detach := context.AfterFunc(c.life, cancel)
 		serverCtx := ctx
 		if c.caller != nil {
 			serverCtx = c.caller(ctx)
 		}
-		return openPipe(ctx, serverCtx, handler), nil
+		return openPipe(ctx, serverCtx, handler, func() { detach(); cancel() }), nil
 	}
 	return pollstream.NewStream(ctx, c, method, 0, opts...)
 }

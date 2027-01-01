@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 )
@@ -232,6 +233,79 @@ func TestConsoleSessions_FreedWhenTheOpenFails(t *testing.T) {
 				t.Errorf("clients built %d and closed %d, want %d of each", h.built, client.CloseCalls(), tc.built)
 			}
 			waitConsoleFree(t, h.config)
+		})
+	}
+}
+
+// endpointStore answers the machine of a profile apart from its account, and
+// lists the order of the calls.
+type endpointStore struct {
+	endpoint, config *Config
+	getErr           error
+	calls            []string
+}
+
+func (s *endpointStore) Endpoint(context.Context, uint64) (*Config, error) {
+	s.calls = append(s.calls, "endpoint")
+	return s.endpoint, nil
+}
+
+func (s *endpointStore) Get(context.Context, uint64) (*Config, error) {
+	s.calls = append(s.calls, "account")
+	return s.config, s.getErr
+}
+
+// Reading the account can sign in to the controller, so it follows admit.
+func TestOpenConsole_ReadsTheAccountAfterAdmit(t *testing.T) {
+	fault := errors.New("fault")
+	machine := &Config{Address: "198.51.100.18", Protocol: ProtocolIPMI}
+	for _, tc := range []struct {
+		name     string
+		admitErr error
+		getErr   error
+		config   *Config
+		want     func(error) bool
+		calls    []string
+		built    int
+	}{
+		{"opens", nil, nil, machine, func(err error) bool { return err == nil }, []string{"endpoint", "admit", "account"}, 1},
+		{"admit refuses", fault, nil, machine, func(err error) bool { return errors.Is(err, fault) }, []string{"endpoint", "admit"}, 0},
+		{"the account fails", nil, fault, nil, func(err error) bool { return errors.Is(err, fault) }, []string{"endpoint", "admit", "account"}, 0},
+		{"the address changed", nil, nil, &Config{Address: "198.51.100.19", Protocol: ProtocolIPMI},
+			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit", "account"}, 0},
+		{"the protocol changed", nil, nil, &Config{Address: machine.Address, Protocol: ProtocolRedfish},
+			func(err error) bool { return errors.As(err, new(ErrConsoleMachineChanged)) }, []string{"endpoint", "admit", "account"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &endpointStore{endpoint: machine, config: tc.config, getErr: tc.getErr}
+			built := 0
+			svc, err := NewService(ServiceParams{
+				Factory: &MockClientFactory{ClientFn: func(*Config) (Client, error) {
+					built++
+					return newConsoleClient(), nil
+				}},
+				Profiles: store,
+				Logger:   slog.New(slog.DiscardHandler),
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+			console, err := svc.OpenConsole(t.Context(), 1, func(string) error {
+				store.calls = append(store.calls, "admit")
+				return tc.admitErr
+			})
+			if !tc.want(err) {
+				t.Fatalf("OpenConsole = %v", err)
+			}
+			if !slices.Equal(store.calls, tc.calls) || built != tc.built {
+				t.Errorf("calls = %v with %d clients, want %v with %d", store.calls, built, tc.calls, tc.built)
+			}
+			if console != nil {
+				if err := console.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+			}
+			waitConsoleFree(t, machine)
 		})
 	}
 }

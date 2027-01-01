@@ -18,11 +18,13 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 )
@@ -131,6 +133,44 @@ func TestNewStream_ConsoleEndsWithTheContext(t *testing.T) {
 	}
 	if err := <-ended; status.Code(err) != codes.Canceled {
 		t.Errorf("the handler's Recv = %v, want Canceled", err)
+	}
+}
+
+// Closing the SDK client ends its open console on both sides, and no new
+// console opens after it.
+func TestClose_EndsTheOpenConsole(t *testing.T) {
+	ended := make(chan error, 1)
+	client, err := platform.Connect(t.Context(), platform.NewOptions(platform.WithOnlyProtocol(platform.ProtocolEmbedded), platform.WithEmbeddedServices(&ServiceRegistry{
+		BMC: &consoleBMCServer{attach: func(stream platformv1.BMCService_AttachConsoleServer) error {
+			_, err := stream.Recv()
+			ended <- err
+			return err
+		}},
+	})))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	bmcClient := client.BMC()
+	stream, err := bmcClient.AttachConsole(t.Context())
+	if err != nil {
+		t.Fatalf("AttachConsole: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-ended:
+		if status.Code(err) != codes.Canceled {
+			t.Errorf("the handler's Recv = %v, want Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the console still runs after the client closed")
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+		t.Errorf("the caller's Recv = %v, want Canceled", err)
+	}
+	if _, err := bmcClient.AttachConsole(t.Context()); status.Code(err) != codes.Canceled {
+		t.Errorf("AttachConsole after Close = %v, want Canceled", err)
 	}
 }
 

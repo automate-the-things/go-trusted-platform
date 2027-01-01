@@ -16,6 +16,7 @@ package bmc
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -592,6 +593,11 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 
 		// send, not Send: a lost session must still free the payload.
 		_, err := sol.session.send(netFnApp, cmdDeactivatePayload, deactivateData)
+		var completion ErrCompletionCode
+		if errors.As(err, &completion) && completion.Code == ccPayloadAlreadyDeactivated {
+			// The BMC ended the payload before: there is nothing to free.
+			err = nil
+		}
 		if err != nil {
 			return ErrSOLDeactivateFailed{Cause: err}
 		}

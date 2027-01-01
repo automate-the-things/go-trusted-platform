@@ -286,6 +286,28 @@ func TestActivateSOL_Errors(t *testing.T) {
 	}
 }
 
+// A payload the BMC has already ended needs no more teardown.
+func TestSOLSession_DeactivateOfAnEndedPayloadSucceeds(t *testing.T) {
+	s, listener := loopbackSession(t, solTestTimeout)
+	sol := &SOLSession{
+		session:         s,
+		logger:          s.logger,
+		output:          make(chan []byte, 1),
+		done:            make(chan struct{}),
+		payloadInstance: solPayloadInstanceDefault,
+	}
+	sol.active.Store(true)
+	errc := make(chan error, 1)
+	go func() { errc <- sol.Deactivate(context.Background()) }()
+	_, from := solReadPayload(t, listener, payloadTypeIPMI)
+	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, ccPayloadAlreadyDeactivated, nil), from); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err != nil {
+		t.Errorf("Deactivate = %v, want nil", err)
+	}
+}
+
 func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 	s, listener := loopbackSession(t, solTestTimeout)
 	released := 0
@@ -305,7 +327,7 @@ func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 	if req[7] != 0x02 {
 		t.Errorf("deactivate instance = %d, want the activated instance 2", req[7])
 	}
-	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, 0x80, nil), from); err != nil {
+	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, 0x81, nil), from); err != nil {
 		t.Fatal(err)
 	}
 	err := <-errc
@@ -314,7 +336,7 @@ func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 		t.Fatalf("err = %v, want ErrSOLDeactivateFailed", err)
 	}
 	var cc ErrCompletionCode
-	if !errors.As(err, &cc) || cc.Code != 0x80 {
+	if !errors.As(err, &cc) || cc.Code != 0x81 {
 		t.Errorf("cause = %v, want ErrCompletionCode 0x80", err)
 	}
 	if released != 1 {

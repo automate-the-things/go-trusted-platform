@@ -402,6 +402,16 @@ func (e ErrConsoleInUse) Error() string {
 	return "bmc: the serial console of this machine is already open"
 }
 
+// ErrConsoleMachineChanged indicates that a profile was changed to name
+// another controller while its console was being opened.
+type ErrConsoleMachineChanged struct {
+	ProfileID uint64
+}
+
+func (e ErrConsoleMachineChanged) Error() string {
+	return fmt.Sprintf("bmc: profile %d was changed to another controller while its console was being opened", e.ProfileID)
+}
+
 // ErrNoConsole indicates that the controller has no serial console over the
 // protocol its profile names.
 type ErrNoConsole struct {

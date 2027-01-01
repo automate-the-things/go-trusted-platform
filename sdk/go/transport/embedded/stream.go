@@ -58,8 +58,9 @@ type pipe struct {
 
 // openPipe runs handler in process and returns the client's side of its
 // stream. ctx ends the stream for both sides, and serverCtx, derived from it,
-// is the context the handler sees.
-func openPipe(ctx, serverCtx context.Context, handler streamHandlerFunc) grpc.ClientStream {
+// is the context the handler sees. release runs once the handler has returned
+// and its result can be read.
+func openPipe(ctx, serverCtx context.Context, handler streamHandlerFunc, release func()) grpc.ClientStream {
 	p := &pipe{
 		toServer:   make(chan []byte),
 		toClient:   make(chan []byte),
@@ -69,6 +70,7 @@ func openPipe(ctx, serverCtx context.Context, handler streamHandlerFunc) grpc.Cl
 	p.closeSend = sync.OnceFunc(func() { close(p.sendClosed) })
 	serverCtx, cancel := context.WithCancel(serverCtx)
 	go func() {
+		defer release()
 		// The end of the handler ends its context, as over a connection.
 		defer cancel()
 		p.err = handler(&serverPipe{pipe: p, ctx: serverCtx})
@@ -127,13 +129,24 @@ func (c *clientPipe) RecvMsg(m any) error {
 	case data := <-c.toClient:
 		return unmarshalMessage(data, m)
 	case <-c.done:
-		if c.err != nil {
-			return c.err
-		}
-		return io.EOF
+		return c.result()
 	case <-c.ctx.Done():
+		// The end of the handler ends the context too, and its result says more.
+		select {
+		case <-c.done:
+			return c.result()
+		default:
+		}
 		return status.FromContextError(c.ctx.Err()).Err()
 	}
+}
+
+// result is what the caller reads once the handler has returned.
+func (c *clientPipe) result() error {
+	if c.err != nil {
+		return c.err
+	}
+	return io.EOF
 }
 
 // serverPipe is the handler's side of a pipe.

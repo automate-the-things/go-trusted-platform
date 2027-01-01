@@ -28,6 +28,10 @@ import (
 // says the payload is already active on another session (IPMI 2.0 Table 24-2).
 const ccPayloadActiveElsewhere = 0x80
 
+// ccPayloadAlreadyDeactivated is the completion code of Deactivate Payload
+// that says the payload was not active any more (IPMI 2.0 Table 24-4).
+const ccPayloadAlreadyDeactivated = 0x80
+
 // Console is the open serial console of one machine. Close may be called more
 // than once and unblocks a Read.
 type Console interface {
@@ -79,6 +83,23 @@ func consoleKey(config *Config) string {
 	return net.JoinHostPort(strings.TrimSuffix(host, "."), strconv.Itoa(int(port)))
 }
 
+// profileEndpoint returns the config of profileID without contacting the
+// controller. Its account is not the one to sign in with.
+func (s *Service) profileEndpoint(ctx context.Context, profileID uint64) (*Config, error) {
+	store, ok := s.profiles.(ProfileEndpointStore)
+	if !ok {
+		return s.profileConfig(ctx, profileID)
+	}
+	config, err := store.Endpoint(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if config == nil {
+		return nil, ErrNilConfig{}
+	}
+	return config, nil
+}
+
 // OpenConsole opens the serial console of the given profile ID's machine. It
 // claims the machine's one console session, then calls admit with the
 // controller's address, and only then contacts the controller: an error of
@@ -86,20 +107,31 @@ func consoleKey(config *Config) string {
 // when a read or a write fails, and when the caller closes it; each of them
 // frees the session.
 func (s *Service) OpenConsole(ctx context.Context, profileID uint64, admit func(address string) error) (Console, error) {
-	config, err := s.profileConfig(ctx, profileID)
+	endpoint, err := s.profileEndpoint(ctx, profileID)
 	if err != nil {
 		return nil, err
 	}
-	if config.Protocol == ProtocolRedfish {
-		return nil, ErrNoConsole{Protocol: config.Protocol}
+	if endpoint.Protocol == ProtocolRedfish {
+		return nil, ErrNoConsole{Protocol: endpoint.Protocol}
 	}
-	release, err := ClaimConsole(config)
+	release, err := ClaimConsole(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	if err := admit(config.Address); err != nil {
+	if err := admit(endpoint.Address); err != nil {
 		release()
 		return nil, err
+	}
+	// The account is read only now: a credential that a rotation left
+	// uncertain is settled by signing in to the controller.
+	config, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if consoleKey(config) != consoleKey(endpoint) || config.Protocol != endpoint.Protocol {
+		release()
+		return nil, ErrConsoleMachineChanged{ProfileID: profileID}
 	}
 	// The console takes over its client's connection, so it never shares the
 	// client the other operations of the profile use.

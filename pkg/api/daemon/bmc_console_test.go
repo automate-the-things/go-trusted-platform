@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -46,6 +47,7 @@ type fakeConsole struct {
 	out      *io.PipeReader
 	machine  *io.PipeWriter
 	writeErr error
+	closeErr error
 
 	mu     sync.Mutex
 	breaks int
@@ -77,7 +79,7 @@ func (c *fakeConsole) Close() error {
 	c.mu.Lock()
 	c.closed = true
 	c.mu.Unlock()
-	return c.out.CloseWithError(io.ErrClosedPipe)
+	return errors.Join(c.closeErr, c.out.CloseWithError(io.ErrClosedPipe))
 }
 
 func (c *fakeConsole) state() (breaks int, closed bool) {
@@ -270,8 +272,12 @@ func TestAttachConsole_OtherTenantRefused(t *testing.T) {
 		t.Errorf("a caller of another tenant reached the console: %d opens, %d records", calls, len(audit.records()))
 	}
 
-	// Every caller gets the decision the account calls of the service give.
+	// Every caller gets the decision the account calls of the service give,
+	// but one with neither a token nor a local account holds no bmc:console.
 	for _, tc := range bmcTenantCases() {
+		if strings.HasPrefix(tc.name, "no credential on ctx") || strings.Contains(tc.name, "operator certificate") {
+			tc.admit = false
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			stream := &consoleStreamStub{ctx: tc.ctx}
 			err := consoleService(&fakeConsoleOpener{err: errors.New("stop here")}, &consoleAuditLog{}).AttachConsole(stream)

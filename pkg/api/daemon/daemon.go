@@ -2849,6 +2849,11 @@ func (d *Daemon) rollbackPartialStart(ctx context.Context) {
 	// outlives the RPC. StopBackend takes the backend's lifecycle lock, so
 	// it also waits for a Start already in flight and stops what it left.
 	d.stopPXEBackend(ctx, "startup rollback")
+	d.endConsoles(ctx, "startup rollback", forceStopTimeoutSeconds*time.Second, nil)
+	if d.bmcGRPCService != nil {
+		// A Start retry serves consoles again.
+		d.bmcGRPCService.consoles.readmit()
+	}
 	if d.tenantService != nil {
 		if err := d.tenantService.Stop(ctx); err != nil {
 			d.logger.Warn("startup rollback: tenant service stop failed", "error", err)
@@ -3091,6 +3096,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	// End the service's open streams first: the drains below wait for them.
 	d.service.closeStreams()
 
+	// End the open consoles while the audit service can still record it.
+	d.endConsoles(ctx, "stop", d.config.ShutdownTimeout, d.forceStop.wait())
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
@@ -3199,6 +3207,20 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	d.running.Store(false)
 	return err
+}
+
+// endConsoles refuses new serial consoles, ends the open ones and waits for
+// their close records, for at most timeout and until forced closes. It runs
+// before the IAM service, which stores the records, stops.
+func (d *Daemon) endConsoles(ctx context.Context, phase string, timeout time.Duration, forced <-chan struct{}) {
+	if d.bmcGRPCService == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := d.bmcGRPCService.consoles.stop(ctx, forced); err != nil {
+		d.logger.Warn(phase+": a serial console did not end in time; its close record can be missing", "error", err)
+	}
 }
 
 // drainGRPCServer stops server gracefully and returns once it is drained. A
@@ -3351,6 +3373,9 @@ func (d *Daemon) ForceStop() error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+
+	// End the open consoles while the audit service can still record it.
+	d.endConsoles(context.Background(), "force stop", forceStopTimeoutSeconds*time.Second, nil)
 
 	// Close health registry
 	if d.healthRegistry != nil {

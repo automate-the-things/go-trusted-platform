@@ -284,3 +284,16 @@ type ProfileStore interface {
 	// Get retrieves a device profile by its ID.
 	Get(ctx context.Context, id uint64) (*Config, error)
 }
+
+// ProfileEndpointStore is a ProfileStore that can name the controller of a
+// profile without its account. A store whose Get can contact the controller,
+// to settle an uncertain credential, implements it: a console is claimed and
+// audited before anything is sent.
+type ProfileEndpointStore interface {
+	ProfileStore
+
+	// Endpoint returns the address, port and protocol of the profile's
+	// controller. It never contacts the controller, and the account of its
+	// config is not the one to sign in with.
+	Endpoint(ctx context.Context, id uint64) (*Config, error)
+}

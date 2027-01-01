@@ -18,8 +18,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -42,6 +45,10 @@ const (
 	// audit service that does not answer cannot hold a machine's console.
 	consoleAuditTimeout = 10 * time.Second
 
+	// consoleSendGrace bounds the wait for the last output to reach a caller
+	// after the session has ended. A caller that does not read can block it.
+	consoleSendGrace = time.Second
+
 	consoleActionOpen  = "bmc_console_open"
 	consoleActionClose = "bmc_console_close"
 )
@@ -52,6 +59,7 @@ const (
 	consoleEndedByStream     = "the caller's stream ended"
 	consoleEndedByController = "the controller closed the console"
 	consoleEndedByFailure    = "the console failed"
+	consoleEndedByDaemon     = "the daemon stopped"
 	consoleNeverOpened       = "the console did not open"
 )
 
@@ -96,6 +104,105 @@ func (ErrConsoleFirstMessage) Error() string {
 	return "daemon: the first message of a console names the profile, and later ones carry input"
 }
 
+// ErrConsoleStopping indicates that a console was refused or ended because the
+// daemon stops.
+type ErrConsoleStopping struct{}
+
+func (ErrConsoleStopping) Error() string {
+	return "daemon: the console is not available: the daemon is stopping"
+}
+
+// ErrConsoleTeardown indicates that the controller did not confirm the end of
+// a console session. Its text is fixed because it reaches the client.
+type ErrConsoleTeardown struct {
+	Cause error
+}
+
+func (ErrConsoleTeardown) Error() string {
+	return "daemon: the console session was not closed cleanly; the controller can still hold it"
+}
+
+func (e ErrConsoleTeardown) Unwrap() error { return e.Cause }
+
+// liveConsoles holds the console sessions that are open. The zero value is
+// ready to use.
+type liveConsoles struct {
+	mu       sync.Mutex
+	stopping bool
+	open     map[*liveConsole]struct{}
+}
+
+// liveConsole is one open session: cancel ends it, and done is closed once its
+// close record is written.
+type liveConsole struct {
+	cancel context.CancelCauseFunc
+	done   chan struct{}
+}
+
+// begin registers a session that cancel ends. The caller calls end once the
+// session has no more to record.
+func (l *liveConsoles) begin(cancel context.CancelCauseFunc) (end func(), err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopping {
+		return nil, ErrConsoleStopping{}
+	}
+	session := &liveConsole{cancel: cancel, done: make(chan struct{})}
+	if l.open == nil {
+		l.open = make(map[*liveConsole]struct{})
+	}
+	l.open[session] = struct{}{}
+	return func() {
+		l.mu.Lock()
+		delete(l.open, session)
+		l.mu.Unlock()
+		close(session.done)
+	}, nil
+}
+
+// stop refuses new sessions, ends the open ones and waits until each is
+// recorded. It gives up when ctx ends or forced closes.
+func (l *liveConsoles) stop(ctx context.Context, forced <-chan struct{}) error {
+	l.mu.Lock()
+	l.stopping = true
+	sessions := slices.Collect(maps.Keys(l.open))
+	l.mu.Unlock()
+	for _, session := range sessions {
+		session.cancel(ErrConsoleStopping{})
+	}
+	for _, session := range sessions {
+		select {
+		case <-session.done:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-forced:
+			return ErrConsoleStopping{}
+		}
+	}
+	return nil
+}
+
+// readmit accepts sessions again after a stop.
+func (l *liveConsoles) readmit() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stopping = false
+}
+
+// authorizeConsole admits a caller that holds bmc:console. The interceptor of
+// a token's transport has checked the token for it. A client certificate
+// carries no permission. A caller with neither must be root or the daemon's
+// own account on this host, which hold every permission.
+func authorizeConsole(ctx context.Context) error {
+	if _, isToken, _ := tokenCaller(ctx); isToken {
+		return nil
+	}
+	if _, isCert := certCallerTenant(ctx); isCert {
+		return status.Error(codes.PermissionDenied, ErrConsoleNeedsToken{}.Error())
+	}
+	return admitUnboundCaller(ctx)
+}
+
 // SetConsole wires the console opener and the audit service that records each
 // session. Without an audit service every console is refused.
 func (s *BMCGRPCService) SetConsole(opener BMCConsoleOpener, audit ConsoleAuditRecorder) {
@@ -108,8 +215,10 @@ func (s *BMCGRPCService) SetConsole(opener BMCConsoleOpener, audit ConsoleAuditR
 // machine. Each session has an audit record at its open, written before the
 // controller is contacted, and one at its close.
 func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv1.BMCConsoleInput, platformv1.BMCConsoleOutput]) error {
-	ctx := stream.Context()
-	if err := s.authorizeSystemTenant(ctx, "attach_console"); err != nil {
+	if err := s.authorizeSystemTenant(stream.Context(), "attach_console"); err != nil {
+		return err
+	}
+	if err := authorizeConsole(stream.Context()); err != nil {
 		return err
 	}
 	if s.console == nil {
@@ -129,7 +238,16 @@ func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv
 		return status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
 	}
 
+	ctx, cancel := context.WithCancelCause(stream.Context())
+	defer cancel(nil)
+	ended, err := s.consoles.begin(cancel)
+	if err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	defer ended()
 	session := &consoleSession{
+		ctx:    ctx,
+		ended:  make(chan struct{}),
 		stream: stream,
 		audit:  s.consoleAudit,
 		logger: s.logger,
@@ -138,67 +256,117 @@ func (s *BMCGRPCService) AttachConsole(stream grpc.BidiStreamingServer[platformv
 	console, err := s.console.OpenConsole(ctx, first.GetProfileId(), session.recordOpen)
 	if err != nil {
 		if session.recorded {
-			err = errors.Join(err, session.recordClose(consoleNeverOpened))
+			err = errors.Join(err, session.recordClose(consoleNeverOpened, nil))
+		}
+		if ctx.Err() != nil {
+			_, err = session.contextEnd()
+			return err
 		}
 		return s.toGRPCError("attach_console", err)
 	}
+	session.closeConsole = sync.OnceValue(console.Close)
 	session.console = console
 	reason, err := session.run()
-	if auditErr := session.recordClose(reason); err == nil {
+	closeErr := session.closeConsole()
+	if auditErr := session.recordClose(reason, closeErr); err == nil {
 		err = auditErr
 	}
 	// The end of the stream and a refused message have their status already.
 	// An audit record's cause can have one too, which is not the caller's.
 	var auditErr ErrConsoleAuditRecord
-	if _, ok := status.FromError(err); ok && !errors.As(err, &auditErr) {
+	if _, ok := status.FromError(err); !ok || errors.As(err, &auditErr) {
+		err = s.toGRPCError("attach_console", err)
+	}
+	if closeErr == nil {
 		return err
 	}
-	return s.toGRPCError("attach_console", err)
+	teardown := ErrConsoleTeardown{Cause: closeErr}
+	s.logger.Error("bmc grpc: console close failed",
+		slog.String("session", session.event.CorrelationID),
+		slog.String("error", closeErr.Error()))
+	if err == nil {
+		return status.Error(codes.Unavailable, teardown.Error())
+	}
+	// The first failure keeps its code, and the caller learns of both.
+	return status.Error(status.Code(err), status.Convert(err).Message()+"; "+teardown.Error())
 }
 
 // consoleSession is one open console and what its audit records say.
 type consoleSession struct {
+	// ctx ends with the caller's stream and when the daemon stops.
+	ctx     context.Context
 	stream  grpc.BidiStreamingServer[platformv1.BMCConsoleInput, platformv1.BMCConsoleOutput]
 	console bmc.Console
-	audit   ConsoleAuditRecorder
-	logger  *slog.Logger
+	// closeConsole closes console once, and returns that close's error to
+	// every call.
+	closeConsole func() error
+	audit        ConsoleAuditRecorder
+	logger       *slog.Logger
 	// event is what the open and the close record have in common.
 	event iamsdk.AuditEvent
 	// recorded is true once the open record is written.
 	recorded bool
 
-	// bytesOut belongs to the goroutine of the call. A write to the machine
-	// holds mu, and the output that acknowledges it must not wait for it.
-	bytesOut uint64
+	bytesOut atomic.Uint64
 
-	// mu guards the fields below, which the input goroutine writes.
+	// writeMu is held while input goes to the machine, and guards bytesIn.
+	writeMu sync.Mutex
+	bytesIn uint64
+
+	// ended is closed when the session has a reason to end. mu guards the
+	// reason, and is never held while the console is used.
+	ended     chan struct{}
 	mu        sync.Mutex
-	bytesIn   uint64
 	endReason string
 	endErr    error
 }
 
 // end keeps the first reason the session ended for, and closes the console,
-// which unblocks the read of its output.
+// which unblocks a read of its output and a write of its input.
 func (c *consoleSession) end(reason string, err error) {
 	c.mu.Lock()
 	if c.endReason == "" {
 		c.endReason, c.endErr = reason, err
+		close(c.ended)
 	}
 	c.mu.Unlock()
-	if err := c.console.Close(); err != nil {
-		c.logger.Warn("bmc grpc: console close failed", slog.String("error", err.Error()))
+	// AttachConsole reports the error of the close.
+	_ = c.closeConsole()
+}
+
+// contextEnd says why the end of ctx ended the session.
+func (c *consoleSession) contextEnd() (reason string, err error) {
+	var stopping ErrConsoleStopping
+	if errors.As(context.Cause(c.ctx), &stopping) {
+		return consoleEndedByDaemon, status.Error(codes.Unavailable, stopping.Error())
 	}
+	return consoleEndedByStream, status.FromContextError(c.ctx.Err()).Err()
+}
+
+// fail ends the session for err, or for the end of ctx when that came first:
+// it closes the console too, which fails a read and a write.
+func (c *consoleSession) fail(reason string, err error) {
+	if c.ctx.Err() != nil {
+		reason, err = c.contextEnd()
+	}
+	c.end(reason, err)
 }
 
 // run carries the session until one side ends it, and returns why it ended.
 func (c *consoleSession) run() (reason string, err error) {
-	// The empty output says that the console is open.
-	if err := c.stream.Send(&platformv1.BMCConsoleOutput{}); err != nil {
-		c.end(consoleEndedByStream, err)
-	} else {
-		go c.carryInput()
+	stopWatch := context.AfterFunc(c.ctx, func() { c.end(c.contextEnd()) })
+	defer stopWatch()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
 		c.carryOutput()
+	}()
+	<-c.ended
+	grace := time.NewTimer(consoleSendGrace)
+	defer grace.Stop()
+	select {
+	case <-sent:
+	case <-grace.C:
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -208,26 +376,34 @@ func (c *consoleSession) run() (reason string, err error) {
 // carryOutput sends the machine's output to the caller until the console or
 // the stream ends.
 func (c *consoleSession) carryOutput() {
+	// The empty output says that the console is open.
+	if err := c.stream.Send(&platformv1.BMCConsoleOutput{}); err != nil {
+		c.fail(consoleEndedByStream, err)
+		return
+	}
+	go c.carryInput()
 	buf := make([]byte, consoleReadBuffer)
 	for {
 		n, err := c.console.Read(buf)
 		if n > 0 {
 			if sendErr := c.stream.Send(&platformv1.BMCConsoleOutput{Data: buf[:n]}); sendErr != nil {
-				c.end(consoleEndedByStream, sendErr)
+				c.fail(consoleEndedByStream, sendErr)
 				return
 			}
-			c.bytesOut += uint64(n)
+			c.bytesOut.Add(uint64(n))
 		}
-		switch {
-		case err == nil:
+		if err == nil {
 			continue
-		case c.stream.Context().Err() != nil:
-			// The end of the stream's context closes the console too.
-			c.end(consoleEndedByStream, status.FromContextError(c.stream.Context().Err()).Err())
-		case errors.Is(err, io.EOF):
-			c.end(consoleEndedByController, nil)
-		default:
-			c.end(consoleEndedByFailure, err)
+		}
+		// A failed write closes the console, which ends this read. The close
+		// here ends a write that is still in flight, and its reason goes first.
+		_ = c.closeConsole()
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if errors.Is(err, io.EOF) {
+			c.fail(consoleEndedByController, nil)
+		} else {
+			c.fail(consoleEndedByFailure, err)
 		}
 		return
 	}
@@ -243,7 +419,7 @@ func (c *consoleSession) carryInput() {
 			return
 		}
 		if err != nil {
-			c.end(consoleEndedByStream, err)
+			c.fail(consoleEndedByStream, err)
 			return
 		}
 		if in.GetInput() == nil {
@@ -253,20 +429,22 @@ func (c *consoleSession) carryInput() {
 			c.end(consoleEndedByFailure, status.Error(codes.InvalidArgument, ErrConsoleFirstMessage{}.Error()))
 			return
 		}
-		if err := c.write(in); err != nil {
-			c.end(consoleEndedByFailure, err)
+		if !c.write(in) {
 			return
 		}
 	}
 }
 
-// write sends one input message to the machine. The count changes under the
-// lock of the write, so the close record never misses input that was sent.
-func (c *consoleSession) write(in *platformv1.BMCConsoleInput) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.endReason != "" {
-		return nil
+// write sends one input message to the machine, and reports whether the
+// session goes on. The count changes under the lock of the write, so the close
+// record never misses input that was sent.
+func (c *consoleSession) write(in *platformv1.BMCConsoleInput) bool {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	select {
+	case <-c.ended:
+		return false
+	default:
 	}
 	var err error
 	if in.GetSerialBreak() {
@@ -277,11 +455,10 @@ func (c *consoleSession) write(in *platformv1.BMCConsoleInput) error {
 		c.bytesIn += uint64(n)
 	}
 	if err != nil {
-		// A failed write closes the console, so the reason is kept before
-		// the output side sees the close.
-		c.endReason, c.endErr = consoleEndedByFailure, err
+		c.fail(consoleEndedByFailure, err)
+		return false
 	}
-	return err
+	return true
 }
 
 // recordOpen writes the open record. The console is refused when it fails.
@@ -298,22 +475,26 @@ func (c *consoleSession) recordOpen(address string) error {
 }
 
 // recordClose writes the close record: why the session ended and how many
-// bytes it carried each way, never the text.
-func (c *consoleSession) recordClose(reason string) error {
+// bytes it carried each way, never the text. closeErr is the error of a
+// console that did not close cleanly.
+func (c *consoleSession) recordClose(reason string, closeErr error) error {
 	event := c.event
 	event.Action = consoleActionClose
 	event.Message = "serial console closed"
-	if reason == consoleNeverOpened || reason == consoleEndedByFailure {
+	if reason == consoleNeverOpened || reason == consoleEndedByFailure || closeErr != nil {
 		event.Outcome = iamsdk.AuditOutcomeFailure
 	}
-	c.mu.Lock()
+	c.writeMu.Lock()
 	event.Details = map[string]any{
 		"caller_tenant":         c.event.Details["caller_tenant"],
 		"reason":                reason,
 		"bytes_to_machine":      c.bytesIn,
-		"bytes_from_controller": c.bytesOut,
+		"bytes_from_controller": c.bytesOut.Load(),
 	}
-	c.mu.Unlock()
+	c.writeMu.Unlock()
+	if closeErr != nil {
+		event.Details["close_error"] = closeErr.Error()
+	}
 	err := c.record(&event)
 	if err != nil {
 		c.logger.Error("bmc grpc: console close record failed",
@@ -365,6 +546,10 @@ func consoleCaller(ctx context.Context) (actor *iamsdk.AuditActor, tenant string
 	actor = &iamsdk.AuditActor{ID: callerSubject(ctx), Type: "user"}
 	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
 		actor.IPAddress = p.Addr.String()
+	}
+	if identity := IdentityFromContext(ctx); actor.ID == "" && identity != nil {
+		// A certificate that resolved to no IAM user is named by its own ID.
+		actor.ID = identity.ID
 	}
 	if actor.ID != "" {
 		return actor, tenant

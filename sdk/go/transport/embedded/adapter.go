@@ -158,9 +158,11 @@ func (a *Adapter) Connection() grpc.ClientConnInterface {
 	return a.conn
 }
 
-// Close marks the adapter as disconnected and releases resources.
+// Close marks the adapter as disconnected and ends its open streams, for the
+// caller and for the service: a console left open is released.
 func (a *Adapter) Close() error {
 	a.connected.Store(false)
+	a.conn.end()
 	return nil
 }
 
