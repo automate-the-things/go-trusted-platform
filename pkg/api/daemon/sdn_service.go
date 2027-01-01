@@ -3731,13 +3731,11 @@ func (s *SDNService) ListNetworkZones(
 // Zone proto helpers (daemon-local copies; mirrors grpc.SDNGRPCService helpers)
 // =============================================================================
 
-// sdnCheckZoneOffset refuses an offset above an environment block as given: an
-// offset is narrower than the field that carries it. Which offsets inside the
-// block a zone may take is the zone service's answer.
+// sdnCheckZoneOffset answers an offset above an environment block with
+// InvalidArgument and the offset as given.
 func sdnCheckZoneOffset(p *platformv1.NetworkZoneConfig) error {
-	if offset := p.GetOffset(); offset > uint32(zone.MaxOffset) {
-		return status.Errorf(codes.InvalidArgument,
-			"zone offset must be between 0 and %d, got %d", zone.MaxOffset, offset)
+	if err := checkZoneOffset(uint64(p.GetOffset())); err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	return nil
 }

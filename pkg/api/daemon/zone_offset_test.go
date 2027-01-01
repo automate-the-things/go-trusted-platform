@@ -24,9 +24,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // offsetRecorder is a zone service that records the offsets it is given.
@@ -87,5 +89,72 @@ func TestSDNServiceZones_OffsetOutsideBlock(t *testing.T) {
 
 			assert.Equal(t, []zone.Offset{99}, rec.offsets)
 		})
+	}
+}
+
+// zoneQUICService is what both QUIC adapters offer for zones.
+type zoneQUICService interface {
+	CreateNetworkZone(context.Context, *quic.CreateNetworkZoneOptions) (*quic.NetworkZoneInfo, error)
+	UpdateNetworkZone(context.Context, string, *quic.UpdateNetworkZoneOptions) (*quic.NetworkZoneInfo, error)
+}
+
+// TestQUICZoneRequests_OffsetOutsideBlock decodes a zone request as the QUIC
+// handler does and hands it to each adapter: an offset above the block is
+// refused as given and the zone service is not called, and 99 is passed on.
+func TestQUICZoneRequests_OffsetOutsideBlock(t *testing.T) {
+	ctx := context.Background()
+	payload := func(t *testing.T, offset any) []byte {
+		t.Helper()
+		// The wire keys are the Go field names of the request.
+		data, err := quicwire.EncodePayload(map[string]any{
+			"Name": "lab",
+			"Opts": map[string]any{"Name": "lab", "Offset": offset},
+		})
+		require.NoError(t, err)
+		return data
+	}
+	adapters := map[string]func(gateway.ZoneService) zoneQUICService{
+		"zone adapter": func(z gateway.ZoneService) zoneQUICService { return &zoneGatewayAdapter{zoneSvc: z} },
+		"full adapter": func(z gateway.ZoneService) zoneQUICService { return &fullGatewayQUICAdapter{zoneSvc: z} },
+	}
+	calls := map[string]func(*testing.T, zoneQUICService, any) error{
+		"create": func(t *testing.T, a zoneQUICService, offset any) error {
+			var req quic.GatewayCreateNetworkZoneRequest
+			require.NoError(t, quicwire.DecodePayload(payload(t, offset), &req))
+			_, err := a.CreateNetworkZone(ctx, req.Opts)
+			return err
+		},
+		"update": func(t *testing.T, a zoneQUICService, offset any) error {
+			var req quic.GatewayUpdateNetworkZoneRequest
+			require.NoError(t, quicwire.DecodePayload(payload(t, offset), &req))
+			_, err := a.UpdateNetworkZone(ctx, req.Name, req.Opts)
+			return err
+		},
+	}
+	outside := []any{uint64(100), uint64(256), uint64(265), uint64(math.MaxUint32) + 10, uint64(math.MaxUint64), int64(-1)}
+	for adapterName, adapter := range adapters {
+		for name, call := range calls {
+			for _, offset := range outside {
+				t.Run(fmt.Sprintf("%s %s refuses %d", adapterName, name, offset), func(t *testing.T) {
+					rec := &offsetRecorder{}
+
+					err := call(t, adapter(rec), offset)
+
+					assert.ErrorIs(t, err, quic.ErrGatewayZoneInvalid)
+					assert.ErrorContains(t, err, "zone offset must be between 0 and 99, got ")
+					if n, ok := offset.(uint64); ok {
+						assert.ErrorContains(t, err, fmt.Sprintf("got %d", n))
+					}
+					assert.Empty(t, rec.offsets, "the zone service is not called")
+				})
+			}
+			t.Run(adapterName+" "+name+" passes on 99", func(t *testing.T) {
+				rec := &offsetRecorder{}
+
+				require.NoError(t, call(t, adapter(rec), uint64(zone.MaxOffset)))
+
+				assert.Equal(t, []zone.Offset{99}, rec.offsets)
+			})
+		}
 	}
 }
