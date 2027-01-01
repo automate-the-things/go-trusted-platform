@@ -104,7 +104,7 @@ func TestDaemonOnlyPrefixOf(t *testing.T) {
 	}{
 		{"bare prefix", "/api/v1/version", "version", true},
 		{"under a prefix", "/api/v1/ceremony/sessions", "ceremony", true},
-		{"multi-segment prefix", "/api/v1/kms/batch-decrypt/status", "kms/batch-decrypt", true},
+		{"multi-segment prefix", "/api/v1/kms/keys/k1/export/status", "kms/keys/{id}/export", true},
 		{"sibling of a multi-segment prefix", "/api/v1/kms/keys", "", false},
 		{"served by both servers", "/api/v1/sdn/gateway/overlay/vteps", "", false},
 		{"no entry in its tree", "/api/v1/sdn/gateway/ipam/pools", "", false},

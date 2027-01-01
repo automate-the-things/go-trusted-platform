@@ -31,6 +31,8 @@ func TestKMSRouter_NoGuardOfItsOwn(t *testing.T) {
 	for _, probe := range []struct{ method, path string }{
 		{http.MethodPost, "/kms/random"},
 		{http.MethodGet, "/kms/keys"},
+		{http.MethodPost, "/kms/batch-encrypt"},
+		{http.MethodPost, "/kms/batch-decrypt"},
 	} {
 		w := httptest.NewRecorder()
 		parent.ServeHTTP(w, httptest.NewRequest(probe.method, probe.path, strings.NewReader(`{"num_bytes":4}`)))
@@ -149,6 +151,8 @@ func TestKMSRouter_UnconfiguredRoutesPerClient(t *testing.T) {
 		"POST /kms/data-keys/wrapped":     serviceCrypto,
 		"POST /kms/encrypt/{name}":        serviceCrypto,
 		"POST /kms/rewrap":                serviceCrypto,
+		"POST /kms/batch-encrypt":         serviceCrypto,
+		"POST /kms/batch-decrypt":         serviceCrypto,
 		"GET /kms/deks":                   serviceDEK,
 		"GET /kms/secrets/{name}":         serviceSecrets,
 		"POST /kms/secrets/{name}/rotate": serviceSecrets,
