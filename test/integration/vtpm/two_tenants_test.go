@@ -16,6 +16,8 @@ package vtpm
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,9 +27,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -244,14 +249,43 @@ func testPackageStaysWithItsTenant(t *testing.T, ctx context.Context, owner, oth
 // answerTime matches the time a REST error body and a CLI log line carry.
 var answerTime = regexp.MustCompile(`\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s"]*`)
 
-// requireAnsweredAsUnknown requires call to refuse othersID with the answer
-// it gives for an ID nobody holds.
+// answerClass returns the error class a transport answered with. The CLI prints
+// the class in its text, and an answer that states none is Unknown.
+func answerClass(err error) codes.Code {
+	var restErr *RESTAdapterError
+	var quicErr ErrQUICVTPMRequestFailed
+	var mcpErr ErrMCPVTPMToolCallFailed
+	var cliErr *CLIAdapterError
+	switch {
+	case errors.As(err, &restErr):
+		if restErr.StatusCode == http.StatusNotFound {
+			return codes.NotFound
+		}
+	case errors.As(err, &quicErr):
+		if quicErr.Status == QUICStatusNotFoundVTPM {
+			return codes.NotFound
+		}
+	case errors.As(err, &mcpErr):
+		return mcpwire.ClassForCode(mcpErr.Code)
+	case errors.As(err, &cliErr):
+		// The CLI has no verb that reads one template: its adapter looks for
+		// the template in the list.
+		if strings.Contains(cliErr.Output, "code = NotFound") || strings.HasPrefix(cliErr.Message, "template not found") {
+			return codes.NotFound
+		}
+	}
+	return status.Code(err)
+}
+
+// requireAnsweredAsUnknown requires call to refuse othersID as not found, with
+// the answer it gives for an ID nobody holds.
 func requireAnsweredAsUnknown(t *testing.T, verb string, call func(id string) error, othersID string) {
 	t.Helper()
 	unknownID := GenerateUniqueBundleID("two-tenants-unknown")
 	answer := func(id string) string {
 		err := call(id)
 		require.Error(t, err, "%s of %s", verb, id)
+		require.Equal(t, codes.NotFound, answerClass(err), "%s of %s: %v", verb, id, err)
 		return answerTime.ReplaceAllString(strings.ReplaceAll(err.Error(), id, "ID"), "TIME")
 	}
 	require.Equal(t, answer(unknownID), answer(othersID), verb)

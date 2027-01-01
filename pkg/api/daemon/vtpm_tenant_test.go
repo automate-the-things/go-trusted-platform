@@ -20,9 +20,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	webvtpm "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vtpm"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -163,8 +164,8 @@ func vtpmCallers(tenantID string) map[string]context.Context {
 	return callers
 }
 
-// errorAnswer reads the code of an error the way its transport does. MCP gives
-// some errors of the service to the caller unchanged.
+// errorAnswer reads the code of an error the way gRPC and the MCP server do. An
+// error the transport did not map has the code Unknown.
 func errorAnswer(value any, err error) vtpmAnswer {
 	if err == nil {
 		text, marshalErr := json.Marshal(value)
@@ -173,16 +174,7 @@ func errorAnswer(value any, err error) vtpmAnswer {
 		}
 		return vtpmAnswer{code: codes.OK, text: string(text)}
 	}
-	code := status.Code(err)
-	var noBundle vtpm.ErrBundleNotFound
-	var noTemplate vtpm.ErrTemplateNotFound
-	if errors.As(err, &noBundle) || errors.As(err, &noTemplate) {
-		code = codes.NotFound
-	}
-	if refused, ok := vtpmRefusalCode(err); ok {
-		code = refused
-	}
-	return vtpmAnswer{code: code, text: err.Error()}
+	return vtpmAnswer{code: status.Code(err), text: err.Error()}
 }
 
 func grpcAnswer[Req, Resp any](call func(context.Context, *Req) (*Resp, error), request func(vtpmTarget) *Req) vtpmCall {
@@ -335,7 +327,14 @@ func mcpVTPMCalls(svc vtpm.VTPMService) map[string]vtpmCall {
 		},
 		"GetBundle": bundle(p.VTPMGet),
 		"DeleteBundle": func(ctx context.Context, g vtpmTarget) vtpmAnswer {
-			return errorAnswer(nil, p.VTPMDelete(ctx, g.bundle))
+			err := p.VTPMDelete(ctx, g.bundle)
+			answer := errorAnswer(nil, err)
+			// The MCP server classes this error; the test of the dispatcher
+			// reads the code it sends.
+			if _, absent := err.(vtpm.ErrBundleNotFound); absent {
+				answer.code = codes.NotFound
+			}
+			return answer
 		},
 		"ListBundles": func(ctx context.Context, _ vtpmTarget) vtpmAnswer {
 			return errorAnswer(p.VTPMList(ctx, nil))
@@ -573,6 +572,56 @@ func TestVTPMVerbs_ValidateWithAnUnknownOwnerIsAnError(t *testing.T) {
 				answer := calls["ValidateBundle"](vtpmCallers(tenant)[transport], vtpmTarget{bundle: "damaged"})
 				assert.Equal(t, codes.Internal, answer.code, answer.text)
 				assert.NotContains(t, answer.text, f.baseDir)
+			})
+		}
+	}
+}
+
+// The MCP server answers each tool for a bundle or template of another tenant,
+// and for one that does not exist, with the JSON-RPC code of not found.
+func TestMCPDispatcher_OtherTenantsVTPMIsNotFound(t *testing.T) {
+	f := newVTPMTenantFixture(t)
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{VTPMService: f.service})
+	data := base64.StdEncoding.EncodeToString([]byte("data"))
+	tools := []struct {
+		name, scope string
+		args        map[string]any
+	}{
+		{"vtpm_get", "vtpm:read", nil},
+		{"vtpm_delete", "vtpm:delete", nil},
+		{"vtpm_validate", "vtpm:read", nil},
+		{"vtpm_export", "vtpm:read", nil},
+		{"vtpm_start", "vtpm:write", nil},
+		{"vtpm_stop", "vtpm:write", nil},
+		{"vtpm_is_running", "vtpm:read", nil},
+		{"vtpm_quote", "vtpm:read", map[string]any{"nonce": data}},
+		{"vtpm_seal", "vtpm:write", map[string]any{"data": data}},
+		{"vtpm_unseal", "vtpm:read", map[string]any{"sealed": data}},
+		{"vtpm_read_pcr", "vtpm:read", map[string]any{"pcr": 16}},
+		{"vtpm_extend_pcr", "vtpm:write", map[string]any{"pcr": 16, "data": data}},
+		{"vtpm_get_bundle_path", "vtpm:read", nil},
+		{"vtpm_get_tpm_socket_path", "vtpm:read", nil},
+		{"vtpm_get_nvram_path", "vtpm:read", nil},
+		{"vtpm_template_get", "vtpm:read", nil},
+		{"vtpm_template_delete", "vtpm:delete", nil},
+		{"vtpm_template_clone", "vtpm:write", map[string]any{"hostname": "vm"}},
+	}
+	notFound := mcpwire.CodeForClass(codes.NotFound)
+	require.NotEqual(t, mcpwire.InternalError, notFound)
+	for _, tool := range tools {
+		key, existing, absent := "name", "vm-a", "vm-x"
+		if strings.HasPrefix(tool.name, "vtpm_template_") {
+			key, existing, absent = "id", "base-a", "base-x"
+		}
+		if tool.name == "vtpm_template_clone" {
+			key = "template_id"
+		}
+		for _, id := range []string{existing, absent} {
+			t.Run(tool.name+"/"+id, func(t *testing.T) {
+				args := map[string]any{key: id}
+				maps.Copy(args, tool.args)
+				resp, _ := callMCPToolAs(t, provider, tool.scope, vtpmTenantB, tool.name, args)
+				assert.Equal(t, notFound, mcpToolErrorCode(t, resp), resp.Error.Message)
 			})
 		}
 	}

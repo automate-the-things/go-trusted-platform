@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
@@ -103,11 +104,16 @@ var sentinelClasses = []struct {
 // toolErrorCode is the JSON-RPC code the server answers a failed tool call
 // or resource read with. An error that carries a gRPC status (GRPCStatus,
 // anywhere in its chain) is classified by it, a known sentinel by its
-// class, and anything else by the classifier every transport shares
-// (errclass: SDK and database errors by their class, the rest Internal).
+// class, an absent vTPM bundle as NotFound, and anything else by the
+// classifier every transport shares (errclass: SDK and database errors by
+// their class, the rest Internal).
 func toolErrorCode(err error) int {
 	if class := status.Code(err); class != codes.Unknown {
 		return mcpwire.CodeForClass(class)
+	}
+	var absentBundle vtpm.ErrBundleNotFound
+	if errors.As(err, &absentBundle) {
+		return mcpwire.CodeForClass(codes.NotFound)
 	}
 	for _, sentinel := range sentinelClasses {
 		if errors.Is(err, sentinel.err) {
