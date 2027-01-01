@@ -76,7 +76,7 @@ func Example_swtpmIntegration() {
 		Name: "example-vm",
 	}
 
-	ctx := context.Background()
+	ctx := vtpm.ContextWithTenant(context.Background(), "example-tenant")
 
 	// Create VM instance - TPM is automatically provisioned
 	instance, err := orch.Create(ctx, profile)
@@ -136,7 +136,7 @@ func Example_multipleVMsWithTPM() {
 	}
 	orch.SetVTPMGenerator(generator)
 
-	ctx := context.Background()
+	ctx := vtpm.ContextWithTenant(context.Background(), "example-tenant")
 
 	// Create multiple VMs, each with isolated TPM
 	for i := 0; i < 3; i++ {
@@ -209,7 +209,7 @@ func Example_tpmStateReuse() {
 		Name: "persistent-vm",
 	}
 
-	ctx := context.Background()
+	ctx := vtpm.ContextWithTenant(context.Background(), "example-tenant")
 
 	// First boot - TPM state is initialized
 	instance, err := orch.Create(ctx, profile)
