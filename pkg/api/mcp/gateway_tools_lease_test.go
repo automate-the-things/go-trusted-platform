@@ -34,6 +34,8 @@ import (
 type leaseRecorder struct {
 	mockServiceProvider
 	leases []int64
+	// kept counts the updates that carry no lease time.
+	kept int
 }
 
 func (r *leaseRecorder) GatewayIPAMPoolCreate(_ context.Context, req *IPAMPoolCreateRequest) (interface{}, error) {
@@ -42,7 +44,13 @@ func (r *leaseRecorder) GatewayIPAMPoolCreate(_ context.Context, req *IPAMPoolCr
 }
 
 func (r *leaseRecorder) GatewayIPAMPoolUpdate(_ context.Context, _ string, req *IPAMPoolUpdateRequest) (interface{}, error) {
-	r.leases = append(r.leases, req.LeaseDurationSeconds)
+	var lease int64
+	if req.LeaseDurationSeconds == nil {
+		r.kept++
+	} else {
+		lease = *req.LeaseDurationSeconds
+	}
+	r.leases = append(r.leases, lease)
 	return map[string]interface{}{}, nil
 }
 
@@ -98,7 +106,8 @@ func TestIPAMPoolTools_LeaseTimeRefused(t *testing.T) {
 }
 
 // TestIPAMPoolTools_LeaseTimePassedOn passes on a whole number of seconds in
-// each form a client sends it, and 0 for an argument that is not given.
+// each form a client sends it, and for an argument that is not given 0 on a
+// create and no lease time on an update.
 func TestIPAMPoolTools_LeaseTimePassedOn(t *testing.T) {
 	values := []struct {
 		value any
@@ -123,12 +132,14 @@ func TestIPAMPoolTools_LeaseTimePassedOn(t *testing.T) {
 
 			require.NoError(t, err, "%s %v", tool, tc.value)
 			assert.Equal(t, []int64{tc.want}, svc.leases, "%s %v", tool, tc.value)
+			assert.Equal(t, tc.value == nil && tool == "gateway_ipam_pool_update", svc.kept == 1, "%s %v", tool, tc.value)
 		}
 		svc := &leaseRecorder{}
 		r := NewToolRegistry(svc, logging.NewLogger(slog.LevelError, io.Discard))
 		_, err := r.ExecuteTool(context.Background(), tool, poolArgs()[tool])
 		require.NoError(t, err, tool)
 		assert.Equal(t, []int64{0}, svc.leases, tool)
+		assert.Equal(t, tool == "gateway_ipam_pool_update", svc.kept == 1, tool)
 	}
 }
 

@@ -429,7 +429,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 				},
 				"lease_duration_seconds": map[string]interface{}{
 					"type":        "integer",
-					"description": "Updated lease duration in seconds (0 = never expire)",
+					"description": "Updated lease duration in seconds (0 = never expire), omitted keeps it",
 				},
 				"reserved": map[string]interface{}{
 					"type":        "array",
@@ -872,7 +872,7 @@ func (r *ToolRegistry) executeGatewayIPAMPoolUpdate(ctx context.Context, args ma
 		return nil, ErrIPAMPoolIDRequired
 	}
 
-	lease, err := gatewayLeaseSeconds(args)
+	lease, err := gatewayOptionalLeaseSeconds(args)
 	if err != nil {
 		return nil, err
 	}
@@ -1136,20 +1136,32 @@ func getOptionalString(args map[string]interface{}, key string) *string {
 // maxLeaseSeconds is the longest lease time a duration can hold.
 const maxLeaseSeconds = math.MaxInt64 / int64(time.Second)
 
+// leaseSecondsArg is the lease time argument of the pool tools.
+const leaseSecondsArg = "lease_duration_seconds"
+
 // gatewayLeaseSeconds reads the lease_duration_seconds argument, 0 when it is
 // not given. A value that is no whole number, is negative or is longer than a
 // duration can hold is refused as given.
 func gatewayLeaseSeconds(args map[string]interface{}) (int64, error) {
-	const key = "lease_duration_seconds"
-	n, err := gatewayWholeNumber(args, key)
+	n, err := gatewayWholeNumber(args, leaseSecondsArg)
 	if err != nil {
 		return 0, err
 	}
 	if n < 0 || n > maxLeaseSeconds {
 		return 0, ErrInvalidArgument{Msg: fmt.Sprintf("%s must be between 0 and %d, got %s",
-			key, maxLeaseSeconds, gatewayArgText(args[key]))}
+			leaseSecondsArg, maxLeaseSeconds, gatewayArgText(args[leaseSecondsArg]))}
 	}
 	return n, nil
+}
+
+// gatewayOptionalLeaseSeconds is gatewayLeaseSeconds for an update: nil when
+// the argument is not given or null, so that a 0 can be told from it.
+func gatewayOptionalLeaseSeconds(args map[string]interface{}) (*int64, error) {
+	lease, err := gatewayLeaseSeconds(args)
+	if err != nil || args[leaseSecondsArg] == nil {
+		return nil, err
+	}
+	return &lease, nil
 }
 
 // gatewayWholeNumber reads a whole number, as a JSON number or a decimal
