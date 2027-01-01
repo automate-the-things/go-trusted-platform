@@ -77,6 +77,10 @@ Examples:
 
 // runList executes the compute list command
 func runList(flags *cli.CommonFlags, opts *listOptions) error {
+	if opts.pageSize < 0 {
+		return ErrInvalidLimit{Limit: opts.pageSize}
+	}
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
