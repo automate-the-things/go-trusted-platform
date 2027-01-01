@@ -159,7 +159,10 @@ func TestAttachConsole_MTLSListenerNeedsBMCConsole(t *testing.T) {
 }
 
 // foreignPeer is the Unix listener's transport with one change: the handshake
-// reports uid for the peer, because a test cannot connect as another account.
+// reports uid for the peer, whoever it is. It shows what the daemon decides
+// after the handshake, not that the handshake reads the peer's account:
+// TestConsolePeer_AnotherAccountIsRefused in test/integration/writerclass
+// connects from a process of another account.
 type foreignPeer struct {
 	credentials.TransportCredentials
 	uid uint32
@@ -211,9 +214,8 @@ func unixConsole(t *testing.T, svc *BMCGRPCService, extra ...grpc.ServerOption) 
 	return conn, server.GracefulStop
 }
 
-// The Unix listener opens a console for the daemon's own account, and refuses
-// any other before a record is written or the controller is contacted.
-func TestAttachConsole_UnixListenerCaller(t *testing.T) {
+// The Unix listener opens a console for the daemon's own account.
+func TestAttachConsole_UnixListenerOwnAccount(t *testing.T) {
 	audit := &consoleAuditLog{}
 	conn, drain := unixConsole(t, consoleService(&fakeConsoleOpener{console: newFakeConsole()}, audit))
 	stream, err := attachOn(t.Context(), conn)
@@ -225,10 +227,14 @@ func TestAttachConsole_UnixListenerCaller(t *testing.T) {
 	}
 	drain()
 	checkConsoleActor(t, audit, "uid:"+strconv.Itoa(os.Geteuid()))
+}
 
+// A caller whose handshake reported another account is refused before a record
+// is written or the controller is contacted.
+func TestAttachConsole_RefusesAnotherAccountAfterTheHandshake(t *testing.T) {
 	controller, svc := newConsoleBMC(t, bmc.ProtocolIPMI)
 	refused := &consoleAuditLog{}
-	conn, drain = unixConsole(t, consoleService(svc, refused),
+	conn, drain := unixConsole(t, consoleService(svc, refused),
 		grpc.Creds(foreignPeer{peercred.NewUnixTransportCredentials(), uint32(os.Geteuid()) + 1000}))
 	if _, err := attachOn(t.Context(), conn); statusCode(err) != codes.PermissionDenied {
 		t.Errorf("AttachConsole of another account = %v, want PermissionDenied", err)
