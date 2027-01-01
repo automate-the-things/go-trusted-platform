@@ -58,13 +58,19 @@ exec mkfifo "$@"
 // background shell, which reads platformd's output, until the entrypoint has
 // closed descriptor 3, its own hold on the pipe. The background shell records in
 // READER_LOG what it saw, and the entrypoint goes on once that shell has looked
-// at descriptor 3, so the record does not depend on which of them is faster.
+// at its descriptors, so the record does not depend on which of them is faster.
+// The server's background shell is held only after its redirections: a pipe that
+// it opens itself shows as one that the entrypoint did not open for it.
 const lateReader = `set -T
 trap 'if [ "$BASH_SUBSHELL" -gt 0 ]; then
   if [ -z "$reader_held" ]; then
     reader_held=true
+    for fd in /proc/$$/fd/*; do
+      [ "$fd" -ef "$INIT_PIPE" ] && [ "${fd##*/}" != 3 ] && reader_held=given
+    done
     [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ] && echo "entrypoint holds the pipe" >> "$READER_LOG" ||
       echo "entrypoint does not hold the pipe" >> "$READER_LOG"
+    [ "$reader_held" = given ] && echo "entrypoint opened the pipe for the reader" >> "$READER_LOG"
     while [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ]; do sleep 0.05; done
     [ -e "/proc/$$/fd/1" ] && [ ! -e "/proc/$$/fd/3" ] && echo "entrypoint closed the pipe" >> "$READER_LOG"
     [ "/proc/$BASHPID/fd/0" -ef "$INIT_PIPE" ] && echo "this shell reads the pipe" >> "$READER_LOG"
@@ -76,6 +82,7 @@ fi' DEBUG
 
 // lateReaderLog is what lateReader records when the reader was late.
 const lateReaderLog = `entrypoint holds the pipe
+entrypoint opened the pipe for the reader
 entrypoint closed the pipe
 this shell reads the pipe
 `
@@ -292,7 +299,7 @@ func TestLocalhostExampleLateReaderEndsTheContainer(t *testing.T) {
 			require.Contains(t, string(output), e.initErr)
 			record, err := os.ReadFile(e.readerLog())
 			require.NoError(t, err, "no background shell was held")
-			require.Equal(t, lateReaderLog, string(record), "the reader was not late")
+			require.Equal(t, lateReaderLog, string(record), "the reader was not late, or opens the pipe itself")
 		})
 	}
 }
