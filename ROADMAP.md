@@ -19,7 +19,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **gateway** — `gatewayd`, a separate binary with independently enabled service sections — [docs/gateway/](docs/gateway/) — done
 - **health** — per-subsystem health that no hung probe blocks — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **iam** — the stack's IAM, OIDC and RBAC, re-exported — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **ima** — Linux IMA provisioned on installed nodes — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
+- **ima** — Linux IMA provisioned on installed nodes — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, measurement on by default in production with its policy inside the signed boot image — [#4636](../../issues/4636), [docs/plans/4636.md](docs/plans/4636.md)
 - **ipxe** — the first executable of an unprovisioned machine, chosen at network boot for legacy-BIOS and UEFI PXE ROMs — [docs/ipxe/](docs/ipxe/) — done
 - **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, every key and secret call carries the caller's tenant — [#4427](../../issues/4427), [docs/plans/4427.md](docs/plans/4427.md) — open: slice `secret-calls-carry-the-tenant` waits on nothing
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -52,6 +52,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **auth** — `platformctl auth` signs in with mTLS, FIDO2 and PIV and signs out on the stack's one login; a certificate names its principal and tenant by the stack's rule; the first administrator's enrolment is proven on hardware. Sign-in, sessions and the user store are **unified-login** — [#646](../../issues/646) — open
 - **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — [#3329](../../issues/3329) — open
 - **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record, then the open wiring of the `diskless-nbd` attach — [#1695](../../issues/1695), [docs/plans/1695.md](docs/plans/1695.md) — open; the seal waits on the go-quicbaas release with the binding-record re-exports
+- **installer**, a locked-down production install — Secure Boot as a condition, the kernel's list, no debugging, and a record of every recovery start — DC: [#4636](../../issues/4636), [docs/plans/4636.md](docs/plans/4636.md) — open
 - **registry** — an attestation-gated OCI registry with no registry key on the daemon's disk; the copy is removed when go-quicbaas `oci-registry` lands — [#3188](../../issues/3188) — open
 - **luks** — the LUKS service on a real backend — [#1692](../../issues/1692) — open
 - **tenant** — tenant VRFs and the platform-services VRF — [#301](../../issues/301) — open
