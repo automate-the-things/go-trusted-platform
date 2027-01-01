@@ -2767,6 +2767,10 @@ Overlay status reports `NDSuppression`:
 | `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics. The total keeps the drops from before a switch restart, which sets the meter's own count back to 0 |
 | `Fallbacks` | Times the controller removed the punts after a drop |
 
+The overlay section of the gateway snapshot (`nd_counters`) carries five of them:
+`punted` is `Received`, `answered` is `Answered`, `meter_dropped` is `MeterDropped`,
+`queue_dropped` is `QueueDropped` and `fell_through` is `Flooded`.
+
 #### Control plane
 
 | Handler call | EVPN action |

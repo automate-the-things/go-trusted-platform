@@ -1115,6 +1115,25 @@ func TestOverlayNDFallsBackOnDropsOfARestartedMeter(t *testing.T) {
 	assert.Equal(t, uint64(9), status.MeterDropped)
 }
 
+// The counters the gateway snapshot reads are the ones the handler keeps.
+func TestOverlayGetStatusFillsTheNDCounters(t *testing.T) {
+	f := newOverlayFixture(t, nil)
+	f.handler.nd.received.Store(11)
+	f.handler.nd.answered.Store(6)
+	f.handler.nd.flooded.Store(4)
+	f.handler.nd.queueDropped.Store(3)
+	f.handler.nd.meterDropped.Store(2)
+	f.handler.nd.meterCurrent.Store(5)
+
+	assert.Equal(t, OverlayNDCounters{
+		Punted:       11,
+		Answered:     6,
+		MeterDropped: 7,
+		QueueDropped: 3,
+		FellThrough:  4,
+	}, f.handler.GetStatus().NDCounters)
+}
+
 func TestOverlayNDMeterRefreshKeepsTheCountWhenStatsFail(t *testing.T) {
 	f := newOverlayFixture(t, nil)
 	ctx := context.Background()
