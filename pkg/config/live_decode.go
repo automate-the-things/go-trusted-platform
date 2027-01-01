@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/spf13/viper"
 )
@@ -38,6 +39,20 @@ var savedFields struct {
 	// nilSections is the path of every section that was nil before one of its
 	// settings came. An entry lives as long as the section has any setting.
 	nilSections map[string][]int
+}
+
+// liveMu is held for writing while settings are decoded into the running target.
+// It is taken with configFileMu held, never the other way round.
+var liveMu sync.RWMutex
+
+// ReadLive runs read while no reload, section update or rollback writes the
+// live settings. A goroutine that runs beside the daemon's API reads them only
+// here. read copies what the caller needs and returns: a copy shares no list,
+// map or section with the live settings. It must not call this package.
+func ReadLive(read func()) {
+	liveMu.RLock()
+	defer liveMu.RUnlock()
+	read()
 }
 
 // targetStruct returns the struct target points at, or the zero Value when
@@ -164,8 +179,11 @@ func liveField(root reflect.Value, path []int) (field reflect.Value, nilPrefix i
 // decoded afresh, because a decode merges into the old elements.
 //
 // before is settingsByField(target) from before Viper's settings changed. The
-// caller holds configFileMu.
+// caller holds configFileMu. Readers in ReadLive see the target as it was or as
+// it is after the decode.
 func decodeLive(target interface{}, before map[string]fieldSettings) error {
+	liveMu.Lock()
+	defer liveMu.Unlock()
 	root := targetStruct(target)
 	if !root.IsValid() {
 		return unmarshalWithHooks(target)
