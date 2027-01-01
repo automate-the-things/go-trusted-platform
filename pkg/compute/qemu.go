@@ -451,7 +451,14 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		var err error
 		tpm, tpmSocket, bundleID, err = o.provisionVTPM(ctx, profile, instanceConfig)
 		if err != nil {
-			o.lifecycle.SetState(instanceID, StateError)
+			// The caller gets no instance ID to delete, so the work directory,
+			// which is still empty, and the lifecycle entry go with the refusal.
+			if rmErr := os.Remove(instanceConfig.WorkDir); rmErr != nil {
+				o.logger.Warnf("failed to remove the work directory of refused instance %s: %v", instanceID, rmErr)
+			}
+			if delErr := o.lifecycle.DeleteInstance(instanceID); delErr != nil {
+				o.logger.Warnf("failed to remove the lifecycle entry of refused instance %s: %v", instanceID, delErr)
+			}
 			return nil, err
 		}
 		o.logger.Infof("Provisioned vTPM for instance %s (socket: %s, bundle: %s)", instanceID, tpmSocket, bundleID)
