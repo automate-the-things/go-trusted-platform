@@ -31,7 +31,7 @@ the route owner and the IPC contracts, and has no supervisor of its own.
 ## (a) The multi-call binary
 
 `gatewayd` can be invoked through a link named `gatewayd-<process>`, for example
-`gatewayd-routing`. `resolveMulticall` turns that name into
+`gatewayd-bgp`. `resolveMulticall` turns that name into
 `service run <process>` and passes the remaining arguments on. When the first
 argument is `cleanup`, it is `service cleanup <process>`. A name that no
 process class carries is refused with `ErrUnknownMulticallName` before the
@@ -51,7 +51,7 @@ supervisor launches a process only when at least one of its services is enabled.
 | `hostfw` | `hostfw` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
 | `rib` | `rib` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
 | `wireguard` | `vpn-wireguard` | kernel | `CAP_NET_ADMIN` | Unix, netlink | 128 MiB | 1 core |
-| `routing` | `transit` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 512 MiB | 1 core |
+| `bgp` | `transit` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 512 MiB | 1 core |
 | `proxy` | `proxy` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 1 GiB | 2 cores |
 | `edge` | `edge` | parser | none | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
 | `dhcp` | `dhcp` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
@@ -202,7 +202,7 @@ other gateway processes produce. A producer hands its routes over with
 | Producer | Process | Kernel protocol number | Administrative distance |
 |---|---|---|---|
 | `tunnels` | `datapath` | 240 | 1 |
-| `bgp` | `routing` | 241 | 20 for a route of an external peer, 200 for one of an internal peer |
+| `bgp` | `bgp` | 241 | 20 for a route of an external peer, 200 for one of an internal peer |
 
 - For each table and prefix `rib` installs the route with the lowest distance.
   The distance is the metric of the kernel route. When that route is withdrawn,
@@ -292,22 +292,22 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `ProcessControlService` | `Status`, `Snapshot`, `SetPeers` | The supervisor |
 | `DatapathService` | `ApplyDesired` | The supervisor |
 | `VPNPlaneService` (on the `wireguard` socket only) | `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer` | The supervisor and the registered `vpn` process |
-| `RouteService` (on the `rib` socket only) | `Register`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `WatchInstalled` | The registered `datapath` process as `tunnels`, the registered `routing` process as `bgp` |
+| `RouteService` (on the `rib` socket only) | `Register`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `WatchInstalled` | The registered `datapath` process as `tunnels`, the registered `bgp` process as `bgp` |
 | `RouteService` (on the `rib` socket only) | `ListRoutes` | The supervisor |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
-| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `bgp` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
 | `GatewayServicesService` (on the supervisor's socket) | `BGPStatus`, `RoutingProcess` | The supervisor's user ID and the user IDs in `process.platform-uids` |
 
 The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
 speaker: its `BGPStatus` answer tells the caller whether the gateway has a
 `bgp:` section, whichever processes run. `RoutingProcess` returns the identity
-of the routing process that runs now: the pidfs inode of its pidfd, or zero.
+of the bgp process that runs now: the pidfs inode of its pidfd, or zero.
 That socket serves no other method to any caller, because the kernel processes
 share the supervisor's user ID (`ipc.NewConfigurationServer`).
 
-The supervisor also takes ownership of `routing.sock` once the kernel confirms
+The supervisor also takes ownership of `bgp.sock` once the kernel confirms
 that the launched process listens on it, so another process of the parsers'
-account cannot stand in for the routing process. The client of that socket is
+account cannot stand in for the bgp process. The client of that socket is
 `ipc.DialRouting`. On every connection it reads the listener's identity from the
 kernel and refuses a listener that `RoutingProcess` does not name at that
 moment. After a restart the next connection therefore reaches the new process
@@ -350,7 +350,7 @@ process itself, not by its user ID or process number:
   first `Status` call and again after every launch and exit. A call replaces the
   whole set. A malformed set is refused whole with `ErrInvalidPeers`. `Admits` in
   the process class names the peers: `vpn` for `wireguard`, `datapath` and
-  `routing` for `rib`.
+  `bgp` for `rib`.
 - `rib` takes the producer from the identity of the connection, never from the
   request. The supervisor cannot act as a producer.
 - The server binds a connection at accept to the pidfd of the caller, compared

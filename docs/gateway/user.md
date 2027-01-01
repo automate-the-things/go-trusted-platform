@@ -433,7 +433,7 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
 | `rib` | The kernel routes and rules of `routing-uplinks:`, which `tunnels` sends to it. It also starts with `transit`, which sends it no routes | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
-| `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
+| `bgp` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
 | `dhcp`, `pxe` | One section each | service account | `CAP_NET_BIND_SERVICE` |
 | `edge` | `edge` | service account | none |
