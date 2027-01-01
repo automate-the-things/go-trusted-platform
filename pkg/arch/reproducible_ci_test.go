@@ -274,3 +274,41 @@ echo report
 		require.NotEmpty(t, got[7])
 	}
 }
+
+// TestReproducibleLegRefusals: a leg that cannot be built as the double build
+// needs it fails and prints no tar.
+func TestReproducibleLegRefusals(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "repro-leg.sh")
+	work := t.TempDir()
+	bundle := filepath.Join(t.TempDir(), "npm.tar")
+	out, err := exec.Command("tar", "-cf", bundle, "-C", work, ".").CombinedOutput()
+	require.NoError(t, err, string(out))
+	used := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(used, "repro-leg-a"), 0o755))
+
+	for name, c := range map[string]struct {
+		root string
+		args []string
+		want string
+	}{
+		"no command":        {t.TempDir(), nil, "usage: "},
+		"unknown command":   {t.TempDir(), []string{"walk"}, "usage: "},
+		"no build command":  {t.TempDir(), []string{"run", "a", bundle}, "usage: run"},
+		"unknown leg":       {t.TempDir(), []string{"run", "c", bundle, "true"}, "'c' is not a or b"},
+		"no bundle":         {t.TempDir(), []string{"run", "a", bundle + ".none", "true"}, "no npm bundle"},
+		"an earlier leg":    {used, []string{"run", "a", bundle, "true"}, "a leg starts from nothing"},
+		"no bundle file":    {t.TempDir(), []string{"npm-bundle"}, "usage: npm-bundle"},
+		"the build refuses": {t.TempDir(), []string{"run", "a", bundle, "sh", "-c", "echo refused >&2; exit 3"}, "refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("bash", append([]string{script}, c.args...)...)
+			cmd.Dir = work
+			cmd.Env = append(os.Environ(), "REPRO_LEG_ROOT="+c.root)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			require.Error(t, cmd.Run())
+			require.Contains(t, stderr.String(), c.want)
+			require.Empty(t, stdout.String())
+		})
+	}
+}
