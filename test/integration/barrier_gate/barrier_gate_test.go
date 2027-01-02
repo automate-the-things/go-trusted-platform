@@ -26,8 +26,9 @@ import (
 // TestM6_WarmBoot_UnsealThenTransitions covers the warm-boot path.
 //
 // The originally-specified "already-unsealed daemon skips gate entirely
-// on restart" assertion cannot be exercised: the platform has no
-// automatic unseal, so the restarted daemon comes up sealed.
+// on restart" assertion cannot be exercised here: a passphrase node has no
+// automatic unseal, so the restarted daemon comes up sealed. A node sealed by
+// its TPM does skip the gate: see TestNodeSeal_TPMAsksNobody.
 //
 // This test therefore proves the same M6 transition contract (gate →
 // production handoff) via the warm-boot /unseal path:

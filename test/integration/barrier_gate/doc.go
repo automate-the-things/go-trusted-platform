@@ -26,12 +26,17 @@
 // All other transports (gRPC TCP, REST, QUIC, MCP) MUST NOT be bound until
 // the barrier transitions to unsealed.
 //
-// TestM6_WarmBoot_UnsealThenTransitions is the suite's one test: it
-// initializes a real daemon cold, restarts the process, asserts the gate
+// TestM6_WarmBoot_UnsealThenTransitions initializes a real daemon cold, restarts the process, asserts the gate
 // rebinds in the sealed state with the production ports refused, then
 // POST /unseal releases the gate and production REST binds. It stays here
 // because the barrier surviving a real process restart cannot be shown in
 // memory.
+//
+// TestNodeSeal_TPMAsksNobody and TestNodeSeal_KeylessTPMWaitsForTheOperator
+// cover the default strategy, auto, each with a software TPM of its own: a
+// node whose store is sealed by the TPM starts without the gate, and one
+// whose TPM holds no platform key waits for /init and, after a restart, for
+// /unseal.
 //
 // The gate's own contract (healthz state, POST /unseal, release on
 // unseal) is unit-tested in

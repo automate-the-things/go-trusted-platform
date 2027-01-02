@@ -19,10 +19,9 @@ domain: localhost
 # BARRIER CONFIGURATION (M6 gate prerequisite)
 # =============================================================================
 #
-# A non-nil barrier section is REQUIRED for the M6 init-only gate to bind.
-# When pkg/app/initBarrier sees barrier=nil, the gate's waitForUnseal exits
-# immediately ("nothing to wait for") and production transports bind right
-# away, defeating the purpose of this test.
+# The strategy is named so that the gate binds whatever TPM the host has. With
+# no barrier section the strategy is auto, and a node that a TPM can seal
+# starts without the gate.
 
 barrier:
   seal_strategy: software

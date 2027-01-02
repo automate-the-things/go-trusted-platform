@@ -60,9 +60,9 @@ type HarnessConfig struct {
 	// DataDir is the data directory the harness manages.
 	DataDir string
 
-	// ConfigPath is the YAML config passed via --config. It MUST contain
-	// a `barrier:` section with seal_strategy=software so the gate
-	// stays bound until /init is driven.
+	// ConfigPath is the YAML config passed via --config. Start needs one
+	// whose node is sealed with a passphrase, so that the gate is bound
+	// until /init is driven.
 	ConfigPath string
 
 	// SocketPath is the Unix socket the harness binds.
@@ -148,6 +148,8 @@ type Harness struct {
 	cancel  context.CancelFunc
 	logFile *os.File
 	running bool
+	// exited is closed when the process started last has ended.
+	exited chan struct{}
 }
 
 // NewHarness constructs a harness with the supplied configuration.
@@ -177,6 +179,22 @@ func (h *Harness) WipeDataDir() error {
 // responds. The caller is responsible for invoking WipeDataDir first when
 // a clean boot is required.
 func (h *Harness) Start(ctx context.Context) error {
+	if err := h.startUngated(); err != nil {
+		return err
+	}
+	// Best-effort: an error leaves the process running so Stop is callable
+	// for log collection from the test cleanup.
+	return h.waitForGateHealthz(ctx, h.cfg.GateReadyTimeout)
+}
+
+// nodeDir is the built-in node's data directory in the harness's configs.
+func (h *Harness) nodeDir() string {
+	return filepath.Join(h.cfg.DataDir, "quicbaas")
+}
+
+// startUngated spawns platformd and does not wait for the gate, which a node
+// that opens by itself never serves.
+func (h *Harness) startUngated() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -209,12 +227,12 @@ func (h *Harness) Start(ctx context.Context) error {
 	h.cancel = cancel
 	h.logFile = logFile
 	h.running = true
-
-	if err := h.waitForGateHealthz(ctx, h.cfg.GateReadyTimeout); err != nil {
-		// Best-effort: leave the process running so Stop is callable for
-		// log collection from the test cleanup.
-		return err
-	}
+	exited := make(chan struct{})
+	h.exited = exited
+	go func() {
+		defer close(exited)
+		_ = cmd.Wait()
+	}()
 	return nil
 }
 
@@ -233,7 +251,7 @@ func (h *Harness) Stop() error {
 	}
 	if h.cmd != nil && h.cmd.Process != nil {
 		_ = h.cmd.Process.Kill()
-		_ = h.cmd.Wait()
+		<-h.exited
 	}
 	if h.logFile != nil {
 		_ = h.logFile.Close()
