@@ -721,12 +721,25 @@ func (s *DNSServiceServer) recordSetToProto(rs *entities.RecordSet) *platformv1.
 	return protoRS
 }
 
+// zoneScopedName returns the owner name to store for name, given in a call that
+// names the zone. There a name without a trailing dot is relative to the zone,
+// whatever it ends in. One that ends in the zone's own name is stored in full:
+// stored as given, it would read as the zone's absolute name without its dot,
+// and a record of that absolute name would replace it.
+func zoneScopedName(zone *entities.Zone, name string) string {
+	apex := strings.TrimSuffix(zone.Name, ".")
+	if strings.HasSuffix(name, ".") || !strings.HasSuffix(strings.ToLower("."+name), strings.ToLower("."+apex)) {
+		return name
+	}
+	return name + "." + apex + "."
+}
+
 func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platformv1.Record) error {
 	switch record.GetType() {
 	case platformv1.RecordType_RECORD_TYPE_A:
 		if a := record.GetA(); a != nil {
 			zone.AddARecord(&entities.ARecord{
-				Name:  a.GetName(),
+				Name:  zoneScopedName(zone, a.GetName()),
 				Value: a.GetValue(),
 				TTL:   a.GetTtl(),
 			})
@@ -734,7 +747,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_AAAA:
 		if aaaa := record.GetAaaa(); aaaa != nil {
 			zone.AddAAAARecord(&entities.AAAARecord{
-				Name:  aaaa.GetName(),
+				Name:  zoneScopedName(zone, aaaa.GetName()),
 				Value: aaaa.GetValue(),
 				TTL:   aaaa.GetTtl(),
 			})
@@ -742,7 +755,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_CNAME:
 		if cname := record.GetCname(); cname != nil {
 			zone.AddCNAMERecord(&entities.CNAMERecord{
-				Name:  cname.GetName(),
+				Name:  zoneScopedName(zone, cname.GetName()),
 				Value: cname.GetValue(),
 				TTL:   cname.GetTtl(),
 			})
@@ -750,7 +763,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_MX:
 		if mx := record.GetMx(); mx != nil {
 			zone.AddMXRecord(&entities.MXRecord{
-				Name:     mx.GetName(),
+				Name:     zoneScopedName(zone, mx.GetName()),
 				Value:    mx.GetValue(),
 				Priority: uint16(mx.GetPriority()),
 				TTL:      mx.GetTtl(),
@@ -759,7 +772,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_NS:
 		if ns := record.GetNs(); ns != nil {
 			zone.AddNSRecord(&entities.NSRecord{
-				Name:  ns.GetName(),
+				Name:  zoneScopedName(zone, ns.GetName()),
 				Value: ns.GetValue(),
 				TTL:   ns.GetTtl(),
 			})
@@ -767,7 +780,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_TXT:
 		if txt := record.GetTxt(); txt != nil {
 			zone.AddTXTRecord(&entities.TXTRecord{
-				Name:  txt.GetName(),
+				Name:  zoneScopedName(zone, txt.GetName()),
 				Value: txt.GetValue(),
 				TTL:   txt.GetTtl(),
 			})
@@ -775,7 +788,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_SRV:
 		if srv := record.GetSrv(); srv != nil {
 			zone.AddSRVRecord(&entities.SRVRecord{
-				Name:     srv.GetName(),
+				Name:     zoneScopedName(zone, srv.GetName()),
 				Target:   srv.GetTarget(),
 				Port:     uint16(srv.GetPort()),
 				Priority: uint16(srv.GetPriority()),
@@ -786,7 +799,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_CAA:
 		if caa := record.GetCaa(); caa != nil {
 			zone.AddCAARecord(&entities.CAARecord{
-				Name:  caa.GetName(),
+				Name:  zoneScopedName(zone, caa.GetName()),
 				Flags: uint8(caa.GetFlags()),
 				Tag:   caa.GetTag(),
 				Value: caa.GetValue(),
@@ -796,7 +809,7 @@ func (s *DNSServiceServer) addRecordToZone(zone *entities.Zone, record *platform
 	case platformv1.RecordType_RECORD_TYPE_TLSA:
 		if tlsa := record.GetTlsa(); tlsa != nil {
 			zone.AddTLSARecord(&entities.TLSARecord{
-				Name:         tlsa.GetName(),
+				Name:         zoneScopedName(zone, tlsa.GetName()),
 				Usage:        uint8(tlsa.GetUsage()),
 				Selector:     uint8(tlsa.GetSelector()),
 				MatchingType: uint8(tlsa.GetMatchingType()),
