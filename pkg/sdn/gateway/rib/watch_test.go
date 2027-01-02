@@ -16,7 +16,10 @@ package rib
 import (
 	"errors"
 	"net/netip"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -325,5 +328,85 @@ func TestWatch_KernelSocket(t *testing.T) {
 	watch.close()
 	require.ErrorIs(t, <-ended, errWatchClosed)
 	_, err = watch.receive()
+	require.ErrorIs(t, err, errWatchClosed)
+}
+
+// waitingConn closes waiting once a call of Read has found nothing. That call
+// keeps the read lock of the descriptor until there is something to read.
+type waitingConn struct {
+	syscall.RawConn
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *waitingConn) Read(done func(fd uintptr) bool) error {
+	return c.RawConn.Read(func(fd uintptr) bool {
+		if done(fd) {
+			return true
+		}
+		c.once.Do(func() { close(c.waiting) })
+		return false
+	})
+}
+
+// waitOnKernel opens the kernel's notifications, makes them silent and returns
+// once a goroutine waits for one. What its wait returns is on the channel.
+func waitOnKernel(t *testing.T) (*notificationSocket, <-chan error) {
+	t.Helper()
+	watch, err := kernelHandle{}.watch()
+	require.NoError(t, err)
+	t.Cleanup(watch.close)
+	socket := watch.(*notificationSocket)
+	// Without its groups, no change another program makes ends the wait.
+	require.NoError(t, socket.conn.Control(func(fd uintptr) {
+		for _, group := range []int{unix.RTNLGRP_LINK, unix.RTNLGRP_IPV4_IFADDR, unix.RTNLGRP_IPV4_ROUTE, unix.RTNLGRP_IPV6_ROUTE} {
+			assert.NoError(t, unix.SetsockoptInt(int(fd), unix.SOL_NETLINK, unix.NETLINK_DROP_MEMBERSHIP, group))
+		}
+	}))
+	for err == nil {
+		_, err = socket.receive()
+	}
+	require.ErrorIs(t, err, errWatchDrained)
+
+	conn := &waitingConn{RawConn: socket.conn, waiting: make(chan struct{})}
+	socket.conn = conn
+	ended := make(chan error, 1)
+	go func() { ended <- socket.wait() }()
+	<-conn.waiting
+	return socket, ended
+}
+
+// TestWatch_KernelSocketReceivesWhileAnotherWaits: a registration empties the
+// queue under RIB.mu while the watcher waits for the next notification.
+func TestWatch_KernelSocketReceivesWhileAnotherWaits(t *testing.T) {
+	socket, _ := waitOnKernel(t)
+	answer := make(chan error, 1)
+	go func() {
+		_, err := socket.receive()
+		answer <- err
+	}()
+	select {
+	case err := <-answer:
+		require.ErrorIs(t, err, errWatchDrained)
+	case <-time.After(time.Minute):
+		t.Fatal("receive waits for the kernel's next notification")
+	}
+}
+
+func TestWatch_KernelSocketClosesWhileAnotherWaits(t *testing.T) {
+	socket, ended := waitOnKernel(t)
+	// A receive that the close meets ends like one after it.
+	received := make(chan error, 1)
+	go func() {
+		err := errWatchDrained
+		for err == nil || errors.Is(err, errWatchDrained) {
+			_, err = socket.receive()
+		}
+		received <- err
+	}()
+	socket.close()
+	require.ErrorIs(t, <-ended, errWatchClosed)
+	require.ErrorIs(t, <-received, errWatchClosed)
+	_, err := socket.receive()
 	require.ErrorIs(t, err, errWatchClosed)
 }
