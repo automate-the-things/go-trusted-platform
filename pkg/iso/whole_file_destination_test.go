@@ -15,10 +15,12 @@ package iso
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -220,4 +222,33 @@ func TestRepackInitramfs_CancelStopsTheTools(t *testing.T) {
 
 	requireFile(t, output, "earlier initramfs")
 	assert.Equal(t, []string{"initramfs-lts"}, dirEntries(t, dir))
+}
+
+// The marker tells the build that the offline repository is complete, so a
+// marker that cannot be stored ends the pre-fetch and leaves the earlier one.
+func TestBuildLocalRepository_MarkerThatCannotBeStored(t *testing.T) {
+	isoDir := t.TempDir()
+	marker := filepath.Join(isoDir, ".pre-fetch")
+	require.NoError(t, os.WriteFile(marker, []byte("earlier marker"), 0o644))
+	b := newPlatformBuilder(t, platformMirror(t).URL, "", isoDir)
+	b.config.ExtraPackages = []string{"p11-kit-server"}
+	orig := closeOutput
+	t.Cleanup(func() { closeOutput = orig })
+	closeOutput = func(f *os.File) error {
+		if strings.HasPrefix(filepath.Base(f.Name()), "..pre-fetch.") {
+			return errors.Join(orig(f), errOutput)
+		}
+		return orig(f)
+	}
+
+	err := b.BuildLocalRepository(context.Background())
+
+	var failed *ErrPreFetchFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "write_marker", failed.Operation)
+	require.ErrorIs(t, err, errOutput)
+	requireFile(t, marker, "earlier marker")
+	for _, name := range dirEntries(t, isoDir) {
+		assert.NotContains(t, name, ".tmp-", "no temporary file stays behind")
+	}
 }
