@@ -603,14 +603,16 @@ func (s *Service) register(
 				},
 			},
 		}
-		// The apex, the name server and the host all point at ip.
+		// The apex, the name server and the host all point at ip. The host
+		// may be one of the other two, which then holds the address once.
+		if hostname == "" {
+			hostname = "@"
+		}
 		for _, name := range []string{"@", "ns1", hostname} {
 			if isIPv6 {
-				zone.RecordSet.AAAARecords = append(zone.RecordSet.AAAARecords,
-					&entities.AAAARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+				zone.AddAAAARecord(&entities.AAAARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
 			} else {
-				zone.RecordSet.ARecords = append(zone.RecordSet.ARecords,
-					&entities.ARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+				zone.AddARecord(&entities.ARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
 			}
 		}
 	}
