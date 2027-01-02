@@ -32,7 +32,7 @@ func TestRoutePreserved_RegisterNamesFamiliesAndDeadline(t *testing.T) {
 	requirePidfs(t)
 	ctx := testContext(t)
 	owner := newFakeRoutes()
-	client := serveRoutes(t, owner, "routing")
+	client := serveRoutes(t, owner, "bgp")
 	for _, want := range []rib.Session{
 		{Preserved: []rib.Family{rib.IPv4, rib.IPv6}, Deadline: 420*time.Second + time.Microsecond},
 		{Preserved: []rib.Family{rib.IPv6}, Deadline: time.Hour},
@@ -85,7 +85,7 @@ func TestRoutePreserved_EndOfSyncNamesOriginatedPrefixes(t *testing.T) {
 	requirePidfs(t)
 	ctx := testContext(t)
 	owner := newFakeRoutes()
-	client := serveRoutes(t, owner, "routing")
+	client := serveRoutes(t, owner, "bgp")
 
 	if err := client.EndOfSync(ctx); err != nil || len(owner.ended) != 1 || owner.originated != nil {
 		t.Fatalf("EndOfSync = %v, ended %v, originated %v", err, owner.ended, owner.originated)

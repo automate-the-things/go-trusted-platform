@@ -260,7 +260,7 @@ caller, and the gateway says so rather than treating either as a no-op.
 The five BGP verbs have one implementation, `GatewayService` in
 `pkg/api/daemon`, bound on every transport. `SetBGPSpeaker` has no production
 caller, so every verb answers the typed "not configured" error. gatewayd's
-`routing` process serves the same five verbs on its own socket
+`bgp` process serves the same five verbs on its own socket
 ([supervisor.md](supervisor.md) section (f)); platformd does not call them.
 The bindings, validation and error mapping are in
 [BGP API](../bgp/api.md).
@@ -1664,11 +1664,11 @@ been reaped. Every path that ends a child goes through the same
 graceful-then-kill `terminate`, so none of them can wait on a wedged child
 forever.
 
-**Processes move one at a time — `routing`, then `proxy`, then `provisioning`, then `datapath`, then `vpn`.**
+**Processes move one at a time — `bgp`, then `proxy`, then `provisioning`, then `datapath`, then `vpn`.**
 `Definition.Supervised` marks the processes that have left `gatewayd serve`;
 `Supervisor.Supervises` answers from it, and the gateway (`handlers.go`)
 registers a supervised handler only for those services. Every other service
-keeps its in-process handler, exactly as with the model off. `routing`
+keeps its in-process handler, exactly as with the model off. `bgp`
 (`transit`: the BGP speaker) moved first: it has the smallest privilege set of
 the processes that have a backend — `CAP_NET_BIND_SERVICE` for port 179, no
 kernel programming (`pkg/sdn/bgp` uses no netlink) — and BGP is the most
@@ -1762,7 +1762,7 @@ and the trust resolver and proxy handler (built only when the proxy is
 hosted). The overlay is a datapath service like the others: `runs` (enabled
 in the shared configuration **and** hosted here) is the one check behind the
 runtime decision, the zone-matrix preflight, the overlay OpenFlow client and
-the platformd dial for overlay admission, so the routing child of an overlay
+the platformd dial for overlay admission, so the `bgp` child of an overlay
 gateway opens no OVSDB or OpenFlow connection and dials nothing (#765). Empty means every service, which is the supervisor's own case, so a
 child whose configuration enables none of its services stops with
 `ErrProcessHostsNothing` instead of hosting everything.
@@ -1807,10 +1807,10 @@ and perf is platformd's local OVS perf service. `Stop` and `ForceStop` close
 the client. `TestNew_ServesGatewayBackendsOverIPC` proves the production
 wiring against a real IPC server.
 
-**The routing service.** The `routing` child serves `BGPStatus`, `BGPPeers`,
-`BGPPrefixes`, `BGPAnnounce` and `BGPWithdraw` on `routing.sock`, and admits the
+**The `bgp` service.** The `bgp` child serves `BGPStatus`, `BGPPeers`,
+`BGPPrefixes`, `BGPAnnounce` and `BGPWithdraw` on `bgp.sock`, and admits the
 uids in `process.platform-uids` to them. The supervisor serves
-`supervisor.sock`: whether the gateway has a `bgp:` section, and which `routing`
+`supervisor.sock`: whether the gateway has a `bgp:` section, and which `bgp`
 child runs now. `ipc.DialRouting` and `ipc.DialSupervised` are the clients that
 check who listens on the two sockets. What each one refuses is in
 [supervisor.md](supervisor.md) section (f).
@@ -1833,7 +1833,7 @@ a directory left by a root-run gatewayd fails the child with
 `ErrTOFUPinDirUnusable`.
 
 **The snapshot reads the child.** With `transit` supervised, the parent's
-`Gateway.Snapshot` takes its `bgp` section from the routing child's own
+`Gateway.Snapshot` takes its `bgp` section from the `bgp` child's own
 snapshot, read over the child's control socket
 (`ServiceSupervisor.ServiceSnapshot` → `ProcessControlService.Snapshot`), so
 the peer detail the speaker holds is not lost. A child that is down or whose
@@ -1857,7 +1857,7 @@ route to an echo backend, and a load balancer with one config VIP on an
 OpenFlow 1.3 bridge the suite creates (`br-gwsup`, through an `sdn:` section).
 It keeps four clients requesting through the proxy.
 `TestGatewaydSupervisorKillUnderLoad` checks that the children are exactly
-`datapath`, `proxy`, `rib` and `routing`, the classes the assembly starts. Before
+`datapath`, `proxy`, `rib` and `bgp`, the classes the assembly starts. Before
 each kill it records the bridge: `ovs-ofctl dump-flows` and `dump-groups`,
 counters dropped and each gateway cookie cut to its owner id. It then
 `SIGKILL`s each child in turn and asserts the following:
@@ -1874,12 +1874,12 @@ counters dropped and each gateway cookie cut to its owner id. It then
   generations, so the probe compares their flows but not their cookies;
 - every other child keeps its PID;
 - after `ovs-appctl revalidator/wait` the bridge still holds the recorded flows
-  and groups, and a kill of `proxy`, `rib` or `routing` leaves even the generations
+  and groups, and a kill of `proxy`, `rib` or `bgp` leaves even the generations
   unchanged;
 - traffic flows again within the same bound;
-- killing `datapath`, `rib` or `routing` costs the proxy no failed request.
+- killing `datapath`, `rib` or `bgp` costs the proxy no failed request.
 
-`TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild` drives `routing` past
+`TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild` drives `bgp` past
 its limit from outside. It checks the child sits in its own leaf at the class
 `memory.max` and that its `oom_score_adj` is not -1000, which would make it
 unkillable. It then sets `memory.swap.max` to 0 and lowers the live leaf's
@@ -1945,7 +1945,7 @@ here, because this suite has no BGP peer. It has its own test instead:
 `TestBGPGracefulRestart_UpstreamKeepsTheGatewaysRoutes`
 (`make integration-test-sdn`) runs the platform speaker against a GoBGP
 upstream over loopback. It closes the speaker's session without a
-NOTIFICATION, the way a killed routing child does. It then finds the
+NOTIFICATION, the way a killed `bgp` child does. It then finds the
 announced prefix still in the upstream's RIB, marked stale, and refreshed by
 the successor's session. With graceful restart off, the control case finds
 the prefix withdrawn. Reconciled
