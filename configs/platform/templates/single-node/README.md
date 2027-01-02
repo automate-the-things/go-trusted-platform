@@ -13,7 +13,7 @@ is invoked with no flags.
 - `gatewayd` with edge onboarding, firewall, NAT — DHCP/BGP/LB off by
   default (operator opts in)
 - the standalone topology of the reference network
-  (`docs/architecture/reference-network.md`): environment 4, every zone on
+  (`docs/architecture/reference-network.md`): environment 18, every zone on
   one host-local OVS bridge `br-fabric` with no physical trunk, and
   workloads on the integration bridge `br-int`
 - eth0 as the only NIC (DHCP from upstream router); the box takes
@@ -27,8 +27,8 @@ this template implements.
 ## Standalone control plane (`standalone-cp.example.yaml`)
 
 `standalone-cp.example.yaml` runs `platformd` standalone as the control
-plane on a host that already runs its own network: edge-01, the VLAN 405
-boot node (`bond0.405`, `192.0.2.1`), serves the rack Raspberry Pi workers
+plane on a host that already runs its own network: edge-01, the VLAN 1805
+boot node (`bond0.1805`, `192.0.2.1`), serves the rack Raspberry Pi workers
 until the CM4 control plane is proven. The bootstrap config that names it is
 `configs/bootstrap/pi-netboot.example.yaml` (`templates.control-plane`).
 
@@ -100,7 +100,7 @@ rationale.
 
 The single-node template ships an `ntp:` section in `mode: both`: it
 consumes public time from `pool.ntp.org` and serves the environment's
-`10.4.0.0/16` with NTS enabled, falling back to the local
+`198.18.0.0/16` with NTS enabled, falling back to the local
 clock at stratum 10 when no upstream is reachable.
 
 Time is a trust primitive — TPM attestation freshness, ACME issuance,

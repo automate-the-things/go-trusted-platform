@@ -34,7 +34,7 @@ type Manifest struct {
 // trusted, whatever its signature.
 func (m Manifest) Validate() error {
 	if m.Version != ManifestVersion {
-		return &FieldError{Field: "version", Reason: "must be " + strconv.Itoa(ManifestVersion)}
+		return &FieldError{Field: "version", Reason: "is " + strconv.Itoa(m.Version) + ", must be " + strconv.Itoa(ManifestVersion)}
 	}
 	if err := ValidateRootHash(m.RootHash); err != nil {
 		return err

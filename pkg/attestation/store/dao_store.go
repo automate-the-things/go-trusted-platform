@@ -161,6 +161,9 @@ func (s *DAOStore) GetManifest(id string) (*manifest.HostManifest, error) {
 	if e == nil || e.Manifest == nil || e.ManifestID != id {
 		return nil, ErrManifestNotFound{ID: id}
 	}
+	if err := e.Manifest.CheckVersion(); err != nil {
+		return nil, err
+	}
 	return e.Manifest, nil
 }
 
@@ -217,7 +220,19 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	ctx := context.Background()
 	var out []*manifest.HostManifest
 	add := func(e *AttestationManifestEntity) {
-		if e == nil || e.Manifest == nil || !matchesManifest(filter, e.Manifest) {
+		if e == nil || e.Manifest == nil {
+			return
+		}
+		// A manifest of a version this build does not read is skipped like
+		// an undecodable entity; GetManifest of its ID names the version.
+		if err := e.Manifest.CheckVersion(); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("attestation store: skipping manifest of an unsupported version",
+					"id", e.ManifestID, "error", err)
+			}
+			return
+		}
+		if !matchesManifest(filter, e.Manifest) {
 			return
 		}
 		out = append(out, e.Manifest)

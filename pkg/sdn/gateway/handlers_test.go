@@ -318,11 +318,8 @@ func (f *fakeHostFWApplier) Installed(context.Context) (bool, error) {
 // no service section.
 func baseGatewayConfig(id string) *GatewayConfig {
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            id,
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      id,
 	}
 }
 
@@ -460,7 +457,6 @@ func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
 			enable(cfg)
 			gw, err := NewGateway(cfg)
 			require.NoError(t, err, "construction stays inspectable; the refusal is at Start")
-			gw.SetNodeMetrics(validNodeMetrics())
 			err = gw.Start(context.Background())
 			var startup *ErrStartupFailed
 			require.True(t, errors.As(err, &startup), "got %v", err)
@@ -481,7 +477,6 @@ func TestGatewayStart_RefusedSectionRollsBackTheStartedOnes(t *testing.T) {
 	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var unavailable *ErrServiceUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
@@ -503,7 +498,6 @@ func TestGatewayStart_RollbackStopFailureIsLoggedNotLost(t *testing.T) {
 		gateway: gw, name: "stuck", build: func(*Gateway) (backedService, error) { return stuck, nil },
 	}))
 	require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
-	gw.SetNodeMetrics(validNodeMetrics())
 
 	err = gw.Start(context.Background())
 	var unavailable *ErrServiceUnavailable
@@ -523,7 +517,6 @@ func startWithFailedRollback(t *testing.T, id string, stuck *fakeBacked) *Gatewa
 		gateway: gw, name: "stuck", build: func(*Gateway) (backedService, error) { return stuck, nil },
 	}))
 	require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
-	gw.SetNodeMetrics(validNodeMetrics())
 
 	err = gw.Start(context.Background())
 	var unavailable *ErrServiceUnavailable
@@ -572,7 +565,6 @@ func startWithRetainedCleanup(t *testing.T, id string, svc *fakeBacked) *Gateway
 	require.NoError(t, gw.RegisterServiceHandler(&backedServiceHandler{
 		gateway: gw, name: "retained", build: func(*Gateway) (backedService, error) { return svc, nil },
 	}))
-	gw.SetNodeMetrics(validNodeMetrics())
 
 	err = gw.Start(context.Background())
 	var startFailed *ErrServiceStartFailed
@@ -621,7 +613,6 @@ func TestGatewayStart_PendingCleanupKeepsEarlierServicesUp(t *testing.T) {
 		svc := &fakeBacked{startErr: errors.New("start failed"), releasePending: true, stopErr: errors.New("release failed")}
 		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "dep", dep)))
 		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "retained", svc)))
-		gw.SetNodeMetrics(validNodeMetrics())
 
 		var startFailed *ErrServiceStartFailed
 		require.True(t, errors.As(gw.Start(context.Background()), &startFailed), "the start error is the handler's")
@@ -656,7 +647,6 @@ func TestGatewayStart_PendingCleanupKeepsEarlierServicesUp(t *testing.T) {
 		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "dep", dep)))
 		require.NoError(t, gw.RegisterServiceHandler(backed(gw, "stuck", stuck)))
 		require.NoError(t, gw.RegisterServiceHandler(&refusedServiceHandler{name: "never", reason: "test refusal"}))
-		gw.SetNodeMetrics(validNodeMetrics())
 
 		var unavailable *ErrServiceUnavailable
 		require.True(t, errors.As(gw.Start(context.Background()), &unavailable), "the start error is the refusal")
@@ -873,7 +863,6 @@ func TestTunnelsService_RollsBackOnEnsureFailure(t *testing.T) {
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var failed *ErrServiceStartFailed
 	require.True(t, errors.As(err, &failed), "got %v", err)
@@ -892,7 +881,6 @@ func twoTunnelGateway(t *testing.T, mgr *fakeTunnelManager) *Gateway {
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	return gw
 }
 
@@ -1000,7 +988,6 @@ func TestTransitService_SecretReferenceNeedsAResolver(t *testing.T) {
 	}}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var required bgp.ErrSecretResolverRequired
 	require.True(t, errors.As(err, &required), "got %v", err)
@@ -1012,7 +999,6 @@ func TestTransitService_SecretReferenceNeedsAResolver(t *testing.T) {
 	cfg.Host.SecretResolver = func(context.Context, string) ([]byte, error) { return []byte("s3cret"), nil }
 	gw, err = NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	assert.Empty(t, cfg.BGP.Keychains[0].Keys[0].MasterKey, "the configured keychain keeps only its reference")
 	require.NoError(t, gw.Stop(context.Background()))
@@ -1022,7 +1008,6 @@ func TestTransitService_ServerStartFailure(t *testing.T) {
 	server := &fakeBGPServer{startErr: errors.New("port 179 busy")}
 	gw, err := NewGateway(transitGatewayConfig(server))
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	var failed *ErrServiceStartFailed
 	require.True(t, errors.As(err, &failed), "got %v", err)
@@ -1144,7 +1129,6 @@ func TestTransitService_ZeroizesTheResolvedMasterKey(t *testing.T) {
 	}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.NoError(t, gw.Start(context.Background()))
 	require.NoError(t, gw.Stop(context.Background()))
 
@@ -1177,7 +1161,6 @@ func TestTransitService_ZeroizesWhatItResolvedBeforeAFailure(t *testing.T) {
 	}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	require.Error(t, err, "a keychain whose key cannot be resolved must not start the speaker")
 	assert.False(t, server.started, "no session starts on a half-resolved keychain set")

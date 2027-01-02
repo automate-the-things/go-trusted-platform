@@ -122,6 +122,33 @@ func TestValidate_IPAM_PoolShape(t *testing.T) {
 	require.ErrorIs(t, c.Validate(), sdn.ErrInvalidPoolName{})
 }
 
+// TestValidate_IPAM_Backend accepts the backends platformd builds and
+// rejects any other name at validation, including the removed "dht".
+func TestValidate_IPAM_Backend(t *testing.T) {
+	for _, name := range []string{"", "memory", "quicbaas"} {
+		c := minValidConfig()
+		c.IPAM = &sdn.IPAMConfig{Backend: name}
+		require.NoError(t, c.Validate(), "backend %q", name)
+	}
+	for _, name := range []string{"dht", "redis"} {
+		c := minValidConfig()
+		c.IPAM = &sdn.IPAMConfig{Backend: name}
+		require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: name})
+	}
+}
+
+// TestValidate_IPAM_BackendBeforeOVS reports a removed backend name even
+// when the OVS section is also invalid: the backend error is not hidden
+// behind an OVS error a caller defers as runtime unavailability (#3352).
+func TestValidate_IPAM_BackendBeforeOVS(t *testing.T) {
+	c := minValidConfig()
+	c.OVS = &sdn.OVSConfig{} // no socket: ErrInvalidOVSSocket on its own
+	require.ErrorIs(t, c.Validate(), sdn.ErrInvalidOVSSocket{})
+
+	c.IPAM = &sdn.IPAMConfig{Backend: "dht"}
+	require.ErrorIs(t, c.Validate(), sdn.ErrIPAMBackendUnknown{Backend: "dht"})
+}
+
 // TestValidate_IPAM_ExplicitPools accepts a public block and an overlay
 // subnet carved from the tenant default range.
 func TestValidate_IPAM_ExplicitPools(t *testing.T) {
@@ -289,7 +316,6 @@ func TestErrorStrings_Config(t *testing.T) {
 		{sdn.ErrPoolZoneUndeclared{Pool: "x", Zone: "z"}, `"z"`},
 		{sdn.ErrIPAMBackendUnconfigured{Backend: "quicbaas"}, "quicbaas"},
 		{sdn.ErrIPAMBackendUnknown{Backend: "x"}, `"x"`},
-		{sdn.ErrIPAMBackendP2PRequired{}, "platform_p2p"},
 		{sdn.ErrManagementVPNUnknownZone{Zone: "z"}, `"z"`},
 	}
 	for _, tc := range cases {

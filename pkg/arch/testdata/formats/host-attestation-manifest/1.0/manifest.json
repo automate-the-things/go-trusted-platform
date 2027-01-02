@@ -1,0 +1,76 @@
+{
+  "ID": "fixture-manifest",
+  "HostID": "fixture-host",
+  "Timestamp": "2026-01-02T03:04:05Z",
+  "Nonce": "Zml4dHVyZS1ub25jZQ==",
+  "Host": {
+    "QuoteData": "Zml4dHVyZS1xdW90ZQ==",
+    "Signature": "Zml4dHVyZS1xdW90ZS1zaWc=",
+    "SignatureAlgorithm": "ECDSA-SHA256",
+    "PCRs": [
+      {
+        "Index": 0,
+        "Value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "Algorithm": "sha256"
+      },
+      {
+        "Index": 7,
+        "Value": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "Algorithm": "sha256"
+      }
+    ],
+    "PCRDigest": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    "Nonce": "Zml4dHVyZS1ub25jZQ==",
+    "Timestamp": "2026-01-02T03:04:05Z",
+    "AKPublicKey": "Zml4dHVyZS1hay1wdWJsaWM=",
+    "IDevIDCertificate": "Zml4dHVyZS1pZGV2aWQtY2VydA==",
+    "HashAlgorithm": "sha256",
+    "FirmwareVersion": "1.38"
+  },
+  "VMs": [
+    {
+      "VMID": "fixture-vm",
+      "HostID": "fixture-host",
+      "QuoteData": "Zml4dHVyZS12bS1xdW90ZQ==",
+      "Signature": "Zml4dHVyZS12bS1zaWc=",
+      "SignatureAlgorithm": "ECDSA-SHA256",
+      "PCRs": [
+        {
+          "Index": 14,
+          "Value": "Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4=",
+          "Algorithm": "sha256"
+        }
+      ],
+      "PCRDigest": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+      "Nonce": "Zml4dHVyZS1ub25jZQ==",
+      "Timestamp": "2026-01-02T03:04:05Z",
+      "AIKPublicKey": "Zml4dHVyZS1haWstcHVibGlj",
+      "EKCertificate": "Zml4dHVyZS1lay1jZXJ0",
+      "WorkloadPCR": "Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4=",
+      "HashAlgorithm": "sha256",
+      "Metadata": {
+        "role": "fixture"
+      }
+    }
+  ],
+  "Containers": [
+    {
+      "ContainerID": "fixture-container",
+      "ImageID": "fixture-image",
+      "ImageDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+      "Digest": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+      "PCRValue": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+      "Timestamp": "2026-01-02T03:04:05Z",
+      "Metadata": {
+        "role": "fixture"
+      }
+    }
+  ],
+  "MerkleRoot": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+  "Signature": "Zml4dHVyZS1tYW5pZmVzdC1zaWc=",
+  "SignatureAlgorithm": "ECDSA-SHA256",
+  "Version": "1.0",
+  "Metadata": {
+    "env": "fixture"
+  }
+}

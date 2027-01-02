@@ -399,7 +399,9 @@ For hardware, bootstrap and checklists per topology, see
 | `bootstrap.yaml` | `environment`, `zones`, `switch.port_assignments[].class` | The same plan for the bootstrap orchestrator's switch phase |
 
 See [SDN configuration](../sdn/configuration.md) for every key, and the profile templates under
-`configs/platform/templates/` for complete examples on block 4.
+`configs/platform/templates/` for complete examples. They number on environment 18 over the
+`198.0.0.0/8` base (`198.18.0.0/16`, VLANs 1800-1899), a documentation example in the RFC 2544
+range; a deployment's own plan comes from its `PLATFORM_CONFIG_DIR` checkout.
 
 ## Related documentation
 

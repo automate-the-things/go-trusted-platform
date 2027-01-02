@@ -78,17 +78,12 @@ platformctl service --help
 
 curl -s        https://platform.example.com/api/v1/platform/services
 curl -s        https://platform.example.com/api/v1/platform/services/dns
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/start
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/stop
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/restart
 ```
 
-**Start, stop and restart are refused for every service today.** `tpm`, `sdn`,
-`compute`, `dns`, `acme`, `webservice` and `attestation` are built once by
-`platformd serve` and live as long as the process, so each verb answers
-`service <name> cannot be started or stopped at runtime: <reason>` and changes
-nothing (409 on REST, `FailedPrecondition` on gRPC and the Unix socket,
-`StatusInvalidRequest` on QUIC, `-32007` on MCP). Restart the daemon instead:
+**Services are listed, not started or stopped.** `tpm`, `sdn`, `compute`,
+`dns`, `acme`, `webservice` and `attestation` are built once by
+`platformd serve` and live as long as the process, so the daemon offers no
+start, stop or restart. Restart the daemon instead:
 `systemctl restart platformd`. `list` and `get` report what is actually
 running, read from the subsystem itself. The reasons per service are in
 [api.md](api.md) §2.
@@ -101,6 +96,8 @@ a feature "does not exist".
 ---
 
 ## Changing configuration without locking yourself out
+
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
 
 This is the most important operational habit on this platform. Configuration
 changes program a datapath and enforce attestation policy — a bad one is how you
@@ -221,15 +218,15 @@ Roll back to a snapshot. If you did not take one, that is the lesson.
 
 Both scope catalogs **refuse anything unlisted**. Every gRPC RPC carries a
 required scope: the `PlatformDaemon` observers need `platform:read`,
-`UpdateConfig`, `ReloadConfig` and the service start/stop/restart calls need
+`UpdateConfig` and `ReloadConfig` need
 `platform:write`, and `Shutdown` and `DumpEntityType` need `platform:admin`.
 Only the probes answer without a token: `grpc.health.v1.Health/Check` and
 `PlatformDaemon/Liveness` and `/Readiness`, which an orchestrator calls before
 it holds a credential.
 
 On MCP every tool is classified. `platform_daemon_status`, `_version`,
-`_list_services` and `_get_service` need `platform:read`, and the service
-start, stop and restart tools need `platform:write`, as on gRPC.
+`_list_services` and `_get_service` need `platform:read`, as on gRPC. There
+are no service start, stop or restart tools.
 `platform_daemon_list_protocols` needs `platform:read`, as on QUIC. The full
 picture is in [api.md](api.md) §5.
 

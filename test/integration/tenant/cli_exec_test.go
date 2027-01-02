@@ -99,15 +99,70 @@ func TestCLIAdapterNameForID_Errors(t *testing.T) {
 }
 
 // TestCLIAdapterRunJSON_NotJSON: output that is not JSON is a typed failure
-// carrying the output.
+// naming the operation and the decode error, never the output, which can
+// carry an invitation token.
 func TestCLIAdapterRunJSON_NotJSON(t *testing.T) {
 	a := &CLIAdapter{cliPath: "echo"}
 	var out struct{}
-	err := a.runJSON(context.Background(), "Echo", &out, "hello")
+	err := a.runJSON(context.Background(), "Echo", &out, "owner-token-secret")
 	var failed ErrCLICommandFailed
 	require.True(t, errors.As(err, &failed))
 	assert.Equal(t, "Echo", failed.Operation)
-	assert.Contains(t, failed.Output, "hello --output json")
+	assert.Contains(t, failed.Message, "failed to parse response")
+	assert.Empty(t, failed.Output)
+	assert.NotContains(t, err.Error(), "owner-token-secret")
+}
+
+// TestCLIAdapterRunCommand_FailureOmitsStdout: a failed command reports its
+// stderr, never its stdout, which can carry an invitation token.
+func TestCLIAdapterRunCommand_FailureOmitsStdout(t *testing.T) {
+	a := &CLIAdapter{cliPath: "sh"}
+	_, err := a.runCommand(context.Background(), "-c", "printf '%s-%s' owner-token secret; echo refused >&2; exit 1")
+	var failed ErrCLICommandFailed
+	require.True(t, errors.As(err, &failed))
+	assert.Contains(t, failed.Output, "refused")
+	assert.NotContains(t, err.Error(), "owner-token-secret")
+}
+
+func TestCLIAdapterInviteOwnerArgs(t *testing.T) {
+	assert.Equal(t,
+		[]string{"tenant", "invite-owner", "acme", "--email", "owner@example.com"},
+		inviteOwnerArgs("acme", InitialAdminInvitationOptions{Email: "owner@example.com"}))
+	assert.Equal(t,
+		[]string{"tenant", "invite-owner", "acme", "--email", "owner@example.com", "--expires-in", "48h0m0s"},
+		inviteOwnerArgs("acme", InitialAdminInvitationOptions{Email: "owner@example.com", ExpiresIn: 48 * time.Hour}))
+}
+
+func TestCLIAdapterInvitation(t *testing.T) {
+	inv := cliInvitation{
+		ID:          7,
+		Token:       "tok",
+		TenantID:    "t-1",
+		Email:       "owner@example.com",
+		Role:        "owner",
+		Status:      "INVITATION_STATUS_PENDING",
+		ExpiresAt:   "2026-12-10T00:00:00Z",
+		CreatedAt:   "2026-12-07T00:00:00Z",
+		InvitedByID: 3,
+	}
+	data, err := inv.toInvitationData()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(7), data.ID)
+	assert.Equal(t, "tok", data.Token)
+	assert.Equal(t, "t-1", data.TenantID)
+	assert.Equal(t, "owner@example.com", data.Email)
+	assert.Equal(t, "owner", data.Role)
+	assert.Equal(t, "INVITATION_STATUS_PENDING", data.Status)
+	assert.Equal(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), data.ExpiresAt)
+	assert.Equal(t, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC), data.CreatedAt)
+	assert.Equal(t, uint64(3), data.InvitedByID)
+}
+
+func TestCLIAdapterInvitation_BadTime(t *testing.T) {
+	_, err := cliInvitation{ExpiresAt: "soon"}.toInvitationData()
+	var failed ErrCLICommandFailed
+	require.True(t, errors.As(err, &failed))
+	assert.Equal(t, "expires_at", failed.Operation)
 }
 
 func TestCLIAdapterTeardown_RemovesConfigDir(t *testing.T) {

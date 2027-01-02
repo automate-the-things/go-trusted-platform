@@ -1,0 +1,99 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/container.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/container.containerAttestationResult
+print sdk/go/services/compute.Container
+print sdk/go/services/compute.ContainerStatus
+print sdk/go/services/compute.ListContainersResult
+print struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}
+
+result pkg/cli/commands/container.containerAttestationResult: pkg/cli/commands/container.containerAttestationResult
+result sdk/go/services/compute.Container: sdk/go/services/compute.Container
+result sdk/go/services/compute.ContainerStatus: sdk/go/services/compute.ContainerStatus
+result sdk/go/services/compute.ListContainersResult: sdk/go/services/compute.ListContainersResult
+result struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}: {entries array of sdk/go/services/compute.LogEntry, count number}
+
+type pkg/cli/commands/container.containerAttestationResult
+  container_id string
+  container_name string
+  image_id string
+  image_digest string omitempty
+  state string
+  nonce string
+  pcr_indices array of number omitempty
+
+type sdk/go/services/compute.Container
+  id string
+  config sdk/go/services/compute.ContainerConfig omitempty
+  state string
+  created_at string(time)
+  started_at string(time) omitempty
+  finished_at string(time) omitempty
+  exit_code number omitempty
+  host_id string omitempty
+  metrics sdk/go/services/compute.ContainerMetrics omitempty
+
+type sdk/go/services/compute.ContainerConfig
+  name string
+  image string
+  image_hash string omitempty
+  env array of sdk/go/services/compute.EnvVar omitempty
+  labels object of string omitempty
+  ports array of sdk/go/services/compute.PortMapping omitempty
+  volumes array of sdk/go/services/compute.VolumeMount omitempty
+  command array of string omitempty
+  args array of string omitempty
+  working_dir string omitempty
+  user string omitempty
+  privileged bool
+  tpm_access bool
+  network string omitempty
+  restart_policy string omitempty
+  resources sdk/go/services/compute.ResourceLimits omitempty
+  capabilities array of string omitempty
+  metadata object of string omitempty
+
+type sdk/go/services/compute.ContainerMetrics
+  cpu_usage_percent number
+  memory_used_mb number
+  memory_limit_mb number omitempty
+  disk_read_bytes number
+  disk_write_bytes number
+  network_rx_bytes number
+  network_tx_bytes number
+  uptime_seconds number
+
+type sdk/go/services/compute.ContainerStatus
+  success bool
+  message string omitempty
+
+type sdk/go/services/compute.EnvVar
+  name string
+  value string
+
+type sdk/go/services/compute.ListContainersResult
+  containers array of sdk/go/services/compute.Container
+  total_items number
+  total_pages number
+
+type sdk/go/services/compute.LogEntry
+  timestamp string(time)
+  stream string omitempty
+  message string
+
+type sdk/go/services/compute.PortMapping
+  host_port number
+  container_port number
+  protocol string
+  host_ip string omitempty
+
+type sdk/go/services/compute.ResourceLimits
+  max_memory_mb number omitempty
+  max_cpus number omitempty
+
+type sdk/go/services/compute.VolumeMount
+  source string
+  destination string
+  readonly bool

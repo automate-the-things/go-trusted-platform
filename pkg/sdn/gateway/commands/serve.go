@@ -48,7 +48,7 @@ section exists and is enabled, the corresponding service loads automatically.
 Supported services:
   proxy         - Trusted authenticating reverse proxy (mTLS + zone-aware L7 authz)
   overlay       - VXLAN tunneling for east-west VM/container traffic (EVPN Type-2/3/5)
-  edge          - IoT device onboarding, DHT bootstrap, NAT traversal
+  edge          - IoT device onboarding, NAT traversal
   bgp           - BGP speaker for route announcement
   firewall      - Stateful packet filtering (requires the sdn: OVS runtime section)
   dhcp          - DHCP server for provisioning

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -306,13 +307,46 @@ func NewInitHandlers(cfg InitHandlersConfig) *InitHandlers {
 	}
 }
 
+// initRoute is one route of the minimal pre-unseal surface: its path, the
+// methods its handler accepts and the handler. The handler checks the method
+// itself and answers 405 to any other.
+type initRoute struct {
+	path    string
+	methods []string
+	handler func(*InitHandlers, http.ResponseWriter, *http.Request)
+}
+
+// initRoutes is the whole pre-unseal REST surface. Register binds exactly
+// these routes, and InitRouteLines reports them for the route golden.
+var initRoutes = []initRoute{
+	{path: "/healthz", methods: []string{http.MethodGet, http.MethodHead}, handler: (*InitHandlers).Healthz},
+	{path: "/init", methods: []string{http.MethodPost}, handler: (*InitHandlers).Init},
+	{path: "/unseal", methods: []string{http.MethodPost}, handler: (*InitHandlers).Unseal},
+}
+
+// InitRouteLines returns the sorted "METHOD /path" lines of the pre-unseal
+// routes Register binds, one line per accepted method.
+func InitRouteLines() []string {
+	var lines []string
+	for _, route := range initRoutes {
+		for _, method := range route.methods {
+			lines = append(lines, method+" "+route.path)
+		}
+	}
+	sort.Strings(lines)
+	return lines
+}
+
 // Register attaches the minimal pre-unseal routes to the supplied mux. A
 // ServeMux is used (rather than a third-party router) to keep the
 // init-only surface dependency-free.
 func (h *InitHandlers) Register(mux *http.ServeMux) {
-	mux.HandleFunc("/healthz", h.Healthz)
-	mux.HandleFunc("/init", h.Init)
-	mux.HandleFunc("/unseal", h.Unseal)
+	for _, route := range initRoutes {
+		handler := route.handler
+		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
+			handler(h, w, r)
+		})
+	}
 }
 
 // Healthz reports the current platform state. It is always callable, even

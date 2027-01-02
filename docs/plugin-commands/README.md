@@ -9,4 +9,4 @@ A plugin extends `platformctl` with data, not code. Builds on go-quicbaas `plugi
 
 ## Acceptance
 
-Render plugin command tables in `platformctl` under one fixed command group through the go-quicbaas seam (`plugin-commands`); each command calls the declared API method through the host, and no plugin binary is fetched or run on the caller's machine. Depends on go-quicbaas `plugin-commands`.
+Render plugin command tables in `platformctl` under one fixed command group through the go-quicbaas seam (`plugin-commands`); each command calls the declared API method through the host, and no plugin binary is fetched or run on the caller's machine. The commands of the go-quicbaas plugins `quicbaas.kube` (assess, import) and `quicbaas.delivery` appear this way and no other. Depends on go-quicbaas `plugin-commands`.

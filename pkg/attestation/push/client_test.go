@@ -1235,8 +1235,8 @@ func TestLoadTLSConfigFromFiles(t *testing.T) {
 		if cfg == nil {
 			t.Fatal("expected non-nil config")
 		}
-		if cfg.MinVersion != tls.VersionTLS12 {
-			t.Error("expected TLS 1.2 minimum")
+		if cfg.MinVersion != tls.VersionTLS13 {
+			t.Error("expected TLS 1.3 minimum")
 		}
 	})
 

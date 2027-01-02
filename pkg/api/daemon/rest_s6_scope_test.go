@@ -193,9 +193,6 @@ func TestS6REST_EveryRouteNeedsItsCatalogScope(t *testing.T) {
 var serviceControlRoutes = []string{
 	"GET /api/v1/services",
 	"GET /api/v1/services/{service}",
-	"POST /api/v1/services/{service}/start",
-	"POST /api/v1/services/{service}/stop",
-	"POST /api/v1/services/{service}/restart",
 }
 
 // TestCatalogRouteRPCs_CoverEveryMountedRoute walks the router the three

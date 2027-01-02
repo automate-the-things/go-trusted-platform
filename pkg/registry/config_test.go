@@ -15,9 +15,13 @@ package registry
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestDefaultRegistryConfig(t *testing.T) {
@@ -62,12 +66,10 @@ func TestDefaultTLSConfig(t *testing.T) {
 		t.Error("expected client cert verification by default")
 	}
 
-	if cfg.MinVersion < tls.VersionTLS12 {
-		t.Error("min TLS version should be at least 1.2")
-	}
-
-	if len(cfg.CipherSuites) == 0 {
-		t.Error("expected default cipher suites")
+	// The registry speaks TLS 1.3 only: it carries no version setting and
+	// no TLS 1.2 cipher list, since TLS 1.3 has its own suites.
+	if len(cfg.CipherSuites) != 0 {
+		t.Errorf("expected no default cipher suites, got %v", cfg.CipherSuites)
 	}
 }
 
@@ -263,38 +265,25 @@ func TestTLSConfigValidate(t *testing.T) {
 		{
 			name: "valid enabled TLS",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
+				KeyFile:  "/path/to/key.pem",
 			},
 			expectError: false,
 		},
 		{
 			name: "enabled TLS missing cert file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled: true,
+				KeyFile: "/path/to/key.pem",
 			},
 			expectError: true,
 		},
 		{
 			name: "enabled TLS missing key file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				MinVersion: tls.VersionTLS12,
-			},
-			expectError: true,
-		},
-		{
-			name: "TLS version too low",
-			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS10,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
 			},
 			expectError: true,
 		},
@@ -357,6 +346,35 @@ func TestAttestationConfigValidate(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "allowed AIK fingerprint",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 32)},
+			},
+			expectError: false,
+		},
+		{
+			name: "legacy 32-character allowed AIK entry",
+			cfg: RegistryAttestationConfig{
+				RequireAttestation:    true,
+				NonceValidityDuration: 5 * time.Minute,
+				QuoteMaxAge:           10 * time.Minute,
+				CacheSessionDuration:  1 * time.Hour,
+				AllowedAIKs:           []string{strings.Repeat("ab", 16)},
+			},
+			expectError: true,
+		},
+		{
+			name: "legacy allowed AIK entry with attestation disabled",
+			cfg: RegistryAttestationConfig{
+				AllowedAIKs: []string{strings.Repeat("ab", 16)},
+			},
+			expectError: true,
+		},
+		{
 			name: "zero cache session duration",
 			cfg: RegistryAttestationConfig{
 				RequireAttestation:    true,
@@ -378,6 +396,25 @@ func TestAttestationConfigValidate(t *testing.T) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+// TestAttestationConfigValidateDoesNotEchoAllowedAIK: a refused
+// allowed_aiks entry is named by its index and length, never its text, so
+// a key or secret pasted into the field stays out of the logs.
+func TestAttestationConfigValidateDoesNotEchoAllowedAIK(t *testing.T) {
+	pasted := "pasted-secret-value-" + strings.Repeat("Q", 44)
+	cfg := RegistryAttestationConfig{AllowedAIKs: []string{strings.Repeat("ab", 32), pasted}}
+	err := cfg.Validate()
+	var invalid ErrInvalidConfig
+	if !errors.As(err, &invalid) || invalid.Field != "attestation.allowed_aiks" {
+		t.Fatalf("Validate = %v, want ErrInvalidConfig for attestation.allowed_aiks", err)
+	}
+	if strings.Contains(err.Error(), "pasted-secret-value") {
+		t.Fatalf("error %v echoes the refused entry", err)
+	}
+	if !strings.Contains(invalid.Reason, "entry 1") || !strings.Contains(invalid.Reason, "re-enroll") {
+		t.Fatalf("error %v does not name the entry's index and the re-enrollment", err)
 	}
 }
 
@@ -646,27 +683,68 @@ func TestStorageConfigNonEncrypted(t *testing.T) {
 	}
 }
 
-func TestTLSConfigMinVersionBoundary(t *testing.T) {
-	// TLS 1.2 should be valid
-	cfg := TLSConfig{
-		Enabled:    true,
-		CertFile:   "/path/to/cert.pem",
-		KeyFile:    "/path/to/key.pem",
-		MinVersion: tls.VersionTLS12,
+// An old configuration that still names min_version is refused with the key
+// named: the registry speaks TLS 1.3 only and has no version setting.
+func TestTLSConfig_RemovedMinVersionKeyIsRefused(t *testing.T) {
+	for name, d := range map[string]tlsDecoder{
+		"yaml": {
+			doc:    "tls:\n  enabled: true\n  cert_file: /path/to/cert.pem\n  min_version: 771\n",
+			decode: func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) },
+		},
+		"json": {
+			doc:    `{"tls":{"enabled":true,"cert_file":"/path/to/cert.pem","min_version":771}}`,
+			decode: func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.doc), &cfg)
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if invalid.Field != "tls.min_version" {
+				t.Errorf("Field = %q, want tls.min_version", invalid.Field)
+			}
+			if !strings.Contains(err.Error(), "min_version") {
+				t.Errorf("error %q does not name the key", err)
+			}
+		})
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.2 should be valid: %v", err)
-	}
+}
 
-	// TLS 1.3 should also be valid
-	cfg.MinVersion = tls.VersionTLS13
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.3 should be valid: %v", err)
-	}
+// tlsDecoder is one encoding of a registry configuration document.
+type tlsDecoder struct {
+	doc    string
+	decode func([]byte, *RegistryConfig) error
+}
 
-	// TLS 1.1 should be invalid
-	cfg.MinVersion = tls.VersionTLS11
-	if err := cfg.Validate(); err == nil {
-		t.Error("TLS 1.1 should be invalid")
+// A tls section without the removed key decodes as before, over the defaults.
+func TestTLSConfig_DecodesItsKeys(t *testing.T) {
+	for name, d := range map[string]tlsDecoder{
+		"yaml": {
+			doc:    "tls:\n  cert_file: /path/to/cert.pem\n  key_file: /path/to/key.pem\n",
+			decode: func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) },
+		},
+		"json": {
+			doc:    `{"tls":{"cert_file":"/path/to/cert.pem","key_file":"/path/to/key.pem"}}`,
+			decode: func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			if err := d.decode([]byte(d.doc), &cfg); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if cfg.TLS.CertFile != "/path/to/cert.pem" || cfg.TLS.KeyFile != "/path/to/key.pem" {
+				t.Errorf("files not decoded: %+v", cfg.TLS)
+			}
+			if !cfg.TLS.Enabled || cfg.TLS.ClientAuth != tls.RequireAndVerifyClientCert {
+				t.Errorf("defaults lost: %+v", cfg.TLS)
+			}
+			if err := cfg.TLS.Validate(); err != nil {
+				t.Errorf("Validate: %v", err)
+			}
+		})
 	}
 }

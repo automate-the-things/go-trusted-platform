@@ -71,7 +71,7 @@ Shows:
   - Gateway ID and node ID
   - Active modes (overlay, edge, transit)
   - Speaker tier (backbone, datacenter, coordinator)
-  - Reputation, uptime, and health status
+  - Uptime and health status
 
 Examples:
   platformctl sdn gateway status

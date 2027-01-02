@@ -255,7 +255,6 @@ type gatewayStatusWire struct {
 	NodeID        string     `json:"node_id"`
 	ModeBitmask   uint32     `json:"mode_bitmask"`
 	Tier          string     `json:"tier"`
-	Reputation    float64    `json:"reputation"`
 	UptimeSeconds uint64     `json:"uptime_seconds"`
 	Healthy       bool       `json:"healthy"`
 	StartedAt     *time.Time `json:"started_at"`
@@ -267,7 +266,6 @@ func (w *gatewayStatusWire) toPb() *platformv1.GatewayStatus {
 		NodeId:        w.NodeID,
 		Modes:         w.ModeBitmask,
 		Tier:          w.Tier,
-		Reputation:    w.Reputation,
 		UptimeSeconds: w.UptimeSeconds,
 		Healthy:       w.Healthy,
 	}

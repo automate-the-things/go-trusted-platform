@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,10 @@ type AttestationEvidence struct {
 
 	// Signature is the quote signature.
 	Signature []byte `json:"signature"`
+
+	// SignatureAlgorithm names the scheme the AIK signed the quote with, as
+	// x509.SignatureAlgorithm names it ("SHA256-RSA", "ECDSA-SHA256", ...).
+	SignatureAlgorithm string `json:"signature_algorithm"`
 
 	// AIK is the Attestation Identity Key public key (PEM or DER encoded).
 	AIK []byte `json:"aik"`
@@ -152,6 +157,10 @@ type RegistryAuthHandler struct {
 	requiredPCRs    map[int][]byte
 	allowedAIKs     map[string]struct{}
 	policyName      string
+
+	// optionErr is the first error an option recorded; NewRegistryAuthHandler
+	// returns it rather than a handler.
+	optionErr error
 }
 
 // AuthHandlerOption is a functional option for configuring RegistryAuthHandler.
@@ -171,12 +180,24 @@ func WithRequiredPCRs(pcrs map[int][]byte) AuthHandlerOption {
 	}
 }
 
-// WithAllowedAIKs sets the list of allowed AIK fingerprints.
+// WithAllowedAIKs enrolls the AIKs the handler accepts, each as the hex
+// SHA-256 of its canonical PKIX (DER) public key, the form
+// attestation.allowed_aiks uses (`openssl pkey -pubin -in aik.pem -outform
+// DER | sha256sum`); case and surrounding space are ignored. An entry that is
+// not 64 hex characters, such as the earlier 32-character key prefix, makes
+// NewRegistryAuthHandler fail with a re-enroll error.
 func WithAllowedAIKs(aiks []string) AuthHandlerOption {
 	return func(h *RegistryAuthHandler) {
-		h.allowedAIKs = make(map[string]struct{}, len(aiks))
-		for _, aik := range aiks {
-			h.allowedAIKs[aik] = struct{}{}
+		fingerprints, err := normalizeAIKFingerprints("WithAllowedAIKs", aiks)
+		if err != nil {
+			if h.optionErr == nil {
+				h.optionErr = err
+			}
+			return
+		}
+		h.allowedAIKs = make(map[string]struct{}, len(fingerprints))
+		for _, fingerprint := range fingerprints {
+			h.allowedAIKs[fingerprint] = struct{}{}
 		}
 	}
 }
@@ -216,6 +237,9 @@ func NewRegistryAuthHandler(
 	for _, opt := range opts {
 		opt(h)
 	}
+	if h.optionErr != nil {
+		return nil, h.optionErr
+	}
 
 	// Create session manager
 	h.sessionManager = NewSessionManager(quicBaaS, h.sessionDuration)
@@ -246,9 +270,15 @@ func (h *RegistryAuthHandler) Authenticate(ctx context.Context, req *http.Reques
 
 	// Check AIK against allowed list if configured
 	if len(h.allowedAIKs) > 0 {
-		aikFingerprint := computeAIKFingerprint(evidence.AIK)
-		if _, ok := h.allowedAIKs[aikFingerprint]; !ok {
-			return nil, ErrAIKNotAllowed{AIK: aikFingerprint}
+		// Matched by the SHA-256 of the AIK's canonical public key, as
+		// VerifyClient matches it: a key that does not parse is refused,
+		// and keys sharing an encoding prefix never share a fingerprint.
+		fingerprint, err := aikFingerprint(evidence.AIK)
+		if err != nil {
+			return nil, ErrInvalidQuote{Reason: "AIK", Cause: fmt.Errorf("client %s: %w", evidence.ClientID, err)}
+		}
+		if _, ok := h.allowedAIKs[fingerprint]; !ok {
+			return nil, ErrAIKNotAllowed{AIK: fingerprint}
 		}
 	}
 
@@ -552,16 +582,6 @@ func generateSessionID() string {
 	b := make([]byte, sessionIDLength)
 	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// computeAIKFingerprint computes a fingerprint for an AIK.
-func computeAIKFingerprint(aik []byte) string {
-	// Use first 16 bytes of SHA-256 hash as fingerprint
-	// In production, use crypto/sha256
-	if len(aik) >= 16 {
-		return hex.EncodeToString(aik[:16])
-	}
-	return hex.EncodeToString(aik)
 }
 
 // bytesEqual performs constant-time comparison of byte slices.

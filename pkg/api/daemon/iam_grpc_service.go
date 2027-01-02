@@ -818,9 +818,9 @@ func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, 
 	if group == nil {
 		return nil
 	}
-	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
-	if unavailable != "" {
-		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
+	members, unavailable, cause := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if cause != nil {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
 	}
 	group.Members = members
 	group.MembersUnavailable = unavailable
@@ -1657,6 +1657,11 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	}, nil
 }
 
+// testPolicyEvaluationFailed is the fixed message a TestPolicy caller gets
+// when the IAM service could not evaluate the test case: the upstream's own
+// error text stays in the daemon log.
+const testPolicyEvaluationFailed = "IAM policy test evaluation failed"
+
 // TestPolicy tests a policy against a simulated request.
 //
 // This method evaluates all tenant policies against the provided subject,
@@ -1740,13 +1745,18 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, status.Error(codes.Internal, "IAM policy test returned no result for the test case")
 	}
 	first := resp.Results[0]
+	// The upstream's evaluation error and effect can carry its internal
+	// detail: they are logged here, and the caller gets a fixed message,
+	// as the REST path answers.
 	if first.Error != "" {
-		return nil, status.Errorf(codes.Internal, "IAM policy test evaluation failed: %s", first.Error)
+		s.logger.Error("IAM policy test evaluation failed", "error", first.Error, "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
 	}
 	switch first.ActualResult {
 	case sdkiam.EffectAllow, sdkiam.EffectDeny:
 	default:
-		return nil, status.Errorf(codes.Internal, "IAM policy test returned an unrecognised effect %q", first.ActualResult)
+		s.logger.Error("IAM policy test returned an unrecognised effect", "effect", fmt.Sprint(first.ActualResult), "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
 	}
 
 	return &platformv1.TestIAMPolicyResponse{

@@ -16,57 +16,29 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/stretchr/testify/assert"
 
-	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
+	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 )
 
-// remoteIAMClient stands for the SDK client of a remote IAM service: a
-// client whose transport the adapter cannot read and which has no typed
-// capability call.
+// remoteIAMClient stands for the SDK client of a remote IAM service.
 type remoteIAMClient struct {
 	quicbaassdk.IAMClient
 }
 
-// inventoryIAMClient is a remote IAM client with a SupportsMethod lookup of
-// its own, which is no platform contract.
-type inventoryIAMClient struct {
-	quicbaassdk.IAMClient
-	serves map[string]bool
-}
-
-func (c inventoryIAMClient) SupportsMethod(_ context.Context, _, method string) (bool, error) {
-	return c.serves[method], nil
-}
-
-// TestNewIAMRESTAdapterRemoteBackend: the pinned IAM SDK has no method
-// discovery, so the adapter the daemon and serve build offers a remote IAM
-// service the backend-dependent operations until the service refuses one
-// (a production backend can enable them), and never consults a lookup the
-// client has of its own; an
-// embedded backend is advertised from the pinned embedded transport's
-// method table.
-func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
-	ctx := context.Background()
-	ops := []string{
-		restiam.OpValidatePolicy, restiam.OpUpdatePolicy, restiam.OpUpdateApp,
-		restiam.OpRotateAppSecret, restiam.OpTestPolicy,
-	}
-
-	remote := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: false})
-	for _, op := range ops {
-		assert.True(t, remote.SupportsOperation(ctx, op), "a remote backend is offered %s until it refuses it", op)
-	}
-
-	inventoried := NewIAMRESTAdapter(&IAMService{iamClient: inventoryIAMClient{serves: map[string]bool{"Update": true}}, embedded: false})
-	assert.True(t, inventoried.SupportsOperation(ctx, restiam.OpValidatePolicy), "a client's own lookup is not a platform inventory contract")
-
-	embedded := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: true})
-	for _, op := range ops {
-		assert.False(t, embedded.SupportsOperation(ctx, op), "the pinned embedded transport does not dispatch %s", op)
-	}
+// TestNewIAMRESTAdapterStatesBackend: the adapter the daemon and serve
+// build is handed the IAM service's client with its configured backend
+// stated (embedded or remote); how the adapter advertises each backend's
+// operations is covered in the rest/iam package.
+func TestNewIAMRESTAdapterStatesBackend(t *testing.T) {
+	client := remoteIAMClient{}
+	assert.Equal(t, iamtransport.Client{IAMClient: client, Embedded: false},
+		iamRESTClient(&IAMService{iamClient: client, embedded: false}))
+	assert.Equal(t, iamtransport.Client{IAMClient: client, Embedded: true},
+		iamRESTClient(&IAMService{iamClient: client, embedded: true}))
+	assert.Nil(t, iamRESTClient(&IAMService{}), "no IAM client stays nil")
+	assert.NotNil(t, NewIAMRESTAdapter(&IAMService{iamClient: client}))
 }

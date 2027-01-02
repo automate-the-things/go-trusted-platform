@@ -1,0 +1,67 @@
+# Public surfaces
+
+SPEC row `public-surface-stability` (#2993). Plan: [docs/plans/2993.md](../plans/2993.md).
+
+A public surface is anything a party outside one platform release depends on: a program built against the SDK, a script calling `platformctl`, a file an older release wrote and a newer one reads. [surfaces.yaml](surfaces.yaml) lists each one with its version, its level and the guard that fails the build on an incompatible change.
+
+## The rule
+
+- **Until the version 1 release-candidate freeze** (`frozen: false`), any surface may change with no compatibility or migration code. Each change is still visible: its guard fails until the golden file or fixture is updated in the same change, and the diff of that file is what the reviewer reads.
+- **From the freeze** (`frozen: true`, set by the owner with the version 1 release candidate), within a major version:
+  - no surface is removed and none changes incompatibly; change is additive only;
+  - a deprecated name stays for a deprecation period, and the release notes of the release that deprecates it state that period;
+  - an upgrade from the previous release is tested in CI;
+  - a guard on a `stable` surface fails the build on an incompatible change even when its golden file was updated, because it also compares with the golden file of the last release.
+
+## Levels
+
+- `stable`: the rule above applies. A guard on a `stable` surface fails the build.
+- `preview`: built, tested and shipped, and free to change in a minor release; the change is stated in the release notes. A guard on a `preview` surface reports the change and prints the text for the release notes; it never fails the build.
+
+At version 1 the platform's extension contracts are `preview`: the extension points (console panels, network functions, compute drivers, node-image recipes), the plugin command table in `platformctl`, and the catalog, marketplace and metering records. They are listed here when the plugin framework they belong to is built.
+
+## The list
+
+Each entry under `surfaces:` has:
+
+| Key | Meaning |
+|-----|---------|
+| `name` | The surface's name, unique in the list. |
+| `description` | What the surface is, in one sentence. |
+| `version` | Its version. `release` means it is versioned with the platform release itself (`platformctl`'s commands and output). |
+| `version_source` | Where the code states the version, so the list cannot drift from it: `const:<dir>.<Name>` (a constant), `module:<dir>` (the major of the module's release, the version the repository's go.mod requires; the module path must also allow it) or `proto-package:<dir>` (the version suffix every `.proto` package in the directory shares). Required unless `version` is `release`. |
+| `level` | `preview` or `stable`. |
+| `owner` | The directory that owns the surface. |
+| `guard` | The `id` of the guard under `guards:`. |
+
+Each entry under `guards:` has an `id` and a `status`:
+
+- `built`: `test` names the guard test as `<dir>.<TestName>`, and that test's doc comment carries the line `Public surface guard: <id>.` The test must be one `go test` runs: named `Test` or `Test` followed by a character that is not a lower-case letter, with one `*testing.T` parameter and no result.
+- `planned`: `plan` names the plan slice or row that builds it.
+
+Each entry under `internal:` names a format version constant (`<dir>.<Name>`) whose writer and reader always ship in one release, with the `reason`.
+
+## What fails the build
+
+`pkg/arch/publicsurface_test.go`:
+
+- `TestPublicSurface_EveryEntryHasVersionLevelGuard`: an entry with no version, an unknown level, no owner directory, no guard, or a guard not under `guards:`; a version that differs from its `version_source`; a guard no surface uses; an internal entry that names no constant or gives no reason.
+- `TestPublicSurface_EveryGuardIsListed`: a test carrying a guard line whose id is not listed, is listed as `planned`, or is listed with another test; a guard listed as `built` that no test carries; a guard line outside a test function's doc comment, or on a function `go test` does not run.
+- `TestPublicSurface_VersionedFormatsAreListed`: a format version constant in `pkg/` or `sdk/go/` (a package-level constant whose name has a format word, such as manifest, envelope, store, config, record, seed, image or layer, before `Version`) that is neither a surface's `version_source` nor an internal entry, or whose value the scan cannot resolve (it resolves a literal, a conversion of one and the name of another constant of the package; iota or an expression is refused). A new stored or exchanged format cannot be added unseen.
+
+## Accepting a change
+
+1. Run the failing guard and read what it reports: each line names what was added, removed or changed.
+2. Before the freeze, update the golden file or fixture in the same change. A removal needs a sentence in the PR saying who used it and why they no longer do.
+3. After the freeze, a removal or incompatible change of a `stable` surface waits for the next major version. Deprecate it instead and state the period in the release notes.
+4. A `preview` change goes in the release notes, with the text the guard prints.
+
+## Adding a surface
+
+A row that adds a public surface adds its entry here, with its guard, in the same PR. The surfaces still to come and the rows that add them:
+
+- the platform infrastructure-as-code contract: row `platform-iac-contract`;
+- the capability and usage record formats ([docs/p2p/contract.md](../p2p/contract.md)): rows `attested-capability-records` and `signed-usage-records`;
+- the node-image and seed formats: the rows that build them;
+- the conformance suite a hosting provider runs against its node: slice 7 of the plan;
+- the extension contracts at level `preview`: rows `platform-extension-points` and `plugin-commands`.

@@ -79,25 +79,34 @@ handler into `StatusInternalError` and logs the stack, *"so the client never see
 a bare EOF from a panicking handler"* (`pkg/api/quic/server.go`). Panics do not
 become connection drops.
 
-## 3. `PlatformDaemon` — 17 RPCs, five of them streaming
+## 3. `PlatformDaemon` — 14 RPCs, four of them streaming
 
 `pkg/api/grpc/proto/daemon.proto`:
 
 **Unary:** `GetStatus`, `GetHealth`, `Shutdown`, `GetVersion`, `GetConfig`,
-`UpdateConfig`, `ReloadConfig`, `StartService`, `StopService`, `RestartService`,
-`GetServiceStatus`, `ListServices`, `ListEntityTypes`.
+`UpdateConfig`, `ReloadConfig`, `GetServiceStatus`, `ListServices`,
+`ListEntityTypes`.
+
+`StartService`, `StopService` and `RestartService` are removed (row daemon,
+#3329): every service the daemon lists is owned by the process, so they
+refused every call. The proto keeps a comment where they were.
 
 **Streaming:** `StreamEvents`, `StreamLogs`, `StreamMetrics`,
 `DumpEntityType`.
 
 `ListEntityTypes` and `DumpEntityType` are a debugging surface — enumerate the
 stored entity types and stream a dump of one. `DumpEntityType` streams because a
-dump is unbounded.
+dump is unbounded. Both read every page of the entity type listing, and refuse a
+next-page token the server already returned. `ListEntityTypes` counts each type
+over all its pages; a type whose count fails on any page is `error`, is not
+counted in `activeTypes`, and the other types are still listed.
 
 **`Shutdown` is an RPC.** A caller with a valid token can stop the daemon; see
 §6.
 
 ## 4. Configuration snapshots and rollback
+
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
 
 REST exposes something the gRPC service does not:
 
@@ -164,43 +173,37 @@ before it looks at a token."* `TestGRPCMethodCatalog_*` derives the method list
 from the generated service descriptors and fails on any gap, so a new RPC
 cannot ship unclassified.
 
-**All 17 `PlatformDaemon` RPCs are scoped.** The observers (`GetHealth`,
+**All 14 `PlatformDaemon` RPCs are scoped.** The observers (`GetHealth`,
 `GetStatus`, `GetVersion`, `GetConfig`, `GetServiceStatus`, `ListServices`,
 `ListEntityTypes` and the three `Stream*` calls) need `platform:read`.
-`UpdateConfig`, `ReloadConfig`, `StartService`, `StopService` and
-`RestartService` need `platform:write`. `Shutdown` and `DumpEntityType` need
+`UpdateConfig` and `ReloadConfig` need `platform:write`. `Shutdown` and `DumpEntityType` need
 `platform:admin`.
 
-MCP is default-deny too (#300). Seven `platform_daemon_*` tools carry the
+MCP is default-deny too (#300). Four `platform_daemon_*` tools carry the
 scope of their gRPC twin (#304) and reach the same `daemon.Service` gRPC
 serves: `platform_daemon_status`, `_version`, `_list_services` and
-`_get_service` need `platform:read`, and `_start_service`, `_stop_service` and
-`_restart_service` need `platform:write`. `platform_daemon_list_protocols` has
+`_get_service` need `platform:read`. `platform_daemon_list_protocols` has
 no gRPC twin; it needs `platform:read`, the scope of QUIC
 `OpDaemonListProtocols`. The `platform_health`, `platform_liveness` and
 `platform_readiness` tools are explicitly open.
 
-**Service start, stop and restart do what they say or refuse (#317).** The
+**Services are listed and read, never started or stopped (#3329).** The
 seven configured services (`tpm`, `sdn`, `compute`, `dns`, `acme`,
 `webservice`, `attestation`) are registered as `subsystemService`
 (`pkg/api/daemon/managed_service.go`). The process owns each of them and none
-has a lifecycle that is safe to run again, so `Start` and `Stop` return
-`ErrServiceNotControllable` (`FailedPrecondition`). `Service.StartService`,
-`StopService` and the daemon REST handlers check `processOwned` first and
-refuse before they touch the recorded status, counters or last error;
-`RestartService` is Stop then Start, so it refuses at the stop. `IsRunning`
-reads a probe: the in-daemon subsystems (`tpm`, `sdn`, `compute`, `dns`,
-`attestation`) are probed by whether `New` wired them, read once at
-registration because `Daemon.Stop` holds `d.mu` while it drains, and
-`webservice` and `acme` by a counter `serve.go` holds while `WebServerV1.Run`
-blocks, set through `SetSubsystemProbe` (a lock-free `sync.Map`). Every status
-read goes through `serviceState.observedStatus`: `IsRunning` wins, then a
-recorded `STARTING`, `STOPPING` or `ERROR`, else `STOPPED`. Auto-start and
-`Shutdown` skip process-owned services, so they are never marked `ERROR`. The
-per-transport mapping is in [api.md](api.md) §2;
-`TestProcessOwnedService_RefusedOnEveryTransport`
-(`managed_service_test.go`) drives every verb over gRPC, Unix, REST, QUIC and
-MCP and checks that the service is still running afterwards.
+has a lifecycle that is safe to run again, so no transport offers a start,
+stop or restart. `IsRunning` reads a probe: the in-daemon subsystems (`tpm`,
+`sdn`, `compute`, `dns`, `attestation`) are probed by whether `New` wired
+them, read once at registration because `Daemon.Stop` holds `d.mu` while it
+drains, and `webservice` and `acme` by a counter `serve.go` holds while
+`WebServerV1.Run` blocks, set through `SetSubsystemProbe` (a lock-free
+`sync.Map`). Every status read goes through `serviceState.observedStatus`:
+`IsRunning` wins, then a recorded `STARTING`, `STOPPING` or `ERROR`, else
+`STOPPED`. Auto-start and `Shutdown` skip process-owned services, so they are
+never marked `ERROR`. `TestListServices_ReportsRealState` checks that the list
+follows the probe, and `TestServiceVerbs_AbsentOnEveryTransport`
+(`managed_service_test.go`) checks that gRPC, Unix, REST, QUIC and MCP offer
+no verb ([api.md](api.md) §2).
 
 The catalog totals and the pre-auth list are in [api.md](api.md) §5.
 

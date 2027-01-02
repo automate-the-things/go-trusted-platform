@@ -707,8 +707,8 @@ error class (#505); the message is the error text and `data` names the tool:
 |------|-------------|
 | -32700 | Parse error |
 | -32600 | Invalid request |
-| -32601 | Method not found |
-| -32602 | Invalid argument (also an unknown tool) |
+| -32601 | Method not found (also an unknown tool: `unknown tool: <name>`, answered before authorization) |
+| -32602 | Invalid argument |
 | -32001 / -32002 / -32003 | Authentication required / invalid token / permission denied |
 | -32004 | Service unavailable |
 | -32005 | Not found |

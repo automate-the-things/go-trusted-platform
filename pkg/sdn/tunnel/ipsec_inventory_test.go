@@ -56,7 +56,7 @@ func unwritableInventory(t *testing.T, path string) {
 // pair's goes, so dropping that record rewrites the file.
 func secondIPsecConfig() TunnelConfig {
 	cfg := ipsecConfig()
-	cfg.Name, cfg.Remote, cfg.TunnelIP = "gre-sec", "198.51.100.101", "10.255.0.5/30"
+	cfg.Name, cfg.Remote, cfg.TunnelIP = "gre-sec", "198.51.100.101", "198.19.0.5/30"
 	ipsec := *cfg.IPsec
 	ipsec.SPIOut, ipsec.SPIIn = 0x2001, 0x2002
 	cfg.IPsec = &ipsec

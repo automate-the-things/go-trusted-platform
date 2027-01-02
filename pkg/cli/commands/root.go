@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/firstboot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/install"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/internal/commandtree"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/iso"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/kms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/luks"
@@ -96,33 +97,50 @@ or HTTPS with mTLS (remote).`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// Load configuration
-		var err error
-		config, err = cli.LoadConfig(configPath)
-		if err != nil {
-			// Only fail if config was explicitly specified
-			if configPath != "" {
-				return &WrappedError{Msg: "failed to load config", Err: err}
-			}
-			// Use default config if no config file specified
-			config = cli.DefaultConfig()
+		if err := loadGlobalConfig(); err != nil {
+			return err
 		}
-
-		// Validate output format
-		format := cli.OutputFormat(outputFormat)
-		if !format.IsValid() {
-			return cli.ErrInvalidOutputFormat{Format: outputFormat}
-		}
-
-		// Validate transport override early (empty = use context default)
-		if protocolOverride != "" {
-			if _, ok := cli.ValidProtocols[protocolOverride]; !ok {
-				return &MessageError{Msg: fmt.Sprintf("invalid --transport %q: must be one of unix, grpc, rest, quic, mcp, embedded", protocolOverride)}
-			}
-		}
-
-		return nil
+		return validateGlobalFlags()
 	},
+}
+
+// The public surface guard tests of pkg/cli/commands/surface walk this tree.
+func init() { commandtree.Root = rootCmd }
+
+// loadGlobalConfig loads the platformctl configuration into config. A
+// configuration that cannot be loaded is an error only when --config named it;
+// otherwise the built-in default is used.
+func loadGlobalConfig() error {
+	var err error
+	config, err = cli.LoadConfig(configPath)
+	if err != nil {
+		// Only fail if config was explicitly specified
+		if configPath != "" {
+			return &WrappedError{Msg: "failed to load config", Err: err}
+		}
+		// Use default config if no config file specified
+		config = cli.DefaultConfig()
+	}
+	return nil
+}
+
+// validateGlobalFlags checks the global -o and --transport values. Every
+// command runs it before any verb (docs/daemon/cli.md), including a command
+// group that skips the configuration load.
+func validateGlobalFlags() error {
+	// Validate output format
+	format := cli.OutputFormat(outputFormat)
+	if !format.IsValid() {
+		return cli.ErrInvalidOutputFormat{Format: outputFormat}
+	}
+
+	// Validate transport override early (empty = use context default)
+	if protocolOverride != "" {
+		if _, ok := cli.ValidProtocols[protocolOverride]; !ok {
+			return &MessageError{Msg: fmt.Sprintf("invalid --transport %q: must be one of unix, grpc, rest, quic, mcp, embedded", protocolOverride)}
+		}
+	}
+	return nil
 }
 
 // Execute runs the root command

@@ -372,11 +372,13 @@ func (c *cov964Apps) Register(_ context.Context, tenantID string, req *iamsdk.Re
 	return app, nil
 }
 
+// Get answers a missing app as the SDK does, an explicit NotFound: the
+// adapter decides an ID the tenant's list does not hold by its Get (#3416).
 func (c *cov964Apps) Get(_ context.Context, _, clientID string) (*iamsdk.Application, error) {
 	if app, ok := c.apps[clientID]; ok {
 		return app, nil
 	}
-	return nil, cov964NotFound{Kind: "app", ID: clientID}
+	return nil, qberrors.NewNotFound("iam.app.get", "app "+clientID+" not found")
 }
 
 func (c *cov964Apps) Update(ctx context.Context, tenantID, clientID string, _ *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
@@ -481,6 +483,16 @@ func cov964RequireNotFound(t *testing.T, err error, kind, id string) {
 	var nf cov964NotFound
 	require.ErrorAs(t, err, &nf)
 	assert.Equal(t, cov964NotFound{Kind: kind, ID: id}, nf)
+}
+
+// cov964RequireAppNotFound requires the adapter's own application miss for
+// tenant-a's id: GetApp decides ownership from the tenant's list, so an ID
+// the tenant does not list never reaches the SDK's Get.
+func cov964RequireAppNotFound(t *testing.T, err error, id string) {
+	t.Helper()
+	var miss ErrAppNotFound
+	require.ErrorAs(t, err, &miss)
+	assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: id}, miss)
 }
 
 // TestCov964Adapter_DelegatesUserGroupRoleApp checks that every pass-through
@@ -609,7 +621,13 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			require.NoError(t, err)
 			assert.Same(t, tt.want(client), got)
 
-			cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			if tt.kind == "app" {
+				// An ID the tenant does not list and the Get misses answers
+				// the adapter's own miss (#3404, #3416).
+				cov964RequireAppNotFound(t, tt.absent(adapter), "missing")
+			} else {
+				cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			}
 		})
 	}
 }
@@ -658,7 +676,7 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "client-new", app.ClientID)
 	require.NoError(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"))
-	cov964RequireNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "app", "client-new")
+	cov964RequireAppNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "client-new")
 }
 
 func TestCov964Adapter_CreateTenantEncodesSettings(t *testing.T) {
@@ -1027,12 +1045,13 @@ func TestCov964Adapter_GetListDeletePolicy(t *testing.T) {
 
 	list, err := adapter.ListPolicies(ctx, "tenant-a", 20, 0)
 	require.NoError(t, err)
-	assert.Equal(t, 20, client.policies.listed.Limit)
+	assert.Zero(t, client.policies.listed.Limit, "the adapter reads every policy and pages locally")
 	require.Len(t, list.Policies, 1)
 	assert.Equal(t, "tenant-a", list.Policies[0].TenantID)
-	_, err = adapter.ListPolicies(ctx, "tenant-a", 0, 0)
+	assert.Equal(t, int64(1), list.Total)
+	list, err = adapter.ListPolicies(ctx, "tenant-a", 0, 5)
 	require.NoError(t, err)
-	assert.Zero(t, client.policies.listed.Limit, "no limit leaves the SDK default")
+	assert.Empty(t, list.Policies, "an offset past the end answers an empty page")
 
 	require.NoError(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"))
 	cov964RequireNotFound(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"), "policy", "read-only")
@@ -1272,7 +1291,7 @@ func TestCov964Adapter_RotateAppSecret(t *testing.T) {
 	assert.Equal(t, &RotateSecretResponse{ClientID: "client-1", Name: "portal", ClientSecret: "rotated-secret"}, resp)
 
 	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "missing")
-	cov964RequireNotFound(t, err, "app", "missing")
+	cov964RequireAppNotFound(t, err, "missing")
 }
 
 func TestCov964PEPAdapter_Check(t *testing.T) {

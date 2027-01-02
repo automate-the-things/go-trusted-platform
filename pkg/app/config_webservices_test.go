@@ -48,7 +48,8 @@ var composeManifests = map[string]bool{
 // the same reason as the Compose manifests: a file that exempts itself from
 // this check has to be added here deliberately.
 var gatewaydConfigs = map[string]bool{
-	"platform/templates/dedicated/supermicro/x10/gatewayd.yaml": true,
+	"platform/templates/dedicated/supermicro/x10/gatewayd.yaml":   true,
+	"platform/templates/dedicated/raspberrypi/rpi4/gatewayd.yaml": true,
 }
 
 // bootstrapConfigs are the bootstrap orchestrator's files, not platformd

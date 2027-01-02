@@ -19,6 +19,7 @@ import (
 	"net"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
 // ErrInvalidVMSpec is returned when a VMSpec carries a value the
@@ -71,6 +72,12 @@ type VMSpec struct {
 	// orchestrator's bridge.
 	Bridge string
 
+	// GPUs are the PCI addresses of the host GPUs assigned to the VM. A
+	// GPU is assigned to a trusted VM only (one with a vTPM), to one VM at
+	// a time, and the VM's manifest (Instance.GPUs) records its inventory
+	// and report. A GPU not listed is not visible to the VM.
+	GPUs []string
+
 	// Description, Labels and Metadata are the caller's own; the
 	// orchestrator stores and reports them.
 	Description string
@@ -83,7 +90,8 @@ func (spec VMSpec) IsDefault() bool {
 	return spec.MemoryMB == 0 && spec.CPUs == 0 && spec.DiskSizeGB == 0 &&
 		spec.DiskBus == "" && !spec.SecureBoot && !spec.DisableTPM &&
 		spec.BootMode == "" && spec.MACAddress == "" && spec.Bridge == "" &&
-		spec.Description == "" && len(spec.Labels) == 0 && len(spec.Metadata) == 0
+		spec.Description == "" && len(spec.Labels) == 0 && len(spec.Metadata) == 0 &&
+		len(spec.GPUs) == 0
 }
 
 // Validate refuses a value no orchestrator can honour: a negative size, an
@@ -100,6 +108,20 @@ func (spec VMSpec) Validate() error {
 		return invalidVMSpec("unknown disk bus " + spec.DiskBus)
 	case spec.BootMode != "" && spec.BootMode != BootModeDisk && spec.BootMode != BootModePXE:
 		return invalidVMSpec("unknown boot mode " + spec.BootMode)
+	}
+	if len(spec.GPUs) > 0 && spec.DisableTPM {
+		return invalidVMSpec("GPU assignment needs a trusted VM, and the VM has no vTPM")
+	}
+	seen := make(map[string]bool, len(spec.GPUs))
+	for _, g := range spec.GPUs {
+		address, err := qemu.NormalizePCIAddress(g)
+		if err != nil {
+			return invalidVMSpec("invalid GPU address " + g)
+		}
+		if seen[address] {
+			return invalidVMSpec("GPU " + address + " is listed twice")
+		}
+		seen[address] = true
 	}
 	if spec.MACAddress != "" {
 		if _, err := net.ParseMAC(spec.MACAddress); err != nil {

@@ -1,0 +1,4000 @@
+# Public surface guard cli-command-golden (docs/public-surface/surfaces.yaml).
+# Every platformctl command, its aliases, and its own flags with their types and defaults.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+command platformctl
+  flag --config -c string default="" persistent
+  flag --context string default="" persistent
+  flag --help -h bool default="false"
+  flag --no-color bool default="false" persistent
+  flag --output -o string default="table" persistent
+  flag --server string default="" persistent
+  flag --server-name string default="" persistent
+  flag --transport string default="" persistent
+  flag --verbose -v bool default="false" persistent
+
+command platformctl acme
+  flag --help -h bool default="false"
+
+command platformctl acme download
+  flag --help -h bool default="false"
+
+command platformctl acme register
+  flag --email string default=""
+  flag --help -h bool default="false"
+
+command platformctl acme renew
+  flag --authz string default="dns"
+  flag --ca-cert string default="ca-bundle.pem"
+  flag --challenge string default="http-01"
+  flag --cn string default=""
+  flag --country string default=""
+  flag --directory string default="https://localhost:8443/api/v1/acme/directory"
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --locality string default=""
+  flag --organization string default=""
+  flag --organizational-unit string default=""
+  flag --postal-code string default=""
+  flag --province string default=""
+  flag --sans-dns stringArray default="[]"
+  flag --sans-email stringArray default="[]"
+  flag --sans-ip stringArray default="[]"
+  flag --street-address string default=""
+
+command platformctl acme rotate-key
+  flag --help -h bool default="false"
+
+command platformctl admin
+  flag --help -h bool default="false"
+
+command platformctl admin claim
+  flag --api string default=""
+  flag --bundle string default="/var/lib/trusted-platform/quicbaas/admin"
+  flag --ca string default=""
+  flag --console string default=""
+  flag --help -h bool default="false"
+
+command platformctl admin claim-status
+  flag --api string default=""
+  flag --bundle string default="/var/lib/trusted-platform/quicbaas/admin"
+  flag --ca string default=""
+  flag --help -h bool default="false"
+
+command platformctl attestation
+  flag --help -h bool default="false"
+
+command platformctl attestation callers
+  flag --help -h bool default="false"
+
+command platformctl attestation manifests
+  flag --help -h bool default="false"
+
+command platformctl attestation manifests delete
+  flag --help -h bool default="false"
+
+command platformctl attestation manifests get
+  flag --help -h bool default="false"
+
+command platformctl attestation manifests list
+  flag --help -h bool default="false"
+  flag --host-id string default=""
+  flag --limit uint32 default="0"
+  flag --offset uint32 default="0"
+
+command platformctl attestation reports
+  flag --help -h bool default="false"
+
+command platformctl attestation reports get
+  flag --help -h bool default="false"
+
+command platformctl attestation reports list
+  flag --help -h bool default="false"
+
+command platformctl attestation reports refresh
+  flag --help -h bool default="false"
+
+command platformctl attestation verdicts
+  flag --help -h bool default="false"
+
+command platformctl attestation verdicts follow
+  flag --help -h bool default="false"
+
+command platformctl auth
+  flag --help -h bool default="false"
+
+command platformctl auth factor
+  flag --help -h bool default="false"
+
+command platformctl auth factor add
+  flag --cert string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --tenant string default=""
+  flag --type string default=""
+  flag --user string default=""
+
+command platformctl auth factor list
+  flag --help -h bool default="false"
+  flag --user string default=""
+
+command platformctl auth factor relabel
+  flag --help -h bool default="false"
+  flag --label string default=""
+
+command platformctl auth factor remove
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl auth factor rotate
+  flag --cert string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --tenant string default=""
+  flag --type string default=""
+  flag --user string default=""
+
+command platformctl auth login
+  flag --client-cert string default=""
+  flag --device string default=""
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --method string default=""
+  flag --pin string default=""
+  flag --reader string default=""
+  flag --rp-id string default=""
+  flag --save-token bool default="false"
+  flag --slot string default="9a"
+  flag --token-path string default=""
+  flag --username string default=""
+
+command platformctl authenticode
+  flag --help -h bool default="false"
+
+command platformctl authenticode sign
+  flag --cert string default="" required
+  flag --help -h bool default="false"
+  flag --input string default="" required
+  flag --key string default="" required
+  flag --out string default="" required
+
+command platformctl authenticode verify
+  flag --cert string default=""
+  flag --help -h bool default="false"
+  flag --input string default="" required
+
+command platformctl barrier
+  flag --help -h bool default="false"
+
+command platformctl barrier init
+  flag --barrier-strategy string default=""
+  flag --help -h bool default="false"
+  flag --passphrase string default=""
+  flag --so-pin string default=""
+  flag --user-pin string default=""
+
+command platformctl barrier init-shamir
+  flag --help -h bool default="false"
+  flag --passphrase string default=""
+  flag --so-pin string default=""
+  flag --threshold int default="0"
+  flag --total int default="0"
+  flag --user-pin string default=""
+
+command platformctl barrier recovery
+  flag --help -h bool default="false"
+
+command platformctl barrier recovery generate
+  flag --help -h bool default="false"
+  flag --so-pin string default=""
+  flag --threshold int default="0"
+  flag --total int default="0"
+
+command platformctl barrier recovery recover
+  flag --help -h bool default="false"
+  flag --share stringArray default="[]"
+
+command platformctl barrier rekey
+  flag --help -h bool default="false"
+  flag --so-pin string default=""
+  flag --threshold int default="0"
+  flag --total int default="0"
+
+command platformctl barrier seal
+  flag --assume-yes -y bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl barrier status
+  flag --help -h bool default="false"
+
+command platformctl barrier unseal
+  flag --help -h bool default="false"
+  flag --passphrase string default=""
+
+command platformctl barrier unseal-shares
+  flag --help -h bool default="false"
+  flag --share stringArray default="[]"
+  flag --shares-file string default=""
+
+command platformctl bmc
+  flag --help -h bool default="false"
+
+command platformctl bmc cert
+  flag --help -h bool default="false"
+
+command platformctl bmc cert get
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+
+command platformctl bmc cert replace
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --cert string default=""
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --profile-id string default=""
+
+command platformctl bmc cert restore
+  flag --factory bool default="false"
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+
+command platformctl bmc cert status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+
+command platformctl bmc console
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --log-file string default=""
+  flag --send stringArray default="[]"
+  flag --send-break bool default="false"
+  flag --send-delay duration default="500ms"
+  flag --sol-instance uint8 default="0"
+
+command platformctl bmc enroll
+  flag --backups-dir string default=""
+  flag --dane-publish bool default="false"
+  flag --device-id string default=""
+  flag --dns-register bool default="false"
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --replace-certificate bool default="false"
+  flag --rotate-password bool default="false"
+
+command platformctl bmc get-boot-device
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc mac
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+
+command platformctl bmc media-status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc mount-iso
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --iso-url string default=""
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc power-cycle
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc power-off
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc power-on
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc power-reset
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc power-status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc provision
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --iso-url string default=""
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc sensors
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc set-boot-device
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --persistent bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc system-info
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc unmount-iso
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc user
+  flag --help -h bool default="false"
+
+command platformctl bmc user create
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --channel uint32 default="1"
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --role string default=""
+  flag --slot uint32 default="0"
+  flag --username string default=""
+
+command platformctl bmc user delete
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --username string default=""
+
+command platformctl bmc user list
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+
+command platformctl bmc user update-access
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --channel uint32 default="1"
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --role string default=""
+  flag --username string default=""
+
+command platformctl bmc user update-password
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --username string default=""
+
+command platformctl bootstrap
+  flag --help -h bool default="false"
+
+command platformctl bootstrap auto
+  flag --help -h bool default="false"
+
+command platformctl bootstrap dane
+  flag --help -h bool default="false"
+
+command platformctl bootstrap deploy
+  flag --config string default=""
+  flag --help -h bool default="false"
+
+command platformctl bootstrap direct
+  flag --bundle string default=""
+  flag --cert-path string default="/usr/local/share/ca-certificates/platform-ca.crt"
+  flag --help -h bool default="false"
+  flag --install-to-system-trust bool default="false"
+
+command platformctl bootstrap discover
+  flag --config string default=""
+  flag --help -h bool default="false"
+
+command platformctl bootstrap noise
+  flag --help -h bool default="false"
+
+command platformctl bootstrap probe
+  flag --help -h bool default="false"
+
+command platformctl bootstrap probe rpi
+  flag --help -h bool default="false"
+  flag --interface string default=""
+  flag --mac string default=""
+  flag --model string default="rpi4"
+  flag --option43 string default="Raspberry Pi Boot"
+  flag --prefix string default="serial"
+  flag --prefix-str string default=""
+  flag --revision string default="0"
+  flag --serial string default=""
+  flag --timeout duration default="0s"
+
+command platformctl bootstrap probe rpi-http
+  flag --help -h bool default="false"
+  flag --http-host string default=""
+  flag --http-path string default="data/http-boot"
+  flag --otp-key-hash string default=""
+  flag --pubkey string default=""
+  flag --timeout duration default="0s"
+
+command platformctl bootstrap resolve
+  flag --config string default=""
+  flag --dump string default=""
+  flag --help -h bool default="false"
+  flag --node stringArray default="[]"
+
+command platformctl bootstrap run
+  flag --config string default=""
+  flag --dry-run bool default="false"
+  flag --help -h bool default="false"
+  flag --skip-virtual-media-mount bool default="false"
+
+command platformctl bootstrap secrets
+  flag --help -h bool default="false"
+
+command platformctl bootstrap secrets migrate
+  flag --config string default="" required
+  flag --dry-run bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --key-id string default="config-secrets"
+  flag --no-backup bool default="false"
+
+command platformctl bootstrap secrets resolve
+  flag --help -h bool default="false"
+  flag --masked bool default="true"
+  flag --raw bool default="false"
+
+command platformctl bootstrap secrets status
+  flag --config string default="" required
+  flag --help -h bool default="false"
+  flag --show-uris bool default="false"
+
+command platformctl bootstrap secrets verify
+  flag --config string default="" required
+  flag --dry-run bool default="false"
+  flag --fail-fast bool default="false"
+  flag --help -h bool default="false"
+  flag --show-secrets bool default="false"
+
+command platformctl bootstrap spki
+  flag --help -h bool default="false"
+
+command platformctl bootstrap status
+  flag --config string default=""
+  flag --help -h bool default="false"
+
+command platformctl bootstrap teardown
+  flag --config string default=""
+  flag --help -h bool default="false"
+
+command platformctl bootstrap trust
+  flag --bundle-path string default=""
+  flag --cert-path string default="/usr/local/share/ca-certificates/platform-ca.crt"
+  flag --dns-server string default=""
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --install-to-system-trust bool default="false"
+  flag --noise-addr string default=""
+  flag --noise-key string default=""
+  flag --per-method-timeout duration default="5s"
+  flag --server-url string default=""
+  flag --spki-pin string default=""
+  flag --strategy string default="auto"
+
+command platformctl ca
+  flag --help -h bool default="false"
+
+command platformctl ca bundle
+  flag --help -h bool default="false"
+  flag --intermediates bool default="true"
+  flag --output -o string default=""
+
+command platformctl ca certificate
+  flag --der bool default="false"
+  flag --help -h bool default="false"
+  flag --pem bool default="false"
+
+command platformctl ca crl
+  flag --entries bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl ca crl export
+  flag --help -h bool default="false"
+  flag --output string default="" required
+
+command platformctl ca export-bundle
+  flag --help -h bool default="false"
+  flag --intermediates bool default="true"
+  flag --output -o string default=""
+
+command platformctl ca info
+  flag --help -h bool default="false"
+
+command platformctl ca init
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl ca install-ca-certificates
+  flag --help -h bool default="false"
+  flag --include-intermediates bool default="true"
+
+command platformctl ca issue
+  flag --ext-key-usage string default=""
+  flag --help -h bool default="false"
+  flag --key-size int default="0"
+  flag --key-usage string default=""
+  flag --sans-dns string default=""
+  flag --sans-email string default=""
+  flag --sans-ips string default=""
+  flag --valid-days int default="365"
+
+command platformctl ca list
+  flag --help -h bool default="false"
+  flag --issuer string default=""
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+  flag --status string default="all"
+
+command platformctl ca renew
+  flag --days int default="365"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl ca revoke
+  flag --delete-keys bool default="false"
+  flag --help -h bool default="false"
+  flag --reason string default="unspecified"
+
+command platformctl ca sign-csr
+  flag --help -h bool default="false"
+  flag --out string default=""
+  flag --valid-days int default="365"
+
+command platformctl ca uninstall-ca-certificates
+  flag --help -h bool default="false"
+  flag --include-intermediates bool default="true"
+
+command platformctl ca verify
+  flag --crl bool default="true"
+  flag --expiry bool default="true"
+  flag --help -h bool default="false"
+
+command platformctl cache
+  flag --help -h bool default="false"
+
+command platformctl cache clear
+  flag --all bool default="false"
+  flag --entity-type string default=""
+  flag --help -h bool default="false"
+
+command platformctl cache config
+  flag --help -h bool default="false"
+
+command platformctl cache config get
+  flag --help -h bool default="false"
+
+command platformctl cache config set
+  flag --cleanup-interval duration default="0s"
+  flag --help -h bool default="false"
+  flag --l1-size int64 default="0"
+  flag --l1-ttl duration default="0s"
+
+command platformctl cache stats
+  flag --entity-type string default=""
+  flag --help -h bool default="false"
+
+command platformctl ceremony
+  flag --help -h bool default="false"
+
+command platformctl ceremony claim-cert
+  flag --help -h bool default="false"
+
+command platformctl ceremony claim-cert begin
+  flag --authenticator-type string default=""
+  flag --credential-id string default=""
+  flag --help -h bool default="false"
+  flag --slot string default=""
+  flag --username string default=""
+
+command platformctl ceremony claim-cert complete
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --signature string default=""
+  flag --username string default=""
+
+command platformctl ceremony claim-share
+  flag --help -h bool default="false"
+
+command platformctl ceremony claim-share begin
+  flag --help -h bool default="false"
+  flag --username string default=""
+
+command platformctl ceremony claim-share complete
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --signature string default=""
+  flag --username string default=""
+
+command platformctl ceremony init
+  flag --help -h bool default="false"
+
+command platformctl ceremony sign-csr
+  flag --csr-file string default=""
+  flag --help -h bool default="false"
+  flag --role string default=""
+  flag --so-pin string default=""
+  flag --username string default=""
+
+command platformctl ceremony status
+  flag --help -h bool default="false"
+
+command platformctl completion
+  flag --help -h bool default="false"
+
+command platformctl compute
+  flag --help -h bool default="false"
+
+command platformctl compute create
+  flag --boot-device string default="disk"
+  flag --cpus uint32 default="2"
+  flag --disk-size uint64 default="20"
+  flag --firmware string default="uefi"
+  flag --help -h bool default="false"
+  flag --label -l stringArray default="[]"
+  flag --memory uint64 default="2048"
+  flag --name -n string default="" required
+  flag --network-bridge string default=""
+  flag --secure-boot bool default="false"
+  flag --start bool default="false"
+  flag --tpm bool default="true"
+
+command platformctl compute delete aliases=remove,rm
+  flag --delete-disks bool default="false"
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl compute get aliases=describe,inspect
+  flag --help -h bool default="false"
+
+command platformctl compute list aliases=ls
+  flag --all -a bool default="false"
+  flag --filter -f stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="100"
+
+command platformctl compute migrate
+  flag --bandwidth uint64 default="0"
+  flag --destination -d string default=""
+  flag --help -h bool default="false"
+  flag --live bool default="false"
+
+command platformctl compute reboot
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl compute resume
+  flag --help -h bool default="false"
+
+command platformctl compute start
+  flag --help -h bool default="false"
+
+command platformctl compute stop
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --timeout -t uint32 default="0"
+
+command platformctl compute suspend
+  flag --help -h bool default="false"
+
+command platformctl config
+  flag --help -h bool default="false"
+
+command platformctl config get
+  flag --help -h bool default="false"
+
+command platformctl config reload
+  flag --help -h bool default="false"
+
+command platformctl config set
+  flag --help -h bool default="false"
+  flag --persist -p bool default="false"
+
+command platformctl container
+  flag --help -h bool default="false"
+
+command platformctl container attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
+command platformctl container create
+  flag --attest bool default="false"
+  flag --cmd stringArray default="[]"
+  flag --cpu string default=""
+  flag --env -e stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --image -i string default="" required
+  flag --label -l stringArray default="[]"
+  flag --memory string default=""
+  flag --mount -m stringArray default="[]"
+  flag --name -n string default="" required
+  flag --network-mode string default=""
+  flag --port -p stringArray default="[]"
+  flag --privileged bool default="false"
+  flag --start bool default="false"
+  flag --tpm-access bool default="false"
+  flag --workdir -w string default=""
+
+command platformctl container get aliases=describe,inspect
+  flag --help -h bool default="false"
+
+command platformctl container list aliases=ls,ps
+  flag --all -a bool default="false"
+  flag --filter -f stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="100"
+
+command platformctl container logs
+  flag --follow -f bool default="false"
+  flag --help -h bool default="false"
+  flag --stderr bool default="true"
+  flag --stdout bool default="true"
+  flag --tail -n uint32 default="0"
+  flag --timestamps -t bool default="false"
+
+command platformctl container remove aliases=delete,rm
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+  flag --volumes bool default="false"
+
+command platformctl container start
+  flag --help -h bool default="false"
+
+command platformctl container stop
+  flag --help -h bool default="false"
+  flag --timeout -t uint32 default="10"
+
+command platformctl context
+  flag --help -h bool default="false"
+
+command platformctl context add
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --protocol string default=""
+  flag --server string default=""
+  flag --socket-path string default="/run/platformd.sock"
+  flag --token string default=""
+  flag --type -t string default="local"
+
+command platformctl context current
+  flag --help -h bool default="false"
+
+command platformctl context delete
+  flag --help -h bool default="false"
+
+command platformctl context list
+  flag --help -h bool default="false"
+
+command platformctl context use
+  flag --help -h bool default="false"
+
+command platformctl credential
+  flag --help -h bool default="false"
+
+command platformctl credential list
+  flag --help -h bool default="false"
+
+command platformctl credential rotate
+  flag --help -h bool default="false"
+
+command platformctl credential submit
+  flag --help -h bool default="false"
+
+command platformctl db
+  flag --help -h bool default="false"
+
+command platformctl db dump
+  flag --config-dir string default=""
+  flag --entity-type -t string default=""
+  flag --format -f string default="json"
+  flag --help -h bool default="false"
+  flag --output -o string default="./quicbaas-dump"
+  flag --pretty bool default="false"
+
+command platformctl db list
+  flag --config-dir string default=""
+  flag --help -h bool default="false"
+
+command platformctl device
+  flag --help -h bool default="false"
+
+command platformctl device attest
+  flag --challenge-id string default=""
+  flag --evidence-file string default=""
+  flag --help -h bool default="false"
+
+command platformctl device attest-cert
+  flag --help -h bool default="false"
+
+command platformctl device attest-cert record
+  flag --clear-on-refusal bool default="false"
+  flag --help -h bool default="false"
+  flag --reissue bool default="false"
+
+command platformctl device attest-challenge
+  flag --help -h bool default="false"
+
+command platformctl device boot
+  flag --help -h bool default="false"
+
+command platformctl device boot certificate
+  flag --help -h bool default="false"
+  flag --identity string default="" required
+  flag --key string default="" required
+
+command platformctl device boot delivery
+  flag --help -h bool default="false"
+  flag --quote-command string default="" required
+
+command platformctl device delete
+  flag --help -h bool default="false"
+
+command platformctl device disable
+  flag --help -h bool default="false"
+  flag --reason string default=""
+
+command platformctl device enable
+  flag --help -h bool default="false"
+
+command platformctl device find-serial
+  flag --help -h bool default="false"
+
+command platformctl device get
+  flag --help -h bool default="false"
+
+command platformctl device list
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --page-size int default="20"
+
+command platformctl device profile
+  flag --help -h bool default="false"
+
+command platformctl device profile assign
+  flag --device string default=""
+  flag --ek-cert string default=""
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+
+command platformctl device profile create
+  flag --config-file string default=""
+  flag --device-class string default=""
+  flag --dice-device-id string default=""
+  flag --ek-cert string default=""
+  flag --ek-serial string default=""
+  flag --golden-fw-hash string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --match-mac-prefix string default=""
+  flag --match-manufacturer string default=""
+  flag --match-model string default=""
+  flag --match-model-pattern string default=""
+  flag --match-serial-pattern string default=""
+  flag --match-serial-prefix string default=""
+  flag --match-tpm-vendor string default=""
+  flag --model string default=""
+  flag --name string default=""
+  flag --role string default=""
+  flag --tls-server-name string default=""
+  flag --zone string default=""
+
+command platformctl device profile delete
+  flag --help -h bool default="false"
+
+command platformctl device profile find-config
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+
+command platformctl device profile get
+  flag --help -h bool default="false"
+
+command platformctl device profile list
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --page-size int default="20"
+
+command platformctl device profile match
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --model string default=""
+  flag --serial string default=""
+
+command platformctl device profile unassign
+  flag --help -h bool default="false"
+
+command platformctl device profile update
+  flag --clear-tls-server-name bool default="false"
+  flag --config-file string default=""
+  flag --device-class string default=""
+  flag --dice-device-id string default=""
+  flag --ek-cert string default=""
+  flag --ek-serial string default=""
+  flag --golden-fw-hash string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --match-mac-prefix string default=""
+  flag --match-manufacturer string default=""
+  flag --match-model string default=""
+  flag --match-model-pattern string default=""
+  flag --match-serial-pattern string default=""
+  flag --match-serial-prefix string default=""
+  flag --match-tpm-vendor string default=""
+  flag --model string default=""
+  flag --name string default=""
+  flag --role string default=""
+  flag --tls-server-name string default=""
+  flag --zone string default=""
+
+command platformctl device register
+  flag --attest-cert string default=""
+  flag --attest-pub string default=""
+  flag --ek-cert string default=""
+  flag --hash-algo uint32 default="0"
+  flag --help -h bool default="false"
+  flag --model string default=""
+  flag --serial string default=""
+  flag --signing-pub string default=""
+
+command platformctl device template
+  flag --help -h bool default="false"
+
+command platformctl device template create
+  flag --config-file string default=""
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --match-mac-prefix string default=""
+  flag --match-manufacturer string default=""
+  flag --match-model string default=""
+  flag --match-model-pattern string default=""
+  flag --match-serial-pattern string default=""
+  flag --match-serial-prefix string default=""
+  flag --match-tpm-vendor string default=""
+  flag --name string default=""
+  flag --role string default=""
+
+command platformctl device template create-profile
+  flag --ek-cert string default=""
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --match-mac-prefix string default=""
+  flag --match-manufacturer string default=""
+  flag --match-model string default=""
+  flag --match-model-pattern string default=""
+  flag --match-serial-pattern string default=""
+  flag --match-serial-prefix string default=""
+  flag --match-tpm-vendor string default=""
+  flag --model string default=""
+  flag --name string default=""
+  flag --role string default=""
+  flag --zone string default=""
+
+command platformctl device template delete
+  flag --help -h bool default="false"
+
+command platformctl device template get
+  flag --help -h bool default="false"
+
+command platformctl device template list
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --page-size int default="20"
+
+command platformctl device template update
+  flag --config-file string default=""
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --match-mac-prefix string default=""
+  flag --match-manufacturer string default=""
+  flag --match-model string default=""
+  flag --match-model-pattern string default=""
+  flag --match-serial-pattern string default=""
+  flag --match-serial-prefix string default=""
+  flag --match-tpm-vendor string default=""
+  flag --name string default=""
+  flag --role string default=""
+
+command platformctl device update
+  flag --attest-cert string default=""
+  flag --attest-pub string default=""
+  flag --ek-cert string default=""
+  flag --hash-algo uint32 default="0"
+  flag --help -h bool default="false"
+  flag --model string default=""
+  flag --signing-pub string default=""
+
+command platformctl diskimage
+  flag --help -h bool default="false"
+
+command platformctl diskimage assemble hidden
+  flag --config string default=""
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --output string default=""
+  flag --platform-config string default=""
+  flag --size int default="4096"
+
+command platformctl diskimage create
+  flag --alpine-version string default="3.22.2"
+  flag --apk-mirror string default=""
+  flag --binaries-dir string default=""
+  flag --builder-dir string default="build/docker/diskimage-builder"
+  flag --builder-image string default="trusted-platform-diskimage-builder"
+  flag --ca-bundle string default=""
+  flag --ca-key-algorithm string default=""
+  flag --container-runtime string default="docker"
+  flag --debug bool default="false"
+  flag --fido2 bool default="false"
+  flag --generate-keys bool default="true"
+  flag --help -h bool default="false"
+  flag --key-backend string default="file"
+  flag --keys-dir string default=""
+  flag --luks bool default="true"
+  flag --manifest-cert string default=""
+  flag --manifest-key string default=""
+  flag --mirror string default="http://mirror.cs.odu.edu/alpine"
+  flag --model string default=""
+  flag --output string default=""
+  flag --overrides string default=""
+  flag --platform-apk-dir string default=""
+  flag --platform-config string default=""
+  flag --platform-type string default="server"
+  flag --platform-version string default=""
+  flag --pre-fetch bool default="true"
+  flag --register bool default="false"
+  flag --role string default=""
+  flag --secure-boot bool default="true"
+  flag --size int default="4096"
+  flag --skip-preflight bool default="false"
+  flag --target string default="rpi"
+  flag --tpm-unseal bool default="true"
+  flag --uboot-builder-dir string default="build/docker/uboot-builder"
+  flag --uboot-cache-volume string default=""
+  flag --uboot-dir string default=""
+  flag --uboot-output-dir string default=""
+  flag --verbose bool default="false"
+  flag --virt-kernel-builder-dir string default="build/docker/virt-kernel-builder"
+  flag --virt-kernel-cache-volume string default=""
+  flag --virt-kernel-dir string default=""
+  flag --virt-kernel-output-dir string default=""
+  flag --webui string default=""
+  flag --work-dir string default="work"
+
+command platformctl diskimage diskless-root hidden
+  flag --config string default=""
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --output string default=""
+  flag --platform-config string default=""
+  flag --salt string default=""
+  flag --size int default="0"
+  flag --source-date-epoch int64 default="0"
+  flag --work-dir string default=""
+
+command platformctl diskimage inspect
+  flag --help -h bool default="false"
+
+command platformctl diskimage netboot
+  flag --alpine-version string default="3.22.2"
+  flag --apk-mirror string default=""
+  flag --arm64-binaries-dir string default=""
+  flag --builder-dir string default="build/docker/diskimage-builder"
+  flag --builder-image string default="trusted-platform-diskimage-builder"
+  flag --ca-bundle string default=""
+  flag --ca-key-algorithm string default=""
+  flag --cache-dir string default=""
+  flag --container-runtime string default="docker"
+  flag --debug bool default="false"
+  flag --diskless bool default="false"
+  flag --fido2 bool default="false"
+  flag --fleet-cert string default=""
+  flag --fleet-key string default=""
+  flag --generate-keys bool default="true"
+  flag --help -h bool default="false"
+  flag --ipxe string default="build/docker/ipxe-builder/output/bin-arm64-efi/snponly.efi"
+  flag --key-backend string default="file"
+  flag --keys-dir string default=""
+  flag --luks bool default="true"
+  flag --mirror string default="http://mirror.cs.odu.edu/alpine"
+  flag --model string default="rpi4"
+  flag --output string default=""
+  flag --overrides string default=""
+  flag --platform-apk-dir string default=""
+  flag --platform-config string default=""
+  flag --platform-type string default="server"
+  flag --platform-version string default=""
+  flag --pre-fetch bool default="true"
+  flag --secure-boot bool default="true"
+  flag --sets stringSlice default="[]"
+  flag --skip-preflight bool default="false"
+  flag --source-date-epoch int64 default="-1"
+  flag --target-soc string default=""
+  flag --tpm-unseal bool default="true"
+  flag --uboot-builder-dir string default="build/docker/uboot-builder"
+  flag --uboot-cache-volume string default=""
+  flag --uboot-dir string default=""
+  flag --uboot-output-dir string default=""
+  flag --verbose bool default="false"
+  flag --virt-kernel-builder-dir string default="build/docker/virt-kernel-builder"
+  flag --virt-kernel-cache-volume string default=""
+  flag --virt-kernel-dir string default=""
+  flag --virt-kernel-output-dir string default=""
+  flag --webui string default=""
+  flag --work-dir string default="work"
+  flag --x86-binaries-dir string default=""
+
+command platformctl diskimage netboot-initfs hidden
+  flag --flavour string default=""
+  flag --help -h bool default="false"
+  flag --modules string default=""
+  flag --output string default=""
+  flag --release string default=""
+
+command platformctl diskimage rpi-eeprom-hsm
+  flag --algorithm -a string default="rsa2048-sha256"
+  flag --fleet-cert string default=""
+  flag --fleet-key string default=""
+  flag --help -h bool default="false"
+
+command platformctl diskimage test
+  flag --help -h bool default="false"
+
+command platformctl diskimage test boot
+  flag --console-socket string default=""
+  flag --cpus int default="0"
+  flag --debug bool default="false"
+  flag --expect string default=""
+  flag --forward stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --image string default="bin/trusted-platform-qemu-virt.img"
+  flag --in-place bool default="false"
+  flag --memory int default="2048"
+  flag --serial-log string default=""
+  flag --timeout duration default="45m0s"
+  flag --uboot string default="build/docker/uboot-builder/output/qemu_arm64/u-boot.bin"
+  flag --work-dir string default="work/diskimage-test"
+
+command platformctl dns
+  flag --help -h bool default="false"
+
+command platformctl dns dnssec
+  flag --help -h bool default="false"
+
+command platformctl dns dnssec sign
+  flag --help -h bool default="false"
+
+command platformctl dns dnssec status
+  flag --help -h bool default="false"
+
+command platformctl dns record
+  flag --help -h bool default="false"
+
+command platformctl dns record add
+  flag --flags uint32 default="0"
+  flag --help -h bool default="false"
+  flag --matching-type uint32 default="0"
+  flag --name string default=""
+  flag --port uint32 default="0"
+  flag --priority uint32 default="0"
+  flag --selector uint32 default="0"
+  flag --tag string default=""
+  flag --ttl uint32 default="3600"
+  flag --type string default=""
+  flag --usage uint32 default="0"
+  flag --value string default=""
+  flag --weight uint32 default="0"
+
+command platformctl dns record delete
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --type string default=""
+
+command platformctl dns record get
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --type string default=""
+
+command platformctl dns record list
+  flag --help -h bool default="false"
+  flag --page uint32 default="0"
+  flag --page-size uint32 default="0"
+  flag --type string default=""
+
+command platformctl dns record update
+  flag --flags uint32 default="0"
+  flag --help -h bool default="false"
+  flag --matching-type uint32 default="0"
+  flag --name string default=""
+  flag --port uint32 default="0"
+  flag --priority uint32 default="0"
+  flag --selector uint32 default="0"
+  flag --tag string default=""
+  flag --ttl uint32 default="3600"
+  flag --type string default=""
+  flag --usage uint32 default="0"
+  flag --value string default=""
+  flag --weight uint32 default="0"
+
+command platformctl dns register
+  flag --help -h bool default="false"
+
+command platformctl dns resolve
+  flag --help -h bool default="false"
+  flag --type string default=""
+
+command platformctl dns zone
+  flag --help -h bool default="false"
+
+command platformctl dns zone create
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --internal bool default="false"
+  flag --ns stringSlice default="[]"
+  flag --soa-expire uint32 default="86400"
+  flag --soa-minimum-ttl uint32 default="3600"
+  flag --soa-mname string default=""
+  flag --soa-refresh uint32 default="86400"
+  flag --soa-retry uint32 default="7200"
+  flag --soa-rname string default=""
+  flag --soa-serial uint32 default="1"
+  flag --ttl uint32 default="3600"
+
+command platformctl dns zone delete
+  flag --help -h bool default="false"
+
+command platformctl dns zone get
+  flag --help -h bool default="false"
+
+command platformctl dns zone list
+  flag --help -h bool default="false"
+  flag --internal-only bool default="false"
+  flag --page uint32 default="0"
+  flag --page-size uint32 default="0"
+  flag --public-only bool default="false"
+
+command platformctl dns zone update
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --ttl uint32 default="0"
+
+command platformctl fido2
+  flag --help -h bool default="false"
+
+command platformctl fido2 authenticate
+  flag --credential-id string default=""
+  flag --help -h bool default="false"
+
+command platformctl fido2 info
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command platformctl fido2 list-devices
+  flag --help -h bool default="false"
+
+command platformctl fido2 register
+  flag --help -h bool default="false"
+  flag --require-pin bool default="false"
+  flag --require-uv bool default="false"
+  flag --role string default=""
+  flag --rp-id string default=""
+  flag --username string default=""
+
+command platformctl fido2 wait-device
+  flag --help -h bool default="false"
+  flag --timeout int32 default="0"
+
+command platformctl firstboot
+  flag --ca-dir string default=""
+  flag --config string default=""
+  flag --config-dir string default="/etc/trusted-platform"
+  flag --debug bool default="false"
+  flag --efi-mount string default="/boot/efi"
+  flag --fips bool default="false"
+  flag --help -h bool default="false"
+  flag --log-dir string default="/var/log/trusted-platform"
+  flag --luks-device string default=""
+  flag --pcrs uintSlice default="[]"
+  flag --platform-dir string default="/var/lib/trusted-platform"
+  flag --swtpm-state-dir string default="/var/lib/swtpm"
+  flag --tpm-auto-unseal bool default="true"
+  flag --tpm-only bool default="false"
+  flag --tpm-path string default="/dev/tpmrm0"
+  flag --verbose -v bool default="false"
+  flag --xkms-dir string default="/etc/trusted-platform/xkms"
+
+command platformctl health
+  flag --detailed -d bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl help
+  flag --help -h bool default="false"
+
+command platformctl iam
+  flag --help -h bool default="false"
+
+command platformctl iam app
+  flag --help -h bool default="false"
+
+command platformctl iam app delete
+  flag --help -h bool default="false"
+
+command platformctl iam app get
+  flag --help -h bool default="false"
+
+command platformctl iam app list
+  flag --help -h bool default="false"
+  flag --page uint32 default="1"
+  flag --page-size uint32 default="50"
+  flag --tenant string default=""
+
+command platformctl iam app register
+  flag --grant-types string default="authorization_code"
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --redirect-uris string default=""
+  flag --resource-prefix string default=""
+  flag --response-types string default="code"
+  flag --tenant string default=""
+
+command platformctl iam app rotate-secret
+  flag --help -h bool default="false"
+
+command platformctl iam app update
+  flag --client-id string default=""
+  flag --grant-types string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --redirect-uris string default=""
+  flag --resource-prefix string default=""
+  flag --response-types string default=""
+  flag --tenant string default=""
+
+command platformctl iam group
+  flag --help -h bool default="false"
+
+command platformctl iam group add-member
+  flag --help -h bool default="false"
+
+command platformctl iam group create
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --tenant -t string default="" required
+
+command platformctl iam group delete
+  flag --help -h bool default="false"
+
+command platformctl iam group get
+  flag --help -h bool default="false"
+
+command platformctl iam group list
+  flag --help -h bool default="false"
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+  flag --tenant -t string default="" required
+
+command platformctl iam group remove-member
+  flag --help -h bool default="false"
+
+command platformctl iam group update
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --tenant -t string default="" required
+
+command platformctl iam policy
+  flag --help -h bool default="false"
+
+command platformctl iam policy create
+  flag --description string default=""
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --labels string default=""
+  flag --name string default=""
+  flag --priority int32 default="0"
+  flag --tenant string default=""
+
+command platformctl iam policy delete
+  flag --help -h bool default="false"
+
+command platformctl iam policy get
+  flag --help -h bool default="false"
+
+command platformctl iam policy list
+  flag --help -h bool default="false"
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+  flag --tenant string default=""
+
+command platformctl iam policy test
+  flag --action string default=""
+  flag --context string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --resource string default=""
+  flag --roles string default=""
+  flag --subject string default=""
+  flag --tenant string default=""
+
+command platformctl iam policy update
+  flag --description string default=""
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --labels string default=""
+  flag --name string default=""
+  flag --priority int32 default="0"
+  flag --tenant string default=""
+
+command platformctl iam policy validate
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command platformctl iam role
+  flag --help -h bool default="false"
+
+command platformctl iam role create
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --permissions -p stringSlice default="[]"
+  flag --tenant -t string default="" required
+
+command platformctl iam role delete
+  flag --help -h bool default="false"
+
+command platformctl iam role get
+  flag --help -h bool default="false"
+
+command platformctl iam role list
+  flag --help -h bool default="false"
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+  flag --tenant -t string default="" required
+
+command platformctl iam role update
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --permissions -p stringSlice default="[]"
+  flag --tenant -t string default="" required
+
+command platformctl iam tenant
+  flag --help -h bool default="false"
+
+command platformctl iam tenant create
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --max-users int32 default="0"
+  flag --mfa-required bool default="false"
+  flag --name string default=""
+
+command platformctl iam tenant delete
+  flag --help -h bool default="false"
+
+command platformctl iam tenant get
+  flag --help -h bool default="false"
+
+command platformctl iam tenant list
+  flag --help -h bool default="false"
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+
+command platformctl iam tenant update
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --max-users int32 default="0"
+  flag --mfa-required bool default="false"
+  flag --name string default=""
+
+command platformctl iam user
+  flag --help -h bool default="false"
+
+command platformctl iam user assign-role
+  flag --help -h bool default="false"
+
+command platformctl iam user create
+  flag --attributes string default=""
+  flag --email string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --roles string default=""
+  flag --tenant string default=""
+
+command platformctl iam user delete
+  flag --help -h bool default="false"
+
+command platformctl iam user get
+  flag --help -h bool default="false"
+
+command platformctl iam user list
+  flag --email string default=""
+  flag --group string default=""
+  flag --help -h bool default="false"
+  flag --page -p uint32 default="1"
+  flag --page-size -s uint32 default="50"
+  flag --role string default=""
+  flag --tenant string default=""
+
+command platformctl iam user revoke-role
+  flag --help -h bool default="false"
+
+command platformctl iam user update
+  flag --attributes string default=""
+  flag --email string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --roles string default=""
+  flag --tenant string default=""
+  flag --user-id string default=""
+
+command platformctl init
+  flag --admin-bundle string default="-"
+  flag --barrier-strategy string default="software"
+  flag --force bool default="false"
+  flag --gate-endpoint string default=""
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --loopback-http bool default="false"
+  flag --officer stringArray default="[]"
+  flag --sans string default=""
+  flag --shares int default="0"
+  flag --so-pin string default=""
+  flag --threshold int default="0"
+  flag --user-pin string default=""
+
+command platformctl install
+  flag --help -h bool default="false"
+
+command platformctl install system
+  flag --automated bool default="false"
+  flag --ca-bundle string default=""
+  flag --config string default=""
+  flag --debug bool default="false"
+  flag --disk string default=""
+  flag --eab-hmac string default=""
+  flag --eab-kid string default=""
+  flag --efi-size int default="538"
+  flag --ek-cert string default=""
+  flag --ek-serial string default=""
+  flag --filesystem string default="lvm"
+  flag --fips bool default="false"
+  flag --help -h bool default="false"
+  flag --hostname string default="trusted-platform"
+  flag --lockdown bool default="true"
+  flag --lockdown-mode string default="confidentiality"
+  flag --lvm-lv string default="root"
+  flag --lvm-vg string default="vg0"
+  flag --mac string default=""
+  flag --mirror string default=""
+  flag --os string default="alpine"
+  flag --os-version string default=""
+  flag --partition-table string default="gpt"
+  flag --password string default=""
+  flag --platformd-binary string default=""
+  flag --provision-server-url string default=""
+  flag --root-password string default=""
+  flag --tpm-auto-upgrade-seal bool default="true"
+  flag --verbose -v bool default="false"
+
+command platformctl install uki
+  flag --cmdline string default="" required
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --initramfs string default="" required
+  flag --kernel string default="" required
+  flag --osrelease string default=""
+  flag --output string default="" required
+  flag --stub string default=""
+  flag --use-objcopy bool default="false"
+  flag --verbose -v bool default="false"
+
+command platformctl install uki-rebuild
+  flag --config string default=""
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --kver string default=""
+  flag --uki string default=""
+  flag --verbose -v bool default="false"
+
+command platformctl iso
+  flag --help -h bool default="false"
+
+command platformctl iso build
+  flag --checksum bool default="true"
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --iso-dir string default="" required
+  flag --label string default="TRUSTED_PLATFORM"
+  flag --output string default="" required
+
+command platformctl iso create
+  flag --alpine-version string default="3.22.2"
+  flag --apk-mirror string default=""
+  flag --arch string default="x86_64"
+  flag --bootstrap-dns string default=""
+  flag --bootstrap-noise-key string default=""
+  flag --bootstrap-spki-pin string default=""
+  flag --bootstrap-strategy string default="auto"
+  flag --ca-bundle string default=""
+  flag --ca-key-algorithm string default=""
+  flag --config string default=""
+  flag --config-server string default=""
+  flag --debug bool default="false"
+  flag --fido2 bool default="false"
+  flag --fips bool default="false"
+  flag --force bool default="false"
+  flag --generate-keys bool default="true"
+  flag --help -h bool default="false"
+  flag --key-backend string default="file"
+  flag --keys-dir string default=""
+  flag --luks bool default="true"
+  flag --mirror string default="http://mirror.cs.odu.edu/alpine"
+  flag --output string default=""
+  flag --overlay string default=""
+  flag --overrides string default=""
+  flag --platform-apk-dir string default=""
+  flag --platform-config string default=""
+  flag --platform-type string default="server"
+  flag --platform-version string default=""
+  flag --platformctl-binary string default=""
+  flag --platformctl-static-binary string default=""
+  flag --pre-fetch bool default="true"
+  flag --secure-boot bool default="true"
+  flag --tpm-unseal bool default="true"
+  flag --verbose bool default="false"
+  flag --webui string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso customize
+  flag --config string default=""
+  flag --debug bool default="false"
+  flag --help -h bool default="false"
+  flag --iso-dir string default="" required
+  flag --keys-dir string default=""
+  flag --overlay string default=""
+  flag --platform-config string default=""
+  flag --platformctl-binary string default=""
+  flag --platformctl-static-binary string default=""
+  flag --platformd-binary string default=""
+  flag --pre-fetch bool default="true"
+  flag --work-dir string default="work"
+
+command platformctl iso download
+  flag --arch string default="x86_64"
+  flag --debug bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --mirror string default="http://mirror.cs.odu.edu/alpine"
+  flag --resume bool default="true"
+  flag --url string default=""
+  flag --verify bool default="true"
+  flag --version string default="3.22.2"
+  flag --work-dir string default="work"
+
+command platformctl iso extract
+  flag --debug bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --iso string default="" required
+  flag --output-dir string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso module-signing-key
+  flag --common-name string default="Trusted Platform Module Signing Key"
+  flag --country string default="US"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --key-bits int default="4096"
+  flag --organization string default="Trusted Platform"
+  flag --out string default=""
+  flag --valid-years int default="10"
+
+command platformctl iso profile
+  flag --help -h bool default="false"
+
+command platformctl iso profile generate
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --output -o string default=""
+  flag --profile -p string default="" required
+
+command platformctl iso profile list aliases=ls
+  flag --help -h bool default="false"
+
+command platformctl iso profile show
+  flag --help -h bool default="false"
+
+command platformctl iso profile validate
+  flag --help -h bool default="false"
+
+command platformctl iso test
+  flag --help -h bool default="false"
+
+command platformctl iso test all
+  flag --canokey-file string default=""
+  flag --canokey-pcap string default=""
+  flag --cpus int default="<host cpu count>"
+  flag --debug bool default="false"
+  flag --disk string default="alpine-platform-installed.qcow2"
+  flag --disk-cache string default=""
+  flag --disk-size string default="10G"
+  flag --fido2 bool default="false"
+  flag --fido2-mode string default="canokey"
+  flag --help -h bool default="false"
+  flag --iso string default=""
+  flag --memory int default="8192"
+  flag --network string default=""
+  flag --qemu-binary string default=""
+  flag --secure-boot bool default="true"
+  flag --timeout duration default="0s"
+  flag --u2f-device string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso test boot
+  flag --canokey-file string default=""
+  flag --canokey-pcap string default=""
+  flag --cpus int default="<host cpu count>"
+  flag --debug bool default="false"
+  flag --disk string default="alpine-platform-installed.qcow2"
+  flag --disk-cache string default=""
+  flag --disk-size string default="10G"
+  flag --expect string default=""
+  flag --fido2 bool default="false"
+  flag --fido2-mode string default="canokey"
+  flag --help -h bool default="false"
+  flag --memory int default="8192"
+  flag --network string default=""
+  flag --qemu-binary string default=""
+  flag --secure-boot bool default="true"
+  flag --timeout duration default="0s"
+  flag --u2f-device string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso test client-server
+  flag --bootstrap-noise-key string default=""
+  flag --bootstrap-spki-pin string default=""
+  flag --bootstrap-strategy string default="dane"
+  flag --client-config string default=""
+  flag --client-disk string default="client-installed.qcow2"
+  flag --client-only bool default="false"
+  flag --client-profile string default=""
+  flag --client-work-dir string default="work-client"
+  flag --console bool default="true"
+  flag --cpus int default="<host cpu count, at most 8>"
+  flag --debug bool default="false"
+  flag --disk-cache string default=""
+  flag --disk-size string default="10G"
+  flag --dns-host-port int default="8053"
+  flag --dynamic-network bool default="false"
+  flag --enable-dhcp bool default="false"
+  flag --fido2 bool default="false"
+  flag --fido2-mode string default="canokey"
+  flag --help -h bool default="false"
+  flag --iso string default=""
+  flag --memory int default="8192"
+  flag --platformctl-binary string default=""
+  flag --platformctl-static-binary string default=""
+  flag --platformd-binary string default=""
+  flag --secure-boot bool default="false"
+  flag --server-config string default=""
+  flag --server-disk string default="server-installed.qcow2"
+  flag --server-host-port int default="8443"
+  flag --server-only bool default="false"
+  flag --server-profile string default=""
+  flag --server-timeout int default="600"
+  flag --server-work-dir string default="work-server"
+  flag --skip-install bool default="false"
+  flag --use-ovs bool default="false"
+  flag --user-network bool default="false"
+  flag --webui string default=""
+
+command platformctl iso test firstboot
+  flag --canokey-file string default=""
+  flag --canokey-pcap string default=""
+  flag --cpus int default="<host cpu count>"
+  flag --debug bool default="false"
+  flag --disk string default="alpine-platform-installed.qcow2"
+  flag --disk-cache string default=""
+  flag --disk-size string default="10G"
+  flag --expect string default=""
+  flag --fido2 bool default="false"
+  flag --fido2-mode string default="canokey"
+  flag --help -h bool default="false"
+  flag --memory int default="8192"
+  flag --network string default=""
+  flag --qemu-binary string default=""
+  flag --secure-boot bool default="true"
+  flag --timeout duration default="0s"
+  flag --u2f-device string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso test install
+  flag --canokey-file string default=""
+  flag --canokey-pcap string default=""
+  flag --cpus int default="<host cpu count>"
+  flag --debug bool default="false"
+  flag --disk string default="alpine-platform-installed.qcow2"
+  flag --disk-cache string default=""
+  flag --disk-size string default="10G"
+  flag --fido2 bool default="false"
+  flag --fido2-mode string default="canokey"
+  flag --help -h bool default="false"
+  flag --iso string default=""
+  flag --memory int default="8192"
+  flag --network string default=""
+  flag --qemu-binary string default=""
+  flag --secure-boot bool default="true"
+  flag --timeout duration default="0s"
+  flag --u2f-device string default=""
+  flag --work-dir string default="work"
+
+command platformctl iso test pxe
+  flag --architecture string default="x86_64"
+  flag --args string default=""
+  flag --cpus int default="<host cpu count>"
+  flag --debug bool default="false"
+  flag --disk string default=""
+  flag --disk-size string default="10G"
+  flag --expect string default=""
+  flag --help -h bool default="false"
+  flag --initrd string default=""
+  flag --ipxe string default=""
+  flag --iso string default=""
+  flag --kernel string default=""
+  flag --keys-dir string default=""
+  flag --memory int default="4096"
+  flag --secure-boot bool default="false"
+  flag --serial-log string default=""
+  flag --uboot string default=""
+  flag --work-dir string default="work-pxe"
+
+command platformctl kms
+  flag --help -h bool default="false"
+
+command platformctl kms crypto
+  flag --help -h bool default="false"
+
+command platformctl kms crypto batch
+  flag --help -h bool default="false"
+
+command platformctl kms crypto batch decrypt
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --json bool default="true"
+  flag --key-id string default="" required
+
+command platformctl kms crypto batch encrypt
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --json bool default="true"
+  flag --key-id string default="" required
+
+command platformctl kms crypto datakey
+  flag --help -h bool default="false"
+
+command platformctl kms crypto datakey generate
+  flag --algorithm string default="aes-256"
+  flag --context string default=""
+  flag --help -h bool default="false"
+  flag --key-id string default="" required
+  flag --key-size int32 default="256"
+  flag --output -o string default=""
+
+command platformctl kms crypto datakey wrapped
+  flag --algorithm string default="aes-256"
+  flag --context string default=""
+  flag --help -h bool default="false"
+  flag --key-id string default="" required
+  flag --key-size int32 default="256"
+  flag --output -o string default=""
+
+command platformctl kms crypto decrypt
+  flag --base64-input bool default="true"
+  flag --context string default=""
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --key-version uint64 default="0"
+  flag --nonce string default=""
+  flag --output -o string default=""
+
+command platformctl kms crypto encrypt
+  flag --base64 bool default="true"
+  flag --context string default=""
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --nonce string default=""
+  flag --output -o string default=""
+
+command platformctl kms crypto hash
+  flag --algorithm string default="sha256"
+  flag --format string default="hex"
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --output -o string default=""
+
+command platformctl kms crypto hmac
+  flag --help -h bool default="false"
+
+command platformctl kms crypto hmac generate
+  flag --base64 bool default="true"
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --output -o string default=""
+
+command platformctl kms crypto hmac verify
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --hmac string default=""
+  flag --hmac-file string default=""
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --key-version uint64 default="0"
+
+command platformctl kms crypto random
+  flag --bytes int32 default="32"
+  flag --format string default="base64"
+  flag --help -h bool default="false"
+  flag --output -o string default=""
+
+command platformctl kms crypto rewrap
+  flag --base64 bool default="true"
+  flag --base64-input bool default="true"
+  flag --context string default=""
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --nonce string default=""
+  flag --output -o string default=""
+  flag --source-version uint64 default="0"
+
+command platformctl kms crypto sign
+  flag --base64 bool default="true"
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --output -o string default=""
+
+command platformctl kms crypto verify
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id string default="" required
+  flag --key-version uint64 default="0"
+  flag --signature string default=""
+  flag --signature-file string default=""
+
+command platformctl kms dek
+  flag --help -h bool default="false"
+
+command platformctl kms dek clear-safety
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl kms dek create
+  flag --help -h bool default="false"
+  flag --max-bytes uint64 default="0"
+  flag --max-operations uint64 default="0"
+  flag --warn-percent int32 default="0"
+
+command platformctl kms dek delete
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl kms dek get
+  flag --help -h bool default="false"
+
+command platformctl kms dek list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int32 default="100"
+  flag --prefix string default=""
+  flag --recursive bool default="false"
+
+command platformctl kms dek rotate
+  flag --help -h bool default="false"
+
+command platformctl kms dek set-default
+  flag --help -h bool default="false"
+
+command platformctl kms dek set-safety
+  flag --help -h bool default="false"
+  flag --max-bytes uint64 default="0"
+  flag --max-operations uint64 default="0"
+  flag --warn-percent int32 default="80"
+
+command platformctl kms dek status
+  flag --help -h bool default="false"
+
+command platformctl kms key
+  flag --help -h bool default="false"
+
+command platformctl kms key algorithms
+  flag --help -h bool default="false"
+
+command platformctl kms key backend-test
+  flag --help -h bool default="false"
+
+command platformctl kms key csr
+  flag --help -h bool default="false"
+  flag --out string default=""
+
+command platformctl kms key delete
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+  flag --pending-days -p int32 default="7"
+
+command platformctl kms key export
+  flag --format string default="raw"
+  flag --help -h bool default="false"
+  flag --output-file string default=""
+  flag --version uint64 default="0"
+  flag --wrapping-algorithm string default="aes-kw"
+  flag --wrapping-key string default=""
+
+command platformctl kms key generate
+  flag --algorithm -a string default="aes-256"
+  flag --deletion-protection bool default="false"
+  flag --description -d string default=""
+  flag --exportable -e bool default="false"
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --owner string default=""
+  flag --purpose -p string default="encrypt"
+
+command platformctl kms key get
+  flag --help -h bool default="false"
+  flag --version uint64 default="0"
+
+command platformctl kms key import
+  flag --algorithm -a string default="aes-256-gcm"
+  flag --deletion-protection bool default="false"
+  flag --description -d string default=""
+  flag --exportable -e bool default="false"
+  flag --help -h bool default="false"
+  flag --key-file -f string default=""
+  flag --material -m string default=""
+  flag --name -n string default=""
+  flag --purpose -p string default="encrypt"
+  flag --wrapping-key string default=""
+
+command platformctl kms key list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="50"
+
+command platformctl kms key metadata
+  flag --help -h bool default="false"
+
+command platformctl kms key metadata get
+  flag --help -h bool default="false"
+
+command platformctl kms key metadata update
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --name -n string default=""
+  flag --remove-tag stringArray default="[]"
+  flag --tag -t stringArray default="[]"
+
+command platformctl kms key policy
+  flag --help -h bool default="false"
+
+command platformctl kms key policy get
+  flag --help -h bool default="false"
+
+command platformctl kms key policy set
+  flag --allow-principal stringArray default="[]"
+  flag --deny-principal stringArray default="[]"
+  flag --expires-in string default=""
+  flag --help -h bool default="false"
+  flag --max-usage uint64 default="0"
+  flag --operation stringArray default="[]"
+  flag --require-mfa bool default="false"
+  flag --rotation-required bool default="false"
+
+command platformctl kms key revoke
+  flag --help -h bool default="false"
+  flag --reason -r string default=""
+
+command platformctl kms key rotate
+  flag --help -h bool default="false"
+  flag --retain-old -r bool default="true"
+
+command platformctl kms key status
+  flag --help -h bool default="false"
+
+command platformctl kms key status disable
+  flag --help -h bool default="false"
+  flag --version uint64 default="0"
+
+command platformctl kms key status enable
+  flag --help -h bool default="false"
+  flag --version uint64 default="0"
+
+command platformctl kms key unwrap
+  flag --algorithm -a string default=""
+  flag --description -d string default=""
+  flag --help -h bool default="false"
+  flag --input-file -f string default=""
+  flag --key-id string default=""
+  flag --material -m string default=""
+  flag --name -n string default=""
+  flag --wrapping-algorithm string default="aes-kw"
+  flag --wrapping-key string default=""
+
+command platformctl kms key versions
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="50"
+
+command platformctl kms secrets
+  flag --help -h bool default="false"
+
+command platformctl kms secrets delete
+  flag --help -h bool default="false"
+
+command platformctl kms secrets get
+  flag --help -h bool default="false"
+  flag --version int default="0"
+
+command platformctl kms secrets list
+  flag --help -h bool default="false"
+  flag --limit int default="100"
+  flag --prefix string default=""
+
+command platformctl kms secrets policy
+  flag --help -h bool default="false"
+
+command platformctl kms secrets policy get
+  flag --help -h bool default="false"
+
+command platformctl kms secrets policy set
+  flag --enabled bool default="true"
+  flag --help -h bool default="false"
+  flag --interval duration default="0s"
+  flag --retain-versions int default="0"
+  flag --rotation-lambda string default=""
+
+command platformctl kms secrets prefix
+  flag --help -h bool default="false"
+
+command platformctl kms secrets prefix list
+  flag --help -h bool default="false"
+  flag --include-data bool default="false"
+
+command platformctl kms secrets rollback
+  flag --help -h bool default="false"
+
+command platformctl kms secrets rotate
+  flag --base64 bool default="false"
+  flag --help -h bool default="false"
+  flag --value string default=""
+
+command platformctl kms secrets status
+  flag --help -h bool default="false"
+
+command platformctl kms secrets status disable
+  flag --help -h bool default="false"
+
+command platformctl kms secrets status enable
+  flag --help -h bool default="false"
+
+command platformctl kms secrets store
+  flag --base64 bool default="false"
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --tag stringArray default="[]"
+  flag --value string default=""
+
+command platformctl kms secrets version
+  flag --help -h bool default="false"
+
+command platformctl kms secrets versions
+  flag --help -h bool default="false"
+
+command platformctl kms secrets watch
+  flag --help -h bool default="false"
+
+command platformctl kms status
+  flag --help -h bool default="false"
+
+command platformctl kube
+  flag --help -h bool default="false"
+
+command platformctl kube assess
+  flag --fail-on string default=""
+  flag --help -h bool default="false"
+  flag --kube-context string default=""
+  flag --kubeconfig string default=""
+  flag --namespace string default=""
+  flag --reader string default=""
+
+command platformctl kube cluster
+  flag --help -h bool default="false"
+
+command platformctl kube cluster create
+  flag --help -h bool default="false"
+
+command platformctl kube cluster delete
+  flag --help -h bool default="false"
+
+command platformctl kube cluster scale
+  flag --help -h bool default="false"
+
+command platformctl kube import
+  flag --help -h bool default="false"
+  flag --kube-context string default=""
+  flag --kubeconfig string default=""
+  flag --namespace string default=""
+  flag --reader string default=""
+
+command platformctl luks
+  flag --help -h bool default="false"
+
+command platformctl luks change-passphrase
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --new-passphrase string default=""
+  flag --old-passphrase string default=""
+  flag --slot int32 default="-1"
+
+command platformctl luks enroll-fido2
+  flag --credential-id string default=""
+  flag --device string default=""
+  flag --existing-passphrase string default=""
+  flag --help -h bool default="false"
+  flag --require-pin bool default="false"
+  flag --require-uv bool default="false"
+
+command platformctl luks enroll-passphrase
+  flag --device string default=""
+  flag --existing-passphrase string default=""
+  flag --help -h bool default="false"
+  flag --new-passphrase string default=""
+
+command platformctl luks enroll-recovery
+  flag --device string default=""
+  flag --existing-passphrase string default=""
+  flag --help -h bool default="false"
+  flag --key-file string default=""
+
+command platformctl luks enroll-tpm
+  flag --device string default=""
+  flag --existing-passphrase string default=""
+  flag --handle string default=""
+  flag --help -h bool default="false"
+  flag --pcrs int32Slice default="[]"
+
+command platformctl luks info
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command platformctl luks list-slots
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command platformctl luks remove-key
+  flag --confirm bool default="false"
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --slot int32 default="-1"
+
+command platformctl luks status
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command platformctl luks test-unlock
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --slot int32 default="-1"
+
+command platformctl messaging
+  flag --help -h bool default="false"
+
+command platformctl messaging channel
+  flag --help -h bool default="false"
+
+command platformctl messaging channel create
+  flag --buffer-size int32 default="0"
+  flag --codec string default=""
+  flag --help -h bool default="false"
+  flag --max-history int32 default="0"
+  flag --max-subscribers int32 default="0"
+  flag --persistent bool default="false"
+  flag --ttl duration default="0s"
+
+command platformctl messaging channel delete
+  flag --help -h bool default="false"
+
+command platformctl messaging channel get
+  flag --help -h bool default="false"
+
+command platformctl messaging channel list
+  flag --help -h bool default="false"
+
+command platformctl messaging channel stats
+  flag --help -h bool default="false"
+
+command platformctl messaging dedup-stats
+  flag --help -h bool default="false"
+
+command platformctl messaging publish
+  flag --codec string default=""
+  flag --dedup-key string default=""
+  flag --help -h bool default="false"
+  flag --message-id string default=""
+  flag --metadata stringToString default="[]"
+
+command platformctl messaging stats
+  flag --help -h bool default="false"
+
+command platformctl ntp
+  flag --help -h bool default="false"
+
+command platformctl ntp sources
+  flag --help -h bool default="false"
+
+command platformctl ntp status
+  flag --help -h bool default="false"
+
+command platformctl ntp step
+  flag --help -h bool default="false"
+
+command platformctl objectstorage
+  flag --help -h bool default="false"
+
+command platformctl objectstorage copy
+  flag --backend string default=""
+  flag --help -h bool default="false"
+  flag --overwrite bool default="false"
+  flag --tenant string default=""
+
+command platformctl objectstorage delete
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command platformctl objectstorage get
+  flag --help -h bool default="false"
+  flag --metadata bool default="false"
+  flag --tenant string default=""
+
+command platformctl objectstorage head
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command platformctl objectstorage list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --prefix string default=""
+  flag --tags bool default="false"
+  flag --tenant string default=""
+
+command platformctl objectstorage list-by-tag
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --tenant string default=""
+
+command platformctl objectstorage list-tenant
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --tags bool default="false"
+
+command platformctl objectstorage put
+  flag --archive-after-days int32 default="0"
+  flag --archive-store string default=""
+  flag --backend string default=""
+  flag --content-type string default=""
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --max-versions int32 default="0"
+  flag --min-replicas int32 default="0"
+  flag --replica-store stringSlice default="[]"
+  flag --replication-mode string default=""
+  flag --retention-days int32 default="0"
+  flag --shard uint64 default="0"
+  flag --tag stringToString default="[]"
+  flag --tenant string default=""
+
+command platformctl piv
+  flag --help -h bool default="false"
+
+command platformctl piv attest
+  flag --help -h bool default="false"
+  flag --slot string default=""
+
+command platformctl piv generate
+  flag --algorithm string default=""
+  flag --help -h bool default="false"
+  flag --pin string default=""
+  flag --slot string default=""
+
+command platformctl piv import
+  flag --help -h bool default="false"
+  flag --key-file string default=""
+  flag --pin string default=""
+  flag --slot string default=""
+
+command platformctl piv info
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --slot string default=""
+
+command platformctl piv list-devices
+  flag --help -h bool default="false"
+
+command platformctl piv list-slots
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command platformctl piv reset
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --yes-i-understand bool default="false"
+
+command platformctl piv sign
+  flag --help -h bool default="false"
+  flag --input-file string default=""
+  flag --pin string default=""
+  flag --slot string default=""
+
+command platformctl profile
+  flag --help -h bool default="false"
+
+command platformctl profile delete
+  flag --help -h bool default="false"
+
+command platformctl profile find-config
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+
+command platformctl profile get
+  flag --help -h bool default="false"
+
+command platformctl profile list
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --page-size int default="20"
+
+command platformctl profile match
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --model string default=""
+  flag --serial string default=""
+
+command platformctl provision
+  flag --help -h bool default="false"
+
+command platformctl provision fetch-config
+  flag --eab-hmac string default=""
+  flag --eab-kid string default=""
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --output string default=""
+  flag --server-url string default=""
+
+command platformctl provision interactive
+  flag --eab-hmac string default=""
+  flag --eab-kid string default=""
+  flag --ek-serial string default=""
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --output string default=""
+  flag --server-url string default=""
+  flag --timeout int default="600"
+
+command platformctl provision session
+  flag --help -h bool default="false"
+
+command platformctl provision session fulfill
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+
+command platformctl provision session get
+  flag --help -h bool default="false"
+
+command platformctl provision session list
+  flag --help -h bool default="false"
+
+command platformctl provision session poll
+  flag --help -h bool default="false"
+  flag --output string default=""
+
+command platformctl proxy
+  flag --help -h bool default="false"
+
+command platformctl proxy pool
+  flag --help -h bool default="false"
+
+command platformctl proxy pool add
+  flag --backend stringSlice default="[]"
+  flag --balancer string default=""
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --idle-conn-timeout duration default="0s"
+  flag --max-idle-conns-per-host int default="0"
+  flag --mtls-client-cert bool default="false"
+  flag --trust-class string default=""
+
+command platformctl proxy pool delete
+  flag --help -h bool default="false"
+
+command platformctl proxy pool get
+  flag --help -h bool default="false"
+
+command platformctl proxy pool list
+  flag --help -h bool default="false"
+
+command platformctl proxy pool update
+  flag --backend stringSlice default="[]"
+  flag --balancer string default=""
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --idle-conn-timeout duration default="0s"
+  flag --max-idle-conns-per-host int default="0"
+  flag --mtls-client-cert bool default="false"
+  flag --trust-class string default=""
+
+command platformctl proxy reload
+  flag --help -h bool default="false"
+
+command platformctl proxy route
+  flag --help -h bool default="false"
+
+command platformctl proxy route add
+  flag --allowed-zone stringSlice default="[]"
+  flag --attestation-max-age duration default="0s"
+  flag --auth-mode string default=""
+  flag --backend-zone string default=""
+  flag --help -h bool default="false"
+  flag --host stringSlice default="[]"
+  flag --id string default=""
+  flag --opa-policy string default=""
+  flag --path-prefix string default="/"
+  flag --pool string default=""
+  flag --preserve-host bool default="false"
+  flag --require-attestation bool default="false"
+  flag --require-idevid bool default="false"
+  flag --required-scope stringSlice default="[]"
+  flag --strip-prefix bool default="false"
+
+command platformctl proxy route delete
+  flag --help -h bool default="false"
+
+command platformctl proxy route get
+  flag --help -h bool default="false"
+
+command platformctl proxy route list
+  flag --help -h bool default="false"
+
+command platformctl proxy route update
+  flag --allowed-zone stringSlice default="[]"
+  flag --attestation-max-age duration default="0s"
+  flag --auth-mode string default=""
+  flag --backend-zone string default=""
+  flag --help -h bool default="false"
+  flag --host stringSlice default="[]"
+  flag --id string default=""
+  flag --opa-policy string default=""
+  flag --path-prefix string default="/"
+  flag --pool string default=""
+  flag --preserve-host bool default="false"
+  flag --require-attestation bool default="false"
+  flag --require-idevid bool default="false"
+  flag --required-scope stringSlice default="[]"
+  flag --strip-prefix bool default="false"
+
+command platformctl proxy status
+  flag --help -h bool default="false"
+
+command platformctl proxy zone-matrix
+  flag --help -h bool default="false"
+
+command platformctl pxe
+  flag --help -h bool default="false"
+
+command platformctl pxe authorize
+  flag --help -h bool default="false"
+  flag --target-vlan uint32 default="0"
+
+command platformctl pxe events
+  flag --help -h bool default="false"
+
+command platformctl pxe get
+  flag --help -h bool default="false"
+
+command platformctl pxe get-by-mac
+  flag --help -h bool default="false"
+
+command platformctl pxe list
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --mac string default=""
+  flag --offset int32 default="0"
+  flag --state string default=""
+  flag --vlan uint32 default="0"
+
+command platformctl pxe quarantine
+  flag --help -h bool default="false"
+  flag --reason string default=""
+
+command platformctl pxe register
+  flag --help -h bool default="false"
+  flag --mac string default=""
+  flag --port string default=""
+
+command platformctl pxe remove
+  flag --help -h bool default="false"
+
+command platformctl pxe retry
+  flag --help -h bool default="false"
+
+command platformctl pxe set-enrolled
+  flag --certificate-serial string default=""
+  flag --help -h bool default="false"
+
+command platformctl pxe set-state
+  flag --help -h bool default="false"
+  flag --reason string default=""
+  flag --state string default=""
+
+command platformctl pxe start
+  flag --help -h bool default="false"
+
+command platformctl pxe status
+  flag --help -h bool default="false"
+
+command platformctl pxe stop
+  flag --help -h bool default="false"
+
+command platformctl registry
+  flag --help -h bool default="false"
+
+command platformctl registry delete aliases=remove,rm
+  flag --dry-run bool default="false"
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+  flag --keep-untagged bool default="false"
+
+command platformctl registry inspect aliases=describe,show
+  flag --encryption bool default="false"
+  flag --help -h bool default="false"
+  flag --layers bool default="false"
+  flag --raw bool default="false"
+  flag --signature bool default="false"
+
+command platformctl registry list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="50"
+  flag --prefix -p string default=""
+  flag --repository -r string default=""
+  flag --show-encrypted bool default="true"
+  flag --sort-by string default="name"
+  flag --sort-desc bool default="false"
+
+command platformctl registry pull
+  flag --decrypt -d bool default="false"
+  flag --help -h bool default="false"
+  flag --output-file string default=""
+  flag --platform -p string default=""
+  flag --verify bool default="false"
+
+command platformctl registry push
+  flag --encrypt -e bool default="false"
+  flag --help -h bool default="false"
+  flag --input -i string default=""
+  flag --key-id -k string default=""
+  flag --overwrite bool default="false"
+  flag --sign -s bool default="false"
+  flag --signing-key-id string default=""
+
+command platformctl registry status aliases=health,info
+  flag --attestation bool default="false"
+  flag --encryption bool default="false"
+  flag --help -h bool default="false"
+  flag --metrics bool default="false"
+  flag --storage bool default="false"
+
+command platformctl scheduler
+  flag --help -h bool default="false"
+
+command platformctl scheduler cancel
+  flag --help -h bool default="false"
+  flag --reason string default=""
+
+command platformctl scheduler create
+  flag --delay duration default="0s"
+  flag --description string default=""
+  flag --execute-at string default=""
+  flag --handler string default=""
+  flag --help -h bool default="false"
+  flag --max-retries int32 default="0"
+  flag --node-affinity string default=""
+  flag --owner-id string default=""
+  flag --owner-type string default=""
+  flag --payload string default=""
+  flag --schedule string default=""
+  flag --tag stringToString default="[]"
+  flag --timeout duration default="0s"
+  flag --type string default="" required
+
+command platformctl scheduler delete
+  flag --help -h bool default="false"
+
+command platformctl scheduler get
+  flag --help -h bool default="false"
+
+command platformctl scheduler history
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --offset int32 default="0"
+  flag --since string default=""
+  flag --status string default=""
+  flag --until string default=""
+
+command platformctl scheduler list
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --offset int32 default="0"
+  flag --owner-id string default=""
+  flag --owner-type string default=""
+  flag --status string default=""
+  flag --tag stringToString default="[]"
+  flag --type string default=""
+
+command platformctl scheduler pause
+  flag --help -h bool default="false"
+
+command platformctl scheduler resume
+  flag --help -h bool default="false"
+
+command platformctl scheduler status
+  flag --help -h bool default="false"
+
+command platformctl scheduler trigger
+  flag --help -h bool default="false"
+
+command platformctl scheduler update
+  flag --delay duration default="0s"
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --max-retries int32 default="0"
+  flag --name string default=""
+  flag --payload string default=""
+  flag --schedule string default=""
+  flag --tag stringToString default="[]"
+  flag --timeout duration default="0s"
+
+command platformctl sdn
+  flag --help -h bool default="false"
+
+command platformctl sdn bridge
+  flag --help -h bool default="false"
+
+command platformctl sdn bridge create
+  flag --datapath-id string default=""
+  flag --description string default=""
+  flag --fail-mode string default=""
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --mtu int default="0"
+  flag --name string default="" required
+  flag --rstp bool default="false"
+  flag --stp bool default="false"
+  flag --type string default="" required
+
+command platformctl sdn bridge delete
+  flag --delete-flows bool default="false"
+  flag --delete-ports bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl sdn bridge get
+  flag --help -h bool default="false"
+
+command platformctl sdn bridge list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --status string default=""
+  flag --type string default=""
+
+command platformctl sdn flow
+  flag --help -h bool default="false"
+
+command platformctl sdn flow add
+  flag --action stringSlice default="[]"
+  flag --action-port int default="0"
+  flag --bridge string default="" required
+  flag --dl-dst string default=""
+  flag --dl-src string default=""
+  flag --dl-type int default="0"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --in-port int default="0"
+  flag --nw-dst string default=""
+  flag --nw-src string default=""
+  flag --priority int default="0" required
+  flag --table int default="0" required
+
+command platformctl sdn flow delete
+  flag --bridge string default="" required
+  flag --help -h bool default="false"
+
+command platformctl sdn flow list
+  flag --bridge string default="" required
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --table int default="-1"
+
+command platformctl sdn gateway
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway bgp
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway bgp announce
+  flag --help -h bool default="false"
+  flag --next-hop string default=""
+  flag --prefix string default="" required
+
+command platformctl sdn gateway bgp peers
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway bgp routes
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway bgp status
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway bgp withdraw
+  flag --help -h bool default="false"
+  flag --prefix string default="" required
+
+command platformctl sdn gateway lb
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway lb status
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway lb vip
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway lb vip add
+  flag --address string default="" required
+  flag --algorithm string default=""
+  flag --backend stringArray default="[]" required
+  flag --help -h bool default="false"
+  flag --port uint16 default="0" required
+  flag --protocol string default="tcp"
+
+command platformctl sdn gateway lb vip get
+  flag --address string default="" required
+  flag --help -h bool default="false"
+  flag --port uint16 default="0" required
+  flag --protocol string default="tcp"
+
+command platformctl sdn gateway lb vip list
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway lb vip remove
+  flag --address string default="" required
+  flag --help -h bool default="false"
+  flag --port uint16 default="0" required
+  flag --protocol string default="tcp"
+
+command platformctl sdn gateway lb vip set-backends
+  flag --address string default="" required
+  flag --backend stringArray default="[]" required
+  flag --help -h bool default="false"
+  flag --port uint16 default="0" required
+  flag --protocol string default="tcp"
+
+command platformctl sdn gateway mode
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway mode set
+  flag --help -h bool default="false"
+  flag --modes string default="" required
+
+command platformctl sdn gateway nat64
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway nat64 status
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway overlay
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway overlay vteps
+  flag --gateway-id string default=""
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway overlay vteps get
+  flag --gateway-id string default=""
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway perf
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway perf conntrack
+  flag --help -h bool default="false"
+  flag --zone int32 default="0"
+
+command platformctl sdn gateway perf datapath
+  flag --bridge string default=""
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway perf flows
+  flag --batch bool default="false"
+  flag --bridge string default=""
+  flag --count uint32 default="1000"
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway snapshot
+  flag --all bool default="false"
+  flag --gateway-id string default=""
+  flag --help -h bool default="false"
+
+command platformctl sdn gateway status
+  flag --help -h bool default="false"
+
+command platformctl sdn ipam
+  flag --help -h bool default="false"
+
+command platformctl sdn ipam allocate
+  flag --device-id string default="" required
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --pool-id string default="" required
+
+command platformctl sdn ipam allocations
+  flag --help -h bool default="false"
+  flag --pool-id string default=""
+
+command platformctl sdn ipam pool
+  flag --help -h bool default="false"
+
+command platformctl sdn ipam pool create
+  flag --cidr string default="" required
+  flag --description string default=""
+  flag --gateway string default=""
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --lease-seconds int64 default="0"
+  flag --name string default="" required
+  flag --range-end string default=""
+  flag --range-start string default=""
+  flag --reserved stringSlice default="[]"
+  flag --zone string default=""
+
+command platformctl sdn ipam pool delete
+  flag --help -h bool default="false"
+  flag --id string default="" required
+
+command platformctl sdn ipam pool get
+  flag --help -h bool default="false"
+  flag --id string default="" required
+
+command platformctl sdn ipam pool list
+  flag --help -h bool default="false"
+  flag --zone string default=""
+
+command platformctl sdn ipam pool update
+  flag --description string default=""
+  flag --gateway string default=""
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --lease-seconds int64 default="0"
+  flag --name string default=""
+  flag --range-end string default=""
+  flag --range-start string default=""
+  flag --reserved stringSlice default="[]"
+  flag --zone string default=""
+
+command platformctl sdn ipam release
+  flag --help -h bool default="false"
+  flag --ip string default="" required
+
+command platformctl sdn overlay
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay mac
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay mac forget
+  flag --help -h bool default="false"
+  flag --vni uint32 default="0" required
+
+command platformctl sdn overlay mac list
+  flag --help -h bool default="false"
+  flag --vni uint32 default="0"
+
+command platformctl sdn overlay status
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay tunnel
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay tunnel list
+  flag --help -h bool default="false"
+  flag --vni uint32 default="0"
+
+command platformctl sdn overlay vni
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay vni create
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --vlan uint16 default="0" required
+  flag --vni uint32 default="0" required
+
+command platformctl sdn overlay vni delete
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay vni list
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay vtep
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay vtep get
+  flag --help -h bool default="false"
+
+command platformctl sdn overlay vtep list
+  flag --help -h bool default="false"
+
+command platformctl sdn policy
+  flag --help -h bool default="false"
+
+command platformctl sdn policy apply
+  flag --bridge string default="" required
+  flag --description string default=""
+  flag --enabled bool default="false"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --name string default="" required
+  flag --priority int default="0" required
+  flag --type string default="" required
+
+command platformctl sdn policy get
+  flag --help -h bool default="false"
+
+command platformctl sdn policy list
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --target string default=""
+  flag --type string default=""
+
+command platformctl sdn port
+  flag --help -h bool default="false"
+
+command platformctl sdn port add
+  flag --admin-state string default=""
+  flag --bridge string default="" required
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --interface string default=""
+  flag --mac string default=""
+  flag --mtu int default="0"
+  flag --name string default="" required
+  flag --tag int default="0"
+  flag --type string default="" required
+
+command platformctl sdn port delete
+  flag --bridge string default="" required
+  flag --help -h bool default="false"
+
+command platformctl sdn port set-state
+  flag --admin-state string default="" required
+  flag --bridge string default="" required
+  flag --egress-burst uint64 default="0"
+  flag --egress-rate uint64 default="0"
+  flag --help -h bool default="false"
+  flag --ingress-burst uint64 default="0"
+  flag --ingress-rate uint64 default="0"
+
+command platformctl sdn port state
+  flag --bridge string default="" required
+  flag --help -h bool default="false"
+
+command platformctl sdn port stats
+  flag --bridge string default="" required
+  flag --help -h bool default="false"
+
+command platformctl sdn vlan
+  flag --help -h bool default="false"
+
+command platformctl sdn vlan create
+  flag --bridge stringSlice default="[]"
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --id int default="0" required
+  flag --name string default="" required
+
+command platformctl sdn vlan delete
+  flag --bridge string default=""
+  flag --help -h bool default="false"
+
+command platformctl sdn vlan list
+  flag --bridge string default=""
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+
+command platformctl sdn zone
+  flag --help -h bool default="false"
+
+command platformctl sdn zone create
+  flag --allow-to stringArray default="[]"
+  flag --approved-by string default=""
+  flag --help -h bool default="false"
+  flag --internet-ingress bool default="false"
+  flag --isolate bool default="false"
+  flag --isolate-from stringSlice default="[]"
+  flag --lifecycle-role string default=""
+  flag --name string default="" required
+  flag --offset uint8 default="0"
+  flag --oob bool default="false"
+  flag --port-class stringSlice default="[]"
+  flag --reason string default=""
+  flag --service stringSlice default="[]"
+
+command platformctl sdn zone delete
+  flag --help -h bool default="false"
+  flag --name string default="" required
+
+command platformctl sdn zone list
+  flag --help -h bool default="false"
+  flag --lifecycle-role string default=""
+
+command platformctl sdn zone update
+  flag --allow-to stringArray default="[]"
+  flag --approved-by string default=""
+  flag --help -h bool default="false"
+  flag --internet-ingress bool default="false"
+  flag --isolate bool default="false"
+  flag --isolate-from stringSlice default="[]"
+  flag --lifecycle-role string default=""
+  flag --name string default="" required
+  flag --offset uint8 default="0"
+  flag --oob bool default="false"
+  flag --port-class stringSlice default="[]"
+  flag --reason string default=""
+  flag --service stringSlice default="[]"
+
+command platformctl secure-boot aliases=sb,secureboot
+  flag --help -h bool default="false"
+
+command platformctl secure-boot enforce
+  flag --commit bool default="false"
+  flag --db-cert string default=""
+  flag --efivars string default="/sys/firmware/efi/efivars"
+  flag --help -h bool default="false"
+  flag --kek-cert string default=""
+  flag --keys-dir string default="/etc/trusted-platform/secure-boot"
+  flag --pk-cert string default=""
+  flag --uki string default="/boot/efi/EFI/BOOT/BOOTX64.EFI"
+
+command platformctl secure-boot enroll
+  flag --commit bool default="false"
+  flag --db-cert string default=""
+  flag --efivars string default="/sys/firmware/efi/efivars"
+  flag --help -h bool default="false"
+  flag --kek-cert string default=""
+  flag --keys-dir string default="/etc/trusted-platform/secure-boot"
+  flag --pk-cert string default=""
+  flag --uki string default="/boot/efi/EFI/BOOT/BOOTX64.EFI"
+
+command platformctl secure-boot status
+  flag --efivars string default="/sys/firmware/efi/efivars"
+  flag --help -h bool default="false"
+
+command platformctl service
+  flag --help -h bool default="false"
+
+command platformctl service list
+  flag --help -h bool default="false"
+
+command platformctl service status
+  flag --help -h bool default="false"
+
+command platformctl status
+  flag --help -h bool default="false"
+
+command platformctl switch
+  flag --help -h bool default="false"
+
+command platformctl switch disable-port
+  flag --help -h bool default="false"
+  flag --port string default=""
+  flag --server-url string default=""
+  flag --switch string default=""
+
+command platformctl switch enable-port
+  flag --help -h bool default="false"
+  flag --port string default=""
+  flag --server-url string default=""
+  flag --switch string default=""
+
+command platformctl switch list-ports
+  flag --help -h bool default="false"
+  flag --server-url string default=""
+  flag --switch string default=""
+
+command platformctl switch port-status
+  flag --help -h bool default="false"
+  flag --port string default=""
+  flag --server-url string default=""
+  flag --switch string default=""
+
+command platformctl switch set-vlan
+  flag --help -h bool default="false"
+  flag --port string default=""
+  flag --server-url string default=""
+  flag --switch string default=""
+  flag --vlan int default="0"
+
+command platformctl tenant
+  flag --help -h bool default="false"
+
+command platformctl tenant barrier
+  flag --help -h bool default="false"
+
+command platformctl tenant barrier init
+  flag --help -h bool default="false"
+  flag --shares int32 default="0"
+  flag --threshold int32 default="0"
+
+command platformctl tenant barrier seal
+  flag --help -h bool default="false"
+
+command platformctl tenant barrier status
+  flag --help -h bool default="false"
+
+command platformctl tenant barrier unseal
+  flag --help -h bool default="false"
+  flag --key-base64 string default=""
+  flag --key-hex string default=""
+
+command platformctl tenant create
+  flag --display-name string default=""
+  flag --help -h bool default="false"
+  flag --max-bandwidth-mbps int64 default="0"
+  flag --max-bridges int64 default="0"
+  flag --max-containers int64 default="0"
+  flag --max-memory-gb int64 default="0"
+  flag --max-ports int64 default="0"
+  flag --max-snapshots int64 default="0"
+  flag --max-vcpus int64 default="0"
+  flag --max-vms int64 default="0"
+  flag --max-volumes-gb int64 default="0"
+  flag --name string default=""
+
+command platformctl tenant delete
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl tenant invite-owner
+  flag --email string default="" required
+  flag --expires-in duration default="0s"
+  flag --help -h bool default="false"
+
+command platformctl tenant list
+  flag --help -h bool default="false"
+  flag --limit -l int32 default="50"
+  flag --offset -O int32 default="0"
+
+command platformctl tenant quotas
+  flag --help -h bool default="false"
+
+command platformctl tenant quotas check
+  flag --amount int64 default="0"
+  flag --help -h bool default="false"
+  flag --resource string default=""
+
+command platformctl tenant quotas get
+  flag --help -h bool default="false"
+
+command platformctl tenant quotas set
+  flag --help -h bool default="false"
+  flag --max-bandwidth-mbps int64 default="0"
+  flag --max-bridges int64 default="0"
+  flag --max-containers int64 default="0"
+  flag --max-memory-gb int64 default="0"
+  flag --max-ports int64 default="0"
+  flag --max-snapshots int64 default="0"
+  flag --max-vcpus int64 default="0"
+  flag --max-vms int64 default="0"
+  flag --max-volumes-gb int64 default="0"
+
+command platformctl tenant resume
+  flag --help -h bool default="false"
+
+command platformctl tenant show
+  flag --help -h bool default="false"
+
+command platformctl tenant suspend
+  flag --help -h bool default="false"
+
+command platformctl tenant sync
+  flag --help -h bool default="false"
+
+command platformctl tenant update
+  flag --annotations stringToString default="[]"
+  flag --display-name string default=""
+  flag --help -h bool default="false"
+  flag --labels stringToString default="[]"
+
+command platformctl tenant usage
+  flag --help -h bool default="false"
+
+command platformctl tpm
+  flag --help -h bool default="false"
+
+command platformctl tpm certify
+  flag --handle string default="" required
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --password string default=""
+
+command platformctl tpm clear
+  flag --confirm bool default="false"
+  flag --device string default="/dev/tpm0"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --owner-password string default=""
+
+command platformctl tpm destroy
+  flag --help -h bool default="false"
+
+command platformctl tpm device
+  flag --help -h bool default="false"
+
+command platformctl tpm device attributes
+  flag --help -h bool default="false"
+
+command platformctl tpm ek
+  flag --help -h bool default="false"
+
+command platformctl tpm ek certificate
+  flag --help -h bool default="false"
+
+command platformctl tpm ek create
+  flag --algorithm string default="RSA-2048"
+  flag --help -h bool default="false"
+  flag --persistent bool default="true"
+
+command platformctl tpm ek delete
+  flag --handle uint32 default="2164326401"
+  flag --help -h bool default="false"
+  flag --password string default=""
+
+command platformctl tpm ek info
+  flag --handle uint32 default="2164326401"
+  flag --help -h bool default="false"
+
+command platformctl tpm enroll
+  flag --help -h bool default="false"
+
+command platformctl tpm eventlog
+  flag --format string default="text"
+  flag --help -h bool default="false"
+
+command platformctl tpm extend
+  flag --help -h bool default="false"
+
+command platformctl tpm flush
+  flag --help -h bool default="false"
+
+command platformctl tpm iak
+  flag --help -h bool default="false"
+
+command platformctl tpm iak certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm iak csr
+  flag --common-name string default=""
+  flag --country string default=""
+  flag --help -h bool default="false"
+  flag --locality string default=""
+  flag --organization string default=""
+  flag --organizational-unit string default=""
+  flag --state string default=""
+
+command platformctl tpm iak delete
+  flag --help -h bool default="false"
+
+command platformctl tpm iak generate
+  flag --algorithm string default="ECDSA-P256"
+  flag --help -h bool default="false"
+  flag --overwrite bool default="false"
+
+command platformctl tpm iak info
+  flag --help -h bool default="false"
+
+command platformctl tpm iak install
+  flag --cert-file string default="" required
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid csr
+  flag --common-name string default=""
+  flag --country string default=""
+  flag --help -h bool default="false"
+  flag --locality string default=""
+  flag --organization string default=""
+  flag --organizational-unit string default=""
+  flag --state string default=""
+
+command platformctl tpm idevid delete
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid generate
+  flag --algorithm string default="ECDSA-P256"
+  flag --help -h bool default="false"
+  flag --overwrite bool default="false"
+
+command platformctl tpm idevid info
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid install
+  flag --cert-file string default="" required
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid ldevid
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid ldevid create
+  flag --algorithm string default="ECDSA-P256"
+  flag --common-name string default=""
+  flag --country string default=""
+  flag --handle string default=""
+  flag --help -h bool default="false"
+  flag --locality string default=""
+  flag --organization string default=""
+  flag --organizational-unit string default=""
+  flag --out string default=""
+  flag --overwrite bool default="false"
+  flag --profile string default=""
+  flag --state string default=""
+  flag --validity-days uint32 default="0"
+
+command platformctl tpm info
+  flag --help -h bool default="false"
+
+command platformctl tpm install
+  flag --help -h bool default="false"
+
+command platformctl tpm nvram
+  flag --help -h bool default="false"
+
+command platformctl tpm nvram define
+  flag --attributes stringSlice default="[]"
+  flag --help -h bool default="false"
+  flag --index uint32 default="0" required
+  flag --password string default=""
+  flag --size uint32 default="0" required
+
+command platformctl tpm nvram delete
+  flag --help -h bool default="false"
+  flag --index uint32 default="0" required
+  flag --password string default=""
+
+command platformctl tpm nvram read
+  flag --help -h bool default="false"
+  flag --hex bool default="false"
+  flag --index uint32 default="0" required
+  flag --offset uint32 default="0"
+  flag --password string default=""
+  flag --size uint32 default="0"
+
+command platformctl tpm nvram write
+  flag --data string default="" required
+  flag --help -h bool default="false"
+  flag --index uint32 default="0" required
+  flag --offset uint32 default="0"
+  flag --password string default=""
+
+command platformctl tpm policy
+  flag --help -h bool default="false"
+
+command platformctl tpm provision
+  flag --create-ak bool default="true"
+  flag --create-ek bool default="true"
+  flag --create-srk bool default="true"
+  flag --endorsement-password string default=""
+  flag --help -h bool default="false"
+  flag --owner-password string default=""
+
+command platformctl tpm seal
+  flag --cn string default="" required
+  flag --data string default=""
+  flag --help -h bool default="false"
+  flag --overwrite bool default="false"
+  flag --parent uint32 default="2164260865"
+  flag --parent-password string default=""
+  flag --password string default=""
+  flag --pcr-bank string default="sha256"
+  flag --pcrs intSlice default="[]"
+
+command platformctl tpm srk
+  flag --help -h bool default="false"
+
+command platformctl tpm srk create
+  flag --algorithm string default="RSA-2048"
+  flag --help -h bool default="false"
+  flag --parent uint32 default="2164326401"
+  flag --parent-password string default=""
+  flag --persistent bool default="true"
+
+command platformctl tpm srk delete
+  flag --handle uint32 default="2164260865"
+  flag --help -h bool default="false"
+  flag --password string default=""
+
+command platformctl tpm srk info
+  flag --handle uint32 default="2164260865"
+  flag --help -h bool default="false"
+
+command platformctl tpm status
+  flag --help -h bool default="false"
+  flag --platform-srk-handle uint32 default="2164260866"
+
+command platformctl tpm unseal
+  flag --cn string default="" required
+  flag --help -h bool default="false"
+  flag --parent uint32 default="2164260865"
+  flag --parent-password string default=""
+  flag --password string default=""
+  flag --pcr-bank string default="sha256"
+  flag --pcrs intSlice default="[]"
+
+command platformctl tpm xkms
+  flag --help -h bool default="false"
+
+command platformctl version
+  flag --client bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl vpn
+  flag --help -h bool default="false"
+
+command platformctl vpn connect
+  flag --ca-file string default=""
+  flag --data-plane string default=""
+  flag --device-id string default="" required
+  flag --factor string default=""
+  flag --fido2-credential-id string default=""
+  flag --fido2-rp-id string default=""
+  flag --foreground bool default="false"
+  flag --gateway string default="" required
+  flag --help -h bool default="false"
+  flag --idevid-cert string default=""
+  flag --tenant string default="" required
+  flag --zones stringSlice default="[]"
+
+command platformctl vpn disconnect
+  flag --ca-file string default=""
+  flag --help -h bool default="false"
+  flag --idevid-cert string default=""
+
+command platformctl vpn lease
+  flag --help -h bool default="false"
+
+command platformctl vpn peer
+  flag --help -h bool default="false"
+
+command platformctl vpn peer enrol
+  flag --help -h bool default="false"
+  flag --tenant string default="" required
+  flag --zone stringSlice default="[]"
+
+command platformctl vpn peer list
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command platformctl vpn peer revoke
+  flag --help -h bool default="false"
+  flag --tenant string default="" required
+
+command platformctl vpn posture
+  flag --help -h bool default="false"
+
+command platformctl vpn posture-policy
+  flag --help -h bool default="false"
+
+command platformctl vpn posture-policy delete
+  flag --help -h bool default="false"
+  flag --tenant string default="" required
+
+command platformctl vpn posture-policy get
+  flag --help -h bool default="false"
+  flag --tenant string default="" required
+
+command platformctl vpn posture-policy list
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command platformctl vpn posture-policy set
+  flag --file string default="" required
+  flag --help -h bool default="false"
+  flag --tenant string default="" required
+
+command platformctl vpn renew
+  flag --ca-file string default=""
+  flag --fido2-credential-id string default=""
+  flag --fido2-rp-id string default=""
+  flag --help -h bool default="false"
+  flag --idevid-cert string default=""
+
+command platformctl vpn status
+  flag --gateway string default=""
+  flag --help -h bool default="false"
+
+command platformctl vtpm
+  flag --help -h bool default="false"
+
+command platformctl vtpm clone
+  flag --help -h bool default="false"
+  flag --hostname string default="" required
+  flag --label stringArray default="[]"
+  flag --template string default="" required
+
+command platformctl vtpm create
+  flag --ek-algorithm string default="RSA"
+  flag --help -h bool default="false"
+  flag --hostname string default="" required
+  flag --label stringArray default="[]"
+  flag --secure-boot bool default="true"
+  flag --template-id string default=""
+
+command platformctl vtpm delete
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl vtpm export
+  flag --help -h bool default="false"
+  flag --output -o string default=""
+  flag --overwrite bool default="false"
+
+command platformctl vtpm import
+  flag --help -h bool default="false"
+
+command platformctl vtpm info
+  flag --help -h bool default="false"
+
+command platformctl vtpm is-running
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+
+command platformctl vtpm list
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --mode string default=""
+  flag --offset int32 default="0"
+
+command platformctl vtpm pcr
+  flag --help -h bool default="false"
+
+command platformctl vtpm pcr extend
+  flag --bundle-id string default="" required
+  flag --data string default="" required
+  flag --help -h bool default="false"
+  flag --pcr-index int32 default="-1" required
+
+command platformctl vtpm pcr read
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+  flag --pcr-index int32 default="-1" required
+
+command platformctl vtpm quote
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+  flag --nonce string default="" required
+  flag --pcrs string default="" required
+
+command platformctl vtpm seal
+  flag --auth-value string default=""
+  flag --bundle-id string default="" required
+  flag --data string default="" required
+  flag --help -h bool default="false"
+  flag --pcrs string default=""
+
+command platformctl vtpm start
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+
+command platformctl vtpm stop
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+
+command platformctl vtpm template
+  flag --help -h bool default="false"
+
+command platformctl vtpm template create
+  flag --description string default=""
+  flag --ek-algorithm string default="RSA"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --secure-boot bool default="true"
+
+command platformctl vtpm template delete
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+
+command platformctl vtpm template list
+  flag --help -h bool default="false"
+
+command platformctl vtpm unseal
+  flag --auth-value string default=""
+  flag --bundle-id string default="" required
+  flag --help -h bool default="false"
+  flag --sealed-data string default="" required
+
+command platformctl wipe
+  flag --help -h bool default="false"
+  flag --passes int default="1"
+  flag --path -p string default="" required
+  flag --random bool default="false"
+  flag --trim bool default="true"
+  flag --verbose -V bool default="false"

@@ -1,0 +1,317 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/kms.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/kms.dekDeleteOutput
+print pkg/cli/commands/kms.dekListOutput
+print pkg/cli/commands/kms.dekOutput
+print pkg/cli/commands/kms.dekRotateOutput
+print pkg/cli/commands/kms.dekSetDefaultOutput
+print pkg/cli/commands/kms.dekStatusOutput
+print pkg/cli/commands/kms.keyAlgorithmsOutput
+print pkg/cli/commands/kms.keyMetadataOutput
+print pkg/cli/commands/kms.keyPolicyOutput
+print pkg/cli/commands/kms.keyStatusOutput
+print pkg/cli/commands/kms.keyVersionsOutput
+print pkg/cli/commands/kms.kmsStatusOutput
+print pkg/cli/commands/kms.secretDeleteOutput
+print pkg/cli/commands/kms.secretListOutput
+print pkg/cli/commands/kms.secretOutput
+print pkg/cli/commands/kms.secretPolicyOutput
+print pkg/cli/commands/kms.secretRollbackOutput
+print pkg/cli/commands/kms.secretRotateOutput
+print pkg/cli/commands/kms.secretStatusOutput
+print pkg/cli/commands/kms.secretStoreOutput
+print pkg/cli/commands/kms.secretVersionsOutput
+print pkg/cli/commands/kms.verifyResult
+print sdk/go/services/kms.DeleteKeyResult
+print sdk/go/services/kms.GenerateKeyResult
+print sdk/go/services/kms.GetKeyResult
+print sdk/go/services/kms.ListKeysResult
+print sdk/go/services/kms.RotateKeyResult
+print struct{Algorithm string "json:\"algorithm\" yaml:\"algorithm\""; Hash string "json:\"hash\" yaml:\"hash\""; Format string "json:\"format\" yaml:\"format\""; Size int "json:\"size_bytes\" yaml:\"size_bytes\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Ciphertext string "json:\"ciphertext\" yaml:\"ciphertext\""; Nonce string "json:\"nonce\" yaml:\"nonce\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; HMAC string "json:\"hmac\" yaml:\"hmac\""; HashAlgorithm string "json:\"hash_algorithm\" yaml:\"hash_algorithm\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Plaintext string "json:\"plaintext\" yaml:\"plaintext\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Signature string "json:\"signature\" yaml:\"signature\""; HashAlgorithm string "json:\"hash_algorithm\" yaml:\"hash_algorithm\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; PlaintextKey string "json:\"plaintext_key\" yaml:\"plaintext_key\""; EncryptedKey string "json:\"encrypted_key\" yaml:\"encrypted_key\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SourceVersion uint64 "json:\"source_version\" yaml:\"source_version\""; TargetVersion uint64 "json:\"target_version\" yaml:\"target_version\""; Ciphertext string "json:\"ciphertext\" yaml:\"ciphertext\""; Nonce string "json:\"nonce\" yaml:\"nonce\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SuccessCount int32 "json:\"success_count\" yaml:\"success_count\""; FailureCount int32 "json:\"failure_count\" yaml:\"failure_count\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""; Results []pkg/cli/commands/kms.BatchDecryptOutputItem "json:\"results\" yaml:\"results\""}
+print struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SuccessCount int32 "json:\"success_count\" yaml:\"success_count\""; FailureCount int32 "json:\"failure_count\" yaml:\"failure_count\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""; Results []pkg/cli/commands/kms.BatchEncryptOutputItem "json:\"results\" yaml:\"results\""}
+print struct{RandomBytes string "json:\"random_bytes\" yaml:\"random_bytes\""; NumBytes int "json:\"num_bytes\" yaml:\"num_bytes\""; Format string "json:\"format\" yaml:\"format\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+print struct{WrappingKeyID string "json:\"wrapping_key_id\" yaml:\"wrapping_key_id\""; WrappedKey string "json:\"wrapped_key\" yaml:\"wrapped_key\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}
+
+result pkg/cli/commands/kms.dekDeleteOutput: pkg/cli/commands/kms.dekDeleteOutput
+result pkg/cli/commands/kms.dekListOutput: pkg/cli/commands/kms.dekListOutput
+result pkg/cli/commands/kms.dekOutput: pkg/cli/commands/kms.dekOutput
+result pkg/cli/commands/kms.dekRotateOutput: pkg/cli/commands/kms.dekRotateOutput
+result pkg/cli/commands/kms.dekSetDefaultOutput: pkg/cli/commands/kms.dekSetDefaultOutput
+result pkg/cli/commands/kms.dekStatusOutput: pkg/cli/commands/kms.dekStatusOutput
+result pkg/cli/commands/kms.keyAlgorithmsOutput: pkg/cli/commands/kms.keyAlgorithmsOutput
+result pkg/cli/commands/kms.keyMetadataOutput: pkg/cli/commands/kms.keyMetadataOutput
+result pkg/cli/commands/kms.keyPolicyOutput: pkg/cli/commands/kms.keyPolicyOutput
+result pkg/cli/commands/kms.keyStatusOutput: pkg/cli/commands/kms.keyStatusOutput
+result pkg/cli/commands/kms.keyVersionsOutput: pkg/cli/commands/kms.keyVersionsOutput
+result pkg/cli/commands/kms.kmsStatusOutput: pkg/cli/commands/kms.kmsStatusOutput
+result pkg/cli/commands/kms.secretDeleteOutput: pkg/cli/commands/kms.secretDeleteOutput
+result pkg/cli/commands/kms.secretListOutput: pkg/cli/commands/kms.secretListOutput
+result pkg/cli/commands/kms.secretOutput: pkg/cli/commands/kms.secretOutput
+result pkg/cli/commands/kms.secretPolicyOutput: pkg/cli/commands/kms.secretPolicyOutput
+result pkg/cli/commands/kms.secretRollbackOutput: pkg/cli/commands/kms.secretRollbackOutput
+result pkg/cli/commands/kms.secretRotateOutput: pkg/cli/commands/kms.secretRotateOutput
+result pkg/cli/commands/kms.secretStatusOutput: pkg/cli/commands/kms.secretStatusOutput
+result pkg/cli/commands/kms.secretStoreOutput: pkg/cli/commands/kms.secretStoreOutput
+result pkg/cli/commands/kms.secretVersionsOutput: pkg/cli/commands/kms.secretVersionsOutput
+result pkg/cli/commands/kms.verifyResult: pkg/cli/commands/kms.verifyResult
+result sdk/go/services/kms.DeleteKeyResult: sdk/go/services/kms.DeleteKeyResult
+result sdk/go/services/kms.GenerateKeyResult: sdk/go/services/kms.GenerateKeyResult
+result sdk/go/services/kms.GetKeyResult: sdk/go/services/kms.GetKeyResult
+result sdk/go/services/kms.ListKeysResult: sdk/go/services/kms.ListKeysResult
+result sdk/go/services/kms.RotateKeyResult: sdk/go/services/kms.RotateKeyResult
+result struct{Algorithm string "json:\"algorithm\" yaml:\"algorithm\""; Hash string "json:\"hash\" yaml:\"hash\""; Format string "json:\"format\" yaml:\"format\""; Size int "json:\"size_bytes\" yaml:\"size_bytes\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {algorithm string, hash string, format string, size_bytes number, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Ciphertext string "json:\"ciphertext\" yaml:\"ciphertext\""; Nonce string "json:\"nonce\" yaml:\"nonce\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, key_version number, ciphertext string, nonce string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; HMAC string "json:\"hmac\" yaml:\"hmac\""; HashAlgorithm string "json:\"hash_algorithm\" yaml:\"hash_algorithm\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, key_version number, hmac string, hash_algorithm string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Plaintext string "json:\"plaintext\" yaml:\"plaintext\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, key_version number, plaintext string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; KeyVersion uint64 "json:\"key_version\" yaml:\"key_version\""; Signature string "json:\"signature\" yaml:\"signature\""; HashAlgorithm string "json:\"hash_algorithm\" yaml:\"hash_algorithm\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, key_version number, signature string, hash_algorithm string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; PlaintextKey string "json:\"plaintext_key\" yaml:\"plaintext_key\""; EncryptedKey string "json:\"encrypted_key\" yaml:\"encrypted_key\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, plaintext_key string, encrypted_key string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SourceVersion uint64 "json:\"source_version\" yaml:\"source_version\""; TargetVersion uint64 "json:\"target_version\" yaml:\"target_version\""; Ciphertext string "json:\"ciphertext\" yaml:\"ciphertext\""; Nonce string "json:\"nonce\" yaml:\"nonce\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {key_id string, source_version number, target_version number, ciphertext string, nonce string, timestamp string}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SuccessCount int32 "json:\"success_count\" yaml:\"success_count\""; FailureCount int32 "json:\"failure_count\" yaml:\"failure_count\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""; Results []pkg/cli/commands/kms.BatchDecryptOutputItem "json:\"results\" yaml:\"results\""}: {key_id string, success_count number, failure_count number, timestamp string, results array of pkg/cli/commands/kms.BatchDecryptOutputItem}
+result struct{KeyID string "json:\"key_id\" yaml:\"key_id\""; SuccessCount int32 "json:\"success_count\" yaml:\"success_count\""; FailureCount int32 "json:\"failure_count\" yaml:\"failure_count\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""; Results []pkg/cli/commands/kms.BatchEncryptOutputItem "json:\"results\" yaml:\"results\""}: {key_id string, success_count number, failure_count number, timestamp string, results array of pkg/cli/commands/kms.BatchEncryptOutputItem}
+result struct{RandomBytes string "json:\"random_bytes\" yaml:\"random_bytes\""; NumBytes int "json:\"num_bytes\" yaml:\"num_bytes\""; Format string "json:\"format\" yaml:\"format\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {random_bytes string, num_bytes number, format string, timestamp string}
+result struct{WrappingKeyID string "json:\"wrapping_key_id\" yaml:\"wrapping_key_id\""; WrappedKey string "json:\"wrapped_key\" yaml:\"wrapped_key\""; Timestamp string "json:\"timestamp\" yaml:\"timestamp\""}: {wrapping_key_id string, wrapped_key string, timestamp string}
+
+type pkg/cli/commands/kms.BatchDecryptOutputItem
+  item_id string
+  status string
+  plaintext string omitempty
+  key_version number omitempty
+  error string omitempty
+
+type pkg/cli/commands/kms.BatchEncryptOutputItem
+  item_id string
+  status string
+  ciphertext string omitempty
+  nonce string omitempty
+  key_version number omitempty
+  error string omitempty
+
+type pkg/cli/commands/kms.dekDeleteOutput
+  path string
+  deleted bool
+
+type pkg/cli/commands/kms.dekListOutput
+  deks array of pkg/cli/commands/kms.dekOutput
+  total_count number
+
+type pkg/cli/commands/kms.dekOutput
+  path string
+  algorithm string
+  version number
+  status string
+  is_default bool
+  created_at string omitempty
+  rotated_at string omitempty
+  usage_count number
+  bytes_used number
+  max_usage_count number
+  max_bytes_used number
+  warning_percent number
+  description string omitempty
+  backend_type string omitempty
+
+type pkg/cli/commands/kms.dekReencryptionOutput
+  in_progress bool
+  total_keys number
+  processed_keys number
+  failed_keys number
+  percent_complete number
+  started_at string omitempty
+  error_message string omitempty
+
+type pkg/cli/commands/kms.dekRotateOutput
+  path string
+  old_version number
+  new_version number
+
+type pkg/cli/commands/kms.dekSetDefaultOutput
+  path string
+  previous_default string omitempty
+
+type pkg/cli/commands/kms.dekStatusOutput
+  path string
+  algorithm string
+  version number
+  status string
+  is_default bool
+  created_at string omitempty
+  rotated_at string omitempty
+  usage_count number
+  bytes_used number
+  max_usage_count number
+  max_bytes_used number
+  warning_percent number
+  description string omitempty
+  backend_type string omitempty
+  reencryption pkg/cli/commands/kms.dekReencryptionOutput omitempty
+
+type pkg/cli/commands/kms.keyAlgorithmsOutput
+  algorithms array of string
+
+type pkg/cli/commands/kms.keyMetadataOutput
+  key_id string
+  name string omitempty
+  description string omitempty
+  algorithm string
+  status string
+  usage array of string omitempty
+  version number
+  exportable bool
+  deletion_protection bool
+  created_at string omitempty
+  updated_at string omitempty
+  last_used_at string omitempty
+  tags object of string omitempty
+  owner string omitempty
+
+type pkg/cli/commands/kms.keyPolicyOutput
+  key_id string
+  version number
+  allowed_operations array of string omitempty
+  allowed_principals array of string omitempty
+  denied_principals array of string omitempty
+  expires_at string omitempty
+  rotation_required bool
+  max_usage_count number omitempty
+  require_mfa bool
+  updated_at string omitempty
+
+type pkg/cli/commands/kms.keyStatusOutput
+  key_id string
+  version number
+  status string
+
+type pkg/cli/commands/kms.keyVersionOutput
+  version number
+  algorithm string
+  status string
+  created_at number
+  disabled_at number
+
+type pkg/cli/commands/kms.keyVersionsOutput
+  key_id string
+  versions array of pkg/cli/commands/kms.keyVersionOutput
+  has_more bool
+  next_cursor string
+
+type pkg/cli/commands/kms.kmsStatusOutput
+  backend_type string
+  status string
+  device string omitempty
+  region string omitempty
+  key_id string omitempty
+  pcr_banks array of string omitempty
+  pcr_registers array of number omitempty
+  capabilities object of bool omitempty
+
+type pkg/cli/commands/kms.secretDeleteOutput
+  name string
+  deleted bool
+
+type pkg/cli/commands/kms.secretListOutput
+  prefix string omitempty
+  secrets array of string
+  data array of pkg/cli/commands/kms.secretOutput omitempty
+  has_more bool
+
+type pkg/cli/commands/kms.secretOutput
+  name string
+  version number
+  value string(base64)
+  description string omitempty
+  metadata object of string omitempty
+  created_at string(time)
+  created_by string omitempty
+
+type pkg/cli/commands/kms.secretPolicyOutput
+  name string
+  enabled bool
+  interval_seconds number
+  next_rotation string(time)
+  retain_versions number
+  rotation_lambda string omitempty
+
+type pkg/cli/commands/kms.secretRollbackOutput
+  name string
+  new_version number
+
+type pkg/cli/commands/kms.secretRotateOutput
+  name string
+  old_version number
+  new_version number
+
+type pkg/cli/commands/kms.secretStatusOutput
+  name string
+  status string
+
+type pkg/cli/commands/kms.secretStoreOutput
+  name string
+  version number
+
+type pkg/cli/commands/kms.secretVersionOutput
+  version number
+  metadata object of string omitempty
+  created_at string(time)
+  created_by string omitempty
+
+type pkg/cli/commands/kms.secretVersionsOutput
+  name string
+  versions array of pkg/cli/commands/kms.secretVersionOutput
+
+type pkg/cli/commands/kms.verifyResult
+  key_id string
+  key_version number
+  valid bool
+  timestamp string
+
+type sdk/go/services/kms.DeleteKeyResult
+  key_id string
+  key_status string
+  deletion_date number omitempty
+
+type sdk/go/services/kms.GenerateKeyResult
+  key sdk/go/services/kms.KeyInfo
+  metadata sdk/go/services/kms.KeyMetadata omitempty
+
+type sdk/go/services/kms.GetKeyResult
+  key sdk/go/services/kms.KeyInfo
+  metadata sdk/go/services/kms.KeyMetadata omitempty
+
+type sdk/go/services/kms.KeyInfo
+  key_id string
+  version number
+  algorithm string
+  status string
+  created_at number
+
+type sdk/go/services/kms.KeyMetadata
+  name string omitempty
+  description string omitempty
+  exportable bool
+  deletion_protection bool
+  owner string omitempty
+  updated_at number omitempty
+  last_used_at number omitempty
+  usage array of string omitempty
+
+type sdk/go/services/kms.ListKeysResult
+  keys array of sdk/go/services/kms.KeyInfo
+  total_count number
+  has_more bool
+  next_cursor string omitempty
+
+type sdk/go/services/kms.RotateKeyResult
+  key_id string
+  old_version number
+  new_version number
+  timestamp number

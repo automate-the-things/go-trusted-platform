@@ -228,54 +228,160 @@ func TestListener_RetryAboveRate(t *testing.T) {
 	}
 }
 
-// resumeUsed0RTT dials twice with a shared session cache and reports whether
-// the second (resumed) connection used 0-RTT.
-func resumeUsed0RTT(t *testing.T, pki testPKI, addr string) bool {
+// earlyClient is a client TLS configuration that keeps a session cache, so
+// it offers a session ticket and early data whenever it holds a ticket.
+func earlyClient(t *testing.T, pki testPKI) *tls.Config {
 	t.Helper()
 	tlsConf, err := clientTLSConfig(pki.clientConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	tlsConf.ClientSessionCache = tls.NewLRUClientSessionCache(4)
-	qconf := &quic.Config{}
-
-	first, err := quic.DialAddrEarly(dialCtx(t), addr, tlsConf, qconf)
-	if err != nil {
-		t.Fatalf("first dial: %v", err)
-	}
-	<-first.HandshakeComplete()
-	echo(t, first) // the session ticket arrives with the 1-RTT data
-	_ = first.CloseWithError(0, "")
-
-	second, err := quic.DialAddrEarly(dialCtx(t), addr, tlsConf, qconf)
-	if err != nil {
-		t.Fatalf("resumed dial: %v", err)
-	}
-	defer second.CloseWithError(0, "")
-	<-second.HandshakeComplete()
-	if !second.ConnectionState().TLS.DidResume {
-		t.Fatal("second connection did not resume the session")
-	}
-	return second.ConnectionState().Used0RTT
+	return tlsConf
 }
 
-func TestListener_Refuses0RTT(t *testing.T) {
-	pki := newTestPKI(t)
+// dialEarly dials addr early with tlsConf and writes a request at once, as
+// early data when the client holds a ticket. It reports whether the server
+// refused that early data, sends the request again on the completed
+// connection if it did, and returns the connection's state. The echoed
+// reply comes after the handshake, with any session ticket.
+func dialEarly(t *testing.T, addr string, tlsConf *tls.Config) (quic.ConnectionState, bool) {
+	t.Helper()
+	ctx := dialCtx(t)
+	conn, err := quic.DialAddrEarly(ctx, addr, tlsConf, &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.CloseWithError(0, "")
+	rejected := false
+	str, err := conn.OpenStream()
+	if err == nil {
+		_, err = str.Write([]byte("ping"))
+	}
+	if err == nil {
+		_ = str.Close()
+		var got []byte
+		got, err = io.ReadAll(str)
+		if err == nil && string(got) != "ping" {
+			t.Fatalf("early echo = %q, want ping", got)
+		}
+	}
+	if err != nil {
+		if !errors.Is(err, quic.Err0RTTRejected) {
+			t.Fatalf("early request: %v", err)
+		}
+		rejected = true
+		if conn, err = conn.NextConnection(ctx); err != nil {
+			t.Fatalf("after the 0-RTT rejection: %v", err)
+		}
+		echo(t, conn) // the request again, on the completed connection
+	}
+	<-conn.HandshakeComplete()
+	return conn.ConnectionState(), rejected
+}
 
-	t.Run("disabled", func(t *testing.T) {
-		cfg := pki.serverConfig()
-		cfg.Disable0RTT = true
-		ln := startListener(t, cfg, nil)
-		if resumeUsed0RTT(t, pki, ln.Addr().String()) {
-			t.Fatal("0-RTT used with Disable0RTT set")
-		}
+// startTicketServer starts a plain quic-go listener with the same
+// certificates that issues session tickets and accepts early data, so a
+// client can hold a ticket for the server name "localhost".
+func startTicketServer(t *testing.T, pki testPKI) string {
+	t.Helper()
+	tlsConf, err := serverTLSConfig(pki.serverConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConf.SessionTicketsDisabled = false
+	ln, err := quic.ListenAddrEarly("127.0.0.1:0", tlsConf, &quic.Config{Allow0RTT: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = ln.Close()
 	})
-	t.Run("enabled", func(t *testing.T) {
-		ln := startListener(t, pki.serverConfig(), nil)
-		if !resumeUsed0RTT(t, pki, ln.Addr().String()) {
-			t.Fatal("0-RTT not used without Disable0RTT")
+	go func() {
+		for {
+			conn, err := ln.Accept(ctx)
+			if err != nil {
+				return
+			}
+			go func() {
+				str, err := conn.AcceptStream(ctx)
+				if err != nil {
+					return
+				}
+				_, _ = io.Copy(str, str)
+				_ = str.Close()
+			}()
 		}
-	})
+	}()
+	return ln.Addr().String()
+}
+
+func TestListener_NoEarlyDataNoTickets(t *testing.T) {
+	pki := newTestPKI(t)
+	tlsConf, err := serverTLSConfig(pki.serverConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tlsConf.SessionTicketsDisabled {
+		t.Fatal("listener that checks client certificates issues session tickets")
+	}
+	if serverQUICConfig().Allow0RTT {
+		t.Fatal("listener accepts early data")
+	}
+	clientConf, err := clientTLSConfig(pki.clientConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clientConf.ClientSessionCache != nil {
+		t.Fatal("dialer keeps a session cache")
+	}
+}
+
+func TestListener_SecondConnectionFullHandshake(t *testing.T) {
+	pki := newTestPKI(t)
+	ln := startListener(t, pki.serverConfig(), nil)
+	addr := ln.Addr().String()
+	tlsConf := earlyClient(t, pki)
+
+	if st, _ := dialEarly(t, addr, tlsConf); st.TLS.DidResume {
+		t.Fatal("first connection resumed a session")
+	}
+	st, _ := dialEarly(t, addr, tlsConf)
+	if st.TLS.DidResume {
+		t.Fatal("second connection resumed a session; want a full handshake")
+	}
+	if st.Used0RTT {
+		t.Fatal("second connection used 0-RTT")
+	}
+}
+
+func TestListener_RefusesOfferedTicketAndEarlyData(t *testing.T) {
+	pki := newTestPKI(t)
+	tlsConf := earlyClient(t, pki)
+
+	// The client gets a ticket that allows early data from a server for
+	// the same name, and proves it holds one by resuming there.
+	ticketAddr := startTicketServer(t, pki)
+	dialEarly(t, ticketAddr, tlsConf)
+	if st, rejected := dialEarly(t, ticketAddr, tlsConf); !st.TLS.DidResume || !st.Used0RTT || rejected {
+		t.Fatalf("ticket server: DidResume=%v Used0RTT=%v rejected=%v, want resumed 0-RTT", st.TLS.DidResume, st.Used0RTT, rejected)
+	}
+
+	// Offered to the listener, the ticket and its early data are refused:
+	// the connection completes a full handshake.
+	ln := startListener(t, pki.serverConfig(), nil)
+	st, rejected := dialEarly(t, ln.Addr().String(), tlsConf)
+	if !rejected {
+		t.Fatal("listener did not refuse the early data")
+	}
+	if st.TLS.DidResume {
+		t.Fatal("listener resumed an offered session ticket")
+	}
+	if st.Used0RTT {
+		t.Fatal("listener accepted early data")
+	}
 }
 
 func TestListener_RefusesSourceOverLimit(t *testing.T) {
@@ -332,35 +438,5 @@ func TestListen_RefusesConfig(t *testing.T) {
 		if !errors.As(err, &cerr) || cerr.Field != tc.field {
 			t.Fatalf("%s: err = %v, want ConfigError on %s", tc.name, err, tc.field)
 		}
-	}
-}
-
-func TestDial_Disable0RTT(t *testing.T) {
-	pki := newTestPKI(t)
-	ln := startListener(t, pki.serverConfig(), nil) // 0-RTT enabled
-	addr := ln.Addr().String()
-
-	cfg := pki.clientConfig()
-	cfg.Disable0RTT = true
-	cfg.SessionCache = tls.NewLRUClientSessionCache(4)
-
-	first, err := Dial(dialCtx(t), addr, cfg)
-	if err != nil {
-		t.Fatalf("first dial: %v", err)
-	}
-	echo(t, first) // the session ticket arrives with the 1-RTT data
-	_ = first.CloseWithError(0, "")
-
-	second, err := Dial(dialCtx(t), addr, cfg)
-	if err != nil {
-		t.Fatalf("resumed dial: %v", err)
-	}
-	defer second.CloseWithError(0, "")
-	<-second.HandshakeComplete()
-	if !second.ConnectionState().TLS.DidResume {
-		t.Fatal("second connection did not resume the session")
-	}
-	if second.ConnectionState().Used0RTT {
-		t.Fatal("Dial sent 0-RTT with Disable0RTT set")
 	}
 }

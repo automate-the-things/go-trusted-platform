@@ -32,9 +32,11 @@ const (
 type PlatformRouter struct {
 	handlers *PlatformHandlers
 
-	// configUpdateRoute and shutdownRoute are the writes that answer 503
-	// while their backend is nil; UnavailableRoutes reports them.
+	// configUpdateRoute, configReloadRoute and shutdownRoute are the
+	// writes that answer 503 while their backend is nil;
+	// UnavailableRoutes reports them.
 	configUpdateRoute *mux.Route
+	configReloadRoute *mux.Route
 	shutdownRoute     *mux.Route
 }
 
@@ -138,7 +140,7 @@ func (r *PlatformRouter) RegisterRoutes(router *mux.Router) {
 // PUT    /api/v1/platform/config/sections/{section}           - Apply (and optionally persist) one config section
 func (r *PlatformRouter) registerConfigRoutes(router *mux.Router) {
 	router.HandleFunc("/config", r.handlers.GetConfig).Methods("GET")
-	router.HandleFunc("/config/reload", r.handlers.ReloadConfig).Methods("POST")
+	r.configReloadRoute = router.HandleFunc("/config/reload", r.handlers.ReloadConfig).Methods("POST")
 	router.HandleFunc("/config/validate", r.handlers.ValidateConfig).Methods("POST")
 	router.HandleFunc("/config/snapshots", r.handlers.ListSnapshots).Methods("GET")
 	router.HandleFunc("/config/snapshots", r.handlers.CreateSnapshot).Methods("POST")
@@ -184,18 +186,12 @@ func (r *PlatformRouter) registerStatusRoutes(router *mux.Router) {
 // registerServiceRoutes registers service management endpoints
 // GET    /api/v1/platform/services              - List all services
 // GET    /api/v1/platform/services/{service}    - Get service status
-// POST   /api/v1/platform/services/{service}/start   - Start a service
-// POST   /api/v1/platform/services/{service}/stop    - Stop a service
-// POST   /api/v1/platform/services/{service}/restart - Restart a service
 func (r *PlatformRouter) registerServiceRoutes(router *mux.Router) {
 	// Service collection routes
 	router.HandleFunc("/services", r.handlers.ListServices).Methods("GET")
 
 	// Service instance routes
 	router.HandleFunc("/services/{service}", r.handlers.GetService).Methods("GET")
-	router.HandleFunc("/services/{service}/start", r.handlers.StartService).Methods("POST")
-	router.HandleFunc("/services/{service}/stop", r.handlers.StopService).Methods("POST")
-	router.HandleFunc("/services/{service}/restart", r.handlers.RestartService).Methods("POST")
 
 	// POST /api/v1/platform/shutdown - Shut the daemon down (202, runs after the reply)
 	r.shutdownRoute = router.HandleFunc("/shutdown", r.handlers.Shutdown).Methods("POST")
@@ -228,6 +224,9 @@ func (r *PlatformRouter) UnavailableRoutes() map[*mux.Route]string {
 	routes := map[*mux.Route]string{}
 	if r.configUpdateRoute != nil && r.handlers.configUpdater == nil {
 		routes[r.configUpdateRoute] = "platform-config-update"
+	}
+	if r.configReloadRoute != nil && r.handlers.configReloader == nil {
+		routes[r.configReloadRoute] = "platform-config-reload"
 	}
 	if r.shutdownRoute != nil && r.handlers.shutdowner == nil {
 		routes[r.shutdownRoute] = "platform-shutdown"

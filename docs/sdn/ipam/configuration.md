@@ -33,7 +33,7 @@ sdn:
   environment:
     id: 4                      # the plan derives every zone and range pool
   ipam:
-    # Backend: "memory" (default), "quicbaas", or "dht" (platform_p2p builds)
+    # Backend: "memory" (default) or "quicbaas"
     backend: quicbaas
     # Explicit pools beside the derived ones (seed-only).
     pools:
@@ -110,15 +110,11 @@ changed environment means a fresh backend.
 |---------|-------------|-------------|-----|
 | `memory` (default) | none | strong, single instance | development, tests |
 | `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so concurrent allocators race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
-| `dht` | DHT, replicated | eventual, claim-based | P2P (`platform_p2p` build tag) |
 
 `quicbaas` needs the top-level `quicbaas:` client (`sdn.ErrIPAMBackendUnconfigured`
-otherwise) and is not built under `platform_p2p`; `dht` in a binary built
-without `platform_p2p` fails with `sdn.ErrIPAMBackendP2PRequired`, and with it
-still fails until something calls `app.RegisterDHTIPAMBackend` (nothing does
-today). Any other name is `sdn.ErrIPAMBackendUnknown`. All three backends apply the same window
-rules: `memory` and `quicbaas` hand out the lowest free address of the window,
-`dht` draws random addresses inside it.
+otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`, including `dht`, whose
+backend the `p2p-legacy-removal` row removed. Both backends apply the same window
+rules and hand out the lowest free address of the window.
 
 `quicbaas` writes with no condition, so two allocators racing on one pool can
 both get the same address. A failed pool write returns `ErrPoolOperationFailed`.

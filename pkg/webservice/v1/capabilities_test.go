@@ -235,6 +235,7 @@ func TestCapabilities_PlatformWritesDisabledWithoutBackends(t *testing.T) {
 
 	for op, name := range map[string]string{
 		"PUT /api/v1/platform/config/sections/{section}": "platform-config-update",
+		"POST /api/v1/platform/config/reload":            "platform-config-reload",
 		"POST /api/v1/platform/shutdown":                 "platform-shutdown",
 	} {
 		c, found := caps[op]

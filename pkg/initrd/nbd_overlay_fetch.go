@@ -143,7 +143,7 @@ func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client
 		return nil, "", &MessageError{Msg: "no trust roots for the configuration server"}
 	}
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 		RootCAs:    f.RootCAs,
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{idevid.Raw},

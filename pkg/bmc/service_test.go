@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 )
 
@@ -484,5 +485,277 @@ func TestService_Close_WithError(t *testing.T) {
 	err := svc.Close()
 	if err == nil {
 		t.Fatal("expected error from Close()")
+	}
+}
+
+// invalidateStore is a profile store whose configurations change under a
+// mutex, so a test can replace one while calls are in flight.
+type invalidateStore struct {
+	mu      sync.Mutex
+	configs map[uint64]*Config
+}
+
+func (st *invalidateStore) Get(_ context.Context, id uint64) (*Config, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cfg, ok := st.configs[id]
+	if !ok {
+		return nil, ErrProfileNotFound{ProfileID: id}
+	}
+	return cfg, nil
+}
+
+func (st *invalidateStore) set(id uint64, cfg *Config) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.configs[id] = cfg
+}
+
+// builtClient is one client the recording factory built, with the address of
+// the configuration it was built from.
+type builtClient struct {
+	client  *MockClient
+	address string
+}
+
+// recordingFactory builds a new MockClient per call and records each one.
+// When hook is set it runs before the client is returned.
+type recordingFactory struct {
+	mu       sync.Mutex
+	built    []builtClient
+	closeErr error
+	hook     func(config *Config)
+}
+
+func (f *recordingFactory) NewClient(config *Config) (Client, error) {
+	f.mu.Lock()
+	hook := f.hook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(config)
+	}
+	client := NewMockClient()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	client.CloseErr = f.closeErr
+	f.built = append(f.built, builtClient{client: client, address: config.Address})
+	return client, nil
+}
+
+func (f *recordingFactory) snapshot() []builtClient {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]builtClient(nil), f.built...)
+}
+
+func newInvalidateService(t *testing.T, factory *recordingFactory, store *invalidateStore) *Service {
+	t.Helper()
+	svc, err := NewService(ServiceParams{Factory: factory, Profiles: store, Logger: slog.Default()})
+	if err != nil {
+		t.Fatalf("NewService() error: %v", err)
+	}
+	return svc
+}
+
+func TestService_Invalidate(t *testing.T) {
+	ctx := context.Background()
+	factory := &recordingFactory{}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+		2: {Address: "198.51.100.2", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+	t.Cleanup(func() { svc.Close() })
+
+	for _, id := range []uint64{1, 2} {
+		if _, err := svc.PowerStatus(ctx, id); err != nil {
+			t.Fatalf("PowerStatus(%d) error: %v", id, err)
+		}
+	}
+	built := factory.snapshot()
+	if len(built) != 2 {
+		t.Fatalf("built %d clients, want 2", len(built))
+	}
+	first, other := built[0], built[1]
+
+	store.set(1, &Config{Address: "198.51.100.11", Port: 623, Protocol: ProtocolIPMI})
+	svc.Invalidate(1)
+	if got := first.client.CloseCalls(); got != 1 {
+		t.Errorf("invalidated client closed %d times, want 1", got)
+	}
+	if got := other.client.CloseCalls(); got != 0 {
+		t.Errorf("other profile's client closed %d times, want 0", got)
+	}
+
+	if _, err := svc.PowerStatus(ctx, 1); err != nil {
+		t.Fatalf("PowerStatus(1) after Invalidate error: %v", err)
+	}
+	built = factory.snapshot()
+	if len(built) != 3 {
+		t.Fatalf("built %d clients after Invalidate, want 3", len(built))
+	}
+	if built[2].address != "198.51.100.11" {
+		t.Errorf("rebuilt client address = %q, want the stored 198.51.100.11", built[2].address)
+	}
+	if got := first.client.PowerStatusCalls(); got != 1 {
+		t.Errorf("invalidated client used %d times, want 1 (only before Invalidate)", got)
+	}
+
+	// The other profile keeps its client.
+	if _, err := svc.PowerStatus(ctx, 2); err != nil {
+		t.Fatalf("PowerStatus(2) error: %v", err)
+	}
+	if got := len(factory.snapshot()); got != 3 {
+		t.Errorf("built %d clients, want 3 (profile 2 must stay cached)", got)
+	}
+	if got := other.client.PowerStatusCalls(); got != 2 {
+		t.Errorf("profile 2 client used %d times, want 2", got)
+	}
+
+	// An unknown profile, and a profile already dropped, are no-ops.
+	svc.Invalidate(99)
+	svc.Invalidate(1)
+	svc.Invalidate(1)
+	if got := built[2].client.CloseCalls(); got != 1 {
+		t.Errorf("client closed %d times after repeated Invalidate, want 1", got)
+	}
+	if got := other.client.CloseCalls(); got != 0 {
+		t.Errorf("profile 2 client closed %d times, want 0", got)
+	}
+}
+
+func TestService_Invalidate_CloseError(t *testing.T) {
+	ctx := context.Background()
+	factory := &recordingFactory{closeErr: errors.New("close failed")}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+	t.Cleanup(func() { svc.Close() })
+
+	if _, err := svc.PowerStatus(ctx, 1); err != nil {
+		t.Fatalf("PowerStatus() error: %v", err)
+	}
+	svc.Invalidate(1)
+	if _, ok := svc.clients.Load(uint64(1)); ok {
+		t.Fatal("client still cached after a failed close")
+	}
+	if _, err := svc.PowerStatus(ctx, 1); err != nil {
+		t.Fatalf("PowerStatus() after Invalidate error: %v", err)
+	}
+	built := factory.snapshot()
+	if len(built) != 2 {
+		t.Fatalf("built %d clients, want 2", len(built))
+	}
+	if got := built[0].client.CloseCalls(); got != 1 {
+		t.Errorf("invalidated client closed %d times, want 1", got)
+	}
+}
+
+func TestService_Invalidate_DuringClientBuild(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	factory := &recordingFactory{}
+	var once sync.Once
+	factory.hook = func(*Config) {
+		blocked := false
+		once.Do(func() { blocked = true })
+		if blocked {
+			close(started)
+			<-release
+		}
+	}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.PowerStatus(ctx, 1)
+		done <- err
+	}()
+
+	// The build has read the old configuration and waits in the factory.
+	<-started
+	store.set(1, &Config{Address: "198.51.100.11", Port: 623, Protocol: ProtocolIPMI})
+	svc.Invalidate(1)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("PowerStatus() error: %v", err)
+	}
+
+	if _, err := svc.PowerStatus(ctx, 1); err != nil {
+		t.Fatalf("PowerStatus() after the build error: %v", err)
+	}
+	built := factory.snapshot()
+	if len(built) != 2 {
+		t.Fatalf("built %d clients, want 2 (stale one, then a rebuild)", len(built))
+	}
+	stale, fresh := built[0], built[1]
+	if stale.address != "198.51.100.1" || fresh.address != "198.51.100.11" {
+		t.Fatalf("built addresses = %q, %q; want the old then the new", stale.address, fresh.address)
+	}
+	if got := stale.client.CloseCalls(); got != 1 {
+		t.Errorf("stale client closed %d times, want 1", got)
+	}
+	if got := stale.client.PowerStatusCalls(); got != 0 {
+		t.Errorf("stale client used %d times, want 0", got)
+	}
+	if got := fresh.client.PowerStatusCalls(); got != 2 {
+		t.Errorf("fresh client used %d times, want 2", got)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+	if got := fresh.client.CloseCalls(); got != 1 {
+		t.Errorf("fresh client closed %d times by Close, want 1", got)
+	}
+}
+
+func TestService_Invalidate_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	factory := &recordingFactory{}
+	store := &invalidateStore{configs: map[uint64]*Config{
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+		2: {Address: "198.51.100.2", Port: 623, Protocol: ProtocolIPMI},
+		3: {Address: "198.51.100.3", Port: 623, Protocol: ProtocolIPMI},
+	}}
+	svc := newInvalidateService(t, factory, store)
+
+	const workers, rounds = 16, 50
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*rounds)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < rounds; i++ {
+				id := uint64((w+i)%3 + 1)
+				if (w+i)%4 == 0 {
+					svc.Invalidate(id)
+					continue
+				}
+				if _, err := svc.PowerStatus(ctx, id); err != nil {
+					errs <- err
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("PowerStatus() error: %v", err)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+	for i, b := range factory.snapshot() {
+		if got := b.client.CloseCalls(); got != 1 {
+			t.Errorf("client %d (%s) closed %d times, want 1", i, b.address, got)
+		}
 	}
 }

@@ -218,7 +218,7 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 			flow: &FlowMod{
 				Table:    21,
 				Priority: 100,
-				Match:    "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=10.0.200.0/24",
+				Match:    "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=198.51.100.0/24",
 				Actions:  "ct(commit,zone=11),goto_table:30",
 			},
 			want: buildStructured(21, 100, func(f *openflow.FlowMod) {
@@ -226,7 +226,7 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 				f.Match.AddCTState(trk, trk)
 				f.Match.AddVLANVid(100)
 				f.Match.AddEthType(0x0800)
-				_, ipNet, err := net.ParseCIDR("10.0.200.0/24")
+				_, ipNet, err := net.ParseCIDR("198.51.100.0/24")
 				require.NoError(t, err)
 				f.Match.AddIPv4DstMasked(ipNet.IP, ipNet.Mask)
 				f.Instructions = append(f.Instructions,
@@ -239,14 +239,14 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 			flow: &FlowMod{
 				Table:    25,
 				Priority: 100,
-				Match:    "ct_state=+new+trk,dl_type=0x0800,nw_src=10.0.100.0/24",
+				Match:    "ct_state=+new+trk,dl_type=0x0800,nw_src=203.0.113.0/24",
 				Actions:  "ct(commit,zone=9,nat(src=203.0.113.10:1024-65535)),goto_table:30",
 			},
 			want: buildStructured(25, 100, func(f *openflow.FlowMod) {
 				trk := openflow.CTStateNew | openflow.CTStateTrk
 				f.Match.AddCTState(trk, trk)
 				f.Match.AddEthType(0x0800)
-				_, ipNet, err := net.ParseCIDR("10.0.100.0/24")
+				_, ipNet, err := net.ParseCIDR("203.0.113.0/24")
 				require.NoError(t, err)
 				f.Match.AddIPv4SrcMasked(ipNet.IP, ipNet.Mask)
 				nat := openflow.NewActionNATSrc(mustAddr("203.0.113.10"), netip.Addr{}, 1024, 65535)
@@ -276,7 +276,7 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 				Table:    25,
 				Priority: 200,
 				Match:    "ct_state=+new+trk,in_port=7,dl_type=0x0800,nw_proto=6,nw_dst=203.0.113.10,tp_dst=443",
-				Actions:  "ct(commit,zone=9,nat(dst=10.0.100.5:8443)),goto_table:30",
+				Actions:  "ct(commit,zone=9,nat(dst=203.0.113.5:8443)),goto_table:30",
 			},
 			want: buildStructured(25, 200, func(f *openflow.FlowMod) {
 				trk := openflow.CTStateNew | openflow.CTStateTrk
@@ -286,7 +286,7 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 				f.Match.AddIPProto(6)
 				f.Match.AddIPv4Dst(net.ParseIP("203.0.113.10"))
 				f.Match.AddTCPDst(443)
-				nat := openflow.NewActionNATDst(mustAddr("10.0.100.5"), 8443)
+				nat := openflow.NewActionNATDst(mustAddr("203.0.113.5"), 8443)
 				f.Instructions = append(f.Instructions,
 					openflow.NewInstructionApplyActions(openflow.NewActionCTCommit(9, nat)),
 					openflow.NewInstructionGotoTable(30))

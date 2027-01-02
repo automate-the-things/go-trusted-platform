@@ -338,9 +338,6 @@ gateway:
   modes:
     - transit
   tier: datacenter
-  min-reputation: 0.85
-  min-age-days: 175
-  min-uptime-pct: 95.0
   anycast-ip: "192.0.2.1"
   node-ip: "192.0.2.11"
   ipv6-pool: ""

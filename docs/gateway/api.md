@@ -197,6 +197,12 @@ and port on every transport. The add body is
 set-backends takes `{backends: [...]}` and replaces the whole set. A VIP read
 returns its `ct_zone`, `group_id` and per-backend `healthy` flag.
 
+The web service serves the same six paths, with the same JSON, through
+`NewLBRouter` (`pkg/webservice/v1/rest/gateway/lb.go`) (#2052). Only an
+administrator of the system tenant reaches them there: the load balancer is
+one gateway that every tenant shares, with no tenant filter. A path or body
+port outside 1-65535 is answered 400 and never reaches the service.
+
 On a live platform these verbs reach the load balancer in `gatewayd` over
 live IPC (see §5a); without a datapath socket they answer "not configured".
 
@@ -207,6 +213,9 @@ live IPC (see §5a); without a datapath socket they answer "not configured".
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | NAT64 status | `GET /api/v1/sdn/gateway/nat64/status` | `GetNAT64Status` | `0x39` (`sdk/go/wire/quicwire/gateway_nat64.go`) | `gateway_nat64_status` | ✅ |
+
+The web service serves the status path too, admin of the system tenant only
+(`pkg/webservice/v1/rest/gateway/nat64.go`, #2052).
 
 > **Production status: served over live IPC (#660).** The translator, the
 > load balancer (§5) and perf (§6) run in `gatewayd`'s datapath child.
@@ -299,6 +308,12 @@ and removes them with one cookie-scoped delete
 (`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
+
+The web service serves the two read paths, `perf/datapath` (`?bridge=`) and
+`perf/conntrack` (`?zone=`, an unsigned 16-bit zone; absent means every zone,
+any other value is 400), admin of the system tenant only
+(`pkg/webservice/v1/rest/gateway/perf.go`, #2052). The flow measurement stays
+on the daemon's REST server alone.
 
 The perf sub-opcodes are served by the same shared perf service as the other
 transports; when the perf backend is not wired, they return

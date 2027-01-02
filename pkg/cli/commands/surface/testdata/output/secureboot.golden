@@ -1,0 +1,48 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/secureboot.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print pkg/cli/commands/secureboot.enforceResult
+print pkg/cli/commands/secureboot.enrollResult
+print pkg/uefi.SecureBootStatus
+
+result pkg/cli/commands/secureboot.enforceResult: pkg/cli/commands/secureboot.enforceResult
+result pkg/cli/commands/secureboot.enrollResult: pkg/cli/commands/secureboot.enrollResult
+result pkg/uefi.SecureBootStatus: pkg/uefi.SecureBootStatus
+
+type pkg/cli/commands/secureboot.enforceResult
+  already_enforced bool
+  enroll pkg/cli/commands/secureboot.enrollResult omitempty
+
+type pkg/cli/commands/secureboot.enrollResult
+  dry_run bool
+  efivars_dir string
+  uki_path string
+  uki_verified bool
+  pk_subject string
+  kek_subject string
+  db_subject string
+  enrolled bool
+  enroll_order array of string
+  post_setup_mode bool
+  post_secure_boot bool
+  post_pk_present bool
+
+type pkg/uefi.SecureBootStatus
+  efivars_available bool
+  setup_mode bool
+  secure_boot bool
+  user_mode bool
+  pk pkg/uefi.SignatureDatabase
+  kek pkg/uefi.SignatureDatabase
+  db pkg/uefi.SignatureDatabase
+  dbx pkg/uefi.SignatureDatabase
+
+type pkg/uefi.SignatureDatabase
+  name string
+  present bool
+  certificates number
+  hashes number
+  other number
+  subjects array of string omitempty

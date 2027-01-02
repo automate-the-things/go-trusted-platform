@@ -53,7 +53,7 @@ func (r *recordingWG) Device(string) (*wgtypes.Device, error) { return nil, os.E
 func hubConfig() WireGuardHubConfig {
 	return WireGuardHubConfig{
 		Name: "wg-vpn0", KeyRef: "kms://platform/vpn/wireguard", ListenPort: 51820,
-		Addresses: []netip.Prefix{netip.MustParsePrefix("10.9.0.1/24")},
+		Addresses: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/24")},
 	}
 }
 
@@ -115,7 +115,7 @@ func TestWireGuardHub_UpKeysDeviceAndKeepsOnlyPublicKey(t *testing.T) {
 	if _, ok := link.(*vnl.Wireguard); !ok || link.Attrs().MTU != DefaultMTU {
 		t.Fatalf("link = %T mtu=%d", link, link.Attrs().MTU)
 	}
-	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "10.9.0.1/24" {
+	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "203.0.113.1/24" {
 		t.Fatalf("addresses = %v", nl.addrs["wg-vpn0"])
 	}
 	// A second Up is a no-op.
@@ -131,7 +131,7 @@ func TestWireGuardHub_UpReplacesAStaleHubDevice(t *testing.T) {
 	hub, nl, wg, _ := newTestHub(t)
 	stale := &vnl.Wireguard{LinkAttrs: vnl.LinkAttrs{Name: "wg-vpn0", MTU: 1280}}
 	nl.links["wg-vpn0"] = stale
-	nl.addrs["wg-vpn0"] = []vnl.Addr{{IPNet: prefixToIPNet(netip.MustParsePrefix("10.99.0.1/24"))}}
+	nl.addrs["wg-vpn0"] = []vnl.Addr{{IPNet: prefixToIPNet(netip.MustParsePrefix("198.51.100.1/24"))}}
 	if err := hub.Up(context.Background()); err != nil {
 		t.Fatalf("Up over a stale hub: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestWireGuardHub_UpReplacesAStaleHubDevice(t *testing.T) {
 	if link.Attrs().MTU != DefaultMTU {
 		t.Fatalf("mtu = %d", link.Attrs().MTU)
 	}
-	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "10.9.0.1/24" {
+	if len(nl.addrs["wg-vpn0"]) != 1 || nl.addrs["wg-vpn0"][0].IPNet.String() != "203.0.113.1/24" {
 		t.Fatalf("addresses = %v", nl.addrs["wg-vpn0"])
 	}
 	if len(wg.calls) != 1 || !wg.calls[0].ReplacePeers {
@@ -220,7 +220,7 @@ func TestWireGuardHub_SetAndRemovePeerTouchOnlyThatPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := peerPub(t)
-	lease := netip.MustParsePrefix("10.9.0.23/32")
+	lease := netip.MustParsePrefix("203.0.113.23/32")
 	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{lease}); err != nil {
 		t.Fatalf("SetPeer: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestWireGuardHub_SetAndRemovePeerTouchOnlyThatPeer(t *testing.T) {
 		t.Fatalf("SetPeer must not replace peers or rekey: %+v", set)
 	}
 	p := set.Peers[0]
-	if !bytes.Equal(p.PublicKey[:], pub) || !p.ReplaceAllowedIPs || p.Remove || len(p.AllowedIPs) != 1 || p.AllowedIPs[0].String() != "10.9.0.23/32" {
+	if !bytes.Equal(p.PublicKey[:], pub) || !p.ReplaceAllowedIPs || p.Remove || len(p.AllowedIPs) != 1 || p.AllowedIPs[0].String() != "203.0.113.23/32" {
 		t.Fatalf("peer = %+v", p)
 	}
 	if err := hub.RemovePeer(context.Background(), pub); err != nil {
@@ -249,7 +249,7 @@ func TestWireGuardHub_PeerValidation(t *testing.T) {
 	ctx := context.Background()
 	cases := map[string]func() error{
 		"short key": func() error {
-			return hub.SetPeer(ctx, []byte("short"), []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")})
+			return hub.SetPeer(ctx, []byte("short"), []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")})
 		},
 		"no allowed":      func() error { return hub.SetPeer(ctx, peerPub(t), nil) },
 		"invalid allowed": func() error { return hub.SetPeer(ctx, peerPub(t), []netip.Prefix{{}}) },
@@ -269,7 +269,7 @@ func TestWireGuardHub_PeerBeforeUpAndKernelRefusal(t *testing.T) {
 	hub, _, wg, _ := newTestHub(t)
 	pub := peerPub(t)
 	var notUp *ErrDeviceNotUp
-	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")}); !errors.As(err, &notUp) {
+	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")}); !errors.As(err, &notUp) {
 		t.Fatalf("SetPeer before Up = %v", err)
 	}
 	if err := hub.Up(context.Background()); err != nil {
@@ -277,7 +277,7 @@ func TestWireGuardHub_PeerBeforeUpAndKernelRefusal(t *testing.T) {
 	}
 	wg.err = errors.New("kernel says no")
 	var failed *ErrPeerConfigureFailed
-	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("10.9.0.2/32")}); !errors.As(err, &failed) {
+	if err := hub.SetPeer(context.Background(), pub, []netip.Prefix{netip.MustParsePrefix("203.0.113.2/32")}); !errors.As(err, &failed) {
 		t.Fatalf("SetPeer with kernel refusal = %v", err)
 	}
 	if err := hub.RemovePeer(context.Background(), pub); !errors.As(err, &failed) {

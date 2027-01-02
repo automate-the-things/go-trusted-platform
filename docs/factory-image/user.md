@@ -28,6 +28,26 @@ Three things to know before you start:
 3. **Hardware validation is your step.** The pipeline is exercised under
    emulation; booting a real Pi with a real TPM is the verification below.
 
+> **Partly built: the measurement manifest.** The SPEC row's
+> [acceptance](../SPEC.md#features) says every image carries a signed CoRIM of
+> the PCR values it determines, registered in the go-quicbaas
+> reference-values store. Manifest signing is opt-in: a Secure Boot build
+> run with `--manifest-key kms://<key>` (for example the tenant release key,
+> `kms://release-signer`, ruling 134; `make image-rpi
+> DISKIMAGE_MANIFEST_KEY=kms://<key>`) gets `<image>.corim` beside the image
+> (`bin/rpi.img.corim`), signed in the KMS (`--manifest-cert` names the key's
+> certificate on the platform CA when it is not the key's ID). With a key
+> named, the build reaches the platform and opens the key before it starts:
+> an unreachable platform or a bad key fails the build before anything is
+> assembled, and the earlier image is left as it was. Without a key the image
+> is measured but no manifest is signed, no platform is needed, and the build
+> reports why. An image with Secure Boot off is unmeasured and gets none.
+> Nothing is registered yet, so a node's quote is still checked against its
+> device profile's `PCRBaseline` table. The registration verbs need the
+> go-quicbaas SDK adoption (#906/#937); the platform pins v0.12.0-alpha. The
+> design is [architecture.md §8](architecture.md#8-measurement-manifest), and
+> the plan is [docs/plans/669.md](../plans/669.md).
+
 ## Prerequisites
 
 On the build host:

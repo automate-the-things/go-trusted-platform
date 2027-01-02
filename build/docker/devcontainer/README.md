@@ -239,7 +239,7 @@ The `docker-compose.yml` defines three services:
 
 ### Network
 
-All services are connected to `trusted-platform-net` bridge network (172.28.0.0/16) for inter-service communication.
+All services are connected to `trusted-platform-net` bridge network (198.18.28.0/24) for inter-service communication.
 
 ## Integration Test Structure
 

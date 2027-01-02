@@ -578,6 +578,52 @@ func (a *GRPCAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 	}, nil
 }
 
+// CreateInitialAdminInvitation calls TenantService.CreateInitialAdminInvitation
+// for the tenant with the given ID. A zero opts.ExpiresIn keeps the service's
+// default lifetime.
+func (a *GRPCAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	resp, err := a.client.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
+		TenantId:         tenantID,
+		Email:            opts.Email,
+		ExpiresInSeconds: int64(opts.ExpiresIn / time.Second),
+	})
+	if err != nil {
+		return nil, ErrGRPCCallFailed{Method: "CreateInitialAdminInvitation", Err: err}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrGRPCCallFailed{Method: "CreateInitialAdminInvitation", Err: errNoInvitation}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
+}
+
+// errNoInvitation is the error of a CreateInitialAdminInvitation answer that
+// carries no invitation.
+var errNoInvitation = errors.New("response carries no invitation")
+
+// pbToInvitationData converts a protobuf Invitation into the suite's
+// InvitationData; the status keeps its enum name, as the CLI prints it.
+func pbToInvitationData(pb *platformv1.Invitation) *InvitationData {
+	data := &InvitationData{
+		ID:          pb.GetId(),
+		Token:       pb.GetToken(),
+		TenantID:    pb.GetTenantId(),
+		Email:       pb.GetEmail(),
+		Role:        pb.GetRole(),
+		Status:      pb.GetStatus().String(),
+		InvitedByID: pb.GetInvitedById(),
+	}
+	if pb.GetExpiresAt() != nil {
+		data.ExpiresAt = pb.GetExpiresAt().AsTime()
+	}
+	if pb.GetCreatedAt() != nil {
+		data.CreatedAt = pb.GetCreatedAt().AsTime()
+	}
+	if pb.GetAcceptedAt() != nil {
+		data.AcceptedAt = pb.GetAcceptedAt().AsTime()
+	}
+	return data
+}
+
 // TenantBarrierStatus reports per-tenant barrier state.
 func (a *GRPCAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error) {
 	resp, err := a.client.GetTenantBarrierStatus(ctx, &platformv1.GetTenantBarrierStatusRequest{

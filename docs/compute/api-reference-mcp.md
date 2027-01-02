@@ -310,8 +310,8 @@ error class (#505); the message is the error text and `data` names the tool:
 
 | Code | Description |
 |------|-------------|
-| -32602 | Invalid argument (also an unknown tool) |
-| -32601 | Unimplemented (a container capability the runtime lacks) |
+| -32602 | Invalid argument |
+| -32601 | Method not found (`unknown tool: <name>`, answered before authorization); Unimplemented (a container capability the runtime lacks) |
 | -32001 / -32002 / -32003 | Authentication required / invalid token / permission denied |
 | -32004 | Service unavailable (no compute backend wired) |
 | -32005 | Not found |

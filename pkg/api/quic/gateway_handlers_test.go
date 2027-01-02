@@ -108,7 +108,6 @@ func newTestGatewayService() *testGatewayService {
 			NodeID:        "node-1",
 			Modes:         quicwire.GatewayModeOverlay | quicwire.GatewayModeEdge,
 			Tier:          "edge",
-			Reputation:    0.9,
 			UptimeSeconds: 3600,
 			Healthy:       true,
 			StartedAt:     now - 3600,

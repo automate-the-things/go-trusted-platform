@@ -15,8 +15,11 @@ package tenant
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -93,6 +96,83 @@ func printTenantDetails(printer *cli.Printer, t *sdktenant.Tenant) {
 		fmt.Println()
 		printStorageQuota(printer, t.StorageQuota)
 	}
+}
+
+// invitationDetail is the JSON and YAML shape of an invitation returned by
+// the owner-invitation path, field for field.
+type invitationDetail struct {
+	ID          uint64 `json:"id" yaml:"id"`
+	Token       string `json:"token" yaml:"token"`
+	TenantID    string `json:"tenant_id" yaml:"tenant_id"`
+	Email       string `json:"email" yaml:"email"`
+	Role        string `json:"role" yaml:"role"`
+	Status      string `json:"status" yaml:"status"`
+	ExpiresAt   string `json:"expires_at" yaml:"expires_at"`
+	CreatedAt   string `json:"created_at" yaml:"created_at"`
+	AcceptedAt  string `json:"accepted_at,omitempty" yaml:"accepted_at,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
+	InvitedByID uint64 `json:"invited_by_id" yaml:"invited_by_id"`
+}
+
+// formatTimestamp renders a proto timestamp as RFC 3339, or "" when unset.
+func formatTimestamp(ts *timestamppb.Timestamp) string {
+	if ts == nil {
+		return ""
+	}
+	return ts.AsTime().UTC().Format(time.RFC3339)
+}
+
+// toInvitationDetail converts the wire invitation; nil gives the zero value.
+func toInvitationDetail(inv *platformv1.Invitation) invitationDetail {
+	if inv == nil {
+		return invitationDetail{}
+	}
+	return invitationDetail{
+		ID:          inv.GetId(),
+		Token:       inv.GetToken(),
+		TenantID:    inv.GetTenantId(),
+		Email:       inv.GetEmail(),
+		Role:        inv.GetRole(),
+		Status:      inv.GetStatus().String(),
+		ExpiresAt:   formatTimestamp(inv.GetExpiresAt()),
+		CreatedAt:   formatTimestamp(inv.GetCreatedAt()),
+		AcceptedAt:  formatTimestamp(inv.GetAcceptedAt()),
+		UpdatedAt:   formatTimestamp(inv.GetUpdatedAt()),
+		InvitedByID: inv.GetInvitedById(),
+	}
+}
+
+// printInvitationDetails prints an invitation as key-value lines.
+// printInvitationDetails writes an invitation as key-value lines to w and
+// returns the first write error, so a caller never reports a token it failed
+// to deliver as printed.
+func printInvitationDetails(w io.Writer, inv *platformv1.Invitation) error {
+	d := toInvitationDetail(inv)
+	orNA := func(s string) string {
+		if s == "" {
+			return "N/A"
+		}
+		return s
+	}
+	rows := [][2]string{
+		{"Invitation ID", fmt.Sprintf("%d", d.ID)},
+		{"Tenant ID", d.TenantID},
+		{"Email", d.Email},
+		{"Role", d.Role},
+		{"Status", d.Status},
+		{"Expires At", orNA(d.ExpiresAt)},
+		{"Created At", orNA(d.CreatedAt)},
+		{"Updated At", orNA(d.UpdatedAt)},
+		{"Accepted At", orNA(d.AcceptedAt)},
+		{"Invited By ID", fmt.Sprintf("%d", d.InvitedByID)},
+		{"Token", d.Token},
+	}
+	for _, row := range rows {
+		if _, err := fmt.Fprintf(w, "%s: %s\n", row[0], row[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // printComputeQuota prints compute quota details from domain types.

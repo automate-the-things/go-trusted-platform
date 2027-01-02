@@ -184,3 +184,19 @@ func TestGetUserByEmail_FallbackFullPageWithoutTokenIsNotNotFound(t *testing.T) 
 	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
 	assert.Equal(t, []string{""}, users.listTokens)
 }
+
+// TestScanUsers_RepeatedPageTokenFailsClosed: a listing that ignores
+// PageToken and hands back the same token ends the scan unavailable instead
+// of re-reading the page for ever.
+func TestScanUsers_RepeatedPageTokenFailsClosed(t *testing.T) {
+	t.Parallel()
+	page := iamsdk.ListUsersResponse{
+		Users:      []iamsdk.User{{ID: "u1", Email: "a@example.com"}},
+		Pagination: iamsdk.PaginationInfo{NextPageToken: "p2", HasMore: true},
+	}
+	loop := &emailLookupUserClient{pages: map[string]iamsdk.ListUsersResponse{"": page, "p2": page}}
+	_, err := scanUsers(context.Background(), loop, "system", "op", "the email admin@example.com",
+		func(u *iamsdk.User) bool { return u.Email == "admin@example.com" })
+	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
+	assert.Equal(t, []string{"", "p2"}, loop.listTokens)
+}

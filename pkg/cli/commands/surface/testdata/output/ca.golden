@@ -1,0 +1,123 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/ca.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runBundle
+print sdk/go/services/ca.CAInfo
+print sdk/go/services/ca.CRL
+print sdk/go/services/ca.Certificate
+print sdk/go/services/ca.InstallResult
+print sdk/go/services/ca.IssueCertificateResult
+print sdk/go/services/ca.ListCertificatesResult
+print sdk/go/services/ca.RenewCertificateResult
+print sdk/go/services/ca.RevokeCertificateResult
+print sdk/go/services/ca.UninstallResult
+print sdk/go/services/ca.VerifyCertificateResult
+
+result map literal in runBundle: {success bool, output string, cert_count number}
+result sdk/go/services/ca.CAInfo: sdk/go/services/ca.CAInfo
+result sdk/go/services/ca.CRL: sdk/go/services/ca.CRL
+result sdk/go/services/ca.Certificate: sdk/go/services/ca.Certificate
+result sdk/go/services/ca.InstallResult: sdk/go/services/ca.InstallResult
+result sdk/go/services/ca.IssueCertificateResult: sdk/go/services/ca.IssueCertificateResult
+result sdk/go/services/ca.ListCertificatesResult: sdk/go/services/ca.ListCertificatesResult
+result sdk/go/services/ca.RenewCertificateResult: sdk/go/services/ca.RenewCertificateResult
+result sdk/go/services/ca.RevokeCertificateResult: sdk/go/services/ca.RevokeCertificateResult
+result sdk/go/services/ca.UninstallResult: sdk/go/services/ca.UninstallResult
+result sdk/go/services/ca.VerifyCertificateResult: sdk/go/services/ca.VerifyCertificateResult
+
+type sdk/go/services/ca.CAInfo
+  is_initialized bool
+  common_name string
+  is_intermediate bool
+  default_algorithm string
+  default_validity_days number
+  root_cert sdk/go/services/ca.CertificateSummary omitempty
+  intermediates array of sdk/go/services/ca.CertificateSummary omitempty
+  key_stores array of sdk/go/services/ca.KeyStoreInfo omitempty
+
+type sdk/go/services/ca.CRL
+  last_update string(time)
+  next_update string(time)
+  revoked_count number
+  revoked_certs array of sdk/go/services/ca.RevokedCertEntry omitempty
+  data string(base64) omitempty
+
+type sdk/go/services/ca.Certificate
+  serial string
+  subject sdk/go/services/ca.Subject omitempty
+  issuer string
+  not_before string(time)
+  not_after string(time)
+  status string
+  key_algorithm string
+  signature_algorithm string
+  is_ca bool
+  fingerprint_sha256 string omitempty
+  sans sdk/go/services/ca.SubjectAlternativeNames omitempty
+  pem string(base64) omitempty
+  der string(base64) omitempty
+
+type sdk/go/services/ca.CertificateSummary
+  serial string
+  common_name string
+  issuer string
+  not_before string(time)
+  not_after string(time)
+  status string
+  key_algorithm string
+
+type sdk/go/services/ca.InstallResult
+  CertificatesInstalled number
+  InstallPath string
+  Message string
+
+type sdk/go/services/ca.IssueCertificateResult
+  certificate sdk/go/services/ca.Certificate omitempty
+
+type sdk/go/services/ca.KeyStoreInfo
+  type string
+  available bool
+  capabilities array of string omitempty
+
+type sdk/go/services/ca.ListCertificatesResult
+  certificates array of sdk/go/services/ca.CertificateSummary
+  page number
+  total_pages number
+  total_items number
+
+type sdk/go/services/ca.RenewCertificateResult
+  new_certificate sdk/go/services/ca.Certificate omitempty
+
+type sdk/go/services/ca.RevokeCertificateResult
+  serial string
+  reason string
+  revoked_at string(time)
+  success bool
+  message string omitempty
+
+type sdk/go/services/ca.RevokedCertEntry
+  serial string
+  revocation_time string(time)
+  reason string
+
+type sdk/go/services/ca.Subject
+  common_name string
+  organization string omitempty
+
+type sdk/go/services/ca.SubjectAlternativeNames
+  dns_names array of string omitempty
+  ip_addresses array of string omitempty
+  email_addresses array of string omitempty
+
+type sdk/go/services/ca.UninstallResult
+  CertificatesRemoved number
+  Message string
+
+type sdk/go/services/ca.VerifyCertificateResult
+  valid bool
+  revoked bool
+  chain array of string omitempty
+  errors array of string omitempty
+  warnings array of string omitempty

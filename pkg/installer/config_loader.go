@@ -14,7 +14,6 @@
 package installer
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
@@ -40,7 +39,7 @@ func LoadInstallConfig(path string) (*Config, error) {
 
 	// Validate version
 	if yamlConfig.Version != ConfigVersion {
-		return nil, &MessageError{Msg: fmt.Sprintf("unsupported config version: %s (expected %s)", yamlConfig.Version, ConfigVersion)}
+		return nil, &ErrUnsupportedConfigVersion{Found: yamlConfig.Version, Want: ConfigVersion}
 	}
 
 	// Convert to internal Config structure

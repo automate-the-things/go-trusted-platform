@@ -15,7 +15,6 @@ package iso
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -139,7 +138,7 @@ func newUKICustomizer(t *testing.T, isoDir string) *Customizer {
 // writeStubAPK writes the systemd-efistub package a mirror supplies into the
 // media's prefetch directory, carrying stub at the x86_64 stub path: well
 // formed, and listed in the APKINDEX beside it at its true version, size and
-// control checksum.
+// (outside a FIPS build) control checksum.
 func writeStubAPK(t *testing.T, isoDir string, stub []byte) string {
 	t.Helper()
 	data := apkSegment(t, "usr/lib/systemd/boot/efi/linuxx64.efi.stub", string(stub))
@@ -149,8 +148,18 @@ func writeStubAPK(t *testing.T, isoDir string, stub []byte) string {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	apk := filepath.Join(dir, "systemd-efistub-257.6-r0.apk")
 	require.NoError(t, os.WriteFile(apk, append(append([]byte{}, control...), data...), 0o644))
-	sum := sha1.Sum(control)
-	entry := fmt.Sprintf("P:systemd-efistub\nV:257.6-r0\nA:x86_64\nS:%d\nC:Q1%s\n", len(control)+len(data), base64.StdEncoding.EncodeToString(sum[:]))
+	entry := fmt.Sprintf("P:systemd-efistub\nV:257.6-r0\nA:x86_64\nS:%d\n", len(control)+len(data))
+	// The control checksum is the APKINDEX Q1 field, base64(SHA-1). A FIPS
+	// build refuses to compute it (apk_checksum_fips.go), so there the entry
+	// carries no C: field; the package is still on the media for the build
+	// to refuse.
+	h, err := newAPKChecksumHasher()
+	if err == nil {
+		_, _ = h.Write(control)
+		entry += "C:Q1" + base64.StdEncoding.EncodeToString(h.Sum(nil)) + "\n"
+	} else {
+		require.True(t, isFIPSChecksumRefusal(err), "%v", err)
+	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "APKINDEX.tar.gz"), gzipTar(t, map[string]string{"APKINDEX": entry + "\n"}), 0o644))
 	return apk
 }

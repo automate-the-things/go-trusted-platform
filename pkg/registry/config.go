@@ -14,8 +14,15 @@
 package registry
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // RegistryConfig holds configuration for the trusted container registry
@@ -68,9 +75,6 @@ type TLSConfig struct {
 	// ClientAuth specifies the TLS client authentication policy
 	ClientAuth tls.ClientAuthType `yaml:"client_auth" json:"client_auth"`
 
-	// MinVersion is the minimum TLS version (e.g., tls.VersionTLS12)
-	MinVersion uint16 `yaml:"min_version" json:"min_version"`
-
 	// CipherSuites is the list of allowed cipher suites
 	CipherSuites []uint16 `yaml:"cipher_suites" json:"cipher_suites"`
 }
@@ -84,8 +88,11 @@ type RegistryAttestationConfig struct {
 	// Clients must have matching PCR values to access the registry
 	RequiredPCRs map[int][]byte `yaml:"required_pcrs" json:"required_pcrs"`
 
-	// AllowedAIKs is a list of allowed Attestation Identity Key fingerprints
-	// If empty, any valid AIK is accepted
+	// AllowedAIKs enrolls the Attestation Identity Keys the registry trusts,
+	// each as the hex SHA-256 of its canonical PKIX (DER) public key, as
+	// `openssl pkey -pubin -in aik.pem -outform DER | sha256sum` prints it
+	// from the trusted public key. VerifyClient accepts a quote only under an enrolled AIK: if
+	// empty, no client verifies.
 	AllowedAIKs []string `yaml:"allowed_aiks" json:"allowed_aiks"`
 
 	// AttestationPolicy is the OPA policy path for attestation evaluation
@@ -174,14 +181,51 @@ func DefaultTLSConfig() TLSConfig {
 	return TLSConfig{
 		Enabled:    true,
 		ClientAuth: tls.RequireAndVerifyClientCert,
-		MinVersion: tls.VersionTLS12,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-		},
 	}
+}
+
+// removedTLSKeys are the keys the tls section no longer has, each with the
+// reason it went. A file that still names one is refused with the key named,
+// never read as if the key were absent.
+var removedTLSKeys = map[string]string{
+	"min_version": "removed: the registry speaks TLS 1.3 only and has no version setting",
+}
+
+// refuseRemovedTLSKey returns ErrInvalidConfig naming key when the tls
+// section no longer has it.
+func refuseRemovedTLSKey(key string) error {
+	if reason, ok := removedTLSKeys[key]; ok {
+		return ErrInvalidConfig{Field: "tls." + key, Reason: reason}
+	}
+	return nil
+}
+
+// UnmarshalYAML decodes the tls section and refuses a removed key by name.
+func (c *TLSConfig) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if err := refuseRemovedTLSKey(node.Content[i].Value); err != nil {
+				return err
+			}
+		}
+	}
+	type plain TLSConfig
+	return node.Decode((*plain)(c))
+}
+
+// UnmarshalJSON decodes the tls section and refuses a removed key by name.
+func (c *TLSConfig) UnmarshalJSON(data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := jsonDecoder()(data, &keys); err != nil {
+		return err
+	}
+	for key := range keys {
+		if err := refuseRemovedTLSKey(key); err != nil {
+			return err
+		}
+	}
+	type plain TLSConfig
+	return jsonDecoder()(data, (*plain)(c))
 }
 
 // DefaultAttestationConfig returns a RegistryAttestationConfig with sensible defaults
@@ -279,15 +323,15 @@ func (c *TLSConfig) Validate() error {
 		return ErrInvalidConfig{Field: "tls.key_file", Reason: "cannot be empty when TLS is enabled"}
 	}
 
-	if c.MinVersion < tls.VersionTLS12 {
-		return ErrInvalidConfig{Field: "tls.min_version", Reason: "minimum TLS version must be TLS 1.2 or higher"}
-	}
-
 	return nil
 }
 
 // Validate checks if the attestation configuration is valid
 func (c *RegistryAttestationConfig) Validate() error {
+	if err := validateAllowedAIKs(c.AllowedAIKs); err != nil {
+		return err
+	}
+
 	if !c.RequireAttestation {
 		return nil
 	}
@@ -305,6 +349,38 @@ func (c *RegistryAttestationConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// validateAllowedAIKs refuses an allowed_aiks entry that is not an AIK
+// fingerprint VerifyClient can match: 64 hex characters, the SHA-256 of the
+// AIK's canonical public key. An entry of an earlier enrollment form (such
+// as the 32-character prefix) would load and then refuse every client, so
+// it fails construction and names the field and the re-enrollment.
+func validateAllowedAIKs(aiks []string) error {
+	_, err := normalizeAIKFingerprints("attestation.allowed_aiks", aiks)
+	return err
+}
+
+// normalizeAIKFingerprints returns the enrolled AIK fingerprints trimmed and
+// lowercased, the form aikFingerprint produces, or an ErrInvalidConfig
+// naming field when an entry is not 64 hex characters. The error gives the
+// entry's index and length, never its text: a PEM or secret pasted into the
+// field by mistake stays out of the logs.
+func normalizeAIKFingerprints(field string, aiks []string) ([]string, error) {
+	normalized := make([]string, 0, len(aiks))
+	for i, aik := range aiks {
+		entry := strings.ToLower(strings.TrimSpace(aik))
+		if _, err := hex.DecodeString(entry); err != nil || len(entry) != 2*sha256.Size {
+			return nil, ErrInvalidConfig{
+				Field: field,
+				Reason: fmt.Sprintf("entry %d (%d characters) is not a SHA-256 AIK fingerprint (64 hex characters): "+
+					"re-enroll it from the trusted AIK public key "+
+					"(openssl pkey -pubin -in aik.pem -outform DER | sha256sum)", i, len(aik)),
+			}
+		}
+		normalized = append(normalized, entry)
+	}
+	return normalized, nil
 }
 
 // Validate checks if the storage configuration is valid

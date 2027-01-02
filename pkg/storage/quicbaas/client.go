@@ -304,10 +304,12 @@ func (c *Client) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// Close SDK client
+	// Close the SDK client. A close that fails leaves the client started
+	// and returns the error, so the caller keeps it and a later Stop tries
+	// the close again (#3466).
 	if c.sdk != nil {
 		if err := c.sdk.Close(); err != nil {
-			c.logger.Warn("QuicBaaS SDK close error", "error", err)
+			return fmt.Errorf("close QuicBaaS SDK client: %w", err)
 		}
 	}
 

@@ -6,6 +6,10 @@
 #   release-assets.sh names <version>          the asset file names, one a line
 #   release-assets.sh build <version> <dir>    builds every asset into <dir>
 #                                              (absent or empty) and checks it
+#   release-assets.sh check <version> <dir>    checks <dir> holds the release:
+#                                              the named assets, the checksums,
+#                                              every Go binary built with
+#                                              -trimpath and -buildvcs=false
 #   release-assets.sh integrity <file>         the npm integrity of a tarball
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
@@ -180,10 +184,22 @@ build() {
   check "$v" "$out"
 }
 
+# A Go binary is built as the release must be (reproducible-builds): with
+# -trimpath, so no build path is in it, and with -buildvcs=false, so no VCS
+# stamp (the checkout's state and time) is in it. Go records the first as
+# "build -trimpath=true" and the second as the absence of every "build vcs"
+# setting.
+check_go_binary() {
+  local f=$1 info
+  info=$(go version -m "$f") || die "go version -m cannot read $f"
+  [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$f was built without -trimpath"
+  [[ $info != *$'\tbuild\tvcs'* ]] || die "$f carries a VCS stamp: it was built without -buildvcs=false"
+}
+
 # The directory holds exactly the named assets, none empty, every
-# checksum matching.
+# checksum matching, every Go binary built reproducibly.
 check() {
-  local v=$1 out=$2 f
+  local v=$1 out=$2 b a f
   if ! diff <(names "$v" | LC_ALL=C sort) <(cd "$out" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort) >&2; then
     die "$out holds other files than the release names"
   fi
@@ -191,6 +207,11 @@ check() {
     [ -s "$out/$f" ] || die "$f is empty"
     case $f in *.sha256) (cd "$out" && sha256sum --quiet -c "$f") || die "$f does not match" ;; esac
   done < <(names "$v")
+  for b in "${BINARIES[@]}"; do
+    for a in "${ARCHES[@]}"; do
+      check_go_binary "$out/$b-$v-linux-$a"
+    done
+  done
   names "$v"
 }
 
@@ -256,8 +277,13 @@ case $cmd in
     [ -n "${2:-}" ] || die "usage: release-assets.sh build <version> <dir>"
     build "$1" "$2"
     ;;
+  check)
+    check_version "${1:-}"
+    [ -d "${2:-}" ] || die "usage: release-assets.sh check <version> <dir>"
+    check "$1" "$2"
+    ;;
   integrity) integrity "${1:-}" ;;
   push-images) check_version "${1:-}"; push_images "$1" ;;
   it-keys) it_keys "${1:-}" ;;
-  *) die "usage: release-assets.sh names|build|push-images <version> [<dir>] | integrity <file> | it-keys <file>" ;;
+  *) die "usage: release-assets.sh names|build|check|push-images <version> [<dir>] | integrity <file> | it-keys <file>" ;;
 esac

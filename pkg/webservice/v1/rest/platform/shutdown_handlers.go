@@ -27,6 +27,14 @@ type Shutdowner interface {
 	Shutdown(ctx context.Context, req *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error)
 }
 
+// ShutdownValidator is an optional interface a Shutdowner implements when
+// it cannot honour every ShutdownRequest option. The handler calls
+// ValidateShutdown before it writes the 202, and answers 400 with the
+// error instead of starting a shutdown it would not perform as asked.
+type ShutdownValidator interface {
+	ValidateShutdown(req *platformv1.ShutdownRequest) error
+}
+
 // ErrShutdownUnavailable is returned when POST /platform/shutdown is hit
 // on a node whose daemon was not wired into the REST router.
 type ErrShutdownUnavailable struct{}
@@ -42,7 +50,9 @@ func (h *PlatformHandlers) SetShutdowner(s Shutdowner) {
 
 // Shutdown handles POST /api/v1/platform/shutdown. The body is an
 // optional ShutdownRequest ({graceful, timeoutSeconds}); an empty body
-// asks for a graceful shutdown. The 202 reply is written before the
+// asks for a graceful shutdown. When the Shutdowner is a
+// ShutdownValidator, options it cannot honour get 400 and no shutdown
+// starts. The 202 reply is written before the
 // daemon's Shutdown runs, because Shutdown can stop the listener that
 // would carry the reply.
 func (h *PlatformHandlers) Shutdown(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +64,12 @@ func (h *PlatformHandlers) Shutdown(w http.ResponseWriter, r *http.Request) {
 	if err := protorest.DecodeRequest(r, req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
+	}
+	if v, ok := h.shutdowner.(ShutdownValidator); ok {
+		if err := v.ValidateShutdown(req); err != nil {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
 	}
 	protorest.WriteSuccessStatus(w, r, h.respWriter, http.StatusAccepted, &platformv1.ShutdownResponse{
 		Status: &platformv1.Status{Success: true, Message: "shutdown started"},

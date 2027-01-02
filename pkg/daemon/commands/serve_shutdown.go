@@ -12,8 +12,36 @@ import (
 // serveShutdowner answers POST /platform/shutdown in the serve command by
 // signalling the serve loop, so the HTTP server, the Noise server and the
 // daemon stop through the same coordinated path as on SIGTERM. That stop
-// is always graceful: the request's Force and timeout are not used here.
+// is always graceful with the serve loop's own timeout, so a request for a
+// forced or timed stop is refused by ValidateShutdown before any 202.
 type serveShutdowner struct{ sig chan<- os.Signal }
+
+// ErrUnsupportedShutdownOption is returned for a ShutdownRequest option
+// the serve loop cannot honour: a forced (graceful: false) or timed stop.
+type ErrUnsupportedShutdownOption struct {
+	Option string
+}
+
+func (e ErrUnsupportedShutdownOption) Error() string {
+	return "shutdown option " + e.Option + " is not supported: the serve loop always stops gracefully with its own timeout"
+}
+
+// ValidateShutdown refuses graceful: false and a non-zero timeoutSeconds,
+// which the signal-driven stop cannot honour.
+func (s serveShutdowner) ValidateShutdown(req *platformv1.ShutdownRequest) error {
+	if req == nil {
+		return nil
+	}
+	if !req.GetGraceful() {
+		return ErrUnsupportedShutdownOption{Option: "graceful=false"}
+	}
+	if req.GetTimeoutSeconds() != 0 {
+		return ErrUnsupportedShutdownOption{Option: "timeoutSeconds"}
+	}
+	return nil
+}
+
+var _ platformrest.ShutdownValidator = serveShutdowner{}
 
 // Shutdown sends SIGTERM on the serve loop's signal channel without
 // blocking; when a stop is already pending it answers success as well.

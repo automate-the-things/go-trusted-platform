@@ -33,14 +33,11 @@ type recordingDaemon struct {
 
 	err error
 
-	getConfig      *platformv1.GetConfigRequest
-	updateConfig   *platformv1.UpdateConfigRequest
-	reloaded       bool
-	startService   *platformv1.StartServiceRequest
-	stopService    *platformv1.StopServiceRequest
-	restartService *platformv1.RestartServiceRequest
-	serviceStatus  *platformv1.GetServiceStatusRequest
-	health         *platformv1.GetHealthRequest
+	getConfig     *platformv1.GetConfigRequest
+	updateConfig  *platformv1.UpdateConfigRequest
+	reloaded      bool
+	serviceStatus *platformv1.GetServiceStatusRequest
+	health        *platformv1.GetHealthRequest
 }
 
 func (d *recordingDaemon) GetConfig(_ context.Context, req *platformv1.GetConfigRequest) (*platformv1.GetConfigResponse, error) {
@@ -74,30 +71,6 @@ func (d *recordingDaemon) ListServices(_ context.Context, _ *platformv1.ListServ
 		return nil, d.err
 	}
 	return &platformv1.ListServicesResponse{Services: []*platformv1.ServiceInfo{testServiceInfo()}}, nil
-}
-
-func (d *recordingDaemon) StartService(_ context.Context, req *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	d.startService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.StartServiceResponse{Service: testServiceInfo()}, nil
-}
-
-func (d *recordingDaemon) StopService(_ context.Context, req *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	d.stopService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.StopServiceResponse{}, nil
-}
-
-func (d *recordingDaemon) RestartService(_ context.Context, req *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	d.restartService = req
-	if d.err != nil {
-		return nil, d.err
-	}
-	return &platformv1.RestartServiceResponse{Service: testServiceInfo()}, nil
 }
 
 func (d *recordingDaemon) GetServiceStatus(_ context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
@@ -263,39 +236,6 @@ func daemonCommandCases() []daemonCommandCase {
 			format: cli.OutputFormatJSON, wantOut: "tpm-service",
 		},
 		{
-			name: "service start table", newCmd: NewServiceCommand, args: []string{"start", "tpm"},
-			format: cli.OutputFormatTable, wantOut: "Service tpm started successfully",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.startService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_TPM, d.startService.GetService())
-			},
-		},
-		{
-			name: "service start json", newCmd: NewServiceCommand, args: []string{"start", "tpm"},
-			format: cli.OutputFormatJSON, wantOut: `"action": "start"`,
-		},
-		{
-			name: "service stop forwards force and timeout", newCmd: NewServiceCommand,
-			args:   []string{"stop", "dns", "--force", "--timeout", "7"},
-			format: cli.OutputFormatTable, wantOut: "Service dns stopped successfully",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.stopService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_DNS, d.stopService.GetService())
-				assert.True(t, d.stopService.GetForce())
-				assert.Equal(t, uint32(7), d.stopService.GetTimeoutSeconds())
-			},
-		},
-		{
-			name: "service restart forwards timeout", newCmd: NewServiceCommand,
-			args:   []string{"restart", "sdn", "--timeout", "9"},
-			format: cli.OutputFormatYAML, wantOut: "action: restart",
-			check: func(t *testing.T, d *recordingDaemon) {
-				require.NotNil(t, d.restartService)
-				assert.Equal(t, platformv1.ServiceType_SERVICE_TYPE_SDN, d.restartService.GetService())
-				assert.Equal(t, uint32(9), d.restartService.GetTimeoutSeconds())
-			},
-		},
-		{
 			name: "service status table", newCmd: NewServiceCommand, args: []string{"status", "tpm"},
 			format: cli.OutputFormatTable, wantOut: "4.5.6",
 			check: func(t *testing.T, d *recordingDaemon) {
@@ -420,15 +360,15 @@ func TestConfigSet_RejectsAPairWithoutEquals(t *testing.T) {
 	assert.Nil(t, d.updateConfig, "nothing is sent when a pair is malformed")
 }
 
-func TestServiceStart_RejectsAnUnknownServiceType(t *testing.T) {
+func TestServiceStatus_RejectsAnUnknownServiceType(t *testing.T) {
 	d := &recordingDaemon{}
 	getFlags, _ := embeddedDaemonFlags(d, cli.OutputFormatTable)
 
-	_, err := runCommand(t, NewServiceCommand(getFlags), "start", "no-such-service")
+	_, err := runCommand(t, NewServiceCommand(getFlags), "status", "no-such-service")
 
 	var unknown *daemonsvc.ErrUnknownServiceType
 	require.ErrorAs(t, err, &unknown)
-	assert.Nil(t, d.startService, "nothing is sent for an unknown service type")
+	assert.Nil(t, d.serviceStatus, "nothing is sent for an unknown service type")
 }
 
 func TestVersion_ClientOnlyNeedsNoDaemon(t *testing.T) {

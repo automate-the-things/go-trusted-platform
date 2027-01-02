@@ -132,7 +132,6 @@ packet path, the section shape and the follow-up issues are in
 | Control-plane liaison | `pkg/sdn/gateway/controlplane/` | State reporting and desired-config fetch |
 | Gateway state | `pkg/sdn/gateway/state/` | |
 | Zone service | `pkg/sdn/gateway/zone_service.go` | Network zones at the edge |
-| P2P discovery | `pkg/sdn/gateway/p2p/` | **Build-tag gated (`platform_p2p`)**; the P2P trusted network is planned, not implemented |
 | Proxy service adapter | `pkg/sdn/gateway/proxysvc/` | |
 | **The trusted reverse proxy** | `pkg/proxy/` | Its own package: `authchain.go`, `attestation.go`, `tokenauth.go`, `policy.go`, `balancer.go`, `router.go`, `listener.go`, `handler.go`, `identity.go`, `audit.go`, `metrics.go`, `transport.go`, `config.go`, `deps.go`, `errors.go`, `proxy.go`, `proto.go` |
 | Binary | `cmd/gatewayd/main.go` | |
@@ -613,9 +612,9 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 
 - **It does not serve the composed platform SDK.** Gateways terminate and route.
 - **It does not decide token authorization.** It validates broker tokens offline.
-- **It does not implement the P2P trusted network.** `pkg/sdn/gateway/p2p/` is
-  libp2p peer discovery behind the `platform_p2p` build tag, which the
-  `p2p-legacy-removal` row removes. The network plan is
+- **It does not implement the P2P trusted network.** The
+  unwired libp2p peer discovery the gateway once carried was removed by the
+  `p2p-legacy-removal` row. The network plan is
   [docs/p2p/](../p2p/README.md), with no implementation yet; its anycast
   ingress is the `anycast-ingress` row.
 - **It does not own the port authentication state machine.** That is SDN —
