@@ -412,16 +412,28 @@ func TestGate_CeremonyOnlyForThePINThatSealedTheNode(t *testing.T) {
 	reply := h.openInit(ctx, &rest.BarrierInitRequest{UserPIN: pin})
 	leave()
 	require.ErrorIs(t, receive(t, reply).err, context.Canceled)
+	// The caller sees its own cancellation before the gate does.
+	require.Eventually(t, func() bool {
+		if !h.gate.initBusy.TryLock() {
+			return false
+		}
+		h.gate.initBusy.Unlock()
+		return true
+	}, gateWait, 10*time.Millisecond, "the gate still serves the caller that left")
 
 	issuer, backend := issuingInitService()
 	finished := make(chan error, 1)
 	go func() { finished <- h.gate.finish(t.Context(), issuer, nothingToComplete) }()
+	receive(t, h.gate.issuerReady)
 
-	var other gateReply
-	require.Eventually(t, func() bool { // the first request may still be ending
-		other = h.request(t.Context(), http.MethodPost, "/init", &rest.BarrierInitRequest{UserPIN: rand.Text()})
-		return other.code == http.StatusForbidden
-	}, gateWait, 50*time.Millisecond, "last answer %+v", &other)
+	// A caller that left gets no ceremony, although the issuer is ready. The
+	// gate could pick either, so one try proves nothing.
+	for range 50 {
+		_, err := nodeGateInit{h.gate}.Initialize(ctx, &rest.BarrierInitRequest{UserPIN: pin})
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	other := h.request(t.Context(), http.MethodPost, "/init", &rest.BarrierInitRequest{UserPIN: rand.Text()})
+	assert.Equal(t, http.StatusForbidden, other.code, other.body)
 	assert.Zero(t, backend.called)
 	same := h.request(t.Context(), http.MethodPost, "/init", &rest.BarrierInitRequest{UserPIN: pin})
 	assert.Equal(t, http.StatusOK, same.code, same.body)

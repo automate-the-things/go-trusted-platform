@@ -380,6 +380,11 @@ func (i nodeGateInit) Initialize(ctx context.Context, req *rest.BarrierInitReque
 	if g.issuer == nil {
 		return nil, errNodeAlreadySetUp
 	}
+	// The bundle is issued once: a caller that left while the issuer became
+	// ready does not use it up.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	resp, err := g.issuer.Initialize(ctx, req)
 	if err != nil {
 		return nil, err
