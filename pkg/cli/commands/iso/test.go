@@ -812,8 +812,9 @@ type bootVM interface {
 
 // waitForBoot ends the boot test. With expect set, the test passes when
 // the milestone appears in the serial console log and the VM is then
-// stopped: an installed node never powers off by itself. Without it, the
-// test ends when the guest powers off. A run still going at the deadline
+// stopped: an installed node never powers off by itself. A VM that exits
+// without having printed the milestone fails the test at once. Without expect,
+// the test ends when the guest powers off. A run still going at the deadline
 // is reported as such, so bootError names it ErrBootTimeout.
 func waitForBoot(ctx context.Context, logger *logging.Logger, vm bootVM, serialLog, expect string) error {
 	if expect == "" {
@@ -829,9 +830,11 @@ func waitForBoot(ctx context.Context, logger *logging.Logger, vm bootVM, serialL
 	}
 
 	logger.Info("VM started; waiting for the milestone", "expect", expect, "serial_log", serialLog)
-	waitErr := harness.WaitForSerial(ctx, serialLog, expect)
-	if err := vm.Stop(); err != nil {
-		logger.Warn("failed to stop the VM", "error", err)
+	exited, waitErr := waitForMilestone(ctx, vm, serialLog, expect)
+	if !exited {
+		if err := vm.Stop(); err != nil {
+			logger.Warn("failed to stop the VM", "error", err)
+		}
 	}
 	if waitErr == nil {
 		logger.Info("Milestone reached", "expect", expect)
@@ -841,6 +844,45 @@ func waitForBoot(ctx context.Context, logger *logging.Logger, vm bootVM, serialL
 		return err
 	}
 	return &WrappedError{Msg: "waiting for " + strconv.Quote(expect), Err: waitErr}
+}
+
+// waitForMilestone waits until expect is in the serial console log or the VM
+// has exited, and reports which of the two ended the wait. An exit is an error
+// unless the guest printed the milestone first.
+func waitForMilestone(ctx context.Context, vm bootVM, serialLog, expect string) (exited bool, err error) {
+	if milestoneSeen(serialLog, expect) {
+		return false, nil
+	}
+
+	exit := make(chan error, 1)
+	go func() { exit <- vm.Wait() }()
+
+	serialCtx, stopSerial := context.WithCancel(ctx)
+	defer stopSerial()
+	serial := make(chan error, 1)
+	go func() { serial <- harness.WaitForSerial(serialCtx, serialLog, expect) }()
+
+	select {
+	case err := <-serial:
+		return false, err
+	case err := <-exit:
+		// The guest may have printed it after the last read of the log.
+		if milestoneSeen(serialLog, expect) {
+			return true, nil
+		}
+		if err == nil {
+			return true, &MessageError{Msg: "the VM exited before the milestone appeared"}
+		}
+		return true, &WrappedError{Msg: "the VM exited before the milestone appeared", Err: err}
+	}
+}
+
+// milestoneSeen reads the serial console log once and reports whether expect
+// is in it: under a cancelled context WaitForSerial does not wait.
+func milestoneSeen(serialLog, expect string) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return harness.WaitForSerial(ctx, serialLog, expect) == nil
 }
 
 // copyTestFile copies a file from src to dst

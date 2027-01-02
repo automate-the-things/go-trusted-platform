@@ -9,9 +9,14 @@
 package iso
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // TestAPKChecksumRefusedUnderFIPS pins the one FIPS gate in this repository
@@ -37,6 +42,25 @@ func TestAPKChecksumRefusedUnderFIPS(t *testing.T) {
 	}
 	if typed.Error() == "" {
 		t.Error("the typed error must explain why prefetch is unavailable")
+	}
+}
+
+// TestGenerateAPKINDEXRefusedUnderFIPS: the refusal ends the index before its
+// file is created, so no index stands beside the packages.
+func TestGenerateAPKINDEXRefusedUnderFIPS(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "busybox-1.0-r0.apk"), []byte("package"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := NewPreFetchBuilder(&PreFetchConfig{Version: "3.22", Architecture: "x86_64", WorkDir: t.TempDir()}, logging.DefaultLogger())
+
+	err := b.GenerateAPKINDEX(context.Background(), dir)
+
+	if !errors.Is(err, ErrFIPSAPKChecksumUnavailable{}) {
+		t.Fatalf("expected ErrFIPSAPKChecksumUnavailable, got %T: %v", err, err)
+	}
+	if got := dirEntries(t, dir); len(got) != 1 || got[0] != "busybox-1.0-r0.apk" {
+		t.Errorf("a refused index must leave only the package, got %v", got)
 	}
 }
 

@@ -222,16 +222,16 @@ func (e ErrDurationNotWholeSeconds) Error() string {
 	return fmt.Sprintf("MCP carries %s in whole seconds; %dns is not a whole number of seconds", e.Field, e.Nanos)
 }
 
-// ErrDurationClearNotSupported indicates an update that sets a duration to
-// zero. The MCP pool update reads a zero duration as "keep", so the clear
-// cannot be expressed.
+// ErrDurationClearNotSupported indicates a pool update with a negative
+// duration other than the -1 that keeps the pool's value. A duration of 0 is
+// sent, and the MCP pool update stores it.
 type ErrDurationClearNotSupported struct {
 	Field string
 }
 
 // Error implements the error interface.
 func (e ErrDurationClearNotSupported) Error() string {
-	return fmt.Sprintf("MCP cannot set %s to zero: the MCP pool update keeps a zero duration (send -1 to keep it)", e.Field)
+	return fmt.Sprintf("MCP cannot set %s to a negative duration (send 0 to clear it, -1 to keep it)", e.Field)
 }
 
 // ErrValueOutOfRange indicates a request value wider than the MCP tool's

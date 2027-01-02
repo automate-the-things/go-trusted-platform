@@ -15,7 +15,10 @@ package rest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -50,17 +53,26 @@ func init() {
 	)
 	policyName := pathParam{placeholder: "{id}", field: "policy_name"}
 
-	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] =
-		tenantItemRoute(policies, http.MethodPost)
+	// The server creates a policy of any non-empty name, and one that no path
+	// can carry could not be read or deleted over REST.
+	createPolicy := tenantItemRoute(policies, http.MethodPost)
+	createPolicy.checkRequest = checkCreateIAMPolicy
+	templatedRouteTable[platformv1.PlatformIAMService_CreatePolicy_FullMethodName] = createPolicy
 	listPolicies := tenantItemRoute(policies, http.MethodGet)
 	listPolicies.queryParams = iamPageParams
 	templatedRouteTable[platformv1.PlatformIAMService_ListPolicies_FullMethodName] = listPolicies
-	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodGet, policyName)
-	templatedRouteTable[platformv1.PlatformIAMService_UpdatePolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodPut, policyName)
-	templatedRouteTable[platformv1.PlatformIAMService_DeletePolicy_FullMethodName] =
-		tenantItemRoute(policy, http.MethodDelete, policyName)
+	getPolicy := tenantItemRoute(policy, http.MethodGet, policyName)
+	getPolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_GetPolicy_FullMethodName,
+		policyName.field, (*platformv1.GetIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_GetPolicy_FullMethodName] = getPolicy
+	updatePolicy := tenantItemRoute(policy, http.MethodPut, policyName)
+	updatePolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+		policyName.field, (*platformv1.UpdateIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_UpdatePolicy_FullMethodName] = updatePolicy
+	deletePolicy := tenantItemRoute(policy, http.MethodDelete, policyName)
+	deletePolicy.checkRequest = iamPolicyNameCheck(platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
+		policyName.field, (*platformv1.DeleteIAMPolicyRequest).GetPolicyName)
+	templatedRouteTable[platformv1.PlatformIAMService_DeletePolicy_FullMethodName] = deletePolicy
 	templatedRouteTable[platformv1.PlatformIAMService_ValidatePolicy_FullMethodName] =
 		tenantItemRoute(policies+"/validate", http.MethodPost)
 	templatedRouteTable[platformv1.PlatformIAMService_TestPolicy_FullMethodName] =
@@ -86,13 +98,118 @@ func init() {
 		wireDecoder(platformv1.PlatformIAMService_TestPolicy_FullMethodName, decodeIAMTestPolicy)
 }
 
+// iamPolicyNameCheck returns a route's checkRequest that refuses a policy
+// name that is not valid UTF-8 or that no path can carry. encoding/json would
+// replace the invalid bytes in the body of Create, and the server would store
+// another name than the one the other methods put in the path. name reads the
+// field of that name from the request.
+func iamPolicyNameCheck[M proto.Message](method, field string, name func(M) string) func(interface{}) (proto.Message, error) {
+	return func(args interface{}) (proto.Message, error) {
+		in, ok := args.(M)
+		if !ok {
+			return nil, ErrUnexpectedRequestType{Method: method}
+		}
+		n := name(in)
+		if !utf8.ValidString(n) {
+			return nil, errIAMPolicyNameNotUTF8{field: field, name: n}
+		}
+		if !isIAMPolicyPathSegment(n) {
+			return nil, errIAMPolicyNameNotPathSegment{field: field, name: n}
+		}
+		return in, nil
+	}
+}
+
+// checkCreateIAMPolicy is the checkRequest of Create. Only the body carries
+// the name there, so no path parameter refuses an empty one.
+func checkCreateIAMPolicy(args interface{}) (proto.Message, error) {
+	const field = "name"
+	checked, err := iamPolicyNameCheck(platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+		field, (*platformv1.CreateIAMPolicyRequest).GetName)(args)
+	if err != nil {
+		return nil, err
+	}
+	if checked.(*platformv1.CreateIAMPolicyRequest).GetName() == "" {
+		return nil, errIAMPolicyNameNotSet{field: field}
+	}
+	return checked, nil
+}
+
+// errIAMPolicyNameNotSet is an empty policy name in a request that carries
+// the name in its body. Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotSet struct {
+	field string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotSet) Error() string {
+	return e.field + " is not set"
+}
+
+// isIAMPolicyPathSegment reports whether name keeps its place in the policy
+// path. The webservice's router decodes the path, resolves ".", ".." and
+// empty segments in it and redirects to the result, so a request for "." or
+// "a/.." would be answered by another route. An empty name passes:
+// checkCreateIAMPolicy refuses it for Create, and the path parameter of the
+// other routes refuses it as not set.
+func isIAMPolicyPathSegment(name string) bool {
+	return name == "" || path.Clean("/"+name) == "/"+name
+}
+
+// errIAMPolicyNameNotPathSegment is a policy name that a router resolves to
+// another path. Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotPathSegment struct {
+	field string
+	name  string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotPathSegment) Error() string {
+	return fmt.Sprintf("%s %q cannot be used as a path segment", e.field, e.name)
+}
+
+// errIAMPolicyNameNotUTF8 is a policy name that JSON cannot carry unchanged.
+// Callers receive it as codes.InvalidArgument.
+type errIAMPolicyNameNotUTF8 struct {
+	field string
+	name  string
+}
+
+// Error implements the error interface.
+func (e errIAMPolicyNameNotUTF8) Error() string {
+	return fmt.Sprintf("%s %q is not valid UTF-8", e.field, e.name)
+}
+
+// iamPolicySpecText returns a policy document as the text the handlers read.
+// Bytes that are not UTF-8 are refused, because encoding/json would replace
+// them and the server would store another document.
+func iamPolicySpecText(spec []byte) (string, error) {
+	if !utf8.Valid(spec) {
+		return "", errIAMPolicySpecNotUTF8{}
+	}
+	return string(spec), nil
+}
+
+// errIAMPolicySpecNotUTF8 is a policy document that JSON cannot carry
+// unchanged. Callers receive it as codes.InvalidArgument.
+type errIAMPolicySpecNotUTF8 struct{}
+
+// Error implements the error interface.
+func (errIAMPolicySpecNotUTF8) Error() string {
+	return "spec_yaml is not valid UTF-8"
+}
+
 // encodeCreateIAMPolicy renders CreateIAMPolicyRequest as the handler's
 // CreatePolicyRequest, with spec_yaml as text. The tenant travels in the
 // path.
 func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]interface{}, error) {
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{
 		"name":      req.GetName(),
-		"spec_yaml": string(req.GetSpecYaml()),
+		"spec_yaml": spec,
 	}
 	if req.GetDescription() != "" {
 		body["description"] = req.GetDescription()
@@ -112,6 +229,10 @@ func encodeCreateIAMPolicy(req *platformv1.CreateIAMPolicyRequest) (map[string]i
 // are left out: an update changes only what the caller set. The tenant and
 // the policy name travel in the path.
 func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]interface{}, error) {
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{}
 	if req.GetDescription() != "" {
 		body["description"] = req.GetDescription()
@@ -119,8 +240,8 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 	if req.GetPriority() != 0 {
 		body["priority"] = req.GetPriority()
 	}
-	if len(req.GetSpecYaml()) > 0 {
-		body["spec_yaml"] = string(req.GetSpecYaml())
+	if spec != "" {
+		body["spec_yaml"] = spec
 	}
 	if len(req.GetLabels()) > 0 {
 		body["labels"] = req.GetLabels()
@@ -131,7 +252,11 @@ func encodeUpdateIAMPolicy(req *platformv1.UpdateIAMPolicyRequest) (map[string]i
 // encodeValidateIAMPolicy renders ValidateIAMPolicyRequest as the handler's
 // ValidatePolicyRequest, with spec_yaml as text.
 func encodeValidateIAMPolicy(req *platformv1.ValidateIAMPolicyRequest) (map[string]interface{}, error) {
-	return map[string]interface{}{"spec_yaml": string(req.GetSpecYaml())}, nil
+	spec, err := iamPolicySpecText(req.GetSpecYaml())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"spec_yaml": spec}, nil
 }
 
 // decodeIAMPolicy decodes the bare policy the handlers answer. spec_yaml is

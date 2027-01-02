@@ -141,9 +141,10 @@ an arm64 container against a loop-mounted image. U-Boot is built (or
 located with --uboot-dir) with the Secure Boot keys preseeded.
 
 Without --platform-config the default and --role templates come from the
-templates/ tree under PLATFORM_CONFIG_DIR (a platform-configs checkout);
-unset, they are the in-tree public templates under configs/platform. A set
-PLATFORM_CONFIG_DIR without the template fails instead of falling back.
+templates/ tree under PLATFORM_CONFIG_DIR, a directory laid out like the
+in-tree configs/platform; unset, they are the in-tree public templates under
+configs/platform. A set PLATFORM_CONFIG_DIR without the template fails
+instead of falling back.
 
 Examples:
   # Raspberry Pi 4 image with the defaults

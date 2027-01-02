@@ -92,7 +92,9 @@ func (r *Runtime) Stats(ctx context.Context, id string) (*ResourceStats, error) 
 		return nil, err
 	}
 
-	pid := state.PID
+	state.mu.Lock()
+	pid, startedAt := state.PID, state.StartedAt
+	state.mu.Unlock()
 	if pid <= 0 {
 		pid, _ = r.getContainerPID(ctx, state.ID)
 	}
@@ -141,8 +143,8 @@ func (r *Runtime) Stats(ctx context.Context, id string) (*ResourceStats, error) 
 	stats.NetworkRxBytes, stats.NetworkTxBytes = readNetDev(filepath.Join(procRoot, strconv.Itoa(pid), "net", "dev"))
 
 	// Uptime.
-	if state.StartedAt != nil {
-		elapsed := time.Since(*state.StartedAt)
+	if startedAt != nil {
+		elapsed := time.Since(*startedAt)
 		if elapsed > 0 {
 			stats.UptimeSeconds = uint64(elapsed.Seconds())
 		}

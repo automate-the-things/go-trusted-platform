@@ -47,6 +47,7 @@ var publicNamesOwners = []publicNamesOwner{
 	{publicnames.KindPermissions, "mcp", "pkg/api/mcp"},
 	{publicnames.KindErrorCodes, "platform", "pkg/webservice/v1/response"},
 	{publicnames.KindAudit, "gatewayd", "pkg/sdn/gateway/proxysvc"},
+	{publicnames.KindAudit, "platformd", "pkg/api/daemon"},
 	{publicnames.KindMetrics, "platformd", "pkg/metrics"},
 	{publicnames.KindMetrics, "gatewayd", "pkg/sdn/gateway"},
 }

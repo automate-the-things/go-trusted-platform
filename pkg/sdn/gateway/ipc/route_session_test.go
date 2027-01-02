@@ -116,8 +116,10 @@ func TestRouteSession_EndedConnectionRegistersNothing(t *testing.T) {
 	close(conn.ended)
 	server := NewServer(&fakeNode{}, Policy{})
 	ctx := peer.NewContext(testContext(t), &peer.Peer{AuthInfo: boundAuthInfo{conn: conn}})
-	requireCode(t, server.registerProducer(ctx, owner, rib.Tunnels), codes.Unavailable, "ended connection")
-	requireCode(t, server.registerProducer(testContext(t), owner, rib.Tunnels), codes.PermissionDenied, "unbound connection")
+	_, err := server.registerProducer(ctx, owner, rib.Tunnels)
+	requireCode(t, err, codes.Unavailable, "ended connection")
+	_, err = server.registerProducer(testContext(t), owner, rib.Tunnels)
+	requireCode(t, err, codes.PermissionDenied, "unbound connection")
 	if len(owner.registered) != 0 {
 		t.Fatalf("registered %v, want none", owner.registered)
 	}

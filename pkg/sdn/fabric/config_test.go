@@ -180,6 +180,7 @@ func TestLAG_UnknownRateRefused(t *testing.T) {
 				ID:            "lag-01",
 				PortChannelID: 1,
 				Members:       []PortRef{{SwitchID: "a", Port: "p"}},
+				LACPMode:      "active",
 				LACPRate:      rate,
 			}},
 		}
@@ -195,6 +196,39 @@ func TestLAG_UnknownRateRefused(t *testing.T) {
 		require.Contains(t, target.Reason, "lacp-rate")
 		require.Contains(t, target.Reason, strconv.Quote(rate))
 	}
+}
+
+// TestLAGConfig_RateNeedsLACP refuses a rate for a group without LACP, which
+// has no link check, and keeps accepting every mode without a rate.
+func TestLAGConfig_RateNeedsLACP(t *testing.T) {
+	lag := func(mode, rate string) *LAGConfig {
+		return &LAGConfig{
+			ID:            "lag-01",
+			PortChannelID: 1,
+			Members:       []PortRef{{SwitchID: "a", Port: "p"}},
+			LACPMode:      mode,
+			LACPRate:      rate,
+		}
+	}
+	for _, mode := range []string{"", "on", "On", " on", "active", "passive"} {
+		require.NoError(t, lag(mode, "").Validate(), "mode %q without a rate", mode)
+	}
+	for _, rate := range []string{"fast", "normal"} {
+		for _, mode := range []string{"active", "passive"} {
+			require.NoError(t, lag(mode, rate).Validate(), "mode %q, rate %q", mode, rate)
+		}
+		for _, mode := range []string{"", "on", "On", " on"} {
+			var target ErrInvalidFabricConfig
+			require.ErrorAs(t, lag(mode, rate).Validate(), &target, "mode %q, rate %q", mode, rate)
+			for _, part := range []string{"lag-01", "lacp-rate", "set lacp-mode to active or passive", "leave out lacp-rate"} {
+				require.Contains(t, target.Reason, part)
+			}
+		}
+	}
+	// A rate no switch has keeps its own reason, whatever the mode.
+	var target ErrInvalidFabricConfig
+	require.ErrorAs(t, lag("", "slow").Validate(), &target)
+	require.Contains(t, target.Reason, `unknown lacp-rate "slow"`)
 }
 
 // TestPortRef_Validate covers the required port reference fields.

@@ -1281,12 +1281,30 @@ SHARDS ?= 1
 SHARD ?= 0
 SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 
+# GO_TEST_PKGS: the packages `make test` is limited to (CI's pull request job
+# passes the touched ones). Empty, the default, is the whole unit suite. A
+# package outside the unit suite is left out, and a failing go list fails the
+# target. The other build-tag passes run with the whole suite only.
+GO_TEST_PKGS ?=
+
 .PHONY: test
 test: check-insecure-tls check-go-build-tags
+ifneq ($(strip $(GO_TEST_PKGS)),)
+	@echo "Running the unit tests of the selected packages..."
+	@set -e; \
+	sel=$$(go list -tags "$(BUILD_TAGS)" $(GO_TEST_PKGS)); \
+	found=$$(go list ./pkg/... ./cmd/... ./internal/...); \
+	extra=$$(go list -tags "$(BUILD_TAGS)" $(TEST_UNIT_PKGS)); \
+	suite=$$(printf '%s\n' "$$found" | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' "$$extra"); \
+	pkgs=$$(printf '%s\n' "$$sel" | grep -Fx -e "$$suite" || [ $$? -eq 1 ]); \
+	if [ -z "$$pkgs" ]; then echo "none of the selected packages is in the unit suite"; exit 0; fi; \
+	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$pkgs
+else
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
+endif
 
 .PHONY: test-fips
 ## test-fips: FIPS 140-3 suite: build ./... and run `make test`, both with the fips tag under GODEBUG=fips140=only
@@ -1475,7 +1493,7 @@ test-sdk-go:
 
 # The packages that own public names (publicNamesOwners in
 # pkg/arch/publicnames_test.go).
-PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/api/daemon/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
 
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
@@ -3249,6 +3267,17 @@ test-race:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
+
+.PHONY: test-compute-providers
+## test-compute-providers: Unit tests of the AWS, GCP and Azure compute providers under the race detector, against fakes (SPEC row release-readiness)
+#
+# The default BUILD_TAGS carry none of awscompute, gcpcompute and azurecompute,
+# so test-race's package list compiles no provider. test-race runs this once, on
+# shard 0. No test here reaches a cloud or reads credentials; test-cloud-compute-aws,
+# test-cloud-compute-gcp and test-cloud-compute-azure are the live suites.
+test-compute-providers:
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute azurecompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/ ./pkg/compute/azure/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #

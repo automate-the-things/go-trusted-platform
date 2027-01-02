@@ -42,7 +42,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -50,7 +49,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,7 +64,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/security/ratelimit"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webserver/embed"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 
@@ -302,6 +299,10 @@ func NewWebServerV1(
 		return nil, err
 	}
 	webserver.surface = surface
+	// So is a virtual host that would serve the listener's own home.
+	if err := validateVirtualHostHomes(config); err != nil {
+		return nil, err
+	}
 	// A plaintext-only listener that can leave the host is a startup
 	// defect, not a degraded node (#535); refuse before anything binds.
 	if _, err := webserver.plaintextHandler(); err != nil {
@@ -657,335 +658,6 @@ func (e *ErrPlaintextExposure) Error() string {
 	return fmt.Sprintf("webservice %q: plaintext port %d on %s with no tls-port is refused; "+
 		"configure tls-port, or bind-host a loopback address for a host-local listener",
 		e.Name, e.Port, host)
-}
-
-// Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with the webui tag), serves from
-// the embedded filesystem. Otherwise, serves from the filesystem.
-func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
-	// Check if we should use embedded filesystem
-	if embed.IsEmbedded() && embed.WebFS != nil {
-		server.logger.Info("Serving web frontend from embedded filesystem")
-		return server.serveEmbeddedFiles(index, rewriteRules)
-	}
-
-	server.logger.Info("Serving web frontend from filesystem",
-		slog.String("rootDir", rootDir),
-	)
-	return server.serveFilesystemFiles(rootDir, index, rewriteRules)
-}
-
-// serveEmbeddedFiles serves static files from the embedded filesystem
-func (server *WebServerV1) serveEmbeddedFiles(index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		requestPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		server.logger.Debug("Incoming request (embedded)",
-			slog.String("remoteAddr", r.RemoteAddr),
-			slog.String("method", r.Method),
-			slog.String("requestPath", requestPath),
-		)
-
-		// Apply rewrite rules
-		for _, rule := range rewriteRules {
-			matched, err := regexp.MatchString(rule.Pattern, "/"+requestPath)
-			if err != nil {
-				server.logger.Error(errors.New("invalid rewrite pattern"),
-					slog.String("pattern", rule.Pattern),
-					slog.Any("error", err),
-				)
-				continue
-			}
-			if matched {
-				server.logger.Debug("Rewrite applied",
-					slog.String("originalPath", requestPath),
-					slog.String("rewrittenPath", rule.Target),
-					slog.String("pattern", rule.Pattern),
-				)
-				requestPath = strings.TrimPrefix(rule.Target, "/")
-				break
-			}
-		}
-
-		// Try to serve the requested file from embedded FS
-		if requestPath == "" {
-			requestPath = index
-		}
-
-		f, err := embed.WebFS.Open(requestPath)
-		if err == nil {
-			defer f.Close()
-			stat, statErr := f.Stat()
-			if statErr == nil {
-				if stat.IsDir() {
-					// Try index file in directory
-					indexPath := requestPath + "/" + index
-					if indexPath[0] == '/' {
-						indexPath = indexPath[1:]
-					}
-					server.serveEmbeddedFile(w, r, indexPath)
-					return
-				}
-				server.logger.Debug("Serving embedded file",
-					slog.String("filePath", requestPath),
-				)
-				http.ServeFileFS(w, r, embed.WebFS, requestPath)
-				return
-			}
-		}
-
-		// Never fall back to SPA index for API routes or static asset paths.
-		// API paths get a JSON 404; static asset paths get a plain 404.
-		if isNonSPAPath("/" + requestPath) {
-			server.logger.Warn("Non-SPA resource not found (embedded)",
-				slog.String("requestPath", requestPath),
-			)
-			writeJSONNotFound(w, r)
-			return
-		}
-
-		// Next.js static export of a dynamic route ([id], [zone], …) only
-		// pre-renders a single `__placeholder__` segment. When a real ID is
-		// requested at runtime there is no matching directory on disk, so
-		// without help Next would fall through to its built-in 404 → /auth
-		// redirect. Walk the path from right to left looking for a sibling
-		// `__placeholder__` directory and serve its index.html instead so
-		// the SPA can hydrate and read the actual ID from the URL.
-		if placeholderPath := findPlaceholderFallback(requestPath, index); placeholderPath != "" {
-			server.logger.Debug("Serving Next dynamic-route placeholder (embedded)",
-				slog.String("requestPath", requestPath),
-				slog.String("placeholder", placeholderPath),
-			)
-			server.serveEmbeddedFile(w, r, placeholderPath)
-			return
-		}
-
-		// Fallback to SPA index
-		server.logger.Debug("Fallback to SPA index file (embedded)",
-			slog.String("requestedPath", requestPath),
-		)
-		server.serveEmbeddedFile(w, r, index)
-	}
-}
-
-// findPlaceholderFallback returns the embedded path of a Next.js
-// `__placeholder__` index that should be served for `requestPath`, or
-// an empty string when no candidate exists. The function walks the URL
-// from the deepest segment up; for each prefix it tries replacing the
-// next segment with `__placeholder__` and checks whether that sibling
-// directory contains the static `index` file.
-func findPlaceholderFallback(requestPath, index string) string {
-	return findPlaceholderFallbackIn(embed.WebFS, requestPath, index)
-}
-
-// findPlaceholderFallbackIn resolves requestPath against fsys. For each
-// segment, deepest first, it tries the segment replaced by
-// __placeholder__ with the trailing segments kept (so
-// devices/bmc/7/users finds devices/bmc/__placeholder__/users/index.html),
-// then the truncated form (devices/bmc/__placeholder__/index.html).
-func findPlaceholderFallbackIn(fsys fs.FS, requestPath, index string) string {
-	if requestPath == "" {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(requestPath, "/"), "/")
-	for i := len(parts) - 1; i >= 0; i-- {
-		for _, candidateParts := range placeholderCandidates(parts, i) {
-			candidate := strings.Join(append(candidateParts, index), "/")
-			if info, err := fs.Stat(fsys, candidate); err == nil && !info.IsDir() {
-				return candidate
-			}
-		}
-	}
-	return ""
-}
-
-// placeholderCandidates returns, for segment i of parts, the path with
-// that segment replaced by __placeholder__ and the trailing segments
-// kept, followed by the truncated form when the two differ.
-func placeholderCandidates(parts []string, i int) [][]string {
-	kept := append(append(append([]string{}, parts[:i]...), "__placeholder__"), parts[i+1:]...)
-	if i == len(parts)-1 {
-		return [][]string{kept}
-	}
-	truncated := append(append([]string{}, parts[:i]...), "__placeholder__")
-	return [][]string{kept, truncated}
-}
-
-// findPlaceholderFallbackFS is the on-disk counterpart to
-// findPlaceholderFallback. It returns the absolute filesystem path to a
-// Next.js `__placeholder__` index that should be served for
-// `requestPath`, or an empty string when no candidate exists. Same
-// walk-from-deepest-segment-up strategy as the embedded variant.
-//
-// This is the path the deployed CP exercises — `public_html` is
-// installed to /var/lib/trusted-platform/public_html during ISO
-// install, and the server reads from it instead of the embedded FS.
-// Without this fallback, clicks on detail rows (e.g.
-// /devices/5168606593679365) miss the disk file, isn't a non-SPA
-// path, and end up served `/index.html` (the dashboard) — which the
-// browser interprets as a navigation back to dashboard.
-func findPlaceholderFallbackFS(rootDir, requestPath, index string) string {
-	if requestPath == "" {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(requestPath, "/"), "/")
-	for i := len(parts) - 1; i >= 0; i-- {
-		for _, candidateParts := range placeholderCandidates(parts, i) {
-			candidate := filepath.Join(append(append([]string{rootDir}, candidateParts...), index)...)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate
-			}
-		}
-	}
-	return ""
-}
-
-// serveEmbeddedFile serves a single file from the embedded filesystem
-func (server *WebServerV1) serveEmbeddedFile(w http.ResponseWriter, r *http.Request, path string) {
-	f, err := embed.WebFS.Open(path)
-	if err != nil {
-		server.logger.Warn("Embedded file not found",
-			slog.String("path", path),
-			slog.Any("error", err),
-		)
-		http.NotFound(w, r)
-		return
-	}
-	defer f.Close()
-
-	stat, err := f.Stat()
-	if err != nil {
-		server.logger.Error(errors.New("failed to stat embedded file"),
-			slog.String("path", path),
-			slog.Any("error", err),
-		)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	// Use http.ServeContent for proper content-type and range support
-	seeker, ok := f.(interface {
-		fs.File
-		Seek(offset int64, whence int) (int64, error)
-	})
-	if !ok {
-		// Fall back to ServeFileFS which handles this case
-		http.ServeFileFS(w, r, embed.WebFS, path)
-		return
-	}
-
-	server.logger.Debug("Serving embedded file",
-		slog.String("filePath", path),
-	)
-	http.ServeContent(w, r, stat.Name(), stat.ModTime(), seeker)
-}
-
-// serveFilesystemFiles serves static files from the local filesystem
-func (server *WebServerV1) serveFilesystemFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		requestPath := filepath.Clean(r.URL.Path)
-		server.logger.Debug("Incoming request",
-			slog.String("remoteAddr", r.RemoteAddr),
-			slog.String("method", r.Method),
-			slog.String("requestPath", requestPath),
-		)
-
-		// Apply rewrite rules
-		for _, rule := range rewriteRules {
-			matched, err := regexp.MatchString(rule.Pattern, requestPath)
-			if err != nil {
-				server.logger.Error(errors.New("invalid rewrite pattern"),
-					slog.String("pattern", rule.Pattern),
-					slog.Any("error", err),
-				)
-				continue
-			}
-			if matched {
-				server.logger.Debug("Rewrite applied",
-					slog.String("originalPath", requestPath),
-					slog.String("rewrittenPath", rule.Target),
-					slog.String("pattern", rule.Pattern),
-				)
-				requestPath = rule.Target
-				break
-			}
-		}
-
-		// Resolve static file path
-		staticPath := filepath.Join(rootDir, requestPath)
-		server.logger.Debug("Resolved static path",
-			slog.String("staticPath", staticPath),
-		)
-
-		info, err := os.Stat(staticPath)
-		if err == nil {
-			// Serve file directly if it exists
-			if !info.IsDir() {
-				server.logger.Debug("Serving static file",
-					slog.String("filePath", staticPath),
-				)
-				http.ServeFile(w, r, staticPath)
-				return
-			}
-			// Serve the index file if the request points to a directory
-			staticPath = filepath.Join(staticPath, index)
-			if _, err := os.Stat(staticPath); err == nil {
-				server.logger.Debug("Serving directory index file",
-					slog.String("filePath", staticPath),
-				)
-				http.ServeFile(w, r, staticPath)
-				return
-			}
-		}
-
-		// Never fall back to SPA index for API routes or static asset paths.
-		// API paths get a JSON 404; static asset paths get a plain 404.
-		if isNonSPAPath(requestPath) {
-			server.logger.Warn("Non-SPA resource not found",
-				slog.String("requestPath", requestPath),
-			)
-			writeJSONNotFound(w, r)
-			return
-		}
-
-		// Next.js static export of a dynamic route ([id], [zone], …) only
-		// pre-renders a single `__placeholder__` segment. When a real ID
-		// is requested at runtime there is no matching directory on disk,
-		// so without help we fall through to `/index.html` (the dashboard
-		// root) and the user lands back on the dashboard instead of the
-		// detail page. Walk the path from right to left looking for a
-		// sibling `__placeholder__` directory and serve its index.html
-		// instead so the client component can hydrate from the URL.
-		if placeholderPath := findPlaceholderFallbackFS(rootDir, requestPath, index); placeholderPath != "" {
-			server.logger.Debug("Serving Next dynamic-route placeholder",
-				slog.String("requestPath", requestPath),
-				slog.String("placeholder", placeholderPath),
-			)
-			http.ServeFile(w, r, placeholderPath)
-			return
-		}
-
-		// Fallback to SPA index
-		fallbackPath := filepath.Join(rootDir, index)
-		server.logger.Debug("Fallback to SPA index file",
-			slog.String("fallbackPath", fallbackPath),
-			slog.String("requestedPath", requestPath),
-		)
-
-		if _, err := os.Stat(fallbackPath); err == nil {
-			server.logger.Debug("Serving SPA index file",
-				slog.String("filePath", fallbackPath),
-			)
-			http.ServeFile(w, r, fallbackPath)
-			return
-		}
-
-		// File not found
-		server.logger.Warn("File not found",
-			slog.String("staticPath", staticPath),
-			slog.String("requestedPath", requestPath),
-		)
-		http.NotFound(w, r)
-	}
 }
 
 // Ensures the provided directory exists and creates it with the specified index file
@@ -1529,10 +1201,9 @@ func (server *WebServerV1) buildRoutes() error {
 		// /api/v1 `crane pull cp.example.com/foo:1` would fail) behind the
 		// caller gate and admin chain (#549), the canonical trust-bootstrap
 		// route, and the API under the base URI.
-		// Default handler for unmatched routes: the console.
-		muxRouter.PathPrefix("/").HandlerFunc(
-			server.serveStaticFiles(server.config.Home, server.config.Index, server.config.RewriteRules),
-		)
+		// What no route claims is the documentation, the console, or an
+		// unknown path.
+		muxRouter.PathPrefix("/").HandlerFunc(server.serveUnclaimedPath)
 	}
 
 	server.routerMutex.Lock()
@@ -1544,6 +1215,19 @@ func (server *WebServerV1) buildRoutes() error {
 		server.debugRoutes()
 	}
 	return nil
+}
+
+// serveUnclaimedPath answers a path of a full listener that no route claims.
+// The rewrite rules of the listener apply first; then the documentation
+// answers its own paths and the console, in a build that holds one, every
+// other. Nothing else is served from the listener's home directory.
+func (server *WebServerV1) serveUnclaimedPath(w http.ResponseWriter, r *http.Request) {
+	path := server.rewritePath(r, server.config.RewriteRules)
+	if name, ok := documentationName(path); ok {
+		server.serveDocumentation(w, r, name)
+		return
+	}
+	server.serveConsole(w, r, path)
 }
 
 // hasVirtualHosts reports whether at least one virtual host names a host.
@@ -1579,7 +1263,7 @@ func (server *WebServerV1) registerVirtualHosts(root *mux.Router) {
 			indexFile = server.config.Index
 		}
 
-		proxied := vhost.Proxy != nil && len(vhost.Proxy.Backends) > 0
+		proxied := isProxied(vhost)
 		if !proxied {
 			// Ensure the directory exists
 			if err := server.ensureDirectoryExists(vhostDir, vhost.Hosts[0], indexFile); err != nil {

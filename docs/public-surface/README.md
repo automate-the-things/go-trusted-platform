@@ -81,7 +81,7 @@ A setting is listed under the key its decoder accepts: `[]` stands for the eleme
 
 1. Run the failing guard and read what it reports: each line names what was added, removed or changed.
 2. Before the freeze, update the golden file or fixture in the same change; `make update-public-surface` rewrites every golden file from the code. A stored fixture is edited by hand. A removal needs a sentence in the PR saying who used it and why they no longer do.
-3. After the freeze, a removal or incompatible change of a surface waits for the next major version. Deprecate it instead and state the period in the release notes.
+3. After the freeze, a removal or incompatible change of a surface waits for the next major version. Deprecate it instead and state the period in the release notes. The one exception is a security fix with no compatible form ([The rule](#the-rule)).
 
 ## Adding a surface
 

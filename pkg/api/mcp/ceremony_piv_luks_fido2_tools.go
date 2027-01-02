@@ -689,11 +689,12 @@ func (r *ToolRegistry) executePhase35FIDO2WaitDevice(ctx context.Context, args m
 	if p == nil {
 		return nil, ErrPhase35NotConfigured
 	}
-	var timeout time.Duration
-	if v, ok := args["timeout_seconds"].(float64); ok && v > 0 {
-		timeout = time.Duration(v) * time.Second
+	// A missing timeout is 0, which the service reads as its default.
+	seconds, err := int32Arg(args, "timeout_seconds")
+	if err != nil {
+		return nil, err
 	}
-	return p.FIDO2WaitDevice(ctx, timeout)
+	return p.FIDO2WaitDevice(ctx, time.Duration(seconds)*time.Second)
 }
 
 func (r *ToolRegistry) executePhase35FIDO2Info(ctx context.Context, args map[string]interface{}) (interface{}, error) {

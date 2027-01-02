@@ -523,11 +523,14 @@ type IPAMPoolCreateRequest struct {
 // IPAMPoolUpdateRequest represents an IPAM pool update request for MCP.
 // CIDR is immutable and must not be specified.
 type IPAMPoolUpdateRequest struct {
-	Name                 string `json:"name,omitempty"`
-	Gateway              string `json:"gateway,omitempty"`
-	Zone                 string `json:"zone,omitempty"`
-	Description          string `json:"description,omitempty"`
-	LeaseDurationSeconds int64  `json:"lease_duration_seconds,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// LeaseDurationSeconds is the new default lease time; 0 means that
+	// allocations never expire, and nil or a negative number keeps the pool's
+	// lease time.
+	LeaseDurationSeconds *int64 `json:"lease_duration_seconds,omitempty"`
 	// Reserved replaces the never-allocatable prefixes when non-nil (an
 	// empty list clears them); nil keeps them.
 	Reserved []string `json:"reserved,omitempty"`

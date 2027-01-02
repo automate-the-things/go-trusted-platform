@@ -369,12 +369,18 @@ type CreateIPAMPoolRequest struct {
 // UpdateIPAMPoolRequest is the REST body for updating an IPAM pool.
 // CIDR is immutable and must not be included.
 type UpdateIPAMPoolRequest struct {
-	Name                   string `json:"name,omitempty"`
-	Gateway                string `json:"gateway,omitempty"`
-	Zone                   string `json:"zone,omitempty"`
-	Description            string `json:"description,omitempty"`
-	DefaultLeaseDurationNs int64  `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNs    int64  `json:"inactivity_timeout_nanos,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DefaultLeaseDurationNs is the new default lease time; 0 means that
+	// allocations never expire. An omitted, null or negative value keeps the
+	// pool's lease time.
+	DefaultLeaseDurationNs *int64 `json:"default_lease_duration_nanos,omitempty"`
+	// InactivityTimeoutNs is the new inactivity timeout; 0 stores no timeout,
+	// which leaves the choice to the allocator. An omitted, null or negative
+	// value keeps the pool's timeout.
+	InactivityTimeoutNs *int64 `json:"inactivity_timeout_nanos,omitempty"`
 	// Reserved replaces the never-allocatable prefixes when present; an
 	// empty list clears them and an omitted field keeps them.
 	Reserved []string `json:"reserved,omitempty"`

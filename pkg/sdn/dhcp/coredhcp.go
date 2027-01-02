@@ -36,6 +36,7 @@ type CoreDHCPServer struct {
 	servers     map[string]*server4.Server // per-interface servers
 	plugins     map[string]*IPAMPlugin     // per-interface IPAM plugins
 	leases      *LeaseStore
+	ownsLeases  bool // the server made the lease store, so it closes it
 	stats       *StatsCollector
 	running     atomic.Bool
 	logger      *slog.Logger
@@ -53,7 +54,8 @@ func WithCoreDHCPLogger(logger *slog.Logger) CoreDHCPServerOption {
 	}
 }
 
-// WithCoreDHCPLeaseStore sets a custom lease store.
+// WithCoreDHCPLeaseStore sets a custom lease store. The server does not close
+// it: that is left to the caller who made it.
 func WithCoreDHCPLeaseStore(ls *LeaseStore) CoreDHCPServerOption {
 	return func(s *CoreDHCPServer) {
 		s.leases = ls
@@ -77,7 +79,6 @@ func NewCoreDHCPServer(cfg *ServerConfig, allocator ipam.Allocator, opts ...Core
 		allocator:   allocator,
 		servers:     make(map[string]*server4.Server),
 		plugins:     make(map[string]*IPAMPlugin),
-		leases:      NewLeaseStore(),
 		stats:       NewStatsCollector(),
 		logger:      slog.Default(),
 		cancelFuncs: make(map[string]context.CancelFunc),
@@ -86,6 +87,10 @@ func NewCoreDHCPServer(cfg *ServerConfig, allocator ipam.Allocator, opts ...Core
 	// Apply options
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.leases == nil {
+		s.leases = NewLeaseStore()
+		s.ownsLeases = true
 	}
 
 	return s, nil
@@ -100,12 +105,17 @@ func (s *CoreDHCPServer) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.ownsLeases {
+		s.leases.reopen()
+	}
+
 	// Start a server per interface
 	for i := range s.config.Interfaces {
 		iface := &s.config.Interfaces[i]
 		if err := s.startInterfaceServer(ctx, iface); err != nil {
 			// Cleanup already started servers
 			s.stopAllServersLocked()
+			s.closeOwnLeases()
 			return &ErrInterfaceOperation{
 				Interface: iface.Name,
 				Operation: "start",
@@ -133,11 +143,23 @@ func (s *CoreDHCPServer) Stop(ctx context.Context) error {
 	defer s.mu.Unlock()
 
 	s.stopAllServersLocked()
+	s.closeOwnLeases()
 	s.running.Store(false)
 
 	s.logger.Info("CoreDHCP server stopped")
 
 	return nil
+}
+
+// closeOwnLeases closes the lease store the server made. A store it was given
+// stays open.
+func (s *CoreDHCPServer) closeOwnLeases() {
+	if !s.ownsLeases {
+		return
+	}
+	if err := s.leases.Close(); err != nil {
+		s.logger.Warn("lease store was already closed", slog.String("error", err.Error()))
+	}
 }
 
 // stopAllServersLocked stops all servers (must be called with mutex held).

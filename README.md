@@ -283,4 +283,4 @@ https://www.linkedin.com/in/jeremyhahn
 
 ## License
 
-The Trusted Platform is dual-licensed: under the [GNU Affero General Public License v3.0](LICENSE), or under a [commercial license](LICENSE-COMMERCIAL.md).
+The Trusted Platform is dual-licensed: under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`; no later version applies), or under a [commercial license](LICENSE-COMMERCIAL.md).

@@ -24,7 +24,7 @@ import (
 const feedQueueBound = 1 << 16
 
 // FeedEvent is one message of a producer's feed. Exactly one of Route,
-// SnapshotEnd and Removed is set.
+// SnapshotEnd, Removed and PreservedLost is set.
 type FeedEvent struct {
 	// Sequence numbers the messages of one feed from 1, without gaps.
 	Sequence uint64
@@ -34,6 +34,9 @@ type FeedEvent struct {
 	SnapshotEnd bool
 	// Removed names a route rib no longer holds for the producer.
 	Removed *RouteKey
+	// PreservedLost names a family that was preserved when the producer
+	// registered and no longer is. It never becomes preserved again.
+	PreservedLost Family
 }
 
 // feed is one open feed. RIB.mu guards it.
@@ -51,8 +54,9 @@ type feed struct {
 
 // WatchInstalled gives send every route rib holds for the producer, adopted
 // ones included, then the end of the snapshot, then each change, whatever its
-// cause. It returns when ctx ends, when send fails, when the producer's
-// session ends, and with ErrFeedBehind when the producer reads too slowly.
+// cause, and each loss of a preserved family. It returns when ctx ends, when
+// send fails, when the producer's session ends, and with ErrFeedBehind when
+// the producer reads too slowly.
 func (r *RIB) WatchInstalled(ctx context.Context, p Producer, send func(FeedEvent) error) error {
 	f, err := r.openFeed(p)
 	if err != nil {
@@ -87,6 +91,12 @@ func (r *RIB) openFeed(p Producer) (*feed, error) {
 		f.snapshot = append(f.snapshot, FeedEvent{Route: &held[i]})
 	}
 	f.snapshot = append(f.snapshot, FeedEvent{SnapshotEnd: true})
+	if ev := r.evidence[p]; ev != nil {
+		for _, family := range ev.unsent {
+			f.changes = append(f.changes, FeedEvent{PreservedLost: family})
+		}
+		ev.unsent = nil
+	}
 	r.feeds[f] = struct{}{}
 	return f, nil
 }

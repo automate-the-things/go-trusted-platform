@@ -95,6 +95,15 @@ func Get(name string) (Transport, error) {
 	return transports.get(name)
 }
 
+// Configured returns the transport that the setting transport of a switch
+// names. A switch without the setting is reached over SSH.
+func Configured(setting string) (Transport, error) {
+	if setting == "" {
+		setting = SSH
+	}
+	return Get(setting)
+}
+
 func (r *registry) register(name string, t Transport) error {
 	if name == "" {
 		return ErrInvalidRegistration{Name: name, Reason: "the name must not be empty"}

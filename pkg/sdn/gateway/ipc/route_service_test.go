@@ -51,6 +51,10 @@ type fakeRoutes struct {
 	syncTable  int
 	ended      []rib.Producer
 	lost       chan rib.Producer
+	// session is the answer to a registration.
+	session rib.Session
+	// originated are the prefixes of the last EndOfSync that named any.
+	originated []netip.Prefix
 	// feed is what WatchInstalled sends before it returns feedErr. Without
 	// a feedErr the feed stays open.
 	feed    []rib.FeedEvent
@@ -72,11 +76,12 @@ func (f *fakeRoutes) Lost(p rib.Producer) error {
 	return f.err
 }
 
-func (f *fakeRoutes) Register(p rib.Producer) error {
-	if f.err == nil {
-		f.registered[p] = true
+func (f *fakeRoutes) StartSession(p rib.Producer) (rib.Session, error) {
+	if f.err != nil {
+		return rib.Session{}, f.err
 	}
-	return f.err
+	f.registered[p] = true
+	return f.session, nil
 }
 
 func (f *fakeRoutes) SyncRoutes(p rib.Producer, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
@@ -113,6 +118,11 @@ func (f *fakeRoutes) WithdrawRoutes(p rib.Producer, keys []rib.RouteKey, rules [
 
 func (f *fakeRoutes) EndOfSync(p rib.Producer) error {
 	f.ended = append(f.ended, p)
+	return f.err
+}
+
+func (f *fakeRoutes) EndOfSyncOriginating(p rib.Producer, originated []netip.Prefix) error {
+	f.originated = originated
 	return f.err
 }
 
@@ -261,7 +271,7 @@ func TestRouteService_CarriesEveryField(t *testing.T) {
 	tunnels := serveRoutes(t, owner, "datapath")
 	routes := []rib.Route{
 		{Table: 100, Prefix: netip.MustParsePrefix("192.0.2.0/24"), NextHops: []rib.NextHop{{Interface: "wg0"}}},
-		{Table: 100, Prefix: netip.MustParsePrefix("2001:db8::/32"), Internal: true, NextHops: []rib.NextHop{
+		{Table: 100, Prefix: netip.MustParsePrefix("2001:db8::/32"), Internal: true, Advertised: true, NextHops: []rib.NextHop{
 			{Gateway: netip.MustParseAddr("fe80::1"), Interface: "eth0"},
 			{Gateway: netip.MustParseAddr("2001:db8::1")},
 		}},

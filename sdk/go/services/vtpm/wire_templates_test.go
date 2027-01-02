@@ -71,6 +71,18 @@ func TestEncodeCreateTemplateRequest_Refusals(t *testing.T) {
 	assert.Equal(t, "options.id", missing.Field)
 }
 
+func TestEncodeCreateTemplateRequest_InvalidUTF8Refused(t *testing.T) {
+	_, err := EncodeCreateTemplateRequest(&platformv1.CreateTemplateRequest{
+		Options: &platformv1.CreateTemplateOptions{Id: "caf\xe9"},
+	})
+	require.EqualError(t, err, "options.id is not valid UTF-8")
+
+	_, err = EncodeCreateTemplateRequest(&platformv1.CreateTemplateRequest{
+		Options: &platformv1.CreateTemplateOptions{Id: "tpl-1", Description: "caf\xe9"},
+	})
+	require.EqualError(t, err, "options.description is not valid UTF-8")
+}
+
 func TestEncodeCloneTemplateRequest(t *testing.T) {
 	body, err := EncodeCloneTemplateRequest(&platformv1.CloneTemplateRequest{
 		Options: &platformv1.CloneOptions{Hostname: "node-a", Labels: map[string]string{"role": "edge"}},

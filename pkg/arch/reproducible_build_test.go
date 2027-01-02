@@ -302,6 +302,68 @@ func readFile(t *testing.T, path string) []byte {
 	return b
 }
 
+// TestReleaseAssetsBuildIgnoresTheUmask: the modes in the server archive and
+// the SDK package are the release's own, whatever umask it is built under.
+// Stubs stand for make, npm and node; the archives are the script's work.
+func TestReleaseAssetsBuildIgnoresTheUmask(t *testing.T) {
+	const v = "1.2.3-alpha"
+	repo := t.TempDir()
+	for name, text := range map[string]string{
+		"configs/platform/standalone/web-test.example.yaml": "tpm:\n  simulator: false\n  device: none\n",
+		"configs/softhsm.conf":                              "directories.tokendir = tokens\n",
+		"sdk/javascript/package.json":                       "{}\n",
+	} {
+		file := filepath.Join(repo, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(text), 0o600))
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "m"},
+	} {
+		git := exec.Command("git", args...)
+		git.Dir = repo
+		out, err := git.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+
+	stubs := t.TempDir()
+	for name, body := range map[string]string{
+		"make": `mkdir -p bin/aarch64
+for f in platformd platformctl gatewayd; do cp "$GOOD" "bin/$f"; cp "$GOOD" "bin/aarch64/$f"; done
+for a; do case $a in PLATFORMD=*) cp "$GOOD" "${a#*=}" ;; esac; done
+`,
+		"npm": `[ "$1" = pack ] || exit 0
+for dir; do :; done
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > "$dir/sdk.tgz"
+printf 'filename=sdk.tgz\nintegrity=sha512-%s\n' "$(openssl dgst -sha512 -binary "$dir/sdk.tgz" | base64 -w0)"
+`,
+		"node": `. "$4"
+case $3 in filename) echo "$filename" ;; integrity) echo "$integrity" ;; esac
+`,
+	} {
+		require.NoError(t, writeExecutable(filepath.Join(stubs, name), []byte("#!/bin/sh\nset -e\n"+body), 0o755))
+	}
+
+	script := filepath.Join(repoRoot(t), releaseAssetsScript)
+	build := func(umask string) string {
+		dir := filepath.Join(t.TempDir(), "assets")
+		cmd := exec.Command("sh", "-c", `umask "$1"; exec bash "$2" build "$3" "$4"`, "sh", umask, script, v, dir)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GOOD="+buildReproBinaries(t).good,
+			"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return dir
+	}
+	open, closed := build("022"), build("077")
+	for _, name := range releaseAssetNames {
+		require.True(t, bytes.Equal(readFile(t, filepath.Join(open, name)), readFile(t, filepath.Join(closed, name))),
+			"%s differs between a build under umask 022 and one under 077", name)
+	}
+}
+
 func TestReleaseAssetsCheckRefusesAnUnreproducibleBinary(t *testing.T) {
 	t.Parallel()
 	const v = "1.2.3-alpha"

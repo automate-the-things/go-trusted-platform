@@ -16,6 +16,8 @@ package container
 import (
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 )
 
 func TestContainerError_Error(t *testing.T) {
@@ -453,12 +455,12 @@ func TestTypedErrors_964(t *testing.T) {
 	cause := errors.New("boom")
 
 	t.Run("message error", func(t *testing.T) {
-		if got := (&MessageError{Msg: "plain"}).Error(); got != "plain" {
+		if got := (&compute.MessageError{Msg: "plain"}).Error(); got != "plain" {
 			t.Fatalf("Error() = %q", got)
 		}
 	})
 	t.Run("wrapped error keeps cause", func(t *testing.T) {
-		err := &WrappedError{Msg: "ctx", Err: cause}
+		err := &compute.WrappedError{Msg: "ctx", Err: cause}
 		if err.Error() != "ctx: boom" {
 			t.Fatalf("Error() = %q", err.Error())
 		}
@@ -467,7 +469,7 @@ func TestTypedErrors_964(t *testing.T) {
 		}
 	})
 	t.Run("sentinel cause matches both", func(t *testing.T) {
-		err := &SentinelCauseError{Sentinel: ErrInvalidSpec, Cause: cause}
+		err := &compute.SentinelCauseError{Sentinel: ErrInvalidSpec, Cause: cause}
 		if err.Error() != ErrInvalidSpec.Error()+": boom" {
 			t.Fatalf("Error() = %q", err.Error())
 		}

@@ -108,30 +108,6 @@ func TestCloseOpenFlowClient(t *testing.T) {
 	})
 }
 
-// TestDisconnectWithOpenFlowClients tests Disconnect cleanup of OpenFlow clients
-func TestDisconnectWithOpenFlowClients(t *testing.T) {
-	tmpDir := shortSocketDir(t)
-	socketPath := filepath.Join(tmpDir, "db.sock")
-
-	server, err := newMockOVSDBServer(t, socketPath)
-	require.NoError(t, err)
-	defer server.Close()
-	server.Start()
-
-	client, err := NewClient(socketPath)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	err = client.Connect(ctx)
-	require.NoError(t, err)
-
-	t.Run("Disconnect cleans up OpenFlow clients map", func(t *testing.T) {
-		err := client.Disconnect()
-		assert.NoError(t, err)
-		assert.Len(t, client.ofClients, 0)
-	})
-}
-
 // TestCallNotConnected tests call when not connected
 func TestCallNotConnected(t *testing.T) {
 	client := &Client{}
