@@ -450,17 +450,16 @@ func (h *QUICServiceHandler) handleVTPMStart(ctx context.Context, req *quicwire.
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "bundle_id"})
 	}
 
-	if err := h.vtpmService.Start(ctx, startReq.BundleID); err != nil {
+	runtime, err := h.vtpmService.Start(ctx, startReq.BundleID)
+	if err != nil {
 		h.logger.Error(err, "failed to start vTPM", "bundle_id", startReq.BundleID)
 		return h.mapVTPMError(err)
 	}
 
-	socketPath := h.vtpmService.GetTPMSocketPath(startReq.BundleID)
-
 	resp := &VTPMStartResponse{
 		BundleID:   startReq.BundleID,
-		Running:    true,
-		SocketPath: socketPath,
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 		Timestamp:  time.Now().Unix(),
 	}
 
@@ -488,14 +487,15 @@ func (h *QUICServiceHandler) handleVTPMStop(ctx context.Context, req *quicwire.R
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "bundle_id"})
 	}
 
-	if err := h.vtpmService.Stop(ctx, stopReq.BundleID); err != nil {
+	runtime, err := h.vtpmService.Stop(ctx, stopReq.BundleID)
+	if err != nil {
 		h.logger.Error(err, "failed to stop vTPM", "bundle_id", stopReq.BundleID)
 		return h.mapVTPMError(err)
 	}
 
 	resp := &VTPMStopResponse{
 		BundleID:  stopReq.BundleID,
-		Stopped:   true,
+		Stopped:   !runtime.Running,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -523,14 +523,14 @@ func (h *QUICServiceHandler) handleVTPMIsRunning(ctx context.Context, req *quicw
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "bundle_id"})
 	}
 
-	if err := ownBundle(ctx, h.vtpmService, checkReq.BundleID); err != nil {
+	bundle, err := h.vtpmService.GetBundle(ctx, checkReq.BundleID)
+	if err != nil {
 		return h.mapVTPMError(err)
 	}
-	running := h.vtpmService.IsRunning(checkReq.BundleID)
 
 	resp := &VTPMIsRunningResponse{
 		BundleID:  checkReq.BundleID,
-		Running:   running,
+		Running:   bundle.Runtime.Running,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -1077,14 +1077,14 @@ func (h *QUICServiceHandler) handleVTPMGetBundlePath(ctx context.Context, req *q
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
-	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+	bundle, err := h.vtpmService.GetBundle(ctx, pathReq.ID)
+	if err != nil {
 		return h.mapVTPMError(err)
 	}
-	path := h.vtpmService.GetBundlePath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
 		ID:        pathReq.ID,
-		Path:      path,
+		Path:      bundle.Runtime.BundlePath,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -1110,14 +1110,14 @@ func (h *QUICServiceHandler) handleVTPMGetTPMSocketPath(ctx context.Context, req
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
-	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+	bundle, err := h.vtpmService.GetBundle(ctx, pathReq.ID)
+	if err != nil {
 		return h.mapVTPMError(err)
 	}
-	path := h.vtpmService.GetTPMSocketPath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
 		ID:        pathReq.ID,
-		Path:      path,
+		Path:      bundle.Runtime.SocketPath,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -1143,14 +1143,14 @@ func (h *QUICServiceHandler) handleVTPMGetNVRAMPath(ctx context.Context, req *qu
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICMissingField{Field: "id"})
 	}
 
-	if err := ownBundle(ctx, h.vtpmService, pathReq.ID); err != nil {
+	bundle, err := h.vtpmService.GetBundle(ctx, pathReq.ID)
+	if err != nil {
 		return h.mapVTPMError(err)
 	}
-	path := h.vtpmService.GetNVRAMPath(pathReq.ID)
 
 	resp := &VTPMGetPathResponse{
 		ID:        pathReq.ID,
-		Path:      path,
+		Path:      bundle.Runtime.NVRAMPath,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -1378,7 +1378,7 @@ func (h *QUICServiceHandler) handleVTPMCreate(ctx context.Context, req *quicwire
 		Hostname:   createReq.Hostname,
 		Mode:       string(bundle.Mode),
 		CreatedAt:  bundle.CreatedAt.Unix(),
-		SocketPath: h.vtpmService.GetTPMSocketPath(bundle.ID),
+		SocketPath: bundle.Runtime.SocketPath,
 		Timestamp:  time.Now().Unix(),
 	}
 
@@ -1468,7 +1468,7 @@ func (h *QUICServiceHandler) handleVTPMList(ctx context.Context, req *quicwire.R
 			EKAlgorithm:       ekAlg,
 			SecureBootEnabled: secureBootEnabled,
 			CreatedAt:         b.CreatedAt.Unix(),
-			Running:           h.vtpmService.IsRunning(b.ID),
+			Running:           b.Runtime.Running,
 		})
 	}
 

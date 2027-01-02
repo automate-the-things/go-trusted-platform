@@ -381,7 +381,13 @@ func (s *bundleStore) CreateBundle(_ context.Context, opts *vtpm.CreateBundleOpt
 	if err := os.MkdirAll(filepath.Join(s.GetBundlePath(id), "tpm"), 0700); err != nil {
 		return nil, err
 	}
-	s.bundles[id] = &vtpm.Bundle{ID: id, Manifest: &vtpm.Manifest{ID: id, DeviceProfileID: opts.DeviceProfileID}}
+	s.bundles[id] = &vtpm.Bundle{
+		ID: id, Manifest: &vtpm.Manifest{ID: id, DeviceProfileID: opts.DeviceProfileID},
+		Runtime: vtpm.BundleRuntime{
+			Binding:    vtpm.BundleBinding{BundleID: id},
+			BundlePath: s.GetBundlePath(id), SocketPath: s.GetTPMSocketPath(id), NVRAMPath: s.GetNVRAMPath(id),
+		},
+	}
 	return s.bundles[id], nil
 }
 

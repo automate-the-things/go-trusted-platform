@@ -98,7 +98,7 @@ func (m *mockVTPMService) CreateBundle(ctx context.Context, opts *CreateBundleOp
 	}
 
 	m.bundles[id] = bundle
-	return bundle, nil
+	return m.withRuntime(bundle), nil
 }
 
 func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*Bundle, error) {
@@ -113,7 +113,7 @@ func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*Bundle, er
 	if !exists {
 		return nil, ErrBundleNotFound{ID: id}
 	}
-	return bundle, nil
+	return m.withRuntime(bundle), nil
 }
 
 func (m *mockVTPMService) DeleteBundle(ctx context.Context, id string) error {
@@ -143,7 +143,7 @@ func (m *mockVTPMService) ListBundles(ctx context.Context, opts *ListOptions) ([
 
 	bundles := make([]*Bundle, 0, len(m.bundles))
 	for _, bundle := range m.bundles {
-		bundles = append(bundles, bundle)
+		bundles = append(bundles, m.withRuntime(bundle))
 	}
 	return bundles, nil
 }
@@ -197,42 +197,51 @@ func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*Bun
 	if err != nil {
 		return nil, nil, err
 	}
-	return &BundleRuntime{
-		Binding: bundle.binding(), Running: m.IsRunning(bundleID),
-		BundlePath: m.GetBundlePath(bundleID), SocketPath: m.GetTPMSocketPath(bundleID), NVRAMPath: m.GetNVRAMPath(bundleID),
-	}, func() {}, nil
+	return &bundle.Runtime, func() {}, nil
 }
 
-func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
+// withRuntime returns the bundle with its runtime, for a caller that holds m.mu.
+func (m *mockVTPMService) withRuntime(bundle *Bundle) *Bundle {
+	described := *bundle
+	described.Runtime = BundleRuntime{
+		Binding: bundle.binding(), Running: m.running[bundle.ID],
+		BundlePath: m.GetBundlePath(bundle.ID), SocketPath: m.GetTPMSocketPath(bundle.ID), NVRAMPath: m.GetNVRAMPath(bundle.ID),
+	}
+	return &described
+}
+
+func (m *mockVTPMService) Start(ctx context.Context, bundleID string) (*BundleRuntime, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if m.startErr != nil {
-		return m.startErr
+		return nil, m.startErr
 	}
 
-	if _, exists := m.bundles[bundleID]; !exists {
-		return ErrBundleNotFound{ID: bundleID}
+	bundle, exists := m.bundles[bundleID]
+	if !exists {
+		return nil, ErrBundleNotFound{ID: bundleID}
 	}
 
 	m.running[bundleID] = true
-	return nil
+	return &m.withRuntime(bundle).Runtime, nil
 }
 
-func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) error {
+func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) (*BundleRuntime, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if m.stopErr != nil {
-		return m.stopErr
+		return nil, m.stopErr
 	}
 
-	if _, exists := m.bundles[bundleID]; !exists {
-		return ErrBundleNotFound{ID: bundleID}
+	bundle, exists := m.bundles[bundleID]
+	if !exists {
+		return nil, ErrBundleNotFound{ID: bundleID}
 	}
 
 	m.running[bundleID] = false
-	return nil
+	return &m.withRuntime(bundle).Runtime, nil
 }
 
 func (m *mockVTPMService) IsRunning(bundleID string) bool {

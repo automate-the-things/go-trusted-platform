@@ -19,16 +19,19 @@ func TestCoverage964_ReadEKCertFromRunningTPM(t *testing.T) {
 	service.instances["ek-964"] = &runningInstance{swtpm: &swtpm.SWTPM{}, socketPath: socketPath}
 	service.mu.Unlock()
 	generator := &GeneratorService{vtpmService: service, logger: logging.DefaultLogger()}
-	bundle := &Bundle{ID: "ek-964", Manifest: &Manifest{EKAlgorithm: EKAlgorithmRSA}}
+	bundle := &Bundle{
+		ID: "ek-964", Manifest: &Manifest{EKAlgorithm: EKAlgorithmRSA},
+		Runtime: BundleRuntime{Running: true, SocketPath: socketPath},
+	}
 
-	_, err = generator.readEKCertFromRunningTPM(ctx, "ek-964", bundle)
+	_, err = generator.readEKCertFromRunningTPM(ctx, bundle)
 	var genErr ErrEKGenerationFailed
 	require.ErrorAs(t, err, &genErr, "no EK certificate has been injected yet")
 
 	_, err = service.injectEKCertificate(ctx, socketPath, t.TempDir(), &CreateBundleOptions{Hostname: "vm-964", EKAlgorithm: EKAlgorithmRSA})
 	require.NoError(t, err)
 
-	cert, err := generator.readEKCertFromRunningTPM(ctx, "ek-964", bundle)
+	cert, err := generator.readEKCertFromRunningTPM(ctx, bundle)
 	require.NoError(t, err)
 	require.Equal(t, "vm-964", cert.Subject.CommonName)
 }

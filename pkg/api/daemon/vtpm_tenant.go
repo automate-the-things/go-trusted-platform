@@ -27,7 +27,8 @@ import (
 // tenantVTPMService binds every call to the caller's tenant before it reaches
 // the vTPM service. The transports get this service and no other, so a handler
 // cannot make an unbound call. The methods that take no context cannot be
-// bound: a handler calls ownBundle before one of them.
+// bound, and answer for every ID: a handler replies with the Runtime of the
+// bundle a bound call returned and calls none of them.
 type tenantVTPMService struct {
 	inner        vtpm.VTPMService
 	systemTenant string
@@ -66,14 +67,6 @@ func vtpmRefusalCode(err error) (codes.Code, bool) {
 		return codes.PermissionDenied, true
 	}
 	return codes.OK, false
-}
-
-// ownBundle returns nil for a bundle of the caller's tenant and the service's
-// error for any other ID. The service answers paths and the running state for
-// every ID, so a handler calls ownBundle before it asks for one.
-func ownBundle(ctx context.Context, svc vtpm.VTPMService, id string) error {
-	_, err := svc.GetBundle(ctx, id)
-	return err
 }
 
 func (s *tenantVTPMService) CreateBundle(ctx context.Context, opts *vtpm.CreateBundleOptions) (*vtpm.Bundle, error) {
@@ -172,18 +165,18 @@ func (s *tenantVTPMService) ValidateBundle(ctx context.Context, id string) error
 	return s.inner.ValidateBundle(ctx, id)
 }
 
-func (s *tenantVTPMService) Start(ctx context.Context, bundleID string) error {
+func (s *tenantVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	ctx, err := vtpmTenantContext(ctx, s.systemTenant)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return s.inner.Start(ctx, bundleID)
 }
 
-func (s *tenantVTPMService) Stop(ctx context.Context, bundleID string) error {
+func (s *tenantVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	ctx, err := vtpmTenantContext(ctx, s.systemTenant)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return s.inner.Stop(ctx, bundleID)
 }
