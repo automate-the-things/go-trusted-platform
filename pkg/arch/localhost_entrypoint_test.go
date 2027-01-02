@@ -60,17 +60,27 @@ exec mkfifo "$@"
 // READER_LOG what it saw, and the entrypoint goes on once that shell has looked
 // at its descriptors, so the record does not depend on which of them is faster.
 // The server's background shell is held only after its redirections: a pipe that
-// it opens itself shows as one that the entrypoint did not open for it.
+// it opens itself shows as one that the entrypoint did not open for it, or as
+// one that it does not share: dd sets O_APPEND (02000), which has no effect on a
+// read, on the standard input of the background shell, and the flag shows on the
+// entrypoint's descriptor only when both are the same open of the pipe.
 const lateReader = `set -T
 trap 'if [ "$BASH_SUBSHELL" -gt 0 ]; then
   if [ -z "$reader_held" ]; then
     reader_held=true
+    dd iflag=append count=0 status=none
     for fd in /proc/$$/fd/*; do
-      [ "$fd" -ef "$INIT_PIPE" ] && [ "${fd##*/}" != 3 ] && reader_held=given
+      if [ "$fd" -ef "$INIT_PIPE" ] && [ "${fd##*/}" != 3 ]; then
+        reader_held=given
+        while read -r key value; do
+          [ "$key" = flags: ] && (( value & 02000 )) && reader_shares=true
+        done < "/proc/$$/fdinfo/${fd##*/}"
+      fi
     done
     [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ] && echo "entrypoint holds the pipe" >> "$READER_LOG" ||
       echo "entrypoint does not hold the pipe" >> "$READER_LOG"
     [ "$reader_held" = given ] && echo "entrypoint opened the pipe for the reader" >> "$READER_LOG"
+    [ "$reader_shares" = true ] && echo "this shell shares the descriptor of the entrypoint" >> "$READER_LOG"
     while [ "/proc/$$/fd/3" -ef "$INIT_PIPE" ]; do sleep 0.05; done
     [ -e "/proc/$$/fd/1" ] && [ ! -e "/proc/$$/fd/3" ] && echo "entrypoint closed the pipe" >> "$READER_LOG"
     [ "/proc/$BASHPID/fd/0" -ef "$INIT_PIPE" ] && echo "this shell reads the pipe" >> "$READER_LOG"
@@ -83,9 +93,13 @@ fi' DEBUG
 // lateReaderLog is what lateReader records when the reader was late.
 const lateReaderLog = `entrypoint holds the pipe
 entrypoint opened the pipe for the reader
-entrypoint closed the pipe
+` + readerSharesPipe + `entrypoint closed the pipe
 this shell reads the pipe
 `
+
+// readerSharesPipe is the line for a reader whose standard input is a duplicate
+// of the descriptor that the entrypoint opened, not an open of its own.
+const readerSharesPipe = "this shell shares the descriptor of the entrypoint\n"
 
 // localhostExample is one entrypoint of examples/docker/localhost, run on the
 // host with the container's paths below a temporary root.
@@ -195,6 +209,25 @@ func (e *localhostExample) waitExit() int {
 // TestLocalhostExampleStopReachesPlatformd pins that the container's stop
 // signal, which goes to the entrypoint alone, stops platformd on the first and
 // on later starts.
+// lateReaderRecord runs a first start that fails before the process that copies
+// platformd's output has started. It checks that the entrypoint ends with
+// platformd's status and message, and returns what lateReader recorded.
+func (e *localhostExample) lateReaderRecord() string {
+	e.t.Helper()
+	e.initErr = "FATAL: App initialization failed: the TPM is in lockout"
+	e.bashEnv = filepath.Join(e.root, "late-reader.sh")
+	require.NoError(e.t, os.WriteFile(e.bashEnv, []byte(lateReader), 0o644))
+	e.start()
+	require.Equal(e.t, 3, e.waitExit())
+	require.NoFileExists(e.t, e.marker())
+	output, err := os.ReadFile(e.outputFile())
+	require.NoError(e.t, err)
+	require.Contains(e.t, string(output), e.initErr)
+	record, err := os.ReadFile(e.readerLog())
+	require.NoError(e.t, err, "no background shell was held")
+	return string(record)
+}
+
 func TestLocalhostExampleStopReachesPlatformd(t *testing.T) {
 	for _, role := range []string{"server", "client"} {
 		for start, call := range map[string]string{"first": "init", "later": "serve"} {
@@ -287,19 +320,31 @@ func TestLocalhostExampleFailedInitEndsTheContainer(t *testing.T) {
 func TestLocalhostExampleLateReaderEndsTheContainer(t *testing.T) {
 	for _, role := range []string{"server", "client"} {
 		t.Run(role, func(t *testing.T) {
+			record := newLocalhostExample(t, role).lateReaderRecord()
+			require.Equal(t, lateReaderLog, record, "the reader was not late, or opens the pipe itself")
+		})
+	}
+}
+
+// TestLocalhostExampleLateReaderRecordShowsAReopenedPipe pins that the record
+// of a late reader tells a reader that opens the pipe by its path from one that
+// reads the descriptor the entrypoint opened, with all else unchanged. Without
+// the test's hold on the entrypoint the open by path can wait for ever.
+func TestLocalhostExampleLateReaderRecordShowsAReopenedPipe(t *testing.T) {
+	const inherited = " <&4 3>&- 4<&- &\n"
+	for _, role := range []string{"server", "client"} {
+		t.Run(role, func(t *testing.T) {
 			e := newLocalhostExample(t, role)
-			e.initErr = "FATAL: App initialization failed: the TPM is in lockout"
-			e.bashEnv = filepath.Join(e.root, "late-reader.sh")
-			require.NoError(t, os.WriteFile(e.bashEnv, []byte(lateReader), 0o644))
-			e.start()
-			require.Equal(t, 3, e.waitExit())
-			require.NoFileExists(t, e.marker())
-			output, err := os.ReadFile(e.outputFile())
+			entrypoint := filepath.Join(e.root, "entrypoint.sh")
+			script, err := os.ReadFile(entrypoint)
 			require.NoError(t, err)
-			require.Contains(t, string(output), e.initErr)
-			record, err := os.ReadFile(e.readerLog())
-			require.NoError(t, err, "no background shell was held")
-			require.Equal(t, lateReaderLog, string(record), "the reader was not late, or opens the pipe itself")
+			require.Equal(t, 1, strings.Count(string(script), inherited), "the redirections of the reader")
+			reopened := " < " + filepath.Join(e.root, "tmp", "init.pipe") + " 3>&- 4<&- &\n"
+			require.NoError(t, os.WriteFile(entrypoint, []byte(strings.Replace(string(script), inherited, reopened, 1)), 0o755))
+
+			want := strings.Replace(lateReaderLog, readerSharesPipe, "", 1)
+			require.NotEqual(t, lateReaderLog, want)
+			require.Equal(t, want, e.lateReaderRecord())
 		})
 	}
 }
