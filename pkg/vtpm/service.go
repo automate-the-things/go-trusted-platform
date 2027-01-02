@@ -69,7 +69,8 @@ type Service struct {
 	// its owner and its use. Tests set it.
 	onHold func(id string)
 
-	// newCloneSWTPM builds the swtpm a clone uses for its TPM state.
+	// newCloneSWTPM builds the swtpm that makes the TPM state of a bundle, a
+	// template or a clone.
 	// Tests replace it with a fake that needs no swtpm binary.
 	newCloneSWTPM func(*swtpm.Config, *logging.Logger) (cloneSWTPM, error)
 }
@@ -309,7 +310,7 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, tenantID, bundlePat
 		Debug:    s.config.Debug,
 	}
 
-	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
+	sw, err := s.newCloneSWTPM(swtpmConfig, s.logger)
 	if err != nil {
 		return nil, ErrSWTPMOperationFailed{Operation: "create", Cause: err}
 	}
@@ -371,14 +372,8 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, tenantID, bundlePat
 	}
 	manifest.TenantID = tenantID
 
-	// Write manifest
-	manifestPath := filepath.Join(bundlePath, "manifest.json")
-	manifestData, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to marshal manifest: %v", err)}
-	}
-	if err := os.WriteFile(manifestPath, manifestData, 0600); err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to write manifest: %v", err)}
+	if err := writeManifest(bundlePath, manifest); err != nil {
+		return nil, err
 	}
 
 	// Build bundle struct
@@ -678,6 +673,18 @@ func (s *Service) generateManifest(bundleID, bundlePath string, opts *CreateBund
 	return manifest, nil
 }
 
+// writeManifest writes the manifest of the bundle or template in dir.
+func writeManifest(dir string, manifest *Manifest) error {
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return ErrInvalidManifest{Reason: fmt.Sprintf("failed to marshal manifest: %v", err)}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
+		return ErrInvalidManifest{Reason: fmt.Sprintf("failed to write manifest: %v", err)}
+	}
+	return nil
+}
+
 // GetBundle retrieves a bundle by ID.
 func (s *Service) GetBundle(ctx context.Context, id string) (*Bundle, error) {
 	s.mu.RLock()
@@ -905,35 +912,56 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 		return nil, err
 	}
 
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Templates are bundles without EK certificate
 	bundleOpts := &CreateBundleOptions{
 		Mode:              BundleModeTemplate,
 		EKAlgorithm:       opts.EKAlgorithm,
 		SecureBootEnabled: opts.SecureBootEnabled,
 	}
+	if bundleOpts.EKAlgorithm == "" {
+		bundleOpts.EKAlgorithm = s.config.EKAlgorithm
+	}
+	if !bundleOpts.EKAlgorithm.IsValid() {
+		return nil, ErrInvalidEKAlgorithm{Algorithm: string(bundleOpts.EKAlgorithm)}
+	}
 
-	bundle, err := s.CreateBundle(ctx, bundleOpts)
+	// The template is built in a directory of its own whose name is no bundle
+	// ID (isBundleID), so no call lists, holds or starts it, and it is complete
+	// when it takes its place among the templates. The build needs no lock.
+	stagePath, err := os.MkdirTemp(s.config.BundlesDir(), importStagingPrefix+"template-")
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create the staging directory of the template", Err: err}
+	}
+	published := false
+	defer func() {
+		if published {
+			return
+		}
+		if err := os.RemoveAll(stagePath); err != nil {
+			s.logger.Warn("Failed to remove the staging directory of a template", "path", stagePath, "error", err)
+		}
+	}()
+	if err := s.createBundleDirectories(stagePath); err != nil {
+		return nil, err
+	}
+	bundle, err := s.buildBundle(ctx, opts.ID, tenantID, stagePath, bundleOpts)
 	if err != nil {
 		return nil, err
 	}
-
-	// Move from bundles to templates directory
-	oldPath := s.config.BundlePath(bundle.ID)
-	if err := os.MkdirAll(filepath.Dir(newPath), 0700); err != nil {
-		os.RemoveAll(oldPath)
-		return nil, &WrappedError{Msg: "failed to create templates directory", Err: err}
-	}
-	if err := os.Rename(oldPath, newPath); err != nil {
-		os.RemoveAll(oldPath)
-		return nil, &WrappedError{Msg: "failed to move template", Err: err}
-	}
-
-	// Update manifest with template ID and description
-	manifestPath := filepath.Join(newPath, "manifest.json")
-	bundle.Manifest.ID = opts.ID
 	bundle.Manifest.Description = opts.Description
-	manifestData, _ := json.MarshalIndent(bundle.Manifest, "", "  ")
-	os.WriteFile(manifestPath, manifestData, 0600)
+	if err := writeManifest(stagePath, bundle.Manifest); err != nil {
+		return nil, err
+	}
+
+	if err := s.publishTemplate(stagePath, newPath); err != nil {
+		return nil, err
+	}
+	published = true
 
 	template := &Template{
 		ID:                opts.ID,
@@ -949,6 +977,20 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 
 	s.logger.Info("Template created", "id", opts.ID)
 	return template, nil
+}
+
+// publishTemplate moves a template that is built to its place.
+func (s *Service) publishTemplate(stagePath, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return &WrappedError{Msg: "failed to create templates directory", Err: err}
+	}
+	if err := os.Rename(stagePath, path); err != nil {
+		return &WrappedError{Msg: "failed to move template", Err: err}
+	}
+	return nil
 }
 
 // CloneTemplate clones a template to create a new bundle with identity.
