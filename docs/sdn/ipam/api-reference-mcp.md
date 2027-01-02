@@ -25,7 +25,8 @@ Input schemas are declared per tool in `pkg/api/mcp/gateway_tools.go`.
 `gateway_ipam_pools` takes an optional `zone`. Most arguments are the CLI flag
 in snake case (`--device-id` is `device_id`). Two differ: the `pool_id` of the
 pool tools is the CLI's `--id`, and `lease_duration_seconds` is
-`--lease-seconds`.
+`--lease-seconds`. A `lease_duration_seconds` of `0` never expires; a pool
+update keeps the pool's value when the argument is `null` or left out.
 
 ## See Also
 
