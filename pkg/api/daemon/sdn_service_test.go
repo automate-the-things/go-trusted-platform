@@ -1037,7 +1037,7 @@ func TestSDNService_ConversionHelpers(t *testing.T) {
 
 		require.NotNil(t, flowMod)
 		assert.Equal(t, 100, flowMod.Priority)
-		assert.Equal(t, int(platformv1.FlowTable_FLOW_TABLE_0), flowMod.Table)
+		assert.Equal(t, 0, flowMod.Table)
 		assert.Contains(t, flowMod.Match, "in_port=1")
 		assert.Contains(t, flowMod.Match, "dl_vlan=10")
 		assert.Contains(t, flowMod.Match, "dl_src=00:11:22:33:44:55")

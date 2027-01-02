@@ -886,10 +886,15 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 	}, nil
 }
 
-// FlushFlows removes all flows from a table
+// FlushFlows removes the flows of the request's table, or every flow on the
+// bridge when no table is set, and reports how many it removed.
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
+	}
+	table, err := flowTableNumber(req.GetTable())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	bridgeName, found := s.findBridgeName(req.GetBridgeId())
@@ -897,27 +902,42 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.NotFound, "bridge not found")
 	}
 
+	// No flow can be in the drop table, and a delete that names its number
+	// empties every table (OpenFlow 1.3 §7.2.2), so the switch is not asked.
+	if req.GetTable() == platformv1.FlowTable_FLOW_TABLE_DROP {
+		return flowsFlushed(0), nil
+	}
+
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion (without holding the lock)
+	// The count is of the flows listed before the delete.
 	flows, err := client.ListFlows(ctx, bridgeName)
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
-	deletedCount := uint32(len(flows))
 
-	// Delete all flows via OVS
-	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
+	var deletedCount uint32
+	if req.GetTable() == platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED {
+		deletedCount = uint32(len(flows))
+		err = client.DeleteAllFlows(ctx, bridgeName)
+	} else {
+		deletedCount, err = flushFlowTable(ctx, client, bridgeName, table, flows)
+	}
+	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
 	}
+	return flowsFlushed(deletedCount), nil
+}
 
+// flowsFlushed is the answer of a flush that succeeded.
+func flowsFlushed(count uint32) *platformv1.FlushFlowsResponse {
 	return &platformv1.FlushFlowsResponse{
 		Status: &platformv1.Status{
 			Success: true,
 			Message: "flows flushed successfully",
 		},
-		DeletedCount: deletedCount,
-	}, nil
+		DeletedCount: count,
+	}
 }
 
 // CreateVLAN creates a VLAN configuration
@@ -3573,9 +3593,8 @@ func (s *SDNService) ovsFlowToPb(ovsFlow *ovs.Flow, bridgeID string) *platformv1
 	return &platformv1.Flow{
 		Id: ovs.FlowIDPrefix + ovsFlow.Cookie,
 		Config: &platformv1.FlowConfig{
-			BridgeId: bridgeID,
-			// The inverse of pbToOvsFlowMod's table mapping.
-			Table:       platformv1.FlowTable(ovsFlow.Table),
+			BridgeId:    bridgeID,
+			Table:       flowTableFromNumber(ovsFlow.Table),
 			Priority:    uint32(ovsFlow.Priority),
 			Match:       ovsMatchToPb(ovsFlow.Match),
 			Actions:     ovsActionsToPb(ovsFlow.Actions),
@@ -3591,8 +3610,16 @@ func (s *SDNService) ovsFlowToPb(ovsFlow *ovs.Flow, bridgeID string) *platformv1
 	}
 }
 
+// pbToOvsFlowMod encodes a flow to install. The drop table is refused: its
+// number is OFPTT_ALL (OpenFlow 1.3 §7.2.2), which no flow can be in.
 func (s *SDNService) pbToOvsFlowMod(config *platformv1.FlowConfig) (*ovs.FlowMod, error) {
-	table := int(config.GetTable())
+	if config.GetTable() == platformv1.FlowTable_FLOW_TABLE_DROP {
+		return nil, ErrUnencodableFlow{Field: "table", Reason: "no flow can be installed in the drop table; use a drop action"}
+	}
+	table, err := flowTableNumber(config.GetTable())
+	if err != nil {
+		return nil, err
+	}
 	match, actions, err := flowConfigToOVSTerms(config, table)
 	if err != nil {
 		return nil, err

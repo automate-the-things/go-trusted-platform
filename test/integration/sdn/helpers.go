@@ -22,9 +22,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"sync/atomic"
 	"time"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
 // =============================================================================
@@ -285,44 +289,57 @@ func parsePortStatusToAdminState(v interface{}) string {
 	}
 }
 
-// parseFlowTableFromJSON converts a protobuf FlowTable enum value
-// (integer or string) from CLI JSON output to a table number.
-func parseFlowTableFromJSON(v interface{}) int32 {
-	switch t := v.(type) {
-	case string:
-		switch t {
-		case "FLOW_TABLE_0":
-			return 0
-		case "FLOW_TABLE_1":
-			return 1
-		case "FLOW_TABLE_2":
-			return 2
-		case "FLOW_TABLE_3":
-			return 3
-		case "FLOW_TABLE_DROP":
-			return 255
-		default:
-			return 0
-		}
-	case float64:
-		// Protobuf enum values: 1=TABLE_0, 2=TABLE_1, etc.
-		switch int(t) {
-		case 1:
-			return 0
-		case 2:
-			return 1
-		case 3:
-			return 2
-		case 4:
-			return 3
-		case 255:
-			return 255
-		default:
-			return int32(t)
-		}
-	default:
-		return 0
+// unknownFlowTable is the table number of a flow whose answer names no known
+// table. It is no OpenFlow table, so it never reads as table 0.
+const unknownFlowTable int32 = -1
+
+// ErrUnknownFlowTable is returned for a table number that no FlowTable names.
+type ErrUnknownFlowTable struct {
+	Table int32
+}
+
+func (e ErrUnknownFlowTable) Error() string {
+	return fmt.Sprintf("unknown flow table %d", e.Table)
+}
+
+// flowTableToProto converts an OpenFlow table number to the FlowTable that
+// names it; the enum's own numbers are one higher.
+func flowTableToProto(table int32) (platformv1.FlowTable, error) {
+	known := sdnsvc.ParseFlowTable(int(table))
+	if known == sdnsvc.FlowTableUnspecified {
+		return platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED, ErrUnknownFlowTable{Table: table}
 	}
+	return sdnsvc.FlowTableToProto(known), nil
+}
+
+// flowTableFromProto converts a FlowTable to its OpenFlow table number, or to
+// unknownFlowTable.
+func flowTableFromProto(table platformv1.FlowTable) int32 {
+	switch table {
+	case platformv1.FlowTable_FLOW_TABLE_0:
+		return 0
+	case platformv1.FlowTable_FLOW_TABLE_1:
+		return 1
+	case platformv1.FlowTable_FLOW_TABLE_2:
+		return 2
+	case platformv1.FlowTable_FLOW_TABLE_3:
+		return 3
+	case platformv1.FlowTable_FLOW_TABLE_DROP:
+		return 255
+	default:
+		return unknownFlowTable
+	}
+}
+
+// parseFlowTableFromJSON reads the table of a flow in CLI JSON output, which
+// is the OpenFlow table number and not the number of the protobuf enum. Any
+// other value, and a missing one, is unknownFlowTable.
+func parseFlowTableFromJSON(v interface{}) int32 {
+	number, ok := v.(float64)
+	if !ok || number != math.Trunc(number) {
+		return unknownFlowTable
+	}
+	return int32(sdnsvc.ParseFlowTable(int(number)))
 }
 
 // parsePolicyStatusFromJSON converts a protobuf PolicyStatus enum value

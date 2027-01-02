@@ -594,6 +594,11 @@ func (g *GRPCAdapter) PortGetStats(ctx context.Context, bridgeID, portID string)
 
 // FlowAdd adds a flow to a bridge via gRPC.
 func (g *GRPCAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	protoActions := make([]*platformv1.FlowAction, 0, len(opts.Actions))
 	for _, a := range opts.Actions {
 		protoActions = append(protoActions, flowActionToProto(a))
@@ -602,7 +607,7 @@ func (g *GRPCAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       platformv1.FlowTable(opts.Table),
+			Table:       table,
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     protoActions,
@@ -655,9 +660,14 @@ func (g *GRPCAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (
 
 // FlowList lists flows on a bridge via gRPC.
 func (g *GRPCAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &platformv1.ListFlowsRequest{
 		BridgeId: bridgeID,
-		Table:    platformv1.FlowTable(opts.Table),
+		Table:    table,
 	}
 
 	if opts.Limit > 0 {
@@ -1117,7 +1127,7 @@ func flowToAddResult(f *platformv1.Flow, bridgeID string) *FlowAddResult {
 	return &FlowAddResult{
 		BridgeID:  effectiveBridgeID,
 		FlowID:    f.GetId(),
-		Table:     int32(config.GetTable()),
+		Table:     flowTableFromProto(config.GetTable()),
 		Priority:  int32(config.GetPriority()),
 		CreatedAt: protoTimestampToTime(f.GetCreatedAt()),
 	}
@@ -1142,7 +1152,7 @@ func flowToSummary(f *platformv1.Flow) FlowSummary {
 
 	return FlowSummary{
 		FlowID:      f.GetId(),
-		Table:       int32(config.GetTable()),
+		Table:       flowTableFromProto(config.GetTable()),
 		Priority:    int32(config.GetPriority()),
 		PacketCount: packetCount,
 		ByteCount:   byteCount,

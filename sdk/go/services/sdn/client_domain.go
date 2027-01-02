@@ -51,18 +51,33 @@ func (c *Client) AddPortDomain(ctx context.Context, bridgeID string, config *Por
 	return c.AddPort(ctx, bridgeID, PortConfigToProto(config))
 }
 
-// AddFlowDomain adds a flow rule using domain types.
+// AddFlowDomain adds a flow rule using domain types. A table that is not a
+// FlowTable is refused and nothing is sent.
 func (c *Client) AddFlowDomain(ctx context.Context, config *FlowConfig) (*platformv1.Flow, error) {
+	if config != nil {
+		if err := checkFlowTable(config.Table); err != nil {
+			return nil, &ErrAddFlowFailed{Cause: err}
+		}
+	}
 	return c.AddFlow(ctx, FlowConfigToProto(config))
 }
 
-// ListFlowsDomain lists flows using domain types for filtering.
+// ListFlowsDomain lists flows using domain types for filtering. A table that
+// is not a FlowTable is refused and nothing is sent.
 func (c *Client) ListFlowsDomain(ctx context.Context, bridgeID string, table FlowTable, pageSize uint32) ([]*platformv1.Flow, *common.PageResult, error) {
+	if err := checkFlowTable(table); err != nil {
+		return nil, nil, &ErrListFlowsFailed{BridgeID: bridgeID, Cause: err}
+	}
 	return c.ListFlows(ctx, bridgeID, FlowTableToProto(table), PaginationToProto(pageSize))
 }
 
-// FlushFlowsDomain removes all flows from a bridge or table using domain types.
+// FlushFlowsDomain removes the flows of table, or every flow of the bridge
+// when table is FlowTableUnspecified. A table that is not a FlowTable is
+// refused and nothing is sent.
 func (c *Client) FlushFlowsDomain(ctx context.Context, bridgeID string, table FlowTable) (uint32, error) {
+	if err := checkFlowTable(table); err != nil {
+		return 0, &ErrFlushFlowsFailed{BridgeID: bridgeID, Cause: err}
+	}
 	return c.FlushFlows(ctx, bridgeID, FlowTableToProto(table))
 }
 

@@ -4089,9 +4089,11 @@ func (x *ListFlowsResponse) GetPagination() *PaginationResponse {
 }
 
 type FlushFlowsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BridgeId      string                 `protobuf:"bytes,1,opt,name=bridge_id,json=bridgeId,proto3" json:"bridge_id,omitempty"`
-	Table         FlowTable              `protobuf:"varint,2,opt,name=table,proto3,enum=platform.v1.FlowTable" json:"table,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	BridgeId string                 `protobuf:"bytes,1,opt,name=bridge_id,json=bridgeId,proto3" json:"bridge_id,omitempty"`
+	// The table to empty. Unset empties every table of the bridge. A value that
+	// is not a FlowTable is refused.
+	Table         FlowTable `protobuf:"varint,2,opt,name=table,proto3,enum=platform.v1.FlowTable" json:"table,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4141,9 +4143,13 @@ func (x *FlushFlowsRequest) GetTable() FlowTable {
 }
 
 type FlushFlowsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	DeletedCount  uint32                 `protobuf:"varint,2,opt,name=deleted_count,json=deletedCount,proto3" json:"deleted_count,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Status *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	// The number of flows listed in the flushed tables just before the delete.
+	// It is not a count of what this call removed: two flushes that overlap can
+	// both count the same flow, and a flow added between the list and the delete
+	// is removed but not counted.
+	DeletedCount  uint32 `protobuf:"varint,2,opt,name=deleted_count,json=deletedCount,proto3" json:"deleted_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

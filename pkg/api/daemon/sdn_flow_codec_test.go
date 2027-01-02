@@ -180,7 +180,7 @@ func TestPbToOvsFlowMod_RefusesWhatOVSCannotInstallExactly(t *testing.T) {
 		{"SET_FIELD with no value", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst"}), "actions.field"},
 		{"SET_FIELD splicing an action", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_FIELD, Field: "ip_dst", Value: "198.18.0.1,output:9"}), "actions.field"},
 		{"SET_VLAN out of range", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_SET_VLAN, VlanId: 5000}), "actions.vlan_id"},
-		{"GOTO_TABLE to its own table", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 2}), "actions.table_id"},
+		{"GOTO_TABLE to its own table", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 1}), "actions.table_id"},
 		{"GOTO_TABLE past OFPTT_MAX", action(&platformv1.FlowAction{Type: platformv1.FlowActionType_FLOW_ACTION_GOTO_TABLE, TableId: 255}), "actions.table_id"},
 	}
 

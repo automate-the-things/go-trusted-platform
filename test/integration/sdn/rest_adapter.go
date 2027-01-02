@@ -452,6 +452,11 @@ func (r *RESTAdapter) PortGetStats(ctx context.Context, bridgeID, portID string)
 
 // FlowAdd adds a flow with POST /api/v1/sdn/flows; the config names the bridge.
 func (r *RESTAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	actions := make([]*platformv1.FlowAction, 0, len(opts.Actions))
 	for _, a := range opts.Actions {
 		actions = append(actions, flowActionToProto(a))
@@ -460,7 +465,7 @@ func (r *RESTAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       platformv1.FlowTable(opts.Table),
+			Table:       table,
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     actions,
@@ -506,9 +511,14 @@ func (r *RESTAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (
 // FlowList lists a bridge's flows with GET /api/v1/sdn/flows, whose body
 // names the bridge.
 func (r *RESTAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &platformv1.ListFlowsRequest{
 		BridgeId:   bridgeID,
-		Table:      platformv1.FlowTable(opts.Table),
+		Table:      table,
 		Pagination: pageRequest(opts.Limit),
 	}
 

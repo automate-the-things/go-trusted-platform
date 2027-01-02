@@ -557,9 +557,9 @@ func TestSDNService_pbToOvsFlowMod_Extended(t *testing.T) {
 			table    platformv1.FlowTable
 			expected int
 		}{
-			{platformv1.FlowTable_FLOW_TABLE_0, int(platformv1.FlowTable_FLOW_TABLE_0)},
-			{platformv1.FlowTable_FLOW_TABLE_1, int(platformv1.FlowTable_FLOW_TABLE_1)},
-			{platformv1.FlowTable_FLOW_TABLE_2, int(platformv1.FlowTable_FLOW_TABLE_2)},
+			{platformv1.FlowTable_FLOW_TABLE_0, 0},
+			{platformv1.FlowTable_FLOW_TABLE_1, 1},
+			{platformv1.FlowTable_FLOW_TABLE_2, 2},
 		}
 
 		for _, tc := range testCases {

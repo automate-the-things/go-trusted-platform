@@ -53,7 +53,7 @@ as gRPC does: nothing enforces port authentication on the switch, so answering
 | `sdn_add_flow` | `sdn:write` | Add a flow rule to a bridge; answers `{"success": true, "flow": <Flow>}` |
 | `sdn_delete_flow` | `sdn:delete` | Delete a flow rule (`flow_id`) from a bridge |
 | `sdn_list_flows` | `sdn:read` | List all flows on a bridge |
-| `sdn_flush_flows` | `sdn:write` | Delete all flows on a bridge; answers `deleted_count` |
+| `sdn_flush_flows` | `sdn:write` | Delete all flows on a bridge; answers `deleted_count`, the number of flows listed just before the delete |
 | `sdn_get_flow_stats` | `sdn:read` | Get the statistics of one flow (`bridge_name`, `flow_id`) |
 
 `sdn_add_flow` takes the gRPC `FlowConfig` fields as its arguments, under
