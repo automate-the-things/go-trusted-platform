@@ -162,6 +162,9 @@ func (r *BMCRouter) RegisterRoutes(router *mux.Router) {
 	// GET /api/v1/bmc/{profileID}/system-info - Get system info
 	router.Handle(profile+"/system-info", r.requireScope(bmcReadScope, r.handler.GetSystemInfo)).Methods("GET")
 
+	// GET /api/v1/bmc/{profileID}/macs - Discover the machine's MAC addresses
+	router.Handle(profile+"/macs", r.requireScope(bmcReadScope, r.handler.DiscoverMACs)).Methods("GET")
+
 	// Bare metal provisioning
 	// POST /api/v1/bmc/{profileID}/provision - Trigger provisioning
 	router.Handle(profile+"/provision", r.requireScope(bmcAdminScope, r.handler.Provision)).Methods("POST")

@@ -114,6 +114,11 @@ func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 
 	errMsg := err.Error()
 
@@ -488,6 +493,11 @@ func (h *VTPMHandlers) ValidateBundle(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	err := h.service.ValidateBundle(ctx, id)
+	if fault := vtpm.ValidationFault(id, err); fault != nil {
+		h.logger.Error(err, "bundle validation could not run", "id", id)
+		h.handleServiceError(w, r, fault)
+		return
+	}
 	if err != nil {
 		h.respWriter.Success200(w, r, ValidateBundleResponse{
 			Valid:  false,

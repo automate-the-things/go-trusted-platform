@@ -63,7 +63,7 @@ func (e ErrZoneNotFound) Error() string {
 }
 
 // ErrZoneAlreadyExists is returned when a zone with the given name already
-// exists. Built-in zones always exist: tune one with Update instead.
+// exists. A built-in zone exists until it is deleted: tune one with Update.
 type ErrZoneAlreadyExists struct {
 	Name zone.Zone
 }
@@ -114,8 +114,8 @@ type ZoneRecord struct {
 // numbering is refused. The network plan is derived at daemon startup, so
 // every accepted mutation reports restartRequired.
 type ZoneService interface {
-	// Create adds an owner-defined zone. Returns ErrZoneAlreadyExists when
-	// the name is present (built-in zones always are).
+	// Create adds an owner-defined zone, or a built-in zone that was
+	// deleted. Returns ErrZoneAlreadyExists when the name is present.
 	Create(ctx context.Context, cfg zone.ZoneConfig) (*ZoneRecord, bool, error)
 
 	// Update tunes a built-in zone's policy or replaces an owner-defined
@@ -213,7 +213,7 @@ func (s *zoneService) commit(entries, resolved []zone.ZoneConfig, plan *netplan.
 	}
 }
 
-// Create adds an owner-defined zone.
+// Create adds an owner-defined zone, or a built-in zone that was deleted.
 func (s *zoneService) Create(_ context.Context, cfg zone.ZoneConfig) (*ZoneRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,7 +225,8 @@ func (s *zoneService) Create(_ context.Context, cfg zone.ZoneConfig) (*ZoneRecor
 		return nil, false, ErrZoneValidation{Cause: zone.ErrOmitUnknown{Zone: cfg.Name}}
 	}
 
-	entries := append(cloneZones(s.entries), cfg)
+	// A deleted built-in left an entry that omits it; cfg takes its place.
+	entries := replaceEntry(s.entries, cfg)
 	resolved, plan, err := s.derive(entries)
 	if err != nil {
 		return nil, false, err

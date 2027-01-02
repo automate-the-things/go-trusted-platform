@@ -133,6 +133,7 @@ func TestBMCToolsAreClassified(t *testing.T) {
 		"platform_bmc_virtual_media_status": "bmc:read",
 		"platform_bmc_get_sensors":          "bmc:read",
 		"platform_bmc_get_system_info":      "bmc:read",
+		"platform_bmc_discover_macs":        "bmc:read",
 		"platform_bmc_list_users":           "bmc:read",
 		"platform_bmc_get_web_certificate":  "bmc:read",
 		"platform_bmc_provision_status":     "bmc:read",

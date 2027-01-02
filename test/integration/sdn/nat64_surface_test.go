@@ -40,7 +40,7 @@ const quicOpNAT64Status byte = 0x39
 //
 // That platformd runs no gateway translator: the NAT64 service is
 // gatewayd-resident, and the control-plane wiring that would reach it is
-// #660, which waits on an owner ruling. So every transport must answer with
+// #660. So every transport must answer with
 // its "not configured" mapping: gRPC Unavailable, REST 503, QUIC
 // Unavailable, a CLI error naming the translator. MCP is covered in its own
 // case. None may answer with "unknown method", 404, an unmapped opcode or

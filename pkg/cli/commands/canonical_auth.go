@@ -26,6 +26,8 @@ package commands
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,6 +40,8 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	sdkauth "github.com/jeremyhahn/go-trusted-platform/sdk/go/auth"
 	authsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/auth"
 )
 
@@ -70,20 +74,82 @@ func SetAuthClientFactory(f AuthClientFactory) func() {
 
 // defaultAuthClientFactory dials go-quicbaas using the active CLI
 // context. Address precedence: PLATFORMCTL_QUICBAAS_ADDR env, then
-// remote server URL, then local Unix socket.
+// remote server URL or local quicbaas_addr, then local Unix socket. The
+// TLS files come from the context: the quicbaas SDK refuses every
+// connection without TLS, its Unix transport included.
 func defaultAuthClientFactory(_ context.Context, flags *cli.CommonFlags) (authsvc.Service, error) {
 	addr, opts, err := resolveQuicBaaSAddress(flags)
 	if err != nil {
 		return nil, err
 	}
-	return authsvc.NewClient(authsvc.ClientConfig{Address: addr, Options: opts})
+	tlsConfig, err := quicbaasTLSConfig(flags)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := authsvc.NewClient(authsvc.ClientConfig{
+		Address: addr,
+		Options: append(opts, quicbaas.WithTLSConfig(tlsConfig)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// quicbaasTLSConfig builds the TLS configuration of the quicbaas connection
+// from the active context's TLS files: a local context's quicbaas_ca_cert,
+// quicbaas_client_cert and quicbaas_client_key, or a remote context's ca_cert,
+// client_cert and client_key. A CA alone verifies the server and presents no
+// client certificate. No file at all is ErrQuicBaaSTLSNotConfigured. A remote
+// context's server_name is the name the server certificate must carry; without
+// it, that name comes from the dialled address.
+func quicbaasTLSConfig(flags *cli.CommonFlags) (*tls.Config, error) {
+	if flags == nil || flags.GetContext == nil {
+		return nil, platform.ErrQuicBaaSTLSNotConfigured{}
+	}
+	ctx, err := flags.GetContext()
+	if err != nil {
+		return nil, err
+	}
+
+	var caFile, certFile, keyFile, serverName string
+	switch {
+	case ctx.Type == cli.ContextTypeLocal && ctx.Local != nil:
+		caFile, certFile, keyFile = ctx.Local.QuicBaaSCACert, ctx.Local.QuicBaaSClientCert, ctx.Local.QuicBaaSClientKey
+	case ctx.Type == cli.ContextTypeRemote && ctx.Remote != nil:
+		caFile, certFile, keyFile = ctx.Remote.CACert, ctx.Remote.ClientCert, ctx.Remote.ClientKey
+		serverName = ctx.Remote.ServerName
+	}
+
+	if certFile != "" || keyFile != "" {
+		provider, err := sdkauth.NewMTLSProvider(
+			sdkauth.WithCAFile(caFile), sdkauth.WithCertFile(certFile), sdkauth.WithKeyFile(keyFile),
+			sdkauth.WithServerName(serverName))
+		if err != nil {
+			return nil, err
+		}
+		return provider.GetTLSConfig(), nil
+	}
+	if caFile == "" {
+		return nil, platform.ErrQuicBaaSTLSNotConfigured{}
+	}
+
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, cli.ErrTLSCACertLoadFailed{Path: caFile, Err: err}
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, cli.ErrTLSCACertInvalid{Path: caFile}
+	}
+	return &tls.Config{RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS13}, nil
 }
 
 // resolveQuicBaaSAddress determines the quicbaas SDK address from the
 // CLI context plus PLATFORMCTL_QUICBAAS_ADDR env var. The env var
-// takes precedence; otherwise local-context contexts default to the
-// platformd-colocated socket "/run/quicbaas.sock", and remote
-// contexts use the configured server URL.
+// takes precedence; otherwise local contexts use their quicbaas_addr,
+// by default the platformd-colocated socket "/run/quicbaas.sock", and
+// remote contexts use the configured server URL.
 func resolveQuicBaaSAddress(flags *cli.CommonFlags) (string, []quicbaas.Option, error) {
 	if env := strings.TrimSpace(os.Getenv("PLATFORMCTL_QUICBAAS_ADDR")); env != "" {
 		opts := transportOptions(env)
@@ -98,8 +164,8 @@ func resolveQuicBaaSAddress(flags *cli.CommonFlags) (string, []quicbaas.Option, 
 	}
 	switch ctx.Type {
 	case cli.ContextTypeLocal:
-		path := "/run/quicbaas.sock"
-		return path, []quicbaas.Option{quicbaas.WithUnix(path)}, nil
+		addr := ctx.ResolveQuicBaaSAddr()
+		return addr, transportOptions(addr), nil
 	case cli.ContextTypeRemote:
 		if ctx.Remote == nil || ctx.Remote.Server == "" {
 			return "", nil, &MessageError{Msg: fmt.Sprintf("auth: remote context %q has no server configured", ctx.Name)}
@@ -341,6 +407,13 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 		return err
 	}
 
+	if isStructuredOutput(flags) {
+		if resp == nil {
+			resp = &authsvc.ListResult{}
+		}
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(resp)
+	}
+
 	out := os.Stdout
 	if resp == nil || len(resp.Enrollments) == 0 {
 		fmt.Fprintln(out, "(no enrolled factors)")
@@ -359,6 +432,31 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 	return nil
 }
 
+// enrollmentResult is what "auth factor add" and "auth factor rotate" print
+// with --output json or yaml.
+type enrollmentResult struct {
+	EnrollmentID string    `json:"enrollment_id"`
+	FactorName   string    `json:"factor_name"`
+	UserID       string    `json:"user_id"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	EnrolledAt   time.Time `json:"enrolled_at"`
+	Label        string    `json:"label,omitempty"`
+	// RevokedID is the enrollment that a rotation replaced.
+	RevokedID string `json:"revoked_id,omitempty"`
+}
+
+func newEnrollmentResult(resp *authsvc.EnrollmentResult, label, revokedID string) enrollmentResult {
+	return enrollmentResult{
+		EnrollmentID: resp.EnrollmentID,
+		FactorName:   resp.FactorName,
+		UserID:       resp.UserID,
+		TenantID:     resp.TenantID,
+		EnrolledAt:   resp.EnrolledAt,
+		Label:        label,
+		RevokedID:    revokedID,
+	}
+}
+
 // runAuthFactorAdd enrolls a factor.
 func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.AddFactorRequest) error {
 	svc, err := authClientFactory(ctx, flags)
@@ -371,6 +469,10 @@ func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, ""))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Enrollment ID: %s\n", resp.EnrollmentID)
 	fmt.Fprintf(out, "Type:          %s\n", resp.FactorName)
@@ -412,6 +514,10 @@ func runAuthFactorRotate(ctx context.Context, flags *cli.CommonFlags, oldID stri
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, oldID))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Old factor revoked: %s\n", oldID)
 	fmt.Fprintf(out, "New enrollment ID:  %s\n", resp.EnrollmentID)

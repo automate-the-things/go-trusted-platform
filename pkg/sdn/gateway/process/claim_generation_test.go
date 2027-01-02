@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -176,9 +178,18 @@ func TestSupervisor_AReplacementClaimedAfterTheExitHookReplaysTheVPNFollower(t *
 	}
 	started := make(chan error, 1)
 	go func() { started <- supervisor.StartService(ctx, gateway.ServiceVPNWireGuard) }()
-	// Let the StartService reach its wait on the cleanup, so it races the
-	// old loop for the lock the moment the hook returns.
-	time.Sleep(100 * time.Millisecond)
+	// The StartService waits on the cleanup, so it races the old loop for the
+	// lock the moment the hook returns.
+	stacks := make([]byte, 4<<20)
+	require.Eventually(t, func() bool {
+		for stack := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			state, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[select") && strings.Contains(stack, ").awaitCleaningLocked(") && strings.Contains(stack, ").StartService(") {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, time.Millisecond, "the StartService never waited on the cleanup")
 	release()
 
 	select {

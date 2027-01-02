@@ -119,7 +119,8 @@ type sensorsResponse struct {
 	Sensors   []sensorReading `json:"sensors"`
 }
 
-// systemInfoResponse is what system-info prints. No BMC source reports Health.
+// systemInfoResponse is what system-info prints. Health is "ok", "warning",
+// "critical" or "unknown".
 type systemInfoResponse struct {
 	ProfileID    string `json:"profile_id"`
 	Manufacturer string `json:"manufacturer"`
@@ -136,6 +137,13 @@ type systemInfoResponse struct {
 type macResponse struct {
 	Host string   `json:"host"`
 	MACs []string `json:"macs"`
+}
+
+// profileMACResponse is what mac prints for a device profile. MACs is in the
+// order of macResponse.
+type profileMACResponse struct {
+	ProfileID string   `json:"profile_id"`
+	MACs      []string `json:"macs"`
 }
 
 // provisionRequest is the request body for bare metal provisioning.

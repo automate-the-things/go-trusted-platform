@@ -215,3 +215,57 @@ func TestRandomPassphraseIsRandom(t *testing.T) {
 		t.Errorf("passphrases %q %q", a, b)
 	}
 }
+
+func TestCoverage964AssembleDefaultsAndDetachAfterFailedInstall(t *testing.T) {
+	t.Run("missing disk section", func(t *testing.T) {
+		rec := &fakeRunner{loop: "/dev/loop4"}
+		cfg := assembleConfig()
+		cfg.Disk = nil
+		var seen *installer.Config
+		_, err := Assemble(context.Background(), AssembleOptions{
+			Config: cfg, Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
+			install: func(_ context.Context, _ *logging.Logger, c *installer.Config) error { seen = c; return nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen.Disk == nil || seen.Disk.Device != "/dev/loop4" || seen.Disk.Encryption != nil {
+			t.Errorf("disk = %+v", seen.Disk)
+		}
+	})
+	t.Run("install and detach both fail", func(t *testing.T) {
+		rec := &fakeRunner{loop: "/dev/loop5", failOn: "--detach"}
+		installErr := errors.New("install boom")
+		_, err := Assemble(context.Background(), AssembleOptions{
+			Config: assembleConfig(), Output: filepath.Join(t.TempDir(), "img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
+			install: func(context.Context, *logging.Logger, *installer.Config) error { return installErr },
+		})
+		// The install failure is the one reported; the detach failure is only logged.
+		var aerr *AssembleError
+		if !errors.Is(err, installErr) || !errors.As(err, &aerr) || aerr.Step != "installing onto the image" {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+func TestCoverage964CreateSparseFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sparse.img")
+	if err := createSparseFile(path, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 1<<20 {
+		t.Errorf("sparse file = %v, %v", info, err)
+	}
+	if err := createSparseFile(path, -1); err == nil {
+		t.Error("a negative size was accepted")
+	}
+}
+
+func TestCoverage964AllocateLoopDeviceRejectsANonControlNode(t *testing.T) {
+	// A regular file opens but is not /dev/loop-control: the ioctl fails.
+	control := cov964WriteFile(t, "loop-control", nil)
+	var lerr *LoopDeviceError
+	if path, err := allocateLoopDevice(control); !errors.As(err, &lerr) || lerr.Op != "requesting a free loop device" || path != "" {
+		t.Errorf("allocateLoopDevice = %q, %v", path, err)
+	}
+}

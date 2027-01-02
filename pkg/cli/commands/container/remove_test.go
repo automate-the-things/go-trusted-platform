@@ -168,3 +168,66 @@ func TestRemoveOptions_Defaults(t *testing.T) {
 		t.Error("expected default volumes to be false")
 	}
 }
+
+// Tests for newRemoveCommand edge cases
+func TestNewRemoveCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatTable,
+		}
+	}
+
+	cmd := newRemoveCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on remove command")
+	}
+}
+
+func TestNewRemoveCommand_FlagUsage(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newRemoveCommand(getFlags)
+
+	// Test force flag usage
+	forceFlag := cmd.Flags().Lookup("force")
+	if forceFlag == nil {
+		t.Fatal("force flag not found")
+	}
+	if forceFlag.Usage == "" {
+		t.Error("force flag should have usage string")
+	}
+
+	// Test volumes flag usage
+	volumesFlag := cmd.Flags().Lookup("volumes")
+	if volumesFlag == nil {
+		t.Fatal("volumes flag not found")
+	}
+	if volumesFlag.Usage == "" {
+		t.Error("volumes flag should have usage string")
+	}
+}
+
+// Test for runRemove with missing container ID validation
+func TestRunRemove_MissingContainerID(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	opts := &removeOptions{
+		force:         false,
+		deleteVolumes: false,
+	}
+
+	err := runRemove(flags, "", opts)
+	if err == nil {
+		t.Error("expected error for missing container ID")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
+	}
+}

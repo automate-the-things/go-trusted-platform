@@ -75,6 +75,33 @@ type createFlags struct {
 	// register is BuildConfig.Register: register the signed manifest in
 	// the reference-values store. Off by default.
 	register bool
+	// seedTrustKey is BuildConfig.SeedTrustKey: the public key file the
+	// image's nodes check their seed against.
+	seedTrustKey string
+}
+
+// createImage runs the build; a variable so the command's tests can stand in
+// for the container runtime.
+var createImage = pkgdiskimage.Create
+
+// checkSeedTrustKey refuses a build whose platform config needs
+// --seed-trust-key and does not get it: a FIPS build, and a config that
+// names a key file itself, which the assemble container does not have.
+func (f *createFlags) checkSeedTrustKey(platformConfig string) error {
+	if f.seedTrustKey != "" || platformConfig == "" {
+		return nil
+	}
+	cfg, err := loadInstallerConfig(&assembleFlags{platformConfig: platformConfig})
+	if err != nil {
+		return err
+	}
+	switch {
+	case cfg.OS.FIPS:
+		return ErrSeedTrustKey{Config: platformConfig, Err: installer.ErrSeedTrustKeyRequired}
+	case cfg.SeedTrustKey != "":
+		return ErrSeedTrustKey{Config: platformConfig, Err: errSeedTrustKeyNotOnMedia}
+	}
+	return nil
 }
 
 // applyManifest sets the build's manifest signing key, certificate and
@@ -114,9 +141,10 @@ an arm64 container against a loop-mounted image. U-Boot is built (or
 located with --uboot-dir) with the Secure Boot keys preseeded.
 
 Without --platform-config the default and --role templates come from the
-templates/ tree under PLATFORM_CONFIG_DIR (a platform-configs checkout);
-unset, they are the in-tree public templates under configs/platform. A set
-PLATFORM_CONFIG_DIR without the template fails instead of falling back.
+templates/ tree under PLATFORM_CONFIG_DIR, a directory laid out like the
+in-tree configs/platform; unset, they are the in-tree public templates under
+configs/platform. A set PLATFORM_CONFIG_DIR without the template fails
+instead of falling back.
 
 Examples:
   # Raspberry Pi 4 image with the defaults
@@ -138,13 +166,14 @@ Examples:
 	f := cmd.Flags()
 	f.StringVar(&flags.target, "target", pkgdiskimage.DefaultTarget, "Image target: rpi or qemu-virt")
 	f.StringVar(&flags.model, "model", "", "Board model for the rpi target (default "+rpi.DefaultModel+"): "+joinModels())
-	f.StringVar(&flags.role, "role", "", "Dedicated-profile role for the rpi target, built from dedicated/raspberrypi/<model>/<role>.yaml (compute on rpi4 and rpi5, control-plane on cm4 and rpi4); empty builds the single-node image")
+	f.StringVar(&flags.role, "role", "", "Dedicated-profile role for the rpi target, built from dedicated/raspberrypi/<model>/<role>.yaml (compute on rpi4 and rpi5, control-plane on cm4, rpi4 and rpi5, gateway on rpi4); empty builds the single-node image")
 	f.IntVar(&flags.sizeMB, "size", pkgdiskimage.DefaultSizeMB, "Image size in MB")
 	f.StringVar(&flags.output, "output", "", "Output image path (default <work-dir>/trusted-platform-<target>.img)")
 	f.StringVar(&flags.binariesDir, "binaries-dir", "", "Directory holding the target-architecture platformd, platformctl, platform-initrd and gatewayd (default: aarch64/ next to this binary)")
 	f.StringVar(&flags.manifestKey, "manifest-key", "", "kms:// reference of the key that signs the image's measurement manifest, <image>.corim beside the image, e.g. kms://release-signer; the platform is reached before the build starts (default: none, no manifest is signed and no platform is needed)")
 	f.StringVar(&flags.manifestCert, "manifest-cert", "", "The manifest key's certificate on the platform CA, optionally pinned with #sha256:<hex> (default: the key's ID)")
 	f.BoolVar(&flags.register, "register", false, "Register the signed measurement manifest in the reference-values store (off: a build host may have no control plane yet; the manifest is always written beside the image)")
+	f.StringVar(&flags.seedTrustKey, "seed-trust-key", "", "PEM file with the public key (two for a hybrid seed) the image's nodes check their seed against; its digest is signed into the kernel command line and measured. A file with a private key is refused. Required for a FIPS build")
 	addMediaFlags(f, &flags.mediaFlags)
 	return cmd
 }
@@ -403,6 +432,9 @@ func runCreate(common *cli.CommonFlags, flags *createFlags) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := flags.checkSeedTrustKey(cfg.PlatformConfigFile); err != nil {
+		return err
+	}
 	fmt.Printf("Building %s image (model %q, %d MB)\n", flags.target, flags.model, flags.sizeMB)
 	fmt.Printf("  platform config: %s\n  binaries: %s\n  work dir: %s\n", cfg.PlatformConfigFile, filepath.Dir(cfg.PlatformdBinary), cfg.WorkDir)
 
@@ -412,11 +444,12 @@ func runCreate(common *cli.CommonFlags, flags *createFlags) (err error) {
 	build.SizeMB = flags.sizeMB
 	build.Output = flags.output
 	build.BinariesDir = filepath.Dir(cfg.PlatformdBinary)
+	build.SeedTrustKey = flags.seedTrustKey
 	flags.applyManifest(build)
 	if build.HostInstallerBinary, err = hostInstallerBinary(); err != nil {
 		return err
 	}
-	result, err := pkgdiskimage.Create(context.Background(), build)
+	result, err := createImage(context.Background(), build)
 	if err != nil {
 		return ErrBuildFailed{Reason: err.Error()}
 	}

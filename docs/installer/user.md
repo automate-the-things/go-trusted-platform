@@ -389,6 +389,28 @@ Under `escrow`, it is in the tenant secret store at
 `tenants/{tenant}/nodes/{node}/secrets/luks/recovery`. Under `destroy`, it is
 gone and was meant to be.
 
+### Logging in at the screen with a hardware key
+
+A FIDO2 key that is plugged in while the node is installed, and that unlocks
+its disk, also logs in at the node's screen. Set a PIN on the key before you
+install: a key without a PIN is not registered for the login.
+
+At the screen and keyboard of the node:
+
+1. Plug in the key and press Enter.
+2. Type the PIN of the key. It is not shown.
+3. Touch the key when it blinks. A session of `root` starts.
+
+Another key, a wrong PIN or no PIN is refused, and the screen starts again. The
+password does not work on these terminals. A key locks itself after too many
+wrong PINs; the console through the machine's management controller still takes
+the password.
+
+Every attempt is a line in `/var/log/platformd/audit.log`.
+
+A node installed without a registered key asks for the password on every
+terminal.
+
 ### Wiping a container by hand
 
 ```bash

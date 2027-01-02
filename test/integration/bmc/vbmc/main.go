@@ -24,6 +24,8 @@
 //
 //   - /redfish/v1/Managers/1/Actions/Manager.Reset         (reset)
 //
+//   - /redfish/v1/Systems/1/EthernetInterfaces             (host MAC addresses)
+//
 //   - /redfish/v1/CertificateService/Actions/
 //     CertificateService.ReplaceCertificate            (cert replace)
 //
@@ -306,6 +308,12 @@ type vbmcServer struct {
 	// test assertions. Read via GET /debug/stats.
 	replaceCount atomic.Uint64
 	resetCount   atomic.Uint64
+
+	// health is the Status.Health of the System resource, set through
+	// PUT /debug/health. Empty means the resource has no Status, as on a
+	// controller that reports no health.
+	healthMu sync.Mutex
+	health   string
 }
 
 func newVBMC(cfg config, logger *slog.Logger, initial *tls.Certificate, initialCertPEM []byte, factoryKey *ecdsa.PrivateKey, factoryCert *x509.Certificate) *vbmcServer {
@@ -329,6 +337,7 @@ func (s *vbmcServer) routes() *http.ServeMux {
 	// Health + debug
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/debug/stats", s.handleDebugStats)
+	mux.HandleFunc("/debug/health", s.handleDebugHealth)
 
 	// Redfish
 	mux.HandleFunc("/redfish/v1/", s.handleRedfishRoot)
@@ -336,6 +345,10 @@ func (s *vbmcServer) routes() *http.ServeMux {
 	mux.HandleFunc("/redfish/v1/Managers/1", s.handleRedfishManager1)
 	mux.HandleFunc("/redfish/v1/Systems", s.handleRedfishSystems)
 	mux.HandleFunc("/redfish/v1/Systems/1", s.handleRedfishSystem1)
+	mux.HandleFunc(ethernetInterfacesPath, s.handleRedfishEthernetInterfaces)
+	for i, mac := range hostMACs {
+		mux.HandleFunc(ethernetInterfacePath(i), handleRedfishEthernetInterface(i, mac))
+	}
 	mux.HandleFunc("/redfish/v1/Chassis", s.handleRedfishChassisCollection)
 	mux.HandleFunc("/redfish/v1/Chassis/1", s.handleRedfishChassis1)
 	mux.HandleFunc("/redfish/v1/Managers/1/Actions/Manager.Reset", s.handleRedfishReset)
@@ -506,7 +519,66 @@ func (s *vbmcServer) handleRedfishSystems(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *vbmcServer) handleRedfishSystem1(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.identityBody("/redfish/v1/Systems/1"))
+	body := s.identityBody("/redfish/v1/Systems/1")
+	s.healthMu.Lock()
+	health := s.health
+	s.healthMu.Unlock()
+	if health != "" {
+		body["Status"] = map[string]any{"State": "Enabled", "Health": health}
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// ethernetInterfacesPath is the collection of the host network interfaces.
+const ethernetInterfacesPath = "/redfish/v1/Systems/1/EthernetInterfaces"
+
+// hostMACs are the addresses of the host network interfaces, the primary first.
+var hostMACs = []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+
+// ethernetInterfacePath returns the path of the interface at index i.
+func ethernetInterfacePath(i int) string {
+	return fmt.Sprintf("%s/%d", ethernetInterfacesPath, i+1)
+}
+
+func (s *vbmcServer) handleRedfishEthernetInterfaces(w http.ResponseWriter, _ *http.Request) {
+	members := make([]map[string]any, len(hostMACs))
+	for i := range hostMACs {
+		members[i] = map[string]any{"@odata.id": ethernetInterfacePath(i)}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"@odata.id": ethernetInterfacesPath,
+		"Members":   members,
+	})
+}
+
+func handleRedfishEthernetInterface(i int, mac string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"@odata.id":  ethernetInterfacePath(i),
+			"Id":         fmt.Sprint(i + 1),
+			"MACAddress": mac,
+		})
+	}
+}
+
+// handleDebugHealth sets the health of the machine to the Health of the JSON
+// body. An empty Health removes the Status from the System resource.
+func (s *vbmcServer) handleDebugHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Health string `json:"Health"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	s.healthMu.Lock()
+	s.health = body.Health
+	s.healthMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *vbmcServer) handleRedfishChassisCollection(w http.ResponseWriter, _ *http.Request) {

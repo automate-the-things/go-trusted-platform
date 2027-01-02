@@ -31,6 +31,8 @@ package xkms
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +51,8 @@ type XKMSServicer = xkmssdk.XKMSServicer
 //
 // The adapter is thread-safe and manages the SDK client lifecycle.
 type Adapter struct {
+	// client is set on an adapter that is not started only when it could
+	// neither connect nor close; Stop closes it.
 	client xkmssdk.Client
 	config *Config
 	logger *logging.Logger
@@ -92,8 +96,18 @@ func (a *Adapter) Start(ctx context.Context, embeddedService XKMSServicer) error
 	defer a.mu.Unlock()
 
 	// Double-check after acquiring lock
+	if a.closed.Load() {
+		return ErrAdapterClosed
+	}
 	if a.started.Load() {
 		return nil
+	}
+
+	// A client is still open from a start that failed: it goes first.
+	if a.client != nil {
+		if err := a.closeUnstarted(); err != nil {
+			return err
+		}
 	}
 
 	client, err := a.createClient(embeddedService)
@@ -103,12 +117,8 @@ func (a *Adapter) Start(ctx context.Context, embeddedService XKMSServicer) error
 
 	// Connect to the service (for remote transports)
 	if a.config.Transport != TransportEmbedded {
-		if err := client.Connect(ctx); err != nil {
-			return ErrConnectionFailed{
-				Address:   a.config.Address,
-				Transport: a.config.Transport,
-				Cause:     err,
-			}
+		if err := a.connect(ctx, client); err != nil {
+			return err
 		}
 	}
 
@@ -122,26 +132,60 @@ func (a *Adapter) Start(ctx context.Context, embeddedService XKMSServicer) error
 	return nil
 }
 
-// Stop closes the adapter and releases resources.
-func (a *Adapter) Stop(ctx context.Context) error {
-	if !a.started.Load() {
+// connect connects the client, and closes it when that fails. A client that
+// does not close either is kept for Stop, and both errors are returned.
+func (a *Adapter) connect(ctx context.Context, client xkmssdk.Client) error {
+	err := client.Connect(ctx)
+	if err == nil {
 		return nil
 	}
-	if a.closed.Load() {
-		return nil
+	failed := ErrConnectionFailed{
+		Address:   a.config.Address,
+		Transport: a.config.Transport,
+		Cause:     err,
 	}
+	if closeErr := client.Close(); closeErr != nil {
+		a.client = client
+		return errors.Join(failed, fmt.Errorf("close the XKMS client: %w", closeErr))
+	}
+	return failed
+}
 
+// closeUnstarted closes the client of a start that failed, and forgets it.
+func (a *Adapter) closeUnstarted() error {
+	if err := a.client.Close(); err != nil {
+		a.logger.Warn("error closing XKMS client", "error", err)
+		return fmt.Errorf("close the XKMS client of a failed start: %w", err)
+	}
+	a.client = nil
+	return nil
+}
+
+// Stop closes the adapter and releases resources. An adapter whose start failed
+// is not closed by it, only the client that start left open.
+func (a *Adapter) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	if a.closed.Load() {
+		return nil
+	}
+	if !a.started.Load() {
+		if a.client == nil {
+			return nil
+		}
+		return a.closeUnstarted()
+	}
 
+	// Closed only once the client is: after a failed close, the next Stop
+	// tries again.
 	if a.client != nil {
 		if err := a.client.Close(); err != nil {
 			a.logger.Warn("error closing XKMS client", "error", err)
 			return err
 		}
 	}
+	a.closed.Store(true)
 
 	a.logger.Info("XKMS adapter stopped")
 	return nil
@@ -281,11 +325,12 @@ func (a *Adapter) createMCPClient() (xkmssdk.Client, error) {
 // Client returns the underlying SDK client.
 // Returns nil if the adapter is not started or closed.
 func (a *Adapter) Client() xkmssdk.Client {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	// Read under the lock: a Stop that closes the client holds it.
 	if !a.started.Load() || a.closed.Load() {
 		return nil
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
 	return a.client
 }
 

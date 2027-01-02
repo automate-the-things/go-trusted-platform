@@ -6,9 +6,14 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // A bundle vTPM is provisioned with an IAK, and go-xkms refuses to create an
@@ -105,4 +110,83 @@ func TestGetEKPublicKey_EKAttributesError(t *testing.T) {
 	if !errors.Is(err, cause) {
 		t.Errorf("error = %v, want it to wrap the EKAttributes failure", err)
 	}
+}
+
+func TestCoverage964_TPMProviderSocketCache(t *testing.T) {
+	socketPath := serveSimulatorOnSocket(t)
+	provider := NewTPMProvider(nil)
+
+	first, err := provider.GetTPM(socketPath)
+	require.NoError(t, err)
+	second, err := provider.GetTPM(socketPath)
+	require.NoError(t, err)
+	require.Same(t, first, second)
+
+	viaTarget, err := provider.GetTPMForTarget(&ResolvedTPMTarget{Target: TPMTargetSwtpm, Device: socketPath})
+	require.NoError(t, err)
+	require.Same(t, first, viaTarget)
+
+	require.NoError(t, provider.CloseTPM(socketPath))
+	require.NoError(t, provider.CloseTPM(socketPath), "closing an uncached socket is a no-op")
+
+	reopened, err := provider.GetTPM(socketPath)
+	require.NoError(t, err)
+	require.NotSame(t, first, reopened)
+	require.NoError(t, provider.CloseAll())
+	_, cached := provider.instances.Load(socketPath)
+	require.False(t, cached)
+}
+
+func TestCoverage964_TPMProviderErrors(t *testing.T) {
+	provider := NewTPMProvider(logging.DefaultLogger())
+	regularFile := filepath.Join(t.TempDir(), "tpm0")
+	require.NoError(t, os.WriteFile(regularFile, nil, 0600))
+	missing := filepath.Join(t.TempDir(), "absent.sock")
+
+	_, err := provider.GetTPMForTarget(nil)
+	require.Equal(t, ErrNilResolvedTarget{}, err)
+
+	_, err = provider.GetTPMForTarget(&ResolvedTPMTarget{Target: TPMTarget(99)})
+	require.Equal(t, ErrUnknownTPMTarget{Target: TPMTarget(99)}, err)
+
+	_, err = provider.GetTPMForTarget(&ResolvedTPMTarget{Target: TPMTargetHardware, Device: regularFile})
+	var unavailable ErrHardwareTPMUnavailable
+	require.ErrorAs(t, err, &unavailable)
+	require.ErrorAs(t, err, &ErrNotCharDevice{})
+
+	_, err = provider.GetHardwareTPM(missing)
+	require.ErrorAs(t, err, &unavailable)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	_, err = provider.GetTPM(missing)
+	var connErr ErrTPMConnectionFailed
+	require.ErrorAs(t, err, &connErr)
+	require.Equal(t, missing, connErr.SocketPath)
+}
+
+func TestCoverage964_TPMProviderProvisionedSocket(t *testing.T) {
+	ops, socketPath := newSocketTPMOperations(t)
+	require.NoError(t, ops.Close())
+	provider := NewTPMProvider(nil)
+
+	tpm, err := provider.GetTPM(socketPath)
+
+	require.NoError(t, err)
+	cached, err := provider.GetTPM(socketPath)
+	require.NoError(t, err)
+	require.Same(t, tpm, cached)
+	require.NoError(t, provider.CloseAll())
+}
+
+func TestCoverage964_TPMProviderCharDevice(t *testing.T) {
+	provider := NewTPMProvider(nil)
+	t.Cleanup(func() { require.NoError(t, provider.CloseAll()) })
+
+	// A character device that answers no TPM command still opens as an
+	// uninitialized TPM, which is cached for reuse.
+	device, err := provider.GetHardwareTPM(os.DevNull)
+	require.NoError(t, err)
+	cached, err := provider.GetHardwareTPM(os.DevNull)
+	require.NoError(t, err)
+	require.Same(t, device, cached)
 }

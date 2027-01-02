@@ -18,6 +18,8 @@ package tpm
 import (
 	"context"
 	"time"
+
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 )
 
 // TPMCommands defines the central command set for TPM integration testing.
@@ -55,6 +57,9 @@ type TPMCommands interface {
 
 	// Event Log Commands (platformctl tpm eventlog)
 	EventLog(ctx context.Context) (*EventLogResult, error)
+
+	// IDevID certificate chain (platformctl tpm idevid chain)
+	IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error)
 }
 
 // =============================================================================

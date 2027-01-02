@@ -89,8 +89,8 @@ func newPushImagesHarness(t *testing.T) *pushImagesHarness {
 	for _, d := range []string{"bin", "daemon", "registry"} {
 		require.NoError(t, os.Mkdir(filepath.Join(h.dir, d), 0o755))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(h.dir, "bin", "docker"), []byte(pushImagesDockerStub), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(h.dir, "bin", "make"), []byte("#!/bin/bash\necho \"local/$2:key\"\n"), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(h.dir, "bin", "docker"), []byte(pushImagesDockerStub), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(h.dir, "bin", "make"), []byte("#!/bin/bash\necho \"local/$2:key\"\n"), 0o755))
 	h.set("daemon", "local/toolchain-image:key", "aaaa")
 	h.set("daemon", "local/it-image:key", "bbbb")
 	return h
@@ -142,6 +142,7 @@ func (h *pushImagesHarness) pushes() []string {
 // when the second push fails. The first image is there by then, and the second
 // run has to name it and push the other one.
 func TestReleasePushImagesResumesAHalfFinishedPush(t *testing.T) {
+	t.Parallel()
 	h := newPushImagesHarness(t)
 	_, stderr, err := h.run("PUSH_REFUSED=/ci-it:")
 	require.Error(t, err)

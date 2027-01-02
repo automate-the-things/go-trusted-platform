@@ -15,7 +15,9 @@ package iso
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -394,4 +396,40 @@ func TestQEMUDefaultConfig(t *testing.T) {
 	// Verify that qemu.DefaultConfig returns a valid config
 	config := qemu.DefaultConfig()
 	assert.NotNil(t, config)
+}
+
+func TestCoverage964_TestCommandsRejectBadInput(t *testing.T) {
+	dir := t.TempDir()
+	absentISO := filepath.Join(dir, "absent.iso")
+
+	t.Run("install with invalid disk cache", func(t *testing.T) {
+		assert.Error(t, runTestInstall(nil, &testFlags{diskCache: "bogus", iso: absentISO}))
+	})
+
+	t.Run("install with missing ISO", func(t *testing.T) {
+		err := runTestInstall(nil, &testFlags{iso: absentISO})
+		var typed ErrISONotFound
+		require.ErrorAs(t, err, &typed)
+		assert.Equal(t, absentISO, typed.Path)
+	})
+
+	t.Run("all stops at the install step", func(t *testing.T) {
+		err := runTestAll(nil, &testFlags{iso: absentISO})
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		assert.Equal(t, "installation test failed", wrapped.Msg)
+		assert.ErrorAs(t, err, &ErrISONotFound{})
+	})
+
+	t.Run("first boot with missing disk", func(t *testing.T) {
+		disk := filepath.Join(dir, "absent.qcow2")
+		err := runTestFirstBoot(nil, &testFlags{disk: disk}, "First Boot Test")
+		var msgErr *MessageError
+		require.ErrorAs(t, err, &msgErr)
+		assert.Equal(t, fmt.Sprintf("disk not found: %s. Run 'install' first", disk), msgErr.Msg)
+	})
+
+	t.Run("boot with invalid disk cache", func(t *testing.T) {
+		assert.Error(t, runTestFirstBoot(nil, &testFlags{diskCache: "bogus"}, "First Boot Test"))
+	})
 }

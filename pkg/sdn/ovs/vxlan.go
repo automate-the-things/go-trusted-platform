@@ -440,6 +440,7 @@ func (c *Client) GetInterfaceOptions(ctx context.Context, name string) (map[stri
 
 // GetVXLANPortWithOptions returns a VXLAN port with its complete options.
 // This method queries the interface options column directly for accurate VXLAN config.
+// When the options cannot be read, it returns the error and no port.
 func (c *Client) GetVXLANPortWithOptions(ctx context.Context, bridgeName, portName string) (*VXLANPort, error) {
 	if bridgeName == "" {
 		return nil, ErrInvalidBridgeName
@@ -457,7 +458,7 @@ func (c *Client) GetVXLANPortWithOptions(ctx context.Context, bridgeName, portNa
 	// Get the interface options
 	options, err := c.GetInterfaceOptions(ctx, portName)
 	if err != nil {
-		return vxlanPort, nil // Return port even if options query fails
+		return nil, &WrappedError{Msg: "failed to get VXLAN port options", Err: err}
 	}
 
 	// Update the VXLAN port with the actual options

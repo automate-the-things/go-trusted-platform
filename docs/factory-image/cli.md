@@ -68,6 +68,7 @@ registered, or `none` with the reason) and the staged media directory.
 | `--manifest-key` | string | | `kms://` reference of the key that signs the measurement manifest `<image>.corim` beside the image (see below); empty writes no manifest |
 | `--manifest-cert` | string | the `--manifest-key` id | `kms://` reference of that key's certificate on the platform CA; `kms://<ref>#sha256=<fingerprint>` pins it (§2a) |
 | `--register` | bool | `false` | register the signed manifest in the reference-values store; `create` has no connection to the store, so with Secure Boot on it refuses the flag before it builds |
+| `--seed-trust-key` | string | | PEM file with the public key the image's nodes check their seed against, two keys for a hybrid seed (see below); required for a FIPS build |
 | `--builder-image` | string | `trusted-platform-diskimage-builder` | assemble container image repository, without a tag or digest (a registry port such as `registry:5000/foo` is fine; `foo:latest` and `foo@sha256:…` are rejected); tagged `:<arch>` (host arch for assemble, target arch for netboot-initfs and diskless-root) so each platform has its own image |
 | `--builder-dir` | string | `build/docker/diskimage-builder` | assemble container build context |
 | `--container-runtime` | string | `docker` | container runtime binary |
@@ -113,9 +114,30 @@ or from `$PLATFORM_CONFIG_DIR/templates/` when that variable is set. When it is
 set and the template is not there, the build fails
 (`ErrPlatformTemplateMissing`); it does not fall back to the working directory.
 
-No flag is required. `--binaries-dir` must contain `platformd`
+No flag is required, except `--seed-trust-key` for a FIPS build. `--binaries-dir` must contain `platformd`
 (`ErrBinariesNotFound` otherwise — run `make rpi-binaries`). `--overrides`
 without a `--platform-config` (explicit or auto-detected) is an error.
+
+### The seed trust key
+
+`--seed-trust-key` takes a path on the build host. The build copies the public
+keys onto the media and names that copy in the baked platform config
+(`seed-trust-key: /media/cdrom/configs/seed-trust.pem`), in place of a path the
+config names itself. The installer signs the keys' digests into the kernel
+command line, where they are measured
+([seed-trust-measurement](../seed-trust-measurement/README.md)).
+
+Refused before the build starts:
+
+- a file that cannot be read, or that holds anything beside one or two public
+  keys, a private key included; the error names the file;
+- no flag, when the platform config turns FIPS on or names a `seed-trust-key`
+  itself (`ErrSeedTrustKey`).
+
+`make image-rpi` and `make image-rpi-qemu` pass the flag. They take the file
+`DISKIMAGE_SEED_TRUST_KEY` names. Without it they make a new test key for each
+build and leave its public half in `<image>.seed-trust.pem`; the private half is
+not kept, so no seed can be signed for such an image.
 
 ### The measurement manifest
 
@@ -253,7 +275,8 @@ boot`), whether p1 is a FAT32 ESP, whether p2 is LUKS2, whether
 boot), whether the `EFI/TRUSTED_PLATFORM/PROVISIONED` sentinel exists, the
 UKI path with its COFF machine (`0xaa64` for aarch64) and whether it carries
 an Authenticode signature, the Raspberry Pi `config.txt`, and every file on
-the ESP.
+the ESP. `--output json` and `--output yaml` print the same facts as one
+document.
 
 ```sh
 platformctl diskimage inspect bin/trusted-platform-rpi.img

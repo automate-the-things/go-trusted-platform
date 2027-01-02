@@ -735,7 +735,7 @@ func TestProvisioning_SetProvisioningServersOpensOnlyThoseServers(t *testing.T) 
 	}
 }
 
-// TestMatrixServiceRules_Q6ServicePortMappings pins owner ruling Q6: every
+// TestMatrixServiceRules_Q6ServicePortMappings pins that every
 // zone service but backup compiles to destination-scoped port permits above
 // the priority-200 destination deny on each address family; backup stays
 // unmapped, so a pair declaring it keeps its allowance (no destination deny).

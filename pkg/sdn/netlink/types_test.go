@@ -16,6 +16,9 @@ package netlink
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTAPConfig_Validate(t *testing.T) {
@@ -176,6 +179,63 @@ func TestTAPConfig_NameLengthBoundary(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Validate() with name length %d: error = %v, wantErr %v",
 					tt.length, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestTAPConfig_Validate_Coverage tests which TAP configurations Validate accepts and refuses
+func TestTAPConfig_Validate_Coverage(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  *TAPConfig
+		wantErr bool
+		errMsg  string
+	}{
+		{
+			name: "valid config",
+			config: &TAPConfig{
+				Name:  "tap0",
+				Owner: 1000,
+				Group: 1000,
+			},
+			wantErr: false,
+		},
+		{
+			name: "empty name",
+			config: &TAPConfig{
+				Name: "",
+			},
+			wantErr: true,
+			errMsg:  "empty name",
+		},
+		{
+			name: "name too long",
+			config: &TAPConfig{
+				Name: "1234567890123456", // 16 chars
+			},
+			wantErr: true,
+			errMsg:  "too long",
+		},
+		{
+			name: "exactly 15 chars",
+			config: &TAPConfig{
+				Name: "123456789012345", // 15 chars
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.config.Validate()
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.errMsg != "" {
+					assert.Contains(t, err.Error(), tt.errMsg)
+				}
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}

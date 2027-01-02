@@ -15,7 +15,6 @@ package main
 
 import (
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -367,19 +366,8 @@ func parseDeviceRole(input string) (platformv1.DeviceRole, error) {
 		return platformv1.DeviceRole_DEVICE_ROLE_UNSPECIFIED, nil
 	}
 
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.DeviceRole_value[upper]; ok {
-		return platformv1.DeviceRole(val), nil
-	}
-
-	prefixed := "DEVICE_ROLE_" + upper
-	if val, ok := platformv1.DeviceRole_value[prefixed]; ok {
-		return platformv1.DeviceRole(val), nil
-	}
-
-	return platformv1.DeviceRole_DEVICE_ROLE_UNSPECIFIED,
-		&InvalidDeviceRoleError{Input: input}
+	return parseEnum[platformv1.DeviceRole](input, platformv1.DeviceRole_value, "DEVICE_ROLE_",
+		&InvalidDeviceRoleError{Input: input})
 }
 
 // AssignProfileToDevice binds a profile to a specific device identity: a

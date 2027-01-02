@@ -136,8 +136,8 @@ func (h *svipHarness) sync(t *testing.T, services ...servicevip.Bound) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, h.programmer.Sync(ctx, services))
-	// Cached datapath flows outlive the change until a revalidator pass.
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	// Cached datapath flows outlive the change until they are purged.
+	settleDatapath(t)
 }
 
 // owned returns the number of flows with the cookie of the package, how often
@@ -258,19 +258,37 @@ func TestServiceVIP_ServiceRemovedLeavesNoFlowOrGroup(t *testing.T) {
 	require.Error(t, err, "the address still answers")
 }
 
+// TestServiceVIP_SharedEndpointKeepsServiceAddress has two services share
+// their endpoints: a client and an endpoint each reach both services, and
+// every connection is answered from the address it was opened to.
+func TestServiceVIP_SharedEndpointKeepsServiceAddress(t *testing.T) {
+	h := newSVIPHarness(t)
+	h.sync(t,
+		svipService("web", svipAddress, svipFirst, svipSecond),
+		svipService("api", svipOther, svipFirst, svipSecond))
+
+	for _, ns := range []string{"svip-c", "svip-1"} {
+		for _, address := range []string{svipAddress, svipOther} {
+			answers := sampleSVIP(t, ns, address)
+			require.Positive(t, answers[svipFirst], "%s to %s: %v", ns, address, answers)
+			require.Positive(t, answers[svipSecond], "%s to %s: %v", ns, address, answers)
+		}
+	}
+}
+
 // TestServiceVIP_ReleasedZoneIsEmpty removes the last service of a VRF: the
-// translations of its connections go before another VRF can get the zone.
+// translations of its connections go before another VRF can get its zones.
 func TestServiceVIP_ReleasedZoneIsEmpty(t *testing.T) {
 	h := newSVIPHarness(t)
 	h.sync(t, svipService("web", svipAddress, svipFirst))
 	zones := h.allocator.Snapshot()
-	require.Len(t, zones, 1)
+	require.Len(t, zones, 2)
 	_, err := askSVIP("svip-c", svipAddress, 5*time.Second)
 	require.NoError(t, err)
 	entries := func() string {
 		var out string
 		for _, zone := range zones {
-			out = runCmd(t, "ovs-appctl", "dpctl/dump-conntrack", fmt.Sprintf("zone=%d", zone))
+			out += runCmd(t, "ovs-appctl", "dpctl/dump-conntrack", fmt.Sprintf("zone=%d", zone))
 		}
 		return out
 	}
@@ -387,21 +405,23 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 	// The name is written after the flows.
 	w.send(t, svipFirst, svipSecond)
 	w.expect(t, "set web ["+svipAddress+"]")
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	require.Len(t, sampleSVIP(t, "svip-c", svipAddress), 2, "both endpoints receive")
 
 	// The name stays as it is, so only the bridge shows the change.
 	w.send(t, svipSecond)
 	deadline := time.Now().Add(30 * time.Second)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		_, naming, groups := h.owned(t, svipFirst)
 		if naming == 0 && len(groups) == 1 {
 			break
 		}
 		require.True(t, time.Now().Before(deadline), "%d flows name the removed endpoint, groups %v", naming, groups)
-		time.Sleep(50 * time.Millisecond)
+		<-poll.C
 	}
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	require.Equal(t, map[string]int{svipSecond: svipSample}, sampleSVIP(t, "svip-c", svipAddress))
 
 	// The address is released after the flows are gone.
@@ -411,7 +431,7 @@ func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
 	flows, _, groups := h.owned(t, svipAddress)
 	require.Zero(t, flows)
 	require.Empty(t, groups)
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(t)
 	_, err = askSVIP("svip-c", svipAddress, 500*time.Millisecond)
 	require.Error(t, err, "the address still answers")
 }

@@ -131,7 +131,7 @@ docker run --rm --privileged \
 | Files | What they test |
 | --- | --- |
 | `multiprotocol_test.go`, `overlay_multiprotocol_test.go`, `ipam_test.go` | SDN, overlay and address pool operations through platformd's transports |
-| `network_provisioning_test.go`, `policy_engine_integration_test.go`, `bridge_port_management_test.go`, `openflow_rules_test.go` | Network phases, see [SDN/OVS Integration Tests](SDN_INTEGRATION_TESTS.md) |
+| `network_provisioning_test.go`, `policy_engine_integration_test.go`, `bridge_port_management_test.go`, `openflow_rules_test.go` | [Network phases](#network-phase-tests) |
 | `openflow_native_test.go`, `flow_batch_test.go` | The Go OpenFlow client |
 | `gateway_*_test.go`, `ct_firewall_test.go`, `nat_dual_uplink_test.go`, `group_lb_test.go`, `service_vip_test.go` | Gateway pipeline, firewall, NAT and load balancing |
 | `overlay_nd_test.go`, `overlay_relaunch_test.go`, `tunnel_netns_test.go` | Overlay and tunnels |
@@ -145,6 +145,51 @@ Subdirectories:
 - `stress/`: load generators, run with `make integration-test-sdn-stress`
 - `topology/`: multi-node suite, run on the host with
   `make integration-test-sdn-topology`; needs `docker-compose`
+
+### Network Phase Tests
+
+These tests cover the network phases a device passes through. They drive a
+real Open vSwitch and enroll no device.
+
+| File | What it tests |
+| --- | --- |
+| `network_provisioning_test.go` | A port moves from the provisioning bridge to the production bridge, then to quarantine; a device profile becomes network configuration and OpenFlow entries |
+| `policy_engine_integration_test.go` | The policy engine installs and removes flows as a port changes state (Provisioning, Enrolled, Authorized, Quarantined, Blocked); authentication with a certificate, with a mock in place of the policy extractor |
+| `bridge_port_management_test.go` | Bridge and port lifecycle, port state, VLAN tags and trunks |
+| `openflow_rules_test.go` | The rules of each phase, ACL to OpenFlow translation, flow changes and removal, VLAN flows |
+
+The test device profile and the rules of `openflow_rules_test.go` use these
+phases:
+
+| Phase | VLAN | Allowed traffic |
+| --- | --- | --- |
+| Provisioning | 100 | DHCP, DNS, HTTPS for enrollment and ARP; the rest is dropped |
+| Production | 200 | All traffic; the profile names HTTP, HTTPS, and SSH to the production subnet |
+| Quarantine | 999 | None |
+
+The state transitions of the policy engine are also tested in memory, in
+`pkg/sdn/policy/state_transition_test.go`.
+
+## OVS on the Host
+
+`run-tests.sh` manages an Open vSwitch on the host. It needs the
+`openvswitch-switch` package and sudo:
+```bash
+cd test/integration/sdn
+./run-tests.sh setup
+./run-tests.sh status
+./run-tests.sh cleanup    # delete leftover test bridges
+./run-tests.sh teardown
+```
+
+`cleanup` deletes every bridge whose name contains `test`, `prov` or `prod`.
+`teardown` deletes every bridge whose name starts with `br-` and stops every
+`ovs-vswitchd` and `ovsdb-server` process on the host.
+
+The commands `test` (the default), `provision`, `policy`, `bridge` and
+`flows` start OVS and call `go test` without the `integration` tag. Every test
+file here carries that tag, so they run no test. Use
+`make integration-test-sdn`.
 
 ## Container Details
 

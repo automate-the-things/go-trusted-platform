@@ -521,13 +521,13 @@ func (a *QUICAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions
 }
 
 // IssueAttestationChallenge reports the declared QUIC gap: attestation
-// challenges are not issued over QUIC (owner ruling 1234). Issue one over MCP,
+// challenges are not issued over QUIC. Issue one over MCP,
 // gRPC, REST or the Unix socket; the QUIC attest opcode 0x3A carries its
 // challenge_id.
 func (a *QUICAdapter) IssueAttestationChallenge(ctx context.Context, opts IssueAttestationChallengeOptions) (*IssueAttestationChallengeResult, error) {
 	return nil, ErrAttestationTransportUnavailable{
 		Transport: "QUIC",
-		Reason:    "attestation challenges are not issued over QUIC (owner ruling 1234): issue one over MCP, gRPC, REST or the Unix socket; the QUIC attest opcode 0x3A carries its challenge_id",
+		Reason:    "attestation challenges are not issued over QUIC: issue one over MCP, gRPC, REST or the Unix socket; the QUIC attest opcode 0x3A carries its challenge_id",
 	}
 }
 

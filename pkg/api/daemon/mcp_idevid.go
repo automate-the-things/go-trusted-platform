@@ -166,6 +166,23 @@ func (p *MCPServiceProvider) IDevIDGetCert(ctx context.Context, includePEM bool)
 	return reply, nil
 }
 
+// IDevIDGetChain returns the IDevID certificate chain and the verdict on it
+// through GetIDevIDChain.
+func (p *MCPServiceProvider) IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error) {
+	svc, err := p.deviceIdentityService()
+	if err != nil {
+		return nil, err
+	}
+	reply, err := svc.GetIDevIDChain(ctx, &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		return nil, err
+	}
+	for _, cert := range reply.GetCertificates() {
+		certificateReply(cert, includePEM)
+	}
+	return reply, nil
+}
+
 // IDevIDDeleteCert deletes the IDevID certificate through
 // DeleteIDevIDCertificate.
 func (p *MCPServiceProvider) IDevIDDeleteCert(ctx context.Context) error {

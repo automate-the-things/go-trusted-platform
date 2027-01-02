@@ -16,6 +16,8 @@ package container
 import (
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 )
 
 func TestContainerError_Error(t *testing.T) {
@@ -447,4 +449,41 @@ func TestWrappedErrors_PreserveContext(t *testing.T) {
 	if !errors.Is(imageErr, ErrImageNotFound) {
 		t.Error("ImageError should wrap ErrImageNotFound")
 	}
+}
+
+func TestTypedErrors_964(t *testing.T) {
+	cause := errors.New("boom")
+
+	t.Run("message error", func(t *testing.T) {
+		if got := (&compute.MessageError{Msg: "plain"}).Error(); got != "plain" {
+			t.Fatalf("Error() = %q", got)
+		}
+	})
+	t.Run("wrapped error keeps cause", func(t *testing.T) {
+		err := &compute.WrappedError{Msg: "ctx", Err: cause}
+		if err.Error() != "ctx: boom" {
+			t.Fatalf("Error() = %q", err.Error())
+		}
+		if !errors.Is(err, cause) {
+			t.Fatal("errors.Is did not reach the cause")
+		}
+	})
+	t.Run("sentinel cause matches both", func(t *testing.T) {
+		err := &compute.SentinelCauseError{Sentinel: ErrInvalidSpec, Cause: cause}
+		if err.Error() != ErrInvalidSpec.Error()+": boom" {
+			t.Fatalf("Error() = %q", err.Error())
+		}
+		if !errors.Is(err, ErrInvalidSpec) || !errors.Is(err, cause) {
+			t.Fatal("errors.Is did not match the sentinel and the cause")
+		}
+	})
+	t.Run("resource value error", func(t *testing.T) {
+		err := &ResourceValueError{Field: "cpu_limit", Value: "lots"}
+		if err.Error() != "invalid resource limit cpu_limit: lots" {
+			t.Fatalf("Error() = %q", err.Error())
+		}
+		if !errors.Is(err, ErrInvalidResourceConfig) {
+			t.Fatal("errors.Is did not match ErrInvalidResourceConfig")
+		}
+	})
 }

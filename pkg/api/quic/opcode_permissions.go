@@ -387,6 +387,7 @@ var opcodePermissions = map[byte]OpcodePermission{
 	quicwire.OpSDNListPolicies: sdnRead,
 	quicwire.OpSDNGetBridge:    sdnRead,
 	quicwire.OpSDNListBridges:  sdnRead,
+	quicwire.OpSDNGetTopology:  sdnRead,
 	quicwire.OpSDNGetMetrics:   sdnRead,
 	quicwire.OpSDNSetVLAN:      sdnWrite,
 	quicwire.OpSDNGetVLAN:      sdnRead,
@@ -740,6 +741,8 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.OpVMPrepareMigration:  vmWrite,
 		quicwire.OpVMFinalizeMigration: vmWrite,
 
+		quicwire.OpVMLogs: vmRead,
+
 		quicwire.OpContainerCreate:  containerWrite,
 		quicwire.OpContainerStart:   containerWrite,
 		quicwire.OpContainerStop:    containerWrite,
@@ -752,8 +755,8 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.OpContainerMetrics: containerRead,
 	},
 
-	// Physical TPM 2.0. The daemon serves the LDevID sub-opcode with
-	// IDevIDService.CreateLDevID, so it takes that method's idevid scope.
+	// Physical TPM 2.0. The daemon serves the LDevID and IDevID-chain
+	// sub-opcodes with IDevIDService, so they take its methods' idevid scopes.
 	quicwire.OpTPM2Category: {
 		quicwire.SubOpTPM2Info:          tpmRead,
 		quicwire.SubOpTPM2Provision:     tpmWrite,
@@ -789,6 +792,7 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.SubOpTPM2MakeCred:      tpmRead,
 		quicwire.SubOpTPM2ActivateCred:  tpmWrite,
 		quicwire.SubOpTPM2Certify:       tpmRead,
+		quicwire.SubOpTPM2IDevIDChain:   idevidRead,
 	},
 
 	// Bootstrap ceremony. Init is not pre-auth here: first-boot
@@ -859,6 +863,7 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.BMCSubUnmountISO:            bmcMedia,
 		quicwire.BMCSubVirtualMediaStatus:    bmcRead,
 		quicwire.BMCSubGetSensors:            bmcRead,
+		quicwire.BMCSubDiscoverMACs:          bmcRead,
 		quicwire.BMCSubGetSystemInfo:         bmcRead,
 		quicwire.BMCSubProvision:             bmcAdmin,
 		quicwire.BMCSubProvisionStatus:       bmcRead,

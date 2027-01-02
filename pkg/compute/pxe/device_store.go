@@ -26,9 +26,10 @@ import (
 	"time"
 )
 
-// PXEDevice is the durable record of one PXE device (ruling 1372 data-store
-// row 13, #2424). It replaces the in-memory deviceEntry of StateManager once
-// the state manager is wired to a store.
+// PXEDevice is the durable record of one PXE device (#2424): it lets a
+// device's state survive a restart and be shared by every service on the same
+// store. It replaces the in-memory deviceEntry of StateManager once the state
+// manager is wired to a store.
 //
 // The index tags name the qrdb indexes a DAO-backed store registers. The
 // pinned go-quicbaas SDK re-exports neither qrdb's VersionedEntity nor its
@@ -83,6 +84,25 @@ type ErrVersionConflict struct {
 func (e ErrVersionConflict) Error() string {
 	return fmt.Sprintf("device %s: version conflict: expected %d, stored %d", e.DeviceID, e.Expected, e.Actual)
 }
+
+// errDeviceStored reports a write whose record is stored although a step
+// after the write failed. The record holds Version; repeating the write
+// would only meet it again.
+type errDeviceStored struct {
+	DeviceID string
+	Version  int64
+	// MACUnverified is set when the writer outlived the lease of its MAC
+	// claim and could not read the claim back, so another device may hold
+	// the MAC.
+	MACUnverified bool
+	Cause         error
+}
+
+func (e errDeviceStored) Error() string {
+	return fmt.Sprintf("device %s: stored at version %d, but a later step failed: %v", e.DeviceID, e.Version, e.Cause)
+}
+
+func (e errDeviceStored) Unwrap() error { return e.Cause }
 
 const (
 	pxeDeviceKeyPrefix = "pxe/devices/"
@@ -178,7 +198,9 @@ func canonicalMAC(mac string) (string, error) {
 
 // Create stores dev at version 1. A device whose ID or MAC is already stored
 // is refused with ErrDeviceAlreadyExists, and a refused create leaves no MAC
-// claim behind. On success dev.MAC is canonical and dev.Version is 1.
+// claim behind. On success dev.MAC is canonical and dev.Version is 1. When
+// the record is stored but the MAC claim cannot be read back, they are set
+// too and the error is errDeviceStored.
 func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 	if dev == nil {
 		return ErrInvalidMACAddress{Reason: "device is nil"}
@@ -227,7 +249,17 @@ func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 	// goes.
 	current, err := s.kv.Get(ctx, macKey(mac))
 	if err != nil {
-		return fmt.Errorf("pxe: read MAC claim %s: %w", mac, err)
+		// Within the lease no other writer could reclaim the MAC, and
+		// from here on the stored record protects the claim.
+		_, claimedAt, _ := parseClaim(claim)
+		dev.MAC = mac
+		dev.Version = rec.Version
+		return errDeviceStored{
+			DeviceID:      rec.ID,
+			Version:       rec.Version,
+			MACUnverified: s.now().Sub(claimedAt) >= s.macClaimLease,
+			Cause:         fmt.Errorf("pxe: read MAC claim %s: %w", mac, err),
+		}
 	}
 	if !bytes.Equal(current, claim) {
 		var errs []error
@@ -351,7 +383,8 @@ func (s *deviceStore) GetByMAC(ctx context.Context, mac string) (*PXEDevice, err
 // is still expectedVersion, in one atomic KV compare-and-swap. A stale
 // version, or a writer that wins between the read and the swap, gives
 // ErrVersionConflict. The MAC cannot change. On success next.Version is the
-// new version.
+// new version. When the record is swapped but its index entries could not be
+// updated, the error is errDeviceStored and next.Version is the new version.
 func (s *deviceStore) CompareAndSwap(ctx context.Context, next *PXEDevice, expectedVersion int64) error {
 	if next == nil || next.ID == "" {
 		return ErrDeviceNotFound{}
@@ -393,21 +426,25 @@ func (s *deviceStore) CompareAndSwap(ctx context.Context, next *PXEDevice, expec
 		}
 		return ErrVersionConflict{DeviceID: rec.ID, Expected: expectedVersion, Actual: actual}
 	}
+	next.MAC = rec.MAC
+	next.Version = rec.Version
 	// Re-assert the new entries after the swap: a writer releasing them
 	// for an older version may have removed them in between.
+	var errs []error
 	if err := s.putIndexes(ctx, &rec); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 	newKeys := indexKeys(&rec)
 	for i, old := range indexKeys(cur) {
 		if old != newKeys[i] {
 			if err := s.releaseIndex(ctx, old, rec.ID); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	next.MAC = rec.MAC
-	next.Version = rec.Version
+	if len(errs) > 0 {
+		return errDeviceStored{DeviceID: rec.ID, Version: rec.Version, Cause: errors.Join(errs...)}
+	}
 	return nil
 }
 

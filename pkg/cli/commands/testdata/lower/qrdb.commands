@@ -1,0 +1,2716 @@
+# github.com/jeremyhahn/go-qrdb v0.59.164-alpha
+# Every command of the program, read from the cobra tree the released source builds (dump.go.txt).
+# The output lines are read from the released source by the test of pkg/cli/commands that compares them.
+# build tags: codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded gms_pure_go
+
+command qrdb
+  flag --ca-file string default="" persistent
+  flag --cert-file string default="" persistent
+  flag --database string default="" persistent
+  flag --help -h bool default="false"
+  flag --key-file string default="" persistent
+  flag --log-file string default="" persistent
+  flag --log-level string default="info" persistent
+  flag --output string default="table" persistent
+  flag --server string default="" persistent
+  flag --timeout duration default="10s" persistent
+  flag --transport string default="unix" persistent
+
+command qrdb abac
+  flag --help -h bool default="false"
+
+command qrdb abac policy
+  flag --help -h bool default="false"
+  flag --tenant string default="" persistent
+
+command qrdb abac policy create
+  args "" accepts=0
+  output apiVersion kind metadata.created metadata.description metadata.labels{} metadata.name metadata.priority metadata.tenant metadata.updated spec.enabled spec.rules[].actions[] spec.rules[].effect spec.rules[].name spec.rules[].priority spec.rules[].resources[] spec.rules[].unless[].expression spec.rules[].when[].expression spec.subjects.any spec.subjects.authenticated spec.subjects.groups[] spec.subjects.match{} spec.subjects.roles[] spec.subjects.services[] spec.subjects.users[] spec.variables{}
+  exit 0 1
+  flag --file -f string default="" required
+  flag --help -h bool default="false"
+
+command qrdb abac policy delete
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb abac policy get
+  args "<name>" accepts=1
+  output apiVersion kind metadata.created metadata.description metadata.labels{} metadata.name metadata.priority metadata.tenant metadata.updated spec.enabled spec.rules[].actions[] spec.rules[].effect spec.rules[].name spec.rules[].priority spec.rules[].resources[] spec.rules[].unless[].expression spec.rules[].when[].expression spec.subjects.any spec.subjects.authenticated spec.subjects.groups[] spec.subjects.match{} spec.subjects.roles[] spec.subjects.services[] spec.subjects.users[] spec.variables{}
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb abac policy list
+  args "" accepts=0
+  output [].apiVersion [].kind [].metadata.created [].metadata.description [].metadata.labels{} [].metadata.name [].metadata.priority [].metadata.tenant [].metadata.updated [].spec.enabled [].spec.rules[].actions[] [].spec.rules[].effect [].spec.rules[].name [].spec.rules[].priority [].spec.rules[].resources[] [].spec.rules[].unless[].expression [].spec.rules[].when[].expression [].spec.subjects.any [].spec.subjects.authenticated [].spec.subjects.groups[] [].spec.subjects.match{} [].spec.subjects.roles[] [].spec.subjects.services[] [].spec.subjects.users[] [].spec.variables{}
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb abac policy update
+  args "" accepts=0
+  output apiVersion kind metadata.created metadata.description metadata.labels{} metadata.name metadata.priority metadata.tenant metadata.updated spec.enabled spec.rules[].actions[] spec.rules[].effect spec.rules[].name spec.rules[].priority spec.rules[].resources[] spec.rules[].unless[].expression spec.rules[].when[].expression spec.subjects.any spec.subjects.authenticated spec.subjects.groups[] spec.subjects.match{} spec.subjects.roles[] spec.subjects.services[] spec.subjects.users[] spec.variables{}
+  exit 0 1
+  flag --file -f string default="" required
+  flag --help -h bool default="false"
+
+command qrdb admin
+  flag --help -h bool default="false"
+
+command qrdb admin capabilities
+  args "" accepts=0
+  output activeFeatures[] backup batch cluster etcd fts index kv lease lock mode mvcc mysql postgresql rag rebalance sql timeSeries transaction unencryptedAtRest[] vector watch wireVersion
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin drain
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin health
+  args "" accepts=0
+  output diagnostics_dropped is_leader status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin join-request
+  flag --help -h bool default="false"
+
+command qrdb admin join-request approve
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --node-id string default="" required
+
+command qrdb admin join-request list
+  args "" accepts=0
+  output [].expires_at [].features[] [].id [].node_uri [].replica_id [].submitted_at
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin join-request reject
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --reason string default=""
+
+command qrdb admin join-token
+  flag --help -h bool default="false"
+
+command qrdb admin join-token mint
+  args "<node-id>" accepts=1
+  output expires_at token
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --ttl duration default="0s"
+
+command qrdb admin join-token retire
+  args "<node-id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --reason string default=""
+
+command qrdb admin member
+  flag --help -h bool default="false"
+
+command qrdb admin member add
+  args "<address>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --identity string default=""
+  flag --replica-id uint64 default="0" required
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin member add-observer
+  args "<address>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --identity string default=""
+  flag --replica-id uint64 default="0" required
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin member promote
+  args "<replica-id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin member remove
+  args "<replica-id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin member transfer-leadership
+  args "<replica-id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin node-compaction
+  args "" accepts=0
+  output compaction.mode compaction.retainPeriod compaction.retainRevisions
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin peers
+  args "" accepts=0
+  output shards[].leader_id shards[].peers[].address shards[].peers[].is_leader shards[].peers[].replica_id shards[].shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin replica-states
+  args "" accepts=0
+  output node_id replicas[].applied_index replicas[].hash replicas[].replica_id replicas[].shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0"
+
+command qrdb admin snapshot
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0" required
+
+command qrdb admin state-hash
+  args "" accepts=0
+  output node_id replicas[].applied_index replicas[].error replicas[].hash replicas[].records replicas[].replica_id replicas[].shard_id replicas[].tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard stringArray default="[]"
+
+command qrdb admin status
+  args "" accepts=0
+  output is_draining is_leader leader_id node_id raft_address shard_count shards
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin topology
+  args "" accepts=0
+  output node_id raft_address shard_count shards[].is_leader shards[].leader_id shards[].nodes{} shards[].replica_id shards[].shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb admin update-node-compaction
+  args "" accepts=0
+  output compaction.mode compaction.retainPeriod compaction.retainRevisions
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --mode string default="" required
+  flag --retain-period duration default="0s"
+  flag --retain-revisions int64 default="0"
+
+command qrdb audit
+  flag --help -h bool default="false"
+
+command qrdb audit query
+  args "" accepts=0
+  output events[].action events[].actor events[].attributes{} events[].clientIP events[].outcome events[].prevHash events[].requestID events[].resource events[].role events[].tenantID events[].timestamp next total
+  exit 0 1
+  flag --action string default=""
+  flag --actor string default=""
+  flag --cursor string default=""
+  flag --from string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --outcome string default=""
+  flag --replicated bool default="false"
+  flag --resource string default=""
+  flag --tenant-id string default=""
+  flag --to string default=""
+
+command qrdb audit verify
+  args "" accepts=0
+  output files genesis handoff head low order[] reason records seed verified
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --replicated bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb auth
+  flag --help -h bool default="false"
+
+command qrdb auth factor
+  flag --help -h bool default="false"
+
+command qrdb auth factor add
+  args "" accepts=0
+  output created_by credential factor_set_version id label last_used_at metadata{} registered_at revoked_at spki_credential type user_id
+  exit 0 1
+  flag --cert string default=""
+  flag --created-by string default="self"
+  flag --credential-hex string default=""
+  flag --device string default=""
+  flag --expected-version uint64 default="0"
+  flag --help -h bool default="false"
+  flag --if-no-active-type bool default="false"
+  flag --label string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --type string default=""
+  flag --user string default=""
+
+command qrdb auth factor delete
+  args "<factor-id>" accepts=0-1
+  exit 0 1
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command qrdb auth factor list
+  args "" accepts=0
+  output factor_set_version factors[].created_by factors[].credential factors[].id factors[].label factors[].last_used_at factors[].metadata{} factors[].registered_at factors[].revoked_at factors[].spki_credential factors[].type factors[].user_id total
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --user string default=""
+
+command qrdb auth factor relabel
+  args "<factor-id>" accepts=0-1
+  output created_by credential id label last_used_at metadata{} registered_at revoked_at spki_credential type user_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --label string default=""
+
+command qrdb auth factor remove
+  args "<factor-id>" accepts=0-1
+  exit 0 1
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command qrdb auth factor rotate
+  args "<factor-id>" accepts=0-1
+  output created_by credential id label last_used_at metadata{} new_factor.created_by new_factor.credential new_factor.id new_factor.label new_factor.last_used_at new_factor.metadata{} new_factor.registered_at new_factor.revoked_at new_factor.spki_credential new_factor.type new_factor.user_id registered_at revoked_at spki_credential type user_id
+  exit 0 1
+  flag --cert string default=""
+  flag --created-by string default="self"
+  flag --credential-hex string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --type string default=""
+  flag --user string default=""
+
+command qrdb auth login
+  args "" accepts=0
+  output active email factor.created_by factor.credential factor.id factor.label factor.last_used_at factor.metadata{} factor.registered_at factor.revoked_at factor.spki_credential factor.type factor.user_id roles[] tenant_id user_id username
+  exit 0 1
+  flag --cert string default=""
+  flag --credential-hex string default=""
+  flag --help -h bool default="false"
+  flag --method string default=""
+
+command qrdb backup
+  flag --help -h bool default="false"
+
+command qrdb backup create
+  args "" accepts=0
+  output checksum compression destination duration encryption error_message id key_provider_id metadata{} shard_count size status timestamp
+  exit 0 1
+  flag --compression string default="none"
+  flag --destination string default="" required
+  flag --encryption string default=""
+  flag --encryption-key-file string default=""
+  flag --help -h bool default="false"
+  flag --key-provider string default=""
+
+command qrdb backup delete
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb backup get
+  args "<id>" accepts=1
+  output checksum compression destination duration encryption error_message id key_provider_id metadata{} shard_count size status timestamp
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb backup list
+  args "" accepts=0
+  output [].checksum [].compression [].destination [].duration [].encryption [].error_message [].id [].key_provider_id [].metadata{} [].shard_count [].size [].status [].timestamp
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb backup restore
+  args "" accepts=0
+  output backup_id duration errors[].message errors[].shard_id shards_restored
+  exit 0 1
+  flag --allow-plaintext bool default="false"
+  flag --decryption-key-file string default=""
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --shards string default=""
+  flag --validate bool default="false"
+
+command qrdb backup verify
+  args "<id>" accepts=1
+  output actual_checksum checksum_match errors[] expected_checksum valid
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb barrier
+  flag --help -h bool default="false"
+
+command qrdb barrier change-passphrase
+  args "" accepts=0
+  exit 0 1
+  flag --current string default="" required
+  flag --help -h bool default="false"
+  flag --next string default="" required
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+
+command qrdb barrier cluster-unseal
+  args "" accepts=0
+  output active at epoch local node principal principal_tenant sealed
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb barrier enable-encryption
+  args "" accepts=0
+  exit 0 1
+  flag --assume-yes -y bool default="false"
+  flag --availability string default="quiesced"
+  flag --help -h bool default="false"
+  flag --mechanism string default="swap"
+  flag --passphrase string default=""
+  flag --shamir-threshold int default="0"
+  flag --shamir-total int default="0"
+  flag --strategy string default=""
+  flag --tenant string default=""
+
+command qrdb barrier init
+  args "" accepts=0
+  exit 0 1
+  flag --barrier-strategy string default="passphrase"
+  flag --help -h bool default="false"
+  flag --passphrase string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --user-pin-file string default=""
+  flag --user-pin-stdin bool default="false"
+
+command qrdb barrier init-shamir
+  args "" accepts=0
+  output share_count threshold total_shares
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --policy string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --threshold int default="0" required
+  flag --total int default="0" required
+  flag --user-pin-file string default=""
+  flag --user-pin-stdin bool default="false"
+
+command qrdb barrier officer
+  flag --help -h bool default="false"
+
+command qrdb barrier officer claim
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+  flag --key string default="" required
+  flag --out string default="" required
+  flag --username string default="" required
+
+command qrdb barrier officer claim-begin
+  args "" accepts=0
+  output expires_at nonce_hex sign_message_hex
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+  flag --username string default="" required
+
+command qrdb barrier officer claim-complete
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+  flag --nonce-hex string default="" required
+  flag --out string default="" required
+  flag --sig-file string default="" required
+  flag --username string default="" required
+
+command qrdb barrier officer list
+  args "" accepts=0
+  output [].cert_thumbprint [].claimed_at [].designated [].encryption_kem [].enrolled_at [].factors[] [].role [].share_index [].share_pending [].username
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+
+command qrdb barrier officer register
+  args "" accepts=0
+  output cert_pem designated encryption_kem factors[] role
+  exit 0 1
+  flag --csr-file string default="" required
+  flag --designated string default=""
+  flag --domain string default="unseal"
+  flag --encryption-kem string default=""
+  flag --encryption-key-file string default=""
+  flag --factor stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --role string default="so"
+  flag --username string default="" required
+
+command qrdb barrier officer revoke
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --threshold int default="0"
+  flag --username string default="" required
+
+command qrdb barrier quorum
+  flag --help -h bool default="false"
+
+command qrdb barrier quorum begin
+  args "" accepts=0
+  output challenge_id domain expires_at factor method_data{} nonce op username
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --op string default="" required
+  flag --username string default="" required
+
+command qrdb barrier quorum submit
+  args "" accepts=0
+  output complete domain op required root_token root_token_created_at share_count submitted threshold total_shares
+  exit 0 1
+  flag --challenge-id string default=""
+  flag --domain string default="unseal"
+  flag --encryption-key-file string default=""
+  flag --envelope string default="" required
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --op string default="" required
+  flag --response-file string default=""
+  flag --response-metadata string default=""
+  flag --username string default="" required
+
+command qrdb barrier recovery
+  flag --help -h bool default="false"
+
+command qrdb barrier recovery delete
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb barrier recovery generate
+  args "" accepts=0
+  output share_count threshold total
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --policy string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --threshold int default="0" required
+
+command qrdb barrier recovery status
+  args "" accepts=0
+  output has_keys
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb barrier rekey
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --domain string default="unseal"
+  flag --help -h bool default="false"
+  flag --policy string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --threshold int default="0" required
+
+command qrdb barrier seal
+  args "" accepts=0
+  exit 0 1
+  flag --assume-yes -y bool default="false"
+  flag --help -h bool default="false"
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+
+command qrdb barrier status
+  args "" accepts=0
+  output cluster_migration.acked cluster_migration.generation cluster_migration.nodes[].attempts cluster_migration.nodes[].detail cluster_migration.nodes[].node_id cluster_migration.nodes[].phase cluster_migration.nodes[].step cluster_migration.target cluster_migration.total cluster_migration.unconfirmed cluster_seal.active cluster_seal.at cluster_seal.epoch cluster_seal.local cluster_seal.node cluster_seal.principal cluster_seal.principal_tenant cluster_seal.sealed hardware_backed initialized initialized_at seal_disabled sealed shamir_threshold shamir_total strategy
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb barrier unseal
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --passphrase string default=""
+
+command qrdb batch
+  flag --help -h bool default="false"
+
+command qrdb batch execute
+  args "" accepts=0+
+  output responses[].count responses[].kvs[].create_revision responses[].kvs[].key responses[].kvs[].lease_id responses[].kvs[].mod_revision responses[].kvs[].value responses[].kvs[].version responses[].succeeded revision
+  exit 0 1
+  flag --file string default="" required
+  flag --help -h bool default="false"
+
+command qrdb batch import
+  args "" accepts=0
+  output errors[].key errors[].message errors[].row failed succeeded total
+  exit 0 1
+  flag --file string default="" required
+  flag --format string default="auto"
+  flag --help -h bool default="false"
+  flag --key-field string default=""
+  flag --skip-header bool default="false"
+  flag --transactional bool default="false"
+  flag --value-field string default=""
+  flag --value-mode string default="row"
+
+command qrdb batch import-formats
+  args "" accepts=0
+  output []
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb bootstrap
+  flag --help -h bool default="false"
+
+command qrdb bootstrap auto
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb bootstrap dane
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb bootstrap direct
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb bootstrap noise
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb bootstrap spki
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb ca
+  flag --help -h bool default="false"
+
+command qrdb ca bundle
+  args "" accepts=0
+  output certs[].expiresAt certs[].issuedAt certs[].revoked certs[].serial certs[].tenantID certs[].username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb ca csr
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --out string default="" required
+  flag --username string default="" required
+
+command qrdb ca delegate
+  args "" accepts=0
+  output certPEM notAfter principal scope[] serial tenantID
+  exit 0 1
+  flag --csr string default=""
+  flag --help -h bool default="false"
+  flag --out string default=""
+  flag --principal string default="" required
+  flag --scope stringSlice default="[]" required
+  flag --ttl string default=""
+
+command qrdb ca delegate policy
+  flag --help -h bool default="false"
+
+command qrdb ca delegate policy delete
+  args "<principal>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb ca delegate policy list
+  args "" accepts=0
+  output [].principal [].scope[] [].tenantID [].ttl
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb ca delegate policy put
+  args "" accepts=0
+  output principal scope[] tenantID ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --principal string default="" required
+  flag --scope stringSlice default="[]" required
+  flag --ttl string default=""
+
+command qrdb ca enroll
+  args "" accepts=0
+  output certPEM notAfter serial tenantID thumbprint userID username
+  exit 0 1
+  flag --cert string default="" required
+  flag --chain string default=""
+  flag --help -h bool default="false"
+  flag --username string default="" required
+
+command qrdb ca export-bundle
+  args "" accepts=0
+  exit 0 1
+  flag --ca-pem string default=""
+  flag --cert-pem string default="" required
+  flag --help -h bool default="false"
+  flag --key-pem string default="" required
+  flag --out string default="" required
+  flag --passphrase string default="" required
+
+command qrdb ca info
+  args "" accepts=0
+  output certs[].expiresAt certs[].issuedAt certs[].revoked certs[].serial certs[].tenantID certs[].username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb ca issue
+  args "" accepts=0
+  output certPEM notAfter serial tenantID thumbprint userID username
+  exit 0 1
+  flag --csr string default=""
+  flag --help -h bool default="false"
+  flag --out string default=""
+  flag --ttl string default=""
+  flag --username string default="" required
+
+command qrdb ca list
+  args "" accepts=0
+  output certs[].expiresAt certs[].issuedAt certs[].revoked certs[].serial certs[].tenantID certs[].username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb ca revoke
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --serial string default="" required
+
+command qrdb ceremony
+  flag --help -h bool default="false"
+
+command qrdb ceremony sign-csr
+  args "" accepts=0
+  output cert_pem
+  exit 0 1
+  flag --csr-file string default="" required
+  flag --help -h bool default="false"
+  flag --role string default="" required
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --username string default="" required
+
+command qrdb ceremony status
+  args "" accepts=0
+  output spki_pin state
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb cluster
+  flag --help -h bool default="false"
+
+command qrdb cluster features
+  flag --help -h bool default="false"
+
+command qrdb cluster features withdraw
+  args "<feature>" accepts=1
+  output decision feature node_id withdrawn_by[]
+  exit 0 1
+  flag --assume-yes -y bool default="false"
+  flag --help -h bool default="false"
+
+command qrdb collection
+  flag --help -h bool default="false"
+
+command qrdb collection create
+  args "<name>" accepts=1
+  output created_at database document_count field_hash id_strategy indexes[].field_name indexes[].sparse indexes[].unique name schema{} state state_since storage_codec
+  exit 0 1
+  flag --database string default="system"
+  flag --field-hash string default=""
+  flag --help -h bool default="false"
+  flag --id-strategy string default=""
+  flag --index stringArray default="[]"
+  flag --storage-codec string default=""
+
+command qrdb collection doc
+  flag --help -h bool default="false"
+
+command qrdb collection doc delete
+  args "<collection> <id>" accepts=2
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+
+command qrdb collection doc get
+  args "<collection> <id>" accepts=2
+  output document{} id
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+
+command qrdb collection doc insert
+  args "<collection>" accepts=1
+  output id
+  exit 0 1
+  flag --data string default=""
+  flag --database string default="system"
+  flag --file string default=""
+  flag --help -h bool default="false"
+
+command qrdb collection doc list
+  args "<collection>" accepts=1
+  output documents[].document{} documents[].id next_page_token total_count
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+  flag --page-size int32 default="0"
+  flag --page-token string default=""
+
+command qrdb collection doc update
+  args "<collection> <id>" accepts=2
+  exit 0 1
+  flag --data string default=""
+  flag --database string default="system"
+  flag --file string default=""
+  flag --help -h bool default="false"
+
+command qrdb collection drop
+  args "<name>" accepts=1
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+
+command qrdb collection info
+  args "<name>" accepts=1
+  output created_at database document_count field_hash id_strategy indexes[].field_name indexes[].sparse indexes[].unique name schema{} state state_since storage_codec
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+
+command qrdb collection list
+  args "" accepts=0
+  output collections[].created_at collections[].database collections[].document_count collections[].field_hash collections[].id_strategy collections[].indexes[].field_name collections[].indexes[].sparse collections[].indexes[].unique collections[].name collections[].schema{} collections[].state collections[].state_since collections[].storage_codec
+  exit 0 1
+  flag --database string default="system"
+  flag --help -h bool default="false"
+
+command qrdb completion
+  flag --help -h bool default="false"
+
+command qrdb completion bash
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command qrdb completion fish
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command qrdb completion powershell
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command qrdb completion zsh
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command qrdb credential
+  flag --help -h bool default="false"
+
+command qrdb credential delete
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential describe
+  args "<name>" accepts=1
+  output current_version deleted_at destroyed[] metadata{} name
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential destroy
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --version uintSlice default="[]"
+
+command qrdb credential gc
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential list
+  args "" accepts=0
+  output []
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential metadata
+  flag --help -h bool default="false"
+
+command qrdb credential metadata get
+  args "<name>" accepts=1
+  output {}
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential metadata set
+  args "<name> [key=value ...]" accepts=1+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential migration-conflicts
+  flag --help -h bool default="false"
+
+command qrdb credential migration-conflicts list
+  args "" accepts=0
+  output conflicts[].name conflicts[].policy conflicts[].value conflicts[].versions
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential migration-conflicts resolve
+  args "<name>" accepts=1
+  output name resolution
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --resolution string default="" required
+
+command qrdb credential retrieve
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential retrieve-version
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --version uint64 default="0"
+
+command qrdb credential rotate
+  args "<name>" accepts=1
+  output grace_until_unix name new_version previous_version
+  exit 0 1
+  flag --grace-period int64 default="0"
+  flag --help -h bool default="false"
+  flag --value string default="" required
+
+command qrdb credential rotation-policy
+  flag --help -h bool default="false"
+
+command qrdb credential rotation-policy get
+  args "<name>" accepts=1
+  output enabled interval name next_rotation retain_versions
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential rotation-policy set
+  args "<name>" accepts=1
+  output enabled interval name retain_versions
+  exit 0 1
+  flag --enabled bool default="false"
+  flag --help -h bool default="false"
+  flag --interval string default=""
+  flag --retain-versions int default="0"
+
+command qrdb credential soft-delete
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential store
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --value string default="" required
+
+command qrdb credential strategy
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential submit
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --value string default="" required
+
+command qrdb credential undelete
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb credential versions
+  args "<name>" accepts=1
+  output name versions[].created_at_unix versions[].grace_until_unix versions[].is_current versions[].version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database aliases=db
+  flag --help -h bool default="false"
+
+command qrdb database barrier-init-shamir
+  args "" accepts=0
+  output share_count threshold total_shares
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --policy string default=""
+
+command qrdb database barrier-officer
+  flag --help -h bool default="false"
+
+command qrdb database barrier-officer claim
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --key string default="" required
+  flag --out string default="" required
+  flag --username string default="" required
+
+command qrdb database barrier-officer claim-begin
+  args "" accepts=0
+  output expires_at nonce_hex sign_message_hex
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --username string default="" required
+
+command qrdb database barrier-officer claim-complete
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --nonce-hex string default="" required
+  flag --out string default="" required
+  flag --sig-file string default="" required
+  flag --username string default="" required
+
+command qrdb database barrier-officer list
+  args "" accepts=0
+  output [].cert_thumbprint [].claimed_at [].designated [].encryption_kem [].enrolled_at [].factors[] [].role [].share_index [].share_pending [].username
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+
+command qrdb database barrier-officer register
+  args "" accepts=0
+  output cert_pem designated encryption_kem factors[] role
+  exit 0 1
+  flag --csr-file string default="" required
+  flag --database string default="" required
+  flag --designated string default=""
+  flag --encryption-kem string default=""
+  flag --encryption-key-file string default=""
+  flag --factor stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --role string default="so"
+  flag --username string default="" required
+
+command qrdb database barrier-officer revoke
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --threshold int default="0"
+  flag --username string default="" required
+
+command qrdb database barrier-officer unenrol
+  args "" accepts=0
+  output unenrolled
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --username string default="" required
+
+command qrdb database barrier-quorum
+  flag --help -h bool default="false"
+
+command qrdb database barrier-quorum begin
+  args "" accepts=0
+  output challenge_id domain expires_at factor method_data{} nonce op username
+  exit 0 1
+  flag --database string default="" required
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --op string default="" required
+  flag --username string default="" required
+
+command qrdb database barrier-quorum submit
+  args "" accepts=0
+  output complete domain op required root_token root_token_created_at share_count submitted threshold total_shares
+  exit 0 1
+  flag --challenge-id string default=""
+  flag --database string default="" required
+  flag --encryption-key-file string default=""
+  flag --envelope string default="" required
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --op string default="" required
+  flag --response-file string default=""
+  flag --response-metadata string default=""
+  flag --username string default="" required
+
+command qrdb database barrier-rekey
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --database string default="" required
+  flag --help -h bool default="false"
+  flag --policy string default=""
+  flag --threshold int default="0" required
+
+command qrdb database barrier-status
+  args "<name>" accepts=1
+  output cluster_seal.active cluster_seal.at cluster_seal.epoch cluster_seal.local cluster_seal.node cluster_seal.principal cluster_seal.principal_tenant cluster_seal.sealed hardware_backed initialized_at sealed strategy
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database create
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --backend string default=""
+  flag --barrier-enabled bool default="false"
+  flag --barrier-passphrase string default=""
+  flag --barrier-shamir-threshold int default="0"
+  flag --barrier-shamir-total int default="0"
+  flag --barrier-strategy string default="passphrase"
+  flag --cluster-mode string default=""
+  flag --data-dir string default=""
+  flag --etcd bool default="false"
+  flag --etcd-advertise-urls stringSlice default="[]"
+  flag --etcd-listen-addr string default="localhost:2379"
+  flag --help -h bool default="false"
+  flag --replicas int default="0"
+  flag --sql-concurrency string default=""
+  flag --state-storage string default=""
+
+command qrdb database drop
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database info
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database list
+  args "" accepts=0
+  output [].backend [].barrier.enabled [].barrier.mode [].barrier.sharesRequired [].barrier.sharesTotal [].compaction.mode [].compaction.retainPeriod [].compaction.retainRevisions [].compactionUnavailable [].connection.address [].connection.caFile [].connection.certFile [].connection.keyFile [].connection.transport [].dataDir [].dedicatedWal [].mode [].name [].protocol.etcd.advertiseClientUrls[] [].protocol.etcd.enabled [].protocol.etcd.listenAddr [].protocol.mysql [].protocol.postgresql [].raft.clusterMode [].raft.discovery [].raft.dns.domain [].raft.dns.lookupTimeout [].raft.dns.proto [].raft.dns.service [].raft.localNodeCount [].raft.multicast.announceInterval [].raft.multicast.discoverTimeout [].raft.multicast.interface [].raft.multicast.minPeers [].raft.multicast.multicastGroup [].raft.multicast.sharedSecretSet [].raft.peers[] [].raft.raftAddress [].raft.replicaId [].raft.stateStorage [].raft.static.peers[] [].raft.static.sharedSecretSet [].raft.token.clusterSize [].raft.token.endpoint [].raft.token.timeout [].raft.token.tokenSet [].replicas [].shardId [].sql.concurrency [].status [].storageCodec [].tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database scale
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --replicas int default="0" required
+
+command qrdb database seal
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb database unseal
+  args "<name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --secret string default=""
+
+command qrdb database update-barrier
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --disabled bool default="false"
+  flag --enabled bool default="false"
+  flag --help -h bool default="false"
+
+command qrdb database update-compaction
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --mode string default="" required
+  flag --retain-period duration default="0s"
+  flag --retain-revisions int64 default="0"
+
+command qrdb database update-connection
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --address string default=""
+  flag --conn-ca-file string default=""
+  flag --conn-cert-file string default=""
+  flag --conn-key-file string default=""
+  flag --conn-transport string default="tcp"
+  flag --help -h bool default="false"
+
+command qrdb database update-etcd
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --advertise-urls stringSlice default="[]"
+  flag --disabled bool default="false"
+  flag --enabled bool default="false"
+  flag --help -h bool default="false"
+  flag --listen-addr string default=""
+
+command qrdb database update-protocol
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --mysql bool default="false"
+  flag --postgresql bool default="false"
+
+command qrdb database update-raft
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --cluster-mode string default=""
+  flag --help -h bool default="false"
+  flag --raft-address string default=""
+  flag --replica-id uint64 default="0"
+
+command qrdb database update-sql
+  args "<name>" accepts=1
+  output backend barrier.enabled barrier.mode barrier.sharesRequired barrier.sharesTotal compaction.mode compaction.retainPeriod compaction.retainRevisions compactionUnavailable connection.address connection.caFile connection.certFile connection.keyFile connection.transport dataDir dedicatedWal mode name protocol.etcd.advertiseClientUrls[] protocol.etcd.enabled protocol.etcd.listenAddr protocol.mysql protocol.postgresql raft.clusterMode raft.discovery raft.dns.domain raft.dns.lookupTimeout raft.dns.proto raft.dns.service raft.localNodeCount raft.multicast.announceInterval raft.multicast.discoverTimeout raft.multicast.interface raft.multicast.minPeers raft.multicast.multicastGroup raft.multicast.sharedSecretSet raft.peers[] raft.raftAddress raft.replicaId raft.stateStorage raft.static.peers[] raft.static.sharedSecretSet raft.token.clusterSize raft.token.endpoint raft.token.timeout raft.token.tokenSet replicas shardId sql.concurrency status storageCodec tenantId
+  exit 0 1
+  flag --concurrency string default="" required
+  flag --help -h bool default="false"
+
+command qrdb dek
+  flag --help -h bool default="false"
+  flag --tenant string default="" persistent
+
+command qrdb dek decrypt
+  args "<ciphertext-base64>" accepts=1
+  output plaintext version
+  exit 0 1
+  flag --aad string default=""
+  flag --help -h bool default="false"
+
+command qrdb dek encrypt
+  args "" accepts=0
+  output ciphertext version
+  exit 0 1
+  flag --aad string default=""
+  flag --help -h bool default="false"
+  flag --plaintext string default="" required
+
+command qrdb dek retire
+  args "<version>" accepts=1
+  output algorithm current_version destroyed_at disabled_at key_name tenant_id versions[].created_at versions[].key_ref versions[].provider_id versions[].retired_at versions[].version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb dek rewrap
+  args "<ciphertext-base64>" accepts=1
+  output ciphertext from_version to_version
+  exit 0 1
+  flag --aad string default=""
+  flag --help -h bool default="false"
+
+command qrdb dek rotate
+  args "" accepts=0
+  output algorithm current_version destroyed_at disabled_at key_name tenant_id versions[].created_at versions[].key_ref versions[].provider_id versions[].retired_at versions[].version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb dek status
+  args "" accepts=0
+  output algorithm current_version destroyed_at disabled_at key_name tenant_id versions[].created_at versions[].key_ref versions[].provider_id versions[].retired_at versions[].version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb del
+  args "<key>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --write-mode string default=""
+
+command qrdb embedding
+  flag --help -h bool default="false"
+
+command qrdb embedding batch-embed
+  args "<text> [text...]" accepts=1+
+  output cached embeddings embeddings[][] model
+  exit 0 1
+  flag --batch-size int default="0"
+  flag --help -h bool default="false"
+  flag --model string default=""
+  flag --provider string default=""
+
+command qrdb embedding embed
+  args "<text> [text...]" accepts=1+
+  output cached embeddings embeddings[][] model
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --model string default=""
+  flag --provider string default=""
+
+command qrdb embedding models
+  args "" accepts=0
+  output [].dimensions [].max_tokens [].name
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --provider string default=""
+
+command qrdb enroll
+  args "" accepts=0
+  output certPEM notAfter serial tenantID thumbprint userID username
+  exit 0 1
+  flag --cert string default=""
+  flag --chain string default=""
+  flag --csr string default=""
+  flag --help -h bool default="false"
+  flag --out string default=""
+  flag --tenant-id string default="" required
+  flag --token string default="" required
+  flag --username string default=""
+
+command qrdb get
+  args "<key>" accepts=1
+  output (value) create_revision key lease_id mod_revision value version
+  exit 0 1
+  flag --at-revision int64 default="0"
+  flag --consistency string default=""
+  flag --help -h bool default="false"
+  flag --revision bool default="false"
+
+command qrdb groups
+  flag --help -h bool default="false"
+
+command qrdb groups add-member
+  args "" accepts=0
+  exit 0 1
+  flag --group string default="" required
+  flag --help -h bool default="false"
+  flag --user string default="" required
+
+command qrdb groups create
+  args "" accepts=0
+  output createdAt description id name roleIDs[] tenantID updatedAt
+  exit 0 1
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --name string default="" required
+  flag --roles string default=""
+  flag --tenant-id string default=""
+
+command qrdb groups delete
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb groups get
+  args "<id>" accepts=1
+  output createdAt description id name roleIDs[] tenantID updatedAt
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb groups get-by-name
+  args "<name>" accepts=1
+  output createdAt description id name roleIDs[] tenantID updatedAt
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb groups list
+  args "" accepts=0
+  output groups[].createdAt groups[].description groups[].id groups[].name groups[].roleIDs[] groups[].tenantID groups[].updatedAt hasMore total
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="0"
+  flag --page-size int default="0"
+  flag --tenant-id string default=""
+
+command qrdb groups members
+  args "<group-id>" accepts=1
+  output members[].tenantID members[].userID members[].username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb groups remove-member
+  args "" accepts=0
+  exit 0 1
+  flag --group string default="" required
+  flag --help -h bool default="false"
+  flag --user string default="" required
+
+command qrdb groups update
+  args "<id>" accepts=1
+  output createdAt description id name roleIDs[] tenantID updatedAt
+  exit 0 1
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --roles string default=""
+
+command qrdb help
+  args "[command]" accepts=0+
+  flag --help -h bool default="false"
+
+command qrdb index
+  flag --help -h bool default="false"
+
+command qrdb index create
+  args "<index-name>" accepts=1
+  exit 0 1
+  flag --field string default="" required
+  flag --help -h bool default="false"
+  flag --key-prefix string default=""
+  flag --numeric bool default="false"
+  flag --sparse bool default="false"
+  flag --unique bool default="false"
+
+command qrdb index drop
+  args "<index-name>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb index list
+  args "" accepts=0
+  output names[]
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb index query
+  args "<index-name>" accepts=1
+  output keys[]
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --value string default="" required
+
+command qrdb index scan
+  args "<index-name>" accepts=1
+  output entries[].keys[] entries[].value
+  exit 0 1
+  flag --end string default=""
+  flag --help -h bool default="false"
+  flag --start string default=""
+
+command qrdb init
+  args "" accepts=0
+  output admin_cert_pem admin_credential_source admin_key_pem ca_cert_pem holders[].cert_pem holders[].role holders[].username share_count so_cert_pem spki_pin state tls_cert_pem
+  exit 0 1
+  flag --admin-cert string default=""
+  flag --admin-cert-pool string default=""
+  flag --admin-csr string default=""
+  flag --admin-generate bool default="false"
+  flag --barrier-strategy string default="passphrase"
+  flag --custodians stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --officers stringArray default="[]"
+  flag --officers-file string default=""
+  flag --passphrase string default=""
+  flag --policy string default=""
+  flag --sans string default=""
+  flag --shares int default="0"
+  flag --so-cert string default=""
+  flag --so-chain string default=""
+  flag --so-csr string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --so-username string default=""
+  flag --threshold int default="0"
+  flag --user-pin-file string default=""
+  flag --user-pin-stdin bool default="false"
+
+command qrdb kv
+  flag --help -h bool default="false"
+
+command qrdb kv compact
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --revision int64 default="0" required
+
+command qrdb kv del
+  args "<key>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --write-mode string default=""
+
+command qrdb kv exists
+  args "<key>" accepts=1
+  exit 0 1
+  flag --consistency string default=""
+  flag --help -h bool default="false"
+
+command qrdb kv get
+  args "<key>" accepts=1
+  output (value) create_revision key lease_id mod_revision value version
+  exit 0 1
+  flag --at-revision int64 default="0"
+  flag --consistency string default=""
+  flag --help -h bool default="false"
+  flag --revision bool default="false"
+
+command qrdb kv list
+  args "[prefix]" accepts=0-1
+  output []
+  exit 0 1
+  flag --consistency string default=""
+  flag --help -h bool default="false"
+
+command qrdb kv put
+  args "<key> <value>" accepts=2
+  output create_revision key lease_id mod_revision value version
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --lease-id int64 default="0"
+  flag --revision bool default="false"
+  flag --write-mode string default=""
+
+command qrdb kv range
+  args "<start> [end]" accepts=1-2
+  output count kvs[].create_revision kvs[].key kvs[].lease_id kvs[].mod_revision kvs[].value kvs[].version
+  exit 0 1
+  flag --consistency string default=""
+  flag --count-only bool default="false"
+  flag --help -h bool default="false"
+  flag --keys-only bool default="false"
+  flag --limit int64 default="0"
+  flag --revision int64 default="0"
+  flag --sort-by string default=""
+  flag --sort-order string default=""
+
+command qrdb kv restore
+  args "" accepts=0
+  output applied changes[].action changes[].from_revision changes[].key changes[].to_revision changes[].value_bytes conflicted conflicts[].action conflicts[].from_revision conflicts[].key conflicts[].to_revision conflicts[].value_bytes dry_run revision skipped
+  exit 0 1
+  flag --dry-run bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --keys stringSlice default="[]"
+  flag --prefix string default=""
+  flag --revision int64 default="0" required
+
+command qrdb kv revision
+  args "" accepts=0
+  output revision
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lease
+  flag --help -h bool default="false"
+
+command qrdb lease grant
+  args "" accepts=0
+  output granted_ttl id keys[] remaining_ttl ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --ttl int64 default="0" required
+
+command qrdb lease keep-alive
+  args "<lease-id>" accepts=1
+  output granted_ttl id keys[] remaining_ttl ttl
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lease list
+  args "" accepts=0
+  output [].granted_ttl [].id [].keys[] [].remaining_ttl [].ttl
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lease revoke
+  args "<lease-id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lease ttl
+  args "<lease-id>" accepts=1
+  output granted_ttl id keys[] remaining_ttl ttl
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lock
+  flag --help -h bool default="false"
+
+command qrdb lock acquire
+  args "<key>" accepts=1
+  output acquire_count acquired_at fencing_token holder_id key lease_id reentrant ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --holder string default=""
+  flag --reentrant bool default="false"
+  flag --ttl int64 default="0" required
+  flag --wait int64 default="0"
+
+command qrdb lock extend
+  args "<key>" accepts=1
+  output acquire_count acquired_at fencing_token holder_id key lease_id reentrant ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --token int64 default="0" required
+
+command qrdb lock list
+  args "" accepts=0
+  output locks[].acquire_count locks[].acquired_at locks[].fencing_token locks[].holder_id locks[].key locks[].lease_id locks[].reentrant locks[].ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --prefix string default=""
+
+command qrdb lock release
+  args "<key>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --token int64 default="0" required
+
+command qrdb lock status
+  args "<key>" accepts=1
+  output acquire_count acquired_at fencing_token holder_id key lease_id reentrant ttl
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb lock trylock
+  args "<key>" accepts=1
+  output acquire_count acquired_at fencing_token holder_id key lease_id reentrant ttl
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --holder string default=""
+  flag --reentrant bool default="false"
+  flag --ttl int64 default="0" required
+
+command qrdb put
+  args "<key> <value>" accepts=2
+  output create_revision key lease_id mod_revision value version
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --lease-id int64 default="0"
+  flag --revision bool default="false"
+  flag --write-mode string default=""
+
+command qrdb rag
+  flag --help -h bool default="false"
+
+command qrdb rag delete
+  args "" accepts=0
+  output chunks_removed document_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --namespace string default="" required
+
+command qrdb rag ingest
+  args "" accepts=0
+  output chunk_count document_id namespace
+  exit 0 1
+  flag --chunk-min-size int default="0"
+  flag --chunk-overlap int default="0"
+  flag --chunk-size int default="0"
+  flag --chunk-strategy string default=""
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --model string default=""
+  flag --namespace string default="" required
+  flag --provider string default=""
+  flag --text string default="" required
+
+command qrdb rag list
+  args "" accepts=0
+  output [].chunk_count [].id [].metadata{} [].namespace
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --namespace string default=""
+  flag --offset int default="0"
+
+command qrdb rag query
+  args "<query>" accepts=1
+  output [].chunk_index [].chunk_text [].document_id [].metadata{} [].score
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --model string default=""
+  flag --namespace string default="" required
+  flag --provider string default=""
+  flag --top-k int default="0"
+
+command qrdb rebalance
+  flag --help -h bool default="false"
+
+command qrdb rebalance execute
+  args "" accepts=0
+  output duration failures[].error failures[].from_node failures[].shard_id failures[].step failures[].to_node final_imbalance moves_completed moves_failed
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb rebalance plan
+  args "" accepts=0
+  output current_imbalance estimated_duration moves[].estimated_bytes moves[].from_node moves[].shard_id moves[].to_node
+  exit 0 1
+  flag --dry-run bool default="false"
+  flag --help -h bool default="false"
+  flag --max-moves int default="0"
+  flag --target-balance float64 default="0"
+
+command qrdb rebalance report
+  args "" accepts=0
+  output hotspots[] imbalance_score nodes[].address nodes[].leader_count nodes[].node_id nodes[].shard_count nodes[].total_bytes nodes[].total_keys
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb rebalance stats
+  args "" accepts=0
+  output byte_count key_count leader_id replica_count shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard uint64 default="0" required
+
+command qrdb register
+  args "" accepts=0
+  output certPEM certificate.certPEM certificate.notAfter certificate.serial certificate.tenantID certificate.thumbprint certificate.userID certificate.username notAfter pending serial tenantID thumbprint userID username
+  exit 0 1
+  flag --cert string default=""
+  flag --chain string default=""
+  flag --csr string default=""
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --out string default=""
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb roles
+  flag --help -h bool default="false"
+
+command qrdb roles assign
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --role string default="" required
+  flag --user string default="" required
+
+command qrdb roles create
+  args "" accepts=0
+  output created_at id name permissions[] retired_permissions[] system tenant_id updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default="" required
+  flag --permissions string default="" required
+  flag --tenant-id string default=""
+
+command qrdb roles delete
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb roles get
+  args "<id>" accepts=1
+  output created_at id name permissions[] retired_permissions[] system tenant_id updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb roles get-by-name
+  args "<name>" accepts=1
+  output created_at id name permissions[] retired_permissions[] system tenant_id updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command qrdb roles list
+  args "" accepts=0
+  output has_more roles[].created_at roles[].id roles[].name roles[].permissions[] roles[].retired_permissions[] roles[].system roles[].tenant_id roles[].updated_at total
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="0"
+  flag --page-size int default="0"
+  flag --tenant-id string default=""
+
+command qrdb roles own-permissions
+  args "" accepts=0
+  output permissions[].action permissions[].name permissions[].resource permissions[].scope
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb roles permissions
+  args "" accepts=0
+  output categories[].group categories[].name categories[].permissions[] permissions[].action permissions[].name permissions[].resource permissions[].scope
+  exit 0 1
+  flag --detail bool default="false"
+  flag --help -h bool default="false"
+
+command qrdb roles reconcile
+  args "" accepts=0
+  output failed[].error failed[].tenant_id roles[].added[] roles[].created roles[].name roles[].removed[] roles[].role_id skipped[].detail skipped[].reason skipped[].tenant_id tenant_id tenants[].roles[].added[] tenants[].roles[].created tenants[].roles[].name tenants[].roles[].removed[] tenants[].roles[].role_id tenants[].tenant_id
+  exit 0 1
+  flag --all-tenants bool default="false"
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command qrdb roles resolve-permissions
+  args "<role-id> [role-id...]" accepts=1+
+  output permissions[]
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb roles unassign
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --role string default="" required
+  flag --user string default="" required
+
+command qrdb roles update
+  args "<id>" accepts=1
+  output created_at id name permissions[] retired_permissions[] system tenant_id updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --permissions string default=""
+
+command qrdb sql
+  flag --help -h bool default="false"
+
+command qrdb sql query
+  args "[sql]" accepts=0-1
+  output columns[] duration rowCount rows[]{}
+  exit 0 1
+  flag --database string default="system"
+  flag --file string default=""
+  flag --help -h bool default="false"
+
+command qrdb sqlite
+  flag --help -h bool default="false"
+
+command qrdb sqlite exec
+  args "<db> <sql>" accepts=2
+  output rows_affected
+  exit 0 1 13 5
+  flag --concurrency string default="lock"
+  flag --help -h bool default="false"
+  flag --stage-threshold int default="0"
+
+command qrdb sqlite query
+  args "<db> <sql>" accepts=2
+  output columns[] rows[][]
+  exit 0 1 13 5
+  flag --concurrency string default="lock"
+  flag --help -h bool default="false"
+  flag --stage-threshold int default="0"
+
+command qrdb sqlite restore
+  args "<db>" accepts=1
+  output applied changes[].action changes[].from_revision changes[].key changes[].to_revision changes[].value_bytes conflicted conflicts[].action conflicts[].from_revision conflicts[].key conflicts[].to_revision conflicts[].value_bytes dry_run revision skipped
+  exit 0 1
+  flag --dry-run bool default="false"
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+  flag --revision int64 default="0" required
+
+command qrdb tenant
+  flag --help -h bool default="false"
+
+command qrdb tenant barrier-init
+  args "" accepts=0
+  output [].error [].init.admin_pending [].init.holders[].cert_pem [].init.holders[].role [].init.holders[].username [].init.roster [].init.share_count [].init.strategy [].init.tenant_id [].init.threshold [].init.total_shares [].init.unseal_key_check [].node admin_pending holders[].cert_pem holders[].role holders[].username roster share_count strategy tenant_id threshold total_shares unseal_key_check
+  exit 0 1
+  flag --custodians stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --officers stringArray default="[]"
+  flag --passphrase string default=""
+  flag --policy string default=""
+  flag --shares int default="0"
+  flag --strategy string default=""
+  flag --threshold int default="0"
+
+command qrdb tenant barrier-init-begin
+  args "" accepts=0
+  output expires_at holders[].cert_pem holders[].role holders[].username reference reference_hex share_count statement statement_hex strategy tenant_id threshold total_shares
+  exit 0 1
+  flag --custodians stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --key-ref string default=""
+  flag --officers stringArray default="[]"
+  flag --policy string default=""
+  flag --public-key string default="" required
+  flag --shares int default="0"
+  flag --statement-out string default=""
+  flag --strategy string default=""
+  flag --threshold int default="0"
+
+command qrdb tenant barrier-init-complete
+  args "" accepts=0
+  output admin_pending holders[].cert_pem holders[].role holders[].username roster share_count strategy tenant_id threshold total_shares unseal_key_check
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --passphrase string default=""
+  flag --reference-hex string default="" required
+  flag --sig-file string default="" required
+
+command qrdb tenant barrier-officer
+  flag --help -h bool default="false"
+
+command qrdb tenant barrier-officer claim
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key string default="" required
+  flag --out string default="" required
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-officer claim-begin
+  args "" accepts=0
+  output expires_at nonce_hex sign_message_hex
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-officer claim-complete
+  args "" accepts=0
+  output envelope share_index
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --nonce-hex string default="" required
+  flag --out string default="" required
+  flag --sig-file string default="" required
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-officer list
+  args "" accepts=0
+  output [].cert_thumbprint [].claimed_at [].designated [].encryption_kem [].enrolled_at [].factors[] [].role [].share_index [].share_pending [].username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+
+command qrdb tenant barrier-officer register
+  args "" accepts=0
+  output cert_pem designated encryption_kem factors[] role
+  exit 0 1
+  flag --csr-file string default="" required
+  flag --designated string default=""
+  flag --encryption-kem string default=""
+  flag --encryption-key-file string default=""
+  flag --factor stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --role string default="so"
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-officer revoke
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+  flag --threshold int default="0"
+  flag --username string default="" required
+
+command qrdb tenant barrier-quorum
+  flag --help -h bool default="false"
+
+command qrdb tenant barrier-quorum begin
+  args "" accepts=0
+  output challenge_id domain expires_at factor method_data{} nonce op username
+  exit 0 1
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --op string default="" required
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-quorum submit
+  args "" accepts=0
+  output complete domain op required root_token root_token_created_at share_count submitted threshold total_shares
+  exit 0 1
+  flag --challenge-id string default=""
+  flag --encryption-key-file string default=""
+  flag --envelope string default="" required
+  flag --factor string default=""
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --op string default="" required
+  flag --response-file string default=""
+  flag --response-metadata string default=""
+  flag --tenant-id string default="" required
+  flag --username string default="" required
+
+command qrdb tenant barrier-rekey
+  args "" accepts=0
+  output domain expires_at new_threshold op policy remove[] required submitted
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --policy string default=""
+  flag --tenant-id string default="" required
+  flag --threshold int default="0" required
+
+command qrdb tenant barrier-seal
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+
+command qrdb tenant barrier-status
+  args "" accepts=0
+  output cluster_seal.active cluster_seal.at cluster_seal.epoch cluster_seal.local cluster_seal.node cluster_seal.principal cluster_seal.principal_tenant cluster_seal.sealed hardware_backed initialized key_fingerprint key_provider.attempted_at key_provider.custody key_provider.outcome nodes[].endpoints{} nodes[].node sealed shamir_threshold shamir_total strategy tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+
+command qrdb tenant barrier-unseal
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --key string default=""
+
+command qrdb tenant create
+  args "" accepts=0
+  output admin.awaits_barrier_init admin.cert_pem admin.serial admin.thumbprint admin.user_id admin.username created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message so.awaits_barrier_init so.cert_pem so.serial so.thumbprint so.user_id so.username status tenant.created_at tenant.description tenant.entitlements.allow_dedicated_raft tenant.entitlements.allow_dedicated_wal tenant.entitlements.allow_sqlite_vfs tenant.entitlements.allow_system_managed_barrier tenant.entitlements.allow_volume_storage tenant.entitlements.allowed_barrier_modes[] tenant.entitlements.allowed_isolation_modes[] tenant.entitlements.allowed_volume_pools[] tenant.id tenant.isolation_type tenant.metadata{} tenant.name tenant.quotas.max_backups tenant.quotas.max_certificates tenant.quotas.max_collections tenant.quotas.max_database_size_bytes tenant.quotas.max_databases tenant.quotas.max_dedicated_wal_groups tenant.quotas.max_keys tenant.quotas.max_raft_groups tenant.quotas.max_replicas_per_group tenant.quotas.max_roles tenant.quotas.max_sqlite_databases tenant.quotas.max_storage_bytes tenant.quotas.max_total_replicas tenant.quotas.max_ts_metrics tenant.quotas.max_users tenant.quotas.max_vector_dims tenant.quotas.system_barrier_quota tenant.refusal.code tenant.refusal.message tenant.status tenant.updated_at tenant.volume_pool updated_at volume_pool
+  exit 0 1
+  flag --admin-cert string default=""
+  flag --admin-chain string default=""
+  flag --admin-csr string default=""
+  flag --admin-username string default="" required
+  flag --barrier-auto-unseal bool default="false"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --isolation-type string default=""
+  flag --name string default="" required
+  flag --out string default=""
+  flag --pool string default=""
+  flag --so-cert string default=""
+  flag --so-chain string default=""
+  flag --so-csr string default=""
+  flag --so-pin-file string default=""
+  flag --so-pin-stdin bool default="false"
+  flag --so-username string default=""
+  flag --trust-anchors string default=""
+
+command qrdb tenant delete
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant enrollment
+  flag --help -h bool default="false"
+
+command qrdb tenant enrollment get
+  args "<tenant-id>" accepts=1
+  output ek_required ek_required_set tenant_id updated_at updated_by
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant enrollment set
+  args "<tenant-id> --ek-required=<true|false>" accepts=1
+  output ek_required ek_required_set tenant_id updated_at updated_by
+  exit 0 1
+  flag --ek-required bool default="true"
+  flag --help -h bool default="false"
+
+command qrdb tenant get
+  args "<id>" accepts=1
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant list
+  args "" accepts=0
+  output tenants[].created_at tenants[].description tenants[].entitlements.allow_dedicated_raft tenants[].entitlements.allow_dedicated_wal tenants[].entitlements.allow_sqlite_vfs tenants[].entitlements.allow_system_managed_barrier tenants[].entitlements.allow_volume_storage tenants[].entitlements.allowed_barrier_modes[] tenants[].entitlements.allowed_isolation_modes[] tenants[].entitlements.allowed_volume_pools[] tenants[].id tenants[].isolation_type tenants[].metadata{} tenants[].name tenants[].quotas.max_backups tenants[].quotas.max_certificates tenants[].quotas.max_collections tenants[].quotas.max_database_size_bytes tenants[].quotas.max_databases tenants[].quotas.max_dedicated_wal_groups tenants[].quotas.max_keys tenants[].quotas.max_raft_groups tenants[].quotas.max_replicas_per_group tenants[].quotas.max_roles tenants[].quotas.max_sqlite_databases tenants[].quotas.max_storage_bytes tenants[].quotas.max_total_replicas tenants[].quotas.max_ts_metrics tenants[].quotas.max_users tenants[].quotas.max_vector_dims tenants[].quotas.system_barrier_quota tenants[].refusal.code tenants[].refusal.message tenants[].status tenants[].updated_at tenants[].volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --status string default=""
+
+command qrdb tenant list-deleted
+  args "" accepts=0
+  output next_page_token tombstones[].created_at tombstones[].deleted_at tombstones[].id tombstones[].isolation_type tombstones[].name tombstones[].volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page-size int32 default="0"
+  flag --page-token string default=""
+
+command qrdb tenant placement
+  flag --help -h bool default="false"
+
+command qrdb tenant placement get
+  args "<tenant-id>" accepts=1
+  output found policy tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant placement prepare
+  args "" accepts=0
+  output message_hex policy
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --message-out string default=""
+  flag --policy-file string default="" required
+  flag --policy-out string default=""
+  flag --public-key string default="" required
+
+command qrdb tenant placement set
+  args "<tenant-id>" accepts=1
+  output found policy tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --policy-file string default="" required
+  flag --sig-file string default=""
+
+command qrdb tenant reconcile-deleted
+  args "" accepts=0
+  output failed[].error failed[].op failed[].path failed[].tenant_id inspected reclaimed[].path reclaimed[].reason reclaimed[].tenant_id skipped[].path skipped[].reason skipped[].tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant registration
+  flag --help -h bool default="false"
+
+command qrdb tenant registration get
+  args "<tenant-id>" accepts=1
+  output effective mode tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant registration set
+  args "<tenant-id> <invite_only|open|inherit>" accepts=2
+  output effective mode tenant_id
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb tenant set-entitlement
+  args "<id>" accepts=1
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --allow-dedicated-raft bool default="false"
+  flag --allow-sqlite-vfs bool default="false"
+  flag --allow-system-managed-barrier bool default="false"
+  flag --allow-volume-storage bool default="false"
+  flag --allowed-barrier-modes stringSlice default="[]"
+  flag --allowed-volume-pools stringSlice default="[]"
+  flag --help -h bool default="false"
+  flag --isolation-modes stringSlice default="[]"
+
+command qrdb tenant trust-anchors
+  flag --help -h bool default="false"
+
+command qrdb tenant trust-anchors add
+  args "" accepts=0
+  output anchors[].added_at anchors[].cert_pem anchors[].fingerprint anchors[].not_after anchors[].not_before anchors[].subject
+  exit 0 1
+  flag --file string default="" required
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+
+command qrdb tenant trust-anchors list
+  args "" accepts=0
+  output anchors[].added_at anchors[].cert_pem anchors[].fingerprint anchors[].not_after anchors[].not_before anchors[].subject
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+
+command qrdb tenant trust-anchors remove
+  args "" accepts=0
+  exit 0 1
+  flag --fingerprint string default="" required
+  flag --help -h bool default="false"
+  flag --tenant-id string default="" required
+
+command qrdb tenant update
+  args "<id>" accepts=1
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --clear-metadata bool default="false"
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --isolation-type string default=""
+  flag --metadata stringArray default="[]"
+  flag --name string default=""
+  flag --status string default=""
+
+command qrdb tenant update-quotas
+  args "<id>" accepts=1
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --max-backups int64 default="0"
+  flag --max-certificates int64 default="0"
+  flag --max-collections int64 default="0"
+  flag --max-database-size-bytes int64 default="0"
+  flag --max-databases int64 default="0"
+  flag --max-keys int64 default="0"
+  flag --max-raft-groups int64 default="0"
+  flag --max-replicas-per-group int64 default="0"
+  flag --max-roles int64 default="0"
+  flag --max-sqlite-databases int64 default="0"
+  flag --max-storage-bytes int64 default="0"
+  flag --max-total-replicas int64 default="0"
+  flag --max-ts-metrics int64 default="0"
+  flag --max-users int64 default="0"
+  flag --max-vector-dims int64 default="0"
+  flag --system-barrier-quota int64 default="0"
+
+command qrdb ts
+  flag --help -h bool default="false"
+
+command qrdb ts aggregate
+  args "" accepts=0+
+  output results[].count results[].timestamp_ns results[].value
+  exit 0 1
+  flag --end int64 default="0" required
+  flag --function string default="" required
+  flag --help -h bool default="false"
+  flag --interval int64 default="0"
+  flag --metric string default="" required
+  flag --start int64 default="0" required
+
+command qrdb ts query
+  args "" accepts=0+
+  output points[].metric points[].tags[].key points[].tags[].value points[].timestamp_ns points[].value
+  exit 0 1
+  flag --desc bool default="false"
+  flag --end int64 default="0" required
+  flag --help -h bool default="false"
+  flag --limit int32 default="0"
+  flag --metric string default="" required
+  flag --start int64 default="0" required
+  flag --tag stringSlice default="[]"
+
+command qrdb ts write
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --metric string default="" required
+  flag --tag stringSlice default="[]"
+  flag --timestamp int64 default="0"
+  flag --value float64 default="0" required
+
+command qrdb ts write-batch
+  args "" accepts=0+
+  exit 0 1
+  flag --file string default="" required
+  flag --help -h bool default="false"
+
+command qrdb tx
+  flag --help -h bool default="false"
+
+command qrdb tx execute
+  args "" accepts=0+
+  output responses[].count responses[].kvs[].create_revision responses[].kvs[].key responses[].kvs[].lease_id responses[].kvs[].mod_revision responses[].kvs[].value responses[].kvs[].version responses[].succeeded revision succeeded
+  exit 0 1
+  flag --file string default="" required
+  flag --help -h bool default="false"
+
+command qrdb users
+  flag --help -h bool default="false"
+
+command qrdb users cert-binding
+  flag --help -h bool default="false"
+
+command qrdb users cert-binding add
+  args "<user-id> [thumbprint]" accepts=1-2
+  output [].kind [].not_after [].thumbprint
+  exit 0 1
+  flag --cert string default=""
+  flag --help -h bool default="false"
+  flag --not-after string default=""
+
+command qrdb users cert-binding list
+  args "<user-id>" accepts=1
+  output [].kind [].not_after [].thumbprint
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users cert-binding remove
+  args "<user-id> <thumbprint>" accepts=2
+  output [].kind [].not_after [].thumbprint
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users create
+  args "" accepts=0
+  output attributes{} auth_methods[] cert_bindings[].kind cert_bindings[].not_after cert_bindings[].thumbprint created_at email factors[].created_at factors[].factor_name factors[].id id last_auth lifecycle mfa_enabled mfa_enrolled_at mfa_methods[] name pending_expires_at role_bindings[].role_id role_bindings[].tenant_id role_ids[] system tenant_id updated_at username
+  exit 0 1
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --pending bool default="false"
+  flag --pending-ttl duration default="0s"
+  flag --roles string default=""
+  flag --tenant-id string default=""
+  flag --username string default="" required
+  flag --without-email-login-key bool default="false"
+
+command qrdb users delete
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users disable
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users enable
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users get
+  args "<id>" accepts=1
+  output attributes{} auth_methods[] cert_bindings[].kind cert_bindings[].not_after cert_bindings[].thumbprint created_at email factors[].created_at factors[].factor_name factors[].id id last_auth lifecycle mfa_enabled mfa_enrolled_at mfa_methods[] name pending_expires_at role_bindings[].role_id role_bindings[].tenant_id role_ids[] system tenant_id updated_at username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users invite
+  args "" accepts=0
+  output created expiresAt id keyPinFingerprint tenantID token userID username
+  exit 0 1
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --key-pin-fingerprint string default=""
+  flag --name string default=""
+  flag --roles string default=""
+  flag --username string default="" required
+
+command qrdb users list
+  args "" accepts=0
+  output has_more total users[].attributes{} users[].auth_methods[] users[].cert_bindings[].kind users[].cert_bindings[].not_after users[].cert_bindings[].thumbprint users[].created_at users[].email users[].factors[].created_at users[].factors[].factor_name users[].factors[].id users[].id users[].last_auth users[].lifecycle users[].mfa_enabled users[].mfa_enrolled_at users[].mfa_methods[] users[].name users[].pending_expires_at users[].role_bindings[].role_id users[].role_bindings[].tenant_id users[].role_ids[] users[].system users[].tenant_id users[].updated_at users[].username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="0"
+  flag --page-size int default="0"
+  flag --tenant-id string default=""
+
+command qrdb users suspend
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users unsuspend
+  args "<id>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb users update
+  args "<id>" accepts=1
+  output attributes{} auth_methods[] cert_bindings[].kind cert_bindings[].not_after cert_bindings[].thumbprint created_at email factors[].created_at factors[].factor_name factors[].id id last_auth lifecycle mfa_enabled mfa_enrolled_at mfa_methods[] name pending_expires_at role_bindings[].role_id role_bindings[].tenant_id role_ids[] system tenant_id updated_at username
+  exit 0 1
+  flag --attribute stringArray default="[]"
+  flag --clear-attributes bool default="false"
+  flag --clear-role-bindings bool default="false"
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --role-binding stringArray default="[]"
+  flag --roles string default=""
+  flag --username string default=""
+
+command qrdb vector
+  flag --help -h bool default="false"
+
+command qrdb vector batch-delete
+  args "" accepts=0
+  output deleted_count failed_ids[] success timestamp
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --ids string default="" required
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector batch-upsert
+  args "" accepts=0
+  output ids[] inserted_count success timestamp versions[]
+  exit 0 1
+  flag --file string default="" required
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector compact
+  args "" accepts=0
+  output bytes_compacted completed_at operation_id started_at success
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector compact-progress
+  args "" accepts=0
+  output bytes_compacted completed_at error in_progress namespace operation_id percent_complete started_at total_bytes
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --operation-id string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector delete
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector get
+  args "" accepts=0
+  output created_at found id metadata{} updated_at vector[] version
+  exit 0 1
+  flag --consistency string default=""
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector index-stats
+  args "" accepts=0
+  output dimension index_config{} index_size_bytes index_type memory_usage_bytes namespace search_performance.average_search_time_ms search_performance.cache_hit_rate search_performance.p50_search_time_ms search_performance.p95_search_time_ms search_performance.p99_search_time_ms search_performance.total_searches timestamp vector_count
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector list
+  args "" accepts=0
+  output next_cursor timestamp total_count vectors[].created_at vectors[].id vectors[].metadata{} vectors[].updated_at vectors[].vector[] vectors[].version
+  exit 0 1
+  flag --cursor string default=""
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector namespace
+  flag --help -h bool default="false"
+
+command qrdb vector namespace create
+  args "" accepts=0
+  output dimension namespace success timestamp
+  exit 0 1
+  flag --dimension uint32 default="0" required
+  flag --distance-metric string default="cosine"
+  flag --help -h bool default="false"
+  flag --index-type string default="hnsw"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector namespace delete
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector namespace info
+  args "" accepts=0
+  output created_at dimension distance_metric index_config{} index_type metadata{} namespace updated_at vector_count
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector namespace list
+  args "" accepts=0
+  output namespaces[].created_at namespaces[].dimension namespaces[].distance_metric namespaces[].index_config{} namespaces[].index_type namespaces[].metadata{} namespaces[].namespace namespaces[].updated_at namespaces[].vector_count timestamp total_count
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard-id uint64 default="0"
+
+command qrdb vector namespace update
+  args "" accepts=0
+  output namespace requires_rebuild success timestamp
+  exit 0 1
+  flag --dimension uint32 default="0"
+  flag --help -h bool default="false"
+  flag --index-param stringToString default="[]"
+  flag --metadata string default=""
+  flag --namespace string default="" required
+
+command qrdb vector rebuild-index
+  args "" accepts=0
+  output estimated_time_remaining job_id percent_complete status success timestamp total_vectors vectors_processed
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector rebuild-progress
+  args "" accepts=0
+  output completed_at elapsed_time_ms error estimated_time_remaining_ms job_id namespace percent_complete started_at status total_vectors vectors_processed
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --job-id string default="" required
+  flag --namespace string default="" required
+
+command qrdb vector search
+  args "" accepts=0
+  output query_duration results results[].distance results[].id results[].metadata{} results[].rank results[].score results[].vector[]
+  exit 0 1
+  flag --consistency string default=""
+  flag --ef-search int default="0"
+  flag --help -h bool default="false"
+  flag --k int default="0" required
+  flag --min-score float64 default="0"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+  flag --vector string default="" required
+
+command qrdb vector search-by-id
+  args "" accepts=0
+  output query_duration results results[].distance results[].id results[].metadata{} results[].rank results[].score results[].vector[]
+  exit 0 1
+  flag --consistency string default=""
+  flag --ef-search int default="0"
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --k int default="0" required
+  flag --min-score float64 default="0"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector search-hybrid
+  args "" accepts=0
+  output query_duration results results[].distance results[].id results[].metadata{} results[].rank results[].score results[].vector[]
+  exit 0 1
+  flag --consistency string default=""
+  flag --ef-search int default="0"
+  flag --filters string default="" required
+  flag --help -h bool default="false"
+  flag --k int default="0" required
+  flag --min-score float64 default="0"
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+  flag --vector string default="" required
+
+command qrdb vector search-metadata
+  args "" accepts=0
+  output next_cursor results[].created_at results[].id results[].metadata{} results[].updated_at results[].vector[] results[].version timestamp total_count
+  exit 0 1
+  flag --consistency string default=""
+  flag --filters string default="" required
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --namespace string default="" required
+  flag --offset int default="0"
+  flag --shard-id uint64 default="0"
+
+command qrdb vector update-metadata
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --metadata string default="" required
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+
+command qrdb vector upsert
+  args "" accepts=0
+  output id success timestamp version
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default="" required
+  flag --metadata string default=""
+  flag --namespace string default="" required
+  flag --shard-id uint64 default="0"
+  flag --vector string default="" required
+
+command qrdb version
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb vlog
+  flag --help -h bool default="false"
+
+command qrdb vlog append
+  args "" accepts=0
+  output count first_index
+  exit 0 1
+  flag --entry stringArray default="[]" required
+  flag --help -h bool default="false"
+  flag --log string default="" required
+
+command qrdb vlog create
+  args "" accepts=0
+  output database key.public_key key.version log tenant_id
+  exit 0 1
+  flag --allow-expire-bodies bool default="false"
+  flag --help -h bool default="false"
+  flag --log string default="" required
+  flag --origin string default=""
+  flag --signing-key-type string default=""
+  flag --verifier-key stringArray default="[]"
+
+command qrdb vlog expire
+  args "" accepts=0
+  output expired
+  exit 0 1
+  flag --cutoff uint64 default="0" required
+  flag --help -h bool default="false"
+  flag --log string default="" required
+
+command qrdb vlog get
+  args "" accepts=0
+  output entries[].body entries[].expired entries[].index
+  exit 0 1
+  flag --from uint64 default="0"
+  flag --help -h bool default="false"
+  flag --limit int default="0"
+  flag --log string default="" required
+
+command qrdb vlog head
+  args "" accepts=0
+  output bodies_from checkpoint checkpoint_size root size
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --log string default="" required
+
+command qrdb vlog list
+  args "" accepts=0
+  output logs[]
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb vlog prove-consistency
+  args "" accepts=0
+  output hashes[] size1 size2
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --log string default="" required
+  flag --size1 uint64 default="0" required
+  flag --size2 uint64 default="0" required
+
+command qrdb vlog prove-inclusion
+  args "" accepts=0
+  output hashes[] index size
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --index uint64 default="0"
+  flag --log string default="" required
+  flag --size uint64 default="0" required
+
+command qrdb vlog rotate-key
+  args "" accepts=0
+  output key.public_key key.version
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --log string default="" required
+  flag --signing-key-type string default="ed25519"
+
+command qrdb vlog sign-head
+  args "" accepts=0
+  output checkpoint head.key_version head.root head.signature head.signature_type head.size
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --log string default="" required
+
+command qrdb volume-pool
+  flag --help -h bool default="false"
+
+command qrdb volume-pool cancel-move
+  args "<tenant>" accepts=1
+  output admittedAt encryptionDropped error fromPool nodesCopied[] nodesPending[] nodesRetired[] reservedBytes sourceReservedBytes state stepAttempts stepNode tenantId tenantRecorded toPool updatedAt
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb volume-pool create
+  args "<pool>" accepts=1
+  output capacityBytes createdAt description name nodes.locked nodes.ready nodes.unavailable nodes.unmapped overcommit provider reservedBytes tenantCount updatedAt usedBytes
+  exit 0 1
+  flag --capacity string default=""
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --overcommit float64 default="0"
+  flag --provider string default=""
+
+command qrdb volume-pool delete
+  args "<pool>" accepts=1
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb volume-pool get
+  args "<pool>" accepts=1
+  output capacityBytes createdAt description name nodeReports[].detail nodeReports[].freeBytes nodeReports[].nodeId nodeReports[].reportedAt nodeReports[].sizeBytes nodeReports[].state nodes.locked nodes.ready nodes.unavailable nodes.unmapped overcommit provider reservedBytes tenantCount updatedAt usedBytes
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb volume-pool get-move
+  args "<tenant>" accepts=1
+  output admittedAt encryptionDropped error fromPool nodesCopied[] nodesPending[] nodesRetired[] reservedBytes sourceReservedBytes state stepAttempts stepNode tenantId tenantRecorded toPool updatedAt
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb volume-pool list
+  args "" accepts=0
+  output [].capacityBytes [].createdAt [].description [].name [].nodes.locked [].nodes.ready [].nodes.unavailable [].nodes.unmapped [].overcommit [].provider [].reservedBytes [].tenantCount [].updatedAt [].usedBytes
+  exit 0 1
+  flag --help -h bool default="false"
+
+command qrdb volume-pool move-tenant
+  args "<tenant> --to <pool>" accepts=1
+  output admittedAt encryptionDropped error fromPool nodesCopied[] nodesPending[] nodesRetired[] reservedBytes sourceReservedBytes state stepAttempts stepNode tenantId tenantRecorded toPool updatedAt
+  exit 0 1
+  flag --allow-unencrypted-destination bool default="false"
+  flag --help -h bool default="false"
+  flag --to string default="" required
+
+command qrdb volume-pool tenants
+  args "<pool>" accepts=1
+  output next_page_token tenants[].reservedBytes tenants[].tenantId
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page-size int default="0"
+  flag --page-token string default=""
+
+command qrdb volume-pool update
+  args "<pool>" accepts=1
+  output capacityBytes createdAt description name nodes.locked nodes.ready nodes.unavailable nodes.unmapped overcommit provider reservedBytes tenantCount updatedAt usedBytes
+  exit 0 1
+  flag --capacity string default=""
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --overcommit float64 default="0"
+
+command qrdb watch
+  args "<key>" accepts=1
+  output cancel_reason canceled events[].kv.create_revision events[].kv.key events[].kv.lease_id events[].kv.mod_revision events[].kv.value events[].kv.version events[].prev_kv.create_revision events[].prev_kv.key events[].prev_kv.lease_id events[].prev_kv.mod_revision events[].prev_kv.value events[].prev_kv.version events[].type revision watch_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --prefix bool default="false"
+  flag --prev-kv bool default="false"
+  flag --start-revision int64 default="0"

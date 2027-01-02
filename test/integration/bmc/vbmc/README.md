@@ -69,6 +69,7 @@ each advertised `@odata.id` and fails on a 404.
 | GET    | `/redfish/v1/`                                                              | vendor probe (sets `Vendor` + `Oem`) |
 | GET    | `/redfish/v1/Systems`, `/redfish/v1/Chassis`                                | collections (one member each) |
 | GET    | `/redfish/v1/Systems/1`, `/redfish/v1/Chassis/1`                            | hardware identity: `Manufacturer`, `Model`, `PartNumber`, `SerialNumber`, `SKU` |
+| GET    | `/redfish/v1/Systems/1/EthernetInterfaces`, `.../1`, `.../2`                | host network interfaces with their `MACAddress`, the primary first |
 | GET    | `/redfish/v1/Managers`                                                      | collection |
 | GET    | `/redfish/v1/Managers/1`                                                    | manager resource + reset action |
 | POST   | `/redfish/v1/Managers/1/Actions/Manager.Reset`                              | reset ack |
@@ -81,6 +82,7 @@ each advertised `@odata.id` and fails on a 404.
 | POST   | `/cgi/logout.cgi`                                                           | close session |
 | GET    | `/healthz`                                                                  | liveness |
 | GET    | `/debug/stats`                                                              | test-assertion counters |
+| PUT    | `/debug/health`                                                             | sets the `Status.Health` of `/redfish/v1/Systems/1` from `{"Health":"Critical"}`; empty (the default) means no `Status` |
 | GET    | `/tls/ca` on `VBMC_CA_ADDR` (default `:8445`, plain HTTP)                   | PEM of the startup certificate, the trust anchor for clients |
 | UDP    | `VBMC_IPMI_ADDR` (default `:6230`)                                          | IPMI 2.0 RMCP+ (RAKP handshake, Chassis + App commands) |
 

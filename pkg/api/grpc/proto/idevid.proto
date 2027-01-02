@@ -86,6 +86,7 @@ service IDevIDService {
 
   // InstallIDevIDCertificate installs an IDevID certificate.
   // The certificate public key must match the IDevID key in the TPM.
+  // The issuers sent with it are kept with the device's identity.
   rpc InstallIDevIDCertificate(InstallIDevIDCertificateRequest) returns (InstallIDevIDCertificateResponse);
 
   // InstallIAKCertificate installs an IAK certificate.
@@ -95,6 +96,12 @@ service IDevIDService {
   // GetIDevIDCertificate retrieves the installed IDevID certificate.
   // Returns NotFound if no certificate is installed.
   rpc GetIDevIDCertificate(GetIDevIDCertificateRequest) returns (GetIDevIDCertificateResponse);
+
+  // GetIDevIDChain returns the certificates from the installed IDevID
+  // certificate to its root and the server's verdict on them. A chain with a
+  // missing certificate is an answer with the verdict incomplete.
+  // Returns NotFound if no IDevID certificate is installed.
+  rpc GetIDevIDChain(GetIDevIDChainRequest) returns (GetIDevIDChainResponse);
 
   // GetIAKCertificate retrieves the installed IAK certificate.
   // Returns NotFound if no certificate is installed.
@@ -499,7 +506,10 @@ message CreateLDevIDResponse {
 // =============================================================================
 
 message InstallIDevIDCertificateRequest {
-  // CertificatePEM is the PEM-encoded certificate to install.
+  // CertificatePEM is the PEM-encoded certificate to install, optionally
+  // followed by the certificates between it and its root, and the root, in
+  // any order. A certificate that is not in the chain of the first one is
+  // refused with InvalidArgument and nothing is installed.
   bytes certificate_pem = 1;
 }
 
@@ -520,6 +530,49 @@ message GetIDevIDCertificateRequest {}
 
 message GetIDevIDCertificateResponse {
   DeviceIdentityCertificate certificate = 1;
+}
+
+message GetIDevIDChainRequest {}
+
+message GetIDevIDChainResponse {
+  // Certificates are the known certificates of the chain, the device's IDevID
+  // certificate first, each followed by its issuer.
+  repeated DeviceIdentityCertificate certificates = 1;
+
+  // Verdict is what the server found when it checked the chain.
+  IDevIDChainVerdict verdict = 2;
+}
+
+// IDevIDChainStatus is the result of checking an IDevID certificate chain.
+enum IDevIDChainStatus {
+  IDEVID_CHAIN_STATUS_UNSPECIFIED = 0;
+
+  // The chain is complete, every certificate is in force and signed by the
+  // next one, and the root is an anchor of the platform.
+  IDEVID_CHAIN_STATUS_VALID = 1;
+
+  // The chain is complete and a certificate in it fails.
+  IDEVID_CHAIN_STATUS_INVALID = 2;
+
+  // A certificate of the chain is missing, so the chain was not checked.
+  IDEVID_CHAIN_STATUS_INCOMPLETE = 3;
+}
+
+message IDevIDChainVerdict {
+  IDevIDChainStatus status = 1;
+
+  // Position is the place in the chain, counted from 1 for the device's
+  // certificate, of the certificate that fails or is missing. It is 0 for a
+  // valid chain.
+  uint32 position = 2;
+
+  // Certificate is the subject of the certificate that fails or is missing.
+  // It is empty for a valid chain.
+  string certificate = 3;
+
+  // Reason says why the certificate fails or that it is missing. It is empty
+  // for a valid chain.
+  string reason = 4;
 }
 
 message GetIAKCertificateRequest {}

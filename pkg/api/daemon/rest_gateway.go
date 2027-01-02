@@ -358,7 +358,7 @@ func (s *gatewayRESTService) UpdateIPAMPool(ctx context.Context, poolID string, 
 }
 
 // applyRESTPoolUpdate applies the fields an update request carries to pool;
-// an omitted field keeps the pool's value.
+// an omitted field and a negative duration keep the pool's value.
 func applyRESTPoolUpdate(pool *ipam.Pool, req *rest.UpdateIPAMPoolRequest) error {
 	if req.Name != "" {
 		pool.Name = req.Name
@@ -376,11 +376,11 @@ func applyRESTPoolUpdate(pool *ipam.Pool, req *rest.UpdateIPAMPoolRequest) error
 		}
 		pool.Gateway = gw
 	}
-	if req.DefaultLeaseDurationNs > 0 {
-		pool.DefaultLeaseDuration = time.Duration(req.DefaultLeaseDurationNs)
+	if ns := req.DefaultLeaseDurationNs; ns != nil && *ns >= 0 {
+		pool.DefaultLeaseDuration = time.Duration(*ns)
 	}
-	if req.InactivityTimeoutNs > 0 {
-		pool.InactivityTimeout = time.Duration(req.InactivityTimeoutNs)
+	if ns := req.InactivityTimeoutNs; ns != nil && *ns >= 0 {
+		pool.InactivityTimeout = time.Duration(*ns)
 	}
 	return pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd)
 }

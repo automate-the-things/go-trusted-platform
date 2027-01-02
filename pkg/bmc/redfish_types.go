@@ -30,9 +30,11 @@ type redfishServiceRoot struct {
 	Managers       redfishRef `json:"Managers"`
 }
 
-// redfishCollection is a generic Redfish collection response containing member links.
+// redfishCollection is one page of a generic Redfish collection response:
+// member links, and the link to the next page when there is one.
 type redfishCollection struct {
-	Members []redfishRef `json:"Members"`
+	Members  []redfishRef `json:"Members"`
+	NextLink string       `json:"Members@odata.nextLink,omitempty"`
 }
 
 // redfishBoot represents the Boot section of a Redfish System resource.
@@ -92,6 +94,7 @@ type redfishSystem struct {
 	SerialNumber     string                  `json:"SerialNumber"`
 	BiosVersion      string                  `json:"BiosVersion"`
 	PowerState       string                  `json:"PowerState"`
+	Status           redfishStatus           `json:"Status"`
 	Boot             redfishBoot             `json:"Boot"`
 	Bios             redfishRef              `json:"Bios,omitempty"`
 	ProcessorSummary redfishProcessorSummary `json:"ProcessorSummary"`

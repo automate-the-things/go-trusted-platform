@@ -140,9 +140,11 @@ type IAMGRPCService struct {
 	// tokens answers the token rpcs; nil refuses verification with
 	// ErrIAMTokenVerifierNotConfigured.
 	tokens *IAMTokenService
-	// systemTenantID is the platform's operating tenant, the only tenant
-	// admitted to the cross-tenant rpcs (CreateTenant, ListTenants); empty
-	// admits no tenant-bound caller to them.
+	// systemTenantID is the platform's operating tenant: the only tenant
+	// admitted to the cross-tenant rpcs (CreateTenant, ListTenants), and the
+	// tenant whose users, roles and policies the local operator administers.
+	// Empty admits no tenant-bound caller to the former and no operator to
+	// the latter.
 	systemTenantID string
 }
 
@@ -192,7 +194,7 @@ func (s *IAMGRPCService) CreateUser(ctx context.Context, req *platformv1.CreateI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetEmail() == "" {
@@ -246,7 +248,7 @@ func (s *IAMGRPCService) GetUser(ctx context.Context, req *platformv1.GetIAMUser
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetUserId() == "" {
@@ -284,7 +286,7 @@ func (s *IAMGRPCService) ListUsers(ctx context.Context, req *platformv1.ListIAMU
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 
@@ -336,7 +338,7 @@ func (s *IAMGRPCService) UpdateUser(ctx context.Context, req *platformv1.UpdateI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetUserId() == "" {
@@ -385,7 +387,7 @@ func (s *IAMGRPCService) DeleteUser(ctx context.Context, req *platformv1.DeleteI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetUserId() == "" {
@@ -429,7 +431,7 @@ func (s *IAMGRPCService) CreateRole(ctx context.Context, req *platformv1.CreateI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetId() == "" && req.GetName() == "" {
@@ -472,7 +474,7 @@ func (s *IAMGRPCService) GetRole(ctx context.Context, req *platformv1.GetIAMRole
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetRoleId() == "" {
@@ -506,7 +508,7 @@ func (s *IAMGRPCService) ListRoles(ctx context.Context, req *platformv1.ListIAMR
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 
@@ -554,7 +556,7 @@ func (s *IAMGRPCService) UpdateRole(ctx context.Context, req *platformv1.UpdateI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetRoleId() == "" {
@@ -596,7 +598,7 @@ func (s *IAMGRPCService) DeleteRole(ctx context.Context, req *platformv1.DeleteI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetRoleId() == "" {
@@ -634,7 +636,7 @@ func (s *IAMGRPCService) AssignRole(ctx context.Context, req *platformv1.AssignI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetUserId() == "" {
@@ -682,7 +684,7 @@ func (s *IAMGRPCService) RevokeRole(ctx context.Context, req *platformv1.RevokeI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetUserId() == "" {
@@ -1130,7 +1132,8 @@ func (s *IAMGRPCService) SetTokenService(tokens *IAMTokenService) {
 }
 
 // SetSystemTenant sets the platform's operating (system) tenant, the one
-// tenant allowed to create and list IAM tenants.
+// tenant allowed to create and list IAM tenants and the one whose users, roles
+// and policies the local operator administers.
 func (s *IAMGRPCService) SetSystemTenant(tenantID string) {
 	s.systemTenantID = tenantID
 }
@@ -1409,7 +1412,7 @@ func (s *IAMGRPCService) CreatePolicy(ctx context.Context, req *platformv1.Creat
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetName() == "" {
@@ -1456,7 +1459,7 @@ func (s *IAMGRPCService) GetPolicy(ctx context.Context, req *platformv1.GetIAMPo
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetPolicyName() == "" {
@@ -1490,7 +1493,7 @@ func (s *IAMGRPCService) ListPolicies(ctx context.Context, req *platformv1.ListI
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 
@@ -1538,7 +1541,7 @@ func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.Updat
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetPolicyName() == "" {
@@ -1583,7 +1586,7 @@ func (s *IAMGRPCService) DeletePolicy(ctx context.Context, req *platformv1.Delet
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetPolicyName() == "" {
@@ -1622,7 +1625,7 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if len(req.GetSpecYaml()) == 0 {
@@ -1676,7 +1679,7 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
 	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.GetTenantId()); err != nil {
 		return nil, err
 	}
 	if req.GetSubjectId() == "" {
