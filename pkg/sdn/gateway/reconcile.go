@@ -203,7 +203,7 @@ func (g *Gateway) applyLoadBalancer(ctx context.Context, desired *gwstate.Desire
 			if err := svc.AddVIP(ctx, vip); err != nil {
 				return err
 			}
-		case !sameBackends(current, vip.Backends):
+		case current.RemovalPending || !sameBackends(current, vip.Backends):
 			if err := svc.SetBackends(ctx, vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port), vip.Backends); err != nil {
 				return err
 			}

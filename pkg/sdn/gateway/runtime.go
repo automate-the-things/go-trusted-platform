@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"io"
@@ -57,6 +58,9 @@ type GatewayRuntime struct {
 	// groups). The concrete ovs.Client implements it; injectors normally
 	// pass the same client as OVS.
 	Groups ovs.GroupClient
+
+	// Conntrack removes the load balancer's connection tracking entries.
+	Conntrack loadbalancer.Conntrack
 
 	// Bridge is the OVS bridge the gateway services program. Individual
 	// service configs may override it.

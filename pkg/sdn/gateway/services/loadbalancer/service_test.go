@@ -378,6 +378,7 @@ func testDeps(vips ...VIP) (Deps, *fakeController, *fakeOVS, *fakeGroups) {
 		Controller: controller,
 		OVS:        ovsClient,
 		Groups:     groups,
+		Conntrack:  &fakeConntrack{},
 		Allocator:  ct.NewZoneAllocator(nil),
 		Config: Config{
 			Bridge:              "br-test",
@@ -422,6 +423,7 @@ func TestNewValidatesDeps(t *testing.T) {
 		{"nil controller", func(d *Deps) { d.Controller = nil }, ErrNilController},
 		{"nil ovs", func(d *Deps) { d.OVS = nil }, ErrNilOVSClient},
 		{"nil groups", func(d *Deps) { d.Groups = nil }, ErrNilGroupClient},
+		{"nil conntrack", func(d *Deps) { d.Conntrack = nil }, ErrNilConntrack},
 		{"nil allocator", func(d *Deps) { d.Allocator = nil }, ErrNilAllocator},
 		{"empty bridge", func(d *Deps) { d.Config.Bridge = "" }, ErrEmptyBridge},
 		{"bad algorithm", func(d *Deps) { d.Config.Algorithm = "least-conn" }, ErrAlgorithmUnsupported},

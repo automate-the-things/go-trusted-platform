@@ -329,6 +329,12 @@ type VIPStatus struct {
 	// GroupID is the OpenFlow select group distributing the VIP.
 	GroupID uint32
 
+	// RemovalPending says that the removal of the VIP, or of one of its
+	// former backends, failed before its end: RemoveVIP, SetBackends or
+	// Reconcile has to be called again. A VIP that is itself being removed
+	// has no backend.
+	RemovalPending bool
+
 	// Backends reports per-backend health.
 	Backends []BackendStatus
 }

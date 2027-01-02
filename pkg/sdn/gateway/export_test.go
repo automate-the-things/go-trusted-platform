@@ -15,6 +15,7 @@ import (
 func NewTestRuntime() *GatewayRuntime {
 	runtime := newTestRuntime()
 	runtime.Groups = newFakeGroupClient()
+	runtime.Conntrack = &fakeConntrack{}
 	return runtime
 }
 
@@ -31,6 +32,7 @@ func NewTestRuntimeOn(bridge *TestBridge) *GatewayRuntime {
 	runtime.Controller = &testController{b: bridge}
 	runtime.OVS = bridge
 	runtime.Groups = bridge
+	runtime.Conntrack = &fakeConntrack{}
 	return runtime
 }
 
