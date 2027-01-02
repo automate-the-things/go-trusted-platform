@@ -312,6 +312,30 @@ func TestService_OldTemplateFolderIsNoTenantsRoot(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// A template folder that is a symbolic link is refused, and what is behind the
+// link stays as it is.
+func TestService_DeleteTemplateDoesNotFollowALink(t *testing.T) {
+	svc := newTenantTestService(t)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	behind := filepath.Join(t.TempDir(), "behind")
+	writeTenantManifest(t, behind, "linked", "tenant-a", BundleModeTemplate)
+	require.NoError(t, os.WriteFile(filepath.Join(behind, "tpm", "state"), []byte("state"), 0600))
+	link := svc.config.TemplatePath("tenant-a", "linked")
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0700))
+	require.NoError(t, os.Symlink(behind, link))
+
+	var invalid ErrInvalidTemplateID
+	assert.ErrorAs(t, svc.DeleteTemplate(ctx, "linked"), &invalid)
+	assert.FileExists(t, filepath.Join(behind, "tpm", "state"))
+	assert.FileExists(t, filepath.Join(behind, "manifest.json"))
+	target, err := os.Readlink(link)
+	assert.NoError(t, err)
+	assert.Equal(t, behind, target)
+
+	b := ContextWithTenant(context.Background(), "tenant-b")
+	assert.ErrorIs(t, svc.DeleteTemplate(b, "linked"), ErrTemplateNotFound{ID: "linked"})
+}
+
 func TestService_DeleteTemplateChecksTheManifestFirst(t *testing.T) {
 	svc := newTenantTestService(t)
 	ctx := ContextWithTenant(context.Background(), "tenant-a")
