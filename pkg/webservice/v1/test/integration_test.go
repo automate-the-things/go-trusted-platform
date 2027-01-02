@@ -18,15 +18,18 @@ package test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	acmequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/acme/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -45,6 +48,16 @@ var (
 	JWT                 string
 	TESTDATA_DIR        = "trusted-data" // Must match app.TestConfig.PlatformDir
 )
+
+// nodeOperator answers the gate of the built-in node, which is sealed as in
+// production: it hands over the same random secret each time it is asked.
+type nodeOperator struct{ secret string }
+
+func (o *nodeOperator) Secret(bool) (*secure.Secret, error) {
+	return secure.NewSecret([]byte(o.secret))
+}
+
+func (o *nodeOperator) Started(error) {}
 
 func TestMain(m *testing.M) {
 	os.RemoveAll(TESTDATA_DIR)
@@ -84,10 +97,23 @@ func setup() {
 	// Use simpler IAK strategy to avoid credential activation issues with simulators
 	app.TestConfig.TPMConfig.IdentityProvisioningStrategy = "IAK"
 
+	// The storage of the built-in node takes absolute paths only.
+	nodeDir, err := filepath.Abs(filepath.Join(TESTDATA_DIR, "quicbaas"))
+	if err != nil {
+		panic(fmt.Sprintf("Failed to resolve the node's data directory: %v", err))
+	}
+	app.DefaultConfig.QuicBaaSConfig.DataDir = nodeDir
+	app.DefaultConfig.QuicBaaSConfig.WALDir = filepath.Join(nodeDir, "wal")
+	// No test here uses the node's own identity certificates. The CA issues
+	// them only for an EK that chains to a configured manufacturer root, and
+	// the simulator's EK has no manufacturer, so the node has no IDevID.
+	app.DefaultConfig.TPMConfig.IDevID = nil
+
 	App, err = app.DefaultTestConfig()
 	if err != nil {
 		panic(fmt.Sprintf("Failed to load the test configuration: %v", err))
 	}
+	App.NodeGate = &nodeOperator{secret: rand.Text()}
 
 	// Configure ACME server for tests
 	// BaseRESTURI should be the base URL without /acme, so the directory handler
