@@ -81,8 +81,8 @@ type evidence struct {
 	carriers map[carrier]struct{}
 	// answered: the producer was told the preserved families.
 	answered bool
-	// unsent are the families lost since then, while no feed is open.
-	unsent []Family
+	// lost are the families lost since then, which every feed tells.
+	lost []Family
 }
 
 // carrier is a link or a source address that a route of the family needs.
@@ -239,16 +239,12 @@ func (r *RIB) loseFamilyLocked(p Producer, ev *evidence, family Family) {
 	if !ev.answered {
 		return
 	}
-	sent := false
+	ev.lost = append(ev.lost, family)
 	for f := range r.feeds {
 		if f.producer == p {
 			f.changes = append(f.changes, FeedEvent{PreservedLost: family})
 			f.wake()
-			sent = true
 		}
-	}
-	if !sent {
-		ev.unsent = append(ev.unsent, family)
 	}
 }
 
