@@ -171,6 +171,10 @@ type HostRuntime struct {
 	// this gateway hosts the rib service itself. Close closes one that has a
 	// connection.
 	RouteOwner tunnel.RouteOwner
+	// BGPRouteOwner reaches the rib process for the BGP speaker's learned
+	// routes. Nil means that the gateway hosts the rib service itself. Close
+	// closes the connection.
+	BGPRouteOwner bgp.RouteOwner
 	// IPsecInventory is where the netlink tunnel manager built when
 	// TunnelManager is nil records the ESP pairs it installs
 	// (tunnel.WithIPsecInventory): the tunnels start's sweep removes only
@@ -252,6 +256,10 @@ func (h *HostRuntime) Close() error {
 	if closer, ok := h.RouteOwner.(io.Closer); ok {
 		errs = append(errs, closer.Close())
 		h.RouteOwner = nil
+	}
+	if closer, ok := h.BGPRouteOwner.(io.Closer); ok {
+		errs = append(errs, closer.Close())
+		h.BGPRouteOwner = nil
 	}
 	return errors.Join(errs...)
 }

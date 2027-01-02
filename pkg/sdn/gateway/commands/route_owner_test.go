@@ -86,15 +86,18 @@ func (r *recordedRoutes) WithdrawRoutes(p rib.Producer, _ []rib.RouteKey, _ []ri
 func (r *recordedRoutes) EndOfSync(p rib.Producer) error         { r.record("end", p); return nil }
 func (r *recordedRoutes) ListRoutes() ([]rib.RouteStatus, error) { return nil, nil }
 
-func (r *recordedRoutes) WatchInstalled(ctx context.Context, p rib.Producer, _ func(rib.FeedEvent) error) error {
+func (r *recordedRoutes) WatchInstalled(ctx context.Context, p rib.Producer, send func(rib.FeedEvent) error) error {
 	r.record("watch", p)
+	if err := send(rib.FeedEvent{Sequence: 1, SnapshotEnd: true}); err != nil {
+		return err
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
 
 // serveRIB serves owner on the rib process's socket in dir, with this test
-// process registered there as the datapath process.
-func serveRIB(t *testing.T, dir string, owner ipc.RouteOwner) {
+// process registered there as the named process.
+func serveRIB(t *testing.T, dir string, owner ipc.RouteOwner, as string) {
 	t.Helper()
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
 	if err != nil {
@@ -108,7 +111,7 @@ func serveRIB(t *testing.T, dir string, owner ipc.RouteOwner) {
 	identity, err := ipc.NewIdentity(nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = identity.Close() })
-	require.NoError(t, identity.SetPeers(map[string]peercred.PidfdIdentity{"datapath": self}))
+	require.NoError(t, identity.SetPeers(map[string]peercred.PidfdIdentity{as: self}))
 
 	def, err := process.DefinitionByName(process.RIBProcess)
 	require.NoError(t, err)
@@ -125,17 +128,54 @@ func serveRIB(t *testing.T, dir string, owner ipc.RouteOwner) {
 	})
 }
 
-// Only a child that hosts the tunnels without rib reaches rib over its
-// socket, which lies next to the child's own.
-func TestConnectRIB_OnlyForTunnelsWithoutRib(t *testing.T) {
+// Only a child that hosts a route producer without rib reaches rib over its
+// socket, which lies next to the child's own. The BGP speaker and the tunnels
+// each get their own way there.
+func TestConnectRIB_OnlyForProducersWithoutRib(t *testing.T) {
 	own := "/run/gatewayd/datapath.sock"
 	assert.Equal(t, "/run/gatewayd/rib.sock", ribSocketFor([]string{gateway.ServiceFirewall, gateway.ServiceTunnels}, own))
-	assert.Empty(t, ribSocketFor([]string{gateway.ServiceTransit}, own))
+	assert.Equal(t, "/run/gatewayd/rib.sock", ribSocketFor([]string{gateway.ServiceTransit}, "/run/gatewayd/bgp.sock"))
+	assert.Empty(t, ribSocketFor([]string{gateway.ServiceProxy}, own))
+	assert.Empty(t, ribSocketFor([]string{gateway.ServiceTransit, gateway.ServiceRIB}, own))
 	assert.Empty(t, ribSocketFor([]string{gateway.ServiceTunnels, gateway.ServiceRIB}, own))
 
 	cfg := &gateway.GatewayConfig{}
-	require.NoError(t, connectRIB(cfg, []string{gateway.ServiceTransit}, own))
+	require.NoError(t, connectRIB(cfg, []string{gateway.ServiceProxy}, own))
 	assert.Nil(t, cfg.Host)
+
+	require.NoError(t, connectRIB(cfg, []string{gateway.ServiceTransit}, own))
+	assert.NotNil(t, cfg.Host.BGPRouteOwner)
+	assert.Nil(t, cfg.Host.RouteOwner)
+	require.NoError(t, cfg.Host.Close())
+}
+
+// The calls of the BGP speaker reach the rib process as the BGP producer, its
+// feed comes back, and closing the host runtime ends the connection.
+func TestConnectRIB_TheSpeakerReachesTheRibProcess(t *testing.T) {
+	dir := shortSocketDir(t)
+	owner := &recordedRoutes{}
+	serveRIB(t, dir, owner, "bgp")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := &gateway.GatewayConfig{}
+	require.NoError(t, connectRIB(cfg, []string{gateway.ServiceTransit}, filepath.Join(dir, "bgp.sock")))
+	routes := cfg.Host.BGPRouteOwner
+	require.NotNil(t, routes)
+	require.NoError(t, routes.Register(ctx))
+
+	enough := errors.New("enough")
+	var got rib.FeedEvent
+	err := routes.WatchInstalled(ctx, func(event rib.FeedEvent) error {
+		got = event
+		return enough
+	})
+	require.ErrorIs(t, err, enough)
+	assert.Equal(t, rib.FeedEvent{Sequence: 1, SnapshotEnd: true}, got)
+	assert.Equal(t, []string{"register bgp", "watch bgp"}, owner.snapshot())
+
+	require.NoError(t, cfg.Host.Close())
+	assert.Nil(t, cfg.Host.BGPRouteOwner)
+	require.Error(t, routes.Register(ctx), "the connection has ended")
 }
 
 // The calls of the tunnels producer reach the rib process as the producer of
@@ -146,7 +186,7 @@ func TestConnectRIB_ReachesTheRibProcessUntilTheRuntimeCloses(t *testing.T) {
 	route := rib.Route{Table: 101, Prefix: netip.MustParsePrefix("0.0.0.0/0"),
 		NextHops: []rib.NextHop{{Gateway: netip.MustParseAddr("192.0.2.1"), Interface: "eth0"}}}
 	owner := &recordedRoutes{missing: []rib.RouteStatus{{Producer: rib.Tunnels, Route: route, Reason: "no such device"}}}
-	serveRIB(t, dir, owner)
+	serveRIB(t, dir, owner, "datapath")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

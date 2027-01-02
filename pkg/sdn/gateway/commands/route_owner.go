@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
@@ -30,17 +31,20 @@ import (
 )
 
 // ribSocketFor returns the rib process's control socket for a child that
-// hosts the tunnels, or "" for one that does not need it. The supervisor
-// binds every child's socket in one directory, named after its process.
+// hosts the tunnels or the BGP speaker, or "" for one that does not need it.
+// The supervisor binds every child's socket in one directory, named after its
+// process.
 func ribSocketFor(hosted []string, ownSocket string) string {
-	if !slices.Contains(hosted, gateway.ServiceTunnels) || slices.Contains(hosted, gateway.ServiceRIB) {
+	produces := slices.Contains(hosted, gateway.ServiceTunnels) || slices.Contains(hosted, gateway.ServiceTransit)
+	if !produces || slices.Contains(hosted, gateway.ServiceRIB) {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(ownSocket), process.RIBProcess+".sock")
 }
 
-// connectRIB gives the host runtime of a child that hosts the tunnels its way
-// to the rib process. The host runtime's Close ends the connection.
+// connectRIB gives the host runtime of a child that hosts the tunnels or the
+// BGP speaker its way to the rib process. rib knows a producer by its process,
+// so no child hosts both. The host runtime's Close ends the connection.
 func connectRIB(cfg *gateway.GatewayConfig, hosted []string, ownSocket string) error {
 	socket := ribSocketFor(hosted, ownSocket)
 	if socket == "" {
@@ -53,14 +57,21 @@ func connectRIB(cfg *gateway.GatewayConfig, hosted []string, ownSocket string) e
 	if cfg.Host == nil {
 		cfg.Host = &gateway.HostRuntime{}
 	}
+	if slices.Contains(hosted, gateway.ServiceTransit) {
+		cfg.Host.BGPRouteOwner = owner
+		return nil
+	}
 	cfg.Host.RouteOwner = owner
 	return nil
 }
 
-// ribClient is the tunnels producer's way to the rib process.
+// ribClient is a producer's way to the rib process.
 type ribClient struct{ client *ipc.Client }
 
-var _ tunnel.RouteOwner = ribClient{}
+var (
+	_ tunnel.RouteOwner = ribClient{}
+	_ bgp.RouteOwner    = ribClient{}
+)
 
 // dialRIB returns the route owner behind socket. The connection is made at
 // the first call and made again whenever the rib process is replaced.
@@ -75,8 +86,9 @@ func dialRIB(socket string) (ribClient, error) {
 // Close implements io.Closer.
 func (c ribClient) Close() error { return c.client.Close() }
 
-// WaitSession implements tunnel.RouteOwner: the rib process forgets a
-// producer with its connection, so every connection is a session.
+// WaitSession implements tunnel.RouteOwner and bgp.RouteOwner: the rib
+// process forgets a producer with its connection, so every connection is a
+// session.
 func (c ribClient) WaitSession(ctx context.Context, after uint64) (uint64, error) {
 	return c.client.WaitPeerConnection(ctx, after)
 }
@@ -101,6 +113,11 @@ func (c ribClient) WithdrawRoutes(ctx context.Context, keys []rib.RouteKey, rule
 
 func (c ribClient) EndOfSync(ctx context.Context) error {
 	return ribError(c.client.EndOfSync(ctx))
+}
+
+// WatchInstalled implements bgp.RouteOwner.
+func (c ribClient) WatchInstalled(ctx context.Context, each func(rib.FeedEvent) error) error {
+	return ribError(c.client.WatchInstalled(ctx, each))
 }
 
 // ribError marks the refusals that end by themselves: the rib process is
