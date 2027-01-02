@@ -538,11 +538,17 @@ message ListFlowsResponse {
 
 message FlushFlowsRequest {
   string bridge_id = 1;
+  // The table to empty. Unset empties every table of the bridge. A value that
+  // is not a FlowTable is refused.
   FlowTable table = 2;
 }
 
 message FlushFlowsResponse {
   Status status = 1;
+  // The number of flows listed in the flushed tables just before the delete.
+  // It is not a count of what this call removed: two flushes that overlap can
+  // both count the same flow, and a flow added between the list and the delete
+  // is removed but not counted.
   uint32 deleted_count = 2;
 }
 

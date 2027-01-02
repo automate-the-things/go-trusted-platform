@@ -760,7 +760,7 @@ export interface ListFlowsResponse {
 export interface FlushFlowsResponse {
   /** Operation status */
   status: SDNStatus;
-  /** Deleted count */
+  /** Flows listed in the flushed tables just before the delete */
   deletedCount: number;
 }
 

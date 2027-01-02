@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -223,6 +224,40 @@ func TestSDNService_FlushFlows_NoTableEmptiesTheBridge(t *testing.T) {
 	assert.Equal(t, uint32(3), resp.GetDeletedCount())
 	assert.Empty(t, installed())
 	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+}
+
+// deleted_count is taken before the delete, so two flushes that both list the
+// flows before either deletes them both count every flow.
+func TestSDNService_FlushFlows_OverlappingFlushesCountTheSameFlows(t *testing.T) {
+	for _, table := range []platformv1.FlowTable{
+		platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED, platformv1.FlowTable_FLOW_TABLE_1,
+	} {
+		t.Run(table.String(), func(t *testing.T) {
+			svc, m := newPolicyFlowsService(t)
+			var listed sync.WaitGroup
+			listed.Add(2)
+			m.OnListFlows(func(context.Context, string) ([]*ovs.Flow, error) {
+				listed.Done()
+				listed.Wait()
+				return []*ovs.Flow{{Table: 1, Cookie: "0x1"}, {Table: 1, Cookie: "0x2"}}, nil
+			})
+			m.OnDeleteAllFlows(func(context.Context, string) error { return nil })
+			m.OnDeleteFlow(func(context.Context, string, string) error { return nil })
+
+			counts := make([]uint32, 2)
+			errs := make([]error, 2)
+			var flushes sync.WaitGroup
+			for i := range counts {
+				flushes.Go(func() {
+					resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: table})
+					counts[i], errs[i] = resp.GetDeletedCount(), err
+				})
+			}
+			flushes.Wait()
+			assert.Equal(t, []error{nil, nil}, errs)
+			assert.Equal(t, []uint32{2, 2}, counts)
+		})
+	}
 }
 
 func TestSDNService_FlushFlows_RefusesAnUnknownTable(t *testing.T) {

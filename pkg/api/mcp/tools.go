@@ -885,7 +885,7 @@ func (r *ToolRegistry) registerSDNTools() {
 			"type": "object",
 			"properties": map[string]interface{}{
 				"bridge_name":  map[string]interface{}{"type": "string", "description": "Bridge name"},
-				"table":        map[string]interface{}{"type": "string", "description": "Flow table: FLOW_TABLE_0..FLOW_TABLE_3 or FLOW_TABLE_DROP"},
+				"table":        map[string]interface{}{"type": "string", "description": "Flow table: FLOW_TABLE_0..FLOW_TABLE_3"},
 				"priority":     map[string]interface{}{"type": "integer", "description": "Flow priority"},
 				"match":        map[string]interface{}{"type": "object", "description": "Match criteria, as gRPC FlowMatch: in_port, vlan_id, eth_src, eth_dst, eth_type, ip_src, ip_dst, ip_proto, tcp_src, tcp_dst, udp_src, udp_dst"},
 				"actions":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}, "description": "Actions, as gRPC FlowAction: {type: FLOW_ACTION_OUTPUT|DROP|SET_VLAN|STRIP_VLAN|..., port, vlan_id, field, value, table_id}"},

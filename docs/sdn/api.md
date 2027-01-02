@@ -109,6 +109,19 @@ stats act on exactly the flow carrying that cookie (`ovs.ParseFlowID`,
 `InvalidArgument`). A flow that a policy installed cannot be deleted on its own
 (`FailedPrecondition` / `409`).
 
+**A flow's table is a `FlowTable`.** `FLOW_TABLE_0` to `FLOW_TABLE_3` are Open
+vSwitch tables 0 to 3, and an add with no table goes to table 0. A value that is
+not a `FlowTable` is refused (`InvalidArgument` / `400`) before anything reaches
+the switch, and so is an add to `FLOW_TABLE_DROP`: no flow can be in table 255,
+which OpenFlow reads as every table. Use a drop action instead.
+
+**Flush empties one table, or the bridge when no table is set.** `deleted_count`
+is the number of flows listed in those tables just before the delete. It does not
+count what the call itself removed: two flushes that overlap can both count the
+same flow, and a flow added between the list and the delete is removed but not
+counted. A flush of `FLOW_TABLE_DROP` succeeds with a count of zero and asks the
+switch nothing.
+
 **Set port state applies ingress policing and egress shaping, on every
 transport.** All of them, and the CLI's `--ingress-rate`, `--ingress-burst`,
 `--egress-rate` and `--egress-burst`, go through `SDNService.SetPortState`,
