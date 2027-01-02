@@ -456,7 +456,7 @@ func shamirInitService(defaultStrategy string) (*barrierInitService, *fakeBacken
 // barrier is initialized with one secret: the user PIN goes to
 // Manager.Initialize and the Shamir path is never taken.
 func TestBarrierInitService_SingleKeyStrategies(t *testing.T) {
-	for _, strategy := range []string{"software", "passphrase", "tpm2", "pkcs11", "awskms", "gcpkms", "azurekv", "vault"} {
+	for _, strategy := range []string{"auto", "software", "passphrase", "tpm2", "pkcs11", "awskms", "gcpkms", "azurekv", "vault"} {
 		t.Run(strategy, func(t *testing.T) {
 			svc, backend, lifecycle := dispatchingInitService(strategy)
 			_, err := svc.Initialize(context.Background(), &rest.BarrierInitRequest{

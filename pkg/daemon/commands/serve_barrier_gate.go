@@ -346,6 +346,7 @@ type barrierInitFunc func(ctx context.Context, mgr barrierLifecycle, req *rest.B
 // every other strategy initializes it with the user PIN, and the node seals
 // it with its registered strategy (TPM, PKCS#11, cloud KMS or software).
 var barrierInitStrategies = map[string]barrierInitFunc{
+	barrier.SealStrategyAuto:       initSingleKeyBarrier,
 	barrier.SealStrategyShamir:     initShamirBarrier,
 	barrier.SealStrategySoftware:   initSingleKeyBarrier,
 	barrier.SealStrategyPassphrase: initSingleKeyBarrier,
@@ -879,9 +880,14 @@ var initOnlyGate = runInitOnlyMode
 // the initOnlyGate hook. Returning early from the caller on a non-nil
 // error keeps production listeners gated until the barrier is unsealed.
 func invokeBarrierGate(ctx context.Context, a *app.App, logger *logging.Logger) error {
+	return initOnlyGate(ctx, a, logger, serveGateConfig())
+}
+
+// serveGateConfig returns the gate config of the serve command's flags.
+func serveGateConfig() barrierGateConfig {
 	gateCfg := defaultBarrierGateConfig()
 	gateCfg.socketPath = serveSocketPath
-	return initOnlyGate(ctx, a, logger, gateCfg)
+	return gateCfg
 }
 
 // runInitOnlyMode binds the Unix socket and a 127.0.0.1 loopback HTTP
@@ -904,21 +910,34 @@ func runInitOnlyMode(ctx context.Context, a *app.App, logger *logging.Logger, ga
 	// client is missing we still start the listener so /healthz works,
 	// but /init returns 503 ErrBarrierInitServiceUnavailable.
 	var initSvc rest.BarrierInitService
+	var issuer *barrierInitService
+	builtIn := builtInSealStrategy(a)
 	if sdk := a.QuicBaaSSDKClient(); sdk != nil {
 		admin := appbackends.NewAdminBundleIssuer(appbackends.PlatformCertIssuer(a.CA, sdk), appbackends.PlatformAdminIdentity(a))
 		backend := appbackends.NewCeremonyBackend(logger, sdk, admin)
-		issuer := &barrierInitService{
-			logger:  logger,
-			backend: backend,
-			barrier: gate,
-			state:   stateProvider,
+		issuer = &barrierInitService{
+			logger:          logger,
+			backend:         backend,
+			barrier:         gate,
+			state:           stateProvider,
+			defaultStrategy: builtIn,
 		}
-		if a.BarrierConfig != nil {
+		if builtIn == "" && a.BarrierConfig != nil {
 			issuer.defaultStrategy = a.BarrierConfig.SealStrategy
 		}
 		// The admin key must not outlive the gate, whichever way it exits.
 		defer issuer.release()
 		initSvc = issuer
+	}
+
+	// The built-in node is open by now, or it would not have started. The
+	// /init that opened it for the first time still waits for its ceremony.
+	if err := finishNodeGate(ctx, a, issuer); err != nil {
+		return err
+	}
+	if builtIn == barrier.SealStrategyNone {
+		logger.Warn("the built-in node is not sealed: barrier.seal_strategy is none, and it refuses to store secrets")
+		return nil
 	}
 
 	return serveUntilUnsealed(ctx, logger, gateCfg, gate, stateProvider, initSvc, unsealWaiterOf(a))

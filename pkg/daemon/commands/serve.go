@@ -766,6 +766,13 @@ Example:
 		}
 		logger := logging.NewLogger(level, nil)
 
+		// A built-in node sealed with a passphrase is built only after the
+		// operator's secret came through this gate. It is the same gate for
+		// both run modes, which finish it in invokeBarrierGate.
+		nodeGate := newNodeGate(ctx, logger, serveGateConfig())
+		defer nodeGate.close()
+		App.NodeGate = nodeGate
+
 		// Initialize the app. Errors here are FATAL — the daemon will not
 		// run in a "limited functionality" mode where critical services
 		// (CA, key store, DNSSEC signing) are silently broken.
