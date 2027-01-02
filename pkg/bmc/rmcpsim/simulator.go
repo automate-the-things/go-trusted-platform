@@ -62,6 +62,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -411,12 +412,14 @@ const (
 
 // suiteStatus returns the status of a request for these algorithms. The
 // simulator has no session without authentication, integrity or
-// confidentiality, and none with an algorithm it does not implement.
+// confidentiality, and none with an algorithm that this build does not
+// negotiate: in a FIPS build its packet code knows SHA-256 only.
 func suiteStatus(authAlgo, integrityAlgo, cryptoAlgo uint8) uint8 {
+	suites := rmcpwire.Suites()
 	switch {
-	case authAlgo != bmc.AuthAlgoHMACSHA1 && authAlgo != bmc.AuthAlgoHMACSHA256:
+	case !slices.ContainsFunc(suites, func(s rmcpwire.Suite) bool { return s.AuthAlgo == authAlgo }):
 		return rmcpStatusInvalidAuth
-	case integrityAlgo != bmc.IntegrityAlgoHMACSHA1_96 && integrityAlgo != bmc.IntegrityAlgoHMACSHA256_128:
+	case !slices.ContainsFunc(suites, func(s rmcpwire.Suite) bool { return s.IntegrityAlgo == integrityAlgo }):
 		return rmcpStatusInvalidIntegrity
 	case cryptoAlgo != bmc.CryptoAlgoAESCBC128:
 		return rmcpStatusInvalidConfidentiality

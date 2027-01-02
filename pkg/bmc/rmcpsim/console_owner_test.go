@@ -190,7 +190,9 @@ func TestOpenSession_TakesOnlyProtectedSuites(t *testing.T) {
 		{"unknown integrity", sha256, unknown, aes, rmcpStatusInvalidIntegrity},
 		{"unknown confidentiality", sha256, integrity, unknown, rmcpStatusInvalidConfidentiality},
 		{"protected", sha256, integrity, aes, rmcpStatusOK},
-		{"protected with SHA-1", bmc.AuthAlgoHMACSHA1, bmc.IntegrityAlgoHMACSHA1_96, aes, rmcpStatusOK},
+		{"protected with SHA-1", bmc.AuthAlgoHMACSHA1, bmc.IntegrityAlgoHMACSHA1_96, aes, sha1AuthStatus},
+		{"SHA-1 authentication", bmc.AuthAlgoHMACSHA1, integrity, aes, sha1AuthStatus},
+		{"SHA-1 integrity", sha256, bmc.IntegrityAlgoHMACSHA1_96, aes, sha1IntegrityStatus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sim := newConsoleSim(t)

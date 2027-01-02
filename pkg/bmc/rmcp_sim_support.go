@@ -115,7 +115,11 @@ func WrapSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32,
 }
 
 func init() {
-	rmcpwire.Register(func(p rmcpwire.Params) rmcpwire.Envelope { return newSimEnvelope(p) })
+	var suites []rmcpwire.Suite
+	for _, suite := range rmcpCipherSuites() {
+		suites = append(suites, rmcpwire.Suite{AuthAlgo: suite.auth, IntegrityAlgo: suite.integrity})
+	}
+	rmcpwire.Register(func(p rmcpwire.Params) rmcpwire.Envelope { return newSimEnvelope(p) }, suites)
 }
 
 // simEnvelope is the rmcpwire.Envelope of the simulator: the code of the
