@@ -43,11 +43,12 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
@@ -463,14 +464,17 @@ func (s *RESTServer) SetAppServiceHandlers(servers restapi.AppServiceServers, gu
 //
 // Every route authenticates through guard and needs the device:* scope the
 // gRPC catalog gives its rpc; a nil guard is an ErrDeviceRESTUnavailable.
+// Profiles are held to the tenant of the verified caller, as on the routes of
+// SetDeviceRouterHandlers; systemTenantID owns those stored without a tenant.
 // Without a device or profile service nothing is mounted.
-func (s *RESTServer) SetDeviceHandlers(deviceSvc restapi.DeviceServiceInterface, profileSvc restapi.ProfileServiceInterface, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard) error {
+func (s *RESTServer) SetDeviceHandlers(deviceSvc restapi.DeviceServiceInterface, profileSvc device.DeviceProfileService, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard, systemTenantID string) error {
 	if guard == nil {
 		return ErrDeviceRESTUnavailable{Reason: "no REST scope guard"}
 	}
 	if deviceSvc == nil && profileSvc == nil {
 		return nil
 	}
+	profileSvc = tenantDeviceProfiles(profileSvc, systemTenantID)
 	opts := []restapi.DeviceHandlerOption{}
 	if attestSvc != nil {
 		opts = append(opts, restapi.WithDeviceAttestService(attestSvc))
@@ -1346,7 +1350,7 @@ func (s *RESTServer) SetClusterService(svc platformv1.ClusterServiceServer, guar
 // the daemon REST listener behind the REST scope guard, each route needing
 // the scope of its SwitchService rpc. A nil guard is refused; a nil service
 // mounts nothing, since the node has no switches block.
-func (s *RESTServer) SetSwitchHandlers(svc device.SwitchServiceProvider, guard *restapi.ScopeGuard) error {
+func (s *RESTServer) SetSwitchHandlers(svc wsdevice.SwitchServiceProvider, guard *restapi.ScopeGuard) error {
 	if guard == nil {
 		return ErrSwitchRESTUnavailable{Reason: "no REST scope guard"}
 	}

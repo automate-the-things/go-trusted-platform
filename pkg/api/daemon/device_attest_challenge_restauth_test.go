@@ -64,7 +64,7 @@ func TestDaemonRESTDeviceAttest_ChallengeKeepsTheBearerTenant(t *testing.T) {
 				routeTableDeviceTemplates{}, svc, guard, iamRESTSystemTenant)
 		}},
 		{"device facade", false, func(s *RESTServer, svc *DeviceGRPCService) error {
-			return s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, svc, guard)
+			return s.SetDeviceHandlers(routeTableDevices{}, routeTableDeviceProfiles{}, svc, guard, iamRESTSystemTenant)
 		}},
 	}
 

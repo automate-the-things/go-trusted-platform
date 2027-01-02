@@ -43,10 +43,7 @@ type (
 	routeTableConfigDelivery struct{ configdelivery.RestHandler }
 	routeTableBMC            struct{ bmcwebsvc.RestHandler }
 	routeTableDevices        struct{ restapi.DeviceServiceInterface }
-	routeTableProfiles       struct {
-		restapi.ProfileServiceInterface
-	}
-	routeTableOverlay struct {
+	routeTableOverlay        struct {
 		restapi.OverlayServiceInterface
 	}
 	routeTableOverlayController struct{ OverlayControllerInterface }

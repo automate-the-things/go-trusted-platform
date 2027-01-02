@@ -36,6 +36,12 @@ func tenantDeviceTemplates(templates device.DeviceTemplateService, systemTenantI
 	return wsdevice.NewTenantTemplateService(templates, systemTenantID, deviceTemplateCaller(systemTenantID))
 }
 
+// tenantDeviceProfiles holds profiles as tenantDeviceTemplates holds
+// templates.
+func tenantDeviceProfiles(profiles device.DeviceProfileService, systemTenantID string) device.DeviceProfileService {
+	return wsdevice.NewTenantProfileService(profiles, systemTenantID, deviceTemplateCaller(systemTenantID))
+}
+
 // deviceTemplateCaller resolves the tenant a template request acts in: the
 // tenant a verified caller is bound to, or the system tenant for the local
 // operator admitUnboundCaller admits.

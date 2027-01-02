@@ -72,7 +72,7 @@ func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc d
 	case deviceSvc == nil || profileSvc == nil || templateSvc == nil:
 		return nil
 	}
-	profileSvc = wsdevice.NewTenantProfileService(profileSvc, systemTenantID, deviceTemplateCaller(systemTenantID))
+	profileSvc = tenantDeviceProfiles(profileSvc, systemTenantID)
 	templateSvc = tenantDeviceTemplates(templateSvc, systemTenantID)
 	respWriter := response.NewResponseWriter(logger, nil)
 	crudHandler := wsdevice.NewCRUDHandler(logger, respWriter, deviceSvc, profileSvc)
