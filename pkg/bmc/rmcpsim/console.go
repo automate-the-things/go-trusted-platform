@@ -147,7 +147,8 @@ func (s *Simulator) releaseConsole(bmcSessionID uint32) {
 // handleSOL answers a Serial Over LAN packet: it acknowledges the packet and
 // sends back what it carries. It takes packets only from the session that
 // activated the console, and only in sequence: 1 to 15, then 1 again. A copy of
-// the last packet is answered as the first one; any other number is dropped.
+// the last packet is answered as the first one; a packet with any other number
+// is dropped with its acknowledgement.
 // Output stays queued until the client has acknowledged it.
 func (s *Simulator) handleSOL(packet []byte) []byte {
 	sess, sol, ok := s.openPacket(packet)
@@ -155,21 +156,21 @@ func (s *Simulator) handleSOL(packet []byte) []byte {
 		return nil
 	}
 	s.console.client = s.requestClient
-	released := s.console.acknowledge(sol[1], sol[2])
-
 	// Sequence number 0 marks a packet that only acknowledges.
-	if sol[0] == 0 {
+	seq := sol[0]
+	if want := s.console.clientSeq%solMaxSequence + 1; seq != 0 && seq != s.console.clientSeq && seq != want {
+		s.logger.Debug("rmcpsim: console packet out of sequence", "seq", seq, "want", want)
+		return nil
+	}
+	released := s.console.acknowledge(sol[1], sol[2])
+	if seq == 0 {
 		if !released || len(s.console.output) == 0 {
 			return nil
 		}
 		return s.wrapConsolePacket(sess)
 	}
-	if sol[0] == s.console.clientSeq {
+	if seq == s.console.clientSeq {
 		return s.wrapConsolePacket(sess)
-	}
-	if want := s.console.clientSeq%solMaxSequence + 1; sol[0] != want {
-		s.logger.Debug("rmcpsim: console packet out of sequence", "seq", sol[0], "want", want)
-		return nil
 	}
 
 	typed := sol[solHeaderSize:]
@@ -177,7 +178,7 @@ func (s *Simulator) handleSOL(packet []byte) []byte {
 	if sol[3]&solGenerateBreak != 0 {
 		echo = []byte(ConsoleBreakEcho)
 	}
-	s.console.take(sol[0], typed, echo)
+	s.console.take(seq, typed, echo)
 	return s.wrapConsolePacket(sess)
 }
 

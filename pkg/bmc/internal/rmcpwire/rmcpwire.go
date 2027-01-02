@@ -15,7 +15,10 @@
 // serial console and the envelope of an established RMCP+ session.
 package rmcpwire
 
-import "log/slog"
+import (
+	"log/slog"
+	"slices"
+)
 
 // Numbers of IPMI 2.0 that the client and the simulator use.
 const (
@@ -59,13 +62,29 @@ type Envelope interface {
 	WrapSOL(solPacket []byte) ([]byte, error)
 }
 
-// newEnvelope is the envelope of pkg/bmc, set when that package starts.
-var newEnvelope func(Params) Envelope
+// Suite is a pair of algorithms that the client of this build negotiates.
+type Suite struct {
+	AuthAlgo      uint8
+	IntegrityAlgo uint8
+}
 
-// Register sets the function behind NewEnvelope. pkg/bmc calls it once, from
-// its init: the envelope is the code of its client.
-func Register(envelope func(Params) Envelope) {
+// newEnvelope and suites are those of pkg/bmc, set when that package starts.
+var (
+	newEnvelope func(Params) Envelope
+	suites      []Suite
+)
+
+// Register sets what NewEnvelope and Suites return. pkg/bmc calls it once, from
+// its init: the envelope and the suites are those of its client.
+func Register(envelope func(Params) Envelope, offered []Suite) {
 	newEnvelope = envelope
+	suites = offered
+}
+
+// Suites returns the suites that this build negotiates: a FIPS build has the
+// approved one only. The program must import pkg/bmc.
+func Suites() []Suite {
+	return slices.Clone(suites)
 }
 
 // NewEnvelope returns the envelope of one end of a session. The program must

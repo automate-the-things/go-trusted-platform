@@ -29,15 +29,19 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
-// solTestTimeout bounds every socket read in these tests. The receive loop
-// re-polls on this interval, so Deactivate returns within one timeout.
+// solTestTimeout is the session timeout where no answer comes and the timeout
+// is the result, and where a receive loop runs, which polls on this interval.
 const solTestTimeout = 250 * time.Millisecond
+
+// solAnswerGuard is the session timeout where the BMC answers. It only ends a
+// test that hangs: a slow machine must not turn an answer into a timeout.
+const solAnswerGuard = time.Minute
 
 // solReadPayload reads one datagram the console sent and returns its
 // unauthenticated payload plus the sender address.
 func solReadPayload(t *testing.T, conn *net.UDPConn, payloadType byte) ([]byte, *net.UDPAddr) {
 	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(solAnswerGuard)); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, maxUDPRecvSize)
@@ -117,6 +121,7 @@ func activateOverLoopback(t *testing.T, s *rmcpSession, listener *net.UDPConn, c
 // ACKed and delivered, console writes and breaks carry the ACK state, and
 // Deactivate releases the payload instance that was activated.
 func TestActivateSOL_FullConsoleExchange(t *testing.T) {
+	// The receive loop polls on this interval.
 	s, listener := loopbackSession(t, solTestTimeout)
 	solPort, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -235,6 +240,7 @@ func TestActivateSOL_FullConsoleExchange(t *testing.T) {
 // TestActivateSOL_PortZeroKeepsSessionSocket verifies a BMC that advertises
 // no SOL port keeps the session on its RMCP+ socket.
 func TestActivateSOL_PortZeroKeepsSessionSocket(t *testing.T) {
+	// The receive loop polls on this interval.
 	s, listener := loopbackSession(t, solTestTimeout)
 	original := s.conn
 	sol, _, err := activateOverLoopback(t, s, listener, 0x00, solActivateData(0))
@@ -281,7 +287,7 @@ func TestActivateSOL_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, listener := loopbackSession(t, solTestTimeout)
+			s, listener := loopbackSession(t, solAnswerGuard)
 			sol, _, err := activateOverLoopback(t, s, listener, tt.completion, tt.data)
 			if sol != nil {
 				t.Fatal("a failed activation must not return a session")
@@ -300,7 +306,7 @@ func TestActivateSOL_Errors(t *testing.T) {
 
 // A payload the BMC has already ended needs no more teardown.
 func TestSOLSession_DeactivateOfAnEndedPayloadSucceeds(t *testing.T) {
-	s, listener := loopbackSession(t, solTestTimeout)
+	s, listener := loopbackSession(t, solAnswerGuard)
 	sol := &SOLSession{
 		session:         s,
 		logger:          s.logger,
@@ -364,7 +370,11 @@ func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, answered := range []bool{false, true} {
-				s, listener := loopbackSession(t, solTestTimeout)
+				timeout := solTestTimeout
+				if answered {
+					timeout = solAnswerGuard
+				}
+				s, listener := loopbackSession(t, timeout)
 				s.cryptoAlgo, s.integrityAlgo = negotiated.CryptoAlgo, negotiated.IntegrityAlgo
 				s.k1, s.k2 = negotiated.K1, negotiated.K2
 				s.inboundSeq = last
@@ -397,7 +407,7 @@ func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
 }
 
 func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
-	s, listener := loopbackSession(t, solTestTimeout)
+	s, listener := loopbackSession(t, solAnswerGuard)
 	released := 0
 	sol := &SOLSession{
 		session:         s,
@@ -616,7 +626,7 @@ func TestReceiveSOLMessage_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, listener := loopbackSession(t, solTestTimeout)
+			s, listener := loopbackSession(t, solAnswerGuard)
 			if tt.setup != nil {
 				tt.setup(s)
 			}
@@ -674,7 +684,7 @@ func TestReceiveSOLMessage_AuthenticatedEncryptedRoundTrip(t *testing.T) {
 	}
 	sender := newTestSOLSession(t)
 	keyed(sender)
-	receiver, listener := loopbackSession(t, solTestTimeout)
+	receiver, listener := loopbackSession(t, solAnswerGuard)
 	keyed(receiver)
 
 	solData := []byte{0x05, 0x00, 0x00, 0x00, 'b', 'o', 'o', 't'}
