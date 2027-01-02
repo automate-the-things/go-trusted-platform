@@ -16,7 +16,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -122,6 +124,67 @@ func TestComputeGRPCService_RebootVM_ForceReachesOrchestrator(t *testing.T) {
 	assert.True(t, resp.GetStatus().GetSuccess())
 	assert.Equal(t, []compute.StopOptions{{Force: true}}, orchestrator.opts)
 	assert.Equal(t, "vm-1", started)
+}
+
+// A reboot whose caller gives up during the stop half answers the status of a
+// spent context, starts nothing, logs how long the stop half took, and leaves
+// a VM that can be deleted.
+func TestComputeGRPCService_RebootVM_CallerGoneDuringStop(t *testing.T) {
+	orchestrator := newGRPCMockOrchestrator()
+	orchestrator.instances["vm-1"] = &compute.Instance{ID: "vm-1", State: compute.StateRunning}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orchestrator.stopFunc = func(context.Context, string) error {
+		cancel()
+		orchestrator.instances["vm-1"].State = compute.StateStopped
+		return nil
+	}
+	started := false
+	orchestrator.startFunc = func(context.Context, string) error {
+		started = true
+		return nil
+	}
+	var logs bytes.Buffer
+	svc := NewComputeGRPCService(logging.NewLogger(slog.LevelInfo, &logs), orchestrator)
+
+	_, err := svc.RebootVM(ctx, &platformv1.RebootVMRequest{Id: "vm-1"})
+	assertStatusCode(t, err, codes.Canceled)
+	assert.ErrorContains(t, err, "the instance is stopped and was not started again")
+	assert.False(t, started, "nothing is started for a caller that is gone")
+	assert.Regexp(t, `"vm_id":"vm-1","stop_duration":"[^"]+","start_duration":"0s"`, logs.String())
+
+	_, err = svc.DeleteVM(context.Background(), &platformv1.DeleteVMRequest{Id: "vm-1"})
+	require.NoError(t, err)
+}
+
+// A reboot logs the VM and how long each half took.
+func TestComputeGRPCService_RebootVM_LogsBothHalves(t *testing.T) {
+	orchestrator := newGRPCMockOrchestrator()
+	orchestrator.stopFunc = func(context.Context, string) error { return nil }
+	orchestrator.startFunc = func(context.Context, string) error { return nil }
+	var logs bytes.Buffer
+	svc := NewComputeGRPCService(logging.NewLogger(slog.LevelInfo, &logs), orchestrator)
+
+	_, err := svc.RebootVM(context.Background(), &platformv1.RebootVMRequest{Id: "vm-1"})
+	require.NoError(t, err)
+	assert.Regexp(t, `"msg":"VM rebooted","vm_id":"vm-1","stop_duration":"[^"]+","start_duration":"[^"]+"`, logs.String())
+}
+
+// Every VM verb answers a spent context with that context's status.
+func TestVMOpsErrToStatus_SpentContext(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want codes.Code
+	}{
+		{err: context.Canceled, want: codes.Canceled},
+		{err: context.DeadlineExceeded, want: codes.DeadlineExceeded},
+	} {
+		t.Run(tt.want.String(), func(t *testing.T) {
+			wrapped := &compute.WrappedError{Msg: "verb", Err: tt.err}
+			assertStatusCode(t, vmOpsErrToStatus(wrapped), tt.want)
+			assertStatusCode(t, vmLifecycleStatus("start", wrapped), tt.want)
+		})
+	}
 }
 
 func TestComputeGRPCService_RebootVM_ForceUnsupported(t *testing.T) {

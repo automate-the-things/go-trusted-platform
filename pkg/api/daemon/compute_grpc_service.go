@@ -174,10 +174,14 @@ func (s *ComputeGRPCService) RebootVM(ctx context.Context, req *platformv1.Reboo
 	}
 
 	opts := compute.StopOptions{Force: req.GetForce()}
-	if err := compute.RebootWithOptions(ctx, s.orchestrator, vmID, opts); err != nil {
-		s.logger.Error(err, "Failed to reboot VM", "vm_id", vmID)
+	times, err := compute.RebootWithOptions(ctx, s.orchestrator, vmID, opts)
+	if err != nil {
+		s.logger.Error(err, "Failed to reboot VM", "vm_id", vmID,
+			"stop_duration", times.Stop.String(), "start_duration", times.Start.String())
 		return nil, vmLifecycleStatus("reboot", err)
 	}
+	s.logger.Info("VM rebooted", "vm_id", vmID,
+		"stop_duration", times.Stop.String(), "start_duration", times.Start.String())
 
 	return &platformv1.RebootVMResponse{
 		Status: &platformv1.Status{
@@ -387,6 +391,8 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrVMLogsUnavailable),
 		errors.Is(err, compute.ErrUnsupportedOperation):
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
