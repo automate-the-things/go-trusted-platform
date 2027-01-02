@@ -1,6 +1,6 @@
 # vTPM Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -87,7 +87,12 @@ property: the guest never takes part in creating its own identity.
    interfaces and **is not equivalent as a trust root**. A deployment whose
    "TPM" resolves to swtpm on the host has software-rooted, not
    hardware-rooted, attestation.
-6. **Sealed data.** `SealVTPM` with PCRs binds a secret to the current values of
+6. **Tenant → tenant.** Every template and bundle records the tenant that made
+   it, and the service holds every verb to the tenant of the call. What belongs
+   to another tenant is answered as absent. The transport takes the tenant from
+   the caller's verified identity; no request names one. A call with no tenant
+   is refused. See [api.md](api.md) §6.
+7. **Sealed data.** `SealVTPM` with PCRs binds a secret to the current values of
    the SHA-256 bank. The binding is the control; the auth value is a second one.
 
 ## Guests of a confidential class
@@ -153,7 +158,7 @@ package:
 | Layer | Type | Responsibility |
 |-------|------|----------------|
 | Primitive | `vtpm.VTPMService` (`pkg/vtpm/service.go`) | Canonical per-guest-VM swtpm storage and lifecycle: TPM state, OVMF NVRAM, Secure Boot keys, EK-cert injection, and the runtime TPM ops (start/stop/quote/seal/unseal/extend/read). A **Bundle** is the unit. |
-| Facade | `vtpm.Generator` (`pkg/vtpm/generator.go`) | A profile-aware view over the same bundles: generate-for-profile, look up by device profile, export the EK certificate, and keep the profile → bundle index in memory. |
+| Facade | `vtpm.Generator` (`pkg/vtpm/generator.go`) | A profile-aware view over the same bundles: generate-for-profile, look up by device profile, export the EK certificate, and keep each tenant's profile → bundle index in memory. |
 
 A **bundle** and an **instance** are the same object, and `VTPMService` is the
 only service for it. gRPC, Unix, REST, QUIC and MCP expose the same bundle
@@ -170,7 +175,7 @@ manifest does not record it, so a list filtered on a profile finds no bundle.
 /var/lib/trusted-platform/vtpm/
 ├── bundles/
 │   └── {bundle-id}/
-│       ├── manifest.json      # Bundle metadata
+│       ├── manifest.json      # Bundle metadata, with the tenant that owns it
 │       ├── tpm/
 │       │   ├── tpm2-00.permall   # Persistent TPM state (not encrypted)
 │       │   ├── sealed/           # Blobs of the objects SealVTPM created
@@ -185,15 +190,20 @@ manifest does not record it, so a list filtered on a profile finds no bundle.
 │           ├── DB.key            # Signature Database
 │           └── DB.crt
 └── templates/
-    └── {template-id}/
-        ├── manifest.json
-        ├── tpm/
-        │   └── tpm2-00.permall
-        ├── ovmf/
-        │   └── OVMF_VARS.fd
-        └── secure-boot-keys/
-            └── ...
+    └── {tenant-id}/
+        └── {template-id}/
+            ├── manifest.json
+            ├── tpm/
+            │   └── tpm2-00.permall
+            ├── ovmf/
+            │   └── OVMF_VARS.fd
+            └── secure-boot-keys/
+                └── ...
 ```
+
+The service chooses a bundle ID, and the creator chooses a template ID. So each
+tenant has a template directory of its own, and two tenants can use the same
+template ID.
 
 ## Bundle Modes
 
@@ -362,9 +372,16 @@ QEMUOrchestrator.Create(ctx, profile)
          QEMU attaches the socket + the bundle's OVMF_VARS.fd
 ```
 
-`GetByProfile` finds the bundles that the generator of the running daemon made.
+`GetByProfile` finds the bundles that the generator of the running daemon made
+for the caller's tenant. The bundle of a VM has the tenant of the caller that
+creates the VM, and the same profile has a separate bundle in each tenant.
 A bundle made with `platformctl vtpm create` belongs to no profile and is not
 found this way.
+
+A create that names no device profile (profile ID 0) looks nothing up: each such
+machine gets a new bundle of its own, which no profile names. The machine keeps
+the bundle recorded at its create. When such a create fails, its bundle is
+removed. Deleting the machine leaves the bundle in the store.
 
 ### No-CA / attestation-disabled behavior
 
@@ -373,8 +390,8 @@ The generator is injected into the orchestrator via the compute `Deps`
 enabled for the instance:
 
 - **Generator present** — always route through it (`GetByProfile` →
-  `GenerateForProfile`). This yields a profile-bound bundle in every case, and
-  a CA-issued EK certificate whenever the vTPM service was constructed with a
+  `GenerateForProfile`). This yields a bundle in every case, bound to the
+  profile when the create names one, and a CA-issued EK certificate whenever the vTPM service was constructed with a
   CA.
 - **Generator absent** — the orchestrator fails closed with the typed
   `compute.ErrVTPMIdentityRequired`, whatever the profile carries, and starts no
@@ -413,6 +430,7 @@ renames it into place, so a refused archive leaves no bundle. It refuses:
   4096 entries;
 - a file that appears twice;
 - a missing manifest, or one of a format version this build does not read;
+- a manifest that does not name the caller's tenant;
 - a file that does not match its checksum;
 - a bundle id that is not a single path component, or starts with `.import-`;
 - a bundle id that already exists. An import keeps the id of the archive.
@@ -426,6 +444,7 @@ An entry that is not a regular file or a directory, or that lies outside
 {
   "version": "1.0",
   "id": "vm001.example.com-1736937000000000000",
+  "tenant_id": "acme",
   "mode": "pre-assigned",
   "hostname": "vm001.example.com",
   "created_at": "2025-01-15T10:30:00Z",

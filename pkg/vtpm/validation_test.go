@@ -14,7 +14,6 @@
 package vtpm
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -51,6 +50,7 @@ func TestService_ValidateBundle_Unreadable(t *testing.T) {
 		"bundle file does not read": func(t *testing.T, dir string) {
 			manifest, err := json.Marshal(&Manifest{
 				Version:   ManifestVersion,
+				TenantID:  testTenant,
 				ID:        "b1",
 				Mode:      BundleModePreAssigned,
 				Checksums: map[string]string{"tpm": "sha256:0"},
@@ -64,7 +64,7 @@ func TestService_ValidateBundle_Unreadable(t *testing.T) {
 			service, dir := newValidationStore(t, "b1")
 			damage(t, dir)
 
-			err := service.ValidateBundle(context.Background(), "b1")
+			err := service.ValidateBundle(tenantCtx(), "b1")
 
 			var unreadable ErrBundleUnreadable
 			require.ErrorAs(t, err, &unreadable)
@@ -77,9 +77,11 @@ func TestService_ValidateBundle_Unreadable(t *testing.T) {
 
 func TestService_ValidateBundle_DamagedManifestIsInvalid(t *testing.T) {
 	service, dir := newValidationStore(t, "b1")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{"), 0o600))
+	// The manifest still names its tenant: one that does not is unreadable.
+	damaged := []byte(`{"version":"` + ManifestVersion + `","tenant_id":"` + testTenant + `","created_at":"never"}`)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), damaged, 0o600))
 
-	err := service.ValidateBundle(context.Background(), "b1")
+	err := service.ValidateBundle(tenantCtx(), "b1")
 
 	var invalid ErrInvalidManifest
 	require.ErrorAs(t, err, &invalid)
@@ -90,7 +92,7 @@ func TestService_ValidateBundle_ImpossibleNameIsAbsent(t *testing.T) {
 	service, _ := newValidationStore(t, "b1")
 
 	for _, id := range []string{"absent", strings.Repeat("a", 300), "b\x001"} {
-		err := service.ValidateBundle(context.Background(), id)
+		err := service.ValidateBundle(tenantCtx(), id)
 		var notFound ErrBundleNotFound
 		assert.ErrorAs(t, err, &notFound)
 	}

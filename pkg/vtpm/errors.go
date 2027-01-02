@@ -92,6 +92,16 @@ func (e ErrBundleNotFound) Error() string {
 	return fmt.Sprintf("vtpm: bundle not found: %s", e.ID)
 }
 
+// ErrBundleReplaced is returned when the bundle with the ID is not the one the
+// caller names: that one was deleted, and a later bundle has its ID.
+type ErrBundleReplaced struct {
+	ID string
+}
+
+func (e ErrBundleReplaced) Error() string {
+	return fmt.Sprintf("vtpm: another bundle has taken the place of bundle %s", e.ID)
+}
+
 // ErrBundleAlreadyExists indicates a bundle with the ID already exists.
 type ErrBundleAlreadyExists struct {
 	ID string
@@ -104,6 +114,21 @@ func (e ErrBundleAlreadyExists) Error() string {
 // ErrTemplateNotFound indicates the requested template does not exist.
 type ErrTemplateNotFound struct {
 	ID string
+}
+
+// ErrTenantRequired is returned when a call is bound to no tenant.
+type ErrTenantRequired struct{}
+
+func (e ErrTenantRequired) Error() string {
+	return "vtpm: a bundle or template needs a tenant"
+}
+
+// ErrOtherTenantsPackage is returned when an imported package does not record
+// the caller's tenant.
+type ErrOtherTenantsPackage struct{}
+
+func (e ErrOtherTenantsPackage) Error() string {
+	return "vtpm: the package does not belong to the caller's tenant"
 }
 
 func (e ErrTemplateNotFound) Error() string {

@@ -126,24 +126,51 @@ func TestGenerateForProfile_FailedAssignmentRemovesBundle(t *testing.T) {
 	gen.SetProfileAssigner(assignFunc(func(context.Context) error { return assignErr }))
 	profile := &entities.DeviceProfile{ID: 7}
 
-	_, err := gen.GenerateForProfile(context.Background(), profile, nil)
+	_, err := gen.GenerateForProfile(tenantCtx(), profile, nil)
 
 	require.ErrorIs(t, err, assignErr)
 	assert.Zero(t, service.bundleCount(), "the bundle of a failed creation stays in the store")
 
 	gen.SetProfileAssigner(assignFunc(func(context.Context) error { return nil }))
-	instance, err := gen.GenerateForProfile(context.Background(), profile, nil)
+	instance, err := gen.GenerateForProfile(tenantCtx(), profile, nil)
 	require.NoError(t, err, "a failed creation does not block the next one")
-	found, err := gen.GetByProfile(context.Background(), profile.ID)
+	found, err := gen.GetByProfile(tenantCtx(), profile.ID)
 	require.NoError(t, err)
 	assert.Equal(t, instance.ID, found.ID)
 	assert.Equal(t, 1, service.bundleCount())
 }
 
+// The manifest a service writes names no device profile. A profile whose
+// bundle is deleted is free all the same, and the other profiles keep theirs.
+func TestGeneratorService_DeleteFreesTheProfileItWasGeneratedFor(t *testing.T) {
+	service, err := NewService(createTestConfig(t), nil, nil)
+	require.NoError(t, err)
+	useSeededSWTPM(t, service)
+	gen, err := NewGenerator(&VTPMConfig{StoragePath: t.TempDir()}, service, nil)
+	require.NoError(t, err)
+
+	profile := &entities.DeviceProfile{ID: 7}
+	first, err := gen.GenerateForProfile(tenantCtx(), profile, &GenerateOptions{Hostname: "vm-7"})
+	require.NoError(t, err)
+	other, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{ID: 8}, &GenerateOptions{Hostname: "vm-8"})
+	require.NoError(t, err)
+
+	require.NoError(t, gen.Delete(tenantCtx(), first.ID))
+	_, err = gen.GetByProfile(tenantCtx(), 7)
+	assert.Equal(t, ErrProfileNotAssociated{ProfileID: 7}, err)
+	found, err := gen.GetByProfile(tenantCtx(), 8)
+	require.NoError(t, err)
+	assert.Equal(t, other.ID, found.ID)
+
+	second, err := gen.GenerateForProfile(tenantCtx(), profile, &GenerateOptions{Hostname: "vm-7"})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, second.ID)
+}
+
 func TestGenerateForProfile_CancelledAssignmentRemovesBundle(t *testing.T) {
 	service := newGatedVTPMService(nil)
 	gen := newGatedGenerator(t, service)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantCtx())
 	gen.SetProfileAssigner(assignFunc(func(ctx context.Context) error {
 		cancel()
 		return ctx.Err()
@@ -163,7 +190,7 @@ func TestGenerateForProfile_FailedRemovalReturnsBothErrors(t *testing.T) {
 	service.deleteErr = removeErr
 	gen.SetProfileAssigner(assignFunc(func(context.Context) error { return assignErr }))
 
-	_, err := gen.GenerateForProfile(context.Background(), &entities.DeviceProfile{ID: 7}, nil)
+	_, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{ID: 7}, nil)
 
 	require.ErrorIs(t, err, assignErr)
 	require.ErrorIs(t, err, removeErr)
@@ -177,11 +204,11 @@ func TestGenerateForProfile_SecondCallWaitsForFirst(t *testing.T) {
 	service := newGatedVTPMService(map[uint64]chan struct{}{7: gate})
 	gen := newGatedGenerator(t, service)
 
-	first := generateAsync(context.Background(), gen, &entities.DeviceProfile{ID: 7})
+	first := generateAsync(tenantCtx(), gen, &entities.DeviceProfile{ID: 7})
 	<-service.entered
 
 	secondProfile := &entities.DeviceProfile{ID: 7, Name: "second"}
-	waitCtx := newWaitSignalContext(context.Background())
+	waitCtx := newWaitSignalContext(tenantCtx())
 	second := generateAsync(waitCtx, gen, secondProfile)
 	select {
 	case <-waitCtx.waiting:
@@ -217,9 +244,9 @@ func TestGenerateForProfile_WaitingCallCreatesAfterFailedFirst(t *testing.T) {
 	}))
 	profile := &entities.DeviceProfile{ID: 7}
 
-	first := generateAsync(context.Background(), gen, profile)
+	first := generateAsync(tenantCtx(), gen, profile)
 	<-service.entered
-	waitCtx := newWaitSignalContext(context.Background())
+	waitCtx := newWaitSignalContext(tenantCtx())
 	second := generateAsync(waitCtx, gen, profile)
 	select {
 	case <-waitCtx.waiting:
@@ -231,7 +258,7 @@ func TestGenerateForProfile_WaitingCallCreatesAfterFailedFirst(t *testing.T) {
 	require.ErrorIs(t, (<-first).err, firstErr)
 	two := <-second
 	require.NoError(t, two.err)
-	found, err := gen.GetByProfile(context.Background(), profile.ID)
+	found, err := gen.GetByProfile(tenantCtx(), profile.ID)
 	require.NoError(t, err)
 	assert.Equal(t, two.instance.ID, found.ID)
 	assert.Equal(t, 1, service.bundleCount())
@@ -243,9 +270,9 @@ func TestGenerateForProfile_WaitingCallEndsWithItsContext(t *testing.T) {
 	gen := newGatedGenerator(t, service)
 	profile := &entities.DeviceProfile{ID: 7}
 
-	first := generateAsync(context.Background(), gen, profile)
+	first := generateAsync(tenantCtx(), gen, profile)
 	<-service.entered
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantCtx())
 	waitCtx := newWaitSignalContext(ctx)
 	second := generateAsync(waitCtx, gen, profile)
 	select {
@@ -267,10 +294,10 @@ func TestGenerateForProfile_OtherProfileDoesNotWait(t *testing.T) {
 	service := newGatedVTPMService(map[uint64]chan struct{}{7: gate})
 	gen := newGatedGenerator(t, service)
 
-	first := generateAsync(context.Background(), gen, &entities.DeviceProfile{ID: 7})
+	first := generateAsync(tenantCtx(), gen, &entities.DeviceProfile{ID: 7})
 	<-service.entered
 
-	other, err := gen.GenerateForProfile(context.Background(), &entities.DeviceProfile{ID: 8}, nil)
+	other, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{ID: 8}, nil)
 	require.NoError(t, err)
 	close(gate)
 
@@ -290,7 +317,7 @@ func TestGenerateForProfile_ManyCallsOneBundle(t *testing.T) {
 
 	results := make([]<-chan generateResult, 32)
 	for i := range results {
-		results[i] = generateAsync(context.Background(), gen, profile)
+		results[i] = generateAsync(tenantCtx(), gen, profile)
 	}
 
 	ids := make(map[string]struct{})

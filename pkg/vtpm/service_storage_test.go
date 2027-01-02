@@ -1,7 +1,6 @@
 package vtpm
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,7 +12,7 @@ import (
 // writeBundleManifest writes the manifest that makes a bundle exist on disk.
 func writeBundleManifest(t *testing.T, cfg *Config, id string) {
 	t.Helper()
-	writeBundleManifestJSON(t, cfg, id, `{"version":"1.0","id":"`+id+`","hostname":"vm-964","ek_algorithm":"RSA"}`)
+	writeBundleManifestJSON(t, cfg, id, `{"version":"1.0","tenant_id":"tenant-a","id":"`+id+`","hostname":"vm-964","ek_algorithm":"RSA"}`)
 }
 
 // writeBundleManifestJSON writes the given manifest document into the
@@ -28,7 +27,7 @@ func writeBundleManifestJSON(t *testing.T, cfg *Config, id, document string) {
 }
 
 func TestCoverage964_ServiceStorageErrors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	cfg := createTestConfig(t)
 	service, err := NewService(cfg, logging.DefaultLogger(), &mockCA{})
 	require.NoError(t, err)
@@ -46,7 +45,7 @@ func TestCoverage964_ServiceStorageErrors(t *testing.T) {
 		require.ErrorAs(t, err, &manifestErr)
 	})
 	t.Run("unreadable template manifest", func(t *testing.T) {
-		require.NoError(t, os.MkdirAll(filepath.Join(cfg.TemplatePath("dir-964"), "manifest.json"), 0700))
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.TemplatePath(testTenant, "dir-964"), "manifest.json"), 0700))
 		_, err := service.GetTemplate(ctx, "dir-964")
 		var manifestErr ErrInvalidManifest
 		require.ErrorAs(t, err, &manifestErr)

@@ -17,7 +17,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -117,6 +116,22 @@ func fixtureArchive(t *testing.T, data []byte) *bytes.Reader {
 	return bytes.NewReader(buf.Bytes())
 }
 
+// withTenant returns the stored manifest data with tenantID as the tenant it
+// records.
+func withTenant(t *testing.T, data []byte, tenantID string) []byte {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["tenant_id"] = tenantID
+	owned, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owned
+}
+
 // TestFormat_ReadsEveryReleasedVersion opens every stored manifest version
 // through the bundle loader (GetBundle) and the archive validator, and
 // checks each field.
@@ -162,14 +177,19 @@ func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {
 			}
 
 			t.Run("bundle", func(t *testing.T) {
-				bundle, err := storeFixtureBundle(t, data).GetBundle(context.Background(), vtpmManifestFixtureID)
+				bundle, err := storeFixtureBundle(t, withTenant(t, data, testTenant)).GetBundle(tenantCtx(), vtpmManifestFixtureID)
 				if err != nil {
 					t.Fatalf("GetBundle of the version %s fixture: %v", version, err)
 				}
-				check(t, bundle.Manifest)
+				if bundle.Manifest.TenantID != testTenant {
+					t.Errorf("TenantID = %q, want %q", bundle.Manifest.TenantID, testTenant)
+				}
+				got := *bundle.Manifest
+				got.TenantID = want.TenantID
+				check(t, &got)
 			})
 			t.Run("archive", func(t *testing.T) {
-				got, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(context.Background(), fixtureArchive(t, data))
+				got, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(tenantCtx(), fixtureArchive(t, data))
 				if err != nil {
 					t.Fatalf("ValidateArchive of the version %s fixture: %v", version, err)
 				}
@@ -196,11 +216,12 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw["version"] = "99"
+	raw["tenant_id"] = testTenant
 	changed, err := json.Marshal(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	future := []byte(`{"version":"2.0","id":["` + vtpmManifestFixtureID + `"],"checksums":["tpm/state"],"created_at":7}`)
+	future := []byte(`{"version":"2.0","tenant_id":"tenant-a","id":["` + vtpmManifestFixtureID + `"],"checksums":["tpm/state"],"created_at":7}`)
 
 	for _, tc := range []struct {
 		name    string
@@ -223,18 +244,18 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 			}
 
 			t.Run("bundle", func(t *testing.T) {
-				_, err := storeFixtureBundle(t, tc.data).GetBundle(context.Background(), vtpmManifestFixtureID)
+				_, err := storeFixtureBundle(t, tc.data).GetBundle(tenantCtx(), vtpmManifestFixtureID)
 				check(t, err)
 			})
 			t.Run("archive", func(t *testing.T) {
-				_, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(context.Background(), fixtureArchive(t, tc.data))
+				_, err := NewArchiver(createTestConfig(t), nil).ValidateArchive(tenantCtx(), fixtureArchive(t, tc.data))
 				check(t, err)
 			})
 			t.Run("export writes nothing", func(t *testing.T) {
 				cfg := createTestConfig(t)
 				writeFixtureBundle(t, cfg, tc.data)
 				var out bytes.Buffer
-				err := NewArchiver(cfg, nil).Export(context.Background(), vtpmManifestFixtureID, &out)
+				err := NewArchiver(cfg, nil).Export(tenantCtx(), vtpmManifestFixtureID, &out)
 				check(t, err)
 				if out.Len() != 0 {
 					t.Errorf("Export wrote %d bytes for a manifest of version %s", out.Len(), tc.version)
@@ -251,7 +272,7 @@ func TestFormat_ExportKeepsAnUnparseableManifest(t *testing.T) {
 	cfg := createTestConfig(t)
 	writeFixtureBundle(t, cfg, stored)
 	var out bytes.Buffer
-	if err := NewArchiver(cfg, nil).Export(context.Background(), vtpmManifestFixtureID, &out); err != nil {
+	if err := NewArchiver(cfg, nil).Export(tenantCtx(), vtpmManifestFixtureID, &out); err != nil {
 		t.Fatalf("Export of an unparseable manifest: %v", err)
 	}
 	gzr, err := gzip.NewReader(&out)

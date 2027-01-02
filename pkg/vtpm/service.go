@@ -16,6 +16,7 @@ package vtpm
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -27,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -59,10 +59,17 @@ type Service struct {
 	config    *Config
 	logger    *logging.Logger
 	ca        CertificateAuthority
-	mu        sync.RWMutex
+	mu        serviceLock
 	instances map[string]*runningInstance // bundleID -> running instance
 
-	// newCloneSWTPM builds the swtpm a clone uses for its TPM state.
+	// holds keeps a bundle in place while a call uses it.
+	holds bundleHolds
+	// onHold, when set, is called with the ID of a bundle between the check of
+	// its owner and its use. Tests set it.
+	onHold func(id string)
+
+	// newCloneSWTPM builds the swtpm that makes the TPM state of a bundle, a
+	// template or a clone.
 	// Tests replace it with a fake that needs no swtpm binary.
 	newCloneSWTPM func(*swtpm.Config, *logging.Logger) (cloneSWTPM, error)
 }
@@ -152,6 +159,11 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 		return nil, ErrInvalidEKAlgorithm{Algorithm: string(opts.EKAlgorithm)}
 	}
 
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Generate bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
 	bundlePath := s.config.BundlePath(bundleID)
@@ -176,12 +188,13 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 	}
 
 	// Build the bundle
-	bundle, err := s.buildBundle(ctx, bundleID, bundlePath, opts)
+	bundle, err := s.buildBundle(ctx, bundleID, tenantID, bundlePath, opts)
 	if err != nil {
 		// Cleanup on failure
 		os.RemoveAll(bundlePath)
 		return nil, err
 	}
+	bundle.Runtime = s.runtimeLocked(bundleID, bundle)
 
 	return bundle, nil
 }
@@ -283,7 +296,7 @@ func (s *Service) createBundleDirectories(bundlePath string) error {
 }
 
 // buildBundle builds the complete vTPM bundle.
-func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, opts *CreateBundleOptions) (*Bundle, error) {
+func (s *Service) buildBundle(ctx context.Context, bundleID, tenantID, bundlePath string, opts *CreateBundleOptions) (*Bundle, error) {
 	tpmDir := filepath.Join(bundlePath, "tpm")
 	ovmfDir := filepath.Join(bundlePath, "ovmf")
 	sbKeysDir := filepath.Join(bundlePath, "secure-boot-keys")
@@ -296,7 +309,7 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, 
 		Debug:    s.config.Debug,
 	}
 
-	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
+	sw, err := s.newCloneSWTPM(swtpmConfig, s.logger)
 	if err != nil {
 		return nil, ErrSWTPMOperationFailed{Operation: "create", Cause: err}
 	}
@@ -356,20 +369,16 @@ func (s *Service) buildBundle(ctx context.Context, bundleID, bundlePath string, 
 	if err != nil {
 		return nil, err
 	}
+	manifest.TenantID = tenantID
 
-	// Write manifest
-	manifestPath := filepath.Join(bundlePath, "manifest.json")
-	manifestData, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to marshal manifest: %v", err)}
-	}
-	if err := os.WriteFile(manifestPath, manifestData, 0600); err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to write manifest: %v", err)}
+	if err := writeManifest(bundlePath, manifest); err != nil {
+		return nil, err
 	}
 
 	// Build bundle struct
 	bundle := &Bundle{
 		ID:       bundleID,
+		TenantID: tenantID,
 		Mode:     opts.Mode,
 		Manifest: manifest,
 		TPMState: &TPMState{
@@ -647,6 +656,7 @@ func (s *Service) generateManifest(bundleID, bundlePath string, opts *CreateBund
 	manifest := &Manifest{
 		Version:           ManifestVersion,
 		ID:                bundleID,
+		Generation:        rand.Text(),
 		Mode:              opts.Mode,
 		Hostname:          opts.Hostname,
 		CreatedAt:         now,
@@ -662,11 +672,28 @@ func (s *Service) generateManifest(bundleID, bundlePath string, opts *CreateBund
 	return manifest, nil
 }
 
+// writeManifest writes the manifest of the bundle or template in dir.
+func writeManifest(dir string, manifest *Manifest) error {
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return ErrInvalidManifest{Reason: fmt.Sprintf("failed to marshal manifest: %v", err)}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
+		return ErrInvalidManifest{Reason: fmt.Sprintf("failed to write manifest: %v", err)}
+	}
+	return nil
+}
+
 // GetBundle retrieves a bundle by ID.
 func (s *Service) GetBundle(ctx context.Context, id string) (*Bundle, error) {
-	s.mu.RLock()
+	if err := s.mu.RLockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer s.mu.RUnlock()
 
+	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
+		return nil, err
+	}
 	return s.getBundleLocked(id)
 }
 
@@ -695,6 +722,7 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 
 	bundle := &Bundle{
 		ID:       manifest.ID,
+		TenantID: manifest.TenantID,
 		Mode:     manifest.Mode,
 		Manifest: &manifest,
 		TPMState: &TPMState{
@@ -720,14 +748,31 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 			DBCert:  filepath.Join(sbDir, "DB.crt"),
 		}
 	}
+	bundle.Runtime = s.runtimeLocked(id, bundle)
 
 	return bundle, nil
 }
 
-// DeleteBundle deletes a bundle.
+// DeleteBundle deletes a bundle. A call whose ctx ended while it waited for
+// the locks returns the error of ctx and removes nothing.
 func (s *Service) DeleteBundle(ctx context.Context, id string) error {
-	s.mu.Lock()
+	release, err := s.holdOwnBundle(ctx, id, bundleAlone)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	if err := s.mu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
+
+	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Stop the instance if running
 	if instance, exists := s.instances[id]; exists {
@@ -756,6 +801,13 @@ func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 
 // ListBundles lists bundles matching the filter options.
 func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle, error) {
+	allTenants := ctx.Value(allTenantsContextKey{}) != nil
+	if !allTenants {
+		if _, err := creationTenant(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -784,6 +836,12 @@ func (s *Service) ListBundles(ctx context.Context, opts *ListOptions) ([]*Bundle
 		bundle, err := s.getBundleLocked(entry.Name())
 		if err != nil {
 			s.logger.Warn("Failed to load bundle", "id", entry.Name(), "error", err)
+			continue
+		}
+
+		// Another tenant's bundle is left out before the page is cut, so
+		// neither the list nor its paging shows that it exists.
+		if !allTenants && !ownedByCaller(ctx, bundle.TenantID) {
 			continue
 		}
 
@@ -852,7 +910,13 @@ func validateTemplateID(id string) error {
 
 // CreateTemplate creates a new vTPM template.
 func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOptions) (*Template, error) {
-	if err := validateTemplateID(opts.ID); err != nil {
+	newPath, err := s.templatePath(ctx, opts.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -862,30 +926,49 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 		EKAlgorithm:       opts.EKAlgorithm,
 		SecureBootEnabled: opts.SecureBootEnabled,
 	}
+	if bundleOpts.EKAlgorithm == "" {
+		bundleOpts.EKAlgorithm = s.config.EKAlgorithm
+	}
+	if !bundleOpts.EKAlgorithm.IsValid() {
+		return nil, ErrInvalidEKAlgorithm{Algorithm: string(bundleOpts.EKAlgorithm)}
+	}
 
-	bundle, err := s.CreateBundle(ctx, bundleOpts)
+	// The template is built in a directory of its own whose name is no bundle
+	// ID (isBundleID), so no call lists, holds or starts it, and it is complete
+	// when it takes its place among the templates. The build needs no lock.
+	stagePath, err := os.MkdirTemp(s.config.BundlesDir(), importStagingPrefix+"template-")
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create the staging directory of the template", Err: err}
+	}
+	published := false
+	defer func() {
+		if published {
+			return
+		}
+		if err := os.RemoveAll(stagePath); err != nil {
+			s.logger.Warn("Failed to remove the staging directory of a template", "path", stagePath, "error", err)
+		}
+	}()
+	if err := s.createBundleDirectories(stagePath); err != nil {
+		return nil, err
+	}
+	bundle, err := s.buildBundle(ctx, opts.ID, tenantID, stagePath, bundleOpts)
 	if err != nil {
 		return nil, err
 	}
-
-	// Move from bundles to templates directory
-	oldPath := s.config.BundlePath(bundle.ID)
-	newPath := s.config.TemplatePath(opts.ID)
-
-	if err := os.Rename(oldPath, newPath); err != nil {
-		os.RemoveAll(oldPath)
-		return nil, &WrappedError{Msg: "failed to move template", Err: err}
+	bundle.Manifest.Description = opts.Description
+	if err := writeManifest(stagePath, bundle.Manifest); err != nil {
+		return nil, err
 	}
 
-	// Update manifest with template ID and description
-	manifestPath := filepath.Join(newPath, "manifest.json")
-	bundle.Manifest.ID = opts.ID
-	bundle.Manifest.Description = opts.Description
-	manifestData, _ := json.MarshalIndent(bundle.Manifest, "", "  ")
-	os.WriteFile(manifestPath, manifestData, 0600)
+	if err := s.publishTemplate(stagePath, newPath); err != nil {
+		return nil, err
+	}
+	published = true
 
 	template := &Template{
 		ID:                opts.ID,
+		TenantID:          bundle.TenantID,
 		Description:       opts.Description,
 		TPMStateDir:       filepath.Join(newPath, "tpm"),
 		NVRAMPath:         filepath.Join(newPath, "ovmf", "OVMF_VARS.fd"),
@@ -897,6 +980,20 @@ func (s *Service) CreateTemplate(ctx context.Context, opts *CreateTemplateOption
 
 	s.logger.Info("Template created", "id", opts.ID)
 	return template, nil
+}
+
+// publishTemplate moves a template that is built to its place.
+func (s *Service) publishTemplate(stagePath, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return &WrappedError{Msg: "failed to create templates directory", Err: err}
+	}
+	if err := os.Rename(stagePath, path); err != nil {
+		return &WrappedError{Msg: "failed to move template", Err: err}
+	}
+	return nil
 }
 
 // CloneTemplate clones a template to create a new bundle with identity.
@@ -913,18 +1010,22 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	defer s.mu.Unlock()
 
 	// Get template (use locked version since we already hold the write lock)
-	template, err := s.getTemplateLocked(opts.TemplateID)
+	template, err := s.getTemplateLocked(ctx, opts.TemplateID)
 	if err != nil {
 		return nil, err
 	}
 
 	// Generate new bundle ID
 	bundleID := s.generateBundleID(opts.Hostname)
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Both paths come from caller input (TemplateID, Hostname); every later
 	// use goes through the confined values (CodeQL go/path-injection).
-	templatePath, err := confinedPath(s.config.TemplatesDir(), opts.TemplateID)
+	templatePath, err := s.templatePath(ctx, opts.TemplateID)
 	if err != nil {
-		return nil, ErrInvalidTemplateID{ID: opts.TemplateID, Reason: "must stay inside the templates dir"}
+		return nil, err
 	}
 	bundlePath, err := confinedPath(s.config.BundlesDir(), bundleID)
 	if err != nil {
@@ -997,6 +1098,8 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 	manifest := &Manifest{
 		Version:           ManifestVersion,
 		ID:                bundleID,
+		TenantID:          tenantID,
+		Generation:        rand.Text(),
 		Mode:              BundleModePreAssigned,
 		Hostname:          opts.Hostname,
 		CreatedAt:         time.Now(),
@@ -1020,6 +1123,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 
 	bundle := &Bundle{
 		ID:         bundleID,
+		TenantID:   tenantID,
 		Mode:       BundleModePreAssigned,
 		Manifest:   manifest,
 		CreatedAt:  manifest.CreatedAt,
@@ -1045,6 +1149,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 			DBCert:  filepath.Join(sbDir, "DB.crt"),
 		}
 	}
+	bundle.Runtime = s.runtimeLocked(bundleID, bundle)
 
 	s.logger.Info("Bundle cloned from template",
 		"bundleID", bundleID,
@@ -1059,16 +1164,19 @@ func (s *Service) GetTemplate(ctx context.Context, id string) (*Template, error)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.getTemplateLocked(id)
+	return s.getTemplateLocked(ctx, id)
 }
 
 // getTemplateLocked retrieves a template by ID without acquiring a lock.
 // Caller must hold at least a read lock.
-func (s *Service) getTemplateLocked(id string) (*Template, error) {
-	if err := validateTemplateID(id); err != nil {
+func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, error) {
+	templatePath, err := s.templatePath(ctx, id)
+	if errors.Is(err, errOldTemplateFolder) {
+		return nil, ErrTemplateNotFound{ID: id}
+	}
+	if err != nil {
 		return nil, err
 	}
-	templatePath := s.config.TemplatePath(id)
 	manifestPath := filepath.Join(templatePath, "manifest.json")
 
 	if _, err := os.Stat(manifestPath); err != nil {
@@ -1085,8 +1193,13 @@ func (s *Service) getTemplateLocked(id string) (*Template, error) {
 		return nil, err
 	}
 
+	if !ownedByCaller(ctx, manifest.TenantID) {
+		return nil, ErrTemplateNotFound{ID: id}
+	}
+
 	template := &Template{
 		ID:                manifest.ID,
+		TenantID:          manifest.TenantID,
 		Description:       manifest.Description,
 		TPMStateDir:       filepath.Join(templatePath, "tpm"),
 		NVRAMPath:         filepath.Join(templatePath, "ovmf", "OVMF_VARS.fd"),
@@ -1099,20 +1212,61 @@ func (s *Service) getTemplateLocked(id string) (*Template, error) {
 	return template, nil
 }
 
-// DeleteTemplate deletes a template.
+// DeleteTemplate deletes a template of the call's tenant. The manifest says
+// whose it is, and is read under the lock that covers the removal. A template
+// whose manifest does not name its tenant stays. A call whose ctx ended while it
+// waited for the lock returns the error of ctx and removes nothing.
 func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := validateTemplateID(id); err != nil {
+	if err := s.mu.LockContext(ctx); err != nil {
 		return err
 	}
-	templatePath := s.config.TemplatePath(id)
+	defer s.mu.Unlock()
 
-	if _, err := os.Stat(templatePath); err != nil {
-		return ErrTemplateNotFound{ID: id}
+	_, readErr := s.getTemplateLocked(ctx, id)
+	var notFound ErrTemplateNotFound
+	if errors.As(readErr, &notFound) {
+		return readErr
+	}
+	templatePath, err := s.templatePath(ctx, id)
+	if err != nil {
+		return err
+	}
+	if readErr != nil {
+		owner, known := manifestTenant(templatePath)
+		if !known {
+			return readErr
+		}
+		if !ownedByCaller(ctx, owner) {
+			return ErrTemplateNotFound{ID: id}
+		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// What is behind a symbolic link is not the template's.
+	info, err := os.Lstat(templatePath)
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete template", Err: err}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return ErrInvalidTemplateID{ID: id, Reason: "must not name a symbolic link"}
+	}
+
+	// The manifest goes last, so that a delete that failed can be repeated.
+	entries, err := os.ReadDir(templatePath)
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete template", Err: err}
+	}
+	for _, entry := range entries {
+		if entry.Name() == "manifest.json" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(templatePath, entry.Name())); err != nil {
+			return &WrappedError{Msg: "failed to delete template", Err: err}
+		}
+	}
 	if err := os.RemoveAll(templatePath); err != nil {
 		return &WrappedError{Msg: "failed to delete template", Err: err}
 	}
@@ -1126,7 +1280,14 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	entries, err := os.ReadDir(s.config.TemplatesDir())
+	root, err := s.templatesRoot(ctx)
+	if errors.Is(err, errOldTemplateFolder) {
+		return []*Template{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []*Template{}, nil
@@ -1141,7 +1302,7 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 		}
 
 		// Use locked version since we already hold the read lock
-		template, err := s.getTemplateLocked(entry.Name())
+		template, err := s.getTemplateLocked(ctx, entry.Name())
 		if err != nil {
 			s.logger.Warn("Failed to load template", "id", entry.Name(), "error", err)
 			continue
@@ -1155,6 +1316,11 @@ func (s *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 
 // ExportBundle exports a bundle to a tar.gz archive.
 func (s *Service) ExportBundle(ctx context.Context, id string, w io.Writer) error {
+	release, err := s.holdOwnBundle(ctx, id, 1)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Delegate to archive.go
 	archiver := NewArchiver(s.config, s.logger)
 	return archiver.Export(ctx, id, w)
@@ -1164,13 +1330,27 @@ func (s *Service) ExportBundle(ctx context.Context, id string, w io.Writer) erro
 func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error) {
 	// Delegate to archive.go
 	archiver := NewArchiver(s.config, s.logger)
+	archiver.holdForPublication = func(ctx context.Context, id string) (func(), error) {
+		return s.holds.take(ctx, id, bundleAlone)
+	}
 	return archiver.Import(ctx, r)
 }
 
 // ValidateBundle validates bundle integrity. ValidationFault tells whether its
 // error is the answer that the bundle is invalid, or means that the validation
-// could not run.
+// could not run. A manifest too damaged to name its tenant leaves the owner
+// unknown, so it is ErrBundleUnreadable for every caller and not that answer.
 func (s *Service) ValidateBundle(ctx context.Context, id string) error {
+	release, err := s.holdOwnBundle(ctx, id, 1)
+	if err != nil {
+		if ValidationFault(id, err) == nil {
+			if _, known := s.recordedTenant(id); !known {
+				return ErrBundleUnreadable{ID: id, Cause: err}
+			}
+		}
+		return err
+	}
+	defer release()
 	bundle, err := s.GetBundle(ctx, id)
 	if err != nil {
 		return err
@@ -1204,11 +1384,16 @@ func (s *Service) GetBundlePath(id string) string {
 
 // GetTPMSocketPath returns the TPM socket path for a bundle.
 func (s *Service) GetTPMSocketPath(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.socketPathLocked(id)
+}
+
+// socketPathLocked is GetTPMSocketPath for a caller that holds s.mu.
+func (s *Service) socketPathLocked(id string) string {
 	// A running swtpm may listen in a short temp directory (Unix socket
 	// path limit), so the running instance's path is the authoritative one.
-	s.mu.RLock()
 	instance, running := s.instances[id]
-	s.mu.RUnlock()
 	if running && instance.socketPath != "" {
 		return instance.socketPath
 	}
@@ -1224,20 +1409,26 @@ func (s *Service) GetNVRAMPath(id string) string {
 // Runtime TPM Operations
 // =============================================================================
 
-// Start starts the swtpm daemon for the specified bundle.
-func (s *Service) Start(ctx context.Context, bundleID string) error {
+// Start starts the swtpm daemon for the specified bundle and returns the
+// runtime of the bundle it started.
+func (s *Service) Start(ctx context.Context, bundleID string) (*BundleRuntime, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Check if already running
 	if _, exists := s.instances[bundleID]; exists {
-		return ErrVTPMAlreadyRunning{BundleID: bundleID}
+		return nil, ErrVTPMAlreadyRunning{BundleID: bundleID}
 	}
 
 	// Verify bundle exists and get its metadata
 	bundle, err := s.getBundleLocked(bundleID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Get EK algorithm from bundle manifest (defaults to RSA)
@@ -1262,31 +1453,31 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 
 	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
 	if err != nil {
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Start the swtpm daemon
 	if err := sw.Start(ctx); err != nil {
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Wait for socket to be ready
 	if err := sw.WaitForSocket(10 * time.Second); err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Send TPM2_Startup command
 	if err := sw.SendStartup(); err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Create TPM operations wrapper for runtime operations
 	tpmOps, err := NewTPMOperations(sw.SocketPath(), sealedDataDir(tpmDir), ekAlgorithm, hostname, s.logger)
 	if err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// A bundle created without EK-certificate injection is provisioned on
@@ -1294,7 +1485,7 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 	if err := tpmOps.ProvisionIfNew(); err != nil {
 		tpmOps.Close()
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Track the running instance
@@ -1305,17 +1496,29 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 	}
 
 	s.logger.Info("vTPM started", "bundleID", bundleID, "socket", sw.SocketPath())
-	return nil
+	runtime := s.runtimeLocked(bundleID, bundle)
+	return &runtime, nil
 }
 
-// Stop stops the swtpm daemon for the specified bundle.
-func (s *Service) Stop(ctx context.Context, bundleID string) error {
+// Stop stops the swtpm daemon for the specified bundle and returns the runtime
+// of the bundle it stopped.
+func (s *Service) Stop(ctx context.Context, bundleID string) (*BundleRuntime, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	instance, exists := s.instances[bundleID]
 	if !exists {
-		return ErrVTPMNotRunning{BundleID: bundleID}
+		return nil, ErrVTPMNotRunning{BundleID: bundleID}
+	}
+
+	bundle, err := s.getBundleLocked(bundleID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Close TPM operations
@@ -1324,12 +1527,13 @@ func (s *Service) Stop(ctx context.Context, bundleID string) error {
 	}
 
 	if err := instance.swtpm.Stop(); err != nil {
-		return ErrVTPMStopFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStopFailed{BundleID: bundleID, Cause: err}
 	}
 
 	delete(s.instances, bundleID)
 	s.logger.Info("vTPM stopped", "bundleID", bundleID)
-	return nil
+	runtime := s.runtimeLocked(bundleID, bundle)
+	return &runtime, nil
 }
 
 // IsRunning checks if the vTPM for the specified bundle is running.
@@ -1344,8 +1548,51 @@ func (s *Service) IsRunning(bundleID string) bool {
 	return instance.swtpm.IsRunning()
 }
 
+// HoldBundle returns the runtime of a bundle and keeps the bundle in place
+// until the returned function is called. The caller calls it exactly once.
+func (s *Service) HoldBundle(ctx context.Context, bundleID string) (*BundleRuntime, func(), error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	bundle, err := s.getBundleLocked(bundleID)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return &bundle.Runtime, release, nil
+}
+
+// runtimeLocked returns the runtime of the bundle read from the folder of
+// bundleID, for a caller that has held s.mu since that read.
+func (s *Service) runtimeLocked(bundleID string, bundle *Bundle) BundleRuntime {
+	runtime := idleRuntime(s.config.BundlePath(bundleID), bundle)
+	if instance := s.instances[bundleID]; instance != nil {
+		runtime.Running = instance.swtpm != nil && instance.swtpm.IsRunning()
+		runtime.SocketPath = s.socketPathLocked(bundleID)
+	}
+	return runtime
+}
+
+// idleRuntime returns the runtime of a bundle that no vTPM runs on.
+func idleRuntime(bundlePath string, bundle *Bundle) BundleRuntime {
+	return BundleRuntime{
+		Binding:    bundle.binding(),
+		BundlePath: bundlePath,
+		SocketPath: filepath.Join(bundlePath, "tpm", "swtpm.sock"),
+		NVRAMPath:  filepath.Join(bundlePath, "ovmf", "OVMF_VARS.fd"),
+	}
+}
+
 // Quote generates a TPM quote over the specified PCRs using go-xkms.
 func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs []int) (*QuoteResult, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1387,6 +1634,11 @@ func (s *Service) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs
 // Seal encrypts data to the TPM, optionally binding to PCR values.
 // This uses go-xkms's Seal method internally for TPM operations.
 func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *SealOptions) ([]byte, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1436,6 +1688,11 @@ func (s *Service) Seal(ctx context.Context, bundleID string, data []byte, opts *
 // Unseal decrypts previously sealed data from the TPM.
 // This uses go-xkms's Unseal method internally for TPM operations.
 func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte, authValue string) ([]byte, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1467,6 +1724,11 @@ func (s *Service) Unseal(ctx context.Context, bundleID string, sealedBlob []byte
 
 // ReadPCR reads a PCR value from the TPM.
 func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([]byte, error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()
@@ -1496,6 +1758,11 @@ func (s *Service) ReadPCR(ctx context.Context, bundleID string, pcrIndex int) ([
 
 // ExtendPCR extends a PCR with the given data.
 func (s *Service) ExtendPCR(ctx context.Context, bundleID string, pcrIndex int, data []byte) error {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.RLock()
 	instance, exists := s.instances[bundleID]
 	s.mu.RUnlock()

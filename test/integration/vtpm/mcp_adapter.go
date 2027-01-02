@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -477,7 +478,12 @@ func (m *MCPAdapter) callTool(ctx context.Context, name string, args map[string]
 
 	var rawResult json.RawMessage
 	if err := m.sendRequest(ctx, "tools/call", params, &rawResult); err != nil {
-		return nil, ErrMCPVTPMToolCallFailed{Tool: name, Code: -1, Message: err.Error()}
+		code := -1
+		var answered ErrMCPVTPMToolCallFailed
+		if errors.As(err, &answered) {
+			code = answered.Code
+		}
+		return nil, ErrMCPVTPMToolCallFailed{Tool: name, Code: code, Message: err.Error()}
 	}
 
 	// The tool output is JSON in the CallToolResult's text block.
@@ -605,13 +611,17 @@ func (m *MCPAdapter) DeleteBundle(ctx context.Context, opts DeleteBundleOptions)
 	return &DeleteBundleResult{Success: success}, nil
 }
 
-// ListBundles lists bundles via MCP.
-// The MCP server does not support pagination natively, so limit and offset
-// are applied client-side after receiving the full result set.
+// ListBundles lists bundles via MCP. The result is the page of the server.
 func (m *MCPAdapter) ListBundles(ctx context.Context, opts ListBundlesOptions) (*ListBundlesResult, error) {
 	args := map[string]interface{}{}
 	if opts.Mode != "" {
 		args["mode"] = string(opts.Mode)
+	}
+	if opts.Limit > 0 {
+		args["limit"] = opts.Limit
+	}
+	if opts.Offset > 0 {
+		args["offset"] = opts.Offset
 	}
 
 	result, err := m.callTool(ctx, MCPToolVTPMList, args)
@@ -656,23 +666,9 @@ func (m *MCPAdapter) ListBundles(ctx context.Context, opts ListBundlesOptions) (
 		})
 	}
 
-	total := len(allBundles)
-
-	// Apply client-side offset
-	if opts.Offset > 0 && opts.Offset < len(allBundles) {
-		allBundles = allBundles[opts.Offset:]
-	} else if opts.Offset >= len(allBundles) {
-		allBundles = nil
-	}
-
-	// Apply client-side limit
-	if opts.Limit > 0 && opts.Limit < len(allBundles) {
-		allBundles = allBundles[:opts.Limit]
-	}
-
 	return &ListBundlesResult{
 		Bundles: allBundles,
-		Total:   total,
+		Total:   len(allBundles),
 	}, nil
 }
 

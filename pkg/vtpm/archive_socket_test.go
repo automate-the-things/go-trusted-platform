@@ -16,7 +16,6 @@ package vtpm
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -40,7 +39,7 @@ func listenInBundle(t *testing.T, cfg *Config, id, name string) {
 
 func TestArchiver_Export_RunningBundleKeepsTPMState(t *testing.T) {
 	const id = "running"
-	ctx := context.Background()
+	ctx := tenantCtx()
 	source := &Config{BaseDir: shortSocketDir(t)}
 	writeBundleManifest(t, source, id)
 	state := []byte("tpm-state")
@@ -67,7 +66,7 @@ func TestArchiver_Export_FailedExportIsNotACompleteArchive(t *testing.T) {
 	listenInBundle(t, cfg, id, "other.sock")
 
 	var archive bytes.Buffer
-	require.Error(t, NewArchiver(cfg, logging.DefaultLogger()).Export(context.Background(), id, &archive))
+	require.Error(t, NewArchiver(cfg, logging.DefaultLogger()).Export(tenantCtx(), id, &archive))
 
 	reader, err := gzip.NewReader(&archive)
 	require.NoError(t, err)
@@ -94,6 +93,6 @@ func TestArchiver_Export_ReportsAFailedFinalWrite(t *testing.T) {
 	cfg := &Config{BaseDir: t.TempDir()}
 	writeBundleManifest(t, cfg, id)
 
-	err := NewArchiver(cfg, logging.DefaultLogger()).Export(context.Background(), id, &firstWriteOnly{})
+	err := NewArchiver(cfg, logging.DefaultLogger()).Export(tenantCtx(), id, &firstWriteOnly{})
 	require.Equal(t, ErrArchiveOperationFailed{Operation: "export", Cause: errFlushRejected}, err)
 }

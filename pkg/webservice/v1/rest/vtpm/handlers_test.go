@@ -72,7 +72,11 @@ func (m *mockVTPMService) CreateBundle(ctx context.Context, opts *vtpm.CreateBun
 
 func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundle, error) {
 	if m.getBundleFn != nil {
-		return m.getBundleFn(ctx, id)
+		bundle, err := m.getBundleFn(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return withMockRuntime(m, bundle), nil
 	}
 	return nil, errors.New("not implemented")
 }
@@ -172,19 +176,50 @@ func (m *mockVTPMService) Close() error {
 	return nil
 }
 
-// Runtime TPM operations (required for VTPMService interface)
-func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
-	if m.startFn != nil {
-		return m.startFn(ctx, bundleID)
+func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	if _, err := m.GetBundle(ctx, bundleID); err != nil {
+		return nil, nil, err
 	}
-	return errors.New("not implemented")
+	return mockRuntime(m, bundleID), func() {}, nil
 }
 
-func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) error {
-	if m.stopFn != nil {
-		return m.stopFn(ctx, bundleID)
+// mockRuntime is the runtime the mock reports through its other methods.
+func mockRuntime(m *mockVTPMService, id string) *vtpm.BundleRuntime {
+	return &vtpm.BundleRuntime{
+		Binding: vtpm.BundleBinding{BundleID: id}, Running: m.IsRunning(id),
+		BundlePath: m.GetBundlePath(id), SocketPath: m.GetTPMSocketPath(id), NVRAMPath: m.GetNVRAMPath(id),
 	}
-	return errors.New("not implemented")
+}
+
+// withMockRuntime returns the bundle of the mock with its runtime.
+func withMockRuntime(m *mockVTPMService, bundle *vtpm.Bundle) *vtpm.Bundle {
+	if bundle == nil {
+		return nil
+	}
+	described := *bundle
+	described.Runtime = *mockRuntime(m, bundle.ID)
+	return &described
+}
+
+// Runtime TPM operations (required for VTPMService interface)
+func (m *mockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	if m.startFn != nil {
+		if err := m.startFn(ctx, bundleID); err != nil {
+			return nil, err
+		}
+		return mockRuntime(m, bundleID), nil
+	}
+	return nil, errors.New("not implemented")
+}
+
+func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	if m.stopFn != nil {
+		if err := m.stopFn(ctx, bundleID); err != nil {
+			return nil, err
+		}
+		return mockRuntime(m, bundleID), nil
+	}
+	return nil, errors.New("not implemented")
 }
 
 func (m *mockVTPMService) IsRunning(bundleID string) bool {
@@ -1477,6 +1512,7 @@ func TestValidateBundle_ValidationFails(t *testing.T) {
 
 func TestGetBundlePath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getBundlePathFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id
 		},
@@ -1512,6 +1548,7 @@ func TestGetBundlePath_MissingID(t *testing.T) {
 
 func TestGetTPMSocketPath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getTPMSocketFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/tpm/swtpm.sock"
 		},
@@ -1547,6 +1584,7 @@ func TestGetTPMSocketPath_MissingID(t *testing.T) {
 
 func TestGetNVRAMPath_Success(t *testing.T) {
 	service := &mockVTPMService{
+		getBundleFn: func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getNVRAMPathFn: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/ovmf/OVMF_VARS.fd"
 		},
@@ -1950,8 +1988,14 @@ func TestExportWriter_Write(t *testing.T) {
 func TestCreateContext(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockVTPMService{})
 
-	ctx, cancel := handlers.createContext()
+	type callerKey struct{}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req = req.WithContext(context.WithValue(req.Context(), callerKey{}, "tenant-a"))
+	ctx, cancel := handlers.createContext(req)
 	defer cancel()
+
+	// The caller's identity travels in the context of the request.
+	assert.Equal(t, "tenant-a", ctx.Value(callerKey{}))
 
 	deadline, ok := ctx.Deadline()
 	assert.True(t, ok)

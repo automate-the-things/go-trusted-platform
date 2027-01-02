@@ -69,12 +69,12 @@ func (m *mcpMockVTPMService) CreateBundle(ctx context.Context, opts *vtpm.Create
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *mcpMockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundle, error) {
 	if bundle, ok := m.bundles[id]; ok {
-		return bundle, nil
+		return withMockRuntime(m, bundle), nil
 	}
 	return nil, vtpm.ErrBundleNotFound{ID: id}
 }
@@ -91,7 +91,7 @@ func (m *mcpMockVTPMService) ListBundles(ctx context.Context, opts *vtpm.ListOpt
 	m.lastListOpts = opts
 	bundles := make([]*vtpm.Bundle, 0, len(m.bundles))
 	for _, b := range m.bundles {
-		bundles = append(bundles, b)
+		bundles = append(bundles, withMockRuntime(m, b))
 	}
 	return bundles, nil
 }
@@ -140,26 +140,57 @@ func (m *mcpMockVTPMService) GetNVRAMPath(id string) string {
 	return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 }
 
-func (m *mcpMockVTPMService) Start(ctx context.Context, bundleID string) error {
-	if _, ok := m.bundles[bundleID]; !ok {
-		return vtpm.ErrBundleNotFound{ID: bundleID}
-	}
-	if m.running[bundleID] {
-		return vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
-	}
-	m.running[bundleID] = true
-	return nil
+func (m *mcpMockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
 }
 
-func (m *mcpMockVTPMService) Stop(ctx context.Context, bundleID string) error {
+// holdMockBundle is HoldBundle for a mock: it answers from the mock's other
+// methods, and its release does nothing.
+func holdMockBundle(ctx context.Context, svc vtpm.VTPMService, id string) (*vtpm.BundleRuntime, func(), error) {
+	if _, err := svc.GetBundle(ctx, id); err != nil {
+		return nil, nil, err
+	}
+	return mockRuntime(svc, id), func() {}, nil
+}
+
+// mockRuntime is the runtime a mock reports through its other methods.
+func mockRuntime(svc vtpm.VTPMService, id string) *vtpm.BundleRuntime {
+	return &vtpm.BundleRuntime{
+		Binding: vtpm.BundleBinding{BundleID: id}, Running: svc.IsRunning(id),
+		BundlePath: svc.GetBundlePath(id), SocketPath: svc.GetTPMSocketPath(id), NVRAMPath: svc.GetNVRAMPath(id),
+	}
+}
+
+// withMockRuntime returns the bundle of a mock with its runtime.
+func withMockRuntime(svc vtpm.VTPMService, bundle *vtpm.Bundle) *vtpm.Bundle {
+	if bundle == nil {
+		return nil
+	}
+	described := *bundle
+	described.Runtime = *mockRuntime(svc, bundle.ID)
+	return &described
+}
+
+func (m *mcpMockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	if _, ok := m.bundles[bundleID]; !ok {
-		return vtpm.ErrBundleNotFound{ID: bundleID}
+		return nil, vtpm.ErrBundleNotFound{ID: bundleID}
+	}
+	if m.running[bundleID] {
+		return nil, vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
+	}
+	m.running[bundleID] = true
+	return mockRuntime(m, bundleID), nil
+}
+
+func (m *mcpMockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	if _, ok := m.bundles[bundleID]; !ok {
+		return nil, vtpm.ErrBundleNotFound{ID: bundleID}
 	}
 	if !m.running[bundleID] {
-		return vtpm.ErrVTPMNotRunning{BundleID: bundleID}
+		return nil, vtpm.ErrVTPMNotRunning{BundleID: bundleID}
 	}
 	m.running[bundleID] = false
-	return nil
+	return mockRuntime(m, bundleID), nil
 }
 
 func (m *mcpMockVTPMService) IsRunning(bundleID string) bool {

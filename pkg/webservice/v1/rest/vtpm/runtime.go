@@ -71,10 +71,11 @@ func (h *VTPMHandlers) StartVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	if err := h.service.Start(ctx, id); err != nil {
+	runtime, err := h.service.Start(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
@@ -82,8 +83,8 @@ func (h *VTPMHandlers) StartVTPM(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, StartResponse{
 		Status:     SuccessResponse{Success: true, Message: "vTPM started successfully"},
 		BundleID:   id,
-		Running:    h.service.IsRunning(id),
-		SocketPath: h.service.GetTPMSocketPath(id),
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 	})
 }
 
@@ -95,10 +96,11 @@ func (h *VTPMHandlers) StopVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	if err := h.service.Stop(ctx, id); err != nil {
+	runtime, err := h.service.Stop(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
@@ -106,7 +108,7 @@ func (h *VTPMHandlers) StopVTPM(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, StopResponse{
 		Status:   SuccessResponse{Success: true, Message: "vTPM stopped successfully"},
 		BundleID: id,
-		Stopped:  !h.service.IsRunning(id),
+		Stopped:  !runtime.Running,
 	})
 }
 
@@ -118,20 +120,21 @@ func (h *VTPMHandlers) GetVTPMState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	// IsRunning reports false for an unknown id; look the bundle up first
-	// so a missing bundle is a 404 rather than "not running".
-	if _, err := h.service.GetBundle(ctx, id); err != nil {
+	// The state is read with the lookup, so a missing bundle is a 404 rather
+	// than "not running".
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
 
 	h.respWriter.Success200(w, r, StateResponse{
 		BundleID:   id,
-		Running:    h.service.IsRunning(id),
-		SocketPath: h.service.GetTPMSocketPath(id),
+		Running:    bundle.Runtime.Running,
+		SocketPath: bundle.Runtime.SocketPath,
 	})
 }
 
@@ -149,7 +152,7 @@ func (h *VTPMHandlers) QuoteVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	result, err := h.service.Quote(ctx, id, req.Nonce, req.PCRs)
@@ -182,7 +185,7 @@ func (h *VTPMHandlers) SealVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	sealed, err := h.service.Seal(ctx, id, req.Data, &vtpm.SealOptions{
@@ -215,7 +218,7 @@ func (h *VTPMHandlers) UnsealVTPM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	data, err := h.service.Unseal(ctx, id, req.SealedData, req.AuthValue)
@@ -245,7 +248,7 @@ func (h *VTPMHandlers) ExtendVTPMPCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	if err := h.service.ExtendPCR(ctx, id, req.PCRIndex, req.Data); err != nil {
@@ -276,7 +279,7 @@ func (h *VTPMHandlers) ReadVTPMPCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	value, err := h.service.ReadPCR(ctx, id, pcrIndex)

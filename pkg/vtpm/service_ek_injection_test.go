@@ -1,7 +1,6 @@
 package vtpm
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -10,7 +9,7 @@ import (
 )
 
 func TestCoverage964_InjectEKCertificate(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), &mockCA{})
 	require.NoError(t, err)
 	socketPath := serveSimulatorOnSocket(t)
@@ -31,7 +30,7 @@ func TestCoverage964_InjectEKCertificateCAUnavailable(t *testing.T) {
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), &mockCA{returnErr: cause})
 	require.NoError(t, err)
 
-	_, err = service.injectEKCertificate(context.Background(), serveSimulatorOnSocket(t), t.TempDir(), &CreateBundleOptions{Hostname: "vm-964", EKAlgorithm: EKAlgorithmRSA})
+	_, err = service.injectEKCertificate(tenantCtx(), serveSimulatorOnSocket(t), t.TempDir(), &CreateBundleOptions{Hostname: "vm-964", EKAlgorithm: EKAlgorithmRSA})
 
 	var caUnavailable ErrCAUnavailable
 	require.True(t, errors.As(err, &caUnavailable), "got %v", err)
@@ -42,7 +41,7 @@ func TestCoverage964_InjectEKCertificateForCloneWithoutCA(t *testing.T) {
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 
-	info, err := service.injectEKCertificateForClone(context.Background(), t.TempDir(), "vm-964", EKAlgorithmRSA)
+	info, err := service.injectEKCertificateForClone(tenantCtx(), t.TempDir(), "vm-964", EKAlgorithmRSA)
 
 	require.NoError(t, err)
 	require.Nil(t, info, "without a CA no EK certificate is issued")

@@ -364,6 +364,11 @@ func (s *ComputeGRPCService) vmDiskManager() (compute.VMDiskManager, error) {
 }
 
 func vmOpsErrToStatus(err error) error {
+	// A machine with a TPM takes its bundle in the caller's tenant, and a
+	// refusal there is a refusal of the call.
+	if code, refused := vtpmRefusalCode(err); refused {
+		return status.Error(code, err.Error())
+	}
 	switch {
 	case errors.Is(err, compute.ErrInstanceNotFound), errors.Is(err, compute.ErrDiskNotFound):
 		return status.Error(codes.NotFound, err.Error())
@@ -382,6 +387,7 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInstanceNotSuspended),
 		errors.Is(err, compute.ErrInstanceAlreadyRunning),
 		errors.Is(err, compute.ErrInvalidState),
+		errors.Is(err, compute.ErrVTPMBundleChanged),
 		errors.Is(err, compute.ErrConsoleUnavailable),
 		errors.Is(err, compute.ErrVMMetricsUnavailable),
 		errors.Is(err, compute.ErrVMLogsUnavailable),
@@ -895,6 +901,10 @@ func (s *ComputeGRPCService) CreateContainer(ctx context.Context, req *platformv
 	}
 	if err != nil {
 		s.logger.Error(err, "Failed to create container")
+		// A VM orchestrator takes a vTPM bundle for what it creates.
+		if code, refused := vtpmRefusalCode(err); refused {
+			return nil, status.Error(code, "failed to create container: "+err.Error())
+		}
 		return nil, status.Error(codes.Internal, "failed to create container: "+err.Error())
 	}
 	if creation.AttestErr != nil {

@@ -315,6 +315,41 @@ func (g *profileGenerator) GetByProfile(ctx context.Context, profileID uint64) (
 	return &vtpm.VTPMInstance{ID: id, StoragePath: bundleDir, SocketPath: filepath.Join(stateDir, "swtpm.sock")}, nil
 }
 
+// fakeHostTenant is the tenant of every call profileGenerator serves.
+const fakeHostTenant = "fake-host-tenant"
+
+func (g *profileGenerator) CallerTenant(context.Context) (string, error) {
+	return fakeHostTenant, nil
+}
+
+func (g *profileGenerator) Delete(_ context.Context, id string) error {
+	return os.RemoveAll(filepath.Join(g.baseDir, id))
+}
+
+// A machine keeps the bundle recorded when it was created: start, reboot, stop
+// and delete never ask the vTPM generator for another one. This machine
+// records no bundle to compare with, so its start asks the generator nothing;
+// TestStart_RefusesAnotherBundle has one that does.
+func TestMachine_KeepsTheBundleOfItsCreate(t *testing.T) {
+	ctx := context.Background()
+	orch, _, id, _ := newStartableMachine(t, VMSpec{})
+	inst := orch.instances[id]
+	created := inst.swtpm
+	bundleID := inst.instance.Metadata["vtpm_bundle_id"]
+	require.NotEmpty(t, bundleID)
+	// A generator with no implementation: any call to it panics.
+	orch.SetVTPMGenerator(struct{ vtpm.Generator }{})
+
+	startMachine(t, orch, id)
+	require.NoError(t, Reboot(ctx, orch, id))
+	assert.Same(t, created, orch.instances[id].swtpm)
+	assert.Equal(t, bundleID, orch.instances[id].instance.Metadata["vtpm_bundle_id"])
+	require.NoError(t, orch.Stop(ctx, id))
+
+	require.NoError(t, orch.Delete(ctx, id))
+	assert.DirExists(t, created.StateDir(), "the bundle outlives the machine")
+}
+
 // bundleGenerator is a vtpm.Generator holding one profile's bundle. Only
 // GetByProfile is implemented; Create calls nothing else when the bundle
 // exists.
@@ -325,6 +360,125 @@ type bundleGenerator struct {
 
 func (g *bundleGenerator) GetByProfile(ctx context.Context, profileID uint64) (*vtpm.VTPMInstance, error) {
 	return g.bundle, nil
+}
+
+// bundleStore is a vtpm.VTPMService that keeps bundles by ID in a directory.
+// Only what the generator calls for a create and a delete is implemented.
+type bundleStore struct {
+	vtpm.VTPMService
+	dir     string
+	bundles map[string]*vtpm.Bundle
+	created int
+}
+
+func (s *bundleStore) ListBundles(context.Context, *vtpm.ListOptions) ([]*vtpm.Bundle, error) {
+	return nil, nil
+}
+
+func (s *bundleStore) CreateBundle(_ context.Context, opts *vtpm.CreateBundleOptions) (*vtpm.Bundle, error) {
+	s.created++
+	id := fmt.Sprintf("%s-%d", opts.Hostname, s.created)
+	if err := os.MkdirAll(filepath.Join(s.GetBundlePath(id), "tpm"), 0700); err != nil {
+		return nil, err
+	}
+	s.bundles[id] = &vtpm.Bundle{
+		ID: id, Manifest: &vtpm.Manifest{ID: id, DeviceProfileID: opts.DeviceProfileID},
+		Runtime: vtpm.BundleRuntime{
+			Binding:    vtpm.BundleBinding{BundleID: id},
+			BundlePath: s.GetBundlePath(id), SocketPath: s.GetTPMSocketPath(id), NVRAMPath: s.GetNVRAMPath(id),
+		},
+	}
+	return s.bundles[id], nil
+}
+
+func (s *bundleStore) GetBundle(_ context.Context, id string) (*vtpm.Bundle, error) {
+	if bundle, ok := s.bundles[id]; ok {
+		return bundle, nil
+	}
+	return nil, vtpm.ErrBundleNotFound{ID: id}
+}
+
+func (s *bundleStore) DeleteBundle(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delete(s.bundles, id)
+	return os.RemoveAll(s.GetBundlePath(id))
+}
+
+func (s *bundleStore) GetBundlePath(id string) string { return filepath.Join(s.dir, id) }
+
+func (s *bundleStore) GetTPMSocketPath(id string) string {
+	return filepath.Join(s.GetBundlePath(id), "swtpm.sock")
+}
+
+func (s *bundleStore) GetNVRAMPath(id string) string {
+	return filepath.Join(s.GetBundlePath(id), "nvram.fd")
+}
+
+func (s *bundleStore) IsRunning(string) bool { return false }
+
+// newBundleStoreOrchestrator returns a fake-host orchestrator whose vTPM
+// generator is the real one over an in-memory store.
+func newBundleStoreOrchestrator(t *testing.T, host *fakeHost) (*QEMUOrchestrator, *bundleStore) {
+	t.Helper()
+	store := &bundleStore{dir: shortSocketDir(t), bundles: map[string]*vtpm.Bundle{}}
+	generator, err := vtpm.NewGenerator(&vtpm.VTPMConfig{StoragePath: t.TempDir()}, store, logging.DefaultLogger())
+	require.NoError(t, err)
+	orch := newSWTPMTestOrchestrator(t, host)
+	orch.SetVTPMGenerator(generator)
+	return orch, store
+}
+
+func TestCreate_WithoutAProfileEachMachineHasItsOwnBundle(t *testing.T) {
+	orch, store := newBundleStoreOrchestrator(t, &fakeHost{})
+	ctx := vtpm.ContextWithTenant(context.Background(), "tenant-a")
+
+	first, err := orch.Create(ctx, &entities.DeviceProfile{Name: "vm"})
+	require.NoError(t, err)
+	second, err := orch.Create(ctx, &entities.DeviceProfile{Name: "vm"})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.Metadata["vtpm_bundle_id"], second.Metadata["vtpm_bundle_id"])
+	assert.NotEqual(t, first.Metadata["tpm_socket"], second.Metadata["tpm_socket"])
+	assert.Len(t, store.bundles, 2)
+}
+
+func TestCreate_OneProfileKeepsOneBundle(t *testing.T) {
+	orch, store := newBundleStoreOrchestrator(t, &fakeHost{})
+	ctx := vtpm.ContextWithTenant(context.Background(), "tenant-a")
+
+	first, err := orch.Create(ctx, &entities.DeviceProfile{ID: 7, Name: "vm"})
+	require.NoError(t, err)
+	second, err := orch.Create(ctx, &entities.DeviceProfile{ID: 7, Name: "vm"})
+	require.NoError(t, err)
+
+	assert.Equal(t, first.Metadata["vtpm_bundle_id"], second.Metadata["vtpm_bundle_id"])
+	assert.Len(t, store.bundles, 1)
+}
+
+// A refused create leaves no bundle behind that no machine and no profile
+// names. The bundle of a profile stays for the next create.
+func TestCreate_RefusedLeavesNoUnnamedBundle(t *testing.T) {
+	for name, host := range map[string]*fakeHost{
+		"swtpm cannot be opened":     {emulatorErr: errFakeEmulator},
+		"swtpm_setup fails":          {initErr: errFakeEmulator},
+		"the disk cannot be created": {diskErr: errFakeDisk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			orch, store := newBundleStoreOrchestrator(t, host)
+			ctx := vtpm.ContextWithTenant(context.Background(), "tenant-a")
+
+			_, err := orch.Create(ctx, &entities.DeviceProfile{Name: "vm"})
+			require.Error(t, err)
+			assert.Equal(t, 1, store.created)
+			assert.Empty(t, store.bundles)
+
+			_, err = orch.Create(ctx, &entities.DeviceProfile{ID: 7, Name: "vm"})
+			require.Error(t, err)
+			assert.Len(t, store.bundles, 1)
+		})
+	}
 }
 
 func TestQEMUOrchestrator_SWTPM_Bundle(t *testing.T) {

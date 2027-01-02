@@ -1,6 +1,6 @@
 # Virtual TPM — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -34,6 +34,12 @@ They are not the same thing and the API keeps them separate throughout.
 - A **bundle** is an instantiated vTPM — its state, its NVRAM, its socket.
   `CreateBundle`, `GetBundle`, `ListBundles`, `DeleteBundle`, plus the runtime
   verbs.
+
+Both record the tenant that made them (`TenantID`), and the service holds every
+verb that takes a context to the tenant of the call (`tenant.go`). A caller of
+the service binds the context with `vtpm.ContextWithTenant`; the daemon does it
+for its transports in `pkg/api/daemon/vtpm_tenant.go`. A call that is not bound
+gets `ErrTenantRequired`.
 
 `CloneTemplate` produces a bundle from a template: it copies the NVRAM and the
 Secure Boot keys and manufactures a new TPM. Errors are separate per noun
@@ -104,7 +110,8 @@ instance. The PK, KEK and DB certificates are each self-signed.
 
 `ErrVTPMNotFound`, `ErrVTPMAlreadyExists`, `ErrProfileNotAssociated`,
 `ErrProfileAssignmentFailed`, `ErrMissingHostname`, `ErrInvalidManifest`,
-`ErrChecksumMismatch`, `ErrBundleUnreadable`, `ErrArchiveOperationFailed`.
+`ErrChecksumMismatch`, `ErrBundleUnreadable`, `ErrArchiveOperationFailed`,
+`ErrTenantRequired`, `ErrOtherTenantsPackage`.
 
 **A pre-assigned bundle needs a hostname.** `CreateBundle` without one is
 `ErrInvalidConfig` naming the field `Hostname`; `CloneTemplate` without one is
@@ -113,15 +120,17 @@ labels of 1 to 63 letters, digits and hyphens.
 
 `ErrProfileNotAssociated` / `ErrProfileAssignmentFailed` connect vTPM bundles to
 device profiles ([`docs/device/`](../device/)). `GeneratorService` keeps the
-profile → bundle index in memory and the manifest does not record the profile,
-so the binding lasts as long as the daemon that made it.
+profile → bundle index of each tenant in memory and the manifest does not record
+the profile, so the binding lasts as long as the daemon that made it.
 
-**One creation runs for a profile at a time.** A `GenerateForProfile` call that
-comes while another one creates the vTPM of the same profile waits for it and
-returns the same vTPM. The wait ends when the context of the waiting call does,
-and calls for other profiles do not wait. If the creation fails, a waiting call
-creates the vTPM itself. A call that comes after the creation has ended gets
-`ErrVTPMAlreadyExists`.
+**One creation runs for a profile of a tenant at a time.** A
+`GenerateForProfile` call that comes while another one creates the vTPM of the
+same profile for the same tenant waits for it and returns the same vTPM. The
+wait ends when the context of the waiting call does, and calls for other
+profiles or from other tenants do not wait. If the creation fails, a waiting
+call creates the vTPM itself. A call that comes after the creation has ended
+gets `ErrVTPMAlreadyExists`. A profile with ID 0 names no device profile: every
+call creates a vTPM, nothing is joined, indexed or assigned.
 
 **A failed assignment leaves no bundle.** When the profile cannot take the EK
 identity, `GenerateForProfile` removes the new bundle and returns
@@ -149,6 +158,10 @@ causes and the bundle stays in the store.
 5. **A pre-assigned bundle is bound to a hostname.** See §5.
 6. **The TPM state is not encrypted.** The service creates the directories with
    mode 0700 and the manifest with 0600; that is the only protection at rest.
+7. **A bundle or template of another tenant does not exist for a call.** The
+   answer is `ErrBundleNotFound` or `ErrTemplateNotFound`. A manifest too
+   damaged to name its tenant gives the error of the read for every verb but
+   list, which leaves the bundle out.
 
 ## 7. Configuration
 
@@ -208,8 +221,9 @@ starts without it, and vTPM operations fail.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/vtpm/*_test.go`, `pkg/swtpm/*_test.go` | Target resolution, bundle generation, archive round-trip, EK certificate injection over a socket, swtpm daemon lifecycle |
-| Integration | `test/integration/vtpm/` | Real swtpm processes |
+| Unit | `pkg/vtpm/*_test.go`, `pkg/swtpm/*_test.go` | Target resolution, bundle generation, archive round-trip, EK certificate injection over a socket, swtpm daemon lifecycle, the tenant of every verb |
+| Unit, per transport | `pkg/api/daemon/vtpm_tenant_test.go`, `pkg/api/rest/vtpm_tenant_test.go`, `pkg/webservice/v1/rest/vtpm/tenant_test.go` | Two tenants on each transport |
+| Integration | `test/integration/vtpm/` | Real swtpm processes; two tenants against a running `platformd` |
 
 `make test` runs both packages through `TEST_UNIT_PKGS` on a host with no swtpm
 and no QEMU. The `pkg/swtpm` tests put a stand-in `swtpm` on `PATH`; the

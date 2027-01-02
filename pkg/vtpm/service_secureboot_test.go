@@ -2,7 +2,6 @@ package vtpm
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -45,7 +44,7 @@ func writeOVMFVarsStore(t *testing.T, path string) {
 }
 
 func TestCoverage964_SetupSecureBoot(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	cfg := createTestConfig(t)
 	writeOVMFVarsStore(t, cfg.OVMFVars)
 	service, err := NewService(cfg, logging.DefaultLogger(), nil)
@@ -72,7 +71,7 @@ func TestCoverage964_SetupSecureBootEnrollmentFails(t *testing.T) {
 	service, err := NewService(createTestConfig(t), logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 
-	_, _, err = service.setupSecureBoot(context.Background(), t.TempDir(), filepath.Join(t.TempDir(), "OVMF_VARS.fd"), "sb-964")
+	_, _, err = service.setupSecureBoot(tenantCtx(), t.TempDir(), filepath.Join(t.TempDir(), "OVMF_VARS.fd"), "sb-964")
 
 	var enrollErr ErrSecureBootEnrollmentFailed
 	require.ErrorAs(t, err, &enrollErr)
@@ -84,7 +83,7 @@ func TestCoverage964_SetupSecureBootKeyGenFails(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(blocker, nil, 0600))
 
-	_, _, err = service.setupSecureBoot(context.Background(), filepath.Join(blocker, "keys"), filepath.Join(t.TempDir(), "OVMF_VARS.fd"), "sb-964")
+	_, _, err = service.setupSecureBoot(tenantCtx(), filepath.Join(blocker, "keys"), filepath.Join(t.TempDir(), "OVMF_VARS.fd"), "sb-964")
 
 	var keyErr ErrSecureBootKeyGenFailed
 	require.ErrorAs(t, err, &keyErr)

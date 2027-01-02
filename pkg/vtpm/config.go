@@ -23,7 +23,7 @@ import (
 type Config struct {
 	// BaseDir is the base directory for vTPM bundles and templates.
 	// Bundles are stored in BaseDir/bundles/{id}/
-	// Templates are stored in BaseDir/templates/{id}/
+	// Templates are stored in BaseDir/templates/{tenant}/{id}/
 	BaseDir string `yaml:"base-dir" json:"base_dir" mapstructure:"base-dir"`
 
 	// OVMFCode is the path to OVMF firmware code.
@@ -173,9 +173,10 @@ func (c *Config) BundlePath(id string) string {
 	return filepath.Join(c.BundlesDir(), id)
 }
 
-// TemplatePath returns the path to a specific template.
-func (c *Config) TemplatePath(id string) string {
-	return filepath.Join(c.TemplatesDir(), id)
+// TemplatePath returns the path to a tenant's template. Each tenant's templates
+// have a directory of their own.
+func (c *Config) TemplatePath(tenantID, id string) string {
+	return filepath.Join(c.TemplatesDir(), tenantID, id)
 }
 
 // GetOVMFCodePath returns the appropriate OVMF code path based on Secure Boot setting.

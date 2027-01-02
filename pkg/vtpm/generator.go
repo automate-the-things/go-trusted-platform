@@ -52,11 +52,19 @@ type GeneratorService struct {
 	vtpmService     VTPMService
 	logger          *logging.Logger
 	profileAssigner ProfileAssigner
-	profileIndex    map[uint64]string // profileID -> bundleID
+	// profileIndex names the bundle of a profile, for each tenant on its own.
+	profileIndex map[tenantProfile]string
 	// profileCreations holds the creation that runs for a profile, if any.
-	profileCreations map[uint64]*profileCreation
+	profileCreations map[tenantProfile]*profileCreation
 	// profileIndexMu guards profileIndex and profileCreations.
 	profileIndexMu sync.RWMutex
+}
+
+// tenantProfile names a device profile in the calls of one tenant. Another
+// tenant that names the same profile ID gets neither the bundle nor its ID.
+type tenantProfile struct {
+	tenantID  string
+	profileID uint64
 }
 
 // profileCreation is one running creation of a profile's vTPM.
@@ -95,8 +103,8 @@ func NewGenerator(config *VTPMConfig, vtpmService VTPMService, logger *logging.L
 		config:           config,
 		vtpmService:      vtpmService,
 		logger:           logger,
-		profileIndex:     make(map[uint64]string),
-		profileCreations: make(map[uint64]*profileCreation),
+		profileIndex:     make(map[tenantProfile]string),
+		profileCreations: make(map[tenantProfile]*profileCreation),
 	}
 
 	// Load profile index from existing bundles
@@ -114,9 +122,9 @@ func (g *GeneratorService) SetProfileAssigner(assigner ProfileAssigner) {
 	g.profileAssigner = assigner
 }
 
-// loadProfileIndex scans existing bundles and builds the profile-to-bundle index.
+// loadProfileIndex scans the existing bundles of every tenant and builds the profile-to-bundle index.
 func (g *GeneratorService) loadProfileIndex() error {
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), allTenantsContextKey{}, true)
 	bundles, err := g.vtpmService.ListBundles(ctx, nil)
 	if err != nil {
 		return err
@@ -127,7 +135,7 @@ func (g *GeneratorService) loadProfileIndex() error {
 
 	for _, bundle := range bundles {
 		if bundle.Manifest != nil && bundle.Manifest.DeviceProfileID != 0 {
-			g.profileIndex[bundle.Manifest.DeviceProfileID] = bundle.ID
+			g.profileIndex[tenantProfile{bundle.TenantID, bundle.Manifest.DeviceProfileID}] = bundle.ID
 		}
 	}
 
@@ -144,19 +152,32 @@ func (g *GeneratorService) Generate(ctx context.Context, opts *GenerateOptions) 
 // One creation runs for a profile at a time. A call that comes while it runs
 // waits for it and returns its vTPM; the wait ends with ctx. When the creation
 // failed, a waiting call creates the vTPM itself. A profile that has a vTPM
-// already is refused with ErrVTPMAlreadyExists.
+// already is refused with ErrVTPMAlreadyExists. Both hold for the tenant ctx is
+// bound to: the calls of another tenant are neither joined nor reported.
+//
+// A profile without an ID names no device profile. Every such call creates a
+// vTPM of its own, which GetByProfile does not find.
 func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
 	if profile == nil {
 		return nil, ErrInvalidConfig{Field: "profile", Reason: "cannot be nil"}
 	}
 
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if profile.ID == 0 {
+		return g.createWithoutProfile(ctx, profile, opts)
+	}
+	key := tenantProfile{tenantID, profile.ID}
+
 	for {
-		creation, first, err := g.joinProfileCreation(profile.ID)
+		creation, first, err := g.joinProfileCreation(key)
 		if err != nil {
 			return nil, err
 		}
 		if first {
-			return g.runProfileCreation(ctx, creation, profile, opts)
+			return g.runProfileCreation(ctx, creation, key, profile, opts)
 		}
 
 		select {
@@ -175,32 +196,43 @@ func (g *GeneratorService) GenerateForProfile(ctx context.Context, profile *enti
 	}
 }
 
+// createWithoutProfile creates a vTPM for a machine that names no device
+// profile. It enters no index and is assigned to no profile.
+func (g *GeneratorService) createWithoutProfile(ctx context.Context, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
+	instance, err := g.generateInternal(ctx, opts, 0)
+	if err != nil {
+		return nil, err
+	}
+	instance.DeviceProfile = profile
+	return instance, nil
+}
+
 // joinProfileCreation returns the creation that runs for the profile. When none
 // runs it registers one, and first tells the caller to carry it out.
-func (g *GeneratorService) joinProfileCreation(profileID uint64) (creation *profileCreation, first bool, err error) {
+func (g *GeneratorService) joinProfileCreation(key tenantProfile) (creation *profileCreation, first bool, err error) {
 	g.profileIndexMu.Lock()
 	defer g.profileIndexMu.Unlock()
 
-	if existingID, exists := g.profileIndex[profileID]; exists {
+	if existingID, exists := g.profileIndex[key]; exists {
 		return nil, false, ErrVTPMAlreadyExists{ID: existingID}
 	}
-	if running, exists := g.profileCreations[profileID]; exists {
+	if running, exists := g.profileCreations[key]; exists {
 		return running, false, nil
 	}
 	creation = &profileCreation{done: make(chan struct{})}
-	g.profileCreations[profileID] = creation
+	g.profileCreations[key] = creation
 	return creation, true, nil
 }
 
 // runProfileCreation carries out a registered creation. Its end, also by a
 // panic, updates the profile index and releases the waiting calls.
-func (g *GeneratorService) runProfileCreation(ctx context.Context, creation *profileCreation, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
+func (g *GeneratorService) runProfileCreation(ctx context.Context, creation *profileCreation, key tenantProfile, profile *entities.DeviceProfile, opts *GenerateOptions) (*VTPMInstance, error) {
 	defer func() {
 		g.profileIndexMu.Lock()
 		if creation.instance != nil {
-			g.profileIndex[profile.ID] = creation.instance.ID
+			g.profileIndex[key] = creation.instance.ID
 		}
-		delete(g.profileCreations, profile.ID)
+		delete(g.profileCreations, key)
 		g.profileIndexMu.Unlock()
 		close(creation.done)
 	}()
@@ -246,7 +278,7 @@ func (g *GeneratorService) assignProfile(ctx context.Context, instance *VTPMInst
 	if g.profileAssigner == nil {
 		return nil
 	}
-	ekSerial := g.extractEKSerial(instance)
+	ekSerial := g.extractEKSerial(ctx, instance)
 	if ekSerial == "" {
 		return nil
 	}
@@ -282,8 +314,7 @@ func (g *GeneratorService) removeUnassigned(ctx context.Context, id string) erro
 
 // extractEKSerial extracts the EK certificate serial number from a vTPM instance.
 // It checks the bundle manifest for the serial number stored during bundle creation.
-func (g *GeneratorService) extractEKSerial(instance *VTPMInstance) string {
-	ctx := context.Background()
+func (g *GeneratorService) extractEKSerial(ctx context.Context, instance *VTPMInstance) string {
 	bundle, err := g.vtpmService.GetBundle(ctx, instance.ID)
 	if err != nil {
 		g.logger.Warn("Failed to get bundle for EK serial extraction",
@@ -366,12 +397,13 @@ func (g *GeneratorService) bundleToInstance(bundle *Bundle) *VTPMInstance {
 	instance := &VTPMInstance{
 		ID:          bundle.ID,
 		Version:     g.config.Version,
-		StoragePath: g.vtpmService.GetBundlePath(bundle.ID),
+		StoragePath: bundle.Runtime.BundlePath,
 		SRKHandle:   SRKHandle,
-		SocketPath:  g.vtpmService.GetTPMSocketPath(bundle.ID),
-		NVRAMPath:   g.vtpmService.GetNVRAMPath(bundle.ID),
+		SocketPath:  bundle.Runtime.SocketPath,
+		NVRAMPath:   bundle.Runtime.NVRAMPath,
 		CreatedAt:   bundle.CreatedAt,
-		Running:     g.vtpmService.IsRunning(bundle.ID),
+		Running:     bundle.Runtime.Running,
+		Binding:     bundle.binding(),
 	}
 
 	// Extract EK fingerprint from manifest
@@ -403,8 +435,13 @@ func (g *GeneratorService) Get(ctx context.Context, id string) (*VTPMInstance, e
 
 // GetByProfile retrieves the vTPM instance associated with a device profile.
 func (g *GeneratorService) GetByProfile(ctx context.Context, profileID uint64) (*VTPMInstance, error) {
+	tenantID, err := creationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	g.profileIndexMu.RLock()
-	bundleID, exists := g.profileIndex[profileID]
+	bundleID, exists := g.profileIndex[tenantProfile{tenantID, profileID}]
 	g.profileIndexMu.RUnlock()
 
 	if !exists {
@@ -425,17 +462,20 @@ func (g *GeneratorService) Delete(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Remove from profile index if associated
-	if bundle.Manifest != nil && bundle.Manifest.DeviceProfileID != 0 {
-		g.profileIndexMu.Lock()
-		delete(g.profileIndex, bundle.Manifest.DeviceProfileID)
-		g.profileIndexMu.Unlock()
-	}
-
 	// Delete the bundle
 	if err := g.vtpmService.DeleteBundle(ctx, id); err != nil {
 		return err
 	}
+
+	// The profile is free once its bundle is gone. The index says which one it
+	// was: the manifest need not name it.
+	g.profileIndexMu.Lock()
+	for profile, bundleID := range g.profileIndex {
+		if profile.tenantID == bundle.TenantID && bundleID == id {
+			delete(g.profileIndex, profile)
+		}
+	}
+	g.profileIndexMu.Unlock()
 
 	g.logger.Info("vTPM instance deleted", "id", id)
 	return nil
@@ -458,7 +498,7 @@ func (g *GeneratorService) List(ctx context.Context) ([]*VTPMInstance, error) {
 
 // Start starts the swtpm daemon for the vTPM instance.
 func (g *GeneratorService) Start(ctx context.Context, id string) error {
-	if err := g.vtpmService.Start(ctx, id); err != nil {
+	if _, err := g.vtpmService.Start(ctx, id); err != nil {
 		return err
 	}
 	g.logger.Info("vTPM instance started", "id", id)
@@ -467,7 +507,7 @@ func (g *GeneratorService) Start(ctx context.Context, id string) error {
 
 // Stop stops the swtpm daemon for the vTPM instance.
 func (g *GeneratorService) Stop(ctx context.Context, id string) error {
-	if err := g.vtpmService.Stop(ctx, id); err != nil {
+	if _, err := g.vtpmService.Stop(ctx, id); err != nil {
 		return err
 	}
 	g.logger.Info("vTPM instance stopped", "id", id)
@@ -481,23 +521,29 @@ func (g *GeneratorService) IsRunning(id string) bool {
 
 // ExportEKCertificate exports the EK certificate for the vTPM instance.
 func (g *GeneratorService) ExportEKCertificate(ctx context.Context, id string) (*x509.Certificate, error) {
-	bundle, err := g.vtpmService.GetBundle(ctx, id)
+	// The certificate is read from disk or from the TPM after the checks, so
+	// the bundle stays in place until then.
+	_, release, err := g.vtpmService.HoldBundle(ctx, id)
 	if err != nil {
 		if _, ok := err.(ErrBundleNotFound); ok {
 			return nil, ErrVTPMNotFound{ID: id}
 		}
 		return nil, err
 	}
+	defer release()
+	bundle, err := g.vtpmService.GetBundle(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 
 	// Read the EK certificate from the bundle
-	bundlePath := g.vtpmService.GetBundlePath(id)
-	ekCertPath := filepath.Join(bundlePath, "tpm", "ek.crt")
+	ekCertPath := filepath.Join(bundle.Runtime.BundlePath, "tpm", "ek.crt")
 
 	certPEM, err := os.ReadFile(ekCertPath)
 	if err != nil {
 		// If no separate cert file, try to read from NV RAM when running
-		if g.vtpmService.IsRunning(id) {
-			return g.readEKCertFromRunningTPM(ctx, id, bundle)
+		if bundle.Runtime.Running {
+			return g.readEKCertFromRunningTPM(ctx, bundle)
 		}
 		return nil, ErrEKGenerationFailed{Cause: err}
 	}
@@ -512,9 +558,7 @@ func (g *GeneratorService) ExportEKCertificate(ctx context.Context, id string) (
 }
 
 // readEKCertFromRunningTPM reads the EK certificate from a running vTPM's NV RAM.
-func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, id string, bundle *Bundle) (*x509.Certificate, error) {
-	socketPath := g.vtpmService.GetTPMSocketPath(id)
-
+func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, bundle *Bundle) (*x509.Certificate, error) {
 	// Determine algorithm from manifest
 	algorithm := EKAlgorithmRSA
 	if bundle.Manifest != nil && bundle.Manifest.EKAlgorithm != "" {
@@ -522,7 +566,7 @@ func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, id stri
 	}
 
 	// Use EKCertInjector to read the certificate
-	injector := NewEKCertInjector(socketPath, g.logger)
+	injector := NewEKCertInjector(bundle.Runtime.SocketPath, g.logger)
 	cert, err := injector.ReadCertificate(ctx, algorithm)
 	if err != nil {
 		return nil, ErrEKGenerationFailed{Cause: err}
@@ -552,6 +596,29 @@ func (g *GeneratorService) GetEKFingerprint(ctx context.Context, id string) (str
 	}
 
 	return certFingerprint(cert), nil
+}
+
+// CallerTenant returns the tenant ctx is bound to.
+func (g *GeneratorService) CallerTenant(ctx context.Context) (string, error) {
+	return creationTenant(ctx)
+}
+
+// HoldBinding keeps the bundle binding names in place until the returned
+// function is called.
+func (g *GeneratorService) HoldBinding(ctx context.Context, binding BundleBinding) (func(), error) {
+	held, release, err := g.vtpmService.HoldBundle(ContextWithTenant(ctx, binding.TenantID), binding.BundleID)
+	if err != nil {
+		var notFound ErrBundleNotFound
+		if errors.As(err, &notFound) {
+			return nil, ErrVTPMNotFound{ID: binding.BundleID}
+		}
+		return nil, err
+	}
+	if held.Binding != binding {
+		release()
+		return nil, ErrBundleReplaced{ID: binding.BundleID}
+	}
+	return release, nil
 }
 
 // Close releases resources held by the generator.

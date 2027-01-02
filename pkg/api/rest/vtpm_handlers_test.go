@@ -90,7 +90,7 @@ func (m *mockVTPMService) CreateBundle(ctx context.Context, opts *vtpm.CreateBun
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundle, error) {
@@ -101,7 +101,7 @@ func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundl
 	if !ok {
 		return nil, vtpm.ErrBundleNotFound{ID: id}
 	}
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *mockVTPMService) DeleteBundle(ctx context.Context, id string) error {
@@ -125,7 +125,7 @@ func (m *mockVTPMService) ListBundles(ctx context.Context, opts *vtpm.ListOption
 		if opts != nil && opts.Mode != "" && bundle.Mode != opts.Mode {
 			continue
 		}
-		bundles = append(bundles, bundle)
+		bundles = append(bundles, withMockRuntime(m, bundle))
 	}
 	return bundles, nil
 }
@@ -193,32 +193,32 @@ func (m *mockVTPMService) CloneTemplate(ctx context.Context, opts *vtpm.CloneOpt
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
-func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
+func (m *mockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	if m.startErr != nil {
-		return m.startErr
+		return nil, m.startErr
 	}
 	if _, ok := m.bundles[bundleID]; !ok {
-		return vtpm.ErrBundleNotFound{ID: bundleID}
+		return nil, vtpm.ErrBundleNotFound{ID: bundleID}
 	}
 	if m.running[bundleID] {
-		return vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
+		return nil, vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
 	}
 	m.running[bundleID] = true
-	return nil
+	return mockRuntime(m, bundleID), nil
 }
 
-func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) error {
+func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	if m.stopErr != nil {
-		return m.stopErr
+		return nil, m.stopErr
 	}
 	if !m.running[bundleID] {
-		return vtpm.ErrVTPMNotRunning{BundleID: bundleID}
+		return nil, vtpm.ErrVTPMNotRunning{BundleID: bundleID}
 	}
 	m.running[bundleID] = false
-	return nil
+	return mockRuntime(m, bundleID), nil
 }
 
 func (m *mockVTPMService) IsRunning(bundleID string) bool {
@@ -317,7 +317,7 @@ func (m *mockVTPMService) ImportBundle(ctx context.Context, r io.Reader) (*vtpm.
 	}
 	if m.importBundle != nil {
 		m.bundles[m.importBundle.ID] = m.importBundle
-		return m.importBundle, nil
+		return withMockRuntime(m, m.importBundle), nil
 	}
 	bundle := &vtpm.Bundle{
 		ID:        "imported-bundle-" + time.Now().Format("20060102150405"),
@@ -329,7 +329,7 @@ func (m *mockVTPMService) ImportBundle(ctx context.Context, r io.Reader) (*vtpm.
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *mockVTPMService) ValidateBundle(ctx context.Context, id string) error {
@@ -352,6 +352,24 @@ func (m *mockVTPMService) GetTPMSocketPath(id string) string {
 
 func (m *mockVTPMService) GetNVRAMPath(id string) string {
 	return "/var/lib/vtpm/bundles/" + id + "/ovmf/OVMF_VARS.fd"
+}
+
+// mockRuntime is the runtime the mock reports through its other methods.
+func mockRuntime(m *mockVTPMService, id string) *vtpm.BundleRuntime {
+	return &vtpm.BundleRuntime{
+		Binding: vtpm.BundleBinding{BundleID: id}, Running: m.IsRunning(id),
+		BundlePath: m.GetBundlePath(id), SocketPath: m.GetTPMSocketPath(id), NVRAMPath: m.GetNVRAMPath(id),
+	}
+}
+
+// withMockRuntime returns the bundle of the mock with its runtime.
+func withMockRuntime(m *mockVTPMService, bundle *vtpm.Bundle) *vtpm.Bundle {
+	if bundle == nil {
+		return nil
+	}
+	described := *bundle
+	described.Runtime = *mockRuntime(m, bundle.ID)
+	return &described
 }
 
 // addTestBundle adds a test bundle to the mock service.
@@ -2085,7 +2103,7 @@ func TestBundleToResponse(t *testing.T) {
 		svc.addTestBundle("test-id", "test-host", true)
 		handlers := NewVTPMHandlers(svc, slog.Default())
 
-		bundle := svc.bundles["test-id"]
+		bundle := withMockRuntime(svc, svc.bundles["test-id"])
 		bundle.Manifest.EKCertificate = &vtpm.EKCertInfo{
 			Subject:      "CN=test",
 			Issuer:       "CN=CA",
@@ -2294,6 +2312,7 @@ func TestHandleValidateBundle(t *testing.T) {
 func TestHandleGetBundlePath(t *testing.T) {
 	t.Run("returns bundle path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/path", nil)
@@ -2329,6 +2348,7 @@ func TestHandleGetBundlePath(t *testing.T) {
 func TestHandleGetTPMSocketPath(t *testing.T) {
 	t.Run("returns TPM socket path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/tpm-socket", nil)
@@ -2364,6 +2384,7 @@ func TestHandleGetTPMSocketPath(t *testing.T) {
 func TestHandleGetNVRAMPath(t *testing.T) {
 	t.Run("returns NVRAM path", func(t *testing.T) {
 		svc := newMockVTPMService()
+		svc.bundles["test-bundle"] = &vtpm.Bundle{ID: "test-bundle"}
 		_, router := setupVTPMTestHandler(svc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/vtpm/bundles/test-bundle/nvram", nil)

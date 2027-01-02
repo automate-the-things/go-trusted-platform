@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
@@ -68,8 +70,10 @@ func (h *VTPMHandlers) getTemplateID(r *http.Request) string {
 	return mux.Vars(r)["id"]
 }
 
-func (h *VTPMHandlers) createContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), requestTimeout)
+// createContext bounds a request in time. It keeps the request's context,
+// which carries the identity the service takes the tenant from.
+func (h *VTPMHandlers) createContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), requestTimeout)
 }
 
 func (h *VTPMHandlers) decodeJSON(r *http.Request, v interface{}) error {
@@ -106,17 +110,34 @@ func (h *VTPMHandlers) getPaginationParams(r *http.Request) (int, int) {
 	return limit, offset
 }
 
+// isTenantRefusal reports whether err refuses a call because of its tenant: one
+// of the service's tenant errors, or the PermissionDenied with which the daemon
+// refuses a caller before the service.
+func isTenantRefusal(err error) bool {
+	if isError[vtpm.ErrTenantRequired](err) || isError[vtpm.ErrOtherTenantsPackage](err) {
+		return true
+	}
+	var refused interface{ GRPCStatus() *status.Status }
+	return errors.As(err, &refused) && refused.GRPCStatus().Code() == codes.PermissionDenied
+}
+
 func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
-	// The typed error decides before any text match: its message holds none
-	// of the words below, and a wrapping message may hold the wrong ones.
-	var unsupported vtpm.ErrUnsupportedManifestVersion
-	if errors.As(err, &unsupported) {
-		h.respWriter.Error400(w, r, err)
+	if isTenantRefusal(err) {
+		h.respWriter.Error403(w, r, err, nil)
 		return
 	}
+
+	// The typed error decides before any text match: its message holds none
+	// of the words below, and a wrapping message may hold the wrong ones. An
+	// unreadable bundle is first: an unsupported version can be its cause.
 	var unreadable vtpm.ErrBundleUnreadable
 	if errors.As(err, &unreadable) {
 		h.respWriter.Error500(w, r, err)
+		return
+	}
+	var unsupported vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupported) {
+		h.respWriter.Error400(w, r, err)
 		return
 	}
 
@@ -163,7 +184,7 @@ func (h *VTPMHandlers) CreateBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	opts := &vtpm.CreateBundleOptions{
@@ -193,7 +214,7 @@ func (h *VTPMHandlers) GetBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	bundle, err := h.service.GetBundle(ctx, id)
@@ -213,7 +234,7 @@ func (h *VTPMHandlers) DeleteBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	err := h.service.DeleteBundle(ctx, id)
@@ -250,7 +271,7 @@ func (h *VTPMHandlers) ListBundles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	opts := &vtpm.ListOptions{
@@ -299,7 +320,7 @@ func (h *VTPMHandlers) CreateTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	opts := &vtpm.CreateTemplateOptions{
@@ -326,7 +347,7 @@ func (h *VTPMHandlers) GetTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	template, err := h.service.GetTemplate(ctx, id)
@@ -346,7 +367,7 @@ func (h *VTPMHandlers) DeleteTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	err := h.service.DeleteTemplate(ctx, id)
@@ -363,7 +384,7 @@ func (h *VTPMHandlers) DeleteTemplate(w http.ResponseWriter, r *http.Request) {
 
 // ListTemplates handles GET /api/v1/vtpm/templates
 func (h *VTPMHandlers) ListTemplates(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	templates, err := h.service.ListTemplates(ctx)
@@ -401,7 +422,7 @@ func (h *VTPMHandlers) CloneTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	opts := &vtpm.CloneOptions{
@@ -429,7 +450,7 @@ func (h *VTPMHandlers) ExportBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	// Set headers for tar.gz download
@@ -464,7 +485,7 @@ func (w *startedWriter) Write(p []byte) (int, error) {
 
 // ImportBundle handles POST /api/v1/vtpm/bundles/import
 func (h *VTPMHandlers) ImportBundle(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	// Limit the size of the upload
@@ -489,7 +510,7 @@ func (h *VTPMHandlers) ValidateBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := h.createContext()
+	ctx, cancel := h.createContext(r)
 	defer cancel()
 
 	err := h.service.ValidateBundle(ctx, id)
@@ -522,9 +543,16 @@ func (h *VTPMHandlers) GetBundlePath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := h.service.GetBundlePath(id)
+	ctx, cancel := h.createContext(r)
+	defer cancel()
 
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
+		h.handleServiceError(w, r, err)
+		return
+	}
+
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.BundlePath})
 }
 
 // GetTPMSocketPath handles GET /api/v1/vtpm/bundles/{id}/tpm-socket
@@ -535,9 +563,16 @@ func (h *VTPMHandlers) GetTPMSocketPath(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	path := h.service.GetTPMSocketPath(id)
+	ctx, cancel := h.createContext(r)
+	defer cancel()
 
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
+		h.handleServiceError(w, r, err)
+		return
+	}
+
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.SocketPath})
 }
 
 // GetNVRAMPath handles GET /api/v1/vtpm/bundles/{id}/nvram
@@ -548,9 +583,16 @@ func (h *VTPMHandlers) GetNVRAMPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := h.service.GetNVRAMPath(id)
+	ctx, cancel := h.createContext(r)
+	defer cancel()
 
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
+		h.handleServiceError(w, r, err)
+		return
+	}
+
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.NVRAMPath})
 }
 
 // Conversion helpers

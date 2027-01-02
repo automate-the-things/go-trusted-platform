@@ -63,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
@@ -197,6 +198,7 @@ type Daemon struct {
 	iamService            *IAMService
 	tenantService         *TenantService
 	vtpmService           *VTPMServiceServer
+	tenantVTPM            vtpm.VTPMService
 	deviceService         *DeviceGRPCService
 	computeService        *ComputeGRPCService
 	idevidService         *IDevIDGRPCService
@@ -770,8 +772,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	// Create vTPM gRPC service if VTPMService is configured
 	var vtpmService *VTPMServiceServer
-	if config.VTPMService != nil {
-		vtpmService = NewVTPMServiceServer(config.VTPMService, logger.Slog())
+	tenantVTPM := newTenantVTPMService(config.VTPMService, config.PlatformTenantID)
+	if tenantVTPM != nil {
+		vtpmService = NewVTPMServiceServer(tenantVTPM, logger.Slog())
 
 		// Register with TCP gRPC server if enabled
 		if grpcServer != nil {
@@ -1258,8 +1261,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		quicHandler.SetDeviceAKTrust(caHolder)
 
 		// Set vTPM service if available
-		if config.VTPMService != nil {
-			quicHandler.SetVTPMService(config.VTPMService)
+		if tenantVTPM != nil {
+			quicHandler.SetVTPMService(tenantVTPM)
 		}
 
 		// Set Device service if available
@@ -1484,6 +1487,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		iamService:                   iamService,
 		tenantService:                tenantService,
 		vtpmService:                  vtpmService,
+		tenantVTPM:                   tenantVTPM,
 		deviceService:                deviceService,
 		computeService:               computeService,
 		attestationService:           attestationService,
@@ -1643,7 +1647,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			SDN:             daemon.sdnService,
 			Zones:           daemon.zoneSvc,
 			Gateway:         daemon.gatewayGRPCService,
-			VTPM:            config.VTPMService,
+			VTPM:            tenantVTPM,
 			Cluster:         clusterGRPCService,
 			NTP:             ntpGRPCService,
 			Compute:         computeService,
@@ -2205,7 +2209,7 @@ func (d *Daemon) createMCPServer() (*mcp.Server, error) {
 		IAMTokens:             d.iamTokenService,
 		PlatformTenantID:      d.config.PlatformTenantID,
 		CAService:             d.caService,
-		VTPMService:           d.config.VTPMService,
+		VTPMService:           d.tenantVTPM,
 		DeviceService:         d.config.DeviceService,
 		DeviceProfileService:  d.config.DeviceProfileService,
 		DeviceTemplateService: d.config.DeviceTemplateService,
@@ -3509,6 +3513,13 @@ func (d *Daemon) IAMService() *IAMService {
 // TenantService returns the tenant service implementation for direct access
 func (d *Daemon) TenantService() *TenantService {
 	return d.tenantService
+}
+
+// VTPMService returns the vTPM service held to each caller's tenant: the
+// tenant comes from the verified identity in the context of the call. Returns
+// nil if the vTPM service is not configured.
+func (d *Daemon) VTPMService() vtpm.VTPMService {
+	return d.tenantVTPM
 }
 
 // VTPMServiceServer returns the vTPM gRPC service server for direct access.

@@ -223,7 +223,7 @@ func (c *recordingCA) recorded() []caCall {
 func writeSeededTemplate(t *testing.T, config *Config, templateID string) {
 	t.Helper()
 
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	require.NoError(t, os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700))
 	require.NoError(t, os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700))
 	seed := make([]byte, seededStateSize)
@@ -234,6 +234,7 @@ func writeSeededTemplate(t *testing.T, config *Config, templateID string) {
 
 	manifest := &Manifest{
 		Version:     ManifestVersion,
+		TenantID:    testTenant,
 		ID:          templateID,
 		Mode:        BundleModeTemplate,
 		CreatedAt:   time.Now(),
@@ -259,7 +260,7 @@ func TestService_CloneTemplate_ClonesHaveDistinctEKs(t *testing.T) {
 
 	var stateDirs []string
 	for _, hostname := range []string{"vm-a.example.test", "vm-b.example.test"} {
-		bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
+		bundle, err := service.CloneTemplate(tenantCtx(), &CloneOptions{
 			TemplateID: templateID,
 			Hostname:   hostname,
 		})
@@ -309,7 +310,7 @@ func TestService_CloneTemplate_RealSWTPMKeepsCertifiedEK(t *testing.T) {
 			t.Skipf("%s is not on PATH", bin)
 		}
 	}
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	config := createTestConfig(t)
 	// The bundles root must be short: swtpm's run-dir socket sits beside
@@ -369,7 +370,7 @@ func TestService_CloneTemplate_RealSWTPMKeepsCertifiedEK(t *testing.T) {
 func persistedSeededEK(t *testing.T, stateDir, hostname string) *rsa.PublicKey {
 	t.Helper()
 	sw := &seededSWTPM{t: t, stateDir: stateDir}
-	require.NoError(t, sw.Start(context.Background()))
+	require.NoError(t, sw.Start(tenantCtx()))
 	defer func() { require.NoError(t, sw.Stop()) }()
 
 	ops, err := NewTPMOperations(sw.SocketPath(), t.TempDir(), EKAlgorithmRSA, hostname, nil)

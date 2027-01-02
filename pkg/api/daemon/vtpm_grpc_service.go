@@ -393,10 +393,13 @@ func (s *VTPMServiceServer) GetBundlePath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	path := s.service.GetBundlePath(req.GetId())
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
+		return nil, s.mapError(err)
+	}
 
 	return &platformv1.GetBundlePathResponse{
-		Path: path,
+		Path: bundle.Runtime.BundlePath,
 	}, nil
 }
 
@@ -410,10 +413,13 @@ func (s *VTPMServiceServer) GetTPMSocketPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	path := s.service.GetTPMSocketPath(req.GetId())
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
+		return nil, s.mapError(err)
+	}
 
 	return &platformv1.GetTPMSocketPathResponse{
-		Path: path,
+		Path: bundle.Runtime.SocketPath,
 	}, nil
 }
 
@@ -427,10 +433,13 @@ func (s *VTPMServiceServer) GetNVRAMPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	path := s.service.GetNVRAMPath(req.GetId())
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
+		return nil, s.mapError(err)
+	}
 
 	return &platformv1.GetNVRAMPathResponse{
-		Path: path,
+		Path: bundle.Runtime.NVRAMPath,
 	}, nil
 }
 
@@ -453,7 +462,8 @@ func (s *VTPMServiceServer) StartVTPM(
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
 
-	if err := s.service.Start(ctx, req.GetBundleId()); err != nil {
+	runtime, err := s.service.Start(ctx, req.GetBundleId())
+	if err != nil {
 		s.logger.Error("StartVTPM failed", "error", err, "bundle_id", req.GetBundleId())
 		return nil, s.mapError(err)
 	}
@@ -464,8 +474,8 @@ func (s *VTPMServiceServer) StartVTPM(
 			Message: "vTPM started successfully",
 		},
 		BundleId:   req.GetBundleId(),
-		Running:    s.service.IsRunning(req.GetBundleId()),
-		SocketPath: s.service.GetTPMSocketPath(req.GetBundleId()),
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 	}, nil
 }
 
@@ -479,7 +489,8 @@ func (s *VTPMServiceServer) StopVTPM(
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
 
-	if err := s.service.Stop(ctx, req.GetBundleId()); err != nil {
+	runtime, err := s.service.Stop(ctx, req.GetBundleId())
+	if err != nil {
 		s.logger.Error("StopVTPM failed", "error", err, "bundle_id", req.GetBundleId())
 		return nil, s.mapError(err)
 	}
@@ -490,7 +501,7 @@ func (s *VTPMServiceServer) StopVTPM(
 			Message: "vTPM stopped successfully",
 		},
 		BundleId: req.GetBundleId(),
-		Stopped:  !s.service.IsRunning(req.GetBundleId()),
+		Stopped:  !runtime.Running,
 	}, nil
 }
 
@@ -503,10 +514,14 @@ func (s *VTPMServiceServer) IsVTPMRunning(
 	if req.GetBundleId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
+	bundle, err := s.service.GetBundle(ctx, req.GetBundleId())
+	if err != nil {
+		return nil, s.mapError(err)
+	}
 
 	return &platformv1.IsVTPMRunningResponse{
 		BundleId: req.GetBundleId(),
-		Running:  s.service.IsRunning(req.GetBundleId()),
+		Running:  bundle.Runtime.Running,
 	}, nil
 }
 
@@ -916,6 +931,17 @@ func mapVTPMError(err error) error {
 	// Check for known error types and map to appropriate gRPC codes
 	errMsg := err.Error()
 
+	if code, refused := vtpmRefusalCode(err); refused {
+		return status.Error(code, errMsg)
+	}
+
+	// The text of this error holds the bundle's name and its cause can be any
+	// error below, so it is classed before them.
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		return status.Error(codes.Internal, errMsg)
+	}
+
 	var invalidEKAlgorithm vtpm.ErrInvalidEKAlgorithm
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 	if errors.As(err, &invalidEKAlgorithm) || errors.As(err, &unsupportedVersion) {
@@ -927,13 +953,6 @@ func mapVTPMError(err error) error {
 	var alreadyRunning vtpm.ErrVTPMAlreadyRunning
 	if errors.As(err, &notRunning) || errors.As(err, &alreadyRunning) {
 		return status.Error(codes.FailedPrecondition, errMsg)
-	}
-
-	// The text of this error holds the bundle's name, so it is classed before
-	// any text match.
-	var unreadable vtpm.ErrBundleUnreadable
-	if errors.As(err, &unreadable) {
-		return status.Error(codes.Internal, errMsg)
 	}
 
 	// Check for not found errors

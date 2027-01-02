@@ -474,6 +474,21 @@ func TestCov964_ProvisionVTPM(t *testing.T) {
 		assert.Equal(t, []uint64{profile.ID}, gen.lookupIDs)
 		assert.Empty(t, gen.generated)
 		assert.Empty(t, orch.instances)
+		cov964NothingProvisioned(t, orch)
+	})
+
+	t.Run("refused generation leaves nothing behind", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		orch.SetVTPMGenerator(&cov964Generator{
+			lookups:     []cov964Lookup{{err: vtpm.ErrProfileNotAssociated{ProfileID: profile.ID}}},
+			generateErr: vtpm.ErrTenantRequired{},
+		})
+
+		_, err := orch.Create(ctx, profile)
+
+		assert.ErrorIs(t, err, vtpm.ErrTenantRequired{})
+		assert.Empty(t, orch.instances)
+		cov964NothingProvisioned(t, orch)
 	})
 
 	t.Run("unassociated profile generates a bundle with the profile hostname", func(t *testing.T) {

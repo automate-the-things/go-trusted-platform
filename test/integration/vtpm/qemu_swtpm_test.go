@@ -46,7 +46,7 @@ func TestQEMUOrchestrator_SWTPM(t *testing.T) {
 	generator, err := vtpm.NewGenerator(nil, service, logging.DefaultLogger())
 	require.NoError(t, err)
 	orch.SetVTPMGenerator(generator)
-	ctx := context.Background()
+	ctx := vtpm.ContextWithTenant(context.Background(), "tenant-a")
 
 	instance, err := orch.Create(ctx, &entities.DeviceProfile{ID: 1, Name: "swtpm-vm"})
 	require.NoError(t, err)

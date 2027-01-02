@@ -232,6 +232,7 @@ func TestSDKREST_ValidateBundle(t *testing.T) {
 
 func TestSDKREST_BundlePaths(t *testing.T) {
 	client := connectVTPMSDK(t, &mockVTPMService{
+		getBundleFn:     func(_ context.Context, id string) (*vtpm.Bundle, error) { return &vtpm.Bundle{ID: id}, nil },
 		getBundlePathFn: func(id string) string { return "/var/vtpm/" + id },
 		getTPMSocketFn:  func(id string) string { return "/run/vtpm/" + id + ".sock" },
 		getNVRAMPathFn:  func(id string) string { return "/var/vtpm/" + id + "/nvram" },

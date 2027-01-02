@@ -136,7 +136,7 @@ func TestService_CreateBundle_NilOpts(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CreateBundle(ctx, nil)
 	if err == nil {
 		t.Error("CreateBundle should fail with nil options")
@@ -150,7 +150,7 @@ func TestService_CreateBundle_InvalidMode(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		Mode: BundleMode("invalid"),
 	}
@@ -167,7 +167,7 @@ func TestService_CreateBundle_MissingHostname(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		Mode:     BundleModePreAssigned,
 		Hostname: "", // Missing
@@ -185,7 +185,7 @@ func TestService_CreateBundle_InvalidEKAlgorithm(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		Mode:        BundleModePreAssigned,
 		Hostname:    "test.example.com",
@@ -205,7 +205,7 @@ func TestService_GetBundle_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.GetBundle(ctx, "nonexistent")
 	if err == nil {
 		t.Error("GetBundle should fail for nonexistent bundle")
@@ -231,6 +231,7 @@ func TestService_GetBundle_Found(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		Hostname:  "test.example.com",
@@ -239,7 +240,7 @@ func TestService_GetBundle_Found(t *testing.T) {
 	manifestData, _ := json.MarshalIndent(manifest, "", "  ")
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.GetBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("GetBundle failed: %v", err)
@@ -261,9 +262,9 @@ func TestService_DeleteBundle(t *testing.T) {
 	bundleID := "delete-test"
 	bundlePath := config.BundlePath(bundleID)
 	os.MkdirAll(bundlePath, 0700)
-	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte("{}"), 0600)
+	writeBundleManifest(t, config, bundleID)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.DeleteBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("DeleteBundle failed: %v", err)
@@ -282,7 +283,7 @@ func TestService_DeleteBundle_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.DeleteBundle(ctx, "nonexistent")
 	if err == nil {
 		t.Error("DeleteBundle should fail for nonexistent bundle")
@@ -303,6 +304,7 @@ func TestService_ListBundles(t *testing.T) {
 
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        "bundle-" + string(rune('a'+i)),
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -311,7 +313,7 @@ func TestService_ListBundles(t *testing.T) {
 		os.WriteFile(filepath.Join(bundleID, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundles, err := service.ListBundles(ctx, &ListOptions{})
 	if err != nil {
 		t.Fatalf("ListBundles failed: %v", err)
@@ -329,7 +331,7 @@ func TestService_CreateTemplate_InvalidID(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CreateTemplate(ctx, &CreateTemplateOptions{ID: ""})
 	if err == nil {
 		t.Error("CreateTemplate should fail with empty ID")
@@ -349,7 +351,7 @@ func TestService_CreateTemplate_RefusesAPathTraversingID(t *testing.T) {
 				t.Fatalf("NewService failed: %v", err)
 			}
 
-			_, err = service.CreateTemplate(context.Background(), &CreateTemplateOptions{ID: id})
+			_, err = service.CreateTemplate(tenantCtx(), &CreateTemplateOptions{ID: id})
 			if err == nil {
 				t.Fatalf("CreateTemplate(%q) succeeded, want an invalid template ID error", id)
 			}
@@ -381,7 +383,7 @@ func TestService_DeleteTemplate_RefusesAPathTraversingID(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	err = service.DeleteTemplate(context.Background(), "../keep")
+	err = service.DeleteTemplate(tenantCtx(), "../keep")
 	if err == nil {
 		t.Fatal(`DeleteTemplate("../keep") succeeded, want an invalid template ID error`)
 	}
@@ -400,7 +402,7 @@ func TestService_GetTemplate_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.GetTemplate(ctx, "nonexistent")
 	if err == nil {
 		t.Error("GetTemplate should fail for nonexistent template")
@@ -420,7 +422,7 @@ func TestService_DeleteTemplate(t *testing.T) {
 
 	// Create a template to delete
 	templateID := "delete-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(templatePath, 0700)
 
 	template := &Template{
@@ -429,8 +431,9 @@ func TestService_DeleteTemplate(t *testing.T) {
 	}
 	templateData, _ := json.Marshal(template)
 	os.WriteFile(filepath.Join(templatePath, "template.json"), templateData, 0600)
+	writeTenantManifest(t, templatePath, templateID, testTenant, BundleModeTemplate)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.DeleteTemplate(ctx, templateID)
 	if err != nil {
 		t.Fatalf("DeleteTemplate failed: %v", err)
@@ -450,11 +453,12 @@ func TestService_ListTemplates(t *testing.T) {
 
 	// Create some test templates (must use Manifest struct in manifest.json)
 	for i := 0; i < 2; i++ {
-		templatePath := filepath.Join(config.TemplatesDir(), "template-"+string(rune('a'+i)))
+		templatePath := config.TemplatePath(testTenant, "template-"+string(rune('a'+i)))
 		os.MkdirAll(templatePath, 0700)
 
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        "template-" + string(rune('a'+i)),
 			Mode:      BundleModeTemplate,
 			CreatedAt: time.Now(),
@@ -463,7 +467,7 @@ func TestService_ListTemplates(t *testing.T) {
 		os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	templates, err := service.ListTemplates(ctx)
 	if err != nil {
 		t.Fatalf("ListTemplates failed: %v", err)
@@ -481,7 +485,7 @@ func TestService_CloneTemplate_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: "nonexistent",
 		Hostname:   "test.example.com",
@@ -544,6 +548,7 @@ func TestService_ExportBundle(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -552,7 +557,7 @@ func TestService_ExportBundle(t *testing.T) {
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
 	// Export
-	ctx := context.Background()
+	ctx := tenantCtx()
 	tmpFile, _ := os.CreateTemp("", "export-*.tar.gz")
 	defer os.Remove(tmpFile.Name())
 	defer tmpFile.Close()
@@ -586,6 +591,7 @@ func TestService_ImportBundle(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -597,7 +603,7 @@ func TestService_ImportBundle(t *testing.T) {
 	archiveFile, _ := os.CreateTemp("", "import-test-*.tar.gz")
 	defer os.Remove(archiveFile.Name())
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	archiver.Export(ctx, bundleID, archiveFile)
 	archiveFile.Close()
 
@@ -624,7 +630,7 @@ func TestMockCA(t *testing.T) {
 	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	ca := &mockCA{}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	cert, err := ca.IssueEKCertificate(ctx, &rsaKey.PublicKey, "test.example.com")
 	if err != nil {
 		t.Fatalf("mockCA.IssueEKCertificate failed: %v", err)
@@ -970,6 +976,7 @@ func TestService_ValidateBundle_ChecksumMismatch(t *testing.T) {
 	// Create manifest with wrong checksum
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -980,7 +987,7 @@ func TestService_ValidateBundle_ChecksumMismatch(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, bundleID)
 	if err == nil {
 		t.Error("ValidateBundle should fail for checksum mismatch")
@@ -1005,6 +1012,7 @@ func TestService_ValidateBundle_MissingFile(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1015,7 +1023,7 @@ func TestService_ValidateBundle_MissingFile(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, bundleID)
 	if err == nil {
 		t.Error("ValidateBundle should fail for missing file")
@@ -1130,6 +1138,7 @@ func TestService_ListBundles_WithLabels(t *testing.T) {
 
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        b.id,
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -1139,7 +1148,7 @@ func TestService_ListBundles_WithLabels(t *testing.T) {
 		os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Filter by env=prod
 	result, err := service.ListBundles(ctx, &ListOptions{
@@ -1185,7 +1194,7 @@ func TestService_ListBundles_EmptyDir(t *testing.T) {
 	// Remove bundles dir to test empty case
 	os.RemoveAll(config.BundlesDir())
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundles, err := service.ListBundles(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListBundles failed: %v", err)
@@ -1209,6 +1218,7 @@ func TestService_GetBundle_SecureBootEnabled(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                bundleID,
 		Mode:              BundleModePreAssigned,
 		CreatedAt:         time.Now(),
@@ -1217,7 +1227,7 @@ func TestService_GetBundle_SecureBootEnabled(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.GetBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("GetBundle failed: %v", err)
@@ -1291,8 +1301,8 @@ func TestService_Start_BundleNotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
-	err = service.Start(ctx, "nonexistent-bundle")
+	ctx := tenantCtx()
+	_, err = service.Start(ctx, "nonexistent-bundle")
 	if err == nil {
 		t.Error("Start should fail for nonexistent bundle")
 	}
@@ -1308,9 +1318,10 @@ func TestService_Stop_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	err = service.Stop(ctx, "nonexistent-bundle")
+	ctx := tenantCtx()
+	_, err = service.Stop(ctx, "stopped-bundle")
 	if err == nil {
 		t.Error("Stop should fail for non-running bundle")
 	}
@@ -1338,9 +1349,10 @@ func TestService_Quote_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	_, err = service.Quote(ctx, "nonexistent-bundle", []byte("nonce"), []int{0, 1, 2})
+	ctx := tenantCtx()
+	_, err = service.Quote(ctx, "stopped-bundle", []byte("nonce"), []int{0, 1, 2})
 	if err == nil {
 		t.Error("Quote should fail for non-running bundle")
 	}
@@ -1356,9 +1368,10 @@ func TestService_Seal_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	_, err = service.Seal(ctx, "nonexistent-bundle", []byte("secret data"), nil)
+	ctx := tenantCtx()
+	_, err = service.Seal(ctx, "stopped-bundle", []byte("secret data"), nil)
 	if err == nil {
 		t.Error("Seal should fail for non-running bundle")
 	}
@@ -1374,9 +1387,10 @@ func TestService_Unseal_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	_, err = service.Unseal(ctx, "nonexistent-bundle", []byte("sealed data"), "")
+	ctx := tenantCtx()
+	_, err = service.Unseal(ctx, "stopped-bundle", []byte("sealed data"), "")
 	if err == nil {
 		t.Error("Unseal should fail for non-running bundle")
 	}
@@ -1392,9 +1406,10 @@ func TestService_ExtendPCR_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	err = service.ExtendPCR(ctx, "nonexistent-bundle", 0, []byte("data"))
+	ctx := tenantCtx()
+	err = service.ExtendPCR(ctx, "stopped-bundle", 0, []byte("data"))
 	if err == nil {
 		t.Error("ExtendPCR should fail for non-running bundle")
 	}
@@ -1410,9 +1425,10 @@ func TestService_ReadPCR_NotRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
+	writeBundleManifest(t, config, "stopped-bundle")
 
-	ctx := context.Background()
-	_, err = service.ReadPCR(ctx, "nonexistent-bundle", 0)
+	ctx := tenantCtx()
+	_, err = service.ReadPCR(ctx, "stopped-bundle", 0)
 	if err == nil {
 		t.Error("ReadPCR should fail for non-running bundle")
 	}
@@ -1528,6 +1544,7 @@ func TestService_ListBundles_Pagination(t *testing.T) {
 
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        "bundle-" + string(rune('a'+i)),
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -1536,7 +1553,7 @@ func TestService_ListBundles_Pagination(t *testing.T) {
 		os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Test limit
 	result, err := service.ListBundles(ctx, &ListOptions{Limit: 2})
@@ -1587,6 +1604,7 @@ func TestService_ListBundles_OffsetAtOrPastTheEndIsEmpty(t *testing.T) {
 
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        "bundle-" + string(rune('a'+i)),
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -1597,7 +1615,7 @@ func TestService_ListBundles_OffsetAtOrPastTheEndIsEmpty(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	for _, opts := range []*ListOptions{{Offset: 5}, {Offset: 6, Limit: 2}} {
 		result, err := service.ListBundles(ctx, opts)
@@ -1663,7 +1681,7 @@ func TestService_CloneTemplate_Success(t *testing.T) {
 	templateID := "clone-source"
 	writeSeededTemplate(t, config, templateID)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "clone-test.example.com",
@@ -1708,12 +1726,13 @@ func TestService_GetTemplate_Found(t *testing.T) {
 
 	// Create a template
 	templateID := "get-test-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
 	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                templateID,
 		Mode:              BundleModeTemplate,
 		EKAlgorithm:       EKAlgorithmECC,
@@ -1723,7 +1742,7 @@ func TestService_GetTemplate_Found(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	template, err := service.GetTemplate(ctx, templateID)
 	if err != nil {
 		t.Fatalf("GetTemplate failed: %v", err)
@@ -1766,6 +1785,7 @@ func TestService_ValidateBundle_Success(t *testing.T) {
 	// Create manifest with correct checksum
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1776,7 +1796,7 @@ func TestService_ValidateBundle_Success(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, bundleID)
 	if err != nil {
 		t.Errorf("ValidateBundle should succeed for valid bundle, got: %v", err)
@@ -1797,7 +1817,7 @@ func TestService_ListTemplates_EmptyDir(t *testing.T) {
 	// Remove templates dir
 	os.RemoveAll(config.TemplatesDir())
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	templates, err := service.ListTemplates(ctx)
 	if err != nil {
 		t.Fatalf("ListTemplates failed: %v", err)
@@ -1825,6 +1845,7 @@ func TestService_GetBundle_WithClonedFrom(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:    ManifestVersion,
+		TenantID:   testTenant,
 		ID:         bundleID,
 		Mode:       BundleModePreAssigned,
 		CreatedAt:  time.Now(),
@@ -1833,7 +1854,7 @@ func TestService_GetBundle_WithClonedFrom(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.GetBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("GetBundle failed: %v", err)
@@ -1862,7 +1883,7 @@ func TestService_GetBundle_InvalidManifestJSON(t *testing.T) {
 	// Write invalid JSON
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte("not valid json{"), 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.GetBundle(ctx, bundleID)
 	if err == nil {
 		t.Error("GetBundle should fail for invalid manifest JSON")
@@ -1881,13 +1902,13 @@ func TestService_GetTemplate_InvalidManifestJSON(t *testing.T) {
 	}
 
 	templateID := "invalid-manifest-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(templatePath, 0700)
 
 	// Write invalid JSON
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), []byte("not valid json{"), 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.GetTemplate(ctx, templateID)
 	if err == nil {
 		t.Error("GetTemplate should fail for invalid manifest JSON")
@@ -1910,6 +1931,7 @@ func TestService_ListBundles_SkipsInvalidBundles(t *testing.T) {
 	os.MkdirAll(validPath, 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "valid-bundle",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -1925,7 +1947,7 @@ func TestService_ListBundles_SkipsInvalidBundles(t *testing.T) {
 	filePath := filepath.Join(config.BundlesDir(), "not-a-directory.txt")
 	os.WriteFile(filePath, []byte("content"), 0644)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundles, err := service.ListBundles(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListBundles failed: %v", err)
@@ -1948,7 +1970,7 @@ func TestService_ListBundles_ShowsAnImportedStagingPrefixID(t *testing.T) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatalf("create %s: %v", dir, err)
 		}
-		data, _ := json.Marshal(&Manifest{Version: ManifestVersion, ID: id, Mode: BundleModePreAssigned, CreatedAt: time.Now()})
+		data, _ := json.Marshal(&Manifest{Version: ManifestVersion, TenantID: testTenant, ID: id, Mode: BundleModePreAssigned, CreatedAt: time.Now()})
 		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
 			t.Fatalf("write manifest: %v", err)
 		}
@@ -1961,7 +1983,7 @@ func TestService_ListBundles_ShowsAnImportedStagingPrefixID(t *testing.T) {
 	writeManifest(filepath.Join(config.BundlesDir(), importStagingPrefix+"normal-2"), "normal")
 	writeManifest(config.BundlePath("normal"), "normal")
 
-	bundles, err := service.ListBundles(context.Background(), nil)
+	bundles, err := service.ListBundles(tenantCtx(), nil)
 	if err != nil {
 		t.Fatalf("ListBundles failed: %v", err)
 	}
@@ -1969,7 +1991,7 @@ func TestService_ListBundles_ShowsAnImportedStagingPrefixID(t *testing.T) {
 		t.Fatalf("ListBundles = %v, want only the bundle normal", bundles)
 	}
 
-	_, err = service.CloneTemplate(context.Background(), &CloneOptions{TemplateID: "t", Hostname: importStagingPrefix + "c"})
+	_, err = service.CloneTemplate(tenantCtx(), &CloneOptions{TemplateID: "t", Hostname: importStagingPrefix + "c"})
 	var cfgErr ErrInvalidConfig
 	if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
 		t.Fatalf("CloneTemplate error = %v, want ErrInvalidConfig on Hostname", err)
@@ -1982,7 +2004,7 @@ func TestService_CreateBundle_RefusesAStagingPrefixHostname(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
 	}
-	_, err = service.CreateBundle(context.Background(), &CreateBundleOptions{Hostname: importStagingPrefix + "h"})
+	_, err = service.CreateBundle(tenantCtx(), &CreateBundleOptions{Hostname: importStagingPrefix + "h"})
 	var cfgErr ErrInvalidConfig
 	if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
 		t.Fatalf("CreateBundle error = %v, want ErrInvalidConfig on Hostname", err)
@@ -2030,7 +2052,7 @@ func TestService_CloneTemplate_RefusesAPathHostname(t *testing.T) {
 	templateID := "clone-source"
 	writeSeededTemplate(t, config, templateID)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	for _, hostname := range pathHostnames {
 		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: templateID, Hostname: hostname})
 		var cfgErr ErrInvalidConfig
@@ -2069,7 +2091,7 @@ func TestCloneTemplate_PathElementsStayInsideTheirRoots(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	for _, id := range []string{"../escape", "a/../b"} {
 		_, err := service.CloneTemplate(ctx, &CloneOptions{TemplateID: id, Hostname: "host-1.example"})
 		var idErr ErrInvalidTemplateID
@@ -2110,7 +2132,7 @@ func TestService_CreateBundle_RefusesAPathHostname(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 	for _, hostname := range pathHostnames {
-		_, err := service.CreateBundle(context.Background(), &CreateBundleOptions{Hostname: hostname})
+		_, err := service.CreateBundle(tenantCtx(), &CreateBundleOptions{Hostname: hostname})
 		var cfgErr ErrInvalidConfig
 		if !errors.As(err, &cfgErr) || cfgErr.Field != "Hostname" {
 			t.Fatalf("CreateBundle(%q) error = %v, want ErrInvalidConfig on Hostname", hostname, err)
@@ -2127,10 +2149,11 @@ func TestService_ListTemplates_SkipsInvalidTemplates(t *testing.T) {
 	}
 
 	// Create a valid template
-	validPath := filepath.Join(config.TemplatesDir(), "valid-template")
+	validPath := config.TemplatePath(testTenant, "valid-template")
 	os.MkdirAll(validPath, 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "valid-template",
 		Mode:      BundleModeTemplate,
 		CreatedAt: time.Now(),
@@ -2139,10 +2162,10 @@ func TestService_ListTemplates_SkipsInvalidTemplates(t *testing.T) {
 	os.WriteFile(filepath.Join(validPath, "manifest.json"), manifestData, 0600)
 
 	// Create an invalid template (no manifest)
-	invalidPath := filepath.Join(config.TemplatesDir(), "invalid-template")
+	invalidPath := config.TemplatePath(testTenant, "invalid-template")
 	os.MkdirAll(invalidPath, 0700)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	templates, err := service.ListTemplates(ctx)
 	if err != nil {
 		t.Fatalf("ListTemplates failed: %v", err)
@@ -2167,6 +2190,7 @@ func TestService_ListBundles_OffsetBeyondEnd(t *testing.T) {
 		os.MkdirAll(bundlePath, 0700)
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        "bundle-" + string(rune('a'+i)),
 			Mode:      BundleModePreAssigned,
 			CreatedAt: time.Now(),
@@ -2175,7 +2199,7 @@ func TestService_ListBundles_OffsetBeyondEnd(t *testing.T) {
 		os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Offset beyond end
 	_, err = service.ListBundles(ctx, &ListOptions{Offset: 10})
@@ -2200,7 +2224,7 @@ func TestMockCA_WithExistingCert(t *testing.T) {
 
 	ca := &mockCA{cert: existingCert}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	testKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	cert, err := ca.IssueEKCertificate(ctx, &testKey.PublicKey, "requested.example.com")
 	if err != nil {
@@ -2278,7 +2302,7 @@ func TestService_CreateBundle_DefaultMode(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		// Mode not set, should default to pre-assigned
 		Hostname: "test.example.com",
@@ -2304,7 +2328,7 @@ func TestService_CreateBundle_DefaultEKAlgorithm(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		Mode:     BundleModePreAssigned,
 		Hostname: "test.example.com",
@@ -2328,7 +2352,7 @@ func TestService_CloneTemplate_NilOpts(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// This should panic or error gracefully when opts is nil
 	// The current implementation would panic on nil opts
@@ -2349,7 +2373,7 @@ func TestService_ExportBundle_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	tmpFile, _ := os.CreateTemp("", "export-*.tar.gz")
 	defer os.Remove(tmpFile.Name())
 	defer tmpFile.Close()
@@ -2369,11 +2393,12 @@ func TestService_CloneTemplate_CopyTPMFails(t *testing.T) {
 
 	// Create a template without tpm directory
 	templateID := "no-tpm-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(templatePath, 0700)
 
 	manifest := &Manifest{
 		Version:     ManifestVersion,
+		TenantID:    testTenant,
 		ID:          templateID,
 		Mode:        BundleModeTemplate,
 		CreatedAt:   time.Now(),
@@ -2382,7 +2407,7 @@ func TestService_CloneTemplate_CopyTPMFails(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "test.example.com",
@@ -2405,6 +2430,7 @@ func TestService_ValidateBundle_EmptyChecksums(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -2413,7 +2439,7 @@ func TestService_ValidateBundle_EmptyChecksums(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, bundleID)
 	// Should succeed with empty checksums (nothing to verify)
 	if err != nil {
@@ -2479,12 +2505,12 @@ func TestService_DeleteBundle_WithRunningInstance(t *testing.T) {
 	bundleID := "running-bundle"
 	bundlePath := config.BundlePath(bundleID)
 	os.MkdirAll(bundlePath, 0700)
-	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte("{}"), 0600)
+	writeBundleManifest(t, config, bundleID)
 
 	// Simulate a running instance by adding to the instances map
 	// (We can't actually start swtpm without the binary, but we can test the cleanup logic)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.DeleteBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("DeleteBundle failed: %v", err)
@@ -2518,7 +2544,7 @@ func TestService_CreateBundle_TemplateMode(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	opts := &CreateBundleOptions{
 		Mode: BundleModeTemplate,
 		// No hostname required for template mode
@@ -2582,6 +2608,7 @@ func TestService_ValidateBundle_MultipleChecksums(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -2593,7 +2620,7 @@ func TestService_ValidateBundle_MultipleChecksums(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, bundleID)
 	if err != nil {
 		t.Errorf("ValidateBundle should succeed for all valid checksums: %v", err)
@@ -2615,12 +2642,13 @@ func TestService_CloneTemplate_CopyOVMFFails(t *testing.T) {
 
 	// Create a template with tpm but no ovmf directory
 	templateID := "no-ovmf-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
 	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("state"), 0600)
 
 	manifest := &Manifest{
 		Version:     ManifestVersion,
+		TenantID:    testTenant,
 		ID:          templateID,
 		Mode:        BundleModeTemplate,
 		CreatedAt:   time.Now(),
@@ -2629,7 +2657,7 @@ func TestService_CloneTemplate_CopyOVMFFails(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "test.example.com",
@@ -2657,7 +2685,7 @@ func TestService_CloneTemplate_EKInjectionFails(t *testing.T) {
 	templateID := "ek-fail-template"
 	writeSeededTemplate(t, config, templateID)
 
-	bundle, err := service.CloneTemplate(context.Background(), &CloneOptions{
+	bundle, err := service.CloneTemplate(tenantCtx(), &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "ek-fail.example.com",
 	})
@@ -2699,7 +2727,7 @@ func TestService_CloneTemplate_CopySecureBootFails(t *testing.T) {
 
 	// Create a template with secure boot enabled but no keys directory
 	templateID := "no-sb-keys-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
 	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
 	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("state"), 0600)
@@ -2707,6 +2735,7 @@ func TestService_CloneTemplate_CopySecureBootFails(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                templateID,
 		Mode:              BundleModeTemplate,
 		CreatedAt:         time.Now(),
@@ -2716,7 +2745,7 @@ func TestService_CloneTemplate_CopySecureBootFails(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "test.example.com",
@@ -2738,6 +2767,7 @@ func TestService_Start_AlreadyRunning(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -2753,8 +2783,8 @@ func TestService_Start_AlreadyRunning(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
-	err = service.Start(ctx, bundleID)
+	ctx := tenantCtx()
+	_, err = service.Start(ctx, bundleID)
 	if err == nil {
 		t.Error("Start should fail when already running")
 	}
@@ -2815,6 +2845,7 @@ func TestService_ListBundles_NilOptions(t *testing.T) {
 	os.MkdirAll(bundlePath, 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "nil-opts-bundle",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -2822,7 +2853,7 @@ func TestService_ListBundles_NilOptions(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundles, err := service.ListBundles(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListBundles with nil opts failed: %v", err)
@@ -3061,7 +3092,7 @@ func TestService_CreateTemplate_WithDescription(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CreateTemplate(ctx, &CreateTemplateOptions{
 		ID:          "test-template-desc",
 		Description: "A template with description",
@@ -3095,6 +3126,7 @@ func TestService_Quote_InputValidation(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -3110,7 +3142,7 @@ func TestService_Quote_InputValidation(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	tests := []struct {
 		name    string
@@ -3189,6 +3221,7 @@ func TestService_Seal_InputValidation(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -3204,7 +3237,7 @@ func TestService_Seal_InputValidation(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	tests := []struct {
 		name    string
@@ -3275,6 +3308,7 @@ func TestService_Unseal_InputValidation(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -3290,7 +3324,7 @@ func TestService_Unseal_InputValidation(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	tests := []struct {
 		name       string
@@ -3349,6 +3383,7 @@ func TestService_ExtendPCR_InputValidation(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -3364,7 +3399,7 @@ func TestService_ExtendPCR_InputValidation(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	tests := []struct {
 		name     string
@@ -3423,6 +3458,7 @@ func TestService_ReadPCR_InputValidation(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "tpm"), 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -3438,7 +3474,7 @@ func TestService_ReadPCR_InputValidation(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	tests := []struct {
 		name     string
@@ -3521,7 +3557,7 @@ func TestService_ValidateBundle_NotFound(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.ValidateBundle(ctx, "nonexistent-bundle")
 	if err == nil {
 		t.Error("ValidateBundle should fail for nonexistent bundle")
@@ -3609,6 +3645,7 @@ func TestService_ListBundlesWithFilters(t *testing.T) {
 		os.MkdirAll(bundlePath, 0700)
 		manifest := &Manifest{
 			Version:   ManifestVersion,
+			TenantID:  testTenant,
 			ID:        b.id,
 			Mode:      b.mode,
 			CreatedAt: time.Now(),
@@ -3618,7 +3655,7 @@ func TestService_ListBundlesWithFilters(t *testing.T) {
 		os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Test filter by mode
 	result, err := service.ListBundles(ctx, &ListOptions{Mode: BundleModePreAssigned})
@@ -3731,7 +3768,7 @@ func TestArchiver_Export_NonexistentBundle(t *testing.T) {
 	config := createTestConfig(t)
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	tmpFile, _ := os.CreateTemp("", "export-test-*.tar.gz")
 	defer os.Remove(tmpFile.Name())
 	defer tmpFile.Close()
@@ -3746,7 +3783,7 @@ func TestArchiver_Import_InvalidArchive(t *testing.T) {
 	config := createTestConfig(t)
 	archiver := NewArchiver(config, nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Create a file with invalid content (not a valid tar.gz)
 	tmpFile, _ := os.CreateTemp("", "invalid-archive-*.tar.gz")
@@ -3783,7 +3820,7 @@ func TestEKCertInjector_InjectCertificate_InvalidSocket(t *testing.T) {
 	certDER, _ := x509.CreateCertificate(rand.Reader, template, template, &rsaKey.PublicKey, rsaKey)
 	cert, _ := x509.ParseCertificate(certDER)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := injector.InjectCertificate(ctx, cert, EKAlgorithmRSA)
 	if err == nil {
 		t.Error("InjectCertificate should fail for nonexistent socket")
@@ -3793,7 +3830,7 @@ func TestEKCertInjector_InjectCertificate_InvalidSocket(t *testing.T) {
 func TestEKCertInjector_ReadCertificate_InvalidSocket(t *testing.T) {
 	injector := NewEKCertInjector("/nonexistent/socket.sock", nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := injector.ReadCertificate(ctx, EKAlgorithmRSA)
 	if err == nil {
 		t.Error("ReadCertificate should fail for nonexistent socket")
@@ -3816,7 +3853,7 @@ func TestEKCertInjector_VerifyCertificate_InvalidSocket(t *testing.T) {
 	certDER, _ := x509.CreateCertificate(rand.Reader, template, template, &rsaKey.PublicKey, rsaKey)
 	cert, _ := x509.ParseCertificate(certDER)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err := injector.VerifyCertificate(ctx, cert, EKAlgorithmRSA)
 	if err == nil {
 		t.Error("VerifyCertificate should fail for nonexistent socket")
@@ -3826,7 +3863,7 @@ func TestEKCertInjector_VerifyCertificate_InvalidSocket(t *testing.T) {
 func TestEKCertInjector_CheckEKCertificateExists_InvalidSocket(t *testing.T) {
 	injector := NewEKCertInjector("/nonexistent/socket.sock", nil)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, _, err := injector.CheckEKCertificateExists(ctx, EKAlgorithmRSA)
 	if err == nil {
 		t.Error("CheckEKCertificateExists should fail for nonexistent socket")
@@ -3859,7 +3896,7 @@ func TestService_Unseal_NilTPMOps(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	// Create valid JSON for sealed data structure
 	sealedJSON := []byte(`{"public_blob":"","private_blob":"","pcr_selection":null}`)
 	_, err = service.Unseal(ctx, bundleID, sealedJSON, "")
@@ -3915,6 +3952,7 @@ func TestService_Start_UsesEKAlgorithmFromBundle(t *testing.T) {
 	// Create manifest with specific EK algorithm
 	manifest := &Manifest{
 		Version:     ManifestVersion,
+		TenantID:    testTenant,
 		ID:          bundleID,
 		Mode:        BundleModePreAssigned,
 		CreatedAt:   time.Now(),
@@ -3923,13 +3961,13 @@ func TestService_Start_UsesEKAlgorithmFromBundle(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
-	err = service.Start(ctx, bundleID)
+	ctx := tenantCtx()
+	_, err = service.Start(ctx, bundleID)
 	if err == nil {
 		// Host has a working swtpm: Start succeeded, proving the bundle was
 		// found and its manifest (including the EK algorithm) was loaded.
 		// Stop the instance so the test leaves no running swtpm behind.
-		if stopErr := service.Stop(ctx, bundleID); stopErr != nil {
+		if _, stopErr := service.Stop(ctx, bundleID); stopErr != nil {
 			t.Errorf("Stop after successful Start failed: %v", stopErr)
 		}
 		return
@@ -4065,7 +4103,7 @@ func TestService_DeleteTemplate_NotFound_More(t *testing.T) {
 		t.Fatalf("NewService failed: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	err = service.DeleteTemplate(ctx, "nonexistent-template")
 	if err == nil {
 		t.Error("DeleteTemplate should fail for nonexistent template")
@@ -4093,6 +4131,7 @@ func TestService_ListBundles_FilterByTemplateMode(t *testing.T) {
 	os.MkdirAll(bundlePath1, 0700)
 	manifest1 := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "template-bundle",
 		Mode:      BundleModeTemplate,
 		CreatedAt: time.Now(),
@@ -4104,6 +4143,7 @@ func TestService_ListBundles_FilterByTemplateMode(t *testing.T) {
 	os.MkdirAll(bundlePath2, 0700)
 	manifest2 := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        "preassigned-bundle",
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -4111,7 +4151,7 @@ func TestService_ListBundles_FilterByTemplateMode(t *testing.T) {
 	manifestData2, _ := json.Marshal(manifest2)
 	os.WriteFile(filepath.Join(bundlePath2, "manifest.json"), manifestData2, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 
 	// Filter by template mode
 	result, err := service.ListBundles(ctx, &ListOptions{Mode: BundleModeTemplate})
@@ -4150,7 +4190,7 @@ func TestService_CloneTemplate_EmptyHostname(t *testing.T) {
 
 	// Create a template
 	templateID := "clone-empty-hostname"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
 	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
 	os.WriteFile(filepath.Join(templatePath, "tpm", "tpm2-00.permall"), []byte("state"), 0600)
@@ -4158,6 +4198,7 @@ func TestService_CloneTemplate_EmptyHostname(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:     ManifestVersion,
+		TenantID:    testTenant,
 		ID:          templateID,
 		Mode:        BundleModeTemplate,
 		CreatedAt:   time.Now(),
@@ -4166,7 +4207,7 @@ func TestService_CloneTemplate_EmptyHostname(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err = service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "", // Empty hostname
@@ -4194,6 +4235,7 @@ func TestService_GetBundle_WithEKCertInfo(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -4209,7 +4251,7 @@ func TestService_GetBundle_WithEKCertInfo(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.GetBundle(ctx, bundleID)
 	if err != nil {
 		t.Fatalf("GetBundle failed: %v", err)
@@ -4254,15 +4296,17 @@ func TestService_ListTemplates_NonDirectoryEntry(t *testing.T) {
 	}
 
 	// Create a file in the templates directory (should be skipped)
-	templatesDir := config.TemplatesDir()
+	templatesDir := filepath.Join(config.TemplatesDir(), testTenant)
+	os.MkdirAll(templatesDir, 0700)
 	os.WriteFile(filepath.Join(templatesDir, "not-a-directory.txt"), []byte("content"), 0644)
 
 	// Create a valid template
 	templateID := "valid-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(templatePath, 0700)
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        templateID,
 		Mode:      BundleModeTemplate,
 		CreatedAt: time.Now(),
@@ -4270,7 +4314,7 @@ func TestService_ListTemplates_NonDirectoryEntry(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	templates, err := service.ListTemplates(ctx)
 	if err != nil {
 		t.Fatalf("ListTemplates failed: %v", err)
@@ -4302,6 +4346,7 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 	// Create a manifest with empty EKAlgorithm - should default to RSA
 	manifest := &Manifest{
 		Version:   ManifestVersion,
+		TenantID:  testTenant,
 		ID:        bundleID,
 		Mode:      BundleModePreAssigned,
 		CreatedAt: time.Now(),
@@ -4310,8 +4355,8 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
-	err = service.Start(ctx, bundleID)
+	ctx := tenantCtx()
+	_, err = service.Start(ctx, bundleID)
 	// Will fail at some point (swtpm connection, etc.) but should have loaded manifest
 	if err == nil {
 		// If swtpm is installed, it might actually succeed up to some point
@@ -4340,7 +4385,7 @@ func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 	useSeededSWTPM(t, service)
 
 	templateID := "clone-sb-template"
-	templatePath := config.TemplatePath(templateID)
+	templatePath := config.TemplatePath(testTenant, templateID)
 	os.MkdirAll(filepath.Join(templatePath, "tpm"), 0700)
 	os.MkdirAll(filepath.Join(templatePath, "ovmf"), 0700)
 	os.MkdirAll(filepath.Join(templatePath, "secure-boot-keys"), 0700)
@@ -4358,6 +4403,7 @@ func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 
 	manifest := &Manifest{
 		Version:           ManifestVersion,
+		TenantID:          testTenant,
 		ID:                templateID,
 		Mode:              BundleModeTemplate,
 		CreatedAt:         time.Now(),
@@ -4372,7 +4418,7 @@ func TestService_CloneTemplate_WithSecureBootKeys(t *testing.T) {
 	manifestData, _ := json.Marshal(manifest)
 	os.WriteFile(filepath.Join(templatePath, "manifest.json"), manifestData, 0600)
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	bundle, err := service.CloneTemplate(ctx, &CloneOptions{
 		TemplateID: templateID,
 		Hostname:   "cloned-host",
@@ -4465,7 +4511,7 @@ func TestArchiver_Import_WithMissingManifest(t *testing.T) {
 	f, _ := os.Open(tmpFile.Name())
 	defer f.Close()
 
-	ctx := context.Background()
+	ctx := tenantCtx()
 	_, err := archiver.Import(ctx, f)
 	if err == nil {
 		t.Error("Import should fail for archive without manifest")

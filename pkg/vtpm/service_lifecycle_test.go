@@ -1,7 +1,6 @@
 package vtpm
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -11,17 +10,18 @@ import (
 )
 
 func TestCoverage964_ServiceStop(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantCtx()
 	service, _ := newServiceWithInstance(t, "bundle-964")
 
-	err := service.Stop(ctx, "bundle-964")
+	_, err := service.Stop(ctx, "bundle-964")
 
 	var stopFailed ErrVTPMStopFailed
 	require.True(t, errors.As(err, &stopFailed), "got %v", err)
 	require.Equal(t, "bundle-964", stopFailed.BundleID)
 	require.ErrorIs(t, err, swtpm.ErrNotRunning)
 
-	err = service.Stop(ctx, "missing")
+	writeBundleManifest(t, service.config, "stopped-964")
+	_, err = service.Stop(ctx, "stopped-964")
 	var notRunning ErrVTPMNotRunning
 	require.True(t, errors.As(err, &notRunning), "got %v", err)
 }
@@ -39,26 +39,26 @@ func TestCoverage964_ServiceStartErrors(t *testing.T) {
 	// An empty PATH makes the swtpm binary lookup fail the same way on
 	// every host, without starting any process.
 	t.Setenv("PATH", t.TempDir())
-	ctx := context.Background()
+	ctx := tenantCtx()
 	cfg := createTestConfig(t)
 	service, err := NewService(cfg, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 	writeBundleManifest(t, cfg, "start-964")
 
-	err = service.Start(ctx, "start-964")
+	_, err = service.Start(ctx, "start-964")
 	var startErr ErrVTPMStartFailed
 	require.ErrorAs(t, err, &startErr)
 	require.Equal(t, "start-964", startErr.BundleID)
 	require.ErrorIs(t, err, swtpm.ErrSWTPMNotInstalled)
 	require.False(t, service.IsRunning("start-964"))
 
-	err = service.Start(ctx, "absent-964")
+	_, err = service.Start(ctx, "absent-964")
 	require.ErrorAs(t, err, &ErrBundleNotFound{})
 
 	service.mu.Lock()
 	service.instances["start-964"] = &runningInstance{swtpm: &swtpm.SWTPM{}}
 	service.mu.Unlock()
-	err = service.Start(ctx, "start-964")
+	_, err = service.Start(ctx, "start-964")
 	require.Equal(t, ErrVTPMAlreadyRunning{BundleID: "start-964"}, err)
 }
 
@@ -66,7 +66,7 @@ func TestCoverage964_DeleteRunningBundle(t *testing.T) {
 	service, _ := newServiceWithInstance(t, "del-964")
 	writeBundleManifest(t, service.config, "del-964")
 
-	require.NoError(t, service.DeleteBundle(context.Background(), "del-964"))
+	require.NoError(t, service.DeleteBundle(tenantCtx(), "del-964"))
 
 	require.False(t, service.IsRunning("del-964"))
 	require.NoDirExists(t, service.config.BundlePath("del-964"))

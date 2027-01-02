@@ -150,7 +150,7 @@ func (m *bridgesMockVTPMService) GetBundle(ctx context.Context, id string) (*vtp
 		return nil, vtpm.ErrBundleNotFound{ID: id}
 	}
 	if bundle, ok := m.bundles[id]; ok {
-		return bundle, nil
+		return withMockRuntime(m, bundle), nil
 	}
 	return nil, vtpm.ErrBundleNotFound{ID: id}
 }
@@ -169,7 +169,7 @@ func (m *bridgesMockVTPMService) DeleteBundle(ctx context.Context, id string) er
 func (m *bridgesMockVTPMService) ListBundles(ctx context.Context, opts *vtpm.ListOptions) ([]*vtpm.Bundle, error) {
 	bundles := make([]*vtpm.Bundle, 0, len(m.bundles))
 	for _, b := range m.bundles {
-		bundles = append(bundles, b)
+		bundles = append(bundles, withMockRuntime(m, b))
 	}
 	return bundles, nil
 }
@@ -218,12 +218,16 @@ func (m *bridgesMockVTPMService) GetNVRAMPath(id string) string {
 	return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 }
 
-func (m *bridgesMockVTPMService) Start(ctx context.Context, bundleID string) error {
-	return nil
+func (m *bridgesMockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
 }
 
-func (m *bridgesMockVTPMService) Stop(ctx context.Context, bundleID string) error {
-	return nil
+func (m *bridgesMockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	return mockRuntime(m, bundleID), nil
+}
+
+func (m *bridgesMockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	return mockRuntime(m, bundleID), nil
 }
 
 func (m *bridgesMockVTPMService) IsRunning(bundleID string) bool {

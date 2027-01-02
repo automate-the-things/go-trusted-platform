@@ -26,6 +26,9 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
 
@@ -290,9 +293,8 @@ type VTPMServiceInterface interface {
 	ValidateBundle(ctx context.Context, id string) error
 
 	// Runtime operations
-	Start(ctx context.Context, bundleID string) error
-	Stop(ctx context.Context, bundleID string) error
-	IsRunning(bundleID string) bool
+	Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error)
+	Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error)
 
 	// TPM operations
 	Quote(ctx context.Context, bundleID string, nonce []byte, pcrs []int) (*vtpm.QuoteResult, error)
@@ -304,11 +306,6 @@ type VTPMServiceInterface interface {
 	// Export/Import operations
 	ExportBundle(ctx context.Context, id string, w io.Writer) error
 	ImportBundle(ctx context.Context, r io.Reader) (*vtpm.Bundle, error)
-
-	// Path operations
-	GetBundlePath(id string) string
-	GetTPMSocketPath(id string) string
-	GetNVRAMPath(id string) string
 }
 
 // =============================================================================
@@ -535,7 +532,8 @@ func (h *VTPMHandlers) handleStartBundle(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := h.service.Start(ctx, bundleID); err != nil {
+	runtime, err := h.service.Start(ctx, bundleID)
+	if err != nil {
 		h.logger.Error("Failed to start vTPM", "error", err, "id", bundleID)
 		h.writeVTPMError(w, "start", err)
 		return
@@ -548,8 +546,8 @@ func (h *VTPMHandlers) handleStartBundle(w http.ResponseWriter, r *http.Request)
 			Success:  true,
 			Message:  "vTPM started successfully",
 		},
-		Running:    h.service.IsRunning(bundleID),
-		SocketPath: h.service.GetTPMSocketPath(bundleID),
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 	}
 
 	h.logger.Info("vTPM started", "id", bundleID)
@@ -572,7 +570,7 @@ func (h *VTPMHandlers) handleStopBundle(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := h.service.Stop(ctx, bundleID); err != nil {
+	if _, err := h.service.Stop(ctx, bundleID); err != nil {
 		h.logger.Error("Failed to stop vTPM", "error", err, "id", bundleID)
 		h.writeVTPMError(w, "stop", err)
 		return
@@ -603,21 +601,21 @@ func (h *VTPMHandlers) handleGetBundleState(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if _, err := h.service.GetBundle(r.Context(), bundleID); err != nil {
+	bundle, err := h.service.GetBundle(r.Context(), bundleID)
+	if err != nil {
 		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
 		h.writeVTPMError(w, "get", err)
 		return
 	}
 
-	running := h.service.IsRunning(bundleID)
 	socketPath := ""
-	if running {
-		socketPath = h.service.GetTPMSocketPath(bundleID)
+	if bundle.Runtime.Running {
+		socketPath = bundle.Runtime.SocketPath
 	}
 
 	resp := BundleStateResponse{
 		ID:         bundleID,
-		Running:    running,
+		Running:    bundle.Runtime.Running,
 		SocketPath: socketPath,
 		Timestamp:  time.Now().UTC(),
 	}
@@ -685,10 +683,15 @@ func (h *VTPMHandlers) handleGetBundlePath(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	path := h.service.GetBundlePath(bundleID)
+	bundle, err := h.service.GetBundle(r.Context(), bundleID)
+	if err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
+		return
+	}
 
 	resp := PathResponse{
-		Path: path,
+		Path: bundle.Runtime.BundlePath,
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)
@@ -708,10 +711,15 @@ func (h *VTPMHandlers) handleGetTPMSocketPath(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	path := h.service.GetTPMSocketPath(bundleID)
+	bundle, err := h.service.GetBundle(r.Context(), bundleID)
+	if err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
+		return
+	}
 
 	resp := PathResponse{
-		Path: path,
+		Path: bundle.Runtime.SocketPath,
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)
@@ -731,10 +739,15 @@ func (h *VTPMHandlers) handleGetNVRAMPath(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	path := h.service.GetNVRAMPath(bundleID)
+	bundle, err := h.service.GetBundle(r.Context(), bundleID)
+	if err != nil {
+		h.logger.Error("Failed to get vTPM bundle", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "get", err)
+		return
+	}
 
 	resp := PathResponse{
-		Path: path,
+		Path: bundle.Runtime.NVRAMPath,
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)
@@ -1404,11 +1417,9 @@ func (h *VTPMHandlers) bundleToResponse(bundle *vtpm.Bundle) BundleResponse {
 		}
 	}
 
-	if h.service != nil {
-		resp.Running = h.service.IsRunning(bundle.ID)
-		if resp.Running {
-			resp.SocketPath = h.service.GetTPMSocketPath(bundle.ID)
-		}
+	resp.Running = bundle.Runtime.Running
+	if resp.Running {
+		resp.SocketPath = bundle.Runtime.SocketPath
 	}
 
 	return resp
@@ -1443,9 +1454,22 @@ func (h *VTPMHandlers) writeError(w http.ResponseWriter, status int, err error) 
 	})
 }
 
+// isVTPMTenantRefusal reports whether err refuses a call because of its tenant:
+// one of the service's tenant errors, or the PermissionDenied with which the
+// daemon refuses a caller before the service.
+func isVTPMTenantRefusal(err error) bool {
+	var noTenant vtpm.ErrTenantRequired
+	var otherTenants vtpm.ErrOtherTenantsPackage
+	if errors.As(err, &noTenant) || errors.As(err, &otherTenants) {
+		return true
+	}
+	var refused interface{ GRPCStatus() *status.Status }
+	return errors.As(err, &refused) && refused.GRPCStatus().Code() == codes.PermissionDenied
+}
+
 // writeVTPMError maps vTPM errors to appropriate HTTP status codes.
 func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, err error) {
-	var status int
+	var httpStatus int
 
 	var bundleUnreadable vtpm.ErrBundleUnreadable
 	var bundleNotFound vtpm.ErrBundleNotFound
@@ -1464,42 +1488,44 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 
 	switch {
+	case isVTPMTenantRefusal(err):
+		httpStatus = http.StatusForbidden
 	// Before the invalid manifest, which can be the cause of this error.
 	case errors.As(err, &bundleUnreadable):
-		status = http.StatusInternalServerError
+		httpStatus = http.StatusInternalServerError
 	case errors.As(err, &bundleNotFound):
-		status = http.StatusNotFound
+		httpStatus = http.StatusNotFound
 	case errors.As(err, &bundleExists):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &templateNotFound):
-		status = http.StatusNotFound
+		httpStatus = http.StatusNotFound
 	case errors.As(err, &templateExists):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &invalidConfig):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidEKAlgorithm):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidManifest):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &unsupportedVersion):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &vtpmNotRunning):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &vtpmAlreadyRunning):
-		status = http.StatusConflict
+		httpStatus = http.StatusConflict
 	case errors.As(err, &invalidNonce):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &invalidPCR):
-		status = http.StatusBadRequest
+		httpStatus = http.StatusBadRequest
 	case errors.As(err, &checksumMismatch):
-		status = http.StatusUnprocessableEntity
+		httpStatus = http.StatusUnprocessableEntity
 	case errors.As(err, &caUnavailable):
-		status = http.StatusServiceUnavailable
+		httpStatus = http.StatusServiceUnavailable
 	default:
-		status = http.StatusInternalServerError
+		httpStatus = http.StatusInternalServerError
 	}
 
-	h.writeError(w, status, ErrVTPMOperationFailed{
+	h.writeError(w, httpStatus, ErrVTPMOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})

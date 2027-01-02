@@ -1,6 +1,6 @@
 # Virtual TPM — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2027-01-01
 > Working with virtual TPMs, in the order you do it. Internals are in
 > [engineering.md](engineering.md).
 
@@ -30,6 +30,10 @@ for bundles you manage yourself.
 `vtpm clone --template <id> --hostname <host>` turns a template into a bundle.
 The errors are separate per noun, so "template not found" and "bundle not found"
 tell you which one you named wrong.
+
+Templates and bundles belong to the tenant of the user that makes them. You see
+and use those of your own tenant only. On the host itself, over the Unix socket,
+the operator works in the system tenant.
 
 ---
 
@@ -197,7 +201,8 @@ platformctl vtpm import ./web-01-tpm.tar.gz
 Stop the vTPM before you export it. An export of a running vTPM succeeds, but
 the archive can hold an older TPM state than the one in use. The import keeps the
 bundle id and is refused if that id already exists on the target. The archive may
-be at most 256 MiB, both as a file and unpacked.
+be at most 256 MiB, both as a file and unpacked. The user that imports it must
+belong to the tenant that the bundle belongs to.
 
 `vtpm export` refuses to replace an existing file. With `--overwrite` it replaces
 the file and keeps its owner, group and mode. An export that
@@ -214,6 +219,9 @@ does not fit in a single message.
 ---
 
 ## Troubleshooting
+
+**"Bundle not found" for a bundle that is there.**
+The bundle belongs to another tenant than your user. Use a user of that tenant.
 
 **A runtime operation says the vTPM is not running.**
 The swtpm daemon is not running for that bundle. `vtpm start --bundle-id ...`.

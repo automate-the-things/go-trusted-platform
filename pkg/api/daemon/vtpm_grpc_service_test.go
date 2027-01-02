@@ -69,7 +69,11 @@ func (m *mockVTPMService) CreateBundle(ctx context.Context, opts *vtpm.CreateBun
 
 func (m *mockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundle, error) {
 	if m.getBundleFunc != nil {
-		return m.getBundleFunc(ctx, id)
+		bundle, err := m.getBundleFunc(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return withMockRuntime(m, bundle), nil
 	}
 	return nil, errors.New("not implemented")
 }
@@ -165,18 +169,28 @@ func (m *mockVTPMService) GetNVRAMPath(id string) string {
 	return ""
 }
 
-func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
-	if m.startFunc != nil {
-		return m.startFunc(ctx, bundleID)
-	}
-	return errors.New("not implemented")
+func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
 }
 
-func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) error {
-	if m.stopFunc != nil {
-		return m.stopFunc(ctx, bundleID)
+func (m *mockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	if m.startFunc != nil {
+		if err := m.startFunc(ctx, bundleID); err != nil {
+			return nil, err
+		}
+		return mockRuntime(m, bundleID), nil
 	}
-	return errors.New("not implemented")
+	return nil, errors.New("not implemented")
+}
+
+func (m *mockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
+	if m.stopFunc != nil {
+		if err := m.stopFunc(ctx, bundleID); err != nil {
+			return nil, err
+		}
+		return mockRuntime(m, bundleID), nil
+	}
+	return nil, errors.New("not implemented")
 }
 
 func (m *mockVTPMService) IsRunning(bundleID string) bool {
@@ -850,6 +864,9 @@ func TestVTPMServiceServer_ValidateBundle_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetBundlePath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getBundlePathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id
 		},
@@ -897,6 +914,9 @@ func TestVTPMServiceServer_GetBundlePath_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetTPMSocketPath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getTPMSocketPathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/swtpm.sock"
 		},
@@ -944,6 +964,9 @@ func TestVTPMServiceServer_GetTPMSocketPath_MissingID(t *testing.T) {
 
 func TestVTPMServiceServer_GetNVRAMPath_Success(t *testing.T) {
 	mock := &mockVTPMService{
+		getBundleFunc: func(_ context.Context, id string) (*vtpm.Bundle, error) {
+			return &vtpm.Bundle{ID: id}, nil
+		},
 		getNVRAMPathFunc: func(id string) string {
 			return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 		},

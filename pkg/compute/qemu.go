@@ -122,11 +122,19 @@ type tpmEmulator interface {
 
 // qemuInstance holds the VM instance and its metadata
 type qemuInstance struct {
-	vm                *qemu.VM
-	instance          *Instance
-	ovsNetwork        *qemu.OVSNetwork
-	swtpm             tpmEmulator
-	swtpmStarted      bool // started and not cleaned up since; under mu
+	vm           *qemu.VM
+	instance     *Instance
+	ovsNetwork   *qemu.OVSNetwork
+	swtpm        tpmEmulator
+	swtpmStarted bool // started and not cleaned up since; under mu
+	// binding is the tenant that created the machine and the vTPM bundle it
+	// was created with. It is set before the machine is published and never
+	// changes. A machine without a recorded tenant is attested for nobody.
+	binding vtpm.BundleBinding
+	// endHold gives the bundle of binding back. It is set while the machine
+	// keeps that bundle in place: from a start until its emulator is cleaned
+	// up. Under mu.
+	endHold           func()
 	mu                sync.Mutex
 	run               *qemuRun
 	networkAttached   bool
@@ -146,14 +154,19 @@ type qemuInstance struct {
 // it. QEMU ends its swtpm when it quits, so an emulator that no longer runs is
 // stopped too: Stop copies its state back and lets it start again. An emulator
 // that was never started is left alone, and one with nothing to stop is no error.
+// The bundle is given back once its newest state is in it, so a failed call
+// keeps it for the next one. The caller holds mu.
 func (i *qemuInstance) stopEmulator() error {
-	if i.swtpm == nil || (!i.swtpmStarted && !i.swtpm.IsRunning()) {
-		return nil
+	if i.swtpm != nil && (i.swtpmStarted || i.swtpm.IsRunning()) {
+		if err := i.swtpm.Stop(); err != nil && !errors.Is(err, swtpm.ErrNotRunning) {
+			return err
+		}
+		i.swtpmStarted = false
 	}
-	if err := i.swtpm.Stop(); err != nil && !errors.Is(err, swtpm.ErrNotRunning) {
-		return err
+	if i.endHold != nil {
+		i.endHold()
+		i.endHold = nil
 	}
-	i.swtpmStarted = false
 	return nil
 }
 
@@ -277,18 +290,20 @@ func (o *QEMUOrchestrator) requireVTPMGenerator(profile *entities.DeviceProfile)
 }
 
 // provisionVTPM sources the VM's swtpm through the vTPM Generator facade,
-// returning the swtpm handle, its socket path, and the bundle ID.
+// returning the swtpm handle, its socket path, and the binding that names the
+// bundle.
 //
 // With a generator wired it resolves an existing profile-bound bundle
 // (prestaged via `platformctl vtpm create` / config-delivery EK prestaging)
 // or mints one for the profile (CA-issued EK when a CA is configured, plus
 // Secure Boot enrollment when requested). CreateWithSpec has already refused
-// a TPM VM without a generator (requireVTPMGenerator).
-func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.DeviceProfile, cfg *InstanceConfig) (tpmEmulator, string, string, error) {
+// a TPM VM without a generator (requireVTPMGenerator). A profile without an ID
+// has no bundle to resolve, so each such VM gets a bundle of its own.
+func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.DeviceProfile, cfg *InstanceConfig) (tpmEmulator, string, vtpm.BundleBinding, error) {
 	inst, err := o.vtpmGenerator.GetByProfile(ctx, profile.ID)
 	if err != nil {
 		if _, ok := err.(vtpm.ErrProfileNotAssociated); !ok {
-			return nil, "", "", &WrappedError{Msg: "failed to look up vTPM bundle for profile", Err: err}
+			return nil, "", vtpm.BundleBinding{}, &WrappedError{Msg: "failed to look up vTPM bundle for profile", Err: err}
 		}
 		inst, err = o.vtpmGenerator.GenerateForProfile(ctx, profile, &vtpm.GenerateOptions{
 			Hostname:          profile.Name,
@@ -299,16 +314,32 @@ func (o *QEMUOrchestrator) provisionVTPM(ctx context.Context, profile *entities.
 				inst, err = o.vtpmGenerator.GetByProfile(ctx, profile.ID)
 			}
 			if err != nil {
-				return nil, "", "", &WrappedError{Msg: "failed to generate vTPM bundle for profile", Err: err}
+				return nil, "", vtpm.BundleBinding{}, &WrappedError{Msg: "failed to generate vTPM bundle for profile", Err: err}
 			}
 		}
 	}
 
 	tpm, err := o.swtpmForBundle(ctx, inst)
 	if err != nil {
-		return nil, "", "", err
+		o.removeUnnamedBundle(ctx, profile, inst.ID)
+		return nil, "", vtpm.BundleBinding{}, err
 	}
-	return tpm, inst.SocketPath, inst.ID, nil
+	binding := inst.Binding
+	binding.BundleID = inst.ID
+	return tpm, inst.SocketPath, binding, nil
+}
+
+// removeUnnamedBundle removes the bundle of a create that failed when the
+// create named no device profile: nothing would ever find that bundle again.
+// The bundle of a profile stays for the next create. The removal goes on when
+// the caller's context has ended.
+func (o *QEMUOrchestrator) removeUnnamedBundle(ctx context.Context, profile *entities.DeviceProfile, bundleID string) {
+	if profile.ID != 0 || bundleID == "" {
+		return
+	}
+	if err := o.vtpmGenerator.Delete(context.WithoutCancel(ctx), bundleID); err != nil {
+		o.logger.Warnf("failed to remove the vTPM bundle %s of a refused instance: %v", bundleID, err)
+	}
 }
 
 // swtpmForBundle opens an swtpm bound to an existing bundle's TPM state dir and
@@ -446,15 +477,35 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// here; the socket/NVRAM plumbing that boots the VM below is unchanged.
 	var tpm tpmEmulator
 	var tpmSocket string
-	var bundleID string
+	var binding vtpm.BundleBinding
 	if instanceConfig.TPMEnabled {
 		var err error
-		tpm, tpmSocket, bundleID, err = o.provisionVTPM(ctx, profile, instanceConfig)
+		tpm, tpmSocket, binding, err = o.provisionVTPM(ctx, profile, instanceConfig)
 		if err != nil {
-			o.lifecycle.SetState(instanceID, StateError)
+			// The caller gets no instance ID to delete, so the work directory,
+			// which is still empty, and the lifecycle entry go with the refusal.
+			if rmErr := os.Remove(instanceConfig.WorkDir); rmErr != nil {
+				o.logger.Warnf("failed to remove the work directory of refused instance %s: %v", instanceID, rmErr)
+			}
+			if delErr := o.lifecycle.DeleteInstance(instanceID); delErr != nil {
+				o.logger.Warnf("failed to remove the lifecycle entry of refused instance %s: %v", instanceID, delErr)
+			}
 			return nil, err
 		}
-		o.logger.Infof("Provisioned vTPM for instance %s (socket: %s, bundle: %s)", instanceID, tpmSocket, bundleID)
+		defer func() {
+			if !created {
+				o.removeUnnamedBundle(ctx, profile, binding.BundleID)
+			}
+		}()
+		o.logger.Infof("Provisioned vTPM for instance %s (socket: %s, bundle: %s)", instanceID, tpmSocket, binding.BundleID)
+	} else if o.vtpmGenerator != nil {
+		// A machine without a TPM has a tenant too. One that cannot be named
+		// does not stop the create: the machine answers nobody's attestation.
+		tenant, err := o.vtpmGenerator.CallerTenant(ctx)
+		if err != nil {
+			o.logger.Warnf("No tenant is recorded for instance %s: %v", instanceID, err)
+		}
+		binding.TenantID = tenant
 	}
 
 	// Create QEMU configuration
@@ -509,8 +560,8 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	if tpmSocket != "" {
 		instance.Metadata["tpm_socket"] = tpmSocket
 	}
-	if bundleID != "" {
-		instance.Metadata["vtpm_bundle_id"] = bundleID
+	if binding.BundleID != "" {
+		instance.Metadata["vtpm_bundle_id"] = binding.BundleID
 	}
 
 	// Store instance
@@ -518,6 +569,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		vm:       vm,
 		instance: instance,
 		swtpm:    tpm,
+		binding:  binding,
 	}
 
 	// Update state to stopped
@@ -569,9 +621,29 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 	}
 
 	// The last run's TPM state may still have to be copied back. While that
-	// fails the machine stays stopped, so the start can be repeated.
+	// fails the machine stays stopped and keeps its bundle, so the start can
+	// be repeated.
 	if err := qemuInst.stopEmulator(); err != nil {
 		return &WrappedError{Msg: "failed to clean up after the last run of swtpm", Err: err}
+	}
+
+	// A machine runs only on the bundle it was created with, which stays in
+	// place until the emulator of this run is cleaned up (stopEmulator). A
+	// refused start opens nothing and leaves the machine stopped. A machine
+	// that records no tenant cannot be compared: it starts, and is attested
+	// for nobody.
+	if binding := qemuInst.binding; binding.TenantID != "" && binding.BundleID != "" {
+		release, err := o.holdBundle(ctx, binding)
+		if err != nil {
+			return err
+		}
+		qemuInst.endHold = release
+		defer func() {
+			// No emulator ran: there is nothing to clean up later.
+			if !qemuInst.swtpmStarted {
+				_ = qemuInst.stopEmulator()
+			}
+		}()
 	}
 
 	// Every interface has its port before QEMU opens it. A port that cannot
@@ -616,7 +688,9 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 
 		// Wait for socket to be ready
 		if err := qemuInst.swtpm.WaitForSocket(5 * time.Second); err != nil {
-			qemuInst.swtpm.Stop()
+			if stopErr := qemuInst.stopEmulator(); stopErr != nil {
+				o.logger.Warnf("Failed to stop swtpm of instance %s whose socket was not ready: %v", instanceID, stopErr)
+			}
 			o.lifecycle.SetState(instanceID, StateError)
 			qemuInst.instance.State = StateError
 			qemuInst.instance.UpdatedAt = time.Now()
@@ -654,10 +728,8 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 			o.warnVMLog(instanceID)(logErr)
 		}
 		// Cleanup swtpm on failure
-		if qemuInst.swtpm != nil {
-			if stopErr := qemuInst.swtpm.Stop(); stopErr != nil {
-				o.logger.Warnf("Failed to stop swtpm after VM start failure: %v", stopErr)
-			}
+		if stopErr := qemuInst.stopEmulator(); stopErr != nil {
+			o.logger.Warnf("Failed to stop swtpm after VM start failure: %v", stopErr)
 		}
 		o.lifecycle.SetState(instanceID, StateError)
 		qemuInst.instance.State = StateError

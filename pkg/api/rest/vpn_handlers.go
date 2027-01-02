@@ -20,7 +20,6 @@ import (
 	"net/http"
 
 	"github.com/gorilla/mux"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -125,9 +124,7 @@ func (h *VPNHandlers) RegisterRoutes(router *mux.Router) {
 // into the request context, so the VPN service's tenant rule holds a
 // tenant-bound REST caller to its own tenant, as on gRPC (#2411).
 func (h *VPNHandlers) route(scope string, fn http.HandlerFunc) http.HandlerFunc {
-	return h.guard.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
-		fn(w, r.WithContext(grpcapi.ContextWithAuthorizedContext(r.Context(), caller)))
-	})
+	return h.guard.requireBound(scope, fn)
 }
 
 // vpnRequestTenant is the tenant the two VPN list calls (ListPeers and
