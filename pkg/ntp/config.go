@@ -28,6 +28,7 @@ package ntp
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -222,6 +223,39 @@ type RTCConfig struct {
 	// synchronized, so the next cold boot starts from a sane time even
 	// before the network is up.
 	WriteBack bool `yaml:"write-back" json:"write_back" mapstructure:"write-back"`
+}
+
+// Clone returns a copy of c that shares no section and no list with it. The
+// clone of a nil Config is nil.
+func (c *Config) Clone() *Config {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	if c.Consume != nil {
+		consume := *c.Consume
+		consume.Upstream = slices.Clone(consume.Upstream)
+		if consume.StartupGate != nil {
+			gate := *consume.StartupGate
+			consume.StartupGate = &gate
+		}
+		out.Consume = &consume
+	}
+	if c.Serve != nil {
+		serve := *c.Serve
+		serve.ListenNetworks = slices.Clone(serve.ListenNetworks)
+		if serve.NTS != nil {
+			nts := *serve.NTS
+			nts.ServerNames = slices.Clone(nts.ServerNames)
+			serve.NTS = &nts
+		}
+		out.Serve = &serve
+	}
+	if c.RTC != nil {
+		rtc := *c.RTC
+		out.RTC = &rtc
+	}
+	return &out
 }
 
 // Active reports whether platformd should manage chrony at all.

@@ -111,6 +111,57 @@ func TestCheckYAMLSection_Unknown(t *testing.T) {
 	require.True(t, errors.As(err, &wrapped))
 }
 
+// TestCheckYAMLSection_SelfMerge returns for mappings that merge
+// themselves or each other, and names each of their unknown keys once.
+func TestCheckYAMLSection_SelfMerge(t *testing.T) {
+	cases := []struct {
+		name, doc string
+		want      []UnknownKey
+	}{
+		{"itself", "net: &n\n  <<: *n\n  tag: t\n", nil},
+		{"itself with an unknown key", "net: &n\n  <<: *n\n  nope: 1\n", []UnknownKey{{Path: "net.nope", Line: 3}}},
+		{
+			"each other",
+			"net: &a\n  nope: 1\n  <<: &b\n    nada: 2\n    <<: *a\nother: *b\n",
+			[]UnknownKey{{Path: "net.nada", Line: 4}, {Path: "net.nope", Line: 2}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckYAMLSection([]byte(tc.doc), "net", &strictSection{})
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			var target *ErrUnknownConfigKeys
+			require.True(t, errors.As(err, &target), "got %v", err)
+			assert.Equal(t, tc.want, target.Keys)
+		})
+	}
+}
+
+// strictTree is a type that holds itself.
+type strictTree struct {
+	Children map[string]strictTree `yaml:"children"`
+}
+
+// TestCheckYAMLSection_SelfNesting returns for a mapping nested in itself.
+func TestCheckYAMLSection_SelfNesting(t *testing.T) {
+	require.NoError(t, CheckYAMLSection([]byte("tree: &n\n  children:\n    a: *n\n"), "tree", &strictTree{}))
+}
+
+// TestCheckYAMLSection_SharedMapping names the unknown key of a mapping
+// at every place that uses it.
+func TestCheckYAMLSection_SharedMapping(t *testing.T) {
+	err := CheckYAMLSection([]byte("net:\n  by-name:\n    a: &m {port: 1}\n    b: *m\n"), "net", &strictSection{})
+	var target *ErrUnknownConfigKeys
+	require.True(t, errors.As(err, &target), "got %v", err)
+	assert.Equal(t, []UnknownKey{
+		{Path: "net.by-name.a.port", Line: 3},
+		{Path: "net.by-name.b.port", Line: 3},
+	}, target.Keys)
+}
+
 func viperOf(t *testing.T, doc string) *viper.Viper {
 	t.Helper()
 	v := viper.New()

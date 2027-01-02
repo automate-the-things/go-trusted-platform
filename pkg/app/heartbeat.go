@@ -22,8 +22,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
@@ -84,21 +86,23 @@ const MinHeartbeatInterval = 10 * time.Second
 // itself). The reporter is deliberately fail-soft at runtime: a missing
 // IDevID certificate or an unreachable control plane logs and retries
 // on the next tick, because liveness reporting must never take a
-// working node down. The goroutine exits when ctx is cancelled.
+// working node down. The goroutine exits when ctx is cancelled. It keeps the
+// settings it was started with: a configuration reload does not reach it.
 func (app *App) StartDeviceHeartbeat(ctx context.Context) error {
 	// Idempotent across repeated Init attempts and config reloads: any
 	// running reporter is stopped FIRST — including when the section was
 	// removed or disabled, so turning heartbeat off actually turns it
 	// off — and at most one loop ever exists.
 	app.StopDeviceHeartbeat()
-	if !app.HeartbeatConfig.Active() {
+	settings := app.heartbeatSettings()
+	if !settings.Active() {
 		return nil
 	}
-	if app.ACMEConfig == nil || app.ACMEConfig.Client == nil || app.ACMEConfig.Client.DirectoryURL == "" {
+	if settings.directoryURL == "" {
 		app.Logger.Info("heartbeat: no ACME client configuration; reporter not started")
 		return nil
 	}
-	interval := app.HeartbeatConfig.Interval
+	interval := settings.Interval
 	if interval == 0 {
 		interval = DefaultHeartbeatInterval
 	}
@@ -108,13 +112,10 @@ func (app *App) StartDeviceHeartbeat(ctx context.Context) error {
 	// A half-configured file identity is an operator configuration bug:
 	// refuse startup now, exactly as the section contract promises,
 	// instead of leaving the loop to log the same failure every tick.
-	if (app.HeartbeatConfig.CertFile == "") != (app.HeartbeatConfig.KeyFile == "") {
-		return ErrHeartbeatIdentityIncomplete{
-			CertFile: app.HeartbeatConfig.CertFile,
-			KeyFile:  app.HeartbeatConfig.KeyFile,
-		}
+	if (settings.CertFile == "") != (settings.KeyFile == "") {
+		return ErrHeartbeatIdentityIncomplete{CertFile: settings.CertFile, KeyFile: settings.KeyFile}
 	}
-	serverURL, err := util.ExtractBaseURL(app.ACMEConfig.Client.DirectoryURL)
+	serverURL, err := util.ExtractBaseURL(settings.directoryURL)
 	if err != nil {
 		return &WrappedError{Msg: "heartbeat: failed to extract server URL from ACME directory", Err: err}
 	}
@@ -123,8 +124,57 @@ func (app *App) StartDeviceHeartbeat(ctx context.Context) error {
 	app.Logger.Info("device heartbeat reporter started",
 		slog.String("server", serverURL),
 		slog.Duration("interval", interval))
-	go app.runDeviceHeartbeat(runCtx, serverURL, interval)
+	ticks, stop := newHeartbeatTicker(interval)
+	go func() {
+		defer stop()
+		app.runDeviceHeartbeat(runCtx, settings, serverURL, ticks)
+	}()
 	return nil
+}
+
+// newHeartbeatTicker returns the channel that paces the reports and the
+// function that stops it; a test replaces it.
+var newHeartbeatTicker = func(interval time.Duration) (<-chan time.Time, func()) {
+	ticker := time.NewTicker(interval)
+	return ticker.C, ticker.Stop
+}
+
+// heartbeatSettings is what the reporter reads of the configuration. idevid
+// describes its TPM identity: the certificate and the key that signs are both
+// taken from it.
+type heartbeatSettings struct {
+	HeartbeatConfig
+	directoryURL string
+	idevid       *xkmssdk.IDevIDConfig
+}
+
+// heartbeatSettings copies the settings of the reporter at one moment. A
+// configuration reload writes into the App's own, so the reporter goroutine must
+// not read those.
+func (app *App) heartbeatSettings() heartbeatSettings {
+	var settings heartbeatSettings
+	config.ReadLive(func() {
+		if app.HeartbeatConfig != nil {
+			settings.HeartbeatConfig = *app.HeartbeatConfig
+		}
+		if app.ACMEConfig != nil && app.ACMEConfig.Client != nil {
+			settings.directoryURL = app.ACMEConfig.Client.DirectoryURL
+		}
+		if app.TPMConfig.IDevID == nil {
+			return
+		}
+		idevid := *app.TPMConfig.IDevID
+		if idevid.ECCConfig != nil {
+			ecc := *idevid.ECCConfig
+			idevid.ECCConfig = &ecc
+		}
+		if idevid.RSAConfig != nil {
+			rsa := *idevid.RSAConfig
+			idevid.RSAConfig = &rsa
+		}
+		settings.idevid = &idevid
+	})
+	return settings
 }
 
 // StopDeviceHeartbeat cancels the running reporter, if any.
@@ -138,10 +188,9 @@ func (app *App) StopDeviceHeartbeat() {
 // runDeviceHeartbeat is the reporter loop. The provisioning client is
 // built lazily on the first tick where the IDevID identity is available
 // and then reused; a failed report drops the client so the next tick
-// rebuilds it (certificates rotate).
-func (app *App) runDeviceHeartbeat(ctx context.Context, serverURL string, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+// rebuilds it (certificates rotate). It reports on every value of ticks, with
+// the settings it was started with.
+func (app *App) runDeviceHeartbeat(ctx context.Context, settings heartbeatSettings, serverURL string, ticks <-chan time.Time) {
 	var client *provisioning.Client
 	for {
 		select {
@@ -150,10 +199,10 @@ func (app *App) runDeviceHeartbeat(ctx context.Context, serverURL string, interv
 				_ = client.Close()
 			}
 			return
-		case <-ticker.C:
+		case <-ticks:
 			if client == nil {
 				var err error
-				client, err = app.newHeartbeatClient(serverURL)
+				client, err = app.newHeartbeatClient(settings, serverURL)
 				if err != nil {
 					app.Logger.Debugf("heartbeat: client not ready: %v", err)
 					continue
@@ -192,13 +241,18 @@ func (s certSigner) Public() crypto.PublicKey {
 // reporting idevidPub as its public half. Heartbeat and the diskless
 // per-boot fetch and delivery all authenticate with it.
 func (app *App) idevidSigner(idevidPub crypto.PublicKey) (crypto.Signer, error) {
+	return app.idevidSignerFor(app.TPMConfig.IDevID, idevidPub)
+}
+
+// idevidSignerFor is idevidSigner for the IDevID key that idevid describes.
+func (app *App) idevidSignerFor(idevid *xkmssdk.IDevIDConfig, idevidPub crypto.PublicKey) (crypto.Signer, error) {
 	// Build the IDevID key attributes from the platform configuration —
 	// the same constructor the enrollment flow signs with. The TPM's
 	// steady-state IDevIDAttributes() accessor rebuilds attributes from
 	// the persistent handle alone and cannot sign (observed live:
 	// "invalid parent key attributes", then a blob lookup for a
 	// TPM-persistent key).
-	if app.TPM == nil || app.TPMConfig.IDevID == nil || app.PlatformKS == nil {
+	if app.TPM == nil || idevid == nil || app.PlatformKS == nil {
 		return nil, provisioning.ErrMissingCertificate
 	}
 	if idevidPub == nil {
@@ -207,10 +261,13 @@ func (app *App) idevidSigner(idevidPub crypto.PublicKey) (crypto.Signer, error) 
 	// Retained as a precondition though the digest is no longer passed to
 	// the attribute builder (go-xkms #355): a TPM that cannot produce it
 	// cannot satisfy the IDevID key's policy either.
-	if _, policyErr := app.TPM.PlatformPolicyDigest(); policyErr != nil {
+	// The TPM reads its PCR settings from the live configuration for it.
+	var policyErr error
+	config.ReadLive(func() { _, policyErr = app.TPM.PlatformPolicyDigest() })
+	if policyErr != nil {
 		return nil, &WrappedError{Msg: "IDevID: platform policy digest unavailable", Err: policyErr}
 	}
-	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
+	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*idevid)
 	if err != nil {
 		return nil, &WrappedError{Msg: "IDevID: key attributes unavailable", Err: err}
 	}
@@ -238,7 +295,18 @@ func (app *App) newIDevIDClient(
 	idevidCert *x509.Certificate,
 	caPool *x509.CertPool,
 ) (*provisioning.Client, error) {
-	tpmSigner, err := app.idevidSigner(idevidCert.PublicKey)
+	return app.newIDevIDClientFor(app.TPMConfig.IDevID, serverURL, idevidCert, caPool)
+}
+
+// newIDevIDClientFor is newIDevIDClient for the IDevID key that idevid
+// describes.
+func (app *App) newIDevIDClientFor(
+	idevid *xkmssdk.IDevIDConfig,
+	serverURL string,
+	idevidCert *x509.Certificate,
+	caPool *x509.CertPool,
+) (*provisioning.Client, error) {
+	tpmSigner, err := app.idevidSignerFor(idevid, idevidCert.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -274,17 +342,47 @@ func (app *App) heartbeatServerPool(clientCert *x509.Certificate) (*x509.CertPoo
 	return caPool, nil
 }
 
+// idevidCertificateOf reads the certificate of the IDevID that idevid
+// describes: from the NV index it names, or from the certificate store when it
+// names none. TPM.IDevIDCertificate does the same for the live settings, which a
+// reload can change to those of another identity.
+func (app *App) idevidCertificateOf(idevid *xkmssdk.IDevIDConfig) (*x509.Certificate, error) {
+	if idevid == nil {
+		return nil, provisioning.ErrMissingCertificate
+	}
+	if idevid.CertHandle != 0 {
+		der, err := app.TPM.NVRead(&xkmssdk.KeyAttributes{
+			TPMAttributes: &xkmssdk.TPMAttributes{Handle: tpm2.TPMHandle(idevid.CertHandle)},
+		}, 0)
+		if err != nil {
+			return nil, err
+		}
+		return x509.ParseCertificate(der)
+	}
+	if app.TPMCertStore == nil {
+		return nil, ErrTPMCertStoreNotConfigured
+	}
+	attrs, err := xkmssdk.IDevIDAttributesFromConfig(*idevid)
+	if err != nil {
+		return nil, err
+	}
+	if attrs.Password != nil {
+		defer attrs.Password.Clear()
+	}
+	return app.TPMCertStore.Get(attrs)
+}
+
 // newHeartbeatClient assembles the mTLS provisioning client: a
 // file-based identity when the section configures one, otherwise the
 // node's TPM-backed IDevID, mirroring FetchProfileAndActivate.
-func (app *App) newHeartbeatClient(serverURL string) (*provisioning.Client, error) {
-	if app.HeartbeatConfig.CertFile != "" || app.HeartbeatConfig.KeyFile != "" {
-		return app.newFileHeartbeatClient(serverURL)
+func (app *App) newHeartbeatClient(settings heartbeatSettings, serverURL string) (*provisioning.Client, error) {
+	if settings.CertFile != "" || settings.KeyFile != "" {
+		return app.newFileHeartbeatClient(settings.HeartbeatConfig, serverURL)
 	}
 	if app.TPM == nil || app.CurrentCA() == nil || app.PlatformKS == nil {
 		return nil, provisioning.ErrMissingCertificate
 	}
-	idevidCert, err := app.TPM.IDevIDCertificate()
+	idevidCert, err := app.idevidCertificateOf(settings.idevid)
 	if err != nil {
 		return nil, &WrappedError{Msg: "heartbeat: IDevID certificate unavailable", Err: err}
 	}
@@ -292,14 +390,13 @@ func (app *App) newHeartbeatClient(serverURL string) (*provisioning.Client, erro
 	if err != nil {
 		return nil, err
 	}
-	return app.newIDevIDClient(serverURL, idevidCert, caPool)
+	return app.newIDevIDClientFor(settings.idevid, serverURL, idevidCert, caPool)
 }
 
 // newFileHeartbeatClient builds the reporter's mTLS client from the
 // configured certificate/key files. Both must be set — a half-configured
 // identity fails closed rather than silently falling back to the TPM.
-func (app *App) newFileHeartbeatClient(serverURL string) (*provisioning.Client, error) {
-	cfg := app.HeartbeatConfig
+func (app *App) newFileHeartbeatClient(cfg HeartbeatConfig, serverURL string) (*provisioning.Client, error) {
 	if cfg.CertFile == "" || cfg.KeyFile == "" {
 		return nil, ErrHeartbeatIdentityIncomplete{CertFile: cfg.CertFile, KeyFile: cfg.KeyFile}
 	}

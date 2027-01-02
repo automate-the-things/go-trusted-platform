@@ -34,6 +34,7 @@ import (
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
@@ -135,12 +136,13 @@ func (e *ErrNTSProvision) Unwrap() error { return e.Cause }
 // ProcessSecrets. No-op when NTP or NTS is not enabled or the URIs are not
 // KMS-managed; idempotent when the key already exists.
 func (app *App) ProvisionNTSKeys(ctx context.Context) error {
-	if app.NTPConfig == nil || !app.NTPConfig.Enabled ||
-		app.NTPConfig.Serve == nil || app.NTPConfig.Serve.NTS == nil ||
-		!app.NTPConfig.Serve.NTS.Enabled {
+	settings := app.ntpSettings()
+	if settings == nil || !settings.Enabled ||
+		settings.Serve == nil || settings.Serve.NTS == nil ||
+		!settings.Serve.NTS.Enabled {
 		return nil
 	}
-	nts := app.NTPConfig.Serve.NTS
+	nts := settings.Serve.NTS
 
 	keyPath, keyIsKMS := secureBootKMSPath(nts.KeyURI)
 	certPath, certIsKMS := secureBootKMSPath(nts.CertURI)
@@ -323,12 +325,13 @@ const ntsCertTargetName = "nts-server"
 // ntsKMSPaths resolves the configured NTS kms:// paths, returning ok=false
 // when NTS is disabled or the URIs are not KMS-managed.
 func (app *App) ntsKMSPaths() (keyPath, certPath string, ok bool) {
-	if app.NTPConfig == nil || !app.NTPConfig.Enabled ||
-		app.NTPConfig.Serve == nil || app.NTPConfig.Serve.NTS == nil ||
-		!app.NTPConfig.Serve.NTS.Enabled {
+	settings := app.ntpSettings()
+	if settings == nil || !settings.Enabled ||
+		settings.Serve == nil || settings.Serve.NTS == nil ||
+		!settings.Serve.NTS.Enabled {
 		return "", "", false
 	}
-	nts := app.NTPConfig.Serve.NTS
+	nts := settings.Serve.NTS
 	kp, kOK := secureBootKMSPath(nts.KeyURI)
 	cp, cOK := secureBootKMSPath(nts.CertURI)
 	if !kOK || !cOK {
@@ -360,7 +363,7 @@ const ntsKEInspectHost = "127.0.0.1"
 // certificate: loopback on the configured ntp.serve.nts.port, the same port
 // the chrony.conf renderer gives chronyd.
 func (app *App) ntsKEDialAddress() string {
-	return net.JoinHostPort(ntsKEInspectHost, strconv.Itoa(app.NTPConfig.NTSKEPort()))
+	return net.JoinHostPort(ntsKEInspectHost, strconv.Itoa(app.ntpSettings().NTSKEPort()))
 }
 
 // ntsKEALPN is the RFC 8915 ALPN protocol identifier for NTS-KE.
@@ -479,6 +482,15 @@ func certIsSelfSigned(cert *x509.Certificate) bool {
 	return cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
 }
 
+// ntsNames returns the live names of the NTS-KE server, read at one moment:
+// the hostname and the domain of the node and the configured server names.
+func (app *App) ntsNames() (hostname, domain string, serverNames []string) {
+	config.ReadLive(func() {
+		hostname, domain, serverNames = app.Hostname, app.Domain, app.NTPConfig.NTSServerNames()
+	})
+	return hostname, domain, serverNames
+}
+
 // ntsCertificateNames returns the common name and the full DNS SAN set the
 // NTS-KE server certificate is issued with.
 //
@@ -495,14 +507,15 @@ func certIsSelfSigned(cert *x509.Certificate) bool {
 // Duplicates are removed so a deployment that lists its own FQDN among the
 // server names does not produce a certificate with a repeated SAN.
 func (app *App) ntsCertificateNames() (cn string, dnsNames []string) {
-	cn = app.Hostname
-	names := []string{app.Hostname}
-	if app.Domain != "" {
-		fqdn := app.Hostname + "." + app.Domain
+	hostname, domain, serverNames := app.ntsNames()
+	cn = hostname
+	names := []string{hostname}
+	if domain != "" {
+		fqdn := hostname + "." + domain
 		cn = fqdn
 		names = append(names, fqdn)
 	}
-	names = append(names, app.NTPConfig.NTSServerNames()...)
+	names = append(names, serverNames...)
 
 	seen := make(map[string]struct{}, len(names))
 	dnsNames = make([]string, 0, len(names))
@@ -529,11 +542,12 @@ func (app *App) ntsCertificateNames() (cn string, dnsNames []string) {
 // clients dial is this node's FQDN and the configured server names, and a
 // certificate missing any of those is one some client rejects.
 func (app *App) ntsExpectedHostnames() []string {
-	names := []string{app.Hostname}
-	if app.Domain != "" {
-		names[0] = app.Hostname + "." + app.Domain
+	hostname, domain, serverNames := app.ntsNames()
+	names := []string{hostname}
+	if domain != "" {
+		names[0] = hostname + "." + domain
 	}
-	for _, name := range app.NTPConfig.NTSServerNames() {
+	for _, name := range serverNames {
 		if name != names[0] {
 			names = append(names, name)
 		}

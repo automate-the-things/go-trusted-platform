@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -133,7 +134,8 @@ func (h *PlatformHandlers) ListSnapshots(w http.ResponseWriter, r *http.Request)
 }
 
 // GetSnapshot handles GET /api/v1/platform/config/snapshots/{id}.
-// Returns the full snapshot body including the tree. Secrets are
+// Returns the snapshot with its tree, and without the recorded content of
+// the configuration file. Secrets are
 // NOT redacted in snapshots because rollback requires the original
 // values; access is gated by the same auth that gates the
 // non-redacted GetConfig endpoint.
@@ -158,7 +160,26 @@ func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error500(w, r, err)
 		return
 	}
-	h.respWriter.Success200(w, r, snap)
+	h.respWriter.Success200(w, r, snapshotAnswer{
+		ID:         snap.ID,
+		CreatedAt:  snap.CreatedAt,
+		Reason:     snap.Reason,
+		Actor:      snap.Actor,
+		SourcePath: snap.SourcePath,
+		Tree:       snap.Tree,
+	})
+}
+
+// snapshotAnswer is the body of GetSnapshot. It is not the stored
+// tpconfig.Snapshot, which also holds the content of the configuration file:
+// that stays in the store, whatever format the answer is encoded in.
+type snapshotAnswer struct {
+	ID         string                 `json:"id"`
+	CreatedAt  time.Time              `json:"created_at"`
+	Reason     string                 `json:"reason,omitempty"`
+	Actor      string                 `json:"actor,omitempty"`
+	SourcePath string                 `json:"source_path,omitempty"`
+	Tree       map[string]interface{} `json:"tree"`
 }
 
 // CreateSnapshot handles POST /api/v1/platform/config/snapshots.
@@ -233,8 +254,8 @@ func (h *PlatformHandlers) DeleteSnapshot(w http.ResponseWriter, r *http.Request
 
 // Rollback handles POST /api/v1/platform/config/snapshots/{id}/rollback.
 // Captures the current state first (so the rollback itself is
-// reversible), writes the snapshot YAML back to the active config
-// path, and re-reads.
+// reversible), puts the file content the snapshot records back at the
+// config path, and re-reads.
 func (h *PlatformHandlers) Rollback(w http.ResponseWriter, r *http.Request) {
 	if h.configReloader == nil {
 		h.respWriter.Error503(w, r, ErrConfigReloaderUnavailable{})

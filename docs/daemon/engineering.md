@@ -126,6 +126,122 @@ programs a datapath and enforces attestation policy are the changes most likely
 to lock you out, and this is the undo. There is **no gRPC or QUIC equivalent** —
 it is REST-only.
 
+A snapshot holds the merged settings (`tree`) and the content of the
+configuration file. A rollback restores that content; it never writes the merged
+settings. The content is kept only in the snapshot's file (mode 0600): no answer
+carries it. The snapshot of a reload records the content that the running
+configuration was read from, because the file on disk is already the new one.
+The snapshot that undoes a rollback holds that content too, never an edit on disk
+that is not loaded.
+`config.ReadConfigFile` reads the file once, decodes those bytes and records
+them; start and reload both use it. A persisted section update adds its section
+to that record, and leaves out an edit on disk that is not loaded yet. When the
+loaded content is not known, a reload returns no snapshot ID and a rollback is
+refused.
+
+A rollback changes nothing when it refuses a snapshot:
+
+- without the content: `ErrSnapshotWithoutFileContent`;
+- with content that does not parse, in the format the daemon reads its file in, or
+  does not decode into the daemon's configuration: `ErrSnapshotContentInvalid`;
+- of another file than the active configuration file, compared as files and not
+  by the spelling of their paths:
+  `ErrInvalidSnapshotConfig`, which names both files.
+
+It first saves what is on disk as `<file>.rolled-back-<time>` (mode 0600). When
+that name is taken it adds `-2`, `-3` and so on, so it never replaces a copy. The
+new file is written beside the old one, gets its owner, group, mode and access
+ACL, and is exchanged with it in one step. A file without an access ACL gets
+none, also when its directory has a default ACL. When one of these cannot be
+kept, the file is not exchanged but written in place, as described below.
+
+The exchange takes the old file to the other name instead of overwriting it, so
+an edit that comes after the read is not lost. Both a rollback and a persisted
+section update then compare the old file with what they read:
+
+- An editor changed or replaced the file before the exchange, or still has it
+  open for writing: the operation completes, the old file stays beside the new
+  one, and the error is `ErrConfigFileChanged` with its name in `SavedAs`.
+- The edit came after the exchange: it is in the configuration file, `SavedAs` is
+  empty. A rollback has then loaded it; a section update has not.
+- Nothing changed: the old file takes the place of the copy (rollback) or is
+  removed (section update).
+
+The exchange is not possible when the file is itself a mount point, as a single
+file mounted into a container is, when the system or the file system cannot
+exchange two files (only Linux and macOS can), when no file can be made beside
+it, or when its owner, mode or access ACL cannot be given to another file. Both
+operations then write the same file in place (`pkg/config/in_place.go`), so its
+owner, mode and ACL stay:
+
+1. The content of the file is saved and synced in the snapshot store, which is
+   `<platform-dir>/config-snapshots`, as `<file>.rolled-back-<time>` or
+   `<file>.replaced-<time>`. When the store cannot take it, the copy goes beside
+   the file, but not when the file is a mount point: what is beside it goes away
+   with the container.
+2. The record `unfinished-write` in the store names the file, the copy and the new
+   content.
+3. The file is read again. An edit since the first read is saved as one more copy.
+4. The new content is written over the old one, cut to its length, synced and read
+   back. An edit that came after the write stays in the file.
+5. The record is removed. The copy of a rollback stays. The one of a section
+   update is removed, unless an edit was seen.
+
+An edit is reported with `ErrConfigFileChanged` as above. Two edits cannot be kept
+in full. One that is made in the file between step 3 and the write is written
+over, and no system says so; when another process had the file open for writing at
+step 3, the error is returned anyway and names the copy. Of one that is made
+during the write only a part can stay in the file, which is reported.
+
+When the write fails, the file gets back what it held. When that fails too, the
+error is `ErrConfigFileHalfWritten` with the name of the copy.
+
+Both are refused with `ErrConfigFileNotReplaceable`, and change nothing in the
+configuration file, only when the exchange is not possible and there is no safe
+place for the copy either.
+
+A crash leaves this:
+
+- After an exchange the path names the old file or the new one, whole. The other
+  one can stay beside it, as `<file>.rolled-back-<time>` or
+  `<file>.replaced-<time>`, each with a `-<n>` when the name was taken.
+- After a write in place the file holds the old content, the new one, or a part
+  of the new one over the old one. The copy in the store is complete. The next
+  start calls `config.RestoreConfigFile` before it reads the file: it puts a
+  partly written file back from the copy, and keeps the partly written content as
+  `<copy>.half-written`. A file that is whole, or that somebody has repaired,
+  stays. When the copy cannot be put back, the start stops with
+  `ErrConfigFileHalfWritten`.
+
+The start finds the copy by the platform directory. When only the configuration
+file sets that directory, the start has to read the partly written file first. If
+it can, it restores the file and stops with `app.ErrConfigFileRestored`, and the
+next start reads the file. If it cannot, or if the copy is beside the file, the
+file is put back by hand.
+
+`pkg/config/rollback_cases_test.go` lists each crash and each race with what holds
+then, and has a test for each line.
+
+A snapshot, the copy and the new file are synced, with their directory, before
+the call reports success. When only the sync of the directory after the exchange
+fails, the rollback returns the error and does not reload: the file already has
+the restored content, and the running configuration is the old one.
+
+A reload and a rollback also remove settings. A field whose setting is no longer
+in the file returns to the value it had before the setting was loaded, or to its
+zero value when the file had the setting at start. A section that the file added
+is gone when its last setting is.
+
+The heartbeat reporter reads its own copy of its settings, made when it starts. A
+reload or a rollback does not reach a running reporter. It takes its IDevID
+certificate and the key that signs from that one copy, so they are of one
+identity.
+
+A reload, a rollback and a section update write the daemon's settings under one
+lock. Code that runs beside them reads a setting inside `config.ReadLive` and
+copies what it needs there. The NTP service and the renewal of its certificate
+take one copy for each operation.
+
 `ValidateConfig` before `UpdateConfig` is the intended order.
 
 ## 5. Invariants

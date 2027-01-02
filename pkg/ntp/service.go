@@ -166,7 +166,9 @@ type anomalyState struct {
 // Service renders chrony's configuration, manages its OpenRC lifecycle, and
 // reports the resulting synchronization state. It owns no NTP protocol logic.
 type Service struct {
-	config      *Config
+	// settings returns the configuration to work with. An operation calls it
+	// once, through current, so it sees one state of the settings.
+	settings    func() *Config
 	paths       Paths
 	controller  Controller
 	runner      CommandRunner
@@ -177,7 +179,7 @@ type Service struct {
 
 	// mu serializes Apply and NTS material rotation. Renewal-driven
 	// rotation must not race the startup Apply or another rotation, and
-	// the shared *Config is never mutated at runtime.
+	// the service never writes the settings.
 	mu sync.Mutex
 
 	// pendingRotation, when non-nil, carries renewal material for the
@@ -265,7 +267,7 @@ func NewService(config *Config, opts ...Option) (*Service, error) {
 	}
 
 	s := &Service{
-		config:      config,
+		settings:    func() *Config { return config },
 		paths:       DefaultPaths(),
 		fs:          osFileSystem{},
 		runner:      execRunner{},
@@ -283,11 +285,25 @@ func NewService(config *Config, opts ...Option) (*Service, error) {
 	return s, nil
 }
 
+// FollowSettings makes the service take its configuration from settings, which
+// it calls once in every operation, and not from the Config it was built with.
+// What settings returns must not change afterwards; nil stands for a disabled
+// section. Call it before the service is used.
+func (s *Service) FollowSettings(settings func() *Config) { s.settings = settings }
+
+// current returns the configuration an operation works with, never nil.
+func (s *Service) current() *Config {
+	if config := s.settings(); config != nil {
+		return config
+	}
+	return &Config{}
+}
+
 // Config returns the service's configuration.
-func (s *Service) Config() *Config { return s.config }
+func (s *Service) Config() *Config { return s.current() }
 
 // Mode returns the configured serve/consume/both role.
-func (s *Service) Mode() Mode { return s.config.Mode }
+func (s *Service) Mode() Mode { return s.current().Mode }
 
 // Apply renders chrony.conf (plus any NTS material), enables the OpenRC
 // service, and restarts chronyd when either the rendered configuration or
@@ -300,7 +316,7 @@ func (s *Service) Mode() Mode { return s.config.Mode }
 func (s *Service) Apply(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked(ctx)
+	return s.applyLocked(ctx, s.current())
 }
 
 // ntsRotationMaterial carries a renewed NTS pair through one locked
@@ -318,8 +334,8 @@ type ntsRotationMaterial struct {
 // service. The private key arrives in the caller's protected-memory
 // enclave and is BORROWED for the duration of this locked call — the
 // plaintext is materialized only inside the enclave's scoped Open, around
-// the write itself, and the service keeps no copy: the shared *Config is
-// NEVER mutated at runtime (so configuration readers cannot race the
+// the write itself, and the service keeps no copy: the settings are
+// NEVER written at runtime (so configuration readers cannot race the
 // renewal), and afterwards the service holds only SHA-256 digests, enough
 // for later Applies to verify the on-disk pair without regressing it. The
 // chrony configuration is re-applied, which publishes the material through
@@ -333,27 +349,28 @@ func (s *Service) RotateNTSMaterial(ctx context.Context, key *memguard.MemoryEnc
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.config.NTSServing() {
+	config := s.current()
+	if !config.NTSServing() {
 		return ErrDisabled{}
 	}
 	s.pendingRotation = &ntsRotationMaterial{key: key, cert: certPEM}
 	defer func() { s.pendingRotation = nil }()
-	return s.applyLocked(ctx)
+	return s.applyLocked(ctx, config)
 }
 
 // applyLocked is Apply's body; callers hold s.mu.
-func (s *Service) applyLocked(ctx context.Context) error {
-	if !s.config.Active() {
+func (s *Service) applyLocked(ctx context.Context, config *Config) error {
+	if !config.Active() {
 		return ErrDisabled{}
 	}
 
-	ntsChanged, err := s.writeNTSMaterial()
+	ntsChanged, err := s.writeNTSMaterial(config)
 	if err != nil {
 		return err
 	}
 	s.restartDue = s.restartDue || ntsChanged
 
-	rendered, err := Render(s.config, s.paths)
+	rendered, err := Render(config, s.paths)
 	if err != nil {
 		return err
 	}
@@ -374,7 +391,7 @@ func (s *Service) applyLocked(ctx context.Context) error {
 		return nil
 	}
 
-	if err := s.restartService(ctx); err != nil {
+	if err := s.restartService(ctx, config.Mode); err != nil {
 		return err
 	}
 	s.restartDue = false
@@ -391,8 +408,8 @@ func (s *Service) applyLocked(ctx context.Context) error {
 // service starts; a value that still looks like a URI means the engine did
 // not run or could not resolve it, which is a hard error rather than a
 // silent downgrade to unauthenticated time.
-func (s *Service) writeNTSMaterial() (bool, error) {
-	if !s.config.NTSServing() {
+func (s *Service) writeNTSMaterial(config *Config) (bool, error) {
+	if !config.NTSServing() {
 		return false, nil
 	}
 
@@ -400,14 +417,14 @@ func (s *Service) writeNTSMaterial() (bool, error) {
 	case s.pendingRotation != nil:
 		return s.writeRotatedNTSMaterial()
 	case s.rotatedKeyHash != nil:
-		// A prior rotation deployed material the shared Config does not
-		// hold (it is never mutated at runtime) and the service does not
+		// A prior rotation deployed material the settings do not
+		// hold (they are never written at runtime) and the service does not
 		// retain. Verify the published pair is still the rotated one;
 		// rewriting the startup material here would silently regress
 		// chronyd to a superseded NTS identity.
 		return false, s.verifyRotatedNTSMaterial()
 	default:
-		return s.writeConfiguredNTSMaterial()
+		return s.writeConfiguredNTSMaterial(config.Serve.NTS)
 	}
 }
 
@@ -420,8 +437,7 @@ func (s *Service) writeNTSMaterial() (bool, error) {
 // narrows the window without closing it; the durable fix is a
 // handle-preserving resolution below Layer 5 (go-quicbaas#136, tracked
 // here as #60 — see docs/security/protected-memory.md).
-func (s *Service) writeConfiguredNTSMaterial() (bool, error) {
-	nts := s.config.Serve.NTS
+func (s *Service) writeConfiguredNTSMaterial(nts *NTSConfig) (bool, error) {
 	if err := assertResolved("serve.nts.cert-uri", nts.CertURI); err != nil {
 		return false, err
 	}
@@ -685,7 +701,7 @@ func (s *Service) enableService(ctx context.Context) error {
 
 // restartService restarts chronyd so a freshly rendered configuration takes
 // effect.
-func (s *Service) restartService(ctx context.Context) error {
+func (s *Service) restartService(ctx context.Context, mode Mode) error {
 	out, err := s.runner.Run(ctx, openRCBinary, s.serviceName, "restart")
 	if err != nil {
 		return ErrServiceCommandFailed{
@@ -698,7 +714,7 @@ func (s *Service) restartService(ctx context.Context) error {
 	s.logger.Info("ntp: chrony restarted with platform-rendered configuration",
 		slog.String("service", s.serviceName),
 		slog.String("config", s.paths.ConfigFile),
-		slog.String("mode", string(s.config.Mode)))
+		slog.String("mode", string(mode)))
 	return nil
 }
 
@@ -711,7 +727,8 @@ func (s *Service) serviceRunning(ctx context.Context) bool {
 // Status returns the current synchronization state, combining chronyd's
 // tracking report with source reachability counts.
 func (s *Service) Status(ctx context.Context) (*Status, error) {
-	if !s.config.Active() {
+	config := s.current()
+	if !config.Active() {
 		return nil, ErrDisabled{}
 	}
 
@@ -728,7 +745,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		RootDispersion: tracking.RootDispersion,
 		RootDelay:      tracking.RootDelay,
 		LastSync:       tracking.RefTime,
-		Mode:           string(s.config.Mode),
+		Mode:           string(config.Mode),
 		ReferenceID:    tracking.ReferenceID,
 		ReferenceName:  tracking.ReferenceName,
 	}
@@ -795,7 +812,7 @@ func (s *Service) detectAnomaly(tracking *Tracking) {
 
 // Sources returns the configured time sources and their measurement state.
 func (s *Service) Sources(ctx context.Context) ([]Source, error) {
-	if !s.config.Active() {
+	if !s.current().Active() {
 		return nil, ErrDisabled{}
 	}
 	return s.controller.Sources(ctx)
@@ -805,7 +822,7 @@ func (s *Service) Sources(ctx context.Context) ([]Source, error) {
 // reachable source, because a step with nothing to step towards would move
 // the clock on stale data.
 func (s *Service) Step(ctx context.Context) (*Status, error) {
-	if !s.config.Active() {
+	if !s.current().Active() {
 		return nil, ErrDisabled{}
 	}
 
@@ -836,11 +853,12 @@ func (s *Service) Step(ctx context.Context) (*Status, error) {
 // On success it optionally writes the corrected time back to the RTC so the
 // next cold boot starts sane even before the network is up.
 func (s *Service) WaitForSync(ctx context.Context) error {
-	if !s.config.GateEnabled() {
+	config := s.current()
+	if !config.GateEnabled() {
 		return nil
 	}
 
-	timeout := s.config.GateTimeout()
+	timeout := config.GateTimeout()
 	gateCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -858,7 +876,9 @@ func (s *Service) WaitForSync(ctx context.Context) error {
 				slog.Uint64("stratum", uint64(status.Stratum)),
 				slog.Float64("offset_seconds", status.OffsetSeconds),
 				slog.String("reference", status.ReferenceName))
-			s.writeRTC(ctx)
+			if config.RTCWriteBack() {
+				s.writeRTC(ctx)
+			}
 			return nil
 		}
 
@@ -874,9 +894,6 @@ func (s *Service) WaitForSync(ctx context.Context) error {
 // failure is logged, not fatal: the system clock is already correct and the
 // health surface reports the degraded state.
 func (s *Service) writeRTC(ctx context.Context) {
-	if !s.config.RTCWriteBack() {
-		return
-	}
 	out, err := s.runner.Run(ctx, hwclockBinary, "--systohc", "--utc")
 	if err != nil {
 		s.logger.Warn("ntp: hardware clock write-back failed",

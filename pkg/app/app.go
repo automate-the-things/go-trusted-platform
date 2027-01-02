@@ -2151,15 +2151,56 @@ func (app *App) mirrorTPMDevice() {
 	app.QuicBaaSConfig.TPMDevice = device
 }
 
+// ConfigSnapshotDir is the directory of the configuration snapshots, and of the
+// copies of a configuration file that is written over.
+func (app *App) ConfigSnapshotDir() string {
+	return filepath.Join(app.PlatformDir, "config-snapshots")
+}
+
+// restoreConfigFile makes a configuration file whole that a crash left partly
+// written. The copy is in the platform directory, which the file itself can set.
+// loaded says whether the file was read already; what was read was then a part of
+// the file, so a file that is put back after that needs another start.
+func (app *App) restoreConfigFile(loaded bool) error {
+	if app.PlatformDir == "" {
+		return nil
+	}
+	restored, err := config.RestoreConfigFile(app.ConfigSnapshotDir())
+	if err != nil {
+		return err
+	}
+	if loaded && restored != "" {
+		return ErrConfigFileRestored{Path: restored}
+	}
+	return nil
+}
+
+// ErrConfigFileRestored is returned by a start that read a configuration file
+// which a crash had left partly written, and then found the copy in the platform
+// directory that the file names. The file is whole again, and the next start reads
+// it.
+type ErrConfigFileRestored struct {
+	Path string
+}
+
+func (e ErrConfigFileRestored) Error() string {
+	return fmt.Sprintf("app: a crash had left %s partly written; it is restored from its copy, start again", e.Path)
+}
+
 // Initializes the Viper configuration library and unmarshals it
 // into this App struct.
 func (app *App) initConfig(env string) error {
+	if err := app.restoreConfigFile(false); err != nil {
+		return err
+	}
+	platformDir := app.PlatformDir
+
 	// Check if a specific config file was already set via --config flag
 	// If so, use that directly instead of searching for config.yaml
 	configFile := viper.ConfigFileUsed()
 	if configFile != "" {
 		// Config file was explicitly specified - read it directly
-		if err := viper.ReadInConfig(); err != nil {
+		if err := config.ReadConfigFile(); err != nil {
 			return err
 		}
 	} else {
@@ -2172,13 +2213,13 @@ func (app *App) initConfig(env string) error {
 		viper.AddConfigPath(app.ConfigDir)
 		viper.AddConfigPath(".")
 
-		if err := viper.ReadInConfig(); err != nil {
+		if err := config.ReadConfigFile(); err != nil {
 			_, ok := err.(viper.ConfigFileNotFoundError)
 			if ok {
 				// Try to load a config based on the environment flag
 				envConfig := fmt.Sprintf("config.%s", env)
 				viper.SetConfigName(envConfig)
-				if err := viper.ReadInConfig(); err != nil {
+				if err := config.ReadConfigFile(); err != nil {
 					return err
 				}
 			} else {
@@ -2189,7 +2230,13 @@ func (app *App) initConfig(env string) error {
 
 	// Unmarshal with TextUnmarshaler support for custom types
 	// (e.g., quicbaas.ConsistencyLevel, Environment)
-	if err := viper.Unmarshal(app, config.DecodeHook()); err != nil {
+	err := viper.Unmarshal(app, config.DecodeHook())
+	if app.PlatformDir != platformDir {
+		if rerr := app.restoreConfigFile(true); rerr != nil {
+			return rerr
+		}
+	}
+	if err != nil {
 		return err
 	}
 

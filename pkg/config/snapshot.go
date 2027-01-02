@@ -14,8 +14,11 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -212,34 +215,67 @@ func ReloadFromDisk(target interface{}) ([]string, error) {
 // reloadFromDisk is ReloadFromDisk without the lock; the caller holds
 // configFileMu.
 func reloadFromDisk(target interface{}) ([]string, error) {
-	if err := probeConfigFile(target); err != nil {
-		return nil, ErrReloadFailed{Cause: err}
-	}
-	if err := viper.ReadInConfig(); err != nil {
+	before := settingsByField(target)
+	if err := readConfigFile(target); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
 	if target != nil {
-		if err := unmarshalWithHooks(target); err != nil {
+		if err := decodeLive(target, before); err != nil {
 			return nil, ErrReloadFailed{Cause: err}
 		}
 	}
 	return sortedTopLevelSections(), nil
 }
 
-// probeConfigFile decodes the active config file into a fresh value of
-// target's type, so a file that does not decode is refused before Viper's
-// live state holds it. There is nothing to probe without a config file or a
-// pointer target.
-func probeConfigFile(target interface{}) error {
-	rt := reflect.TypeOf(target)
-	if rt == nil || rt.Kind() != reflect.Ptr || viper.ConfigFileUsed() == "" {
-		return nil
+// ReadConfigFile reads the active config file into Viper, as
+// viper.ReadInConfig does, and records the content it read, so that the
+// snapshot taken before a later reload holds exactly what the replaced
+// configuration was read from. platformd reads its file with it at start.
+func ReadConfigFile() error {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return readConfigFile(nil)
+}
+
+// readConfigFile is ReadConfigFile without the lock; the caller holds
+// configFileMu. The file is read once: the bytes that are probed against
+// target, the bytes Viper decodes and the recorded bytes are the same.
+func readConfigFile(target interface{}) error {
+	if viper.ConfigFileUsed() == "" {
+		// This finds the file on Viper's search path.
+		if err := viper.ReadInConfig(); err != nil {
+			return err
+		}
 	}
-	fv := viper.New()
-	fv.SetConfigFile(viper.ConfigFileUsed())
-	fv.SetConfigType(viperFormat())
-	if err := fv.ReadInConfig(); err != nil {
+	path := viper.ConfigFileUsed()
+	content, err := os.ReadFile(path)
+	if err != nil {
 		return err
+	}
+	if err := probeConfig(content, target); err != nil {
+		return err
+	}
+	if err := viper.ReadConfig(bytes.NewReader(content)); err != nil {
+		return err
+	}
+	loadedFile.path, loadedFile.content = path, content
+	return nil
+}
+
+// probeConfig reads content into a copy of the live Viper, so in the format
+// and with the overrides the live one has, and, when target is a pointer,
+// decodes it into a fresh value of target's type. Content that does not load
+// is refused before the file or Viper's live state holds it.
+func probeConfig(content []byte, target interface{}) error {
+	// ReadConfig gives the copy its own map of the file's settings; the other
+	// layers are shared with the live Viper and only read.
+	fv := *viper.GetViper()
+	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
+		return err
+	}
+	rt := reflect.TypeOf(target)
+	if rt == nil || rt.Kind() != reflect.Ptr {
+		return nil
 	}
 	return fv.Unmarshal(reflect.New(rt.Elem()).Interface(), DecodeHook())
 }
@@ -292,15 +328,24 @@ func sortedTopLevelSections() []string {
 // section must be non-empty; each entry in values is applied under the
 // dotted key "<section>.<key>". Returns the sorted top-level section
 // list after the apply.
+//
+// When another program changed the file while it was being written, the update is
+// in the live state all the same, and the error wraps an ErrConfigFileChanged
+// that says where the change is. Where two files cannot be exchanged in one step,
+// the file is written over, after a copy of it is saved beside it. When there is no
+// safe place for the copy, as beside a file that is mounted alone into a container,
+// a persisted update is refused with ErrConfigFileNotReplaceable and changes
+// nothing. ApplySectionWithSnapshot saves the copy in the directory of its store.
 func ApplySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
-	return applySection(target, section, values, persist)
+	return applySection(nil, target, section, values, persist)
 }
 
 // applySection is ApplySection without the lock; the caller holds
-// configFileMu.
-func applySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
+// configFileMu. store, when not nil, keeps the copy of a file that is written
+// over.
+func applySection(store SnapshotStore, target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	if section == "" {
 		return nil, ErrApplySectionFailed{Cause: errEmptySection}
 	}
@@ -329,45 +374,168 @@ func applySection(target interface{}, section string, values map[string]string, 
 	}
 
 	// Persist before the live merge, so a failed write leaves the live
-	// state, and every pending in-memory edit in it, untouched.
+	// state, and every pending in-memory edit in it, untouched. An update that
+	// met an edit of the file was written, so it is merged too.
+	var changed error
 	if persist {
-		if err := persistSectionToFile(section, values); err != nil {
+		var err error
+		if changed, err = persistSectionToFile(store, section, values); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
 	}
 
+	before := settingsByField(target)
 	if err := viper.MergeConfigMap(nestSectionValues(section, values)); err != nil {
 		return nil, ErrApplySectionFailed{Cause: err}
 	}
 
 	if target != nil {
-		if err := unmarshalWithHooks(target); err != nil {
+		if err := decodeLive(target, before); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
+	}
+	if changed != nil {
+		return nil, ErrApplySectionFailed{Cause: changed}
 	}
 	return sortedTopLevelSections(), nil
 }
 
-// nestSectionValues turns the dotted keys "<section>.<key>" into the
-// nested map shape MergeConfigMap expects.
 // persistSectionToFile rewrites the active config file with the file's
 // own contents plus the section values. It works on a file-layer Viper,
 // not the global one, whose WriteConfig would marshal AllSettings and so
 // write every bound flag, default and environment value into the file.
 //
+// The file can hold edits that no reload has read yet. They stay in the
+// file, but they are not running, so the recorded content becomes the
+// content last loaded plus the section values, not the file as written.
+//
+// The new file is written beside the old one, with its access, and exchanged
+// with it, so the path names a whole file at each moment. When another program
+// changed the file meanwhile, changed says so: the changed file is kept beside
+// it, or, when the change came after the exchange, is the file. After an error
+// the recorded content stays what it was.
+//
+// A file that cannot be exchanged is written over, with a copy in the store: see
+// writeOver.
+//
 // The caller holds configFileMu.
-func persistSectionToFile(section string, values map[string]string) error {
+func persistSectionToFile(store SnapshotStore, section string, values map[string]string) (changed, err error) {
+	path := viper.ConfigFileUsed()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	file, err := readStandingFile(real)
+	if err != nil {
+		return nil, err
+	}
+	written, err := encodeWithSection(file.content, section, values)
+	if err != nil {
+		return nil, err
+	}
+	var running []byte
+	if loadedFile.path == path && loadedFile.content != nil {
+		if running, err = encodeWithSection(loadedFile.content, section, values); err != nil {
+			return nil, err
+		}
+	}
+	suffix := ".replaced-" + fileStamp()
+	displaced, err := file.replace(written, real+suffix)
+	if err != nil && exchangeImpossible(err) {
+		return persistInPlace(store, file, written, running, suffix, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case displaced.edited:
+		displaced.restrict()
+		changed = ErrConfigFileChanged{Path: real, SavedAs: displaced.name}
+	case displaced.linked || displaced.writer == noWriter:
+		// Nobody can write to the file any more, or it has another name.
+		// When it cannot be removed it stays, as a copy.
+		_ = removeFile(displaced.name)
+	default:
+		// A process can have it open and write to it later.
+		displaced.restrict()
+	}
+	if err := errors.Join(displaced.accessErr, syncDir(filepath.Dir(real))); err != nil {
+		return nil, errors.Join(err, changed)
+	}
+	loadedFile.path, loadedFile.content = path, running
+	if changed == nil {
+		// An edit after the exchange, or a link that names another file now,
+		// can have left the update out of the file the next start reads.
+		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, written) {
+			changed = ErrConfigFileChanged{Path: real}
+		}
+	}
+	return changed, nil
+}
+
+// persistInPlace is the part of persistSectionToFile from the write on, for a file
+// that cannot be exchanged for the reason cause.
+func persistInPlace(store SnapshotStore, file *standingFile, content, running []byte, suffix string, cause error) (changed, err error) {
+	written, err := file.writeOver(store, content, suffix, cause)
+	if err != nil {
+		return nil, errors.Join(err, written.changed())
+	}
+	path := viper.ConfigFileUsed()
+	loadedFile.path, loadedFile.content = path, running
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, content) {
+		written.late = true
+	}
+	changed = written.changed()
+	if changed == nil {
+		// The file is whole and nobody else wrote to it. When the copy cannot
+		// be removed it stays.
+		_ = removeFile(written.saved)
+	}
+	return changed, nil
+}
+
+// encodeWithSection returns content plus the section values, and nothing else,
+// in a format the active config file is read in.
+func encodeWithSection(content []byte, section string, values map[string]string) ([]byte, error) {
+	read := readFormat()
 	fv := viper.New()
-	fv.SetConfigFile(viper.ConfigFileUsed())
-	fv.SetConfigType(viperFormat())
-	if err := fv.ReadInConfig(); err != nil {
-		return err
+	fv.SetConfigType(read)
+	if err := fv.ReadConfig(bytes.NewReader(content)); err != nil {
+		return nil, err
 	}
 	if err := fv.MergeConfigMap(nestSectionValues(section, values)); err != nil {
-		return err
+		return nil, err
 	}
-	return fv.WriteConfig()
+	if read == "yaml" && strings.HasSuffix(viper.ConfigFileUsed(), ".json") {
+		// JSON is YAML too, and it is what the name of the file says.
+		fv.SetConfigType("json")
+	}
+	var buf bytes.Buffer
+	if err := fv.WriteConfigTo(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
+
+// readFormat returns the format the live Viper reads the config file in: the
+// one viper.SetConfigType set, or the one of the file's name. Viper does not
+// say which it is, so a copy of it is asked to read a line of each. The setting
+// config-type is a value of the configuration and has no part in it.
+func readFormat() string {
+	for _, f := range []struct{ name, line string }{
+		{"yaml", "a: 1"},
+		{"toml", "a = 1"},
+	} {
+		fv := *viper.GetViper()
+		if fv.ReadConfig(strings.NewReader(f.line)) == nil {
+			return f.name
+		}
+	}
+	return "json"
+}
+
+// nestSectionValues turns the dotted keys "<section>.<key>" into the
+// nested map shape MergeConfigMap expects.
 
 func nestSectionValues(section string, values map[string]string) map[string]interface{} {
 	root := map[string]interface{}{}
@@ -437,7 +605,7 @@ func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor s
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 	if store != nil {
-		snap, err := captureCurrent(store, "pre-reload", actor)
+		snap, err := captureLoaded(store, "pre-reload", actor)
 		if err != nil {
 			snapErr = err
 		} else {
@@ -465,7 +633,7 @@ func ApplySectionWithSnapshot(store SnapshotStore, target interface{}, section s
 			snapshotID = snap.ID
 		}
 	}
-	sections, applyErr = applySection(target, section, values, persist)
+	sections, applyErr = applySection(store, target, section, values, persist)
 	return
 }
 
