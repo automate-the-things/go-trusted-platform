@@ -1282,7 +1282,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nokubernetes test-kube-reader test-kube-csi)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1353,6 +1353,18 @@ test-fips-touched:
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
+
+.PHONY: test-noopa
+## test-noopa: Unit tests of the policy engine and of the packages that ask it, built with no build tag (SPEC row policy-engines)
+#
+# The engine is in every build: no file names an opa tag. `make test` and
+# `make test-race` build with BUILD_TAGS, so this target runs the same tests
+# with no optional tag, and a switch port, a container and a VPN posture are
+# judged as in the default build. `make test` runs it once (shard 0), and the
+# race job of ci.yml runs it on its shard 0; the name is the one ci.yml calls.
+NOOPA_PKGS := ./pkg/policy/... ./pkg/sdn/policy/ ./pkg/compute/container/ ./pkg/vpn/
+test-noopa:
+	go test -count=1 -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
 
 .PHONY: test-nokubernetes
 ## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` and node image stubs (SPEC rows kubernetes-commands, kubernetes-node-image)
