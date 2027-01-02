@@ -182,3 +182,45 @@ func TestReconciler_StartRecordsAFailingPass(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// fixedApplier applies nothing and returns err.
+type fixedApplier struct{ err error }
+
+func (a fixedApplier) Apply(context.Context, *gwstate.DesiredConfig) error { return a.err }
+
+func TestReconciler_LogsEachOutcome(t *testing.T) {
+	doc := &gwstate.DesiredConfig{Version: "rev-1"}
+	logger := &recordingLogger{}
+	ok, err := NewReconciler(ReconcilerConfig{
+		Fetcher:  &stubFetcher{docs: []*gwstate.DesiredConfig{doc}},
+		Applier:  fixedApplier{},
+		Interval: time.Hour,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	if err := ok.ReconcileOnce(context.Background()); err != nil {
+		t.Fatalf("ReconcileOnce: %v", err)
+	}
+	if len(logger.infos) != 1 || logger.infos[0] != "desired config reconciled" {
+		t.Fatalf("info log = %v, want one reconciled", logger.infos)
+	}
+
+	failing, err := NewReconciler(ReconcilerConfig{
+		Fetcher:  &stubFetcher{docs: []*gwstate.DesiredConfig{doc}},
+		Applier:  fixedApplier{err: errors.New("nft refused")},
+		Interval: time.Hour,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+	var failed *ErrReconcileFailed
+	if err := failing.ReconcileOnce(context.Background()); !errors.As(err, &failed) || failed.Stage != "apply" {
+		t.Fatalf("got %v, want ErrReconcileFailed{apply}", err)
+	}
+	if len(logger.warns) != 1 || logger.warns[0] != "desired config apply failed" {
+		t.Fatalf("warn log = %v, want one apply failure", logger.warns)
+	}
+}

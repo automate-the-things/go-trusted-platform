@@ -127,6 +127,14 @@ type BuildConfig struct {
 	// The pinned go-quicbaas SDK has no reference-values client yet, so the
 	// CLI supplies none.
 	ReferenceValues ReferenceValueRegistrar
+	// SeedTrustKey is the path, on the build host, of the PEM file with the
+	// public key, or the two of a hybrid, that the image's nodes check their
+	// seed against (seedtrust.ReadKeyFile). Create refuses any other file,
+	// one with a private key included, before it builds. The public keys go
+	// onto the install media and the baked platform config names them there,
+	// so the installer signs their digests into the UKI command line. Empty
+	// leaves the platform config as it is.
+	SeedTrustKey string
 	// SkipPreflight disables the host checks (binfmt, container runtime,
 	// kernel modules); tests use it.
 	SkipPreflight bool

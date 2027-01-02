@@ -586,6 +586,7 @@ func unreachedFindings(root string, list map[string]string) ([]UnreachedPackageE
 // TEST_EXCLUDE is a grep -E alternation, so an entry missing its `$` anchor is
 // a SUBSTRING match that silently drops every subpackage beneath it (#319).
 func TestEveryTestBearingPackageIsReached(t *testing.T) {
+	t.Parallel()
 	findings, err := unreachedFindings(repoRoot(t), deliberatelyUnreached)
 	require.NoError(t, err)
 
@@ -623,6 +624,7 @@ func TestInternalPackagesAreInEveryList(t *testing.T) {
 // reason may never claim a destination — so the list cannot quietly stop
 // shrinking or start lying.
 func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
+	t.Parallel()
 	findings, err := unreachedFindings(repoRoot(t), deliberatelyUnreached)
 	require.NoError(t, err)
 
@@ -639,6 +641,7 @@ func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
 // on: at least one workflow step runs `make test`, and the measured stages
 // are reported so a reader of a failure can see what was counted.
 func TestWorkflowsRunTheUnitSuite(t *testing.T) {
+	t.Parallel()
 	r, err := loadTestReach(repoRoot(t))
 	require.NoError(t, err)
 	require.True(t, r.runsMakeTest, "no workflow step runs `make test` or `make test-race`; stages seen: %v", r.stages)

@@ -37,10 +37,12 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container/containertest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/spf13/cobra"
 )
 
 // validBootstrapYAML is a minimal valid bootstrap config for testing.
 const validBootstrapYAML = `deployer:
+
   host: 192.0.2.1
   user: admin
   ssh_key: /tmp/test-key
@@ -692,6 +694,34 @@ func TestPXECommandLongDescriptions(t *testing.T) {
 			long := tt.cmd()
 			assert.NotEmpty(t, long)
 			assert.Contains(t, long, tt.contains)
+		})
+	}
+}
+
+// cov964Execute runs cmd through cobra with args and returns its error.
+func cov964Execute(cmd *cobra.Command, args ...string) error {
+	cmd.SetArgs(args)
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	return cmd.Execute()
+}
+
+func TestPXECommands_MissingConfigFailsToLoad(t *testing.T) {
+	getFlags := func() *cli.CommonFlags { return &cli.CommonFlags{} }
+	tests := []struct {
+		name string
+		cmd  func() *cobra.Command
+	}{
+		{name: "discover", cmd: func() *cobra.Command { return newDiscoverCommand(getFlags) }},
+		{name: "teardown", cmd: func() *cobra.Command { return newTeardownCommand(getFlags) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			missing := filepath.Join(t.TempDir(), "missing.yaml")
+			err := cov964Execute(tt.cmd(), "--config", missing)
+			var loadErr ErrPXEConfigLoadFailed
+			require.ErrorAs(t, err, &loadErr)
+			assert.Equal(t, missing, loadErr.Path)
 		})
 	}
 }

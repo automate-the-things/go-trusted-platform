@@ -73,6 +73,34 @@ func TestEnsureSecureBootKeysGeneratesThenReuses(t *testing.T) {
 	}
 }
 
+// TestEnsureSecureBootKeysKeepsAnExistingDBKey checks that a keys directory
+// holding only a DB pair is refused, and its private key kept, while generation
+// is on, and is used as it is when generation is off.
+func TestEnsureSecureBootKeysKeepsAnExistingDBKey(t *testing.T) {
+	keysDir := t.TempDir()
+	keyPath := filepath.Join(keysDir, "DB.key")
+	for _, name := range []string{"DB.key", "DB.crt"} {
+		if err := os.WriteFile(filepath.Join(keysDir, name), []byte("operator "+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &ISOBuildConfig{SecureBoot: true, GenerateKeys: true, KeysDir: keysDir}
+	if d, err := EnsureSecureBootKeys(t.Context(), logging.DefaultLogger(), cfg); err == nil {
+		t.Errorf("a directory with only a DB pair was accepted: %s", d)
+	}
+	got, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "operator DB.key" {
+		t.Error("the existing DB.key was replaced")
+	}
+	cfg.GenerateKeys = false
+	if d, err := EnsureSecureBootKeys(t.Context(), logging.DefaultLogger(), cfg); err != nil || d != SecureBootKeysNotRequested {
+		t.Errorf("generation off: %s, %v", d, err)
+	}
+}
+
 func TestNewPlatformISOConfigCarriesEveryField(t *testing.T) {
 	build := &ISOBuildConfig{
 		AlpineVersion: "3.22.2", AlpineMirror: "http://m", APKMirror: "http://apk", Architecture: "arm64", PlatformVersion: "9.9.9",

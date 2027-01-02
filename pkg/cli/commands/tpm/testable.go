@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
@@ -303,6 +304,40 @@ func runIDevIDCertWithClient(base BaseCommandInterface) error {
 
 	case cli.OutputFormatTable:
 		printCertificateDetails(printer, cert, "IDevID")
+		return nil
+
+	default:
+		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+}
+
+// runIDevIDChainWithClient runs IDevID chain with a testable interface
+func runIDevIDChainWithClient(base BaseCommandInterface) error {
+	defer base.Close()
+
+	chain, err := base.Client().IDevID().GetIDevIDChainDomain(base.Context())
+	if err != nil {
+		return ErrGetIDevIDChainFailed{Reason: err.Error()}
+	}
+
+	printer := base.Printer()
+	flags := base.Flags()
+
+	switch flags.OutputFormat {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return printer.Print(chain)
+
+	case cli.OutputFormatTable:
+		printer.PrintKeyValue("Verdict", string(chain.Verdict.Status))
+		if chain.Verdict.Status != idevidsvc.IDevIDChainStatusValid {
+			printer.PrintKeyValue("Position", strconv.FormatUint(uint64(chain.Verdict.Position), 10))
+			printer.PrintKeyValue("Certificate", chain.Verdict.Certificate)
+			printer.PrintKeyValue("Reason", chain.Verdict.Reason)
+		}
+		for i, cert := range chain.Certificates {
+			fmt.Println()
+			printCertificateDetails(printer, cert, "Certificate "+strconv.Itoa(i+1))
+		}
 		return nil
 
 	default:

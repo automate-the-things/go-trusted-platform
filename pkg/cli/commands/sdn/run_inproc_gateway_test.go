@@ -72,6 +72,38 @@ func TestRunGateway_InProcess(t *testing.T) {
 	})
 }
 
+func TestGatewayLBVIPAdd_BothFamilies(t *testing.T) {
+	rec, flags := startSDNServer(t, cli.OutputFormatJSON)
+	cases := []struct {
+		name, address, backend, wantBackend, wantRemoved string
+	}{
+		{"IPv4", "198.51.100.1", "203.0.113.1:8443:2", "203.0.113.1", "VIP tcp/198.51.100.1:443 removed successfully\n"},
+		{"IPv6", "2001:db8:1::10", "[2001:db8:2::5]:8443:2", "2001:db8:2::5", "VIP tcp/[2001:db8:1::10]:443 removed successfully\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := captureStdout(t, func() error {
+				cmd := newGatewayLBVIPCommand(func() *cli.CommonFlags { return flags })
+				cmd.SetArgs([]string{"add", "--protocol", "tcp", "--address", tc.address, "--port", "443", "--backend", tc.backend})
+				return cmd.Execute()
+			})
+			require.NoError(t, err)
+			vip := rec.request(t, "AddVIP").(*platformv1.AddVIPRequest).GetVip()
+			assert.Equal(t, tc.address, vip.GetAddress())
+			require.Len(t, vip.GetBackends(), 1)
+			assert.Equal(t, tc.wantBackend, vip.GetBackends()[0].GetAddress())
+			assert.Equal(t, uint32(8443), vip.GetBackends()[0].GetPort())
+			assert.Equal(t, uint32(2), vip.GetBackends()[0].GetWeight())
+
+			out, err := captureStdout(t, func() error {
+				return runLBVIPRemove(flags, &vipTargetFlags{protocol: "tcp", address: tc.address, port: 443})
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRemoved, out)
+		})
+	}
+}
+
 func TestRunLBVIP_InProcess(t *testing.T) {
 	rec, flags := startSDNServer(t, cli.OutputFormatJSON)
 	vip := &vipTargetFlags{protocol: "tcp", address: "198.51.100.1", port: 80}

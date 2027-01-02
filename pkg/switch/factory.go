@@ -35,6 +35,9 @@ func NewConfigurator(config *Config, logger *slog.Logger) (Configurator, error) 
 	if !ok {
 		return nil, ErrUnsupportedVendor{Vendor: config.Vendor}
 	}
+	if _, err := configuredTransport(config); err != nil {
+		return nil, err
+	}
 	return factory(config, logger)
 }
 

@@ -99,6 +99,8 @@ import (
 
 var (
 	ErrMissingEKWithoutEnabledCA        = errors.New("trusted-platform: EK certificate not found and unable to generate because the certificate authority is not enabled")
+	errDNSSECNoFactory                  = errors.New("DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
+	errDNSSECNoSDKClient                = errors.New("DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
 	ErrInvalidLocalAttestationSignature = errors.New("trusted-platform: local attestation signature verification failed")
 
 	EnvDev     Environment = "dev"
@@ -680,6 +682,12 @@ type App struct {
 	HardwareModel        string `yaml:"hardware-model,omitempty" json:"hardware_model,omitempty" mapstructure:"hardware-model"`
 	HardwarePartNumber   string `yaml:"hardware-part-number,omitempty" json:"hardware_part_number,omitempty" mapstructure:"hardware-part-number"`
 
+	// SeedTrustKey is the path of the PEM file with the public key, or the
+	// two keys of a hybrid, a node checks its seed against. It is the loaded
+	// form of installer.Config's key of the same name; the installer signs
+	// the digests into the kernel command line.
+	SeedTrustKey string `yaml:"seed-trust-key,omitempty" json:"seed_trust_key,omitempty" mapstructure:"seed-trust-key"`
+
 	// Enable TPM-based LUKS key sealing
 	EnableTPMSealing bool `yaml:"enable-tpm-sealing" json:"enable_tpm_sealing" mapstructure:"enable-tpm-sealing"`
 
@@ -693,10 +701,11 @@ type App struct {
 
 	// Number of overwrite passes for secure wipe of installer.luks
 	// Options:
-	//   1 = Single random pass + TRIM (NIST SP 800-88, recommended for SSDs)
-	//   3 = DoD 5220.22-M (zeros, ones, random) - for compliance/HDDs
-	//   7 = DoD 5220.22-M ECE (extended) - maximum security
-	// Default: 1 (modern SSD-optimized)
+	//   1 = one random pass, then TRIM
+	//   2 = two random passes, then TRIM
+	//   3 or more = zeros, ones, then random passes, then TRIM
+	// Default: 1, which NIST SP 800-88 Rev. 2 section 3.1.1 calls the clear
+	// method; it needs no further pass.
 	SecureWipePasses int `yaml:"secure-wipe-passes,omitempty" json:"secure_wipe_passes,omitempty" mapstructure:"secure-wipe-passes"`
 
 	// Enable FIDO2 enrollment for LUKS
@@ -813,11 +822,12 @@ type AppInitParams struct {
 	Env          string
 	EKCert       string
 	Initialize   bool
-	PlatformCA   int
-	PlatformDir  string
-	LogDir       string
-	Pin          []byte
-	SOPin        []byte
+	// PlatformCA overrides the selected-ca key when positive; 0 keeps it.
+	PlatformCA  int
+	PlatformDir string
+	LogDir      string
+	Pin         []byte
+	SOPin       []byte
 }
 
 func NewApp() *App {
@@ -828,7 +838,7 @@ func NewApp() *App {
 
 // Initialize and start the platform based on the provided
 // initialization parameters.
-func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, error) {
+func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, initErr error) {
 	// Override config file with CLI options FIRST (matching original behavior)
 	// The config file is loaded next and will overwrite these with config values
 	// This allows config file settings (like debug: true) to take effect
@@ -899,6 +909,16 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 
 	// The issuing CA names the directory initStores keeps the CA keys in,
 	// so an index that selects no usable identity is refused before it too.
+	// The effective index holds for this attempt only: a retry on this App
+	// does not read the file again, so a failure puts the configured one back.
+	if cfg := app.CAConfig; cfg != nil {
+		configured := cfg.SelectedCA
+		defer func() {
+			if initErr != nil {
+				cfg.SelectedCA = configured
+			}
+		}()
+	}
 	if err := app.preflightSelectedCA(initParams); err != nil {
 		return nil, err
 	}
@@ -1086,21 +1106,8 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 
 	// NOTE: CA loading is intentionally NOT done here.
 	// Some commands require the platform not be fully initialized.
-	// Commands that need the CA (like webservice) should call LoadCA() explicitly.
+	// Commands that need the CA (like webservice) call LoadOrInitCA explicitly.
 	// This matches the original go-trusted-platform behavior.
-	// if app.CA == nil {
-	// 	if err := app.LoadCA(soPIN, userPIN); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if app.ACMEClient == nil {
-	// 	if err := app.InitACMEClient(); err != nil {
-	// 		return nil, err
-	// 	}
-	// }
-	// if err := app.InitWebServices(); err != nil {
-	// 	return nil, err
-	// }
 
 	// Start the device liveness reporter LAST, once every fallible
 	// initialization step above has succeeded — starting it earlier
@@ -1429,6 +1436,21 @@ type IAMProvider interface {
 // This provides access to the underlying data access layer.
 func (app *App) DAOFactory() datastore.Factory {
 	return app.daoFactory
+}
+
+// PlatformStorage returns the QuicBaaS storage client behind the datastore
+// factory, or nil when the app has no QuicBaaS factory or the factory has no
+// client.
+func (app *App) PlatformStorage() quicbaas.Storage {
+	factory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	client := factory.Client()
+	if client == nil {
+		return nil
+	}
+	return client
 }
 
 // QuicBaaSSDKClient returns the go-quicbaas SDK client for direct SDK access.
@@ -1835,19 +1857,7 @@ func (app *App) StartDNS() error {
 	// here — extracting a helper is overkill for two call sites
 	// that use slightly different error propagation (one returns the
 	// error, this one logs and continues).
-	if app.DNSConfig.DNSSEC != nil && app.DNSConfig.DNSSEC.Enabled && dns.KeyStore == nil {
-		if dbFactory == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS factory unavailable; CoreDNS will fail to load zones")
-		} else if sdkClient := dbFactory.Client().SDK(); sdkClient == nil {
-			app.Logger.Error(nil, "DNSSEC enabled but QuicBaaS SDK client unavailable; CoreDNS will fail to load zones")
-		} else if ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient); err != nil {
-			app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
-		} else if setErr := dns.SetDNSSECKeyStore(ks); setErr != nil {
-			app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", setErr)
-		} else {
-			app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
-		}
-	}
+	app.publishDNSSECKeyStore(dbFactory)
 
 	// Ensure zones carry the global tenant identifier. DNSSEC signing
 	// requires a non-empty TenantID on every zone; config-loaded zones
@@ -1877,6 +1887,34 @@ func (app *App) StartDNS() error {
 	}
 
 	return dns.Run(Name, Version, app.Logger, app.DNSConfig)
+}
+
+// publishDNSSECKeyStore gives the DNS plugin the key store it signs zones
+// with, when DNSSEC is enabled and none is published yet. A failure is logged
+// and the start goes on; CoreDNS then fails to load the signed zones.
+func (app *App) publishDNSSECKeyStore(dbFactory *quicbaas.Factory) {
+	if app.DNSConfig.DNSSEC == nil || !app.DNSConfig.DNSSEC.Enabled || dns.KeyStore != nil {
+		return
+	}
+	if dbFactory == nil {
+		app.Logger.Error(errDNSSECNoFactory)
+		return
+	}
+	sdkClient := dbFactory.Client().SDK()
+	if sdkClient == nil {
+		app.Logger.Error(errDNSSECNoSDKClient)
+		return
+	}
+	ks, err := dns.NewQuicBaaSKMSKeyStore(sdkClient)
+	if err != nil {
+		app.Logger.Errorf("failed to create QuicBaaS DNSSEC key store: %v", err)
+		return
+	}
+	if err := dns.SetDNSSECKeyStore(ks); err != nil {
+		app.Logger.Errorf("failed to publish DNSSEC key store to plugin global: %v", err)
+		return
+	}
+	app.Logger.Info("DNSSEC key store published to plugin global (pre-CoreDNS)")
 }
 
 // Returns the platform publicly routable Fully Qualified Domain Name
@@ -1964,6 +2002,7 @@ func (app *App) GetInstallerConfig() (*installer.Config, error) {
 		HardwareManufacturer:  app.HardwareManufacturer,
 		HardwareModel:         app.HardwareModel,
 		HardwarePartNumber:    app.HardwarePartNumber,
+		SeedTrustKey:          app.SeedTrustKey,
 		Target:                app.InstallTarget,
 		Boot:                  app.BootConfig,
 	}, nil
@@ -1994,6 +2033,7 @@ func (app *App) SetInstallerConfig(cfg *installer.Config) {
 	app.HardwareManufacturer = hw.Manufacturer
 	app.HardwareModel = hw.Model
 	app.HardwarePartNumber = hw.PartNumber
+	app.SeedTrustKey = cfg.SeedTrustKey
 }
 
 // WebService returns a webservice config by name, or nil if not found
@@ -3495,31 +3535,8 @@ func (app *App) CompletePlatformIdentity(
 				return nil, err
 			}
 
-			// Import the IAK certificate
-			iakCert, err := x509.ParseCertificate(iakDER)
-			if err != nil {
+			if err := app.storeLocalIdentity(ctx, platformCA, iakDER, idevidDER); err != nil {
 				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
-				return nil, err
-			}
-			// Persist to the TPM certificate store: the daemon's IDevID
-			// API surface reads it from there, and its presence is what
-			// marks the platform identity complete on later boots.
-			if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
-			}
-
-			// Import the IDevID certificate
-			idevidCert, err := x509.ParseCertificate(idevidDER)
-			if err != nil {
-				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
-				return nil, err
-			}
-			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 			}
 
 			// Perform local TPM Quote and store attestation
@@ -4215,10 +4232,10 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 // preflightSelectedCA settles the issuing CA index before the datastores
 // start: it writes the effective index (see resolveSelectedCA) to
 // CAConfig.SelectedCA, so the stores and the CA constructors use the same
-// identity. A configuration without CA identities is left to the CA
-// constructors, which report it.
+// identity. An absent CA configuration selects nothing; one without
+// identities has no usable index and is refused like any other.
 func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
-	if app.CAConfig == nil || len(app.CAConfig.Identity) == 0 {
+	if app.CAConfig == nil {
 		return nil
 	}
 	flag := 0

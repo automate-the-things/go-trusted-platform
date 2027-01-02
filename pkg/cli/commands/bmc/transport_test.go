@@ -1,7 +1,6 @@
 package bmc
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 // writeClientKeyPair writes a self-signed ECDSA client certificate and its
@@ -252,24 +253,37 @@ func TestDoPost_PayloadEncodeFailed(t *testing.T) {
 	assert.False(t, called.Load(), "nothing is sent when the payload cannot be encoded")
 }
 
-// failingWriter rejects every write, as a closed stdout does.
-type failingWriter struct{}
-
-var errWriteClosed = errors.New("write: broken pipe")
-
-func (failingWriter) Write([]byte) (int, error) { return 0, errWriteClosed }
-
-func TestEncodeJSON(t *testing.T) {
-	var buf bytes.Buffer
-	require.NoError(t, encodeJSON(&buf, map[string]int{"slot": 2}))
-	assert.Equal(t, "{\n  \"slot\": 2\n}\n", buf.String())
+func TestPrintStructured(t *testing.T) {
+	for format, want := range map[cli.OutputFormat]string{
+		cli.OutputFormatJSON: "{\n  \"slot\": 2\n}\n",
+		cli.OutputFormatYAML: "slot: 2\n",
+	} {
+		flags := &cli.CommonFlags{OutputFormat: format}
+		require.True(t, wantsStructured(flags), string(format))
+		out, err := captureStdout(t, func() error {
+			return printStructured(flags, map[string]int{"slot": 2})
+		})
+		require.NoError(t, err)
+		assert.Equal(t, want, out)
+	}
+	assert.False(t, wantsStructured(&cli.CommonFlags{OutputFormat: cli.OutputFormatTable}))
+	assert.False(t, wantsStructured(nil))
 }
 
-func TestEncodeJSON_WriteFailed(t *testing.T) {
-	err := encodeJSON(failingWriter{}, map[string]int{"slot": 2})
+func TestPrintStructured_WriteFailed(t *testing.T) {
+	closed, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	orig := os.Stdout
+	os.Stdout = closed
+	defer func() { os.Stdout = orig }()
 
-	var outErr ErrOutputWriteFailed
-	require.ErrorAs(t, err, &outErr)
-	require.ErrorIs(t, err, errWriteClosed)
-	assert.Equal(t, "bmc: failed to write output: write: broken pipe", err.Error())
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		err := printStructured(&cli.CommonFlags{OutputFormat: format}, map[string]int{"slot": 2})
+
+		var outErr ErrOutputWriteFailed
+		require.ErrorAs(t, err, &outErr, string(format))
+		require.ErrorIs(t, err, os.ErrClosed, string(format))
+		assert.Contains(t, err.Error(), "bmc: failed to write output: ")
+	}
 }

@@ -23,6 +23,24 @@ platformd_boot_model() {
 }
 `
 
+// ConfidentialBootShell is the POSIX shell form of the question
+// ConfidentialParamsFromCmdline answers with ok. It takes every file that may
+// hold the command line and succeeds when one of them names the confidential
+// boot model, also beside another model, so the scripts bring up no network
+// and unlock no disk on such a line; platform-initrd validates the rest.
+const ConfidentialBootShell = `# Succeed when a named file selects the confidential boot model.
+# Usage: platformd_boots_confidential <cmdline file>...
+platformd_boots_confidential() {
+    for _bc_file in "$@"; do
+        [ -f "$_bc_file" ] || continue
+        case " $(tr '\n\t' '  ' < "$_bc_file") " in
+            *" ` + ParamBootModel + `=` + BootModelConfidential + ` "*) return 0 ;;
+        esac
+    done
+    return 1
+}
+`
+
 // BootImageShell is the POSIX shell form of the ParamBootImage reading, for
 // the initrd hook that decides whether a local partition is mounted at all. It
 // takes every file that may hold the command line and answers "network" when

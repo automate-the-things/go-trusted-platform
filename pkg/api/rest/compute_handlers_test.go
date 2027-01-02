@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
@@ -187,6 +189,14 @@ func (f *fakeComputeService) GetContainerMetrics(ctx context.Context, req *platf
 	return computeAnswer(f, ctx, req, &platformv1.ContainerMetricsResponse{})
 }
 
+func (f *fakeComputeService) ReadVMLogs(ctx context.Context, req *platformv1.ReadVMLogsRequest) (*platformv1.ReadLogsResponse, error) {
+	return computeAnswer(f, ctx, req, &platformv1.ReadLogsResponse{})
+}
+
+func (f *fakeComputeService) ReadContainerLogs(ctx context.Context, req *platformv1.ReadContainerLogsRequest) (*platformv1.ReadLogsResponse, error) {
+	return computeAnswer(f, ctx, req, &platformv1.ReadLogsResponse{})
+}
+
 // computeRouter mounts the compute routes over compute behind a guard that
 // admits operatorToken.
 func computeRouter(compute platformv1.ComputeServiceServer) *mux.Router {
@@ -218,6 +228,8 @@ func computeRouteCases() []computeRouteCase {
 	sha256 := platformv1.PCRBank_PCR_BANK_SHA256
 	vms := computeBasePath + "/vms"
 	containers := computeBasePath + "/containers"
+	noon := timestamppb.New(time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC))
+	onePM := timestamppb.New(time.Date(2026, 8, 1, 13, 0, 0, 0, time.UTC))
 	return []computeRouteCase{
 		{
 			route: "POST " + vms, method: http.MethodPost, target: vms,
@@ -414,6 +426,20 @@ func computeRouteCases() []computeRouteCase {
 			want: &platformv1.GetContainerMetricsRequest{Id: "ctr-1"},
 			resp: &platformv1.ContainerMetricsResponse{Metrics: &platformv1.ContainerMetrics{MemoryLimitMb: 512}}, key: "metrics",
 		},
+		{
+			route: "GET " + vms + "/{id}/logs", method: http.MethodGet,
+			target: vms + "/vm-1/logs?since=2026-08-01T12:00:00Z&until=2026-08-01T14:00:00%2B01:00&lines=5&cursor=abc",
+			want:   &platformv1.ReadVMLogsRequest{Id: "vm-1", Since: noon, Until: onePM, Lines: 5, Cursor: "abc"},
+			resp:   &platformv1.ReadLogsResponse{Entries: []*platformv1.LogEntry{{Message: "boot", Timestamp: noon}}, NextCursor: "def"},
+			key:    "nextCursor",
+		},
+		{
+			route: "GET " + containers + "/{id}/logs", method: http.MethodGet,
+			target: containers + "/ctr-1/logs?since=2026-08-01T12:00:00Z&lines=5&cursor=abc&stderr=true",
+			want:   &platformv1.ReadContainerLogsRequest{Id: "ctr-1", Since: noon, Lines: 5, Cursor: "abc", Stderr: true},
+			resp:   &platformv1.ReadLogsResponse{Entries: []*platformv1.LogEntry{{Message: "ready"}}, NextCursor: "def", End: true},
+			key:    "end",
+		},
 	}
 }
 
@@ -536,6 +562,9 @@ func TestComputeRoutesRefuseMalformedRequests(t *testing.T) {
 		{"a short state name", http.MethodGet, computeBasePath + "/vms?states=RUNNING", "", "invalid query parameter states"},
 		{"a non-numeric page", http.MethodGet, computeBasePath + "/containers?pagination.page=two", "", "not a valid uint32"},
 		{"a flag that is not a bool", http.MethodDelete, computeBasePath + "/vms/vm-1?deleteDisks=yes-please", "", "not a valid bool"},
+		{"a log start that is not a time", http.MethodGet, computeBasePath + "/vms/vm-1/logs?since=yesterday", "", "invalid query parameter since"},
+		{"a log end that is not a time", http.MethodGet, computeBasePath + "/containers/ctr-1/logs?until=12", "", "invalid query parameter until"},
+		{"a negative line count", http.MethodGet, computeBasePath + "/vms/vm-1/logs?lines=-1", "", "not a valid uint32"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
@@ -556,7 +585,6 @@ func TestComputeRetiredRoutesAreGone(t *testing.T) {
 	retired := []struct{ method, path string }{
 		{http.MethodPost, "/vms/vm-1/restart"},
 		{http.MethodGet, "/vms/vm-1/console"},
-		{http.MethodGet, "/containers/ctr-1/logs"},
 	}
 	for _, route := range retired {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
@@ -617,6 +645,7 @@ func TestComputeRPC(t *testing.T) {
 		want int
 	}{
 		{status.Error(codes.InvalidArgument, "vm_id is required"), http.StatusBadRequest},
+		{status.Error(codes.OutOfRange, "log position is gone"), http.StatusBadRequest},
 		{status.Error(codes.NotFound, "no such vm"), http.StatusNotFound},
 		{status.Error(codes.FailedPrecondition, "vm is running"), http.StatusConflict},
 		{status.Error(codes.PermissionDenied, "denied"), http.StatusForbidden},
@@ -630,6 +659,42 @@ func TestComputeRPC(t *testing.T) {
 
 			assert.Equal(t, tc.want, rec.Code)
 			assert.Contains(t, rec.Body.String(), status.Convert(tc.err).Message())
+		})
+	}
+}
+
+// TestComputeLogs_PermissionRefused pins that a log read needs the read scope
+// of its own kind, and that a refused read never reaches the compute service.
+func TestComputeLogs_PermissionRefused(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		scope  string
+		other  string
+	}{
+		{computeBasePath + "/vms/vm-1/logs", "vm:read", "container:read"},
+		{computeBasePath + "/containers/ctr-1/logs", "container:read", "vm:read"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			compute := &fakeComputeService{}
+			router := mux.NewRouter()
+			NewComputeHandlers(compute, NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
+				"granted": {tc.scope},
+				"other":   {tc.other},
+			}}, nil, nil), nil).RegisterRoutes(router)
+			route := guardedRoute{http.MethodGet, tc.target, tc.scope}
+
+			anonymous := serveWithToken(router, route, "")
+			assert.Equal(t, http.StatusUnauthorized, anonymous.Code)
+			assert.Nil(t, compute.req)
+
+			refused := serveWithToken(router, route, "other")
+			assert.Equal(t, http.StatusForbidden, refused.Code)
+			assert.Contains(t, refused.Body.String(), tc.scope)
+			assert.Nil(t, compute.req, "a refused read must not reach the compute service")
+
+			granted := serveWithToken(router, route, "granted")
+			assert.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+			assert.NotNil(t, compute.req)
 		})
 	}
 }

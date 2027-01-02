@@ -33,6 +33,7 @@ var gatewayServicesAddressFiles = []string{
 }
 
 func TestGatewayServicesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range gatewayServicesAddressFiles {

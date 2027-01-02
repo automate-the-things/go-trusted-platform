@@ -224,7 +224,7 @@ var quicWireOwners = []struct {
 	{0x66, 0x67, "attestation"}, // manifest list/delete (#1686, ruling 931)
 	{0x68, 0x68, "reserved"},    // retired top-level VM byte (#704), unclassified
 	{0x69, 0x69, "vm"},
-	{0x6A, 0x6A, "reserved"}, // retired VMGetState (#704), unclassified
+	{0x6A, 0x6A, "sdn"}, // topology; the SDN range 0x40-0x4F is full
 	{0x6B, 0x6E, "tpm2"},
 	{0x6F, 0x6F, "container"},
 	{0x70, 0x77, "attestation"},
@@ -391,6 +391,7 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpSDNListPolicies":           {value: quicwire.OpSDNListPolicies, mode: wireDirect, family: "sdn"},
 	"OpSDNGetBridge":              {value: quicwire.OpSDNGetBridge, mode: wireDirect, family: "sdn"},
 	"OpSDNListBridges":            {value: quicwire.OpSDNListBridges, mode: wireDirect, family: "sdn"},
+	"OpSDNGetTopology":            {value: quicwire.OpSDNGetTopology, mode: wireDirect, family: "sdn"},
 	"OpSDNGetMetrics":             {value: quicwire.OpSDNGetMetrics, mode: wireDirect, family: "sdn"},
 	"OpSDNSetVLAN":                {value: quicwire.OpSDNSetVLAN, mode: wireDirect, family: "sdn"},
 	"OpSDNGetVLAN":                {value: quicwire.OpSDNGetVLAN, mode: wireDirect, family: "sdn"},
@@ -588,6 +589,7 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpVMMigrate":                 {value: quicwire.OpVMMigrate, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpVMPrepareMigration":        {value: quicwire.OpVMPrepareMigration, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpVMFinalizeMigration":       {value: quicwire.OpVMFinalizeMigration, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
+	"OpVMLogs":                    {value: quicwire.OpVMLogs, mode: categorySub, family: "vm", category: quicwire.OpVMExtendedCategory},
 	"OpContainerExec":             {value: quicwire.OpContainerExec, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},
 	"OpContainerMetrics":          {value: quicwire.OpContainerMetrics, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},
 	"OpContainerCreate":           {value: quicwire.OpContainerCreate, mode: categorySub, family: "container", category: quicwire.OpVMExtendedCategory},

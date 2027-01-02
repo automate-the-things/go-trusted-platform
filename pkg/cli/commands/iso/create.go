@@ -130,7 +130,7 @@ Examples:
 
 	// Alpine flags
 	cmd.Flags().StringVar(&flags.alpineVersion, "alpine-version", "3.22.2", "Alpine Linux version")
-	cmd.Flags().StringVar(&flags.mirror, "mirror", "http://mirror.cs.odu.edu/alpine", "Alpine Linux mirror URL")
+	cmd.Flags().StringVar(&flags.mirror, "mirror", defaultBuildMirror, "Alpine Linux mirror URL")
 	// --apk-mirror is the INSTALL-time APK repository base, distinct from
 	// --mirror (the BUILD-time pre-fetch source). It is baked into the
 	// kernel cmdline as platform_apk_mirror= so PXE nodes — which have no
@@ -666,6 +666,10 @@ func getCreateLogger(flags *createFlags) *logging.Logger {
 	return newVerbLogger(flags.debug)
 }
 
+// defaultBuildMirror is the --mirror default. An unchanged default does not
+// replace the alpine-mirror a --config file names.
+const defaultBuildMirror = "http://mirror.cs.odu.edu/alpine"
+
 // mergeConfigs merges two configurations, with override taking precedence
 // mergeConfigFile merges the --config file, when one is given, under the
 // flag-built configuration, then names the platformctl binaries. Naming them
@@ -677,7 +681,13 @@ func mergeConfigFile(config *pkgiso.ISOBuildConfig, flags *createFlags) (*pkgiso
 		if err != nil {
 			return nil, &WrappedError{Msg: "failed to load config file", Err: err}
 		}
-		config = mergeConfigs(loadedConfig, config)
+		merged := mergeConfigs(loadedConfig, config)
+		// An explicit --webui wins over the file. A public_html found in the
+		// current directory applies only when the file names no web UI.
+		if flags.webUI != "" || merged.WebUIPath == "" {
+			merged.WebUIPath = config.WebUIPath
+		}
+		config = merged
 	}
 	if config.PlatformdBinary == "" {
 		platformdPath, err := siblingPlatformdBinary()
@@ -694,12 +704,14 @@ func mergeConfigFile(config *pkgiso.ISOBuildConfig, flags *createFlags) (*pkgiso
 
 func mergeConfigs(base, override *pkgiso.ISOBuildConfig) *pkgiso.ISOBuildConfig {
 	result := *base
+	defaults := pkgiso.DefaultISOBuildConfig()
 
 	// Override only non-default values
 	if override.AlpineVersion != "" && override.AlpineVersion != "3.22.2" {
 		result.AlpineVersion = override.AlpineVersion
 	}
-	if override.AlpineMirror != "" && override.AlpineMirror != "https://dl-cdn.alpinelinux.org/alpine" {
+	if override.AlpineMirror != "" && override.AlpineMirror != defaults.AlpineMirror &&
+		override.AlpineMirror != defaultBuildMirror {
 		result.AlpineMirror = override.AlpineMirror
 	}
 	if override.Architecture != "" && override.Architecture != "x86_64" {
@@ -708,7 +720,7 @@ func mergeConfigs(base, override *pkgiso.ISOBuildConfig) *pkgiso.ISOBuildConfig 
 	if override.OutputISO != "" {
 		result.OutputISO = override.OutputISO
 	}
-	if override.OutputLabel != "" {
+	if override.OutputLabel != "" && override.OutputLabel != defaults.OutputLabel {
 		result.OutputLabel = override.OutputLabel
 	}
 	if override.WorkDir != "" && override.WorkDir != "work" {
@@ -727,6 +739,9 @@ func mergeConfigs(base, override *pkgiso.ISOBuildConfig) *pkgiso.ISOBuildConfig 
 	}
 	if override.PlatformAPKDir != "" {
 		result.PlatformAPKDir = override.PlatformAPKDir
+	}
+	if override.APKMirror != "" {
+		result.APKMirror = override.APKMirror
 	}
 
 	// Dynamic-configuration flags win over the config file's values; an
@@ -762,6 +777,7 @@ func mergeConfigs(base, override *pkgiso.ISOBuildConfig) *pkgiso.ISOBuildConfig 
 	result.EnableFIDO2 = override.EnableFIDO2
 	result.Force = override.Force
 	result.Debug = override.Debug
+	result.PreFetch = override.PreFetch
 
 	return &result
 }

@@ -14,6 +14,7 @@
 package arch
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,9 +32,15 @@ import (
 // webUITag is the build tag that embeds the web console.
 const webUITag = "webui"
 
-// webUIOldName matches the tag and the Makefile variable webui replaced. The
-// names are put together here so that this file does not match itself.
-var webUIOldName = regexp.MustCompile(`platform` + `_web\b|\bWITH` + `_WEB\b`)
+// webUIOldTag and webUIOldVariable are the tag and the Makefile variable webui
+// replaced. They are put together here so that this file does not match itself.
+const (
+	webUIOldTag      = `platform` + `_web`
+	webUIOldVariable = `WITH` + `_WEB`
+)
+
+// webUIOldName matches the two old names as whole words.
+var webUIOldName = regexp.MustCompile(webUIOldTag + `\b|\b` + webUIOldVariable + `\b`)
 
 // webUIOldNameKept are the files and directories that may still name the old
 // tag: the records of past releases, the specification and the plans.
@@ -45,6 +52,7 @@ var webUIOldNameElsewhere = map[string]string{
 }
 
 func TestWebUITag_OldNameIsGone(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	scanned := 0
 	for _, rel := range trackedFiles(t, root) {
@@ -64,6 +72,11 @@ func TestWebUITag_OldNameIsGone(t *testing.T) {
 		content, err := os.ReadFile(file) // #nosec G304 -- a tracked file of this repository
 		require.NoError(t, err)
 		scanned++
+		// The expression has no fixed prefix and walks every byte, so it runs only
+		// on a file that holds one of the names as plain text.
+		if !bytes.Contains(content, []byte(webUIOldTag)) && !bytes.Contains(content, []byte(webUIOldVariable)) {
+			continue
+		}
 		if at := webUIOldName.FindIndex(content); at != nil {
 			t.Errorf("%s:%d names %s; the build tag is %s and the Makefile variable is WITH_WEBUI",
 				rel, 1+strings.Count(string(content[:at[0]]), "\n"), content[at[0]:at[1]], webUITag)
@@ -105,9 +118,11 @@ func webUIPrograms(t *testing.T, root, target, withWebUI string) map[string]bool
 }
 
 func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	for _, target := range []string{"build", "build-debug", "build-arm64", "build-arm64-debug"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			for program, tagged := range webUIPrograms(t, root, target, "1") {
 				require.Equal(t, program == "platformd", tagged,
 					"make %s WITH_WEBUI=1: the webui tag belongs to platformd alone, checked on %s", target, program)
@@ -119,6 +134,7 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 	}
 
 	t.Run("build-no-web is headless", func(t *testing.T) {
+		t.Parallel()
 		for program, tagged := range webUIPrograms(t, root, "build-no-web", "1") {
 			require.False(t, tagged, "make build-no-web WITH_WEBUI=1 builds %s with the webui tag", program)
 		}
@@ -126,6 +142,7 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 
 	// The lint and test targets take their tags from these variables.
 	t.Run("common tag sets", func(t *testing.T) {
+		t.Parallel()
 		for _, name := range []string{"BUILD_TAGS", "TEST_BUILD_TAGS", "GO_BUILD_TAGS_CSV"} {
 			valueWith := func(withWebUI string) string {
 				return webUIMake(t, root, "-s", "--eval", `_webui-print-%: ; @echo "$($*)"`,

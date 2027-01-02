@@ -19,14 +19,21 @@ package surface
 //   - platformctl-commands (guard cli-command-golden): every command of the
 //     tree pkg/cli/commands/root.go builds, with its flags, their types and defaults, is
 //     written to testdata/commands.golden;
-//   - platformctl-json-output (guard cli-json-golden): the JSON field names
-//     and types of every result a command prints are written to one file
-//     per package under testdata/output/.
+//   - platformctl-output (guard cli-json-golden): the field names and types
+//     of every result a command prints are written to one file per package
+//     under testdata/output/. --output yaml prints the fields of --output
+//     json (pkg/cli tests that), so one file covers both, and
+//     TestOutput_EveryPrintingCommandTakesJSONAndYAML keeps every command on
+//     that printer.
 //
-// A renamed command, flag or JSON field is then a reviewed diff of a golden
+// A renamed command, flag or field is then a reviewed diff of a golden
 // file. Table output is for people and is not guarded.
 //
-// Rewrite the goldens from the code, then review and commit the diff:
+// After the freeze both goldens are also compared with those of the last
+// release (released_test.go), which a rewrite does not change.
+//
+// Rewrite the goldens from the code, then review and commit the diff (make
+// update-public-surface runs this too):
 //
 //	go test -count=1 -tags "$(make -s print-build-tags)" \
 //	  -run '^(TestCommandTree_MatchesGolden|TestJSONOutput_MatchesGolden|TestJSONOutput_EveryPrintedTypeIsListed)$' \
@@ -70,12 +77,14 @@ import (
 	// Its init builds the tree and sets commandtree.Root.
 	_ "github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/internal/commandtree"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 var updateSurface = flag.Bool("update", false, "rewrite the public-surface golden files of platformctl (testdata/commands.golden, testdata/output/) from the code")
 
 const (
 	surfaceModulePath   = "github.com/jeremyhahn/go-trusted-platform"
+	surfaceDir          = "pkg/cli/commands/surface/"
 	surfaceCLIPackage   = surfaceModulePath + "/pkg/cli/commands"
 	commandsGoldenPath  = "testdata/commands.golden"
 	jsonGoldenDir       = "testdata/output"
@@ -108,6 +117,7 @@ func TestCommandTree_MatchesGolden(t *testing.T) {
 	tags := surfaceTagGate(t, commandsGoldenPath)
 	if os.Getenv(commandTreeChildEnv) == "" {
 		runCommandTreeChild(t)
+		testutil.CheckReleasedGolden(t, "cli-command-golden", commandFacts, surfaceDir+commandsGoldenPath)
 		return
 	}
 	got, err := commandTreeText(commandtree.Root, tags)
@@ -177,7 +187,6 @@ func TestJSONOutput_MatchesGolden(t *testing.T) {
 	a := loadJSONSurface(t, tags)
 	if *updateSurface {
 		writeJSONGoldens(t, a, tags)
-		return
 	}
 	golden := readJSONGoldens(t)
 	for _, file := range sortedKeys(golden) {
@@ -188,6 +197,7 @@ func TestJSONOutput_MatchesGolden(t *testing.T) {
 			t.Errorf("%s/%s: the JSON shape of a printed result changed:\n%s\n%s", jsonGoldenDir, file, lineDiff(shapeSection(want), shapeSection(got)), surfaceRewriteUsage)
 		}
 	}
+	testutil.CheckReleasedGolden(t, "cli-json-golden", outputFactsOf, surfaceDir+jsonGoldenDir+"/*.golden")
 }
 
 // TestJSONOutput_EveryPrintedTypeIsListed fails on a result a command
@@ -231,6 +241,143 @@ func TestJSONOutput_EveryPrintedTypeIsListed(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestOutput_EveryPrintingCommandTakesJSONAndYAML fails on a command that
+// prints no data through the printer of pkg/cli, on a function that encodes
+// JSON or YAML itself, and on a branch or a printer for one format, unless
+// the lists below give the reason. So --output json and --output yaml print
+// the same fields, and one golden file covers both.
+func TestOutput_EveryPrintingCommandTakesJSONAndYAML(t *testing.T) {
+	facts := loadJSONSurface(t, surfaceTagGate(t, commandsGoldenPath)).output
+	check := func(what string, found, listed map[string]string) {
+		for _, name := range sortedKeys(found) {
+			if listed[name] == "" {
+				t.Errorf("%s: %q (%s); print through the printer of pkg/cli, or list it with the reason", what, name, found[name])
+			}
+		}
+		for _, name := range sortedKeys(listed) {
+			if _, ok := found[name]; !ok {
+				t.Errorf("%s: %q is listed and no longer does; drop it from the list", what, name)
+			}
+		}
+	}
+	check("a command that prints no result", facts.silent, commandsWithoutResult)
+	check("a function that encodes JSON or YAML itself", facts.encoders, ownEncoders)
+	check("a branch or a printer for one output format", facts.oneFormat, oneFormatBranches)
+}
+
+// commandsWithoutResult are the commands that ignore --output json and yaml.
+var commandsWithoutResult = map[string]string{
+	"acme.newDownloadCommand download":                           returnsAnError,
+	"acme.newRegisterCommand register":                           returnsAnError,
+	"acme.newRenewCommand renew":                                 returnsAnError,
+	"acme.newRotateKeyCommand rotate-key":                        returnsAnError,
+	"admin.newClaimCommand claim":                                "a ceremony at the terminal; admin claim-status has the result",
+	"bmc.newConsoleCommand console":                              "an interactive terminal",
+	"bootstrap.NewTrustCommand trust":                            reportsAnAction,
+	"bootstrap.newCanonicalAutoCmd auto":                         reportsAnAction,
+	"bootstrap.newCanonicalDaneCmd dane":                         reportsAnAction,
+	"bootstrap.newCanonicalDirectCmd direct":                     reportsAnAction,
+	"bootstrap.newCanonicalNoiseCmd noise":                       reportsAnAction,
+	"bootstrap.newCanonicalSPKICmd spki":                         reportsAnAction,
+	"bootstrap.newDeployCommand deploy":                          reportsAnAction,
+	"bootstrap.newResolveCommand resolve":                        "prints the resolved YAML config files themselves",
+	"bootstrap.newRunCommand run":                                "a report of the run and its plan for the operator; bootstrap discover and status have the nodes",
+	"bootstrap.newTeardownCommand teardown":                      reportsAnAction,
+	"ca.newCRLExportCommand export":                              "writes the CRL itself",
+	"ceremony.newInitCommand init":                               "only returns an error that names the command to use",
+	"commands.NewCompletionCommand completion":                   "prints a shell script",
+	"commands.NewCredentialCommand v.use":                        returnsAnError,
+	"commands.NewServiceCommand service":                         "prints its help",
+	"commands.NewWipeCommand wipe":                               reportsAnAction,
+	"commands.newAuthFactorRelabelCommand relabel":               reportsAnAction,
+	"commands.newAuthFactorRemoveCommand remove":                 reportsAnAction,
+	"commands.newAuthLoginCommand login":                         "shows the session token to the person who logs in; --save-token writes it for a program",
+	"commands.newConfigReloadCommand reload":                     reportsAnAction,
+	"commands.newConfigSetCommand set":                           reportsAnAction,
+	"commands.newContextAddCommand add":                          reportsAnAction,
+	"commands.newContextDeleteCommand delete":                    reportsAnAction,
+	"commands.newContextUseCommand use":                          reportsAnAction,
+	"db.NewDumpCommand dump":                                     "writes one YAML file for each entity; its --output is a directory",
+	"diskimage.newAssembleCommand assemble":                      writesFiles,
+	"diskimage.newCreateCommand create":                          writesFiles,
+	"diskimage.newDisklessRootCommand diskless-root":             writesFiles,
+	"diskimage.newNetbootCommand netboot":                        writesFiles,
+	"diskimage.newNetbootInitfsCommand netboot-initfs":           writesFiles,
+	"diskimage.newRPIEEPROMHSMCommandWithClients rpi-eeprom-hsm": "prints a signature in the form rpi-eeprom-digest reads",
+	"diskimage.newTestBootCommand boot":                          reportsAnAction,
+	"firstboot.NewCommand firstboot":                             reportsAnAction,
+	"iam.newGroupAddMemberCommand add-member":                    reportsAnAction,
+	"iam.newGroupRemoveMemberCommand remove-member":              reportsAnAction,
+	"install.newConfiguredDiskCommand configured-disk":           "prints one device path for the installer's shell script",
+	"install.newSystemCommand system":                            reportsAnAction,
+	"install.newUKICommand uki":                                  reportsAnAction,
+	"install.newUKIRebuildCommand uki-rebuild":                   reportsAnAction,
+	"iso.createClientServerCommand client-server":                reportsAnAction,
+	"iso.newModuleSigningKeyCommand module-signing-key":          reportsAnAction,
+	"iso.newTestCommand all":                                     reportsAnAction,
+	"iso.newTestCommand boot":                                    reportsAnAction,
+	"iso.newTestCommand firstboot":                               reportsAnAction,
+	"iso.newTestCommand install":                                 reportsAnAction,
+	"iso.newTestPXECommand pxe":                                  reportsAnAction,
+	"kms.newKeyBackendTestCommand backend-test":                  returnsAnError,
+	"kms.newKeyCSRCommand csr":                                   "writes the PEM request itself",
+	"kms.newKeyExportCommand export":                             returnsAnError,
+	"kms.newKeyImportCommand import":                             returnsAnError,
+	"kms.newKeyPolicySetCommand set":                             reportsAnAction,
+	"kms.newKeyRevokeCommand revoke":                             reportsAnAction,
+	"kms.newKeyUnwrapCommand unwrap":                             returnsAnError,
+	"kms.newSecretsWatchCommand watch":                           returnsAnError,
+	"kube.newClusterCommand verb + \" <name>\"":                  returnsAnError,
+	"provision.newFetchConfigCommand fetch-config":               reportsAnAction,
+	"provision.newInteractiveCommand interactive":                "shows a QR code and waits for a person",
+	"sdn.newGatewayBGPCommand announce":                          reportsAnAction,
+	"sdn.newGatewayBGPCommand withdraw":                          reportsAnAction,
+	"sdn.newGatewayLBVIPCommand remove":                          reportsAnAction,
+	"sdn.newOverlayMACCommand forget":                            reportsAnAction,
+	"sdn.newOverlayVNICommand delete":                            reportsAnAction,
+	"sdn.newZoneDeleteCommand delete":                            reportsAnAction,
+	"tpm.newDestroyCommand destroy":                              returnsAnError,
+	"tpm.newEnrollCommand enroll":                                returnsAnError,
+	"tpm.newExtendCommand extend":                                returnsAnError,
+	"tpm.newInstallCommand install":                              returnsAnError,
+	"tpm.newPolicyCommand policy":                                returnsAnError,
+	"tpm.newXKMSCommand xkms":                                    returnsAnError,
+}
+
+// The reasons that many commands share.
+const (
+	returnsAnError  = "only returns an error: the backend call it needs does not exist yet"
+	reportsAnAction = "reports the action it took and has no data; its exit code says whether it worked"
+	writesFiles     = "builds files and reports their paths in its build log"
+)
+
+// ownEncoders are the functions whose JSON or YAML is not printed.
+var ownEncoders = map[string]string{
+	"admin.(*claimClient).call":            "a request body",
+	"bmc.doPost":                           "a request body",
+	"bmc.writeEnrollBackup":                "a backup file",
+	"compute.(*attestRequest).run":         "the evidence file that verify-attestation reads, which is JSON alone",
+	"db.entityYAML":                        "the files db dump writes",
+	"device.loadProfileConfig":             "the configuration of a request",
+	"iso.ApplyNetworkConfig":               "a configuration file",
+	"kube.WriteExecCredential":             "the answer kubectl reads from a credential plugin, whose form kubectl sets",
+	"provision.decodeConfig":               "the configuration file fetch-config writes",
+	"provision.sendConfigRequest":          "a request body",
+	"registry.(*StatusResult).MarshalJSON": "the JSON form of a printed type, which YAML output also has",
+	"registry.(unixSeconds).MarshalJSON":   "the JSON form of a printed type, which YAML output also has",
+}
+
+// oneFormatBranches are the branches and printers for one output format.
+var oneFormatBranches = map[string]string{
+	"attestation.(*runner).printVerdict": "writes --- between two YAML documents; the fields are the same",
+	"commands.runContextAdd":             "prints that it added the context",
+	"commands.runContextDelete":          "prints that it deleted the context",
+	"commands.runContextUse":             "prints that it switched to the context",
+	"compute.newAttestRequest":           "refuses YAML: the evidence is a file that verify-attestation reads as JSON",
+	"switch.runListPorts":                "prints the table, after the branch for JSON and YAML",
+	"switch.runPortStatus":               "prints the table, after the branch for JSON and YAML",
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +727,8 @@ type jsonSurface struct {
 	// marshalers maps a type of a scanned package whose MarshalJSON
 	// returns json.Marshal(v) to the static type of v.
 	marshalers map[string]types.Type
+	// output is what TestOutput_EveryPrintingCommandTakesJSONAndYAML checks.
+	output *outputFacts
 }
 
 type checkedPackage struct {
@@ -697,6 +846,220 @@ func analyzeJSONSurface(tags []string) (*jsonSurface, error) {
 		pkgs = append(pkgs, cp)
 	}
 	return collectPrints(fset, pkgs), nil
+}
+
+// outputFacts is how the commands choose and write their output format.
+type outputFacts struct {
+	// silent maps each command that never reaches a printer, as
+	// "<package>.<function that builds it> <use>", to where it is built.
+	silent map[string]string
+	// encoders maps each function that encodes JSON or YAML itself, as
+	// "<package>.<function>", to where it does.
+	encoders map[string]string
+	// oneFormat maps each function to where it has a condition or a case for
+	// one of the two formats without the other, or makes a printer whose
+	// format is a constant.
+	oneFormat map[string]string
+}
+
+const (
+	cobraCommand            = "github.com/spf13/cobra.Command"
+	cliNewPrinter           = surfaceModulePath + "/pkg/cli.NewPrinter"
+	cliNewPrinterWithWriter = surfaceModulePath + "/pkg/cli.NewPrinterWithWriter"
+)
+
+// dataEncoders are the calls that turn a value into JSON or YAML text.
+var dataEncoders = map[string]bool{
+	"encoding/json.Marshal":       true,
+	"encoding/json.MarshalIndent": true,
+	jsonNewEncoder:                true,
+	"gopkg.in/yaml.v3.Marshal":    true,
+	"gopkg.in/yaml.v3.NewEncoder": true,
+}
+
+// collectOutputFacts reads the output facts of the scanned packages. A
+// command reaches a printer when its Run or RunE names a function that
+// does, or that names one that does.
+func collectOutputFacts(fset *token.FileSet, pkgs []*checkedPackage) *outputFacts {
+	facts := &outputFacts{silent: map[string]string{}, encoders: map[string]string{}, oneFormat: map[string]string{}}
+	// refs maps a function, a package variable or a parameter to the ones
+	// it names, or that its callers pass for it.
+	refs := map[types.Object]map[types.Object]bool{}
+	refer := func(from, to types.Object) {
+		if refs[from] == nil {
+			refs[from] = map[types.Object]bool{}
+		}
+		refs[from][to] = true
+	}
+	named := func(info *types.Info, n ast.Node) []types.Object {
+		var out []types.Object
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch obj := info.Uses[id].(type) {
+				case *types.Func:
+					out = append(out, obj.Origin())
+				case *types.Var:
+					out = append(out, obj)
+				}
+			}
+			return true
+		})
+		return out
+	}
+	type builtCommand struct {
+		name, pos string
+		run       []types.Object
+	}
+	var built []builtCommand
+
+	for _, p := range pkgs {
+		info := p.info
+		rel := strings.TrimPrefix(strings.TrimPrefix(p.path, surfaceCLIPackage), "/")
+		if rel == "" {
+			rel = "commands"
+		}
+		scan := func(owner types.Object, name string, body ast.Node) {
+			at := func(n ast.Node) string { return relPosition(fset.Position(n.Pos())) }
+			for _, obj := range named(info, body) {
+				refer(owner, obj)
+			}
+			ast.Inspect(body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					if len(n.Lhs) == len(n.Rhs) {
+						for i, l := range n.Lhs {
+							id, ok := l.(*ast.Ident)
+							if !ok || info.ObjectOf(id) == nil {
+								continue
+							}
+							for _, obj := range named(info, n.Rhs[i]) {
+								refer(info.ObjectOf(id), obj)
+							}
+						}
+					}
+				case *ast.CallExpr:
+					fn, ok := calledObject(n, info).(*types.Func)
+					if !ok {
+						break
+					}
+					if dataEncoders[funcKey(fn)] {
+						facts.encoders[rel+"."+name] = at(n)
+					}
+					if key := funcKey(fn); (key == cliNewPrinter || key == cliNewPrinterWithWriter) && info.Types[n.Args[0]].Value != nil {
+						facts.oneFormat[rel+"."+name] = at(n)
+					}
+					params := fn.Origin().Type().(*types.Signature).Params()
+					for i, arg := range n.Args {
+						if i < params.Len() {
+							for _, obj := range named(info, arg) {
+								refer(params.At(i), obj)
+							}
+						}
+					}
+				case *ast.IfStmt:
+					if oneOfTwoFormats(info, []ast.Expr{n.Cond}) {
+						facts.oneFormat[rel+"."+name] = at(n)
+					}
+				case *ast.CaseClause:
+					if oneOfTwoFormats(info, n.List) {
+						facts.oneFormat[rel+"."+name] = at(n)
+					}
+				case *ast.CompositeLit:
+					t := info.TypeOf(n)
+					if t == nil || namedOf(t) == nil || types.TypeString(namedOf(t), nil) != cobraCommand {
+						break
+					}
+					cmd := builtCommand{pos: at(n)}
+					use, runs := "", false
+					for _, el := range n.Elts {
+						kv, ok := el.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						switch types.ExprString(kv.Key) {
+						case "Use":
+							use = types.ExprString(kv.Value)
+							if v := info.Types[kv.Value].Value; v != nil {
+								use, _, _ = strings.Cut(constant.StringVal(v), " ")
+							}
+						case "Run", "RunE":
+							runs = true
+							cmd.run = append(cmd.run, named(info, kv.Value)...)
+						}
+					}
+					if runs {
+						cmd.name = rel + "." + name + " " + use
+						built = append(built, cmd)
+					}
+				}
+				return true
+			})
+		}
+		for _, f := range p.files {
+			for _, decl := range f.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if fn, _ := info.Defs[d.Name].(*types.Func); fn != nil && d.Body != nil {
+						scan(fn, funcDisplay(fn), d.Body)
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Names) == len(vs.Values) {
+							for i, v := range vs.Values {
+								if obj := info.Defs[vs.Names[i]]; obj != nil {
+									scan(obj, "var "+vs.Names[i].Name, v)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	prints := func(start []types.Object) bool {
+		seen := map[types.Object]bool{}
+		for queue := start; len(queue) > 0; {
+			obj := queue[0]
+			queue = queue[1:]
+			if seen[obj] {
+				continue
+			}
+			seen[obj] = true
+			if fn, ok := obj.(*types.Func); ok {
+				if key := funcKey(fn); key == cliPrinterPrint || key == cliBaseOutput || isInterfacePrint(fn) {
+					return true
+				}
+			}
+			for next := range refs[obj] {
+				queue = append(queue, next)
+			}
+		}
+		return false
+	}
+	for _, cmd := range built {
+		if !prints(cmd.run) {
+			facts.silent[cmd.name] = cmd.pos
+		}
+	}
+	return facts
+}
+
+// oneOfTwoFormats reports whether the expressions name one of the output
+// formats JSON and YAML without the other.
+func oneOfTwoFormats(info *types.Info, exprs []ast.Expr) bool {
+	found := map[string]bool{}
+	for _, e := range exprs {
+		ast.Inspect(e, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if c, ok := info.Uses[id].(*types.Const); ok && c.Pkg() != nil && c.Pkg().Path() == surfaceModulePath+"/pkg/cli" {
+					found[c.Name()] = true
+				}
+			}
+			return true
+		})
+	}
+	return found["OutputFormatJSON"] != found["OutputFormatYAML"]
 }
 
 func funcKey(fn *types.Func) string {
@@ -907,6 +1270,7 @@ func collectPrints(fset *token.FileSet, pkgs []*checkedPackage) *jsonSurface {
 	}
 	a := r.out
 	a.marshalers = marshalers
+	a.output = collectOutputFacts(fset, pkgs)
 	a.unresolved = append(a.unresolved, badMarshalers...)
 	sort.Strings(a.unresolved)
 	a.unresolved = uniqueStrings(a.unresolved)
@@ -2797,7 +3161,7 @@ func hasMethod(n *types.Named, name string) bool {
 // results, then the shape of each, then each named struct they reach.
 func (a *jsonSurface) render(file string, listed []string, tags []string) string {
 	var b strings.Builder
-	b.WriteString(goldenHeader("cli-json-golden", "The JSON field names and types of each result platformctl prints with --output json from package "+goldenFilePackage(file)+".", tags))
+	b.WriteString(goldenHeader("cli-json-golden", "The field names and types of each result platformctl prints with --output json and --output yaml from package "+goldenFilePackage(file)+".", tags))
 	b.WriteString("\n")
 	for _, name := range listed {
 		b.WriteString("print " + name + "\n")
@@ -2867,7 +3231,7 @@ func readJSONGoldens(t *testing.T) map[string]jsonGolden {
 	}
 	out := map[string]jsonGolden{}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".golden") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".golden") || testutil.IsReleasedGolden(e.Name()) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(jsonGoldenDir, e.Name()))
@@ -2902,7 +3266,7 @@ func writeJSONGoldens(t *testing.T, a *jsonSurface, tags []string) {
 			return
 		}
 		for _, e := range entries {
-			if _, ok := a.byFile[e.Name()]; !ok && strings.HasSuffix(e.Name(), ".golden") {
+			if _, ok := a.byFile[e.Name()]; !ok && strings.HasSuffix(e.Name(), ".golden") && !testutil.IsReleasedGolden(e.Name()) {
 				if err = os.Remove(filepath.Join(jsonGoldenDir, e.Name())); err != nil {
 					return
 				}
@@ -2956,10 +3320,22 @@ func (*Encoder) SetIndent(prefix, indent string) {}
 func (*Encoder) Encode(v any) error { return nil }
 func Marshal(v any) ([]byte, error) { return nil, nil }`},
 	{surfaceModulePath + "/pkg/cli", `package cli
+type OutputFormat string
+const (
+	OutputFormatTable OutputFormat = "table"
+	OutputFormatJSON  OutputFormat = "json"
+	OutputFormatYAML  OutputFormat = "yaml"
+)
 type Printer struct{}
+func NewPrinter(format OutputFormat, noColor bool) *Printer { return &Printer{} }
 func (*Printer) Print(v any) error { return nil }
 type BaseCommand struct{ printer *Printer }
 func (b *BaseCommand) Output(v any) error { return b.printer.Print(v) }`},
+	{"github.com/spf13/cobra", `package cobra
+type Command struct {
+	Use  string
+	RunE func(cmd *Command, args []string) error
+}`},
 }
 
 type fixtureSource struct {
@@ -3017,6 +3393,61 @@ func (f importerFunc) Import(path string) (*types.Package, error) { return f(pat
 func fixtureRender(a *jsonSurface, pkg string) string {
 	file := pkg + ".golden"
 	return shapeSection(a.render(file, sortedKeys(a.byFile[file]), nil))
+}
+
+// TestCollectOutputFacts: a command that never reaches a printer, a function
+// that encodes data itself and a branch for one format are each found.
+func TestCollectOutputFacts(t *testing.T) {
+	facts := fixtureSurface(t, fixtureSource{"fx", `package fx
+import (
+	"encoding/json"
+	"github.com/spf13/cobra"
+	"` + surfaceModulePath + `/pkg/cli"
+)
+type result struct{ Name string }
+func show(p *cli.Printer) error { return p.Print(result{}) }
+func newShow(p *cli.Printer) *cobra.Command {
+	return &cobra.Command{Use: "show <name>", RunE: func(cmd *cobra.Command, args []string) error { return show(p) }}
+}
+func newPassed(p *cli.Printer) *cobra.Command { return newRunner("passed", func() error { return show(p) }) }
+func newRunner(use string, run func() error) *cobra.Command {
+	return &cobra.Command{Use: "runner", RunE: func(cmd *cobra.Command, args []string) error { return run() }}
+}
+func newSilent() *cobra.Command {
+	return &cobra.Command{Use: "silent", RunE: func(cmd *cobra.Command, args []string) error { return nil }}
+}
+func newGroup() *cobra.Command { return &cobra.Command{Use: "group"} }
+func encode() { _, _ = json.Marshal(result{}) }
+func jsonOnly(f cli.OutputFormat) bool {
+	if f == cli.OutputFormatJSON { return true }
+	return false
+}
+func yamlCase(f cli.OutputFormat) bool {
+	switch f {
+	case cli.OutputFormatYAML: return true
+	}
+	return false
+}
+func both(f cli.OutputFormat) bool {
+	if f == cli.OutputFormatJSON || f == cli.OutputFormatYAML { return true }
+	return false
+}
+func fixed() error { return cli.NewPrinter(cli.OutputFormatTable, false).Print(result{}) }
+func chosen(f cli.OutputFormat) error { return cli.NewPrinter(f, false).Print(result{}) }`}).output
+
+	for _, c := range []struct {
+		what string
+		got  map[string]string
+		want []string
+	}{
+		{"silent commands", facts.silent, []string{"fx.newSilent silent"}},
+		{"own encoders", facts.encoders, []string{"fx.encode"}},
+		{"one format", facts.oneFormat, []string{"fx.fixed", "fx.jsonOnly", "fx.yamlCase"}},
+	} {
+		if got := sortedKeys(c.got); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s = %q, want %q", c.what, got, c.want)
+		}
+	}
 }
 
 // TestCollectPrints_BaseCommandOutput: a value passed to

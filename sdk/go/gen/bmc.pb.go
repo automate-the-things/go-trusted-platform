@@ -264,6 +264,154 @@ func (BMCUserPrivilege) EnumDescriptor() ([]byte, []int) {
 	return file_bmc_proto_rawDescGZIP(), []int{3}
 }
 
+// BMCConsoleInput is one message of the caller on a serial console.
+type BMCConsoleInput struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Input:
+	//
+	//	*BMCConsoleInput_ProfileId
+	//	*BMCConsoleInput_Data
+	//	*BMCConsoleInput_SerialBreak
+	Input         isBMCConsoleInput_Input `protobuf_oneof:"input"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCConsoleInput) Reset() {
+	*x = BMCConsoleInput{}
+	mi := &file_bmc_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCConsoleInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCConsoleInput) ProtoMessage() {}
+
+func (x *BMCConsoleInput) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCConsoleInput.ProtoReflect.Descriptor instead.
+func (*BMCConsoleInput) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *BMCConsoleInput) GetInput() isBMCConsoleInput_Input {
+	if x != nil {
+		return x.Input
+	}
+	return nil
+}
+
+func (x *BMCConsoleInput) GetProfileId() uint64 {
+	if x != nil {
+		if x, ok := x.Input.(*BMCConsoleInput_ProfileId); ok {
+			return x.ProfileId
+		}
+	}
+	return 0
+}
+
+func (x *BMCConsoleInput) GetData() []byte {
+	if x != nil {
+		if x, ok := x.Input.(*BMCConsoleInput_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+func (x *BMCConsoleInput) GetSerialBreak() bool {
+	if x != nil {
+		if x, ok := x.Input.(*BMCConsoleInput_SerialBreak); ok {
+			return x.SerialBreak
+		}
+	}
+	return false
+}
+
+type isBMCConsoleInput_Input interface {
+	isBMCConsoleInput_Input()
+}
+
+type BMCConsoleInput_ProfileId struct {
+	// profile_id names the device profile. It is the first message of the
+	// stream and only that one.
+	ProfileId uint64 `protobuf:"varint,1,opt,name=profile_id,json=profileId,proto3,oneof"`
+}
+
+type BMCConsoleInput_Data struct {
+	// data is typed on the console.
+	Data []byte `protobuf:"bytes,2,opt,name=data,proto3,oneof"`
+}
+
+type BMCConsoleInput_SerialBreak struct {
+	// serial_break holds the serial line in the break condition once.
+	SerialBreak bool `protobuf:"varint,3,opt,name=serial_break,json=serialBreak,proto3,oneof"`
+}
+
+func (*BMCConsoleInput_ProfileId) isBMCConsoleInput_Input() {}
+
+func (*BMCConsoleInput_Data) isBMCConsoleInput_Input() {}
+
+func (*BMCConsoleInput_SerialBreak) isBMCConsoleInput_Input() {}
+
+// BMCConsoleOutput is what the machine wrote to its serial console.
+type BMCConsoleOutput struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCConsoleOutput) Reset() {
+	*x = BMCConsoleOutput{}
+	mi := &file_bmc_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCConsoleOutput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCConsoleOutput) ProtoMessage() {}
+
+func (x *BMCConsoleOutput) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCConsoleOutput.ProtoReflect.Descriptor instead.
+func (*BMCConsoleOutput) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *BMCConsoleOutput) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 // BMCPowerRequest identifies the device profile for a power operation.
 type BMCPowerRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -274,7 +422,7 @@ type BMCPowerRequest struct {
 
 func (x *BMCPowerRequest) Reset() {
 	*x = BMCPowerRequest{}
-	mi := &file_bmc_proto_msgTypes[0]
+	mi := &file_bmc_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -286,7 +434,7 @@ func (x *BMCPowerRequest) String() string {
 func (*BMCPowerRequest) ProtoMessage() {}
 
 func (x *BMCPowerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[0]
+	mi := &file_bmc_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -299,7 +447,7 @@ func (x *BMCPowerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCPowerRequest.ProtoReflect.Descriptor instead.
 func (*BMCPowerRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{0}
+	return file_bmc_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *BMCPowerRequest) GetProfileId() uint64 {
@@ -320,7 +468,7 @@ type BMCPowerResponse struct {
 
 func (x *BMCPowerResponse) Reset() {
 	*x = BMCPowerResponse{}
-	mi := &file_bmc_proto_msgTypes[1]
+	mi := &file_bmc_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -332,7 +480,7 @@ func (x *BMCPowerResponse) String() string {
 func (*BMCPowerResponse) ProtoMessage() {}
 
 func (x *BMCPowerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[1]
+	mi := &file_bmc_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -345,7 +493,7 @@ func (x *BMCPowerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCPowerResponse.ProtoReflect.Descriptor instead.
 func (*BMCPowerResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{1}
+	return file_bmc_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *BMCPowerResponse) GetPreviousState() BMCPowerState {
@@ -372,7 +520,7 @@ type BMCPowerStatusRequest struct {
 
 func (x *BMCPowerStatusRequest) Reset() {
 	*x = BMCPowerStatusRequest{}
-	mi := &file_bmc_proto_msgTypes[2]
+	mi := &file_bmc_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -384,7 +532,7 @@ func (x *BMCPowerStatusRequest) String() string {
 func (*BMCPowerStatusRequest) ProtoMessage() {}
 
 func (x *BMCPowerStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[2]
+	mi := &file_bmc_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -397,7 +545,7 @@ func (x *BMCPowerStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCPowerStatusRequest.ProtoReflect.Descriptor instead.
 func (*BMCPowerStatusRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{2}
+	return file_bmc_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *BMCPowerStatusRequest) GetProfileId() uint64 {
@@ -417,7 +565,7 @@ type BMCPowerStatusResponse struct {
 
 func (x *BMCPowerStatusResponse) Reset() {
 	*x = BMCPowerStatusResponse{}
-	mi := &file_bmc_proto_msgTypes[3]
+	mi := &file_bmc_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -429,7 +577,7 @@ func (x *BMCPowerStatusResponse) String() string {
 func (*BMCPowerStatusResponse) ProtoMessage() {}
 
 func (x *BMCPowerStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[3]
+	mi := &file_bmc_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -442,7 +590,7 @@ func (x *BMCPowerStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCPowerStatusResponse.ProtoReflect.Descriptor instead.
 func (*BMCPowerStatusResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{3}
+	return file_bmc_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *BMCPowerStatusResponse) GetState() BMCPowerState {
@@ -464,7 +612,7 @@ type BMCSetBootDeviceRequest struct {
 
 func (x *BMCSetBootDeviceRequest) Reset() {
 	*x = BMCSetBootDeviceRequest{}
-	mi := &file_bmc_proto_msgTypes[4]
+	mi := &file_bmc_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -476,7 +624,7 @@ func (x *BMCSetBootDeviceRequest) String() string {
 func (*BMCSetBootDeviceRequest) ProtoMessage() {}
 
 func (x *BMCSetBootDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[4]
+	mi := &file_bmc_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -489,7 +637,7 @@ func (x *BMCSetBootDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetBootDeviceRequest.ProtoReflect.Descriptor instead.
 func (*BMCSetBootDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{4}
+	return file_bmc_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *BMCSetBootDeviceRequest) GetProfileId() uint64 {
@@ -523,7 +671,7 @@ type BMCSetBootDeviceResponse struct {
 
 func (x *BMCSetBootDeviceResponse) Reset() {
 	*x = BMCSetBootDeviceResponse{}
-	mi := &file_bmc_proto_msgTypes[5]
+	mi := &file_bmc_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -535,7 +683,7 @@ func (x *BMCSetBootDeviceResponse) String() string {
 func (*BMCSetBootDeviceResponse) ProtoMessage() {}
 
 func (x *BMCSetBootDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[5]
+	mi := &file_bmc_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -548,7 +696,7 @@ func (x *BMCSetBootDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetBootDeviceResponse.ProtoReflect.Descriptor instead.
 func (*BMCSetBootDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{5}
+	return file_bmc_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *BMCSetBootDeviceResponse) GetDevice() BMCBootDevice {
@@ -568,7 +716,7 @@ type BMCGetBootDeviceRequest struct {
 
 func (x *BMCGetBootDeviceRequest) Reset() {
 	*x = BMCGetBootDeviceRequest{}
-	mi := &file_bmc_proto_msgTypes[6]
+	mi := &file_bmc_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -580,7 +728,7 @@ func (x *BMCGetBootDeviceRequest) String() string {
 func (*BMCGetBootDeviceRequest) ProtoMessage() {}
 
 func (x *BMCGetBootDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[6]
+	mi := &file_bmc_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -593,7 +741,7 @@ func (x *BMCGetBootDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetBootDeviceRequest.ProtoReflect.Descriptor instead.
 func (*BMCGetBootDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{6}
+	return file_bmc_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *BMCGetBootDeviceRequest) GetProfileId() uint64 {
@@ -613,7 +761,7 @@ type BMCGetBootDeviceResponse struct {
 
 func (x *BMCGetBootDeviceResponse) Reset() {
 	*x = BMCGetBootDeviceResponse{}
-	mi := &file_bmc_proto_msgTypes[7]
+	mi := &file_bmc_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -625,7 +773,7 @@ func (x *BMCGetBootDeviceResponse) String() string {
 func (*BMCGetBootDeviceResponse) ProtoMessage() {}
 
 func (x *BMCGetBootDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[7]
+	mi := &file_bmc_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -638,7 +786,7 @@ func (x *BMCGetBootDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetBootDeviceResponse.ProtoReflect.Descriptor instead.
 func (*BMCGetBootDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{7}
+	return file_bmc_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BMCGetBootDeviceResponse) GetDevice() BMCBootDevice {
@@ -659,7 +807,7 @@ type BMCMountISORequest struct {
 
 func (x *BMCMountISORequest) Reset() {
 	*x = BMCMountISORequest{}
-	mi := &file_bmc_proto_msgTypes[8]
+	mi := &file_bmc_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +819,7 @@ func (x *BMCMountISORequest) String() string {
 func (*BMCMountISORequest) ProtoMessage() {}
 
 func (x *BMCMountISORequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[8]
+	mi := &file_bmc_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +832,7 @@ func (x *BMCMountISORequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCMountISORequest.ProtoReflect.Descriptor instead.
 func (*BMCMountISORequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{8}
+	return file_bmc_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *BMCMountISORequest) GetProfileId() uint64 {
@@ -711,7 +859,7 @@ type BMCMountISOResponse struct {
 
 func (x *BMCMountISOResponse) Reset() {
 	*x = BMCMountISOResponse{}
-	mi := &file_bmc_proto_msgTypes[9]
+	mi := &file_bmc_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -723,7 +871,7 @@ func (x *BMCMountISOResponse) String() string {
 func (*BMCMountISOResponse) ProtoMessage() {}
 
 func (x *BMCMountISOResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[9]
+	mi := &file_bmc_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -736,7 +884,7 @@ func (x *BMCMountISOResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCMountISOResponse.ProtoReflect.Descriptor instead.
 func (*BMCMountISOResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{9}
+	return file_bmc_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *BMCMountISOResponse) GetMounted() bool {
@@ -756,7 +904,7 @@ type BMCUnmountISORequest struct {
 
 func (x *BMCUnmountISORequest) Reset() {
 	*x = BMCUnmountISORequest{}
-	mi := &file_bmc_proto_msgTypes[10]
+	mi := &file_bmc_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -768,7 +916,7 @@ func (x *BMCUnmountISORequest) String() string {
 func (*BMCUnmountISORequest) ProtoMessage() {}
 
 func (x *BMCUnmountISORequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[10]
+	mi := &file_bmc_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -781,7 +929,7 @@ func (x *BMCUnmountISORequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCUnmountISORequest.ProtoReflect.Descriptor instead.
 func (*BMCUnmountISORequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{10}
+	return file_bmc_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BMCUnmountISORequest) GetProfileId() uint64 {
@@ -800,7 +948,7 @@ type BMCUnmountISOResponse struct {
 
 func (x *BMCUnmountISOResponse) Reset() {
 	*x = BMCUnmountISOResponse{}
-	mi := &file_bmc_proto_msgTypes[11]
+	mi := &file_bmc_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -812,7 +960,7 @@ func (x *BMCUnmountISOResponse) String() string {
 func (*BMCUnmountISOResponse) ProtoMessage() {}
 
 func (x *BMCUnmountISOResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[11]
+	mi := &file_bmc_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -825,7 +973,7 @@ func (x *BMCUnmountISOResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCUnmountISOResponse.ProtoReflect.Descriptor instead.
 func (*BMCUnmountISOResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{11}
+	return file_bmc_proto_rawDescGZIP(), []int{13}
 }
 
 // BMCVirtualMediaStatusRequest queries virtual media status for a device profile.
@@ -838,7 +986,7 @@ type BMCVirtualMediaStatusRequest struct {
 
 func (x *BMCVirtualMediaStatusRequest) Reset() {
 	*x = BMCVirtualMediaStatusRequest{}
-	mi := &file_bmc_proto_msgTypes[12]
+	mi := &file_bmc_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -850,7 +998,7 @@ func (x *BMCVirtualMediaStatusRequest) String() string {
 func (*BMCVirtualMediaStatusRequest) ProtoMessage() {}
 
 func (x *BMCVirtualMediaStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[12]
+	mi := &file_bmc_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -863,7 +1011,7 @@ func (x *BMCVirtualMediaStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCVirtualMediaStatusRequest.ProtoReflect.Descriptor instead.
 func (*BMCVirtualMediaStatusRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{12}
+	return file_bmc_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *BMCVirtualMediaStatusRequest) GetProfileId() uint64 {
@@ -885,7 +1033,7 @@ type BMCVirtualMediaStatusResponse struct {
 
 func (x *BMCVirtualMediaStatusResponse) Reset() {
 	*x = BMCVirtualMediaStatusResponse{}
-	mi := &file_bmc_proto_msgTypes[13]
+	mi := &file_bmc_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -897,7 +1045,7 @@ func (x *BMCVirtualMediaStatusResponse) String() string {
 func (*BMCVirtualMediaStatusResponse) ProtoMessage() {}
 
 func (x *BMCVirtualMediaStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[13]
+	mi := &file_bmc_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -910,7 +1058,7 @@ func (x *BMCVirtualMediaStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCVirtualMediaStatusResponse.ProtoReflect.Descriptor instead.
 func (*BMCVirtualMediaStatusResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{13}
+	return file_bmc_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *BMCVirtualMediaStatusResponse) GetMounted() bool {
@@ -947,7 +1095,7 @@ type BMCSensorReading struct {
 
 func (x *BMCSensorReading) Reset() {
 	*x = BMCSensorReading{}
-	mi := &file_bmc_proto_msgTypes[14]
+	mi := &file_bmc_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -959,7 +1107,7 @@ func (x *BMCSensorReading) String() string {
 func (*BMCSensorReading) ProtoMessage() {}
 
 func (x *BMCSensorReading) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[14]
+	mi := &file_bmc_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -972,7 +1120,7 @@ func (x *BMCSensorReading) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSensorReading.ProtoReflect.Descriptor instead.
 func (*BMCSensorReading) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{14}
+	return file_bmc_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *BMCSensorReading) GetName() string {
@@ -1013,7 +1161,7 @@ type BMCGetSensorsRequest struct {
 
 func (x *BMCGetSensorsRequest) Reset() {
 	*x = BMCGetSensorsRequest{}
-	mi := &file_bmc_proto_msgTypes[15]
+	mi := &file_bmc_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1025,7 +1173,7 @@ func (x *BMCGetSensorsRequest) String() string {
 func (*BMCGetSensorsRequest) ProtoMessage() {}
 
 func (x *BMCGetSensorsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[15]
+	mi := &file_bmc_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1038,7 +1186,7 @@ func (x *BMCGetSensorsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetSensorsRequest.ProtoReflect.Descriptor instead.
 func (*BMCGetSensorsRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{15}
+	return file_bmc_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *BMCGetSensorsRequest) GetProfileId() uint64 {
@@ -1058,7 +1206,7 @@ type BMCGetSensorsResponse struct {
 
 func (x *BMCGetSensorsResponse) Reset() {
 	*x = BMCGetSensorsResponse{}
-	mi := &file_bmc_proto_msgTypes[16]
+	mi := &file_bmc_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1070,7 +1218,7 @@ func (x *BMCGetSensorsResponse) String() string {
 func (*BMCGetSensorsResponse) ProtoMessage() {}
 
 func (x *BMCGetSensorsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[16]
+	mi := &file_bmc_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1083,7 +1231,7 @@ func (x *BMCGetSensorsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetSensorsResponse.ProtoReflect.Descriptor instead.
 func (*BMCGetSensorsResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{16}
+	return file_bmc_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *BMCGetSensorsResponse) GetSensors() []*BMCSensorReading {
@@ -1103,7 +1251,7 @@ type BMCGetSystemInfoRequest struct {
 
 func (x *BMCGetSystemInfoRequest) Reset() {
 	*x = BMCGetSystemInfoRequest{}
-	mi := &file_bmc_proto_msgTypes[17]
+	mi := &file_bmc_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1115,7 +1263,7 @@ func (x *BMCGetSystemInfoRequest) String() string {
 func (*BMCGetSystemInfoRequest) ProtoMessage() {}
 
 func (x *BMCGetSystemInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[17]
+	mi := &file_bmc_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1128,7 +1276,7 @@ func (x *BMCGetSystemInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetSystemInfoRequest.ProtoReflect.Descriptor instead.
 func (*BMCGetSystemInfoRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{17}
+	return file_bmc_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *BMCGetSystemInfoRequest) GetProfileId() uint64 {
@@ -1147,13 +1295,16 @@ type BMCGetSystemInfoResponse struct {
 	FirmwareVersion string                 `protobuf:"bytes,4,opt,name=firmware_version,json=firmwareVersion,proto3" json:"firmware_version,omitempty"`
 	BiosVersion     string                 `protobuf:"bytes,5,opt,name=bios_version,json=biosVersion,proto3" json:"bios_version,omitempty"`
 	PowerState      BMCPowerState          `protobuf:"varint,6,opt,name=power_state,json=powerState,proto3,enum=platform.v1.BMCPowerState" json:"power_state,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Health of the machine: "ok", "warning", "critical", or "unknown" when the
+	// controller reports none.
+	Health        string `protobuf:"bytes,7,opt,name=health,proto3" json:"health,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BMCGetSystemInfoResponse) Reset() {
 	*x = BMCGetSystemInfoResponse{}
-	mi := &file_bmc_proto_msgTypes[18]
+	mi := &file_bmc_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1165,7 +1316,7 @@ func (x *BMCGetSystemInfoResponse) String() string {
 func (*BMCGetSystemInfoResponse) ProtoMessage() {}
 
 func (x *BMCGetSystemInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[18]
+	mi := &file_bmc_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1178,7 +1329,7 @@ func (x *BMCGetSystemInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetSystemInfoResponse.ProtoReflect.Descriptor instead.
 func (*BMCGetSystemInfoResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{18}
+	return file_bmc_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *BMCGetSystemInfoResponse) GetManufacturer() string {
@@ -1223,6 +1374,104 @@ func (x *BMCGetSystemInfoResponse) GetPowerState() BMCPowerState {
 	return BMCPowerState_BMC_POWER_STATE_UNSPECIFIED
 }
 
+func (x *BMCGetSystemInfoResponse) GetHealth() string {
+	if x != nil {
+		return x.Health
+	}
+	return ""
+}
+
+// BMCDiscoverMACsRequest asks for the MAC addresses of a device profile's
+// machine.
+type BMCDiscoverMACsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProfileId     uint64                 `protobuf:"varint,1,opt,name=profile_id,json=profileId,proto3" json:"profile_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCDiscoverMACsRequest) Reset() {
+	*x = BMCDiscoverMACsRequest{}
+	mi := &file_bmc_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCDiscoverMACsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCDiscoverMACsRequest) ProtoMessage() {}
+
+func (x *BMCDiscoverMACsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCDiscoverMACsRequest.ProtoReflect.Descriptor instead.
+func (*BMCDiscoverMACsRequest) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *BMCDiscoverMACsRequest) GetProfileId() uint64 {
+	if x != nil {
+		return x.ProfileId
+	}
+	return 0
+}
+
+// BMCDiscoverMACsResponse lists every address found, the primary first.
+type BMCDiscoverMACsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Macs          []string               `protobuf:"bytes,1,rep,name=macs,proto3" json:"macs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BMCDiscoverMACsResponse) Reset() {
+	*x = BMCDiscoverMACsResponse{}
+	mi := &file_bmc_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BMCDiscoverMACsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BMCDiscoverMACsResponse) ProtoMessage() {}
+
+func (x *BMCDiscoverMACsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bmc_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BMCDiscoverMACsResponse.ProtoReflect.Descriptor instead.
+func (*BMCDiscoverMACsResponse) Descriptor() ([]byte, []int) {
+	return file_bmc_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *BMCDiscoverMACsResponse) GetMacs() []string {
+	if x != nil {
+		return x.Macs
+	}
+	return nil
+}
+
 // BMCProvisionRequest initiates an orchestrated bare metal provisioning workflow.
 type BMCProvisionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1234,7 +1483,7 @@ type BMCProvisionRequest struct {
 
 func (x *BMCProvisionRequest) Reset() {
 	*x = BMCProvisionRequest{}
-	mi := &file_bmc_proto_msgTypes[19]
+	mi := &file_bmc_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1246,7 +1495,7 @@ func (x *BMCProvisionRequest) String() string {
 func (*BMCProvisionRequest) ProtoMessage() {}
 
 func (x *BMCProvisionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[19]
+	mi := &file_bmc_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1259,7 +1508,7 @@ func (x *BMCProvisionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCProvisionRequest.ProtoReflect.Descriptor instead.
 func (*BMCProvisionRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{19}
+	return file_bmc_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *BMCProvisionRequest) GetProfileId() uint64 {
@@ -1287,7 +1536,7 @@ type BMCProvisionResponse struct {
 
 func (x *BMCProvisionResponse) Reset() {
 	*x = BMCProvisionResponse{}
-	mi := &file_bmc_proto_msgTypes[20]
+	mi := &file_bmc_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1299,7 +1548,7 @@ func (x *BMCProvisionResponse) String() string {
 func (*BMCProvisionResponse) ProtoMessage() {}
 
 func (x *BMCProvisionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[20]
+	mi := &file_bmc_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1312,7 +1561,7 @@ func (x *BMCProvisionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCProvisionResponse.ProtoReflect.Descriptor instead.
 func (*BMCProvisionResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{20}
+	return file_bmc_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *BMCProvisionResponse) GetProvisionId() string {
@@ -1339,7 +1588,7 @@ type BMCProvisionStatusRequest struct {
 
 func (x *BMCProvisionStatusRequest) Reset() {
 	*x = BMCProvisionStatusRequest{}
-	mi := &file_bmc_proto_msgTypes[21]
+	mi := &file_bmc_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1351,7 +1600,7 @@ func (x *BMCProvisionStatusRequest) String() string {
 func (*BMCProvisionStatusRequest) ProtoMessage() {}
 
 func (x *BMCProvisionStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[21]
+	mi := &file_bmc_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1364,7 +1613,7 @@ func (x *BMCProvisionStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCProvisionStatusRequest.ProtoReflect.Descriptor instead.
 func (*BMCProvisionStatusRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{21}
+	return file_bmc_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *BMCProvisionStatusRequest) GetProfileId() uint64 {
@@ -1387,7 +1636,7 @@ type BMCProvisionStatusResponse struct {
 
 func (x *BMCProvisionStatusResponse) Reset() {
 	*x = BMCProvisionStatusResponse{}
-	mi := &file_bmc_proto_msgTypes[22]
+	mi := &file_bmc_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1399,7 +1648,7 @@ func (x *BMCProvisionStatusResponse) String() string {
 func (*BMCProvisionStatusResponse) ProtoMessage() {}
 
 func (x *BMCProvisionStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[22]
+	mi := &file_bmc_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1412,7 +1661,7 @@ func (x *BMCProvisionStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCProvisionStatusResponse.ProtoReflect.Descriptor instead.
 func (*BMCProvisionStatusResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{22}
+	return file_bmc_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *BMCProvisionStatusResponse) GetStatus() BMCProvisioningStatus {
@@ -1453,7 +1702,7 @@ type BMCGetWebCertificateRequest struct {
 
 func (x *BMCGetWebCertificateRequest) Reset() {
 	*x = BMCGetWebCertificateRequest{}
-	mi := &file_bmc_proto_msgTypes[23]
+	mi := &file_bmc_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1465,7 +1714,7 @@ func (x *BMCGetWebCertificateRequest) String() string {
 func (*BMCGetWebCertificateRequest) ProtoMessage() {}
 
 func (x *BMCGetWebCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[23]
+	mi := &file_bmc_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1478,7 +1727,7 @@ func (x *BMCGetWebCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetWebCertificateRequest.ProtoReflect.Descriptor instead.
 func (*BMCGetWebCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{23}
+	return file_bmc_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *BMCGetWebCertificateRequest) GetProfileId() uint64 {
@@ -1513,7 +1762,7 @@ type BMCGetWebCertificateResponse struct {
 
 func (x *BMCGetWebCertificateResponse) Reset() {
 	*x = BMCGetWebCertificateResponse{}
-	mi := &file_bmc_proto_msgTypes[24]
+	mi := &file_bmc_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1525,7 +1774,7 @@ func (x *BMCGetWebCertificateResponse) String() string {
 func (*BMCGetWebCertificateResponse) ProtoMessage() {}
 
 func (x *BMCGetWebCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[24]
+	mi := &file_bmc_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1538,7 +1787,7 @@ func (x *BMCGetWebCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCGetWebCertificateResponse.ProtoReflect.Descriptor instead.
 func (*BMCGetWebCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{24}
+	return file_bmc_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *BMCGetWebCertificateResponse) GetSubject() string {
@@ -1611,7 +1860,7 @@ type BMCReplaceWebCertificateRequest struct {
 
 func (x *BMCReplaceWebCertificateRequest) Reset() {
 	*x = BMCReplaceWebCertificateRequest{}
-	mi := &file_bmc_proto_msgTypes[25]
+	mi := &file_bmc_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1623,7 +1872,7 @@ func (x *BMCReplaceWebCertificateRequest) String() string {
 func (*BMCReplaceWebCertificateRequest) ProtoMessage() {}
 
 func (x *BMCReplaceWebCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[25]
+	mi := &file_bmc_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1636,7 +1885,7 @@ func (x *BMCReplaceWebCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCReplaceWebCertificateRequest.ProtoReflect.Descriptor instead.
 func (*BMCReplaceWebCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{25}
+	return file_bmc_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *BMCReplaceWebCertificateRequest) GetProfileId() uint64 {
@@ -1671,7 +1920,7 @@ type BMCReplaceWebCertificateResponse struct {
 
 func (x *BMCReplaceWebCertificateResponse) Reset() {
 	*x = BMCReplaceWebCertificateResponse{}
-	mi := &file_bmc_proto_msgTypes[26]
+	mi := &file_bmc_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1932,7 @@ func (x *BMCReplaceWebCertificateResponse) String() string {
 func (*BMCReplaceWebCertificateResponse) ProtoMessage() {}
 
 func (x *BMCReplaceWebCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[26]
+	mi := &file_bmc_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1945,7 @@ func (x *BMCReplaceWebCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCReplaceWebCertificateResponse.ProtoReflect.Descriptor instead.
 func (*BMCReplaceWebCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{26}
+	return file_bmc_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *BMCReplaceWebCertificateResponse) GetMessage() string {
@@ -1730,7 +1979,7 @@ type BMCEnrollRequest struct {
 
 func (x *BMCEnrollRequest) Reset() {
 	*x = BMCEnrollRequest{}
-	mi := &file_bmc_proto_msgTypes[27]
+	mi := &file_bmc_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1742,7 +1991,7 @@ func (x *BMCEnrollRequest) String() string {
 func (*BMCEnrollRequest) ProtoMessage() {}
 
 func (x *BMCEnrollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[27]
+	mi := &file_bmc_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1755,7 +2004,7 @@ func (x *BMCEnrollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCEnrollRequest.ProtoReflect.Descriptor instead.
 func (*BMCEnrollRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{27}
+	return file_bmc_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *BMCEnrollRequest) GetProfileId() uint64 {
@@ -1826,7 +2075,7 @@ type BMCFactoryCertMeta struct {
 
 func (x *BMCFactoryCertMeta) Reset() {
 	*x = BMCFactoryCertMeta{}
-	mi := &file_bmc_proto_msgTypes[28]
+	mi := &file_bmc_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1838,7 +2087,7 @@ func (x *BMCFactoryCertMeta) String() string {
 func (*BMCFactoryCertMeta) ProtoMessage() {}
 
 func (x *BMCFactoryCertMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[28]
+	mi := &file_bmc_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1851,7 +2100,7 @@ func (x *BMCFactoryCertMeta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCFactoryCertMeta.ProtoReflect.Descriptor instead.
 func (*BMCFactoryCertMeta) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{28}
+	return file_bmc_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *BMCFactoryCertMeta) GetSubject() string {
@@ -1925,7 +2174,7 @@ type BMCEnrollStep struct {
 
 func (x *BMCEnrollStep) Reset() {
 	*x = BMCEnrollStep{}
-	mi := &file_bmc_proto_msgTypes[29]
+	mi := &file_bmc_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1937,7 +2186,7 @@ func (x *BMCEnrollStep) String() string {
 func (*BMCEnrollStep) ProtoMessage() {}
 
 func (x *BMCEnrollStep) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[29]
+	mi := &file_bmc_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1950,7 +2199,7 @@ func (x *BMCEnrollStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCEnrollStep.ProtoReflect.Descriptor instead.
 func (*BMCEnrollStep) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{29}
+	return file_bmc_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *BMCEnrollStep) GetName() string {
@@ -2007,7 +2256,7 @@ type BMCEnrollResponse struct {
 
 func (x *BMCEnrollResponse) Reset() {
 	*x = BMCEnrollResponse{}
-	mi := &file_bmc_proto_msgTypes[30]
+	mi := &file_bmc_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2019,7 +2268,7 @@ func (x *BMCEnrollResponse) String() string {
 func (*BMCEnrollResponse) ProtoMessage() {}
 
 func (x *BMCEnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[30]
+	mi := &file_bmc_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2032,7 +2281,7 @@ func (x *BMCEnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCEnrollResponse.ProtoReflect.Descriptor instead.
 func (*BMCEnrollResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{30}
+	return file_bmc_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *BMCEnrollResponse) GetDeviceId() uint64 {
@@ -2116,7 +2365,7 @@ type BMCRestoreRequest struct {
 
 func (x *BMCRestoreRequest) Reset() {
 	*x = BMCRestoreRequest{}
-	mi := &file_bmc_proto_msgTypes[31]
+	mi := &file_bmc_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2128,7 +2377,7 @@ func (x *BMCRestoreRequest) String() string {
 func (*BMCRestoreRequest) ProtoMessage() {}
 
 func (x *BMCRestoreRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[31]
+	mi := &file_bmc_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2141,7 +2390,7 @@ func (x *BMCRestoreRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCRestoreRequest.ProtoReflect.Descriptor instead.
 func (*BMCRestoreRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{31}
+	return file_bmc_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BMCRestoreRequest) GetProfileId() uint64 {
@@ -2174,7 +2423,7 @@ type BMCRestoreResponse struct {
 
 func (x *BMCRestoreResponse) Reset() {
 	*x = BMCRestoreResponse{}
-	mi := &file_bmc_proto_msgTypes[32]
+	mi := &file_bmc_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2186,7 +2435,7 @@ func (x *BMCRestoreResponse) String() string {
 func (*BMCRestoreResponse) ProtoMessage() {}
 
 func (x *BMCRestoreResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[32]
+	mi := &file_bmc_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2199,7 +2448,7 @@ func (x *BMCRestoreResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCRestoreResponse.ProtoReflect.Descriptor instead.
 func (*BMCRestoreResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{32}
+	return file_bmc_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *BMCRestoreResponse) GetDeviceId() uint64 {
@@ -2263,7 +2512,7 @@ type BMCUser struct {
 
 func (x *BMCUser) Reset() {
 	*x = BMCUser{}
-	mi := &file_bmc_proto_msgTypes[33]
+	mi := &file_bmc_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2275,7 +2524,7 @@ func (x *BMCUser) String() string {
 func (*BMCUser) ProtoMessage() {}
 
 func (x *BMCUser) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[33]
+	mi := &file_bmc_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2288,7 +2537,7 @@ func (x *BMCUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCUser.ProtoReflect.Descriptor instead.
 func (*BMCUser) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{33}
+	return file_bmc_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *BMCUser) GetSlot() uint32 {
@@ -2336,7 +2585,7 @@ type BMCListUsersRequest struct {
 
 func (x *BMCListUsersRequest) Reset() {
 	*x = BMCListUsersRequest{}
-	mi := &file_bmc_proto_msgTypes[34]
+	mi := &file_bmc_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2348,7 +2597,7 @@ func (x *BMCListUsersRequest) String() string {
 func (*BMCListUsersRequest) ProtoMessage() {}
 
 func (x *BMCListUsersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[34]
+	mi := &file_bmc_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2361,7 +2610,7 @@ func (x *BMCListUsersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCListUsersRequest.ProtoReflect.Descriptor instead.
 func (*BMCListUsersRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{34}
+	return file_bmc_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *BMCListUsersRequest) GetProfileId() uint64 {
@@ -2381,7 +2630,7 @@ type BMCListUsersResponse struct {
 
 func (x *BMCListUsersResponse) Reset() {
 	*x = BMCListUsersResponse{}
-	mi := &file_bmc_proto_msgTypes[35]
+	mi := &file_bmc_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2393,7 +2642,7 @@ func (x *BMCListUsersResponse) String() string {
 func (*BMCListUsersResponse) ProtoMessage() {}
 
 func (x *BMCListUsersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[35]
+	mi := &file_bmc_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2406,7 +2655,7 @@ func (x *BMCListUsersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCListUsersResponse.ProtoReflect.Descriptor instead.
 func (*BMCListUsersResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{35}
+	return file_bmc_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *BMCListUsersResponse) GetUsers() []*BMCUser {
@@ -2430,7 +2679,7 @@ type BMCCreateUserRequest struct {
 
 func (x *BMCCreateUserRequest) Reset() {
 	*x = BMCCreateUserRequest{}
-	mi := &file_bmc_proto_msgTypes[36]
+	mi := &file_bmc_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2442,7 +2691,7 @@ func (x *BMCCreateUserRequest) String() string {
 func (*BMCCreateUserRequest) ProtoMessage() {}
 
 func (x *BMCCreateUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[36]
+	mi := &file_bmc_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2455,7 +2704,7 @@ func (x *BMCCreateUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCCreateUserRequest.ProtoReflect.Descriptor instead.
 func (*BMCCreateUserRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{36}
+	return file_bmc_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *BMCCreateUserRequest) GetProfileId() uint64 {
@@ -2490,7 +2739,7 @@ type BMCCreateUserResponse struct {
 
 func (x *BMCCreateUserResponse) Reset() {
 	*x = BMCCreateUserResponse{}
-	mi := &file_bmc_proto_msgTypes[37]
+	mi := &file_bmc_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2502,7 +2751,7 @@ func (x *BMCCreateUserResponse) String() string {
 func (*BMCCreateUserResponse) ProtoMessage() {}
 
 func (x *BMCCreateUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[37]
+	mi := &file_bmc_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2515,7 +2764,7 @@ func (x *BMCCreateUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCCreateUserResponse.ProtoReflect.Descriptor instead.
 func (*BMCCreateUserResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{37}
+	return file_bmc_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *BMCCreateUserResponse) GetSlot() uint32 {
@@ -2537,7 +2786,7 @@ type BMCDeleteUserRequest struct {
 
 func (x *BMCDeleteUserRequest) Reset() {
 	*x = BMCDeleteUserRequest{}
-	mi := &file_bmc_proto_msgTypes[38]
+	mi := &file_bmc_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2549,7 +2798,7 @@ func (x *BMCDeleteUserRequest) String() string {
 func (*BMCDeleteUserRequest) ProtoMessage() {}
 
 func (x *BMCDeleteUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[38]
+	mi := &file_bmc_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2562,7 +2811,7 @@ func (x *BMCDeleteUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCDeleteUserRequest.ProtoReflect.Descriptor instead.
 func (*BMCDeleteUserRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{38}
+	return file_bmc_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *BMCDeleteUserRequest) GetProfileId() uint64 {
@@ -2588,7 +2837,7 @@ type BMCDeleteUserResponse struct {
 
 func (x *BMCDeleteUserResponse) Reset() {
 	*x = BMCDeleteUserResponse{}
-	mi := &file_bmc_proto_msgTypes[39]
+	mi := &file_bmc_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2600,7 +2849,7 @@ func (x *BMCDeleteUserResponse) String() string {
 func (*BMCDeleteUserResponse) ProtoMessage() {}
 
 func (x *BMCDeleteUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[39]
+	mi := &file_bmc_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2613,7 +2862,7 @@ func (x *BMCDeleteUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCDeleteUserResponse.ProtoReflect.Descriptor instead.
 func (*BMCDeleteUserResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{39}
+	return file_bmc_proto_rawDescGZIP(), []int{43}
 }
 
 // BMCSetUserPasswordRequest updates a BMC user password.
@@ -2630,7 +2879,7 @@ type BMCSetUserPasswordRequest struct {
 
 func (x *BMCSetUserPasswordRequest) Reset() {
 	*x = BMCSetUserPasswordRequest{}
-	mi := &file_bmc_proto_msgTypes[40]
+	mi := &file_bmc_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2642,7 +2891,7 @@ func (x *BMCSetUserPasswordRequest) String() string {
 func (*BMCSetUserPasswordRequest) ProtoMessage() {}
 
 func (x *BMCSetUserPasswordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[40]
+	mi := &file_bmc_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2655,7 +2904,7 @@ func (x *BMCSetUserPasswordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetUserPasswordRequest.ProtoReflect.Descriptor instead.
 func (*BMCSetUserPasswordRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{40}
+	return file_bmc_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *BMCSetUserPasswordRequest) GetProfileId() uint64 {
@@ -2688,7 +2937,7 @@ type BMCSetUserPasswordResponse struct {
 
 func (x *BMCSetUserPasswordResponse) Reset() {
 	*x = BMCSetUserPasswordResponse{}
-	mi := &file_bmc_proto_msgTypes[41]
+	mi := &file_bmc_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2700,7 +2949,7 @@ func (x *BMCSetUserPasswordResponse) String() string {
 func (*BMCSetUserPasswordResponse) ProtoMessage() {}
 
 func (x *BMCSetUserPasswordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[41]
+	mi := &file_bmc_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2713,7 +2962,7 @@ func (x *BMCSetUserPasswordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetUserPasswordResponse.ProtoReflect.Descriptor instead.
 func (*BMCSetUserPasswordResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{41}
+	return file_bmc_proto_rawDescGZIP(), []int{45}
 }
 
 // BMCSetUserPrivilegeRequest updates a BMC user privilege level.
@@ -2732,7 +2981,7 @@ type BMCSetUserPrivilegeRequest struct {
 
 func (x *BMCSetUserPrivilegeRequest) Reset() {
 	*x = BMCSetUserPrivilegeRequest{}
-	mi := &file_bmc_proto_msgTypes[42]
+	mi := &file_bmc_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2744,7 +2993,7 @@ func (x *BMCSetUserPrivilegeRequest) String() string {
 func (*BMCSetUserPrivilegeRequest) ProtoMessage() {}
 
 func (x *BMCSetUserPrivilegeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[42]
+	mi := &file_bmc_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2757,7 +3006,7 @@ func (x *BMCSetUserPrivilegeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetUserPrivilegeRequest.ProtoReflect.Descriptor instead.
 func (*BMCSetUserPrivilegeRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{42}
+	return file_bmc_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *BMCSetUserPrivilegeRequest) GetProfileId() uint64 {
@@ -2797,7 +3046,7 @@ type BMCSetUserPrivilegeResponse struct {
 
 func (x *BMCSetUserPrivilegeResponse) Reset() {
 	*x = BMCSetUserPrivilegeResponse{}
-	mi := &file_bmc_proto_msgTypes[43]
+	mi := &file_bmc_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2809,7 +3058,7 @@ func (x *BMCSetUserPrivilegeResponse) String() string {
 func (*BMCSetUserPrivilegeResponse) ProtoMessage() {}
 
 func (x *BMCSetUserPrivilegeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[43]
+	mi := &file_bmc_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2822,7 +3071,7 @@ func (x *BMCSetUserPrivilegeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCSetUserPrivilegeResponse.ProtoReflect.Descriptor instead.
 func (*BMCSetUserPrivilegeResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{43}
+	return file_bmc_proto_rawDescGZIP(), []int{47}
 }
 
 // BMCEnableUserRequest re-enables a BMC user without changing its password,
@@ -2838,7 +3087,7 @@ type BMCEnableUserRequest struct {
 
 func (x *BMCEnableUserRequest) Reset() {
 	*x = BMCEnableUserRequest{}
-	mi := &file_bmc_proto_msgTypes[44]
+	mi := &file_bmc_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2850,7 +3099,7 @@ func (x *BMCEnableUserRequest) String() string {
 func (*BMCEnableUserRequest) ProtoMessage() {}
 
 func (x *BMCEnableUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[44]
+	mi := &file_bmc_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2863,7 +3112,7 @@ func (x *BMCEnableUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCEnableUserRequest.ProtoReflect.Descriptor instead.
 func (*BMCEnableUserRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{44}
+	return file_bmc_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *BMCEnableUserRequest) GetProfileId() uint64 {
@@ -2889,7 +3138,7 @@ type BMCEnableUserResponse struct {
 
 func (x *BMCEnableUserResponse) Reset() {
 	*x = BMCEnableUserResponse{}
-	mi := &file_bmc_proto_msgTypes[45]
+	mi := &file_bmc_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2901,7 +3150,7 @@ func (x *BMCEnableUserResponse) String() string {
 func (*BMCEnableUserResponse) ProtoMessage() {}
 
 func (x *BMCEnableUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[45]
+	mi := &file_bmc_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2914,7 +3163,7 @@ func (x *BMCEnableUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCEnableUserResponse.ProtoReflect.Descriptor instead.
 func (*BMCEnableUserResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{45}
+	return file_bmc_proto_rawDescGZIP(), []int{49}
 }
 
 // BMCDisableUserRequest disables a BMC user without changing its password,
@@ -2930,7 +3179,7 @@ type BMCDisableUserRequest struct {
 
 func (x *BMCDisableUserRequest) Reset() {
 	*x = BMCDisableUserRequest{}
-	mi := &file_bmc_proto_msgTypes[46]
+	mi := &file_bmc_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2942,7 +3191,7 @@ func (x *BMCDisableUserRequest) String() string {
 func (*BMCDisableUserRequest) ProtoMessage() {}
 
 func (x *BMCDisableUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[46]
+	mi := &file_bmc_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2955,7 +3204,7 @@ func (x *BMCDisableUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCDisableUserRequest.ProtoReflect.Descriptor instead.
 func (*BMCDisableUserRequest) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{46}
+	return file_bmc_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *BMCDisableUserRequest) GetProfileId() uint64 {
@@ -2981,7 +3230,7 @@ type BMCDisableUserResponse struct {
 
 func (x *BMCDisableUserResponse) Reset() {
 	*x = BMCDisableUserResponse{}
-	mi := &file_bmc_proto_msgTypes[47]
+	mi := &file_bmc_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2993,7 +3242,7 @@ func (x *BMCDisableUserResponse) String() string {
 func (*BMCDisableUserResponse) ProtoMessage() {}
 
 func (x *BMCDisableUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bmc_proto_msgTypes[47]
+	mi := &file_bmc_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3006,14 +3255,22 @@ func (x *BMCDisableUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BMCDisableUserResponse.ProtoReflect.Descriptor instead.
 func (*BMCDisableUserResponse) Descriptor() ([]byte, []int) {
-	return file_bmc_proto_rawDescGZIP(), []int{47}
+	return file_bmc_proto_rawDescGZIP(), []int{51}
 }
 
 var File_bmc_proto protoreflect.FileDescriptor
 
 const file_bmc_proto_rawDesc = "" +
 	"\n" +
-	"\tbmc.proto\x12\vplatform.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"0\n" +
+	"\tbmc.proto\x12\vplatform.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"v\n" +
+	"\x0fBMCConsoleInput\x12\x1f\n" +
+	"\n" +
+	"profile_id\x18\x01 \x01(\x04H\x00R\tprofileId\x12\x14\n" +
+	"\x04data\x18\x02 \x01(\fH\x00R\x04data\x12#\n" +
+	"\fserial_break\x18\x03 \x01(\bH\x00R\vserialBreakB\a\n" +
+	"\x05input\"&\n" +
+	"\x10BMCConsoleOutput\x12\x12\n" +
+	"\x04data\x18\x01 \x01(\fR\x04data\"0\n" +
 	"\x0fBMCPowerRequest\x12\x1d\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\x04R\tprofileId\"\x96\x01\n" +
@@ -3069,7 +3326,7 @@ const file_bmc_proto_rawDesc = "" +
 	"\asensors\x18\x01 \x03(\v2\x1d.platform.v1.BMCSensorReadingR\asensors\"8\n" +
 	"\x17BMCGetSystemInfoRequest\x12\x1d\n" +
 	"\n" +
-	"profile_id\x18\x01 \x01(\x04R\tprofileId\"\x88\x02\n" +
+	"profile_id\x18\x01 \x01(\x04R\tprofileId\"\xa0\x02\n" +
 	"\x18BMCGetSystemInfoResponse\x12\"\n" +
 	"\fmanufacturer\x18\x01 \x01(\tR\fmanufacturer\x12\x18\n" +
 	"\aproduct\x18\x02 \x01(\tR\aproduct\x12#\n" +
@@ -3077,7 +3334,13 @@ const file_bmc_proto_rawDesc = "" +
 	"\x10firmware_version\x18\x04 \x01(\tR\x0ffirmwareVersion\x12!\n" +
 	"\fbios_version\x18\x05 \x01(\tR\vbiosVersion\x12;\n" +
 	"\vpower_state\x18\x06 \x01(\x0e2\x1a.platform.v1.BMCPowerStateR\n" +
-	"powerState\"M\n" +
+	"powerState\x12\x16\n" +
+	"\x06health\x18\a \x01(\tR\x06health\"7\n" +
+	"\x16BMCDiscoverMACsRequest\x12\x1d\n" +
+	"\n" +
+	"profile_id\x18\x01 \x01(\x04R\tprofileId\"-\n" +
+	"\x17BMCDiscoverMACsResponse\x12\x12\n" +
+	"\x04macs\x18\x01 \x03(\tR\x04macs\"M\n" +
 	"\x13BMCProvisionRequest\x12\x1d\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\x04R\tprofileId\x12\x17\n" +
@@ -3242,7 +3505,7 @@ const file_bmc_proto_rawDesc = "" +
 	"\x17BMC_USER_PRIVILEGE_USER\x10\x02\x12\x1f\n" +
 	"\x1bBMC_USER_PRIVILEGE_OPERATOR\x10\x03\x12$\n" +
 	" BMC_USER_PRIVILEGE_ADMINISTRATOR\x10\x04\x12 \n" +
-	"\x1cBMC_USER_PRIVILEGE_NO_ACCESS\x10\x0f2\xb8\x11\n" +
+	"\x1cBMC_USER_PRIVILEGE_NO_ACCESS\x10\x0f2\xe5\x12\n" +
 	"\n" +
 	"BMCService\x12F\n" +
 	"\aPowerOn\x12\x1c.platform.v1.BMCPowerRequest\x1a\x1d.platform.v1.BMCPowerResponse\x12G\n" +
@@ -3260,7 +3523,9 @@ const file_bmc_proto_rawDesc = "" +
 	"\x12VirtualMediaStatus\x12).platform.v1.BMCVirtualMediaStatusRequest\x1a*.platform.v1.BMCVirtualMediaStatusResponse\x12S\n" +
 	"\n" +
 	"GetSensors\x12!.platform.v1.BMCGetSensorsRequest\x1a\".platform.v1.BMCGetSensorsResponse\x12\\\n" +
-	"\rGetSystemInfo\x12$.platform.v1.BMCGetSystemInfoRequest\x1a%.platform.v1.BMCGetSystemInfoResponse\x12P\n" +
+	"\rGetSystemInfo\x12$.platform.v1.BMCGetSystemInfoRequest\x1a%.platform.v1.BMCGetSystemInfoResponse\x12Y\n" +
+	"\fDiscoverMACs\x12#.platform.v1.BMCDiscoverMACsRequest\x1a$.platform.v1.BMCDiscoverMACsResponse\x12P\n" +
+	"\rAttachConsole\x12\x1c.platform.v1.BMCConsoleInput\x1a\x1d.platform.v1.BMCConsoleOutput(\x010\x01\x12P\n" +
 	"\tProvision\x12 .platform.v1.BMCProvisionRequest\x1a!.platform.v1.BMCProvisionResponse\x12b\n" +
 	"\x0fProvisionStatus\x12&.platform.v1.BMCProvisionStatusRequest\x1a'.platform.v1.BMCProvisionStatusResponse\x12h\n" +
 	"\x11GetWebCertificate\x12(.platform.v1.BMCGetWebCertificateRequest\x1a).platform.v1.BMCGetWebCertificateResponse\x12t\n" +
@@ -3291,61 +3556,65 @@ func file_bmc_proto_rawDescGZIP() []byte {
 }
 
 var file_bmc_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_bmc_proto_msgTypes = make([]protoimpl.MessageInfo, 48)
+var file_bmc_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_bmc_proto_goTypes = []any{
 	(BMCPowerState)(0),                       // 0: platform.v1.BMCPowerState
 	(BMCBootDevice)(0),                       // 1: platform.v1.BMCBootDevice
 	(BMCProvisioningStatus)(0),               // 2: platform.v1.BMCProvisioningStatus
 	(BMCUserPrivilege)(0),                    // 3: platform.v1.BMCUserPrivilege
-	(*BMCPowerRequest)(nil),                  // 4: platform.v1.BMCPowerRequest
-	(*BMCPowerResponse)(nil),                 // 5: platform.v1.BMCPowerResponse
-	(*BMCPowerStatusRequest)(nil),            // 6: platform.v1.BMCPowerStatusRequest
-	(*BMCPowerStatusResponse)(nil),           // 7: platform.v1.BMCPowerStatusResponse
-	(*BMCSetBootDeviceRequest)(nil),          // 8: platform.v1.BMCSetBootDeviceRequest
-	(*BMCSetBootDeviceResponse)(nil),         // 9: platform.v1.BMCSetBootDeviceResponse
-	(*BMCGetBootDeviceRequest)(nil),          // 10: platform.v1.BMCGetBootDeviceRequest
-	(*BMCGetBootDeviceResponse)(nil),         // 11: platform.v1.BMCGetBootDeviceResponse
-	(*BMCMountISORequest)(nil),               // 12: platform.v1.BMCMountISORequest
-	(*BMCMountISOResponse)(nil),              // 13: platform.v1.BMCMountISOResponse
-	(*BMCUnmountISORequest)(nil),             // 14: platform.v1.BMCUnmountISORequest
-	(*BMCUnmountISOResponse)(nil),            // 15: platform.v1.BMCUnmountISOResponse
-	(*BMCVirtualMediaStatusRequest)(nil),     // 16: platform.v1.BMCVirtualMediaStatusRequest
-	(*BMCVirtualMediaStatusResponse)(nil),    // 17: platform.v1.BMCVirtualMediaStatusResponse
-	(*BMCSensorReading)(nil),                 // 18: platform.v1.BMCSensorReading
-	(*BMCGetSensorsRequest)(nil),             // 19: platform.v1.BMCGetSensorsRequest
-	(*BMCGetSensorsResponse)(nil),            // 20: platform.v1.BMCGetSensorsResponse
-	(*BMCGetSystemInfoRequest)(nil),          // 21: platform.v1.BMCGetSystemInfoRequest
-	(*BMCGetSystemInfoResponse)(nil),         // 22: platform.v1.BMCGetSystemInfoResponse
-	(*BMCProvisionRequest)(nil),              // 23: platform.v1.BMCProvisionRequest
-	(*BMCProvisionResponse)(nil),             // 24: platform.v1.BMCProvisionResponse
-	(*BMCProvisionStatusRequest)(nil),        // 25: platform.v1.BMCProvisionStatusRequest
-	(*BMCProvisionStatusResponse)(nil),       // 26: platform.v1.BMCProvisionStatusResponse
-	(*BMCGetWebCertificateRequest)(nil),      // 27: platform.v1.BMCGetWebCertificateRequest
-	(*BMCGetWebCertificateResponse)(nil),     // 28: platform.v1.BMCGetWebCertificateResponse
-	(*BMCReplaceWebCertificateRequest)(nil),  // 29: platform.v1.BMCReplaceWebCertificateRequest
-	(*BMCReplaceWebCertificateResponse)(nil), // 30: platform.v1.BMCReplaceWebCertificateResponse
-	(*BMCEnrollRequest)(nil),                 // 31: platform.v1.BMCEnrollRequest
-	(*BMCFactoryCertMeta)(nil),               // 32: platform.v1.BMCFactoryCertMeta
-	(*BMCEnrollStep)(nil),                    // 33: platform.v1.BMCEnrollStep
-	(*BMCEnrollResponse)(nil),                // 34: platform.v1.BMCEnrollResponse
-	(*BMCRestoreRequest)(nil),                // 35: platform.v1.BMCRestoreRequest
-	(*BMCRestoreResponse)(nil),               // 36: platform.v1.BMCRestoreResponse
-	(*BMCUser)(nil),                          // 37: platform.v1.BMCUser
-	(*BMCListUsersRequest)(nil),              // 38: platform.v1.BMCListUsersRequest
-	(*BMCListUsersResponse)(nil),             // 39: platform.v1.BMCListUsersResponse
-	(*BMCCreateUserRequest)(nil),             // 40: platform.v1.BMCCreateUserRequest
-	(*BMCCreateUserResponse)(nil),            // 41: platform.v1.BMCCreateUserResponse
-	(*BMCDeleteUserRequest)(nil),             // 42: platform.v1.BMCDeleteUserRequest
-	(*BMCDeleteUserResponse)(nil),            // 43: platform.v1.BMCDeleteUserResponse
-	(*BMCSetUserPasswordRequest)(nil),        // 44: platform.v1.BMCSetUserPasswordRequest
-	(*BMCSetUserPasswordResponse)(nil),       // 45: platform.v1.BMCSetUserPasswordResponse
-	(*BMCSetUserPrivilegeRequest)(nil),       // 46: platform.v1.BMCSetUserPrivilegeRequest
-	(*BMCSetUserPrivilegeResponse)(nil),      // 47: platform.v1.BMCSetUserPrivilegeResponse
-	(*BMCEnableUserRequest)(nil),             // 48: platform.v1.BMCEnableUserRequest
-	(*BMCEnableUserResponse)(nil),            // 49: platform.v1.BMCEnableUserResponse
-	(*BMCDisableUserRequest)(nil),            // 50: platform.v1.BMCDisableUserRequest
-	(*BMCDisableUserResponse)(nil),           // 51: platform.v1.BMCDisableUserResponse
-	(*timestamppb.Timestamp)(nil),            // 52: google.protobuf.Timestamp
+	(*BMCConsoleInput)(nil),                  // 4: platform.v1.BMCConsoleInput
+	(*BMCConsoleOutput)(nil),                 // 5: platform.v1.BMCConsoleOutput
+	(*BMCPowerRequest)(nil),                  // 6: platform.v1.BMCPowerRequest
+	(*BMCPowerResponse)(nil),                 // 7: platform.v1.BMCPowerResponse
+	(*BMCPowerStatusRequest)(nil),            // 8: platform.v1.BMCPowerStatusRequest
+	(*BMCPowerStatusResponse)(nil),           // 9: platform.v1.BMCPowerStatusResponse
+	(*BMCSetBootDeviceRequest)(nil),          // 10: platform.v1.BMCSetBootDeviceRequest
+	(*BMCSetBootDeviceResponse)(nil),         // 11: platform.v1.BMCSetBootDeviceResponse
+	(*BMCGetBootDeviceRequest)(nil),          // 12: platform.v1.BMCGetBootDeviceRequest
+	(*BMCGetBootDeviceResponse)(nil),         // 13: platform.v1.BMCGetBootDeviceResponse
+	(*BMCMountISORequest)(nil),               // 14: platform.v1.BMCMountISORequest
+	(*BMCMountISOResponse)(nil),              // 15: platform.v1.BMCMountISOResponse
+	(*BMCUnmountISORequest)(nil),             // 16: platform.v1.BMCUnmountISORequest
+	(*BMCUnmountISOResponse)(nil),            // 17: platform.v1.BMCUnmountISOResponse
+	(*BMCVirtualMediaStatusRequest)(nil),     // 18: platform.v1.BMCVirtualMediaStatusRequest
+	(*BMCVirtualMediaStatusResponse)(nil),    // 19: platform.v1.BMCVirtualMediaStatusResponse
+	(*BMCSensorReading)(nil),                 // 20: platform.v1.BMCSensorReading
+	(*BMCGetSensorsRequest)(nil),             // 21: platform.v1.BMCGetSensorsRequest
+	(*BMCGetSensorsResponse)(nil),            // 22: platform.v1.BMCGetSensorsResponse
+	(*BMCGetSystemInfoRequest)(nil),          // 23: platform.v1.BMCGetSystemInfoRequest
+	(*BMCGetSystemInfoResponse)(nil),         // 24: platform.v1.BMCGetSystemInfoResponse
+	(*BMCDiscoverMACsRequest)(nil),           // 25: platform.v1.BMCDiscoverMACsRequest
+	(*BMCDiscoverMACsResponse)(nil),          // 26: platform.v1.BMCDiscoverMACsResponse
+	(*BMCProvisionRequest)(nil),              // 27: platform.v1.BMCProvisionRequest
+	(*BMCProvisionResponse)(nil),             // 28: platform.v1.BMCProvisionResponse
+	(*BMCProvisionStatusRequest)(nil),        // 29: platform.v1.BMCProvisionStatusRequest
+	(*BMCProvisionStatusResponse)(nil),       // 30: platform.v1.BMCProvisionStatusResponse
+	(*BMCGetWebCertificateRequest)(nil),      // 31: platform.v1.BMCGetWebCertificateRequest
+	(*BMCGetWebCertificateResponse)(nil),     // 32: platform.v1.BMCGetWebCertificateResponse
+	(*BMCReplaceWebCertificateRequest)(nil),  // 33: platform.v1.BMCReplaceWebCertificateRequest
+	(*BMCReplaceWebCertificateResponse)(nil), // 34: platform.v1.BMCReplaceWebCertificateResponse
+	(*BMCEnrollRequest)(nil),                 // 35: platform.v1.BMCEnrollRequest
+	(*BMCFactoryCertMeta)(nil),               // 36: platform.v1.BMCFactoryCertMeta
+	(*BMCEnrollStep)(nil),                    // 37: platform.v1.BMCEnrollStep
+	(*BMCEnrollResponse)(nil),                // 38: platform.v1.BMCEnrollResponse
+	(*BMCRestoreRequest)(nil),                // 39: platform.v1.BMCRestoreRequest
+	(*BMCRestoreResponse)(nil),               // 40: platform.v1.BMCRestoreResponse
+	(*BMCUser)(nil),                          // 41: platform.v1.BMCUser
+	(*BMCListUsersRequest)(nil),              // 42: platform.v1.BMCListUsersRequest
+	(*BMCListUsersResponse)(nil),             // 43: platform.v1.BMCListUsersResponse
+	(*BMCCreateUserRequest)(nil),             // 44: platform.v1.BMCCreateUserRequest
+	(*BMCCreateUserResponse)(nil),            // 45: platform.v1.BMCCreateUserResponse
+	(*BMCDeleteUserRequest)(nil),             // 46: platform.v1.BMCDeleteUserRequest
+	(*BMCDeleteUserResponse)(nil),            // 47: platform.v1.BMCDeleteUserResponse
+	(*BMCSetUserPasswordRequest)(nil),        // 48: platform.v1.BMCSetUserPasswordRequest
+	(*BMCSetUserPasswordResponse)(nil),       // 49: platform.v1.BMCSetUserPasswordResponse
+	(*BMCSetUserPrivilegeRequest)(nil),       // 50: platform.v1.BMCSetUserPrivilegeRequest
+	(*BMCSetUserPrivilegeResponse)(nil),      // 51: platform.v1.BMCSetUserPrivilegeResponse
+	(*BMCEnableUserRequest)(nil),             // 52: platform.v1.BMCEnableUserRequest
+	(*BMCEnableUserResponse)(nil),            // 53: platform.v1.BMCEnableUserResponse
+	(*BMCDisableUserRequest)(nil),            // 54: platform.v1.BMCDisableUserRequest
+	(*BMCDisableUserResponse)(nil),           // 55: platform.v1.BMCDisableUserResponse
+	(*timestamppb.Timestamp)(nil),            // 56: google.protobuf.Timestamp
 }
 var file_bmc_proto_depIdxs = []int32{
 	0,  // 0: platform.v1.BMCPowerResponse.previous_state:type_name -> platform.v1.BMCPowerState
@@ -3354,77 +3623,81 @@ var file_bmc_proto_depIdxs = []int32{
 	1,  // 3: platform.v1.BMCSetBootDeviceRequest.device:type_name -> platform.v1.BMCBootDevice
 	1,  // 4: platform.v1.BMCSetBootDeviceResponse.device:type_name -> platform.v1.BMCBootDevice
 	1,  // 5: platform.v1.BMCGetBootDeviceResponse.device:type_name -> platform.v1.BMCBootDevice
-	18, // 6: platform.v1.BMCGetSensorsResponse.sensors:type_name -> platform.v1.BMCSensorReading
+	20, // 6: platform.v1.BMCGetSensorsResponse.sensors:type_name -> platform.v1.BMCSensorReading
 	0,  // 7: platform.v1.BMCGetSystemInfoResponse.power_state:type_name -> platform.v1.BMCPowerState
 	2,  // 8: platform.v1.BMCProvisionResponse.status:type_name -> platform.v1.BMCProvisioningStatus
 	2,  // 9: platform.v1.BMCProvisionStatusResponse.status:type_name -> platform.v1.BMCProvisioningStatus
-	52, // 10: platform.v1.BMCProvisionStatusResponse.started_at:type_name -> google.protobuf.Timestamp
-	52, // 11: platform.v1.BMCProvisionStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
-	52, // 12: platform.v1.BMCGetWebCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
-	52, // 13: platform.v1.BMCGetWebCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
-	52, // 14: platform.v1.BMCFactoryCertMeta.not_before:type_name -> google.protobuf.Timestamp
-	52, // 15: platform.v1.BMCFactoryCertMeta.not_after:type_name -> google.protobuf.Timestamp
-	52, // 16: platform.v1.BMCFactoryCertMeta.captured_at:type_name -> google.protobuf.Timestamp
-	32, // 17: platform.v1.BMCEnrollResponse.factory_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
-	33, // 18: platform.v1.BMCEnrollResponse.steps:type_name -> platform.v1.BMCEnrollStep
-	32, // 19: platform.v1.BMCRestoreResponse.new_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
-	33, // 20: platform.v1.BMCRestoreResponse.steps:type_name -> platform.v1.BMCEnrollStep
+	56, // 10: platform.v1.BMCProvisionStatusResponse.started_at:type_name -> google.protobuf.Timestamp
+	56, // 11: platform.v1.BMCProvisionStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
+	56, // 12: platform.v1.BMCGetWebCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
+	56, // 13: platform.v1.BMCGetWebCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
+	56, // 14: platform.v1.BMCFactoryCertMeta.not_before:type_name -> google.protobuf.Timestamp
+	56, // 15: platform.v1.BMCFactoryCertMeta.not_after:type_name -> google.protobuf.Timestamp
+	56, // 16: platform.v1.BMCFactoryCertMeta.captured_at:type_name -> google.protobuf.Timestamp
+	36, // 17: platform.v1.BMCEnrollResponse.factory_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
+	37, // 18: platform.v1.BMCEnrollResponse.steps:type_name -> platform.v1.BMCEnrollStep
+	36, // 19: platform.v1.BMCRestoreResponse.new_cert_meta:type_name -> platform.v1.BMCFactoryCertMeta
+	37, // 20: platform.v1.BMCRestoreResponse.steps:type_name -> platform.v1.BMCEnrollStep
 	3,  // 21: platform.v1.BMCUser.privilege:type_name -> platform.v1.BMCUserPrivilege
-	37, // 22: platform.v1.BMCListUsersResponse.users:type_name -> platform.v1.BMCUser
-	37, // 23: platform.v1.BMCCreateUserRequest.user:type_name -> platform.v1.BMCUser
+	41, // 22: platform.v1.BMCListUsersResponse.users:type_name -> platform.v1.BMCUser
+	41, // 23: platform.v1.BMCCreateUserRequest.user:type_name -> platform.v1.BMCUser
 	3,  // 24: platform.v1.BMCSetUserPrivilegeRequest.privilege:type_name -> platform.v1.BMCUserPrivilege
-	4,  // 25: platform.v1.BMCService.PowerOn:input_type -> platform.v1.BMCPowerRequest
-	4,  // 26: platform.v1.BMCService.PowerOff:input_type -> platform.v1.BMCPowerRequest
-	4,  // 27: platform.v1.BMCService.PowerReset:input_type -> platform.v1.BMCPowerRequest
-	4,  // 28: platform.v1.BMCService.PowerCycle:input_type -> platform.v1.BMCPowerRequest
-	6,  // 29: platform.v1.BMCService.PowerStatus:input_type -> platform.v1.BMCPowerStatusRequest
-	8,  // 30: platform.v1.BMCService.SetBootDevice:input_type -> platform.v1.BMCSetBootDeviceRequest
-	10, // 31: platform.v1.BMCService.GetBootDevice:input_type -> platform.v1.BMCGetBootDeviceRequest
-	12, // 32: platform.v1.BMCService.MountISO:input_type -> platform.v1.BMCMountISORequest
-	14, // 33: platform.v1.BMCService.UnmountISO:input_type -> platform.v1.BMCUnmountISORequest
-	16, // 34: platform.v1.BMCService.VirtualMediaStatus:input_type -> platform.v1.BMCVirtualMediaStatusRequest
-	19, // 35: platform.v1.BMCService.GetSensors:input_type -> platform.v1.BMCGetSensorsRequest
-	21, // 36: platform.v1.BMCService.GetSystemInfo:input_type -> platform.v1.BMCGetSystemInfoRequest
-	23, // 37: platform.v1.BMCService.Provision:input_type -> platform.v1.BMCProvisionRequest
-	25, // 38: platform.v1.BMCService.ProvisionStatus:input_type -> platform.v1.BMCProvisionStatusRequest
-	27, // 39: platform.v1.BMCService.GetWebCertificate:input_type -> platform.v1.BMCGetWebCertificateRequest
-	29, // 40: platform.v1.BMCService.ReplaceWebCertificate:input_type -> platform.v1.BMCReplaceWebCertificateRequest
-	31, // 41: platform.v1.BMCService.EnrollBMC:input_type -> platform.v1.BMCEnrollRequest
-	35, // 42: platform.v1.BMCService.RestoreFactoryCert:input_type -> platform.v1.BMCRestoreRequest
-	38, // 43: platform.v1.BMCService.ListUsers:input_type -> platform.v1.BMCListUsersRequest
-	40, // 44: platform.v1.BMCService.CreateUser:input_type -> platform.v1.BMCCreateUserRequest
-	42, // 45: platform.v1.BMCService.DeleteUser:input_type -> platform.v1.BMCDeleteUserRequest
-	44, // 46: platform.v1.BMCService.SetUserPassword:input_type -> platform.v1.BMCSetUserPasswordRequest
-	46, // 47: platform.v1.BMCService.SetUserPrivilege:input_type -> platform.v1.BMCSetUserPrivilegeRequest
-	48, // 48: platform.v1.BMCService.EnableUser:input_type -> platform.v1.BMCEnableUserRequest
-	50, // 49: platform.v1.BMCService.DisableUser:input_type -> platform.v1.BMCDisableUserRequest
-	5,  // 50: platform.v1.BMCService.PowerOn:output_type -> platform.v1.BMCPowerResponse
-	5,  // 51: platform.v1.BMCService.PowerOff:output_type -> platform.v1.BMCPowerResponse
-	5,  // 52: platform.v1.BMCService.PowerReset:output_type -> platform.v1.BMCPowerResponse
-	5,  // 53: platform.v1.BMCService.PowerCycle:output_type -> platform.v1.BMCPowerResponse
-	7,  // 54: platform.v1.BMCService.PowerStatus:output_type -> platform.v1.BMCPowerStatusResponse
-	9,  // 55: platform.v1.BMCService.SetBootDevice:output_type -> platform.v1.BMCSetBootDeviceResponse
-	11, // 56: platform.v1.BMCService.GetBootDevice:output_type -> platform.v1.BMCGetBootDeviceResponse
-	13, // 57: platform.v1.BMCService.MountISO:output_type -> platform.v1.BMCMountISOResponse
-	15, // 58: platform.v1.BMCService.UnmountISO:output_type -> platform.v1.BMCUnmountISOResponse
-	17, // 59: platform.v1.BMCService.VirtualMediaStatus:output_type -> platform.v1.BMCVirtualMediaStatusResponse
-	20, // 60: platform.v1.BMCService.GetSensors:output_type -> platform.v1.BMCGetSensorsResponse
-	22, // 61: platform.v1.BMCService.GetSystemInfo:output_type -> platform.v1.BMCGetSystemInfoResponse
-	24, // 62: platform.v1.BMCService.Provision:output_type -> platform.v1.BMCProvisionResponse
-	26, // 63: platform.v1.BMCService.ProvisionStatus:output_type -> platform.v1.BMCProvisionStatusResponse
-	28, // 64: platform.v1.BMCService.GetWebCertificate:output_type -> platform.v1.BMCGetWebCertificateResponse
-	30, // 65: platform.v1.BMCService.ReplaceWebCertificate:output_type -> platform.v1.BMCReplaceWebCertificateResponse
-	34, // 66: platform.v1.BMCService.EnrollBMC:output_type -> platform.v1.BMCEnrollResponse
-	36, // 67: platform.v1.BMCService.RestoreFactoryCert:output_type -> platform.v1.BMCRestoreResponse
-	39, // 68: platform.v1.BMCService.ListUsers:output_type -> platform.v1.BMCListUsersResponse
-	41, // 69: platform.v1.BMCService.CreateUser:output_type -> platform.v1.BMCCreateUserResponse
-	43, // 70: platform.v1.BMCService.DeleteUser:output_type -> platform.v1.BMCDeleteUserResponse
-	45, // 71: platform.v1.BMCService.SetUserPassword:output_type -> platform.v1.BMCSetUserPasswordResponse
-	47, // 72: platform.v1.BMCService.SetUserPrivilege:output_type -> platform.v1.BMCSetUserPrivilegeResponse
-	49, // 73: platform.v1.BMCService.EnableUser:output_type -> platform.v1.BMCEnableUserResponse
-	51, // 74: platform.v1.BMCService.DisableUser:output_type -> platform.v1.BMCDisableUserResponse
-	50, // [50:75] is the sub-list for method output_type
-	25, // [25:50] is the sub-list for method input_type
+	6,  // 25: platform.v1.BMCService.PowerOn:input_type -> platform.v1.BMCPowerRequest
+	6,  // 26: platform.v1.BMCService.PowerOff:input_type -> platform.v1.BMCPowerRequest
+	6,  // 27: platform.v1.BMCService.PowerReset:input_type -> platform.v1.BMCPowerRequest
+	6,  // 28: platform.v1.BMCService.PowerCycle:input_type -> platform.v1.BMCPowerRequest
+	8,  // 29: platform.v1.BMCService.PowerStatus:input_type -> platform.v1.BMCPowerStatusRequest
+	10, // 30: platform.v1.BMCService.SetBootDevice:input_type -> platform.v1.BMCSetBootDeviceRequest
+	12, // 31: platform.v1.BMCService.GetBootDevice:input_type -> platform.v1.BMCGetBootDeviceRequest
+	14, // 32: platform.v1.BMCService.MountISO:input_type -> platform.v1.BMCMountISORequest
+	16, // 33: platform.v1.BMCService.UnmountISO:input_type -> platform.v1.BMCUnmountISORequest
+	18, // 34: platform.v1.BMCService.VirtualMediaStatus:input_type -> platform.v1.BMCVirtualMediaStatusRequest
+	21, // 35: platform.v1.BMCService.GetSensors:input_type -> platform.v1.BMCGetSensorsRequest
+	23, // 36: platform.v1.BMCService.GetSystemInfo:input_type -> platform.v1.BMCGetSystemInfoRequest
+	25, // 37: platform.v1.BMCService.DiscoverMACs:input_type -> platform.v1.BMCDiscoverMACsRequest
+	4,  // 38: platform.v1.BMCService.AttachConsole:input_type -> platform.v1.BMCConsoleInput
+	27, // 39: platform.v1.BMCService.Provision:input_type -> platform.v1.BMCProvisionRequest
+	29, // 40: platform.v1.BMCService.ProvisionStatus:input_type -> platform.v1.BMCProvisionStatusRequest
+	31, // 41: platform.v1.BMCService.GetWebCertificate:input_type -> platform.v1.BMCGetWebCertificateRequest
+	33, // 42: platform.v1.BMCService.ReplaceWebCertificate:input_type -> platform.v1.BMCReplaceWebCertificateRequest
+	35, // 43: platform.v1.BMCService.EnrollBMC:input_type -> platform.v1.BMCEnrollRequest
+	39, // 44: platform.v1.BMCService.RestoreFactoryCert:input_type -> platform.v1.BMCRestoreRequest
+	42, // 45: platform.v1.BMCService.ListUsers:input_type -> platform.v1.BMCListUsersRequest
+	44, // 46: platform.v1.BMCService.CreateUser:input_type -> platform.v1.BMCCreateUserRequest
+	46, // 47: platform.v1.BMCService.DeleteUser:input_type -> platform.v1.BMCDeleteUserRequest
+	48, // 48: platform.v1.BMCService.SetUserPassword:input_type -> platform.v1.BMCSetUserPasswordRequest
+	50, // 49: platform.v1.BMCService.SetUserPrivilege:input_type -> platform.v1.BMCSetUserPrivilegeRequest
+	52, // 50: platform.v1.BMCService.EnableUser:input_type -> platform.v1.BMCEnableUserRequest
+	54, // 51: platform.v1.BMCService.DisableUser:input_type -> platform.v1.BMCDisableUserRequest
+	7,  // 52: platform.v1.BMCService.PowerOn:output_type -> platform.v1.BMCPowerResponse
+	7,  // 53: platform.v1.BMCService.PowerOff:output_type -> platform.v1.BMCPowerResponse
+	7,  // 54: platform.v1.BMCService.PowerReset:output_type -> platform.v1.BMCPowerResponse
+	7,  // 55: platform.v1.BMCService.PowerCycle:output_type -> platform.v1.BMCPowerResponse
+	9,  // 56: platform.v1.BMCService.PowerStatus:output_type -> platform.v1.BMCPowerStatusResponse
+	11, // 57: platform.v1.BMCService.SetBootDevice:output_type -> platform.v1.BMCSetBootDeviceResponse
+	13, // 58: platform.v1.BMCService.GetBootDevice:output_type -> platform.v1.BMCGetBootDeviceResponse
+	15, // 59: platform.v1.BMCService.MountISO:output_type -> platform.v1.BMCMountISOResponse
+	17, // 60: platform.v1.BMCService.UnmountISO:output_type -> platform.v1.BMCUnmountISOResponse
+	19, // 61: platform.v1.BMCService.VirtualMediaStatus:output_type -> platform.v1.BMCVirtualMediaStatusResponse
+	22, // 62: platform.v1.BMCService.GetSensors:output_type -> platform.v1.BMCGetSensorsResponse
+	24, // 63: platform.v1.BMCService.GetSystemInfo:output_type -> platform.v1.BMCGetSystemInfoResponse
+	26, // 64: platform.v1.BMCService.DiscoverMACs:output_type -> platform.v1.BMCDiscoverMACsResponse
+	5,  // 65: platform.v1.BMCService.AttachConsole:output_type -> platform.v1.BMCConsoleOutput
+	28, // 66: platform.v1.BMCService.Provision:output_type -> platform.v1.BMCProvisionResponse
+	30, // 67: platform.v1.BMCService.ProvisionStatus:output_type -> platform.v1.BMCProvisionStatusResponse
+	32, // 68: platform.v1.BMCService.GetWebCertificate:output_type -> platform.v1.BMCGetWebCertificateResponse
+	34, // 69: platform.v1.BMCService.ReplaceWebCertificate:output_type -> platform.v1.BMCReplaceWebCertificateResponse
+	38, // 70: platform.v1.BMCService.EnrollBMC:output_type -> platform.v1.BMCEnrollResponse
+	40, // 71: platform.v1.BMCService.RestoreFactoryCert:output_type -> platform.v1.BMCRestoreResponse
+	43, // 72: platform.v1.BMCService.ListUsers:output_type -> platform.v1.BMCListUsersResponse
+	45, // 73: platform.v1.BMCService.CreateUser:output_type -> platform.v1.BMCCreateUserResponse
+	47, // 74: platform.v1.BMCService.DeleteUser:output_type -> platform.v1.BMCDeleteUserResponse
+	49, // 75: platform.v1.BMCService.SetUserPassword:output_type -> platform.v1.BMCSetUserPasswordResponse
+	51, // 76: platform.v1.BMCService.SetUserPrivilege:output_type -> platform.v1.BMCSetUserPrivilegeResponse
+	53, // 77: platform.v1.BMCService.EnableUser:output_type -> platform.v1.BMCEnableUserResponse
+	55, // 78: platform.v1.BMCService.DisableUser:output_type -> platform.v1.BMCDisableUserResponse
+	52, // [52:79] is the sub-list for method output_type
+	25, // [25:52] is the sub-list for method input_type
 	25, // [25:25] is the sub-list for extension type_name
 	25, // [25:25] is the sub-list for extension extendee
 	0,  // [0:25] is the sub-list for field type_name
@@ -3435,14 +3708,19 @@ func file_bmc_proto_init() {
 	if File_bmc_proto != nil {
 		return
 	}
-	file_bmc_proto_msgTypes[27].OneofWrappers = []any{}
+	file_bmc_proto_msgTypes[0].OneofWrappers = []any{
+		(*BMCConsoleInput_ProfileId)(nil),
+		(*BMCConsoleInput_Data)(nil),
+		(*BMCConsoleInput_SerialBreak)(nil),
+	}
+	file_bmc_proto_msgTypes[31].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bmc_proto_rawDesc), len(file_bmc_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   48,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

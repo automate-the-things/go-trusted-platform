@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"crypto"
+	"errors"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -96,11 +97,10 @@ func TestNewService_PublishesDNSSECKeyStoreToPluginGlobal(t *testing.T) {
 	}
 }
 
-// TestSignZoneIfEnabled_RefusesWithoutKeystore asserts that the
-// plugin's signing path still hard-fails when BOTH the plugin-level
-// KeyStore and XKMSAdapter are nil. This is the "no silent fallback"
-// contract the operator demanded — a zone that cannot be signed must
-// not be persisted as if it were signed.
+// TestSignZoneIfEnabled_RefusesWithoutKeystore asserts that signing a zone
+// fails with ErrNoDNSSECSigner, and leaves the zone without DNSSEC records,
+// when DNSSEC is enabled and neither KeyStore nor XKMSAdapter is set. A zone
+// that cannot be signed must not be persisted as if it were signed.
 func TestSignZoneIfEnabled_RefusesWithoutKeystore(t *testing.T) {
 	prevKS := KeyStore
 	prevAdapter := XKMSAdapter
@@ -114,33 +114,11 @@ func TestSignZoneIfEnabled_RefusesWithoutKeystore(t *testing.T) {
 	XKMSAdapter = nil
 	Configuration = &Config{DNSSEC: &DNSSECConfig{Enabled: true}}
 
-	// signZoneIfEnabled is package-private but reachable from
-	// this test via the same package. We use a minimal zone
-	// entity — the function fails before it reads any fields.
-	type zoneShim struct {
-		Name string
+	zone := createTestZone()
+	if err := signZoneIfEnabled(zone); !errors.Is(err, ErrNoDNSSECSigner) {
+		t.Errorf("signZoneIfEnabled without keystore: got error %v, want %v", err, ErrNoDNSSECSigner)
 	}
-	_ = zoneShim{} // silence unused — real call below
-
-	// The function signature lives on plugin.go; it expects a
-	// pointer to entities.Zone. We cannot construct one without
-	// pulling in the full entities package just for a test field,
-	// so instead verify the guard via a direct call that sets
-	// Configuration.DNSSEC.Enabled=true and relies on the
-	// pre-keystore guard.
-	//
-	// The call site we really want to protect is:
-	//   signZoneIfEnabled(zone) -> must return a non-nil error
-	//   when KeyStore == nil && XKMSAdapter == nil.
-	//
-	// We exercise that via SignUnsignedZones which wraps the
-	// same guard and returns nil when no keystore is configured
-	// (because there's nothing to do yet). The real protection
-	// is the error path inside signZoneIfEnabled, covered by
-	// the production test TestPluginSignZoneIfEnabled in the
-	// existing suite. This assertion just confirms
-	// SignUnsignedZones stays benign without a keystore.
-	if err := SignUnsignedZones(); err != nil {
-		t.Errorf("SignUnsignedZones without keystore should be a no-op, got error: %v", err)
+	if n := len(zone.RecordSet.DNSKEYRecords) + len(zone.RecordSet.RRSIGRecords); n != 0 {
+		t.Errorf("refused zone carries %d DNSSEC records, want none", n)
 	}
 }

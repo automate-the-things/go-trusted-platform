@@ -122,9 +122,10 @@ func (s *PXEGRPCService) requireService() error {
 
 // RecordedIDevIDFingerprint answers the IDevID fingerprint recorded at
 // enrolment for the device with the given MAC: the binding the REST
-// install-completion webhook verifies its mTLS caller against (ruling 673).
-// It is a Go method for the REST router, not a proto RPC. A MAC with no
-// device answers codes.NotFound; a device with none recorded answers "".
+// install-completion webhook verifies its mTLS caller against, so a device
+// can report completion only for itself. It is a Go method for the REST
+// router, not a proto RPC. A MAC with no device answers codes.NotFound; a
+// device with none recorded answers "".
 func (s *PXEGRPCService) RecordedIDevIDFingerprint(ctx context.Context, mac string) (string, error) {
 	if err := s.requireService(); err != nil {
 		return "", err
@@ -675,7 +676,7 @@ func (s *PXEGRPCService) StopService(ctx context.Context, req *platformv1.StopPX
 // WebhookComplete handles the callback when OS installation completes.
 func (s *PXEGRPCService) WebhookComplete(ctx context.Context, req *platformv1.PXEWebhookCompleteRequest) (*platformv1.PXEWebhookCompleteResponse, error) {
 	// The operator path carries no IDevID, so a non-system tenant could fail
-	// another tenant's device and quarantine its port (#1896 Codex r10).
+	// another tenant's device and quarantine its port (#1896).
 	if err := authorizeSystemCaller(ctx, s.systemTenantID, "WebhookComplete"); err != nil {
 		return nil, err
 	}
@@ -684,7 +685,7 @@ func (s *PXEGRPCService) WebhookComplete(ctx context.Context, req *platformv1.PX
 
 // WebhookCompleteForIDevID is WebhookComplete for a report authenticated
 // with an IDevID: the service compares fingerprint with the recorded one
-// under the device lock it transitions under (#1896 Codex r2). A mismatch
+// under the device lock it transitions under (#1896). A mismatch
 // is PermissionDenied.
 func (s *PXEGRPCService) WebhookCompleteForIDevID(ctx context.Context, req *platformv1.PXEWebhookCompleteRequest, fingerprint string) (*platformv1.PXEWebhookCompleteResponse, error) {
 	if fingerprint == "" {

@@ -713,13 +713,15 @@ COVERAGE_THRESHOLD          ?= 80
 #   G115: integer overflow - false positives on type conversions with bounds checks
 #   G304: file path from variable - required for config-driven file operations
 #   G401: MD5/SHA1 - required for certificate thumbprints, PKCS standards
+#   G402 is never excluded (docs/SPEC.md tls13-only): annotate the line instead,
+#         // #nosec G402 -- <reason>
 #   G407: hardcoded nonce - false positive, nonces are random not hardcoded
 #   G505: crypto/sha1 import - required for PKCS standards, WebAuthn
 # How many packages gosec analyzes at once. Each worker type-checks its
 # package, so memory grows with it; CI's make security step passes 2 to keep
 # the stage under its 16g container limit (#1178).
 GOSEC_CONCURRENCY           ?= 4
-GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G402,G407,G505,G702,G703,G704
+GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G407,G505,G702,G703,G704
 
 # Text colors
 RED=\033[0;31m
@@ -997,6 +999,23 @@ platform-initrd-debug:
 platform-initrd-static: platform-initrd
 	@echo "platform-initrd-static target is deprecated. Use 'make platform-initrd' instead (already produces static binaries)."
 
+# platform-login is the login program of the terminals at a node's screen. The
+# installation medium takes it from the directory of platform-initrd, so it is
+# built whenever platform-initrd is, for the same architecture.
+.PHONY: platform-login platform-login-arm64
+platform-initrd platform-initrd-debug: platform-login
+platform-initrd-arm64: platform-login-arm64
+## platform-login: Build platform-login, the hardware-key login at a node's screen
+platform-login:
+	CGO_ENABLED=0 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD))platform-login ./cmd/platform-login
+## platform-login-arm64: Cross-compile platform-login for linux/arm64 into bin/aarch64
+platform-login-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD_ARM64))platform-login ./cmd/platform-login
+
 # Cross-compile ARM 64-bit for initrd: same pure-Go build as `platform-initrd`,
 # written to $(ARM64_BIN_DIR) so it never overwrites the native binary.
 .PHONY: platform-initrd-arm64
@@ -1266,7 +1285,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
@@ -1380,6 +1399,14 @@ test-nokubernetes:
 test-kube-reader:
 	cd kubernetes && $(GOBIN)/go test -count=1 ./...
 
+.PHONY: test-kube-csi
+## test-kube-csi: Unit tests of the nested kubernetes module with the kubernetes tag (SPEC row kubernetes-csi)
+#
+# The CSI driver's code carries the tag, so test-kube-reader never compiles it.
+# `make test` runs both once (shard 0).
+test-kube-csi:
+	cd kubernetes && $(GOBIN)/go test -count=1 -tags kubernetes ./...
+
 ## build-kube-reader: Build the live-cluster reader plugin next to platformctl
 build-kube-reader:
 	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
@@ -1448,22 +1475,45 @@ test-sdk-go:
 
 # The packages that own public names (publicNamesOwners in
 # pkg/arch/publicnames_test.go).
-PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/api/daemon/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
 
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
 #
-# The golden files of docs/public-surface/surfaces.yaml's guards that are
-# written from the code: the exported API of sdk/go
-# (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
-# sdk-api-diff) and the public names (pkg/arch/testdata/names, guard
-# public-names), each written by the test of the package that owns them.
-# A second run leaves the tree unchanged. After the freeze a
-# removed or changed name of a stable surface still fails its guard: the
-# rewrite accepts a change, it does not make a break compatible.
+# The golden files of docs/public-surface/surfaces.yaml's guards, each written
+# by the test that compares it with the code: the exported API of sdk/go, the
+# public names, the REST routes, platformctl's commands and JSON output, and
+# the list of stored fixtures. A second run leaves the tree unchanged. After
+# the freeze a removed or changed name still fails its guard: the rewrite
+# accepts a change, it does not make a break compatible.
 update-public-surface:
 	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
 	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestPublicNames_MatchTheFile$$' $(PUBLIC_NAMES_PKGS) -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestRegisterRoutes|TestDaemonREST|TestInitOnlyServer)_EveryRouteStillExists$$' ./pkg/webservice/v1/ ./pkg/api/daemon/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^(TestCommandTree_MatchesGolden|TestJSONOutput_MatchesGolden|TestJSONOutput_EveryPrintedTypeIsListed)$$' ./pkg/cli/commands/surface/ -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestFormatFixtures_EveryListedFormatIsRead$$' ./pkg/arch/ -args -update
+
+# Every golden file update-public-surface writes. sdk/go's test and
+# testutil.CheckReleasedGolden read x.released.golden beside x.golden.
+PUBLIC_SURFACE_GOLDENS = $(filter-out %.released.golden,$(wildcard \
+	sdk/go/internal/apisurface/testdata/exported_api.golden \
+	pkg/arch/testdata/names/*/*.golden \
+	pkg/arch/testdata/formats.golden \
+	pkg/webservice/v1/testdata/*routes.golden \
+	pkg/api/daemon/testdata/*routes.golden \
+	pkg/cli/commands/surface/testdata/commands.golden \
+	pkg/cli/commands/surface/testdata/output/*.golden))
+
+.PHONY: release-public-surface
+## release-public-surface: Copy each public-surface golden file to <name>.released.golden, what the guards compare with after the freeze
+#
+# Run it on the commit of a release, and commit the copies. It is not a way to
+# accept a break: a copy taken between releases hides one.
+release-public-surface:
+	@set -e; for golden in $(PUBLIC_SURFACE_GOLDENS); do \
+		cp "$$golden" "$${golden%.golden}.released.golden"; \
+		echo "$${golden%.golden}.released.golden"; \
+	done
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
@@ -1560,10 +1610,13 @@ integration-test-ca-quicbaas-adapter: build-devcontainer
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
 	@docker run --rm --privileged \
 		--name go-trusted-platform-ca-quicbaas-adapter-test \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):/workspace \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=0 \
 		$(DEVCONTAINER_IMAGE) \
 		go test -v $(TEST_BUILD_TAGS_ARG) -count=1 -parallel 1 -timeout 10m ./pkg/store/datastore/...
@@ -1982,6 +2035,11 @@ integration-test-compute-vm: build-devcontainer
 integration-test-compute-vm-power: build-devcontainer
 	$(call run-integration-suite,compute-vm-power)
 
+## integration-test-conformance: Run the provider conformance suite (test/integration/conformance) in devcontainer
+.PHONY: integration-test-conformance
+integration-test-conformance: build-devcontainer
+	$(call run-integration-suite,conformance)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer
@@ -2001,6 +2059,11 @@ integration-test-iso-vm: build-devcontainer
 .PHONY: integration-test-pxe
 integration-test-pxe: build-devcontainer
 	$(call run-integration-suite,pxe)
+
+## integration-test-writerclass: Run the writerclass suite (test/integration/writerclass) in devcontainer
+.PHONY: integration-test-writerclass
+integration-test-writerclass: build-devcontainer
+	$(call run-integration-suite,writerclass)
 
 ## integration-test-registry: Run the registry suite (test/integration/registry) in devcontainer
 .PHONY: integration-test-registry
@@ -2075,6 +2138,10 @@ GO_MODULE_CACHE := $(if $(GO_CMD),$(shell go env GOMODCACHE),$(or $(GOMODCACHE),
 # The source tree is mounted at BOTH paths on purpose: -w is the
 # $(SOURCES_BASE) path, while the runner script is invoked by its
 # /workspace path. Collapsing them breaks one or the other.
+#
+# /tmp has a size and temporary files go to the anonymous volume /var/tmp:
+# files in a tmpfs count as the container's memory (#4353). compose.yaml's
+# integration service does the same.
 define run-integration-suite
 	@echo "Running $(1) integration tests in the development container..."
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
@@ -2083,12 +2150,15 @@ define run-integration-suite
 		--memory $(IT_MEMORY) --memory-swap $(IT_MEMORY) \
 		$(if $(CI_CGROUP_PARENT),--cgroup-parent $(CI_CGROUP_PARENT)) \
 		--device /dev/net/tun:/dev/net/tun \
-		--tmpfs /tmp:exec,mode=1777 \
+		--tmpfs /tmp:exec,mode=1777,size=4g \
+		-v /var/tmp \
 		-v $(PWD):$(SOURCES_BASE)/go-trusted-platform \
 		-v $(PWD):/workspace \
 		-v $(GO_MODULE_CACHE):/go/pkg/mod \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w $(SOURCES_BASE)/go-trusted-platform \
+		-e TMPDIR=/var/tmp \
+		-e GOTMPDIR=/var/tmp \
 		-e CGO_ENABLED=1 \
 		-e GOTOOLCHAIN=auto \
 		-e GOWORK=off \
@@ -2254,7 +2324,7 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	$(wildcard build/tools-src/*/go.mod build/tools-src/*/go.sum)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
-TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
+TOOLCHAIN_IMAGE ?= go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
 # The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
 # tools-bin stage), content-addressed by everything that builds it: the pin
@@ -2264,14 +2334,14 @@ TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 # docker-build-toolchain` copies its /out into the build context `tools`, so a
 # toolchain build never downloads either tool.
 TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
-TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+TOOLS_IMAGE ?= go-trusted-platform-tools:$(TOOLS_TAG)
 
 # The module cache image (#3134): the Dockerfile's modcache stage, tagged with
 # the key of the CI module cache volume (scripts/in-toolchain-image.sh
 # --modcache-key: a sha256 over the go.sum files), which that script fills a
 # cold volume from instead of a module proxy.
 MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
-MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+MODCACHE_IMAGE ?= go-trusted-platform-modcache:$(MODCACHE_KEY)
 
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
@@ -2997,7 +3067,6 @@ coverage-vtpm:
 # - pkg/sdn/netlink$$: Requires root privileges and netlink
 # - pkg/ipxe$$: Requires network services
 # - pkg/testenv$$: Test helper utilities (not production code)
-# - pkg/api/grpc/proto: Generated protobuf code (DO NOT EDIT)
 # - pkg/dns/dao$$: DAO types; its one test file (types_test.go) runs nowhere (#34)
 # - pkg/initrd$$: Requires TPM, LUKS, block devices, mount
 # - pkg/installer$$: STALE as of 2026-12-07 (#2858) — the package's own tests
@@ -3033,7 +3102,7 @@ coverage-vtpm:
 # - pkg/webservice/v1/webauthn$$: WebAuthn ceremonies need real authenticator
 # - pkg/webservice/v1/rest/platform$$: REST handlers need running gRPC services
 # - pkg/platform/system$$: System info gathering depends on host
-TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
+TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
 
 # TEST_UNIT_PKGS: packages that TEST_EXCLUDE drops from discovery but whose
 # _test.go files are self-contained — no platformd, no TPM, no network. They are
@@ -3180,6 +3249,17 @@ test-race:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
+
+.PHONY: test-compute-providers
+## test-compute-providers: Unit tests of the AWS and GCP compute providers under the race detector, against fakes (SPEC row release-readiness)
+#
+# The default BUILD_TAGS carry neither awscompute nor gcpcompute, so test-race's
+# package list compiles neither provider. test-race runs this once, on shard 0.
+# No test here reaches a cloud or reads credentials; test-cloud-compute-aws and
+# test-cloud-compute-gcp are the live suites.
+test-compute-providers:
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #
@@ -4195,6 +4275,36 @@ virt-kernel-verify:
 virt-kernel-clean:
 	$(MAKE) -C build/docker/virt-kernel-builder clean OUTPUT_DIR=$(abspath $(VIRT_KERNEL_OUTPUT_DIR))
 
+# The guest firmware of the confidential node: edk2 at a pinned commit with the
+# platform's own description, which starts one verified image and nothing else
+# (build/docker/guest-firmware-builder/README.md).
+GUEST_FIRMWARE_OUTPUT_DIR ?= build/docker/guest-firmware-builder/output
+
+.PHONY: guest-firmware-build
+## guest-firmware-build: Build the confidential node's guest firmware (cached by its inputs' digests)
+guest-firmware-build:
+	$(MAKE) -C build/docker/guest-firmware-builder build OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+
+.PHONY: guest-firmware-verify
+## guest-firmware-verify: Recompute the SHA256SUMS of the built guest firmware
+guest-firmware-verify:
+	$(MAKE) -C build/docker/guest-firmware-builder verify OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+
+# The measurement of the firmware is a reference value, so two builds of the same
+# inputs must be the same file. The second one always compiles: rebuild never
+# takes an output that is up to date.
+.PHONY: guest-firmware-compare
+## guest-firmware-compare: Build the guest firmware a second time and fail if the two files differ
+guest-firmware-compare: guest-firmware-build
+	$(MAKE) -C build/docker/guest-firmware-builder rebuild OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))/second
+	cmp $(GUEST_FIRMWARE_OUTPUT_DIR)/GUEST_SEV.fd $(GUEST_FIRMWARE_OUTPUT_DIR)/second/GUEST_SEV.fd
+
+.PHONY: guest-firmware-clean
+## guest-firmware-clean: Remove the built guest firmware
+guest-firmware-clean:
+	$(MAKE) -C build/docker/guest-firmware-builder clean OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))
+	$(MAKE) -C build/docker/guest-firmware-builder clean OUTPUT_DIR=$(abspath $(GUEST_FIRMWARE_OUTPUT_DIR))/second
+
 # The platform-required kernel options (build/docker/kernel-config) checked
 # against the Alpine kernels the platform ships but does not build: linux-lts
 # on x86_64 and aarch64, linux-rpi on aarch64. Built in or module both count;
@@ -4292,7 +4402,7 @@ IPSEC_SUITE_ENV := --init \
 	-e IPSEC_VM_KERNEL=/workspace/$(IPSEC_WORK_DIR)/vm/Image \
 	-e IPSEC_VM_INITRD=/workspace/$(IPSEC_WORK_DIR)/vm/initrd.gz \
 	-e IPSEC_TEST_ARM64=/workspace/$(IPSEC_WORK_DIR)/ipsec-arm64.test \
-	-e IPSEC_WORK_DIR=/tmp/ipsec-integration
+	-e IPSEC_WORK_DIR=/var/tmp/ipsec-integration
 
 .PHONY: ipsec-peer-rootfs
 ## ipsec-peer-rootfs: Export the ipsec suite's Alpine peer root filesystems (amd64, arm64) with the strongSwan apks installed
@@ -4461,6 +4571,20 @@ RPI_SDCARD_CONFIRM    ?=
 # before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
 DISKIMAGE_MANIFEST_KEY ?=
 DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
+# The public key file each image's nodes check their seed against. Empty
+# gives the image a new test key: its public half is written beside the image
+# as <image>.seed-trust.pem, where the diskimage suite reads it, and its
+# private half is never written, so no seed can be signed for that image. An
+# image for real nodes names the operator's file.
+DISKIMAGE_SEED_TRUST_KEY ?=
+
+# diskimage-seed-trust-key writes the test key of the image $(1).
+define diskimage-seed-trust-key
+$(if $(strip $(DISKIMAGE_SEED_TRUST_KEY)),,@mkdir -p $(dir $(1)) && \
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 | openssl pkey -pubout -out $(1).seed-trust.pem)
+endef
+# diskimage-seed-trust-flag names the key file of the image $(1).
+diskimage-seed-trust-flag = --seed-trust-key $(or $(strip $(DISKIMAGE_SEED_TRUST_KEY)),$(1).seed-trust.pem)
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4470,17 +4594,21 @@ docker-diskimage-builder-load:
 .PHONY: image-rpi
 ## image-rpi: Build the Raspberry Pi SD-card image (DISKIMAGE_MODEL=rpi4, DISKIMAGE_OUTPUT=bin/trusted-platform-rpi.img)
 image-rpi: build rpi-binaries
+	$(call diskimage-seed-trust-key,$(DISKIMAGE_OUTPUT))
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(call diskimage-seed-trust-flag,$(DISKIMAGE_OUTPUT)) \
+		$(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
 image-rpi-qemu: build rpi-binaries
+	$(call diskimage-seed-trust-key,$(DISKIMAGE_QEMU_IMG))
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_QEMU_IMG) $(call diskimage-seed-trust-flag,$(DISKIMAGE_QEMU_IMG)) \
+		$(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 and x86-64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
@@ -4547,16 +4675,17 @@ DISKIMAGE_UBOOT_RPI  := $(UBOOT_OUTPUT_DIR)/rpi_arm64/u-boot.bin
 DISKIMAGE_SUITE_ENV := -e DISKIMAGE_IMAGE=/workspace/$(DISKIMAGE_QEMU_IMG) \
 	-e DISKIMAGE_RPI_IMAGE=/workspace/$(DISKIMAGE_OUTPUT) \
 	-e DISKIMAGE_UBOOT=/workspace/$(DISKIMAGE_UBOOT_QEMU) \
+	-e DISKIMAGE_GUEST_FIRMWARE=/workspace/$(GUEST_FIRMWARE_OUTPUT_DIR)/GUEST_SEV.fd \
 	-e DISKIMAGE_WORK_DIR=/workspace/work/diskimage-integration
 
 .PHONY: integration-test-diskimage
 ## integration-test-diskimage: Boot the factory image under QEMU aarch64 + swtpm in the devcontainer (builds the images first; 30-60 min under TCG)
-integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
+integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
 
 .PHONY: integration-test-diskimage-only
-## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
-integration-test-diskimage-only: build-devcontainer
+## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild; the guest firmware is built if its output is missing or old)
+integration-test-diskimage-only: build-devcontainer guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
 
 # The live event log checks' inputs: each -e passes the caller's variable
@@ -4578,7 +4707,7 @@ endif
 .PHONY: integration-test-diskimage-eventlog
 ## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
 integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
-integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu guest-firmware-build
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64
@@ -4947,9 +5076,11 @@ deps-check:
 # when a dependency's licence is unknown or not on docs/licence-allowlist.json.
 # go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
 # under build/tools-src and the JavaScript SDK's dev packages are build only and
-# fail all the same. Go modules are those that give a package to the build
-# under BUILD_TAGS; their licence files are read from the module cache, so a
-# module not downloaded fails with a `go mod download` hint. Not in any gate.
+# fail all the same. Go modules are the whole build list, a module nothing
+# builds from under BUILD_TAGS included; their licence files are read from the
+# module cache, so a module not downloaded fails with a hint to run
+# `go mod download`, or `go mod download all` for one not in the build (that
+# adds go.sum lines, which `go mod tidy` removes). Not in any gate.
 .PHONY: licence-check
 ## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
 licence-check:

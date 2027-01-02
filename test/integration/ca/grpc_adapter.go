@@ -128,10 +128,12 @@ func (g *GRPCAdapter) Info(ctx context.Context) (*InfoResult, error) {
 // =============================================================================
 
 // Init initializes the CA via gRPC.
-// Note: CA initialization is typically done during daemon startup, not via gRPC.
-// This method returns an error as init is not exposed via gRPC.
 func (g *GRPCAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "gRPC", Operation: "CA init"}
+	resp, err := g.ca.InitCA(ctx, &pb.InitCARequest{Force: opts.Force})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "gRPC", Method: "InitCA", Err: err}
+	}
+	return initResult(resp), nil
 }
 
 // =============================================================================
@@ -238,42 +240,11 @@ func (g *GRPCAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpt
 
 // ListCertificates lists certificates via gRPC.
 func (g *GRPCAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
-	req := &pb.ListCertificatesRequest{
-		StatusFilter: parseCertificateStatus(opts.Status),
-		IssuerFilter: opts.Issuer,
-	}
-
-	if opts.Limit > 0 || opts.Offset > 0 {
-		var pageNum uint32
-		if opts.Limit > 0 {
-			pageNum = uint32(opts.Offset / opts.Limit)
-		}
-		req.Pagination = &pb.PaginationRequest{
-			PageSize: uint32(opts.Limit),
-			Page:     pageNum,
-		}
-	}
-
-	resp, err := g.ca.ListCertificates(ctx, req)
+	resp, err := g.ca.ListCertificates(ctx, listRequest(opts))
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "gRPC", Method: "ListCertificates", Err: err}
 	}
-
-	result := &ListCertificatesResult{
-		Certificates: make([]CertificateSummary, 0, len(resp.Certificates)),
-	}
-
-	for _, cert := range resp.Certificates {
-		if cert != nil {
-			result.Certificates = append(result.Certificates, *convertCertificateSummary(cert))
-		}
-	}
-
-	if resp.Pagination != nil {
-		result.Total = int32(resp.Pagination.TotalItems)
-	}
-
-	return result, nil
+	return listResult(resp), nil
 }
 
 // =============================================================================
@@ -503,16 +474,24 @@ func (g *GRPCAdapter) ExportBundle(ctx context.Context, output string) (*ExportB
 // Install/Uninstall Operations
 // =============================================================================
 
-// InstallCACertificates installs CA certificates via gRPC.
-// Note: CA certificate installation is a local OS operation, not exposed via gRPC.
+// InstallCACertificates installs the root and intermediate certificates into
+// the daemon's trust path via gRPC.
 func (g *GRPCAdapter) InstallCACertificates(ctx context.Context) (*InstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "gRPC", Operation: "install CA certificates"}
+	resp, err := g.ca.InstallCACertificates(ctx, &pb.InstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "gRPC", Method: "InstallCACertificates", Err: err}
+	}
+	return installResult(resp), nil
 }
 
-// UninstallCACertificates uninstalls CA certificates via gRPC.
-// Note: CA certificate uninstallation is a local OS operation, not exposed via gRPC.
+// UninstallCACertificates removes the root and intermediate certificates from
+// the daemon's trust path via gRPC.
 func (g *GRPCAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "gRPC", Operation: "uninstall CA certificates"}
+	resp, err := g.ca.UninstallCACertificates(ctx, &pb.UninstallCACertificatesRequest{IncludeIntermediates: true})
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "gRPC", Method: "UninstallCACertificates", Err: err}
+	}
+	return uninstallResult(resp), nil
 }
 
 // =============================================================================

@@ -186,7 +186,7 @@ func TestBarrierStateProvider_NilProvider(t *testing.T) {
 }
 
 // =============================================================================
-// formatThreshold / formatInt
+// formatThreshold
 // =============================================================================
 
 func TestFormatThreshold(t *testing.T) {
@@ -199,28 +199,13 @@ func TestFormatThreshold(t *testing.T) {
 		{1, 1, "1-of-1"},
 		{3, 0, ""}, // shares missing
 		{0, 5, ""}, // threshold missing
+		{5, 42, "5-of-42"},
+		{42, 1234, "42-of-1234"},
+		{-7, 5, ""}, // a negative count is no threshold
 	}
 	for _, tc := range cases {
 		if got := formatThreshold(tc.t, tc.n); got != tc.want {
 			t.Errorf("formatThreshold(%d,%d): got %q want %q", tc.t, tc.n, got, tc.want)
-		}
-	}
-}
-
-func TestFormatInt(t *testing.T) {
-	cases := []struct {
-		n    int
-		want string
-	}{
-		{0, "0"},
-		{5, "5"},
-		{42, "42"},
-		{-7, "-7"},
-		{1234, "1234"},
-	}
-	for _, tc := range cases {
-		if got := formatInt(tc.n); got != tc.want {
-			t.Errorf("formatInt(%d): got %q want %q", tc.n, got, tc.want)
 		}
 	}
 }

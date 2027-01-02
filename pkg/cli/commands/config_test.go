@@ -18,6 +18,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewConfigCommand(t *testing.T) {
@@ -368,4 +370,16 @@ func TestConfigParentCommandLongDescription(t *testing.T) {
 	if cmd.Long != expectedLong {
 		t.Errorf("unexpected Long description: got %s, want %s", cmd.Long, expectedLong)
 	}
+}
+
+func TestConfigSet_RejectsAPairWithoutEquals(t *testing.T) {
+	d := &recordingDaemon{}
+	getFlags, _ := embeddedDaemonFlags(d, cli.OutputFormatTable)
+
+	_, err := runCommand(t, NewConfigCommand(getFlags), "set", "dns", "port")
+
+	var msgErr *MessageError
+	require.ErrorAs(t, err, &msgErr)
+	assert.Contains(t, msgErr.Msg, "port")
+	assert.Nil(t, d.updateConfig, "nothing is sent when a pair is malformed")
 }

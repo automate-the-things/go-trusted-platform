@@ -150,7 +150,10 @@ without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
 1. **Nonce freshness is the replay control.** A verifier issues a nonce, the
    attestor includes it in the quote, and the verifier checks it back. A quote
    whose nonce does not match is `ErrNonceMismatch` and is never accepted —
-   there is no "close enough" comparison.
+   there is no "close enough" comparison. A device that submits its own quote
+   through `AttestDevice` must name the server-issued challenge it answers: a
+   request without a `challenge_id` gets `InvalidArgument` (400)
+   ([device API §4.4](../device/api.md)).
 2. **Evidence has an age limit.** The reporting cache marks a report stale
    once `attestation.reporting.ttl` has passed, and `Service.VerifyManifest`
    rejects a manifest older than 24 hours or without a timestamp. The VM
@@ -258,7 +261,7 @@ without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
     every caller above holds a bare AK public key: a guest vTPM's AIK, the
     node's own IAK, or one the request carries. The go-quicbaas re-export
     `xkms.NewPeerAttestationVerifier` takes only an AK certificate chained to
-    anchors (TCG DevID v1 r12 §8.2) and refuses a bare key by design, so it
+    anchors (TPM 2.0 Keys for Device Identity and Attestation 1.1 §8.2) and refuses a bare key by design, so it
     cannot stand in for them. The device quote verifier, which holds the
     certificate, is on that primitive ([architecture](architecture.md),
     "Device quote verification").

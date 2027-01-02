@@ -195,6 +195,12 @@ func TestNewIDevIDCertCommand_RunE_NoContext(t *testing.T) {
 	assertNoCtxErr(t, err)
 }
 
+func TestNewIDevIDChainCommand_RunE_NoContext(t *testing.T) {
+	cmd := newIDevIDChainCommand(noCtxFlags)
+	err := cmd.RunE(cmd, nil)
+	assertNoCtxErr(t, err)
+}
+
 func TestNewNVRAMDefineCommand_RunE_NoContext(t *testing.T) {
 	cmd := newNVRAMDefineCommand(noCtxFlags)
 	err := cmd.RunE(cmd, nil)

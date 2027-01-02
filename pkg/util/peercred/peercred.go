@@ -33,6 +33,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/streamctx"
 )
 
 // =============================================================================
@@ -417,11 +419,7 @@ func UnixCredentialsStreamInterceptor() grpc.StreamServerInterceptor {
 		}
 
 		// Wrap the stream with updated context containing credentials
-		wrapped := &wrappedServerStream{
-			ServerStream: ss,
-			ctx:          ContextWithUnixCredentials(ctx, creds),
-		}
-		return handler(srv, wrapped)
+		return handler(srv, streamctx.WithContext(ContextWithUnixCredentials(ctx, creds), ss))
 	}
 }
 
@@ -443,28 +441,13 @@ func UnixCredentialsStreamInterceptorRequired() grpc.StreamServerInterceptor {
 				"unix credentials required: %v", err)
 		}
 
-		wrapped := &wrappedServerStream{
-			ServerStream: ss,
-			ctx:          ContextWithUnixCredentials(ctx, creds),
-		}
-		return handler(srv, wrapped)
+		return handler(srv, streamctx.WithContext(ContextWithUnixCredentials(ctx, creds), ss))
 	}
 }
 
 // =============================================================================
 // Helper Types and Functions
 // =============================================================================
-
-// wrappedServerStream wraps grpc.ServerStream to provide a modified context.
-type wrappedServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-// Context returns the wrapped context with Unix credentials.
-func (w *wrappedServerStream) Context() context.Context {
-	return w.ctx
-}
 
 // extractCredentialsFromPeer extracts Unix credentials from peer auth info.
 func extractCredentialsFromPeer(ctx context.Context) (UnixCredentials, error) {

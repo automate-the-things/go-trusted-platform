@@ -66,6 +66,8 @@ type mockTenantManager struct {
 	barrierStatusErr  error
 	barrierStates     map[string]*tenant.TenantBarrierState
 	lastUnsealKey     []byte
+	// lastInitPassphrase is a copy: the handler wipes the slice it passes.
+	lastInitPassphrase []byte
 }
 
 func newMockTenantManager() *mockTenantManager {
@@ -318,7 +320,8 @@ func (m *mockTenantManager) GetTenantDEKStatus(ctx context.Context, tenantID str
 }
 
 // Per-tenant barrier mock methods
-func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
+	m.lastInitPassphrase = bytes.Clone(passphrase)
 	if m.initBarrierErr != nil {
 		return m.initBarrierErr
 	}
@@ -1029,6 +1032,53 @@ func TestHandleListTenants_ShowsIsolationClass(t *testing.T) {
 			}
 			assertIsolationClassField(t, resp.Tenants[0], tt.want)
 		})
+	}
+}
+
+// TestTenantHandlers_Get_CarriesVRF checks the vrf object of each tenant read,
+// and that a tenant without a VRF is shown with no vrf key.
+func TestTenantHandlers_Get_CarriesVRF(t *testing.T) {
+	tests := []struct {
+		name string
+		vrf  *tenant.VRFInfo
+		want string // empty means the key is left out
+	}{
+		{"with VRF", &tenant.VRFInfo{Name: "vrf-acme", L3VNI: 50001}, `{"name":"vrf-acme","l3vni":50001}`},
+		{"no VRF", nil, ""},
+	}
+	for _, path := range []string{"/api/v1/tenants/tenant-123", "/api/v1/tenants"} {
+		for _, tt := range tests {
+			t.Run(path+" "+tt.name, func(t *testing.T) {
+				entity := createTestTenantEntity("tenant-123", "test-tenant")
+				entity.VRF = tt.vrf
+				mgr := newMockTenantManager()
+				mgr.addTenant(entity)
+				router := mux.NewRouter()
+				newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+				rr := executeTenantRequest(router, http.MethodGet, path, nil)
+				if rr.Code != http.StatusOK {
+					t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+				}
+				var got map[string]json.RawMessage
+				if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+					t.Fatalf("Failed to decode response: %v", err)
+				}
+				if raw, isList := got["tenants"]; isList {
+					var tenants []map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &tenants); err != nil || len(tenants) != 1 {
+						t.Fatalf("tenants = %s (err %v), want one", raw, err)
+					}
+					got = tenants[0]
+				}
+				if string(got["id"]) != `"tenant-123"` {
+					t.Fatalf("id = %s, want tenant-123", got["id"])
+				}
+				if vrf, present := got["vrf"]; string(vrf) != tt.want || present != (tt.want != "") {
+					t.Errorf("vrf = %s (present %v), want %q", vrf, present, tt.want)
+				}
+			})
+		}
 	}
 }
 

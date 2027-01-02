@@ -15,16 +15,17 @@
 // public-surface-stability, docs/plans/2993.md slice 1).
 //
 // docs/public-surface/surfaces.yaml lists every public surface with its
-// version, its level (preview or stable), the package that owns it and the
-// guard that fails the build on an incompatible change. These tests keep
-// that list true:
+// version, the package that owns it and the guard that fails the build on an
+// incompatible change. These tests keep that list true:
 //
-//   - every entry has a version, a level and a listed guard, and a version
-//     read from code (a constant, a module path, a proto package) equals the
-//     version the list states;
+//   - every entry has a version and a listed guard and states no level, and a
+//     version read from code (a constant, a module path, a proto package)
+//     equals the version the list states;
 //   - every guard test in the repository (a test whose doc comment carries
 //     the line "Public surface guard: <id>") is listed, and every guard the
 //     list says is built is such a test;
+//   - every built guard compares with the last release once the list says
+//     frozen: true, so rewriting a golden file accepts no break;
 //   - every format version constant in pkg/ and sdk/go/ is either the version
 //     of a listed surface or listed as internal with a reason, so a new
 //     public format cannot be added unseen.
@@ -68,9 +69,6 @@ const publicSurfaceGuardMarker = "Public surface guard:"
 // release itself (platformctl's commands and output).
 const versionRelease = "release"
 
-// publicSurfaceLevels are the two levels a surface may have.
-var publicSurfaceLevels = map[string]bool{"preview": true, "stable": true}
-
 // guardMarkerLine matches one doc-comment line naming a guard id.
 var guardMarkerLine = regexp.MustCompile(`^Public surface guard: ([a-z0-9][a-z0-9-]*)\.?$`)
 
@@ -93,7 +91,6 @@ type surfaceEntry struct {
 	Description   string `yaml:"description"`
 	Version       string `yaml:"version"`
 	VersionSource string `yaml:"version_source"`
-	Level         string `yaml:"level"`
 	Owner         string `yaml:"owner"`
 	Guard         string `yaml:"guard"`
 }
@@ -112,6 +109,9 @@ type internalEntry struct {
 
 // loadSurfaceList parses the list, refusing an unknown key.
 func loadSurfaceList(data []byte) (surfaceList, error) {
+	if err := refuseSurfaceLevels(data); err != nil {
+		return surfaceList{}, err
+	}
 	var list surfaceList
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -119,6 +119,27 @@ func loadSurfaceList(data []byte) (surfaceList, error) {
 		return surfaceList{}, fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
 	}
 	return list, nil
+}
+
+// refuseSurfaceLevels names each surface whose entry carries the key level.
+// Every public surface is stable, so an entry has no level to state.
+func refuseSurfaceLevels(data []byte) error {
+	var list struct {
+		Surfaces []struct {
+			Name string         `yaml:"name"`
+			Keys map[string]any `yaml:",inline"`
+		} `yaml:"surfaces"`
+	}
+	if err := yaml.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
+	}
+	var problems []error
+	for _, s := range list.Surfaces {
+		if _, ok := s.Keys["level"]; ok {
+			problems = append(problems, fmt.Errorf("%s: surface %q has the key level: every public surface is stable, so an entry states none", publicSurfaceListPath, s.Name))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func readSurfaceList(t *testing.T, root string) surfaceList {
@@ -636,9 +657,6 @@ func validateSurfaceList(root string, list surfaceList) []string {
 		names[s.Name] = true
 		if strings.TrimSpace(s.Description) == "" {
 			add("surface %q has no description", s.Name)
-		}
-		if !publicSurfaceLevels[s.Level] {
-			add("surface %q has level %q (preview or stable)", s.Name, s.Level)
 		}
 		if s.Owner == "" {
 			add("surface %q names no owner package", s.Name)
@@ -1302,13 +1320,15 @@ func reportProblems(t *testing.T, problems []string) {
 	}
 }
 
-func TestPublicSurface_EveryEntryHasVersionLevelGuard(t *testing.T) {
+func TestPublicSurface_EveryEntryHasVersionAndGuard(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	reportProblems(t, validateSurfaceList(root, list))
 }
 
 func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	ci, err := loadCITestFilter(root)
@@ -1325,7 +1345,179 @@ func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
 	reportProblems(t, append(problems, checkGuardsListed(list, markers)...))
 }
 
+// freezeByOtherMeans are the guards that cannot call
+// testutil.CheckReleasedGolden, each with the function of its package its test
+// must reach, or the test beside it that CI must run.
+var freezeByOtherMeans = map[string]struct{ reaches, test string }{
+	// sdk/go is a module of its own and cannot import pkg/testutil.
+	"sdk-api-diff": {reaches: "releaseProblems"},
+	// scripts/check-proto-breaking.sh compares two trees and has no golden file.
+	"proto-breaking": {test: "TestProtoBreaking_RaisedVersionFailsWhenFrozen"},
+}
+
+// TestPublicSurface_FreezeCoversEveryGuard: every built guard of the list
+// reads the freeze switch and compares with the last release.
+func TestPublicSurface_FreezeCoversEveryGuard(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportProblems(t, checkFreezeCoverage(root, readSurfaceList(t, root), ci))
+}
+
+// checkFreezeCoverage names each built guard whose test does not reach, by
+// direct calls within its package, testutil.CheckReleasedGolden with the
+// guard's id written out, or what freezeByOtherMeans names in its place.
+func checkFreezeCoverage(root string, list surfaceList, ci ciTestFilter) []string {
+	bctx, err := ciBuildContext()
+	if err != nil {
+		return []string{fmt.Sprintf("freeze: %v", err)}
+	}
+	var problems []string
+	for _, g := range list.Guards {
+		if g.Status != "built" {
+			continue
+		}
+		dir, test, ok := splitSymbol(g.Test)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("guard %s: %q does not name a test", g.ID, g.Test))
+			continue
+		}
+		other := freezeByOtherMeans[g.ID]
+		if other.test != "" {
+			declared, notRun, err := declaredTestFuncs(bctx, ci, root, dir)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+			case !declared[other.test]:
+				problems = append(problems, fmt.Sprintf("guard %s: %s declares no %s that CI runs %s", g.ID, dir, other.test, notRun[other.test]))
+			}
+			continue
+		}
+		calls, compared, err := reachedFrom(bctx, root, dir, test)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+		case other.reaches != "" && !calls[other.reaches]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call %s, so it accepts a break after the freeze", g.ID, g.Test, other.reaches))
+		case other.reaches == "" && !compared[g.ID]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call testutil.CheckReleasedGolden(t, %q, ...), so it accepts a break after the freeze", g.ID, g.Test, g.ID))
+		}
+	}
+	return problems
+}
+
+// reachedFrom follows the direct calls of the function name within the
+// package in dir. calls are the package's functions it reaches; compared are
+// the guard ids those pass as a literal to testutil.CheckReleasedGolden.
+func reachedFrom(bctx build.Context, root, dir, name string) (calls, compared map[string]bool, err error) {
+	abs := filepath.Join(root, filepath.FromSlash(dir))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, nil, err
+	}
+	funcs := map[string]*ast.FuncDecl{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		built, err := bctx.MatchFile(abs, e.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+		if !built {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(abs, e.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body != nil {
+				funcs[fn.Name.Name] = fn
+			}
+		}
+	}
+	if funcs[name] == nil {
+		return nil, nil, fmt.Errorf("%s declares no %s that CI builds", dir, name)
+	}
+	calls, compared = map[string]bool{name: true}, map[string]bool{}
+	for next := []string{name}; len(next) > 0; next = next[1:] {
+		ast.Inspect(funcs[next[0]].Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				if funcs[fun.Name] != nil && !calls[fun.Name] {
+					calls[fun.Name] = true
+					next = append(next, fun.Name)
+				}
+			case *ast.SelectorExpr:
+				pkg, ok := fun.X.(*ast.Ident)
+				if !ok || pkg.Name != "testutil" || fun.Sel.Name != "CheckReleasedGolden" || len(call.Args) < 2 {
+					break
+				}
+				if id, ok := call.Args[1].(*ast.BasicLit); ok && id.Kind == token.STRING {
+					if value, err := strconv.Unquote(id.Value); err == nil {
+						compared[value] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return calls, compared, nil
+}
+
+// TestPublicSurface_FreezeCoverageRefusals shows which guards
+// checkFreezeCoverage refuses.
+func TestPublicSurface_FreezeCoverageRefusals(t *testing.T) {
+	const head = "package fake\n\nimport \"testing\"\n\n"
+	root := writeFixture(t, map[string]string{
+		"go.mod":   "module example.com/fake\n\ngo 1.22\n",
+		"Makefile": "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/dropped$$\nRACE_EXCLUDE := pkg/raced$$\nTEST_UNIT_PKGS := ./pkg/a/\n",
+		"pkg/a/a_test.go": head +
+			"func TestDirect(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n\n" +
+			"func TestHelper(t *testing.T) { compare(t) }\n\n" +
+			"func compare(t *testing.T) { testutil.CheckReleasedGolden(t, \"helper\", nil, \"a.golden\") }\n\n" +
+			"func TestNone(t *testing.T) {}\n\n" +
+			"func TestOtherID(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n",
+	})
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := func(id, test string) guardEntry { return guardEntry{ID: id, Status: "built", Test: "pkg/a." + test} }
+	problems := checkFreezeCoverage(root, surfaceList{Guards: []guardEntry{
+		guard("direct", "TestDirect"),
+		guard("helper", "TestHelper"),
+		guard("none", "TestNone"),
+		guard("other-id", "TestOtherID"),
+		guard("no-test", "TestAbsent"),
+		guard("sdk-api-diff", "TestNone"),
+		guard("proto-breaking", "TestNone"),
+		{ID: "later", Status: "planned", Plan: "slice 9"},
+	}}, ci)
+	for _, want := range []string{
+		`guard none: pkg/a.TestNone does not call testutil.CheckReleasedGolden(t, "none", ...)`,
+		`guard other-id: pkg/a.TestOtherID does not call testutil.CheckReleasedGolden(t, "other-id", ...)`,
+		"guard no-test: pkg/a declares no TestAbsent that CI builds",
+		"guard sdk-api-diff: pkg/a.TestNone does not call releaseProblems",
+		"guard proto-breaking: pkg/a declares no TestProtoBreaking_RaisedVersionFailsWhenFrozen that CI runs",
+	} {
+		requireProblem(t, problems, want)
+	}
+	if len(problems) != 5 {
+		t.Fatalf("want exactly the five problems, got %q", problems)
+	}
+}
+
 func TestPublicSurface_VersionedFormatsAreListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	found, problems, err := findFormatVersionConsts(root, formatScanRoots)
@@ -1406,10 +1598,10 @@ func fixtureList() surfaceList {
 	return surfaceList{
 		Frozen: &frozen,
 		Surfaces: []surfaceEntry{
-			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Level: "stable", Owner: "pkg/store", Guard: "blob-golden"},
-			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Level: "stable", Owner: "sdk/go", Guard: "later"},
-			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Level: "preview", Owner: "proto", Guard: "later"},
-			{Name: "cli", Description: "d", Version: versionRelease, Level: "stable", Owner: "pkg/store", Guard: "later"},
+			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Owner: "pkg/store", Guard: "blob-golden"},
+			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Owner: "sdk/go", Guard: "later"},
+			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Owner: "proto", Guard: "later"},
+			{Name: "cli", Description: "d", Version: versionRelease, Owner: "pkg/store", Guard: "later"},
 		},
 		Guards: []guardEntry{
 			{ID: "blob-golden", Status: "built", Test: "pkg/store.TestBlob_Golden"},
@@ -1457,6 +1649,33 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	}
 }
 
+// TestPublicSurface_LevelFieldRefused: every listed surface is stable, so an
+// entry that carries the key level is refused by the surface's name, whatever
+// the level is and however the entry comes by it.
+func TestPublicSurface_LevelFieldRefused(t *testing.T) {
+	const list = "frozen: false\nsurfaces:\n  - name: other\n    version: v1\n  - name: blob-store\n    version: \"3\"\n"
+	if _, err := loadSurfaceList([]byte(list)); err != nil {
+		t.Fatalf("a list with no level: %v", err)
+	}
+	for name, field := range map[string]string{
+		"stable":    "    level: stable\n",
+		"preview":   "    level: preview\n",
+		"unknown":   "    level: beta\n",
+		"empty":     "    level: \"\"\n",
+		"no value":  "    level:\n",
+		"a mapping": "    level: {after: v2}\n",
+		"merged":    "    <<: {level: preview}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadSurfaceList([]byte(list + field))
+			if err == nil {
+				t.Fatal("an entry with a level was accepted")
+			}
+			requireProblem(t, []string{err.Error()}, `surface "blob-store" has the key level`)
+		})
+	}
+}
+
 func TestPublicSurface_EntryRefusals(t *testing.T) {
 	root := fixtureTree(t)
 	cases := []struct {
@@ -1469,8 +1688,6 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 		{"no guard", func(l *surfaceList) { l.Surfaces[0].Guard = "" }, "names no guard"},
 		{"unlisted guard", func(l *surfaceList) { l.Surfaces[0].Guard = "nope" }, "not in the guards list"},
 		{"no version", func(l *surfaceList) { l.Surfaces[0].Version = "" }, "has no version"},
-		{"bad level", func(l *surfaceList) { l.Surfaces[0].Level = "beta" }, "level \"beta\""},
-		{"no level", func(l *surfaceList) { l.Surfaces[0].Level = "" }, "level \"\""},
 		{"no description", func(l *surfaceList) { l.Surfaces[0].Description = "" }, "no description"},
 		{"missing owner", func(l *surfaceList) { l.Surfaces[0].Owner = "pkg/gone" }, "not a directory"},
 		{"duplicate name", func(l *surfaceList) { l.Surfaces[1].Name = "blob-store" }, "listed twice"},

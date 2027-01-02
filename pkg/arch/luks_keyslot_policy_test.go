@@ -33,6 +33,7 @@ import (
 // /proc/sys/crypto/fips_enabled itself, so an unpoliced call with empty options
 // persists a non-approved keyslot on a FIPS-activated host.
 func TestEveryLUKSKeyslotCallAppliesFIPSPolicy(t *testing.T) {
+	t.Parallel()
 	keyslotCreators := map[string]bool{
 		"AddKey": true, "AddRecoveryKey": true, "Format": true,
 	}

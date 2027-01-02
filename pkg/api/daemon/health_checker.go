@@ -187,39 +187,54 @@ func (c *CAServiceHealthChecker) Check(ctx context.Context) health.ComponentHeal
 		return componentHealth
 	}
 
-	if rootCert != nil {
-		now := time.Now()
-		componentHealth.Details["root_cn"] = rootCert.Subject.CommonName
-		componentHealth.Details["root_not_before"] = rootCert.NotBefore.Format(time.RFC3339)
-		componentHealth.Details["root_not_after"] = rootCert.NotAfter.Format(time.RFC3339)
-
-		// Check if root certificate is expired or not yet valid
-		if now.Before(rootCert.NotBefore) {
-			componentHealth.Status = health.StatusDegraded
-			componentHealth.Message = "Root certificate not yet valid"
-			componentHealth.Duration = time.Since(start)
-			return componentHealth
-		}
-		if now.After(rootCert.NotAfter) {
-			componentHealth.Status = health.StatusUnhealthy
-			componentHealth.Message = "Root certificate has expired"
-			componentHealth.Duration = time.Since(start)
-			return componentHealth
-		}
-
-		// Warn if certificate expires within 30 days
-		expiresIn := rootCert.NotAfter.Sub(now)
-		if expiresIn < 30*24*time.Hour {
-			componentHealth.Status = health.StatusDegraded
-			componentHealth.Message = "Root certificate expires soon"
-			componentHealth.Details["expires_in_days"] = int(expiresIn.Hours() / 24)
-			componentHealth.Duration = time.Since(start)
-			return componentHealth
-		}
+	// An initialised CA always has a root, so an empty answer is a fault.
+	if rootCert == nil {
+		componentHealth.Status = health.StatusDegraded
+		componentHealth.Message = "CA has no trusted root certificate"
+		componentHealth.Details["root_cert_error"] = "no trusted root certificate"
+		componentHealth.Duration = time.Since(start)
+		return componentHealth
 	}
 
-	// Check intermediate certificate if available
+	now := time.Now()
+	componentHealth.Details["root_cn"] = rootCert.Subject.CommonName
+	componentHealth.Details["root_not_before"] = rootCert.NotBefore.Format(time.RFC3339)
+	componentHealth.Details["root_not_after"] = rootCert.NotAfter.Format(time.RFC3339)
+
+	// Check if root certificate is expired or not yet valid
+	if now.Before(rootCert.NotBefore) {
+		componentHealth.Status = health.StatusDegraded
+		componentHealth.Message = "Root certificate not yet valid"
+		componentHealth.Duration = time.Since(start)
+		return componentHealth
+	}
+	if now.After(rootCert.NotAfter) {
+		componentHealth.Status = health.StatusUnhealthy
+		componentHealth.Message = "Root certificate has expired"
+		componentHealth.Duration = time.Since(start)
+		return componentHealth
+	}
+
+	// Warn if certificate expires within 30 days
+	expiresIn := rootCert.NotAfter.Sub(now)
+	if expiresIn < 30*24*time.Hour {
+		componentHealth.Status = health.StatusDegraded
+		componentHealth.Message = "Root certificate expires soon"
+		componentHealth.Details["expires_in_days"] = int(expiresIn.Hours() / 24)
+		componentHealth.Duration = time.Since(start)
+		return componentHealth
+	}
+
+	// Check the intermediate certificate. A CA may have none; any other
+	// lookup error means the intermediate cannot be read.
 	intermediateCert, err := ca.TrustedIntermediate()
+	if err != nil && err.Error() != errIntermediateNotFoundText {
+		componentHealth.Status = health.StatusDegraded
+		componentHealth.Message = "Failed to get trusted intermediate certificate"
+		componentHealth.Details["intermediate_cert_error"] = err.Error()
+		componentHealth.Duration = time.Since(start)
+		return componentHealth
+	}
 	if err == nil && intermediateCert != nil {
 		now := time.Now()
 		componentHealth.Details["intermediate_cn"] = intermediateCert.Subject.CommonName

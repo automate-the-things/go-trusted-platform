@@ -79,6 +79,11 @@ export interface BMCSystemInfo {
   power_state: string;
 }
 
+/** Answer to `GET /api/v1/bmc/{profileID}/macs`: every host MAC address, the primary first. */
+export interface BMCMACAddresses {
+  macs: string[];
+}
+
 /** Answer to `GET /api/v1/bmc/{profileID}/cert`. */
 export interface BMCWebCertificate {
   subject: string;
@@ -332,6 +337,11 @@ export class BMCService extends BaseService {
   /** Read the system info: `GET /api/v1/bmc/{profileID}/system-info`. */
   async getSystemInfo(profileID: string | number): Promise<ApiResponse<BMCSystemInfo>> {
     return this.client.get<BMCSystemInfo>(this.profilePath(profileID, '/system-info'));
+  }
+
+  /** Read the MAC addresses of the host: `GET /api/v1/bmc/{profileID}/macs`. */
+  async discoverMACs(profileID: string | number): Promise<ApiResponse<BMCMACAddresses>> {
+    return this.client.get<BMCMACAddresses>(this.profilePath(profileID, '/macs'));
   }
 
   /** Read the BMC web certificate: `GET /api/v1/bmc/{profileID}/cert`. */

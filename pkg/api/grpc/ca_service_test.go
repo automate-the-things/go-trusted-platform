@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -774,6 +775,7 @@ func TestListCertificates_WithFilters(t *testing.T) {
 
 	mockCA := &configurableMockCA{
 		trustedRoot: rootCA.cert,
+		certStore:   newMockCertStore(),
 	}
 
 	logger := createTestLogger()
@@ -795,7 +797,7 @@ func TestListCertificates_WithFilters(t *testing.T) {
 func TestListCertificates_PaginationBeyondTotal(t *testing.T) {
 	t.Parallel()
 
-	mockCA := &configurableMockCA{}
+	mockCA := &configurableMockCA{certStore: newMockCertStore()}
 	logger := createTestLogger()
 	svc := NewCAGRPCService(logger, mockCA, nil)
 	ctx := context.Background()
@@ -818,7 +820,7 @@ func TestListCertificates_PaginationBeyondTotal(t *testing.T) {
 func TestListCertificates_MaxPageSize(t *testing.T) {
 	t.Parallel()
 
-	mockCA := &configurableMockCA{}
+	mockCA := &configurableMockCA{certStore: newMockCertStore()}
 	logger := createTestLogger()
 	svc := NewCAGRPCService(logger, mockCA, nil)
 	ctx := context.Background()
@@ -833,7 +835,7 @@ func TestListCertificates_MaxPageSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resp.Pagination.PageSize > caGRPCMaxPageSize {
+	if resp.Pagination.PageSize != certlist.MaxPageSize {
 		t.Error("page size should be capped at max")
 	}
 }
@@ -1654,25 +1656,6 @@ func TestGetCertificateStatus(t *testing.T) {
 	}
 }
 
-func TestGetCertificateType(t *testing.T) {
-	t.Parallel()
-
-	rootCA := createTestCAWithKey(t, "Test CA")
-	service := &CAGRPCService{}
-
-	// CA cert
-	if service.getCertificateType(rootCA.cert) != platformv1.CertificateType_CERTIFICATE_TYPE_CA {
-		t.Error("expected CA type")
-	}
-
-	// Server cert (has ServerAuth)
-	serverCert := createCertSignedByCA(t, "server.example.com", rootCA)
-	certType := service.getCertificateType(serverCert)
-	if certType != platformv1.CertificateType_CERTIFICATE_TYPE_SERVER {
-		t.Errorf("expected SERVER type, got %v", certType)
-	}
-}
-
 func TestCertToSummary_Nil(t *testing.T) {
 	t.Parallel()
 
@@ -1811,61 +1794,6 @@ func TestErrCertificateNotFoundGRPC(t *testing.T) {
 	expected := "certificate not found: 123"
 	if err.Error() != expected {
 		t.Errorf("expected %s, got %s", expected, err.Error())
-	}
-}
-
-func TestMatchesCertFilter(t *testing.T) {
-	t.Parallel()
-
-	rootCA := createTestCAWithKey(t, "Root CA")
-	service := &CAGRPCService{}
-
-	// Match status filter
-	req := &platformv1.ListCertificatesRequest{
-		StatusFilter: platformv1.CertificateStatus_CERTIFICATE_STATUS_VALID,
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for valid status")
-	}
-
-	// Non-match status filter
-	req = &platformv1.ListCertificatesRequest{
-		StatusFilter: platformv1.CertificateStatus_CERTIFICATE_STATUS_EXPIRED,
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for expired status")
-	}
-
-	// Match type filter
-	req = &platformv1.ListCertificatesRequest{
-		TypeFilter: platformv1.CertificateType_CERTIFICATE_TYPE_CA,
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for CA type")
-	}
-
-	// Non-match type filter
-	req = &platformv1.ListCertificatesRequest{
-		TypeFilter: platformv1.CertificateType_CERTIFICATE_TYPE_SERVER,
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for server type")
-	}
-
-	// Match issuer filter
-	req = &platformv1.ListCertificatesRequest{
-		IssuerFilter: "Root CA",
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for issuer")
-	}
-
-	// Non-match issuer filter
-	req = &platformv1.ListCertificatesRequest{
-		IssuerFilter: "Other CA",
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for different issuer")
 	}
 }
 

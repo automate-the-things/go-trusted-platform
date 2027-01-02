@@ -145,7 +145,7 @@ func (app *App) ConsumeFirstbootHandoff(ctx context.Context) (*FirstbootHandoffR
 	// a secret store configured (e.g., test or embedded modes) — in that
 	// case we log and bail, but still shred the tmpfs file so the secret
 	// doesn't linger.
-	secretsSvc := app.Secrets()
+	secretsSvc := app.platformSecrets()
 	if secretsSvc == nil {
 		return result, &MessageError{Msg: fmt.Sprintf("firstboot-handoff: SecretsService not available; recovery passphrase has been shredded from %s and is now unrecoverable except via TPM-sealed LUKS slot", firstbootHandoffRecoveryKey)}
 	}

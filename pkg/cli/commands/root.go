@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/ceremony"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/conformance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/db"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/device"
@@ -187,7 +188,7 @@ func init() {
 	rootCmd.AddCommand(NewVersionCommand(getCommonFlags))
 	rootCmd.AddCommand(NewServiceCommand(getCommonFlags))
 	rootCmd.AddCommand(NewConfigCommand(getCommonFlags))
-	rootCmd.AddCommand(NewContextCommand(getContextConfig))
+	rootCmd.AddCommand(NewContextCommand(getContextConfig, getCommonFlags))
 	rootCmd.AddCommand(NewInitCommand(getCommonFlags))
 	rootCmd.AddCommand(NewAuthCommand(getCommonFlags))
 	rootCmd.AddCommand(NewCredentialCommand(getCommonFlags))
@@ -204,6 +205,7 @@ func init() {
 	rootCmd.AddCommand(ca.NewCommand(getCommonFlags))
 	rootCmd.AddCommand(ceremony.NewCommand(getCommonFlags))
 	rootCmd.AddCommand(compute.NewCommand(getCommonFlags))
+	rootCmd.AddCommand(conformance.NewCommand(getCommonFlags))
 	rootCmd.AddCommand(container.NewCommand(getCommonFlags))
 	rootCmd.AddCommand(db.NewCommand(getCommonFlags))
 	rootCmd.AddCommand(device.NewCommand(getCommonFlags))
