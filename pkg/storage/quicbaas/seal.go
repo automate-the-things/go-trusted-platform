@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/initmarker"
+	quicbaasserver "github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
@@ -116,6 +117,14 @@ func (e *ErrSealRecord) Error() string { return "seal record: " + e.Cause.Error(
 
 // Unwrap returns the failure.
 func (e *ErrSealRecord) Unwrap() error { return e.Cause }
+
+// IsSealRefused reports whether err says that the node did not open with the
+// secret it was handed. Nothing of the node runs then, and it can be started
+// again with another secret.
+func IsSealRefused(err error) bool {
+	var refused *quicbaasserver.EmbeddedSealedBootError
+	return errors.As(err, &refused)
+}
 
 // SealPlan is how the embedded node is sealed at this start.
 type SealPlan struct {

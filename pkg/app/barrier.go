@@ -35,7 +35,11 @@ func (app *App) initBarrier(ctx context.Context) error {
 		return ErrBarrierRequiresQuicBaaS{}
 	}
 
-	mgr, err := barrier.NewManager(sdk, app.BarrierConfig, app.Logger.Slog())
+	config := app.BarrierConfig
+	if config == nil {
+		config = barrier.DefaultConfig()
+	}
+	mgr, err := barrier.NewManager(sdk, config, app.Logger.Slog())
 	if err != nil {
 		return ErrBarrierInit{Cause: err}
 	}

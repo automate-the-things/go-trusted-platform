@@ -23,8 +23,8 @@ import (
 )
 
 // TestMirrorBarrierSealStrategy_Shamir proves a shamir barrier section
-// reaches the embedded QuicBaaS config with its M-of-N, so the SDK seals the
-// data-plane barrier with the Shamir strategy the gate requires.
+// reaches the built-in node's config with its M-of-N, so the node's own check
+// refuses it by name.
 func TestMirrorBarrierSealStrategy_Shamir(t *testing.T) {
 	app := &App{
 		QuicBaaSConfig: &quicbaas.Config{},
@@ -38,22 +38,27 @@ func TestMirrorBarrierSealStrategy_Shamir(t *testing.T) {
 	assert.Equal(t, 5, app.QuicBaaSConfig.BarrierShamirShares)
 }
 
-// TestMirrorBarrierSealStrategy_NonShamirLeavesDefault proves single-key
-// strategies and an absent barrier section leave the embedded barrier on its
-// default strategy, even when Shamir counts are present.
-func TestMirrorBarrierSealStrategy_NonShamirLeavesDefault(t *testing.T) {
+// TestMirrorBarrierSealStrategy_NamedStrategyIsMirrored proves the built-in
+// node gets the strategy and split the barrier section names, so its own check
+// judges what the operator wrote; without a section its strategy stays unset.
+func TestMirrorBarrierSealStrategy_NamedStrategyIsMirrored(t *testing.T) {
 	cases := map[string]*barrier.Config{
 		"no barrier section": nil,
 		"software":           {SealStrategy: barrier.SealStrategySoftware, ShamirThreshold: 2, ShamirShares: 3},
 		"tpm2":               {SealStrategy: barrier.SealStrategyTPM2},
+		"none":               {SealStrategy: barrier.SealStrategyNone},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
 			app := &App{QuicBaaSConfig: &quicbaas.Config{}, BarrierConfig: cfg}
 			app.mirrorBarrierSealStrategy()
-			assert.Empty(t, app.QuicBaaSConfig.BarrierSealStrategy)
-			assert.Zero(t, app.QuicBaaSConfig.BarrierShamirThreshold)
-			assert.Zero(t, app.QuicBaaSConfig.BarrierShamirShares)
+			want := barrier.Config{}
+			if cfg != nil {
+				want = *cfg
+			}
+			assert.Equal(t, want.SealStrategy, app.QuicBaaSConfig.BarrierSealStrategy)
+			assert.Equal(t, want.ShamirThreshold, app.QuicBaaSConfig.BarrierShamirThreshold)
+			assert.Equal(t, want.ShamirShares, app.QuicBaaSConfig.BarrierShamirShares)
 		})
 	}
 }

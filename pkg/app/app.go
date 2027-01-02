@@ -786,6 +786,11 @@ type App struct {
 	// while one is held.
 	heldStores heldStores
 
+	// NodeGate asks the operator for the secret of a built-in node sealed
+	// with a passphrase, before the node is built. Without one such a node
+	// does not start.
+	NodeGate NodeGate `yaml:"-" json:"-" mapstructure:"-"`
+
 	// storageFromFactory records that Storage is the object storage client
 	// initStores obtained from daoFactory: it is detached with the factory,
 	// so a replacement factory is not served by the stopped one's client
@@ -1027,8 +1032,9 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, in
 		return nil, err
 	}
 
-	// Initialize the barrier manager if configured
-	if app.BarrierConfig != nil {
+	// Initialize the barrier manager if configured. The built-in node is
+	// sealed without a barrier section too, by the default strategy.
+	if app.BarrierConfig != nil || app.hasBuiltInNode() {
 		if err := app.initBarrier(context.Background()); err != nil {
 			return nil, err
 		}
@@ -1281,35 +1287,10 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 
 	// Create DAO factory if not already created
 	if app.daoFactory == nil {
-		daoFactory, err := quicbaas.NewFactory(
-			app.QuicBaaSConfig,
-			app.Logger,
-			nil, // CA injected later
-		)
+		daoFactory, err := app.startDAOFactory()
 		if err != nil {
 			return nil, err
 		}
-
-		// Start the QuicBaaS factory.
-		//
-		// The budget is the configured startup budget, NOT an arbitrary 30s
-		// (#270). Two reasons it has to be this and not smaller:
-		//
-		//  1. It cannot cancel what it appears to bound. The embedded
-		//     server's Start takes no context: it runs first boot — barrier
-		//     construction, a TPM open, the system tenant and five roles —
-		//     synchronously, and only afterwards is this context consulted.
-		//     So a deadline shorter than that work does not interrupt it; it
-		//     merely reports the finished, successful startup as a failure.
-		//  2. Failing here is fatal. On a loaded node first-booting, a 30s
-		//     deadline killed platformd AFTER the server had come up.
-		ctx, cancel := context.WithTimeout(context.Background(), app.QuicBaaSConfig.EffectiveStartupTimeout())
-		defer cancel()
-
-		if err := daoFactory.Start(ctx); err != nil {
-			return nil, app.holdFailedFactory(daoFactory, err)
-		}
-		app.Logger.Info("Started QuicBaaS factory")
 
 		app.daoFactory = daoFactory
 
@@ -1319,6 +1300,8 @@ func (app *App) ServiceRegistry() (*service.Registry, error) {
 		// roles + admin in IAM. We consume that tenant via the IAM SDK
 		// rather than seeding our own, replacing the bootstrap "default"
 		// placeholder. No-op on lean builds without IAM.
+		ctx, cancel := context.WithTimeout(context.Background(), app.QuicBaaSConfig.EffectiveStartupTimeout())
+		defer cancel()
 		if err := app.EnsureOperatingTenant(ctx); err != nil {
 			return nil, err
 		}
@@ -2124,17 +2107,18 @@ func (app *App) mirrorWebAuthnRelyingParty() {
 	app.QuicBaaSConfig.WebAuthnRPOrigins = origins
 }
 
-// mirrorBarrierSealStrategy copies the platform barrier's shamir seal
-// strategy into the embedded QuicBaaS config, so the SDK seals the data-plane
-// barrier with its Shamir strategy. The barrier section is the single YAML
-// source; without the mirror the embedded barrier is single-key and the gate
-// refuses a shamir /init it could not enforce. Other strategies are left to
-// the embedded default.
+// mirrorBarrierSealStrategy copies the platform barrier's seal strategy and
+// the platform policy's register into the built-in node's configuration. The
+// barrier section is the single YAML source; without one the node's strategy
+// stays unset, which means the default. The node's own configuration refuses
+// a strategy it cannot be sealed with.
 func (app *App) mirrorBarrierSealStrategy() {
-	if app.BarrierConfig == nil || app.BarrierConfig.SealStrategy != barrier.SealStrategyShamir {
+	app.QuicBaaSConfig.TPMPlatformPCR = app.TPMConfig.PlatformPCR
+	app.QuicBaaSConfig.TPMPlatformPCRBank = app.TPMConfig.PlatformPCRBank
+	if app.BarrierConfig == nil {
 		return
 	}
-	app.QuicBaaSConfig.BarrierSealStrategy = barrier.SealStrategyShamir
+	app.QuicBaaSConfig.BarrierSealStrategy = app.BarrierConfig.SealStrategy
 	app.QuicBaaSConfig.BarrierShamirThreshold = app.BarrierConfig.ShamirThreshold
 	app.QuicBaaSConfig.BarrierShamirShares = app.BarrierConfig.ShamirShares
 }
@@ -2144,8 +2128,8 @@ func (app *App) mirrorBarrierSealStrategy() {
 // the platform's own TPM. Without the mirror quicbaas opens its default
 // /dev/tpmrm0 during the store start — a TPM the platform never configured
 // (on a CI runner, the shared host TPM). Nothing is mirrored when the
-// simulator is on (no device to name), or when the device is empty or "auto"
-// (not resolved until OpenTPM, which runs after the stores start).
+// simulator is on (no device to name), or when the device is empty or "auto":
+// checkSealTPM names the device it resolved when the TPM seals the node.
 func (app *App) mirrorTPMDevice() {
 	if app.TPMConfig.UseSimulator {
 		return
@@ -2383,8 +2367,6 @@ func (app *App) initStores() error {
 		// a DIFFERENT RP ID are alarmed — their WebAuthn ceremonies
 		// cannot work against a single-RP factory (upstream gap).
 		app.mirrorWebAuthnRelyingParty()
-		app.mirrorBarrierSealStrategy()
-		app.mirrorTPMDevice()
 
 		app.Logger.Info("Initializing QuicBaaS",
 			slog.String("transport", app.QuicBaaSConfig.Transport.String()),
@@ -2392,32 +2374,10 @@ func (app *App) initStores() error {
 			slog.String("unix_socket", app.QuicBaaSConfig.UnixSocket),
 			slog.String("data_dir", app.QuicBaaSConfig.DataDir))
 
-		daoFactory, err := newStoresFactoryFn(app)
+		daoFactory, err := app.startDAOFactory()
 		if err != nil {
-			return &WrappedError{Msg: "failed to create QuicBaaS factory", Err: err}
+			return err
 		}
-
-		// Start the QuicBaaS factory.
-		//
-		// The budget is the configured startup budget, NOT an arbitrary 30s
-		// (#270). Two reasons it has to be this and not smaller:
-		//
-		//  1. It cannot cancel what it appears to bound. The embedded
-		//     server's Start takes no context: it runs first boot — barrier
-		//     construction, a TPM open, the system tenant and five roles —
-		//     synchronously, and only afterwards is this context consulted.
-		//     So a deadline shorter than that work does not interrupt it; it
-		//     merely reports the finished, successful startup as a failure.
-		//  2. Failing here is fatal. On a loaded node first-booting, a 30s
-		//     deadline killed platformd AFTER the server had come up.
-		ctx, cancel := context.WithTimeout(context.Background(), app.QuicBaaSConfig.EffectiveStartupTimeout())
-		defer cancel()
-
-		if err := daoFactory.Start(ctx); err != nil {
-			return &WrappedError{Msg: "failed to start QuicBaaS factory", Err: app.holdFailedFactory(daoFactory, err)}
-		}
-		app.Logger.Info("Started QuicBaaS factory",
-			slog.String("transport", app.QuicBaaSConfig.Transport.String()))
 
 		app.daoFactory = daoFactory
 
@@ -2426,6 +2386,8 @@ func (app *App) initStores() error {
 		// comes to life, so leaving adoption to ServiceRegistry() (which
 		// only adopts when it creates the factory itself) would strand
 		// TenantID on the bootstrap placeholder.
+		ctx, cancel := context.WithTimeout(context.Background(), app.QuicBaaSConfig.EffectiveStartupTimeout())
+		defer cancel()
 		if err := app.adoptSystemTenant(ctx); err != nil {
 			return &WrappedError{Msg: "failed to adopt operating tenant", Err: err}
 		}
@@ -2888,15 +2850,43 @@ func (app *App) InitTPM(ctx context.Context, soPIN, userPIN xkmssdk.Password, in
 	return nil
 }
 
+// newTPMParams builds what go-xkms opens the TPM of cfg with: a key backend in
+// keyDir, and the object and certificate stores on the platform's storage.
+func (app *App) newTPMParams(cfg *xkmssdk.TPMConfig, keyDir string) (*xkmssdk.TPMParams, error) {
+	backend, err := newKeyBackend(app.Logger, keyDir)
+	if err != nil {
+		return nil, err
+	}
+	partition := "objects/tpm2"
+	objects, err := object.NewObjectStore(app.Logger, app.Storage, app.PlatformDir, &partition)
+	if err != nil {
+		return nil, err
+	}
+	// The certificate store is a fallback for when NVRAM fails (e.g. swtpm
+	// with certificates over 1024 bytes), even if CertHandle > 0. It needs
+	// direct storage access for its custom key operations.
+	certs, storage, err := localcertstore.NewCertificateStoreWithStorage(app.Logger, objects)
+	if err != nil {
+		return nil, err
+	}
+	applyTPMIdentityCNs(cfg, app.Hostname, app.Logger)
+	applyCertHandleNVInterim(cfg, app.Logger)
+	return &xkmssdk.TPMParams{
+		Backend:      backend,
+		BlobStore:    object.NewXKMSObjectAdapter(objects),
+		CertStore:    localcertstore.NewTPM2CertStoreAdapterWithStorage(app.Logger, certs, storage),
+		Config:       cfg,
+		DebugSecrets: app.DebugSecretsFlag,
+		FQDN:         app.FQDN(),
+		Logger:       app.Logger.Slog(),
+	}, nil
+}
+
 // Opens a connection to the TPM, using an unauthenticated, unverified
 // and un-attested connection. A TPM software simulator is used if enabled
 // in the TPM section of the platform configuration file.
 func (app *App) OpenTPM(initialize bool) error {
 	path := fmt.Sprintf("%s/platform/keystore", app.PlatformDir)
-	backend, err := newKeyBackend(app.Logger, path)
-	if err != nil {
-		return err
-	}
 	if app.TPM == nil {
 		// Resolve the TPM target (hardware device | swtpm socket | simulator |
 		// auto-detect) through the single platform-wide resolver so every
@@ -2918,40 +2908,13 @@ func (app *App) OpenTPM(initialize bool) error {
 			"target", resolved.Target.String(),
 			"device", resolved.Device)
 
-		var tpmCertStore xkmssdk.TPMCertificateStorer
-		tpmPartition := "objects/tpm2"
-		tpmObjectStore, err := object.NewObjectStore(app.Logger, app.Storage, app.PlatformDir, &tpmPartition)
+		params, err := app.newTPMParams(&app.TPMConfig, path)
 		if err != nil {
 			return err
 		}
 		app.tpmOnStorage = app.Storage != nil
-		// Wrap the object store for go-xkms compatibility
-		tpmObjectStoreAdapter := object.NewXKMSObjectAdapter(tpmObjectStore)
-		// Always create the certificate store - it's used as a fallback when NVRAM fails
-		// (e.g., swtpm with certs > 1024 bytes) even if CertHandle > 0
-		// Use NewCertificateStoreWithStorage to get direct storage access for custom key operations
-		cs, storage, err := localcertstore.NewCertificateStoreWithStorage(app.Logger, tpmObjectStore)
-		if err != nil {
-			return err
-		}
-		// Wrap for TPM xkmssdk.TPMCertificateStorer interface with storage access
-		tpmCertStore = localcertstore.NewTPM2CertStoreAdapterWithStorage(app.Logger, cs, storage)
 		// Store reference for fallback access when NVRAM provisioning fails
-		app.TPMCertStore = tpmCertStore
-		applyTPMIdentityCNs(&app.TPMConfig, app.Hostname, app.Logger)
-		applyCertHandleNVInterim(&app.TPMConfig, app.Logger)
-
-		// Create go-xkms logger (using slog directly)
-		xkmsLogger := app.Logger.Slog()
-		params := &xkmssdk.TPMParams{
-			Backend:      backend,
-			BlobStore:    tpmObjectStoreAdapter,
-			CertStore:    tpmCertStore,
-			Config:       &app.TPMConfig,
-			DebugSecrets: app.DebugSecretsFlag,
-			FQDN:         app.FQDN(),
-			Logger:       xkmsLogger,
-		}
+		app.TPMCertStore = params.CertStore
 		var tpm xkmssdk.TrustedPlatformModule
 		tpm, err = xkmssdk.NewTPM2(params)
 		// set required globals before checking / returning errors
